@@ -618,7 +618,7 @@ impl CliAdapter for Pi {
             .map(|id| vec!["--session".into(), id.into()])
             .unwrap_or_default())
     }
-    fn program_resume_parser(&self) -> Option<fn(&[String]) -> Option<String>> {
+    fn program_resume_parser(&self) -> Option<super::ProgramResumeParser> {
         Some(|argv| {
             let [program, flag, id] = argv else { return None };
             // Pi can also report a custom session directory or restrictions.

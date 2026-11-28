@@ -6,11 +6,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use base64::{engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE_NO_PAD}, Engine as _};
 use sha2::{Digest, Sha256};
+use crate::adapters::ProgramResumeParser;
 
 pub(crate) const ENV: &str = "OSC7577_TOKEN";
 const PREFIX: &[u8] = b"\x1b]7577;";
 const MAX_BODY: usize = 4096 - PREFIX.len() - 2;
-type ResumeParser = fn(&[String]) -> Option<String>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum Hint {
@@ -21,7 +21,7 @@ pub(crate) enum Hint {
 pub(crate) struct ProgramResume {
     token: String,
     directory: String,
-    parser: ResumeParser,
+    parser: ProgramResumeParser,
     owner: Option<(u32, u64)>,
     pending: Vec<u8>,
     pub(crate) checkpoint_ready: bool,
@@ -29,7 +29,7 @@ pub(crate) struct ProgramResume {
 }
 
 impl ProgramResume {
-    pub(crate) fn new(directory: String, parser: ResumeParser) -> Self {
+    pub(crate) fn new(directory: String, parser: ProgramResumeParser) -> Self {
         Self {
             token: URL_SAFE_NO_PAD.encode(rand::random::<[u8; 32]>()),
             directory,
