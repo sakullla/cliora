@@ -1,4 +1,5 @@
 import type { TerminalSemantics } from '../../adapters/contract';
+import type { ProgramStatus } from './terminalProgramStatus';
 
 /**
  * What the user has to do next with a session, as opposed to whether its process runs.
@@ -30,6 +31,7 @@ export type TaskEvidence = {
   outputActive?: boolean;
   /** The adapter recognized a resting screen (its composer at a prompt): it is not working. */
   resting?: boolean;
+  program?: ProgramStatus;
   /** The user marked this round as something to review. */
   marked?: boolean;
   /** A returned review that a real Git re-read confirmed. */
@@ -55,10 +57,13 @@ export function taskStateFor(evidence: TaskEvidence): TaskState {
     return evidence.marked || evidence.verified ? 'readyReview' : 'ended';
   }
   if (evidence.attention || evidence.bell) return 'needsYou';
+  if (evidence.program?.state === 'blocked') return 'needsYou';
+  if (evidence.program?.state === 'error') return 'error';
+  const working = evidence.program ? evidence.program.state === 'working' : evidence.outputActive;
   // A mark or a verified result outranks an idle screen, but not a turn that is producing output:
   // resumed work invalidates the "round is ready" premise on its own.
-  if ((evidence.marked || evidence.verified) && !evidence.outputActive) return 'readyReview';
-  if (evidence.outputActive) return 'working';
+  if ((evidence.marked || evidence.verified) && !working) return 'readyReview';
+  if (working) return 'working';
   return 'unknown';
 }
 
@@ -79,6 +84,12 @@ export function taskBucketFor(state: TaskState, evidence: Pick<TaskEvidence, 'un
 export function taskStateLabelKey(state: TaskState, evidence: TaskEvidence): string {
   if (state === 'needsYou') {
     if (evidence.bell && !evidence.attention) return 'sessions.bellBadge';
+    if (!evidence.attention && evidence.program?.state === 'blocked') {
+      if (evidence.program.kind === 'permission') return 'sessions.taskNeedsApproval';
+      if (evidence.program.kind === 'question') return 'sessions.taskNeedsAnswer';
+      if (evidence.program.kind === 'auth') return 'sessions.acpCardAuth';
+      return 'sessions.stateIdle';
+    }
     return evidence.attention === 'approval' ? 'sessions.taskNeedsApproval' : 'sessions.taskNeedsAnswer';
   }
   if (state === 'readyReview') return 'sessions.taskReadyReview';

@@ -13,6 +13,7 @@ use tauri::{AppHandle, Emitter};
 
 use crate::adapters::LaunchMode;
 use crate::launch::{LaunchPlan, LaunchResult, TerminalId};
+use crate::terminal_program_resume::{self, ProgramResume};
 use crate::terminal_replay::ReplayBuffer;
 
 const REPLAY_LIMIT: usize = 256 * 1024;
@@ -488,6 +489,7 @@ struct Session {
     directory: Mutex<String>,
     paste_files: Mutex<Vec<tempfile::TempDir>>,
     secret_session: Mutex<Option<crate::secrets::session::LocalSession>>,
+    program_resume: Option<Mutex<ProgramResume>>,
     mode: LaunchMode,
     running: AtomicBool,
     exit_code: Mutex<Option<i32>>,
@@ -546,6 +548,17 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         command.env("TERM", "xterm-256color");
     }
     apply_environment(&mut command, &plan, credential);
+    command.env_remove(terminal_program_resume::ENV);
+    let program_resume = if remote {
+        None
+    } else {
+        crate::adapters::Registry::builtins().get(&plan.tool_id)
+            .and_then(|adapter| adapter.program_resume_parser())
+            .map(|parser| ProgramResume::new(directory.clone(), parser))
+    };
+    if let Some(resume) = &program_resume {
+        command.env(terminal_program_resume::ENV, resume.token());
+    }
     let secret_session = if remote {
         command.env_remove(crate::secrets::session::ENV);
         None
@@ -620,6 +633,7 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         killer: Mutex::new(child.clone_killer()),
         child: Mutex::new(child),
         replay: Mutex::new(ReplayBuffer::new(REPLAY_LIMIT)),
+        program_resume: program_resume.map(Mutex::new),
         remote,
         executable: program,
         remote_session_id: plan.remote_session_id.clone(),
@@ -972,6 +986,7 @@ pub fn reattach(id: &str, requested_size: Option<(u16, u16)>) -> Result<(), Stri
         command.env(key, value);
     }
     command.env_remove(crate::secrets::session::ENV);
+    command.env_remove(terminal_program_resume::ENV);
     let mut child = pair.slave.spawn_command(command).map_err(|error| format!("无法重新附着远程会话：{error}"))?;
     let reader = pair.master.try_clone_reader().map_err(|error| { let _ = child.kill(); format!("无法读取重新附着输出：{error}") })?;
     let writer = pair.master.take_writer().map_err(|error| { let _ = child.kill(); format!("无法写入重新附着会话：{error}") })?;
@@ -1005,6 +1020,18 @@ pub fn shutdown() {
     for session in taken {
         end_child(&session);
     }
+}
+
+pub(crate) fn enable_program_resume_checkpoint(db: &crate::database::Database, id: &str) -> Result<(), String> {
+    let session = lookup(id)?;
+    if let Some(resume) = &session.program_resume {
+        let mut resume = resume.lock().map_err(|_| "会话恢复状态不可用")?;
+        resume.checkpoint_ready = true;
+        if let Some(hint) = &resume.hint {
+            crate::workbench_restore::record_program_resume(db, id, hint)?;
+        }
+    }
+    Ok(())
 }
 
 fn sessions() -> std::sync::MutexGuard<'static, HashMap<String, Arc<Session>>> {
@@ -1173,6 +1200,14 @@ fn read_output(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generati
             Ok(size) => {
                 if session.transport_generation.load(Ordering::SeqCst) != generation { return; }
                 if !session.remote {
+                    if let Some(resume) = &session.program_resume {
+                        let mut resume = resume.lock().unwrap_or_else(|error| error.into_inner());
+                        if resume.feed(&buffer[..size]) && resume.checkpoint_ready {
+                            if let (Some(app), Some(hint)) = (APP.get(), &resume.hint) {
+                                let _ = crate::commands::record_terminal_resume(app, &session.id, hint);
+                            }
+                        }
+                    }
                     forward_output(&session.id, buffer[..size].to_vec());
                     continue;
                 }
@@ -1205,6 +1240,9 @@ fn read_output(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generati
             consume_remote_absence(&session);
         }
     }
+    // The attach script and SSH return transport statuses. A confirmed remote
+    // end only proves that the mux no longer holds the CLI.
+    let code = if session.remote && session.connection.load(Ordering::SeqCst) == REMOTE_ENDED { None } else { code };
     session.end_secret_access();
     session.running.store(false, Ordering::SeqCst);
     if let Ok(mut exit_code) = session.exit_code.lock() {

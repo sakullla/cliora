@@ -5055,6 +5055,28 @@ async function paletteHex(page: Page, sequence: string, marker: string): Promise
 }
 
 test.describe('terminal command phases, progress and colours', () => {
+  test('OSC 7501 reuses the task status in the stage and rail', async ({ page }) => {
+    await openWorkbench(page);
+    const stage = page.getByRole('region', { name: '当前会话' });
+    const badge = stage.locator('header [data-state]').first();
+    const badgeLabel = badge.locator('[class*="statusLabel"] > span:first-child');
+    const meta = page.locator('[data-session-id="s1"]').first().locator('[data-task]');
+    await resetWrites(page);
+    await sendPtyText(page, '\x1b]7501;?\x07');
+    await expect.poll(() => writes(page)).toContain('\x1b]7501;?\x1b\\');
+    await sendPtyText(page, '\x1b]7501;state=working:id=task:progress=35\x1b\\');
+    await expect(badgeLabel).toHaveText('正在输出');
+    await expect(badge).toHaveAttribute('title', /35%/);
+    await expect(meta).toHaveAttribute('data-task', 'working');
+    await sendPtyText(page, '\x1b]7501;state=blocked:kind=permission:id=task/input\x07');
+    await expect(badgeLabel).toHaveText('等待批准');
+    await expect(meta).toHaveAttribute('data-task', 'needsYou');
+    await expect(badge).not.toHaveAttribute('data-command', /./);
+    await sendPtyText(page, '\x1b]7501;state=clear:id=task\x07\x1b]7501;state=idle\x07');
+    await expect(badgeLabel).toHaveText('等待输入');
+    await expect(meta).toHaveAttribute('data-task', 'unknown');
+  });
+
   test('OSC 133 fills the status slot with a failed command without changing the task state', async ({ page }) => {
     await openWorkbench(page);
     const stage = page.getByRole('region', { name: '当前会话' });

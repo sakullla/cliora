@@ -151,6 +151,12 @@ fn snapshot_with_loader(registry: &Registry, target: &RemoteTarget, refresh: boo
     Ok((details, failures))
 }
 
+pub(crate) fn resume_sessions(adapter: &dyn CliAdapter, target: &RemoteTarget) -> Result<Vec<HistorySession>, String> {
+    let snapshot = fetch_source(adapter, target)?;
+    if let Some(warning) = snapshot.warning { return Err(warning); }
+    Ok(snapshot.details.iter().map(|detail| detail.session.clone()).collect())
+}
+
 fn fetch_source(adapter: &dyn CliAdapter, target: &RemoteTarget) -> Result<SourceSnapshot, String> {
     let layout = adapter.remote_history_layout().ok_or("未声明远程历史来源")?;
     let previous = crate::remote::read_cache::previous_shared::<SourceSnapshot>(target, &format!("history:{}", adapter.id()));

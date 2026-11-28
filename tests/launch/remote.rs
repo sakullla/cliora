@@ -186,6 +186,7 @@ tmux() {{
                     esac ;;
                 # Chrome options are session-scoped and best effort: a refusal never blocks attach.
                 status) [ "$4" = off ] || return 92; printf 'STATUS:off\n'; [ "$scenario" != chrome_refused ] ;;
+                destroy-unattached) [ "$4" = off ] || return 92; printf 'PERSIST:off\n' ;;
                 set-titles) [ "$4" = on ] || return 92; printf 'TITLES:on\n'; [ "$scenario" != chrome_refused ] ;;
                 set-titles-string) printf 'TITLE_FORMAT:%s\n' "$4"; [ "$scenario" != chrome_refused ] ;;
                 *) return 92 ;;
@@ -699,6 +700,37 @@ fn remote_restore_requires_exact_indexed_identity_and_never_falls_back_to_new() 
 }
 
 #[test]
+fn remote_resume_history_matches_directory_and_launch_window_without_guessing() {
+    let origin = RemoteSessionIndexEntry {
+        remote_session_id: "cliora-origin".into(), project_id: "project".into(),
+        target_id: "host".into(), tool_id: "antigravity".into(), directory: "/srv/project".into(),
+        mode: LaunchMode::Normal, started_at: 20_000, last_seen_at: 20_000, native_id: None,
+    };
+    let sibling = RemoteSessionIndexEntry {
+        remote_session_id: "cliora-sibling".into(), started_at: 40_000, ..origin.clone()
+    };
+    let record = |id: &str, cwd: &str, at| crate::history::HistorySession {
+        id: id.into(), native_id: Some(id.into()), tool_id: origin.tool_id.clone(),
+        cwd: Some(cwd.into()), title: String::new(), model: None, project_id: None,
+        started_at: Some(at), updated_at: Some(at), favorite: false, partial: false,
+        stale: false, message_count: 1, usage_count: 0,
+    };
+    let original = record("native-original", "/srv/project", 22_000);
+    let mut history = vec![
+        record("native-before", "/srv/project", 15_000),
+        record("native-sibling", "/srv/project", 43_000),
+        record("native-other-directory", "/srv/Project", 23_000),
+        original.clone(),
+    ];
+    let index = [origin.clone(), sibling];
+    assert_eq!(remote_resume_identity(&origin, &index, &history, 60_000).unwrap(), "native-original");
+    history.push(record("native-same-window", "/srv/project", 23_000));
+    assert!(remote_resume_identity(&origin, &index, &history, 60_000).is_err());
+    let exact = RemoteSessionIndexEntry { native_id: original.native_id, ..origin };
+    assert_eq!(remote_resume_identity(&exact, &index, &history, 60_000).unwrap(), "native-original");
+}
+
+#[test]
 fn same_directory_index_survives_concurrent_updates_reopen_and_single_identity_delete() {
     let (directory, db, project) = independent_fixture();
     let db = std::sync::Arc::new(db);
@@ -729,7 +761,7 @@ fn version_28_migration_preserves_same_directory_legacy_sessions_and_deduplicate
     let make = |id: &str, seen| RemoteSessionIndexEntry {
         remote_session_id: id.into(), project_id: project.id.clone(), target_id: project.target_id.clone(),
         tool_id: "codex".into(), directory: project.path.clone(), mode: LaunchMode::Normal,
-        started_at: 1, last_seen_at: seen,
+        started_at: 1, last_seen_at: seen, native_id: None,
     };
     let legacy = serde_json::to_string(&vec![make("cliora-a", 10), make("cliora-b", 20), make("cliora-c", 30), make("cliora-a", 40)]).unwrap();
     db.with_connection(|conn| {

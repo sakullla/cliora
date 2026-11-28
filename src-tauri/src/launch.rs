@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::Engine;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::database::Database;
 use crate::native::adapter::{self, Scope};
@@ -173,6 +174,7 @@ struct DefaultLaunchModes {
 pub enum RemoteLaunchIntent {
     New,
     Reattach { #[serde(rename = "remoteSessionId")] remote_session_id: String },
+    Resume { #[serde(rename = "remoteSessionId")] remote_session_id: String },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -403,6 +405,8 @@ pub struct RemoteSessionIndexEntry {
     pub mode: LaunchMode,
     pub started_at: u64,
     pub last_seen_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_id: Option<String>,
 }
 
 const REMOTE_REATTACH_PREFIX: &str = "__remote_reattach__:";
@@ -451,6 +455,17 @@ pub fn remember_remote_session(
     mode: LaunchMode,
     remote_session_id: &str,
 ) -> Result<(), String> {
+    record_remote_session(db, project_id, tool_id, mode, remote_session_id, None)
+}
+
+pub(crate) fn record_remote_session(
+    db: &Database,
+    project_id: &str,
+    tool_id: &str,
+    mode: LaunchMode,
+    remote_session_id: &str,
+    resumed: Option<(&str, &Path)>,
+) -> Result<(), String> {
     let project_key = project_id.strip_prefix("remote:").unwrap_or(project_id);
     let project = crate::remote::list_projects(db, None).map_err(|error| error.to_string())?.into_iter().find(|item| item.id == project_key)
         .ok_or_else(|| "远程项目不存在".to_owned())?;
@@ -468,7 +483,12 @@ pub fn remember_remote_session(
             }
             entry
         } else {
-            RemoteSessionIndexEntry { remote_session_id: remote_session_id.to_owned(), project_id: project_key.to_owned(), target_id: project.target_id, tool_id: tool_id.to_owned(), directory: project.path, mode, started_at: now, last_seen_at: now }
+            RemoteSessionIndexEntry {
+                remote_session_id: remote_session_id.to_owned(), project_id: project_key.to_owned(),
+                target_id: project.target_id, tool_id: tool_id.to_owned(),
+                directory: resumed.map(|(_, path)| path.to_string_lossy().into_owned()).unwrap_or(project.path),
+                mode, started_at: now, last_seen_at: now, native_id: resumed.map(|(id, _)| id.to_owned()),
+            }
         };
         entry.last_seen_at = now;
         let value = serde_json::to_string(&entry).map_err(|error| error.to_string())?;
@@ -600,7 +620,7 @@ pub(crate) fn remote_reattach_command(session: &str) -> String {
     let ended_signal = remote_state_signal(session, "ended");
     let title_q = remote_shell_quote(REMOTE_TMUX_TITLE_FORMAT);
     format!(
-        "{REMOTE_TERMINAL_ENV}; {}; cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {}; exit 44; elif [ \"$cliora_status\" -ne 0 ]; then exit 46; fi; if [ \"$cliora_mux\" = tmux ]; then tmux -u set-option -t {pane_target_q} mouse on || {{ cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {ended_signal}; exit 44; fi; echo 'Cliora could not enable remote session history scrolling' >&2; exit 46; }}; tmux -u set-option -t {pane_target_q} status off 2>/dev/null || :; tmux -u set-option -t {pane_target_q} set-titles on 2>/dev/null || :; tmux -u set-option -t {pane_target_q} set-titles-string {title_q} 2>/dev/null || :; cliora_escape=$(tmux -u show-options -sv escape-time 2>/dev/null) || cliora_escape=; case \"$cliora_escape\" in ''|*[!0-9]*) ;; *) if [ \"$cliora_escape\" -lt {REMOTE_TMUX_ESCAPE_TIME_MS} ]; then tmux -u set-option -s escape-time {REMOTE_TMUX_ESCAPE_TIME_MS} 2>/dev/null || :; fi ;; esac; fi; {}; if [ \"$cliora_mux\" = tmux ]; then tmux -u attach-session -t {session_target_q}; else screen -U -r {session_q}; fi; cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {}; elif [ \"$cliora_status\" -eq 0 ]; then {}; else exit 46; fi",
+        "{REMOTE_TERMINAL_ENV}; {}; cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {}; exit 44; elif [ \"$cliora_status\" -ne 0 ]; then exit 46; fi; if [ \"$cliora_mux\" = tmux ]; then tmux -u set-option -t {pane_target_q} mouse on || {{ cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {ended_signal}; exit 44; fi; echo 'Cliora could not enable remote session history scrolling' >&2; exit 46; }}; tmux -u set-option -t {pane_target_q} status off 2>/dev/null || :; tmux -u set-option -t {pane_target_q} destroy-unattached off 2>/dev/null || :; tmux -u set-window-option -t {pane_target_q} allow-passthrough on 2>/dev/null || :; tmux -u set-option -t {pane_target_q} set-titles on 2>/dev/null || :; tmux -u set-option -t {pane_target_q} set-titles-string {title_q} 2>/dev/null || :; cliora_escape=$(tmux -u show-options -sv escape-time 2>/dev/null) || cliora_escape=; case \"$cliora_escape\" in ''|*[!0-9]*) ;; *) if [ \"$cliora_escape\" -lt {REMOTE_TMUX_ESCAPE_TIME_MS} ]; then tmux -u set-option -s escape-time {REMOTE_TMUX_ESCAPE_TIME_MS} 2>/dev/null || :; fi ;; esac; fi; {}; if [ \"$cliora_mux\" = tmux ]; then tmux -u attach-session -t {session_target_q}; else screen -U -r {session_q}; fi; cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {}; elif [ \"$cliora_status\" -eq 0 ]; then {}; else exit 46; fi",
         remote_mux_probe(session), remote_state_signal(session, "ended"), remote_state_signal(session, "ready"),
         remote_state_signal(session, "ended"), remote_state_signal(session, "disconnected")
     )
@@ -665,6 +685,66 @@ impl LaunchPlanError {
     }
 }
 
+fn remote_resume_identity(
+    origin: &RemoteSessionIndexEntry,
+    index: &[RemoteSessionIndexEntry],
+    history: &[crate::history::HistorySession],
+    now: u64,
+) -> Result<String, String> {
+    let same_context = |entry: &&RemoteSessionIndexEntry| {
+        entry.target_id == origin.target_id && entry.tool_id == origin.tool_id
+            && entry.directory.trim_end_matches('/') == origin.directory.trim_end_matches('/')
+            && entry.remote_session_id != origin.remote_session_id
+    };
+    let peers: Vec<_> = index.iter().filter(same_context).collect();
+    let earliest = origin.started_at.saturating_sub(2000);
+    let until = peers.iter().filter(|entry| entry.started_at > origin.started_at)
+        .map(|entry| entry.started_at.saturating_sub(2001)).min().unwrap_or(now).min(now);
+    if origin.native_id.is_none() && peers.iter().any(|entry| {
+        entry.native_id.is_none() && entry.started_at.abs_diff(origin.started_at) <= 2000
+    }) {
+        return Err("同一目录同时启动了多个远程会话，无法确认原对话；请在 CLI 的历史中选择".into());
+    }
+    let mut matches = history.iter().filter_map(|row| {
+        let id = row.native_id.as_deref().filter(|id| crate::history::valid_native_id(id))?;
+        if row.tool_id != origin.tool_id || row.cwd.as_deref()?.trim_end_matches('/') != origin.directory.trim_end_matches('/') {
+            return None;
+        }
+        if let Some(known) = origin.native_id.as_deref() {
+            return (known == id).then_some(id);
+        }
+        if peers.iter().any(|entry| entry.native_id.as_deref() == Some(id)) { return None; }
+        let at = u64::try_from(row.started_at?).ok()?;
+        (earliest <= at && at <= until).then_some(id)
+    });
+    match (matches.next(), matches.next()) {
+        (Some(id), None) => Ok(id.to_owned()),
+        (None, _) => Err("远程工具尚未找到此终端的原生会话记录，可重试或在 CLI 的历史中查找".into()),
+        _ => Err("找到多条可能的远程会话，请在 CLI 的历史中选择原对话".into()),
+    }
+}
+
+fn resolve_remote_resume(
+    adapter: &dyn crate::adapters::CliAdapter,
+    target: &crate::remote::RemoteTarget,
+    origin: &RemoteSessionIndexEntry,
+    index: &[RemoteSessionIndexEntry],
+) -> Result<String, String> {
+    if crate::twiglane::remote_review::windows_path(&origin.directory) || adapter.remote_history_layout().is_none() {
+        return Err("此远程环境没有可用的原生会话读取方式".into());
+    }
+    let verify = format!("{}; cliora_probe; printf '%s\\n' \"$?\"", remote_mux_probe(&origin.remote_session_id));
+    let probe = crate::remote::run_command(target, &verify).map_err(|error| error.to_string())?;
+    match probe.stdout.trim() {
+        "0" => return Err("原远程进程仍在运行，请重新连接".into()),
+        "1" => {}
+        _ => return Err("无法确认原远程进程已经结束，请检查连接后重试".into()),
+    }
+    let history = crate::history::remote_native::resume_sessions(adapter, target)?;
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_millis() as u64).unwrap_or_default();
+    remote_resume_identity(origin, index, &history, now)
+}
+
 fn remote_launch_plan(
     db: &Database,
     registry: &Registry,
@@ -696,8 +776,9 @@ fn remote_launch_plan(
     let adapter = registry
         .get(&request.tool_id)
         .ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, "未注册的 CLI 不能启动".into()))?;
-    let reattach = request.session_id.is_some() || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. }));
-    let interaction = if reattach { InteractionMode::Terminal } else if let Some(mode) = request.interaction {
+    let resume = matches!(request.remote_intent, Some(RemoteLaunchIntent::Resume { .. }));
+    let recover = request.session_id.is_some() || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. } | RemoteLaunchIntent::Resume { .. }));
+    let interaction = if recover { InteractionMode::Terminal } else if let Some(mode) = request.interaction {
         mode
     } else {
         interaction_preference(db).map_err(|e| LaunchPlanError::new(LaunchStage::Tool, e))?.0
@@ -705,10 +786,7 @@ fn remote_launch_plan(
     if interaction == InteractionMode::Acp {
         return remote_acp_plan(adapter, &target, &project.path, request).map(Some);
     }
-    let mut launch_args = match login {
-        Some(args) => args,
-        None => adapter.launch_args(None, request.mode).map_err(|e| LaunchPlanError::new(LaunchStage::Tool, e))?,
-    };
+    let mut agent_args = Vec::new();
     // An agent selection only applies to a brand-new remote session; the
     // remote host runs the verified native line directly, so the selection
     // uses the adapter's flag without a local version probe.
@@ -716,15 +794,13 @@ fn remote_launch_plan(
         if agent.trim().is_empty() || agent.len() > 200 || agent.chars().any(char::is_control) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "Agent 名称无效".into()));
         }
-        if request.session_id.is_some()
-            || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. }))
-        {
+        if recover {
             return Err(LaunchPlanError::new(
                 LaunchStage::Tool,
                 "恢复远程会话不能同时选择 Agent".into(),
             ));
         }
-        launch_args.extend(
+        agent_args.extend(
             adapter
                 .launch_agent_args(Some(agent))
                 .map_err(|error| LaunchPlanError::new(LaunchStage::Tool, error))?,
@@ -749,27 +825,49 @@ fn remote_launch_plan(
     };
     let requested_session = match (&request.remote_intent, legacy_session) {
         (Some(RemoteLaunchIntent::New), Some(_)) => return Err(LaunchPlanError::new(LaunchStage::Tool, "新建不能同时恢复远程会话".into())),
-        (Some(RemoteLaunchIntent::Reattach { remote_session_id }), legacy) => {
+        (Some(RemoteLaunchIntent::Reattach { remote_session_id } | RemoteLaunchIntent::Resume { remote_session_id }), legacy) => {
             if legacy.is_some_and(|id| id != remote_session_id) || request.resume_latest || request.initial_prompt.as_deref().is_some_and(|value| !value.trim().is_empty()) {
                 return Err(LaunchPlanError::new(LaunchStage::Tool, "恢复会话不能混用其它启动参数".into()));
+            }
+            if resume && (legacy.is_some() || login.is_some() || request.session_options.is_some() || request.interaction == Some(InteractionMode::Acp)) {
+                return Err(LaunchPlanError::new(LaunchStage::Tool, "恢复原生会话不能混用其它启动参数".into()));
             }
             Some(remote_session_id.as_str())
         }
         (_, legacy) => legacy,
     };
-    let (session, session_directory, session_mode) = if let Some(id) = requested_session {
+    let new_session = || remote_session_name(project_key, Some(&uuid::Uuid::new_v4().simple().to_string()));
+    let (session, session_directory, session_mode, native_id) = if let Some(id) = requested_session {
         if !id.starts_with("cliora-") || id.len() > 200 || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "远程会话身份无效".into()));
         }
-        let indexed = read_remote_session_index(db)
-            .map_err(|error| LaunchPlanError::new(LaunchStage::Tool, error))?
-            .into_iter().find(|item| item.target_id == target.id && item.remote_session_id == id
+        let index = read_remote_session_index(db)
+            .map_err(|error| LaunchPlanError::new(LaunchStage::Tool, error))?;
+        let indexed = index.iter().find(|item| item.target_id == target.id && item.remote_session_id == id
                 && item.project_id == project_key && item.tool_id == request.tool_id)
             .ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, "所选远程会话不存在或不属于当前主机、项目和工具".into()))?;
-        (indexed.remote_session_id, indexed.directory, indexed.mode)
+        let native_id = if resume {
+            Some(resolve_remote_resume(adapter, &target, indexed, &index)
+                .map_err(|error| LaunchPlanError::new(LaunchStage::Tool, error))?)
+        } else { None };
+        // Repeated recovery attempts for one origin contend for the same mux
+        // name. The mux creates it atomically, so two calls cannot spawn twins.
+        let session = if resume {
+            let digest = format!("{:x}", Sha256::digest(id));
+            remote_session_name(project_key, Some(&digest[..32]))
+        } else { indexed.remote_session_id.clone() };
+        (session, indexed.directory.clone(), indexed.mode, native_id)
     } else {
-        (remote_session_name(project_key, Some(&uuid::Uuid::new_v4().simple().to_string())), path.to_owned(), request.mode)
+        (new_session(), path.to_owned(), request.mode, None)
     };
+    let mut launch_args = if recover && !resume {
+        Vec::new()
+    } else if let Some(args) = login {
+        args
+    } else {
+        adapter.launch_args(native_id.as_deref(), session_mode).map_err(|e| LaunchPlanError::new(LaunchStage::Tool, e))?
+    };
+    launch_args.extend(agent_args);
     if let Some(prompt) = request.initial_prompt.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
         launch_args.push(prompt.to_owned());
     }
@@ -782,19 +880,20 @@ fn remote_launch_plan(
             &session_directory, adapter.command(), &launch_args, &session,
             adapter.remote_launch_environment(request.mode),
         ).map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message.into()))?
-    } else if requested_session.is_some() {
+    } else if recover && !resume {
         remote_reattach_command(&session)
     } else {
-        remote_persistent_command(path, adapter.command(), &launch_args, &session, adapter.remote_launch_environment(request.mode))
+        remote_persistent_command(&session_directory, adapter.command(), &launch_args, &session, adapter.remote_launch_environment(session_mode))
     };
     let mut remote_end_args = args.clone();
     remote_end_args[0] = "-T".into();
     remote_end_args.push(remote_end_command(&session));
     args.push(remote_command);
-    let terminal = session_terminal(db)
-        .map_err(|error| LaunchPlanError::new(LaunchStage::Terminal, error))?;
+    let terminal = if recover { TerminalId::Workbench } else {
+        session_terminal(db).map_err(|error| LaunchPlanError::new(LaunchStage::Terminal, error))?
+    };
     Ok(Some(LaunchPlan {
-        resume_native_id: None,
+        resume_native_id: native_id,
         interaction: InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
@@ -1508,7 +1607,7 @@ pub fn plan_envelope_with_progress(
             || request.session_id.is_some() || request.resume_latest || request.agent.is_some()
             || request.session_options.is_some() || request.initial_prompt.is_some() || resume.is_some()
             || envelope.worktree_intent != WorktreeIntent::Given
-            || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. })) {
+            || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. } | RemoteLaunchIntent::Resume { .. })) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "登录需要在原目录新开普通终端".into()));
         }
         let adapter = registry.get(&request.tool_id).ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, "未注册的 CLI".into()))?;
@@ -2762,7 +2861,7 @@ pub(crate) fn spawn_with_baseline(db: &Database, plan: LaunchPlan, restored: Opt
     }
     if plan.terminal == TerminalId::Workbench {
         let saved = crate::workbench_restore::from_plan(&plan);
-        let result = match restored {
+        let mut result = match restored {
             Some(baseline) => crate::session_host::start_with_baseline(plan, credential.as_ref(), Some(baseline))?,
             None => crate::session_host::start(plan, credential.as_ref())?,
         };
@@ -2771,6 +2870,9 @@ pub(crate) fn spawn_with_baseline(db: &Database, plan: LaunchPlan, restored: Opt
             if let Err(error) = crate::workbench_restore::save(db, &saved) {
                 let _ = crate::session_host::close(id);
                 return Err(format!("无法保存会话恢复记录：{error}"));
+            }
+            if let Err(error) = crate::session_host::enable_program_resume_checkpoint(db, id) {
+                result.warnings.push(format!("终端已启动，但更新原生会话身份失败：{error}"));
             }
         }
         return Ok(result);

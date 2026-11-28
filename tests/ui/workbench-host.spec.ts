@@ -395,8 +395,9 @@ async function installIndependentSessions(page: Page, options: { indexed?: boole
     const listens: Record<string, number> = {};
     let releaseList = () => {};
     const listReady = new Promise<void>(resolve => { releaseList = resolve; });
-    const updateState = (patch: Record<string, unknown>, publish = true) => {
-      const session = sessions[0];
+    const updateState = (patch: Record<string, unknown>, publish = true, id = sessions[0]?.id) => {
+      const session = sessions.find(item => item.id === id);
+      if (!session) return;
       Object.assign(session, patch, { stateRevision: session.stateRevision + 1 });
       if (publish) handlers[listens['cliora:session-state']]?.({ payload: { ...session } });
     };
@@ -666,6 +667,26 @@ test('remote readiness, disconnect, unknown and remote end stay distinct from CL
   await state({ running: false, connectionState: 'remote_ended', reattachable: false, exitCode: 44 });
   await expect(stage).toContainText('SSH · 远端已结束');
   await expect(stage.getByRole('button', { name: '继续会话', exact: true })).toHaveCount(0);
+});
+
+test('restarting an ended remote terminal asks for native history and retains the old terminal until reconnected', async ({ page }) => {
+  await installIndependentSessions(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await expect(stage).toContainText('SSH · 连接中');
+  const state = (patch: Record<string, unknown>, id: string) => page.evaluate(({ patch, id }) =>
+    (window as unknown as { __remoteState: (patch: Record<string, unknown>, publish: boolean, id: string) => void }).__remoteState(patch, true, id), { patch, id });
+  await state({ running: false, connectionState: 'remote_ended', exitCode: null }, 'original-a');
+  await stage.getByRole('button', { name: '重新启动', exact: true }).click();
+  await expect.poll(() => independentRequests(page)).toHaveLength(1);
+  expect((await independentRequests(page))[0].remoteIntent).toEqual({ kind: 'resume', remoteSessionId: 'cliora-original-a' });
+  const original = page.locator('[role="tab"][data-session-id="original-a"]');
+  await expect(original).toBeVisible();
+  await expect(page.locator('[role="tab"][data-session-id="new-1"]')).toBeVisible();
+  await state({ connectionState: 'connected' }, 'new-1');
+  await expect(original).toHaveCount(0);
+  await expect(stage).toContainText('SSH · 已连接');
 });
 
 test('an unconfirmed remote end preserves its tab, terminal and recovery action', async ({ page }) => {

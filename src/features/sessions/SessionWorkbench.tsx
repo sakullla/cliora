@@ -491,6 +491,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const liveSessionIds = useRef(new Set<string>());
   // A list read started before a close/restore may still contain a retired id.
   const retiredSessionIds = useRef(new Set<string>());
+  const remoteReplacements = useRef(new Map<string, string>());
   function applyListedSessions(listed: WorkbenchSession[]) {
     listed = listed.filter((item) => !retiredSessionIds.current.has(item.id));
     const known = new Set(listed.map((item) => item.id));
@@ -566,7 +567,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     selectedByTarget.current.set(targetId, id);
     if (selectedByTarget.current.size > 64) selectedByTarget.current.delete(selectedByTarget.current.keys().next().value!);
     try {
-      localStorage.setItem(`cliora:workbench-selected:${encodeURIComponent(targetId)}`, id);
+      const remoteId = targetId === 'local' ? undefined : allSessionsRef.current.find((session) => session.id === id)?.remoteSessionId;
+      localStorage.setItem(`cliora:workbench-selected:${encodeURIComponent(targetId)}`, remoteId ? `remote:${remoteId}` : id);
       // Keep the legacy local restore preference; a remote selection must not replace it.
       if (targetId === 'local') localStorage.setItem('cliora:workbench-selected', id);
     } catch { /* Host switching still remembers the selection without storage. */ }
@@ -741,7 +743,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
       if (current && pendingSelectionId.current === current) return current;
       const remembered = selectedByTarget.current.get(activeTargetId) ?? readStoredSelection(activeTargetId);
-      if (remembered && scopedSessions.some((item) => item.id === remembered)) return remembered;
+      const restored = remembered && scopedSessions.find((item) => item.id === remembered
+        || (item.remoteSessionId && `remote:${item.remoteSessionId}` === remembered));
+      if (restored) return restored.id;
       return scopedSessions.find((item) => item.running)?.id ?? scopedSessions[0]?.id ?? null;
     });
     setSplit((current) => current && current.every((id) => scopedSessions.some((item) => item.id === id)) ? current : null);
@@ -1767,6 +1771,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     let alive = true;
     const stops: Array<() => void> = [];
     const push = (sessionId: string, chunk: OutputChunk) => {
+      if (retiredSessionIds.current.has(sessionId)) return;
       const write = writers.current.get(sessionId);
       if (write) write(chunk);
       else pending.current.push(sessionId, chunk);
@@ -1777,6 +1782,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void listen<WorkbenchSession>('cliora:session-state', (event) => {
       if (!alive) return;
       const next = event.payload;
+      if (retiredSessionIds.current.has(next.id)) return;
       const known = sessionStateUpdates.current.get(next.id);
       if (known && (known.stateRevision ?? 0) > (next.stateRevision ?? 0)) return;
       sessionStateUpdates.current.set(next.id, next);
@@ -1788,10 +1794,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (oldest === undefined) break;
         sessionStateUpdates.current.delete(oldest);
       }
-      setSessions((current) => current.map((item) => item.id === next.id && (item.stateRevision ?? 0) <= (next.stateRevision ?? 0) ? { ...item, ...next } : item));
+      setSessions((current) => {
+        const index = current.findIndex((item) => item.id === next.id);
+        if (index < 0 || (current[index].stateRevision ?? 0) > (next.stateRevision ?? 0)) return current;
+        const updated = [...current];
+        updated[index] = { ...updated[index], ...next };
+        return updated;
+      });
     }).then((stop) => { if (alive) stops.push(stop); else stop(); }).catch(() => {});
     void listen<WorkbenchExit>('cliora:session-exit', (event) => {
-      if (!alive) return;
+      if (!alive || retiredSessionIds.current.has(event.payload.sessionId)) return;
       if (soundEnabledRef.current) playWorkbenchChime('exit');
       setActiveOutputIds((current) => {
         if (!current.has(event.payload.sessionId)) return current;
@@ -1854,10 +1866,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void native.listWorktreeLedger().then((rows) => {
       if (alive) setLedger(Array.isArray(rows) ? rows : []);
     }).catch(() => {});
-    const listedRemoteProjects = remoteSshEnabled ? native.listRemoteProjects().catch(() => [] as RemoteProject[]) : Promise.resolve([] as RemoteProject[]);
+    const listedRemoteProjects = remoteSshEnabled ? native.listRemoteProjects().catch(() => null) : Promise.resolve([] as RemoteProject[]);
     const listedRemoteTargets = remoteSshEnabled ? native.listRemoteTargets().catch(() => null) : Promise.resolve([] as RemoteTarget[]);
     void listedRemoteProjects.then((listed) => {
-      if (alive) setRemoteProjects(Array.isArray(listed) ? listed : []);
+      if (alive && Array.isArray(listed)) setRemoteProjects(listed);
     });
     void listedRemoteTargets.then((listed) => {
       // Keep the shell's saved hosts until a real query finishes.
@@ -1867,31 +1879,30 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       listedSessions,
       listedRemoteProjects,
       listedRemoteTargets,
-      remoteSshEnabled ? native.listRemoteSessions().catch(() => []) : Promise.resolve([]),
+      remoteSshEnabled ? native.listRemoteSessions().catch(() => null) : Promise.resolve([]),
     ]).then(async ([, remoteProjects, remoteTargets, remoteSessions]) => {
-      if (!alive || !remoteSshEnabled || autoRemoteReattachAttempted.current) return;
+      if (!alive || !remoteSshEnabled || autoRemoteReattachAttempted.current
+        || !Array.isArray(remoteProjects) || !Array.isArray(remoteTargets) || !Array.isArray(remoteSessions)) return;
       // Discovery can finish after local restoration or a user launch. Compare
       // the index with a fresh, unscoped list instead of the startup snapshot.
       const latest = await native.listWorkbenchSessions();
       if (!alive || autoRemoteReattachAttempted.current) return;
       if (Array.isArray(latest)) {
         autoRemoteReattachAttempted.current = true;
-        const projectTargets = new Map((Array.isArray(remoteProjects) ? remoteProjects : []).map((item) => [`remote:${item.id}`, item.targetId]));
-        const validTargetIds = new Set((Array.isArray(remoteTargets) ? remoteTargets : []).filter((item) => item.enabled).map((item) => item.id));
+        const projectTargets = new Map(remoteProjects.map((item) => [`remote:${item.id}`, item.targetId]));
+        const validTargetIds = new Set(remoteTargets.filter((item) => item.enabled).map((item) => item.id));
         const identity = (targetId: string, remoteSessionId: string) => JSON.stringify([targetId, remoteSessionId]);
         const attached = new Set([...latest, ...allSessionsRef.current].flatMap((session) => {
           const targetId = session.projectId ? projectTargets.get(session.projectId) : undefined;
           return targetId && session.remoteSessionId ? [identity(targetId, session.remoteSessionId)] : [];
         }));
-        const indexed = Array.isArray(remoteSessions)
-          ? remoteSessions.filter((item) => {
+        const indexed = remoteSessions.filter((item) => {
             if (!item?.remoteSessionId || !item.projectId || !item.toolId || projectTargets.get(`remote:${item.projectId}`) !== item.targetId || !validTargetIds.has(item.targetId)) return false;
             const key = identity(item.targetId, item.remoteSessionId);
             if (attached.has(key)) return false;
             attached.add(key);
             return true;
-          })
-          : [];
+          });
         const requests = indexed.map((item) => native.launchCli({
           toolId: item.toolId,
           projectId: `remote:${item.projectId}`,
@@ -1903,7 +1914,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           resumeLatest: false,
           worktreeIntent: 'given',
         }));
-        if (requests.length) void Promise.allSettled(requests).then(() => native.listWorkbenchSessions()).then((sessions) => { if (alive && Array.isArray(sessions)) applyListedSessions(sessions); }).catch(() => {});
+        if (requests.length) void Promise.allSettled(requests).then((results) => {
+          const failure = results.find((result) => result.status === 'rejected');
+          if (failure) {
+            autoRemoteReattachAttempted.current = false;
+            if (alive) setActionError(formatFailure(failure.reason, t('sessions.reattachFailed'), t('sessions.reattachNext')));
+          }
+          return native.listWorkbenchSessions();
+        }).then((sessions) => { if (alive && Array.isArray(sessions)) applyListedSessions(sessions); }).catch(() => {});
       }
     }).catch(() => { /* Session list failures are reported by the attachment above. */ });
     return () => { alive = false; offLaunchSettings(); };
@@ -2110,6 +2128,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!session.running && remoteSessionMayExist(session)) return 'ended';
     if (!session.running) return session.exitCode != null && session.exitCode !== 0 ? 'error' : 'ended';
     if (attentionIds.has(session.id)) return 'bell';
+    const program = commandById.get(session.id)?.program;
+    if (program?.state === 'blocked') return program.kind === 'auth' ? 'warning' : 'bell';
+    if (program?.state === 'error') return 'error';
+    if (program) return program.state === 'working' ? 'live' : 'idle';
     if (activeOutputIds.has(session.id)) return 'live';
     return 'idle';
   }
@@ -2147,6 +2169,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       bell: attentionIds.has(session.id),
       outputActive: activeOutputIds.has(session.id),
       resting: semantics?.inputReady === true,
+      program: commandById.get(session.id)?.program,
       marked: arrangement.reviewMarks.includes(session.id),
       // A returned result counts only after a real Git re-read recorded its own key.
       verified: !!review && review.status === 'returned' && reviewEvidenceVerified(reviewResultKey(review), codeStatusReviews.get(session.id)),
@@ -2172,7 +2195,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function taskHintOf(session: WorkbenchSession): string | null {
     const evidence = taskEvidenceOf(session);
     const key = taskStateHintKey(taskStateFor(evidence), evidence);
-    return key ? t(key) : null;
+    const program = evidence.running ? evidence.program : undefined;
+    const progress = program?.progress;
+    return [key ? t(key) : '', program?.app, program?.message || program?.title,
+      progress !== undefined ? t('sessions.commandProgress', { percent: progress }) : ''].filter(Boolean).join(' · ') || null;
   }
   /**
    * What the terminal's own program reported, worded for the rail, the stage title and assistive
@@ -2185,6 +2211,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // An ended session keeps its last result but has no live program: no bar survives its process.
     // A remote transport that may still hold the session reports the connection, not a progress bar.
     if (!session.running && remoteSessionMayExist(session)) return null;
+    if (session.running && state.program) return null;
     const hint = commandHint(session.running ? state : { ...state, progress: null });
     return hint ? { tone: hint.tone, label: t(hint.key, hint.params), activityTone: commandActivityTone(hint.tone) } : null;
   }
@@ -2206,7 +2233,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function forgetSession(id: string) {
-    retiredSessionIds.current.add(id);
+    const retired = retiredSessionIds.current;
+    retired.delete(id);
+    retired.add(id);
+    if (retired.size > 512) retired.delete(retired.values().next().value!);
+    remoteReplacements.current.delete(id);
     pendingRestored.current.delete(id);
     liveSessionIds.current.delete(id);
     sessionStateUpdates.current.delete(id);
@@ -2218,6 +2249,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setScrolledIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
     setAttentionIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
     setSemanticsById((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
+    setCommandById((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     setArrangement((current) => (current.collapsed.includes(id) || current.reviewMarks.includes(id))
       ? { ...current, collapsed: current.collapsed.filter((item) => item !== id), reviewMarks: current.reviewMarks.filter((item) => item !== id) }
       : current);
@@ -2238,6 +2270,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     writers.current.delete(id);
     handles.current.delete(id);
   }
+
+  useEffect(() => {
+    for (const [replacementId, oldId] of remoteReplacements.current) {
+      const replacement = sessions.find((session) => session.id === replacementId);
+      if (!replacement || replacement.connectionState === 'connecting') continue;
+      remoteReplacements.current.delete(replacementId);
+      if (replacement.connectionState !== 'connected' || !replacement.running) continue;
+      void native.closeWorkbenchSession(oldId).then(() => {
+        forgetSession(oldId);
+        setSessions((current) => current.filter((session) => session.id !== oldId));
+      }).catch(() => {});
+    }
+  }, [sessions]);
 
   async function endSession(session: WorkbenchSession) {
     if (busy) return;
@@ -2974,6 +3019,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
       const intent = wantsNew && useWorkbench ? 'preference' : 'given';
       const taskLine = intent === 'preference' ? firstTaskLine(taskTitle(session)) : null;
+      const resumeRemoteId = replaceEnded && remote && session.connectionState === 'remote_ended' ? session.remoteSessionId : null;
       const result = await native.launchCli({
         toolId: session.toolId,
         projectId: session.projectId,
@@ -2981,12 +3027,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         mode: session.mode,
         directory: session.directory || null,
         worktreeIntent: intent,
+        ...(resumeRemoteId ? { remoteIntent: { kind: 'resume', remoteSessionId: resumeRemoteId } } : {}),
         ...(taskLine ? { taskText: taskLine } : {}),
       });
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
-        if (replaceEnded && !session.running) {
+        if (resumeRemoteId) remoteReplacements.current.set(opened, session.id);
+        if (replaceEnded && !session.running && !resumeRemoteId) {
           await native.closeWorkbenchSession(session.id).catch(() => {});
           forgetSession(session.id);
         }
@@ -4324,7 +4372,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const badgeLabel = shownCommand ? shownCommand.label : currentStateLabel;
           const badgeTone: SessionTone = shownCommand ? shownCommand.activityTone : tone;
           // The task state stays readable in the tooltip, so replacing the text never hides it.
-          const badgeTitle = shownCommand ? `${shownCommand.label} · ${currentStateLabel}` : currentStateLabel;
+          const programHint = current && commandById.get(current.id)?.program ? taskHintOf(current) : null;
+          const badgeTitle = [shownCommand?.label, currentStateLabel, programHint].filter(Boolean).join(' · ');
           // Only the common states reserve room: a chip that grows for a rare "needs you"
           // is clearer than one that is always as wide as its longest possible wording.
           const stateReserves = [

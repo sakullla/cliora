@@ -32,6 +32,8 @@ pub struct SavedSession {
     pub started_at: u64,
     pub stopped_at: Option<u64>,
     pub native_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub program_resume_cleared: bool,
     pub account_id: Option<String>,
     pub context_id: Option<String>,
 }
@@ -63,6 +65,7 @@ pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
         directory: plan.directory.display().to_string(), mode: plan.mode, interaction: plan.interaction,
         started_at: now(), stopped_at: None,
         native_id: plan.resume_native_id.clone(),
+        program_resume_cleared: false,
         account_id: plan.account_context.as_ref().map(|(id, _)| id.clone()),
         context_id: plan.account_context.as_ref().map(|(_, context)| context.id.clone()),
     })
@@ -119,11 +122,38 @@ pub fn authenticate_conversation(db: &Database, id: &str, method_id: &str) -> Re
 /// Point an existing restore record at the native session the tab now holds.
 /// Only an existing record is updated: a tab closed meanwhile stays forgotten.
 pub fn record_native_id(db: &Database, id: &str, native: &str) -> Result<(), String> {
-    let Some(mut saved) = list(db)?.into_iter().find(|saved| saved.id == id) else { return Ok(()) };
-    if saved.native_id.as_deref() == Some(native) { return Ok(()); }
-    saved.native_id = Some(native.to_owned());
-    let text = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
-    db.with_connection(|conn| conn.execute("UPDATE app_settings SET value=?1 WHERE key=?2", rusqlite::params![text, format!("{PREFIX}{id}")]).map(|_| ()).map_err(|error| error.to_string()))
+    update_saved(db, id, |saved| saved.native_id = Some(native.to_owned()))
+}
+
+pub(crate) fn record_program_resume(db: &Database, id: &str, hint: &crate::terminal_program_resume::Hint) -> Result<(), String> {
+    use crate::terminal_program_resume::Hint;
+    update_saved(db, id, |saved| match hint {
+        Hint::Native(id) => {
+            saved.native_id = Some(id.clone());
+            saved.program_resume_cleared = false;
+        }
+        Hint::Clear => saved.program_resume_cleared = true,
+    })
+}
+
+fn update_saved(db: &Database, id: &str, update: impl FnOnce(&mut SavedSession)) -> Result<(), String> {
+    use rusqlite::OptionalExtension;
+    let key = format!("{PREFIX}{id}");
+    db.with_connection(|conn| {
+        let tx = conn.transaction().map_err(|error| error.to_string())?;
+        let current: Option<String> = tx.query_row("SELECT value FROM app_settings WHERE key=?1",
+            [&key], |row| row.get(0)).optional().map_err(|error| error.to_string())?;
+        if let Some(current) = current {
+            let mut saved = serde_json::from_str(&current).map_err(|error| error.to_string())?;
+            update(&mut saved);
+            let text = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
+            if text != current {
+                tx.execute("UPDATE app_settings SET value=?1 WHERE key=?2", rusqlite::params![text, key])
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        tx.commit().map_err(|error| error.to_string())
+    })
 }
 
 pub fn list(db: &Database) -> Result<Vec<SavedSession>, String> {
@@ -132,7 +162,8 @@ pub fn list(db: &Database) -> Result<Vec<SavedSession>, String> {
         let rows = statement.query_map(rusqlite::params![PREFIX.len() as i64, PREFIX], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
         let mut sessions = Vec::new();
         for text in rows { sessions.push(serde_json::from_str(&text.map_err(|error| error.to_string())?).map_err(|_| "工作台恢复记录无法读取；原记录已保留")?); }
-        sessions.sort_by_key(|session: &SavedSession| session.started_at);
+        sessions.retain(|session: &SavedSession| !session.program_resume_cleared);
+        sessions.sort_by_key(|session| session.started_at);
         Ok(sessions)
     })
 }
@@ -144,20 +175,18 @@ pub fn checkpoint(db: &Database) -> Result<(), String> {
     // its stop boundary, whichever host owns it.
     let mut live: HashSet<String> = crate::session_host::list().into_iter().map(|session| session.id).collect();
     live.extend(crate::acp::list_ids());
-    for mut saved in list(db)? {
+    for saved in list(db)? {
         if live.contains(&saved.id) {
-            saved.stopped_at = Some(now());
             // A conversation records the native session it holds now: one that
             // waited for a login, or any later change, still restores.
-            if saved.interaction == crate::launch::InteractionMode::Acp {
-                if let Some(native) = crate::acp::native_session_id(&saved.id) { saved.native_id = Some(native); }
-            }
+            let native = (saved.interaction == crate::launch::InteractionMode::Acp)
+                .then(|| crate::acp::native_session_id(&saved.id)).flatten();
             // Keep the launch directory: native history records that directory,
             // while OSC 7 may have moved the live terminal elsewhere since then.
-            let text = serde_json::to_string(&saved).map_err(|error| error.to_string())?;
-            // Closing a tab concurrently must not be undone by a checkpoint
-            // that read its old record before the close completed.
-            db.with_connection(|conn| conn.execute("UPDATE app_settings SET value=?1 WHERE key=?2", rusqlite::params![text, format!("{PREFIX}{}", saved.id)]).map(|_| ()).map_err(|error| error.to_string()))?;
+            update_saved(db, &saved.id, |current| {
+                current.stopped_at = Some(now());
+                if native.is_some() { current.native_id = native; }
+            })?;
         }
     }
     Ok(())
@@ -690,6 +719,7 @@ mod tests {
             project_id: None, directory: root.display().to_string(), mode: LaunchMode::Normal,
             started_at: 0, stopped_at: None, native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
+            program_resume_cleared: false,
         };
         let path = temp.path().join("restore.db");
         baseline::capture(&saved.id, &root);
@@ -745,6 +775,7 @@ mod tests {
             directory: identities[0].cwd.clone().unwrap(), mode: LaunchMode::Normal,
             started_at: 0, stopped_at: None, native_id: identities[0].native_id.clone(), account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
+            program_resume_cleared: false,
         };
         assert!(candidate(&saved, &identities[0], now()));
         std::fs::remove_file(&sources[0].path).unwrap();
@@ -757,6 +788,7 @@ mod tests {
         let db = Database::open(&temp.path().join("restore.db")).unwrap();
         let session = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
+        program_resume_cleared: false,
     };
         save(&db, &session).unwrap();
         assert_eq!(list(&db).unwrap()[0].id, "tab");
@@ -767,6 +799,7 @@ mod tests {
     fn matching_requires_directory_time_and_native_identity() {
         let saved = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
+        program_resume_cleared: false,
     };
         let mut parsed = SessionIdentity {
             cwd: Some("/work".into()), native_id: Some("one".into()), started_at: Some(10_000), ..Default::default()
@@ -801,6 +834,7 @@ mod tests {
         // opened earlier can see a sibling's conversation inside its window.
         let legacy = SavedSession { id: "legacy".into(), tool_id: "claude".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
+        program_resume_cleared: false,
     };
         let named = SavedSession { id: "named".into(), native_id: Some("two".into()), started_at: 9_000, ..legacy.clone() };
         let all = [named.clone(), legacy.clone()];
@@ -825,7 +859,7 @@ mod tests {
         let saved = |id: &str, interaction| SavedSession {
             id: id.into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(),
             mode: LaunchMode::Normal, started_at: 1, stopped_at: None, native_id: None,
-            account_id: Some("account".into()), context_id: Some("ctx".into()), interaction,
+            account_id: Some("account".into()), context_id: Some("ctx".into()), interaction, program_resume_cleared: false,
         };
         let targets = vec![
             saved("terminal-1", crate::launch::InteractionMode::Terminal),
@@ -882,6 +916,7 @@ mod tests {
         let saved = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(),
             mode: LaunchMode::Normal, started_at: 1, stopped_at: None, native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
+            program_resume_cleared: false,
         };
         let json = serde_json::to_value(&saved).unwrap();
         assert_eq!(json["toolId"], "codex");
@@ -938,6 +973,7 @@ mod tests {
             directory: home.display().to_string(), mode: LaunchMode::Normal, started_at, stopped_at: Some(now()),
             native_id: Some(native.into()), account_id: Some(account.id.clone()), context_id: Some(context.id.clone()),
             interaction: crate::launch::InteractionMode::Terminal,
+            program_resume_cleared: false,
         };
         save(&db, &saved).unwrap();
         let mut registry = Registry::builtins();
@@ -1006,12 +1042,14 @@ mod tests {
         let restorable = SavedSession { id: "codex-tab".into(), tool_id: "codex".into(), project_id: None, directory: directory.clone(),
             mode: LaunchMode::Normal, started_at, stopped_at: Some(now()), native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
+            program_resume_cleared: false,
         };
         // This tab names a conversation its own native history never held.
         let missing = SavedSession { id: "claude-tab".into(), tool_id: "claude_code".into(), project_id: None, directory,
             mode: LaunchMode::Normal, started_at, stopped_at: Some(now()), native_id: Some("22222222-2222-4222-8222-222222222222".into()),
             account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
+            program_resume_cleared: false,
         };
         let db = Database::open(&home.join("restore.db")).unwrap();
         save(&db, &missing).unwrap();
@@ -1064,6 +1102,7 @@ mod tests {
         std::fs::write(&program, "[Console]::WriteLine('restored-args:' + ($args -join '|')); $null = [Console]::ReadLine(); [Console]::WriteLine('RESTORE_EXIT_TAIL')").unwrap();
         let saved = SavedSession { id: "previous-process".into(), tool_id: "codex".into(), project_id: None, directory: home.display().to_string(), mode: LaunchMode::Normal, started_at, stopped_at: Some(now()), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
+        program_resume_cleared: false,
     };
         let original: crate::session_baseline::SessionBaseline = serde_json::from_value(serde_json::json!({
             "root": home, "head": "a".repeat(40), "dirty": {"old.txt": null}
@@ -1195,6 +1234,7 @@ mod restore_fixture {
                 directory: directory.clone(), mode: LaunchMode::Normal, started_at: 10_000 + index as u64 * 1_000,
                 stopped_at: Some(20_000), native_id: Some((*native).into()), account_id: None, context_id: None,
                 interaction: crate::launch::InteractionMode::Terminal,
+                program_resume_cleared: false,
             });
         }
         for (index, native) in claude.iter().enumerate() {
@@ -1203,6 +1243,7 @@ mod restore_fixture {
                 directory: directory.clone(), mode: LaunchMode::Normal, started_at: 10_000 + index as u64 * 1_000,
                 stopped_at: Some(20_000), native_id: Some((*native).into()), account_id: None, context_id: None,
                 interaction: crate::launch::InteractionMode::Terminal,
+                program_resume_cleared: false,
             });
         }
         saved

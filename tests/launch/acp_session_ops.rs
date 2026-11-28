@@ -1231,6 +1231,7 @@ fn saved(id: &str, directory: &Path) -> crate::workbench_restore::SavedSession {
         started_at: 1,
         stopped_at: None,
         native_id: Some("session-1".into()),
+        program_resume_cleared: false,
         account_id: None,
         context_id: None,
     }

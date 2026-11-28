@@ -18,6 +18,7 @@ import type { OutputChunk, PendingTerminalOutput } from './pendingOutput';
 import { createTerminalIme, type TerminalIme } from './terminalIme';
 import { computeAppWheelSteps, computeViewportWheelLines, createWheelAccumulator, resetWheelAccumulator } from './terminalWheel';
 import { applyCommandMarker, applyProgressReport, commandStateKey, idleCommandState, parseCommandMarker, parseProgressReport, type TerminalCommandState } from './terminalCommandState';
+import { TerminalProgramStatuses } from './terminalProgramStatus';
 import { stripHistorySideEffects } from './terminalReplaySanitizer';
 import { TERMINAL_SCROLL_MULTIPLIER, type TerminalScrollSpeed } from '../../lib/terminalPreferences';
 import styles from './SessionWorkbench.module.css';
@@ -555,12 +556,14 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     // Keep sustained output batched, but do not delay the response to input by
     // another frame. xterm still owns parsing and rendering its write queue.
     const frameChunks: Uint8Array[] = [];
+    let frameBytes = 0;
     let flushScheduled = false;
     let flushTimer = 0;
     let awaitingInputResponse = false;
     const flushWrites = () => {
       flushScheduled = false;
       window.clearTimeout(flushTimer);
+      frameBytes = 0;
       if (disposed) { frameChunks.length = 0; return; }
       if (!frameChunks.length) return;
       const merged = frameChunks.length === 1 ? frameChunks[0] : concatBytes(frameChunks);
@@ -571,6 +574,13 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     const scheduleWriteBytes = (bytes: Uint8Array) => {
       if (!bytes.length || disposed) return;
       frameChunks.push(bytes);
+      frameBytes += bytes.byteLength;
+      // A background WebView can throttle timers while the PTY keeps writing.
+      // Flush the batch at the byte limit even if its timer has not run yet.
+      if (frameBytes >= 128 * 1024) {
+        flushWrites();
+        return;
+      }
       if (flushScheduled) return;
       flushScheduled = true;
       // Parsing must continue while hidden, including terminal protocol replies,
@@ -1089,10 +1099,29 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       publishedCommand = key;
       if (!disposed) bridge.current.command(sessionId, next);
     };
-    const osc133 = term.parser.registerOscHandler(133, (data) => {
+    const programs = new TerminalProgramStatuses();
+    const commandMarker = (data: string) => {
       const marker = parseCommandMarker(data);
-      if (marker) publishCommand(applyCommandMarker(command, marker));
+      if (!marker) return false;
+      if (marker.kind === 'prompt') programs.prompt();
+      publishCommand({ ...applyCommandMarker(command, marker), program: programs.current() });
       return true;
+    };
+    const osc133 = term.parser.registerOscHandler(133, commandMarker);
+    const osc633 = term.parser.registerOscHandler(633, commandMarker);
+    const osc7501 = term.parser.registerOscHandler(7501, (data) => {
+      if (data === '?') {
+        if (!replies.replaying) sendToPty('\x1b]7501;?\x1b\\');
+      } else {
+        programs.report(data);
+        publishCommand({ ...command, program: programs.current() });
+      }
+      return true;
+    });
+    const programReset = term.parser.registerEscHandler({ final: 'c' }, () => {
+      programs.reset();
+      publishCommand(idleCommandState);
+      return false;
     });
     const osc9 = term.parser.registerOscHandler(9, (data) => {
       const update = parseProgressReport(data);
@@ -1330,6 +1359,9 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       osc1337.dispose();
       osc133.dispose();
       osc9.dispose();
+      osc633.dispose();
+      osc7501.dispose();
+      programReset.dispose();
       window.removeEventListener('focus', scheduleRefresh);
       document.removeEventListener('visibilitychange', scheduleRefresh);
       observer.disconnect();

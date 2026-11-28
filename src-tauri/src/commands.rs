@@ -3987,6 +3987,11 @@ pub(crate) fn checkpoint_workbench(app: &AppHandle) -> Result<(), String> {
     crate::workbench_restore::checkpoint(&database)
 }
 
+pub(crate) fn record_terminal_resume(app: &AppHandle, id: &str, hint: &crate::terminal_program_resume::Hint) -> Result<(), ApiError> {
+    let database = app.state::<AppState>().database(app)?;
+    crate::workbench_restore::record_program_resume(&database, id, hint).map_err(native_error)
+}
+
 #[tauri::command]
 pub async fn checkpoint_workbench_sessions(app: AppHandle) -> Result<(), ApiError> {
     blocking(move || checkpoint_workbench(&app).map_err(native_error)).await
@@ -5159,7 +5164,8 @@ fn launch_now_reported(
     if let (Some(project_id), Some(remote_session_id)) =
         (project_id.as_deref(), plan.remote_session_id.as_deref())
     {
-        launch::remember_remote_session(&db, project_id, &launch_tool_id, launch_mode, remote_session_id)
+        launch::record_remote_session(&db, project_id, &launch_tool_id, plan.mode, remote_session_id,
+            plan.resume_native_id.as_deref().map(|native| (native, plan.directory.as_path())))
             .map_err(|message| LaunchFailure::new(LaunchStage::Terminal, native_error(message)))?;
     }
     let planned_directory = plan.directory.display().to_string();
