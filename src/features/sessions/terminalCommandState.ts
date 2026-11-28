@@ -8,6 +8,7 @@
  * https://iterm2.com/documentation-escape-codes.html (OSC 133)
  * https://learn.microsoft.com/en-us/windows/terminal/tutorials/progress-bar-sequences (OSC 9;4)
  */
+import type { ProgramStatus } from './terminalProgramStatus';
 
 export type CommandPhase = 'prompt' | 'input' | 'running' | 'finished';
 
@@ -31,6 +32,7 @@ export type TerminalCommandState = {
    */
   finished: boolean;
   progress: TerminalProgress | null;
+  program?: ProgramStatus;
 };
 
 /** A terminal that has printed no marker yet: no command, no program progress. */
@@ -154,7 +156,7 @@ export function applyProgressReport(state: TerminalCommandState, update: Progres
 /** Identity of a state, so a repaint of the same bytes publishes nothing new. */
 export function commandStateKey(state: TerminalCommandState): string {
   const progress = state.progress ? `${state.progress.kind}:${state.progress.percent ?? ''}` : '';
-  return `${state.phase}|${state.exitCode ?? ''}|${state.finished ? 1 : 0}|${progress}`;
+  return `${state.phase}|${state.exitCode ?? ''}|${state.finished ? 1 : 0}|${progress}|${JSON.stringify(state.program) ?? ''}`;
 }
 
 export type CommandHint = {

@@ -618,6 +618,15 @@ impl CliAdapter for Pi {
             .map(|id| vec!["--session".into(), id.into()])
             .unwrap_or_default())
     }
+    fn program_resume_parser(&self) -> Option<fn(&[String]) -> Option<String>> {
+        Some(|argv| {
+            let [program, flag, id] = argv else { return None };
+            // Pi can also report a custom session directory or restrictions.
+            // The standard workbench launch only reconstructs this exact form.
+            (program == "pi" && flag == "--session" && crate::history::valid_native_id(id))
+                .then(|| id.clone())
+        })
+    }
     fn history_sources(
         &self,
         home: &std::path::Path,

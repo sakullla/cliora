@@ -571,7 +571,7 @@ mod tests {
             tool_id: "codex".into(),
             directory: root.into(),
             mode: crate::adapters::LaunchMode::Normal,
-            started_at: 0, last_seen_at: 0,
+            started_at: 0, last_seen_at: 0, native_id: None,
         };
         let review_id = review.review_id.clone();
         let base = format!("cliora://remote-review/?v=1&reviewId={review_id}&sessionId={session}");

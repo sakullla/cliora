@@ -105,6 +105,7 @@ pub mod session_host;
 mod session_baseline;
 pub mod workbench_restore;
 pub mod terminal_replay;
+mod terminal_program_resume;
 mod terminal_paths;
 pub mod tray;
 pub mod twiglane;

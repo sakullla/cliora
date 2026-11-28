@@ -1804,6 +1804,11 @@ pub trait CliAdapter: Sync {
         })
     }
     fn launch_args(&self, session: Option<&str>, mode: LaunchMode) -> Result<Vec<String>, String>;
+    /// A signed terminal report can supply a native identity. The adapter
+    /// recognizes a resume command it can reconstruct through its launch port.
+    fn program_resume_parser(&self) -> Option<fn(&[String]) -> Option<String>> {
+        None
+    }
     /// Extra environment for a remote interactive session. Local launches
     /// ignore it. The default adds nothing.
     fn remote_launch_environment(&self, mode: LaunchMode) -> RemoteLaunchEnvironment {
