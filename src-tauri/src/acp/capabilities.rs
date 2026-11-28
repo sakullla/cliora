@@ -83,13 +83,11 @@ pub struct AcpSessionCapabilities {
     pub resume: bool,
     pub delete: bool,
     pub close: bool,
-    /// v2 only: the agent accepts a `replayFrom` position on resume. v1 ignores
-    /// the field and always replays through `session/load`.
-    pub replay_from: bool,
 }
 
-/// The system prompt modes the agent declared. Both stay false when it declared
-/// none, and an undeclared mode is kept in the input and reported, never sent.
+/// The system prompt modes the agent declared. v2 publishes them under
+/// `capabilities.session.systemPrompt`; v1 has no standard channel, so both stay
+/// false there and an undeclared mode is kept in the input, never sent.
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSystemPromptSupport {
@@ -130,7 +128,6 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
     let capabilities = result.get("agentCapabilities").cloned().unwrap_or(Value::Null);
     let prompt = capabilities.get("promptCapabilities").cloned().unwrap_or(Value::Null);
     let session = capabilities.get("sessionCapabilities").cloned().unwrap_or(Value::Null);
-    let system_prompt = capabilities.get("systemPrompt").cloned().unwrap_or(Value::Null);
     let flag = |value: &Value, name: &str| value.get(name).and_then(Value::as_bool).unwrap_or(false);
     AcpAgentDescriptor {
         protocol_version: result.get("protocolVersion").and_then(Value::as_u64),
@@ -151,14 +148,10 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
             resume: present(session.get("resume")),
             delete: present(session.get("delete")),
             close: present(session.get("close")),
-            // v1 has no replay position: a restore replays the whole session.
-            replay_from: false,
         },
         load_session: flag(&capabilities, "loadSession"),
-        system_prompt: AcpSystemPromptSupport {
-            append: present(system_prompt.get("append")),
-            override_mode: present(system_prompt.get("override")),
-        },
+        // v1 has no standard system prompt channel: never advertise one.
+        system_prompt: AcpSystemPromptSupport::default(),
         auth_methods: result
             .get("authMethods")
             .and_then(Value::as_array)

@@ -796,7 +796,7 @@ test('the diagnostics dialog states the negotiated version, the preference and t
       connection: {
         preference: 'auto', requested: 2, version: 1, generation: 2, transport: 'stdio', target: 'local',
         downgrade: { code: -32022, requested: 2, supported: [1], message: 'unsupported protocol version' },
-        limits: ['v1：由客户端提供文件与终端能力，会话模式按 v1 语义'],
+        limits: ['v1ClientServices'],
       },
     })],
   });

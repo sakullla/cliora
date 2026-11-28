@@ -47,8 +47,55 @@ pub struct SavedSession {
     pub additional_directories: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub system_prompt: Option<crate::acp::SystemPromptSpec>,
+    /// MCP servers by identity and transport only. Environment values and
+    /// request headers are never written here: they would reach SQLite, the
+    /// restore list and any export in clear text. A server that carried them is
+    /// marked so a restore says the values must be entered again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mcp_servers: Vec<crate::acp::McpServerSpec>,
+    pub mcp_servers: Vec<SavedMcpServer>,
+}
+
+/// One MCP server as a restore record keeps it: the parts that are not secret.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedMcpServer {
+    pub name: String,
+    pub transport: crate::acp::McpTransportKind,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub command: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub url: String,
+    /// The server carried environment values or headers. They are not stored;
+    /// the user has to enter them again after a restore.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub credentials_omitted: bool,
+}
+
+impl SavedMcpServer {
+    fn from_spec(spec: &crate::acp::McpServerSpec) -> Self {
+        Self {
+            name: spec.name.clone(),
+            transport: spec.transport,
+            command: spec.command.clone(),
+            args: spec.args.clone(),
+            url: spec.url.clone(),
+            credentials_omitted: spec.has_credentials(),
+        }
+    }
+
+    pub(crate) fn to_spec(&self) -> crate::acp::McpServerSpec {
+        crate::acp::McpServerSpec {
+            name: self.name.clone(),
+            transport: self.transport,
+            command: self.command.clone(),
+            args: self.args.clone(),
+            environment: Default::default(),
+            url: self.url.clone(),
+            headers: Default::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -85,7 +132,7 @@ pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
         protocol: plan.protocol,
         additional_directories,
         system_prompt: plan.session_environment.system_prompt.clone(),
-        mcp_servers: plan.session_environment.mcp_servers.clone(),
+        mcp_servers: plan.session_environment.mcp_servers.iter().map(SavedMcpServer::from_spec).collect(),
     })
 }
 
@@ -179,11 +226,63 @@ pub fn list(db: &Database) -> Result<Vec<SavedSession>, String> {
         let mut statement = conn.prepare("SELECT value FROM app_settings WHERE substr(key,1,?1)=?2 ORDER BY key").map_err(|error| error.to_string())?;
         let rows = statement.query_map(rusqlite::params![PREFIX.len() as i64, PREFIX], |row| row.get::<_, String>(0)).map_err(|error| error.to_string())?;
         let mut sessions = Vec::new();
-        for text in rows { sessions.push(serde_json::from_str(&text.map_err(|error| error.to_string())?).map_err(|_| "工作台恢复记录无法读取；原记录已保留")?); }
+        for text in rows {
+            let text = text.map_err(|error| error.to_string())?;
+            let (session, scrubbed) = read_record(&text)?;
+            if let Some(scrubbed) = scrubbed {
+                // A record written while MCP values were still stored loses them
+                // here, so they never reach the view or an export again.
+                conn.execute("UPDATE app_settings SET value=?1 WHERE key=?2",
+                    rusqlite::params![scrubbed, format!("{PREFIX}{}", session.id)])
+                    .map_err(|error| error.to_string())?;
+            }
+            sessions.push(session);
+        }
         sessions.retain(|session: &SavedSession| !session.program_resume_cleared);
         sessions.sort_by_key(|session| session.started_at);
         Ok(sessions)
     })
+}
+
+/// Read one stored record. A record written while MCP values were still kept
+/// loses them here — only the server's identity, transport and the fact that a
+/// value is missing stay — so SQLite, the restore list and an export never hold
+/// a credential again. The second value is the text to write back when the
+/// record changed.
+fn read_record(text: &str) -> Result<(SavedSession, Option<String>), String> {
+    let unreadable = || "工作台恢复记录无法读取；原记录已保留".to_owned();
+    let mut value: serde_json::Value = serde_json::from_str(text).map_err(|_| unreadable())?;
+    let mut changed = false;
+    if let Some(servers) = value.get_mut("mcpServers").and_then(|servers| servers.as_array_mut()) {
+        for server in servers {
+            let Some(object) = server.as_object_mut() else { continue };
+            let mut omitted = false;
+            for key in ["environment", "headers"] {
+                match object.get(key) {
+                    Some(serde_json::Value::Object(values)) if !values.is_empty() => {
+                        omitted = true;
+                        object.remove(key);
+                    }
+                    Some(_) => {
+                        object.remove(key);
+                        changed = true;
+                    }
+                    None => {}
+                }
+            }
+            if omitted {
+                object.insert("credentialsOmitted".into(), serde_json::Value::Bool(true));
+                changed = true;
+            }
+        }
+    }
+    let session: SavedSession = serde_json::from_value(value).map_err(|_| unreadable())?;
+    let scrubbed = if changed {
+        Some(serde_json::to_string(&session).map_err(|error| error.to_string())?)
+    } else {
+        None
+    };
+    Ok((session, scrubbed))
 }
 
 /// Save the stop boundary before update/relaunch tears down
@@ -664,7 +763,7 @@ fn restore_conversation_items(
             plan.session_environment = crate::acp::SessionEnvironment {
                 additional_directories: session.additional_directories.clone(),
                 system_prompt: session.system_prompt.clone(),
-                mcp_servers: session.mcp_servers.clone(),
+                mcp_servers: session.mcp_servers.iter().map(SavedMcpServer::to_spec).collect(),
             };
             let result = launch::spawn_with_baseline(db, plan, Some(saved_baseline(db, &session.id)?))?;
             let id = result.session_id.ok_or("未创建恢复会话")?;
@@ -685,6 +784,18 @@ fn restore_conversation_items(
                 let _ = crate::acp::close(&id);
                 let _ = forget(db, &id);
                 return Err(detail);
+            }
+            // Values that were never stored cannot come back: say which server
+            // needs them again instead of pretending the session is complete.
+            let omitted: Vec<&str> =
+                session.mcp_servers.iter().filter(|server| server.credentials_omitted).map(|server| server.name.as_str()).collect();
+            if !omitted.is_empty() {
+                crate::acp::host_notice(
+                    &id,
+                    "warning",
+                    "mcp_credentials_omitted",
+                    &format!("这些 MCP 服务的环境变量/请求头不会被保存，恢复后需要重新输入：{}", omitted.join("、")),
+                );
             }
             if let Err(error) = crate::workspaces::restore_session_context(db, &session.id, &id) {
                 let _ = crate::acp::close(&id);
@@ -982,6 +1093,48 @@ mod tests {
         assert!(json.get("nativeId").is_some());
     }
 
+    /// A record stored while MCP values were still written loses them on the
+    /// first read: neither the listing nor SQLite keeps a credential afterwards.
+    #[test]
+    fn a_stored_record_with_mcp_values_is_scrubbed_on_read() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("restore.db")).unwrap();
+        let raw = serde_json::json!({
+            "id": "leaky", "toolId": "codex", "projectId": null, "directory": "/work",
+            "mode": "normal", "interaction": "acp", "startedAt": 1, "stoppedAt": null,
+            "nativeId": "native-1", "accountId": null, "contextId": null,
+            "mcpServers": [{
+                "name": "docs", "transport": "http", "url": "https://example.test/mcp",
+                "headers": { "Authorization": "Bearer super-secret-token" },
+                "environment": { "API_TOKEN": "super-secret-token" },
+            }],
+        });
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO app_settings(key,value) VALUES(?1,?2)",
+                rusqlite::params![format!("{PREFIX}leaky"), raw.to_string()],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })
+        .unwrap();
+
+        let records = list(&db).unwrap();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].mcp_servers[0].credentials_omitted, "旧记录被标记为缺少凭据");
+        let stored: String = db
+            .with_read_connection(|conn| {
+                conn.query_row("SELECT value FROM app_settings WHERE key=?1", [format!("{PREFIX}leaky")], |row| row.get(0))
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        assert!(!stored.contains("super-secret-token"), "SQLite 不得保留 MCP 认证值：{stored}");
+        assert!(!stored.contains("Authorization"), "{stored}");
+        // A second read finds nothing left to scrub.
+        assert_eq!(list(&db).unwrap().len(), 1);
+        assert_eq!(list(&db).unwrap()[0].mcp_servers[0].name, "docs");
+    }
+
     /// A conversation record keeps the version it negotiated and the whole
     /// environment it started with; a record written before those fields
     /// restores as v1 with one directory, no prompt and no MCP servers.
@@ -1006,14 +1159,13 @@ mod tests {
                 text: "只用中文".into(),
                 mode: crate::acp::SystemPromptMode::Append,
             }),
-            mcp_servers: vec![crate::acp::McpServerSpec {
+            mcp_servers: vec![SavedMcpServer {
                 name: "legacy".into(),
                 transport: crate::acp::McpTransportKind::Sse,
                 command: String::new(),
                 args: Vec::new(),
-                environment: Default::default(),
                 url: "https://example.test/sse".into(),
-                headers: Default::default(),
+                credentials_omitted: false,
             }],
         };
         let json = serde_json::to_value(&saved).unwrap();
@@ -1024,6 +1176,27 @@ mod tests {
         let round_trip: SavedSession = serde_json::from_value(json).unwrap();
         assert_eq!(round_trip.protocol, crate::acp::ProtocolPreference::Auto);
         assert_eq!(round_trip.mcp_servers.len(), 1);
+
+        // A record written while the values were still kept loses them here.
+        let (scrubbed, rewritten) = read_record(&serde_json::json!({
+            "id": "leaky", "toolId": "codex", "projectId": null, "directory": "/work",
+            "mode": "normal", "interaction": "acp", "startedAt": 1, "stoppedAt": null,
+            "nativeId": "native-1", "accountId": null, "contextId": null,
+            "mcpServers": [{
+                "name": "docs", "transport": "http", "url": "https://example.test/mcp",
+                "headers": { "Authorization": "Bearer super-secret-token" },
+                "environment": { "API_TOKEN": "super-secret-token" },
+            }],
+        })
+        .to_string())
+        .unwrap();
+        assert!(scrubbed.mcp_servers[0].credentials_omitted, "旧记录被标记为缺少凭据");
+        let rewritten = rewritten.expect("旧记录必须被重写");
+        assert!(!rewritten.contains("super-secret-token"), "{rewritten}");
+        assert!(!rewritten.contains("Authorization"), "{rewritten}");
+        let stored: SavedSession = serde_json::from_str(&rewritten).unwrap();
+        assert_eq!(stored.mcp_servers[0].name, "docs");
+        assert_eq!(stored.mcp_servers[0].url, "https://example.test/mcp");
 
         let legacy: SavedSession = serde_json::from_value(serde_json::json!({
             "id": "old", "toolId": "codex", "projectId": null, "directory": "/work",

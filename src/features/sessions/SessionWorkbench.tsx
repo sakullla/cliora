@@ -2945,6 +2945,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** Continue one of the agent's own sessions in a new pane: the same tool, directory and
    *  project, as a conversation that resumes (or loads) that native session. */
   async function resumeNativeConversation(session: WorkbenchSession, nativeId: string) {
+    // The conversation keeps the version it negotiated: reopening a v2 session
+    // as v1 would hand it a different handshake.
+    const preference = acpStore.get(session.id)?.snapshot.connection?.preference;
     const result = await native.launchCli({
       toolId: session.toolId,
       projectId: session.projectId,
@@ -2956,6 +2959,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       resumeLatest: false,
       interaction: 'acp',
       resumeNativeId: nativeId,
+      ...(preference ? { protocol: preference } : {}),
     });
     if (result.warnings?.length) setNotice(result.warnings.join('\n'));
     const opened = await adoptLaunchResult(result);
@@ -5010,6 +5014,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             <span className={styles.baseLabel}>{t('sessions.acpMcpServers')}</span>
             <Button size="sm" variant="secondary" onClick={() => setAcpServers((current) => [...current, { name: '', transport: 'stdio', command: '', args: '', url: '' }])}>{t('sessions.acpMcpAdd')}</Button>
           </div>
+          <span className={styles.baseHint} data-acp-mcp-credentials="">{t('sessions.acpMcpCredentialsHint')}</span>
           {acpServers.map((server, index) => <div key={index} className={styles.basePanel} data-acp-server={index}>
             <div className={styles.baseRow}>
               <input aria-label={t('sessions.acpMcpName')} value={server.name} placeholder={t('sessions.acpMcpName')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { name: event.target.value })} />

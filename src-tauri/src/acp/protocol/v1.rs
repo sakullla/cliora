@@ -3,14 +3,16 @@
 //!
 //! `initialize` carries `protocolVersion: 1`, `clientInfo` and
 //! `clientCapabilities`; the client offers `fs`, `terminal`, form elicitation
-//! and subagents locally, and only elicitation/subagents for a remote target.
-//! Sessions are created with `session/new`, continued with `session/resume`
-//! (no replay) or `session/load` (history replay). Configuration answers use
-//! `id`/`category` and the legacy `models` list.
+//! and subagents locally, and only elicitation for a remote target. Sessions are
+//! created with `session/new`, continued with `session/resume` (no replay) or
+//! `session/load` (history replay). Configuration answers use `id`/`category`
+//! and the legacy `models` list. v1 has no standard system prompt channel, so
+//! one is never invented here: the environment plan leaves it out and reports
+//! the field.
 
 use serde_json::{json, Value};
 
-use super::{mcp_servers, system_prompt_instruction, SessionEnvironment, WireVersion};
+use super::{WireEnvironment, WireVersion};
 use crate::acp::capabilities::{self, AcpAvailableCommand, AcpConfigOption, AcpSessionConfig};
 
 pub fn initialize(remote: bool) -> Value {
@@ -22,36 +24,30 @@ pub fn initialize(remote: bool) -> Value {
 }
 
 /// The session environment exactly as v1 encodes it: the extra directories only
-/// when there are any (an existing fixture sends none), the whole MCP set and
-/// the system prompt when the agent declared a mode.
-fn environment(params: &mut Value, environment: &SessionEnvironment) {
-    let directories: Vec<&str> = environment.additional_directories.iter().map(|path| path.trim()).filter(|path| !path.is_empty()).collect();
-    if !directories.is_empty() {
-        params["additionalDirectories"] = json!(directories);
+/// when there are any (an existing fixture sends none) and the whole MCP set.
+fn environment(params: &mut Value, wire: &WireEnvironment) {
+    if !wire.additional_directories.is_empty() {
+        params["additionalDirectories"] = json!(wire.additional_directories);
     }
-    if let Some(prompt) = &environment.system_prompt {
-        if let Some(instruction) = system_prompt_instruction(prompt, WireVersion::V1) {
-            params["systemPrompt"] = instruction;
-        }
-    }
+    params["mcpServers"] = json!(wire.mcp_servers);
 }
 
-pub fn session_new(cwd: &str, environment_spec: &SessionEnvironment) -> Value {
-    let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(environment_spec, WireVersion::V1) });
-    environment(&mut params, environment_spec);
+pub fn session_new(cwd: &str, wire: &WireEnvironment) -> Value {
+    let mut params = json!({ "cwd": cwd });
+    environment(&mut params, wire);
     params
 }
 
 /// `session/resume`: continue without replaying history.
-pub fn session_resume(native: &str, cwd: &str, environment_spec: &SessionEnvironment) -> Value {
-    let mut params = json!({ "sessionId": native, "cwd": cwd, "mcpServers": mcp_servers(environment_spec, WireVersion::V1) });
-    environment(&mut params, environment_spec);
+pub fn session_resume(native: &str, cwd: &str, wire: &WireEnvironment) -> Value {
+    let mut params = json!({ "sessionId": native, "cwd": cwd });
+    environment(&mut params, wire);
     params
 }
 
 /// `session/load`: continue and replay the history the agent holds.
-pub fn session_load(native: &str, cwd: &str, environment_spec: &SessionEnvironment) -> Value {
-    session_resume(native, cwd, environment_spec)
+pub fn session_load(native: &str, cwd: &str, wire: &WireEnvironment) -> Value {
+    session_resume(native, cwd, wire)
 }
 
 pub fn session_close(native: &str) -> Value {

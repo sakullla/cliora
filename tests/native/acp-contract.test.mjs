@@ -247,7 +247,11 @@ test('the launch request carries the ACP version preference and session environm
   assert.match(saved, /pub protocol: crate::acp::ProtocolPreference/);
   assert.match(saved, /pub additional_directories: Vec<String>/);
   assert.match(saved, /pub system_prompt: Option<crate::acp::SystemPromptSpec>/);
-  assert.match(saved, /pub mcp_servers: Vec<crate::acp::McpServerSpec>/);
+  // A restore record keeps MCP identity only: the values live nowhere.
+  assert.match(saved, /pub mcp_servers: Vec<SavedMcpServer>/);
+  const savedServer = block(read('src-tauri/src/workbench_restore.rs'), 'pub struct SavedMcpServer {');
+  assert.doesNotMatch(savedServer, /pub (environment|headers):/, 'SavedMcpServer 不得保留值字段');
+  assert.match(savedServer, /pub credentials_omitted: bool/);
 });
 
 test('every protocol revision is encoded in its own module and never in shared code', () => {
@@ -262,11 +266,26 @@ test('every protocol revision is encoded in its own module and never in shared c
   assert.doesNotMatch(v2, /"session\/load"/);
   assert.doesNotMatch(v2, /"fs"\s*:/);
   assert.doesNotMatch(v2, /"terminal"\s*:\s*true/);
-  assert.match(v2, /fn session_resume\([^)]*replay_from: Option<&str>/);
+  // Official v2 shapes, not a local invention.
+  assert.match(v2, /fn session_resume\([^)]*replay: bool/);
+  assert.match(v2, /"replayFrom"\] = json!\(\{ "type": "start" \}\)/, '省略即不回放，整段回放发 {type:start}');
+  assert.match(v2, /"auth": \{ "terminal": \{\} \}/);
+  assert.doesNotMatch(v2, /"subagents"\s*:/);
+  // Prompt capabilities come from capabilities.session.prompt.
+  assert.match(v2, /let prompt_marks = session\.get\("prompt"\)/);
+  assert.match(v2, /marker\(&prompt_marks, &\["image"\]\)/);
   assert.match(v2, /"configId"/);
-  assert.match(v2, /"groupId"|"category"/);
-  // The shared file publishes the version type the host and UI read.
+  assert.match(v2, /\{groupId, name, options\}/);
+  assert.match(v2, /if kind == "boolean" \{ "boolean" \} else \{ "id" \}/);
+  // The session environment is gated by each declaration the agent publishes.
+  assert.match(v2, /marker\(&session, &\["mcp", "stdio"\]\)/);
+  assert.match(v2, /marker\(&session, &\["mcp", "http"\]\)/);
+  assert.match(v2, /marker\(&session, &\["additionalDirectories"\]\)/);
+  assert.match(v2, /session\.get\("systemPrompt"\)/);
+  // The shared file publishes the official system prompt frame and the version
+  // type the host and UI read.
   const shared = read('src-tauri/src/acp/protocol/mod.rs');
+  assert.match(shared, /"content": \[\{ "type": "text", "text": prompt\.text\.trim\(\) \}\]/);
   assert.match(shared, /pub struct AcpConnectionDescriptor/);
   assert.match(shared, /VERSION_REJECTED_CODE: i64 = -32022/);
 });

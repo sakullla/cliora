@@ -228,9 +228,6 @@ pub struct AcpStart {
     /// The extra working directories, system prompt and MCP collection of this
     /// attempt. Every new or resumed session sends the whole set.
     pub session_environment: SessionEnvironment,
-    /// A v2 replay position to resume from. None asks for the whole replay,
-    /// which is what an explicit restore wants.
-    pub replay_from: Option<String>,
 }
 
 pub(crate) fn remote_project(project_id: Option<&str>) -> bool {
@@ -282,7 +279,6 @@ impl AcpStart {
             timeout: Duration::from_secs(120),
             protocol: plan.protocol,
             session_environment: plan.session_environment.clone(),
-            replay_from: None,
         })
     }
 }
@@ -516,10 +512,9 @@ pub(crate) struct Session {
     /// The session environment this attempt sends on every new or resumed
     /// session: additional directories, system prompt and the MCP set.
     environment: SessionEnvironment,
-    /// What the agent declared about the system prompt channel.
-    system_prompt_support: Mutex<protocol::EnvironmentSupport>,
-    /// A v2 restore may resume from a known position.
-    replay_from: Mutex<Option<String>>,
+    /// What the agent declared about each part of the session environment. A
+    /// part it did not declare is never sent.
+    environment_support: Mutex<protocol::EnvironmentSupport>,
     /// Registered child sessions and the session that owns each (None: the
     /// conversation itself).
     children: Mutex<HashMap<String, Option<String>>>,
@@ -612,8 +607,7 @@ impl Session {
             version: Mutex::new(version),
             connection: Mutex::new(AcpConnectionDescriptor::new(spec.protocol, version, generation, remote, downgrade)),
             environment: spec.session_environment.clone(),
-            system_prompt_support: Mutex::new(protocol::EnvironmentSupport::default()),
-            replay_from: Mutex::new(spec.replay_from.clone()),
+            environment_support: Mutex::new(protocol::EnvironmentSupport::default()),
             children: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(Vec::new()),
             last_turn_reason: Mutex::new(""),
@@ -1830,10 +1824,13 @@ impl Session {
             WireVersion::V1 => protocol::v1::session_close(&native),
             WireVersion::V2 => protocol::v2::session_close(&native),
         };
-        let wait = self.timeout.min(Duration::from_secs(5));
-        match self.request_raw("session/close", params, wait) {
-            Ok(_) => self.diagnostic("已通知 agent 关闭会话"),
-            Err(error) => self.diagnostic(&format!("关闭会话时 agent 没有确认：{}", error.message)),
+        // Closing a tab never blocks on the agent: the request is written and
+        // the conversation ends locally. A late answer finds no session and is
+        // dropped like any other frame of a closed connection; a write failure
+        // is the only thing worth reporting.
+        match self.send_request("session/close", params) {
+            Ok((_id, _receiver)) => self.diagnostic("已请求 agent 关闭会话（不等待确认）"),
+            Err(error) => self.diagnostic(&format!("无法请求 agent 关闭会话：{error}")),
         }
     }
 
@@ -1955,6 +1952,14 @@ pub(crate) fn running_local_directories() -> Vec<(String, PathBuf)> {
 
 pub fn snapshot(id: &str) -> Result<AcpSessionSnapshot, String> {
     Ok(lookup(id)?.snapshot())
+}
+
+/// Add one host notice to a live conversation. The restore path uses it to say
+/// what it could not bring back, instead of pretending the session is complete.
+pub(crate) fn host_notice(id: &str, level: &'static str, code: &'static str, text: &str) {
+    if let Ok(session) = lookup(id) {
+        session.notice(level, code, text.to_owned());
+    }
 }
 
 pub fn native_session_id(id: &str) -> Option<String> {
@@ -2294,13 +2299,6 @@ fn open_attempt(
         }
     };
     session.adopt_version(reply.version, &reply.result);
-    if let Err(issues) = session.check_environment() {
-        let message = issues.iter().map(protocol::EnvironmentIssue::text).collect::<Vec<_>>().join("；");
-        session.fail(&message);
-        crate::session_baseline::forget(&id);
-        session.exited(None);
-        return Err(OpenFailure::Failed(format!("会话环境无法发送：{message}")));
-    }
     match session.establish() {
         Ok(resumed) => {
             if let Err(error) = session.become_ready(resumed) {
@@ -2343,16 +2341,14 @@ impl Session {
     fn adopt_version(&self, version: WireVersion, result: &Value) {
         let declared = match version {
             WireVersion::V1 => {
-                let agent = capabilities::agent_descriptor(result);
-                *guard(&self.system_prompt_support) = protocol::EnvironmentSupport {
-                    system_prompt_append: agent.system_prompt.append,
-                    system_prompt_override: agent.system_prompt.override_mode,
-                };
-                agent
+                // v1 sends the historical session/new fields and has no
+                // standard system prompt channel.
+                *guard(&self.environment_support) = protocol::EnvironmentSupport::v1();
+                capabilities::agent_descriptor(result)
             }
             WireVersion::V2 => {
                 let (agent, support) = protocol::v2::agent_descriptor(result);
-                *guard(&self.system_prompt_support) = support;
+                *guard(&self.environment_support) = support;
                 agent
             }
         };
@@ -2376,41 +2372,33 @@ impl Session {
         }
     }
 
-    /// Check the session environment against the target and the version the
-    /// agent declared. A rejected field keeps the user's input: the caller
-    /// reports the exact field instead of dropping it silently.
-    fn check_environment(&self) -> Result<(), Vec<protocol::EnvironmentIssue>> {
-        if self.environment.is_empty() {
-            return Ok(());
-        }
-        let issues = protocol::validate_environment(
+    /// Gate the session environment on the target, the version and what the
+    /// agent declared. A value it did not declare is left out and named; an
+    /// invalid value keeps the user's input and stops the launch.
+    fn environment_plan(&self) -> protocol::EnvironmentPlan {
+        protocol::plan_environment(
             &self.environment,
             self.version(),
             &self.directory,
-            self.remote(),
-            *guard(&self.system_prompt_support),
-        );
-        if issues.is_empty() {
-            Ok(())
-        } else {
-            Err(issues)
-        }
+            *guard(&self.environment_support),
+        )
     }
 
     /// The session/new parameters of the negotiated version.
-    fn new_session_params(&self, cwd: &str) -> Value {
+    fn new_session_params(&self, cwd: &str, wire: &protocol::WireEnvironment) -> Value {
         match self.version() {
-            WireVersion::V1 => protocol::v1::session_new(cwd, &self.environment),
-            WireVersion::V2 => protocol::v2::session_new(cwd, &self.environment),
+            WireVersion::V1 => protocol::v1::session_new(cwd, wire),
+            WireVersion::V2 => protocol::v2::session_new(cwd, wire),
         }
     }
 
     /// The session/resume parameters of the negotiated version. v2 never sends
-    /// `session/load`: a restore resumes and asks for the replay it can accept.
-    fn resume_session_params(&self, native: &str, cwd: &str) -> Value {
+    /// `session/load`: a restore resumes and asks for the whole replay with
+    /// `{ "type": "start" }`.
+    fn resume_session_params(&self, native: &str, cwd: &str, wire: &protocol::WireEnvironment) -> Value {
         match self.version() {
-            WireVersion::V1 => protocol::v1::session_resume(native, cwd, &self.environment),
-            WireVersion::V2 => protocol::v2::session_resume(native, cwd, &self.environment, guard(&self.replay_from).as_deref()),
+            WireVersion::V1 => protocol::v1::session_resume(native, cwd, wire),
+            WireVersion::V2 => protocol::v2::session_resume(native, cwd, wire, self.resume_target.is_some()),
         }
     }
 
@@ -2434,6 +2422,20 @@ impl Session {
     /// Returns whether the requested session was continued.
     fn establish(&self) -> Result<bool, SetupError> {
         let cwd = crate::launch::terminal_path(&self.directory).map_err(SetupError::Failed)?;
+        // One plan per attempt: it decides what may be sent, what blocks the
+        // launch and what the agent did not declare. An undeclared part is left
+        // out and named; the user's input stays where they typed it.
+        let plan = self.environment_plan();
+        if plan.failed() {
+            let message = plan.blocking.iter().map(protocol::EnvironmentIssue::text).collect::<Vec<_>>().join("；");
+            return Err(SetupError::Failed(format!("会话环境无法发送：{message}")));
+        }
+        for issue in &plan.skipped {
+            self.diagnostic(&issue.text());
+        }
+        if let Some(text) = plan.skipped_text() {
+            self.notice("warning", "environment_not_applied", format!("部分会话环境未发送：{text}"));
+        }
         if let Some(native) = self.resume_target.clone() {
             let method = self.resume_method();
             let Some((method, outcome)) = method else {
@@ -2451,8 +2453,8 @@ impl Session {
             *guard(&self.native_session_id) = Some(native.clone());
             self.replaying.store(method == "session/load", Ordering::SeqCst);
             let params = match method {
-                "session/load" => protocol::v1::session_load(&native, &cwd, &self.environment),
-                _ => self.resume_session_params(&native, &cwd),
+                "session/load" => protocol::v1::session_load(&native, &cwd, &plan.wire),
+                _ => self.resume_session_params(&native, &cwd, &plan.wire),
             };
             let result = self.request_raw(method, params, self.timeout);
             self.replaying.store(false, Ordering::SeqCst);
@@ -2477,7 +2479,7 @@ impl Session {
                 }
             }
         }
-        let result = match self.request_raw("session/new", self.new_session_params(&cwd), self.timeout) {
+        let result = match self.request_raw("session/new", self.new_session_params(&cwd, &plan.wire), self.timeout) {
             Ok(result) => result,
             Err(error) if self.needs_login(&error, true) => return Err(SetupError::AuthRequired(error.message)),
             Err(error) => return Err(SetupError::Failed(error.message)),
@@ -2493,17 +2495,20 @@ impl Session {
     }
 
     /// The resume method this version may use, or none when the agent declared
-    /// no way to continue a session.
+    /// no way to continue a session. A restore wants the history: v1 prefers
+    /// the replaying `session/load` and only then `session/resume` (which keeps
+    /// the conversation but replays nothing); v2 always resumes and asks for the
+    /// replay with `replayFrom: { "type": "start" }`.
     fn resume_method(&self) -> Option<(&'static str, &'static str)> {
         let agent = guard(&self.agent);
         match self.version() {
             // v2 removed session/load: resume is the baseline.
             WireVersion::V2 => agent.session_capabilities.resume.then_some(("session/resume", "resumed")),
             WireVersion::V1 => {
-                if agent.session_capabilities.resume {
-                    Some(("session/resume", "resumed"))
-                } else if agent.load_session {
+                if agent.load_session {
                     Some(("session/load", "loaded"))
+                } else if agent.session_capabilities.resume {
+                    Some(("session/resume", "resumed"))
                 } else {
                     None
                 }

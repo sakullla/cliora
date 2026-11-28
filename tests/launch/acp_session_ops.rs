@@ -1105,8 +1105,9 @@ fn native_sessions_are_listed_page_by_page_and_deleted_only_when_declared() {
 }
 
 #[test]
-fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt() {
-    // session/resume is preferred over load, and the first prompt follows.
+fn a_restore_prefers_the_replaying_load_and_a_failed_one_never_sends_the_first_prompt() {
+    // An explicit restore wants the history, so the replaying session/load wins
+    // over a resume that replays nothing; the first prompt follows it.
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -1115,7 +1116,7 @@ fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt
             json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "resume": {} } } }),
         );
         let resume = agent.next_line();
-        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["method"], "session/load");
         assert_eq!(resume["params"]["sessionId"], "previous-1");
         assert_eq!(resume["params"]["mcpServers"], json!([]));
         reply(&agent, &resume, json!({ "modes": { "currentModeId": "ask", "availableModes": [{ "id": "ask", "name": "询问" }] } }));
@@ -1128,7 +1129,7 @@ fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt
     start.resume_native_id = Some("previous-1".into());
     start.initial_prompt = Some("继续".into());
     let snapshot = open(start, io).unwrap();
-    assert_eq!(snapshot.resume, "resumed");
+    assert_eq!(snapshot.resume, "loaded");
     assert_eq!(snapshot.native_session_id.as_deref(), Some("previous-1"));
     assert_eq!(snapshot.config.modes.as_ref().unwrap().current_mode_id, "ask");
     wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();

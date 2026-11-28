@@ -203,7 +203,6 @@ pub(super) fn spec(directory: &Path) -> AcpStart {
         yolo_mode: None,
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
-        replay_from: None,
     }
 }
 

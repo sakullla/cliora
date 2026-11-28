@@ -263,7 +263,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: 'first prompt', truncated: false, turnId: 'turn-0', subagent: null }],
               pending: [], grants: [], terminals: [], omittedTerminalIds: [], plan: [], commands: [], config: { modes: null, options: [], models: null },
               info: { title: null, updatedAt: null, usage: null },
-              agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false, replayFrom: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
+              agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
               connection: { preference: (request.protocol as 'v1' | 'auto' | null) ?? 'v1', requested: request.protocol === 'auto' ? 2 : 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: request.protocol === 'auto' ? { code: -32022, requested: 2, supported: [1], message: 'unsupported protocol version' } : null, limits: [] },
               diagnostics: [], lastTurnReason: '', seq: 1,
             };
@@ -284,7 +284,7 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', interaction: 'acp', state: 'ready',
     nativeSessionId: 'native-1', resume: 'none', authError: null, timeline: [], pending: [], grants: [], terminals: [], omittedTerminalIds: [], plan: [], commands: [],
     config: { modes: null, options: [], models: null }, info: { title: null, updatedAt: null, usage: null },
-    agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false, replayFrom: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
+    agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
     connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
     diagnostics: [], lastTurnReason: '', seq: 1,
     ...overrides,

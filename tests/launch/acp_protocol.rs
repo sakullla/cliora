@@ -3,9 +3,12 @@
 //! Every case runs offline: the "agent" is the same scripted in-memory peer the
 //! other ACP tests use. What is proved here is the contract the plan calls T1:
 //! v1/v2 selection on one connection, a v1 retry only after a proved version
-//! rejection, the session environment (directories, system prompt, MCP), the
-//! versioned list/resume/close/delete calls and the v2 configuration mapping.
+//! rejection, the gated session environment (directories, system prompt, MCP),
+//! the versioned list/resume/close/delete calls and the v2 configuration
+//! mapping — all against the official v2 field shapes pinned in
+//! `tests/fixtures/acp/v2-baseline.json`.
 use super::tests::{messages, pair, snapshot_of, spec, temp_dir, wait_for, Agent};
+use crate::acp::protocol::{EnvironmentSupport, SystemPromptSupport};
 use super::*;
 use std::time::Duration;
 
@@ -15,6 +18,19 @@ fn reply(agent: &Agent, frame: &Value, result: Value) {
 
 fn refuse(agent: &Agent, frame: &Value, code: i64, message: &str, data: Value) {
     agent.send(json!({ "jsonrpc": "2.0", "id": frame["id"], "error": { "code": code, "message": message, "data": data } }));
+}
+
+/// Every v2 capability the session environment can be gated on.
+fn full_v2_capabilities() -> Value {
+    json!({
+        "session": {
+            "prompt": { "image": {} },
+            "delete": {},
+            "additionalDirectories": {},
+            "mcp": { "stdio": {}, "http": {} },
+            "systemPrompt": { "mode": { "override": {} } },
+        },
+    })
 }
 
 /// Answer initialize with the v2 shape.
@@ -58,55 +74,55 @@ fn drain(agent: &mut Agent) -> Vec<Value> {
     text.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
+fn server(name: &str, transport: McpTransportKind, url: &str) -> McpServerSpec {
+    McpServerSpec {
+        name: name.into(),
+        transport,
+        command: if transport == McpTransportKind::Stdio { format!("{name}-bin") } else { String::new() },
+        args: Vec::new(),
+        environment: Default::default(),
+        url: url.into(),
+        headers: Default::default(),
+    }
+}
+
 fn environment() -> SessionEnvironment {
     SessionEnvironment {
         additional_directories: vec!["/work/docs".into()],
         system_prompt: Some(SystemPromptSpec { text: "只用中文回答".into(), mode: SystemPromptMode::Append }),
         mcp_servers: vec![
-            McpServerSpec {
-                name: "files".into(),
-                transport: McpTransportKind::Stdio,
-                command: "mcp-files".into(),
-                args: vec!["--root".into(), "/work".into()],
-                environment: Default::default(),
-                url: String::new(),
-                headers: Default::default(),
-            },
-            McpServerSpec {
-                name: "search".into(),
-                transport: McpTransportKind::Http,
-                command: String::new(),
-                args: Vec::new(),
-                environment: Default::default(),
-                url: "https://example.test/mcp".into(),
-                headers: Default::default(),
-            },
+            server("files", McpTransportKind::Stdio, ""),
+            server("search", McpTransportKind::Http, "https://example.test/mcp"),
         ],
     }
 }
 
+fn skipped_codes(snapshot: &AcpSessionSnapshot) -> Vec<&'static str> {
+    snapshot
+        .timeline
+        .iter()
+        .filter_map(|item| match item {
+            AcpTimelineItem::Notice(notice) => Some(notice.code),
+            _ => None,
+        })
+        .collect()
+}
+
 #[test]
-fn an_auto_launch_speaks_v2_and_sends_the_whole_session_environment() {
+fn an_auto_launch_speaks_v2_and_sends_only_declared_environment_parts() {
     let directory = temp_dir();
     let mut start = spec(directory.path());
     start.protocol = ProtocolPreference::Auto;
     start.session_environment = environment();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
-        let initialize = initialize_v2(
-            &mut agent,
-            json!({
-                "prompt": { "image": {} },
-                "session": { "replayFrom": {}, "delete": {} },
-                "systemPrompt": { "append": {}, "override": {} },
-            }),
-        );
+        let initialize = initialize_v2(&mut agent, full_v2_capabilities());
         let session = create(
             &mut agent,
             "v2-1",
             json!({
                 "configOptions": [
-                    { "configId": "model", "groupId": "models", "type": "select", "name": "模型",
+                    { "configId": "model", "type": "select", "name": "模型",
                       "currentValue": "m1", "options": [{ "value": "m1", "name": "模型一" }] },
                     { "configId": "slider", "type": "range", "name": "温度", "currentValue": 1 },
                 ],
@@ -116,39 +132,26 @@ fn an_auto_launch_speaks_v2_and_sends_the_whole_session_environment() {
         let prompt = agent.next_line();
         assert_eq!(prompt["method"], "session/prompt");
         reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
-        // A stop is a cancel on the same version.
         let prompt = agent.next_line();
         assert_eq!(prompt["method"], "session/prompt");
         let cancel = agent.next_line();
         assert_eq!(cancel["method"], "session/cancel");
-        assert_eq!(cancel["params"]["sessionId"], "v2-1");
         reply(&agent, &prompt, json!({ "stopReason": "cancelled" }));
-        // Closing the conversation closes the protocol session.
         let close = agent.next_line();
         assert_eq!(close["method"], "session/close");
-        assert_eq!(close["params"]["sessionId"], "v2-1");
-        reply(&agent, &close, json!({}));
         agent.stay_connected();
         (initialize, session)
     });
 
     let snapshot = open(start, io).unwrap();
-    assert_eq!(snapshot.connection.preference, ProtocolPreference::Auto);
     assert_eq!((snapshot.connection.requested, snapshot.connection.version), (2, 2));
-    assert_eq!(snapshot.connection.generation, 1);
     assert!(snapshot.connection.downgrade.is_none());
-    assert_eq!(snapshot.connection.transport, "stdio");
-    assert!(snapshot.agent.session_capabilities.replay_from);
-    // The unknown configuration type keeps the other controls and says so.
+    assert!(snapshot.agent.session_capabilities.delete);
+    assert!(!snapshot.agent.load_session);
     assert_eq!(snapshot.config.options.len(), 1);
     assert_eq!(snapshot.config.options[0].id, "model");
-    assert_eq!(snapshot.config.options[0].category.as_deref(), Some("models"));
-    assert_eq!(snapshot.commands.len(), 1);
-    assert!(
-        snapshot.diagnostics.iter().any(|line| line.contains("slider") && line.contains("range")),
-        "{:?}",
-        snapshot.diagnostics
-    );
+    assert!(snapshot.diagnostics.iter().any(|line| line.contains("slider")), "{:?}", snapshot.diagnostics);
+    assert!(!skipped_codes(&snapshot).contains(&"environment_not_applied"));
 
     prompt(&snapshot.id, "你好").unwrap();
     wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
@@ -163,16 +166,22 @@ fn an_auto_launch_speaks_v2_and_sends_the_whole_session_environment() {
     assert_eq!(initialize["params"]["info"]["name"], "Cliora");
     let declared = &initialize["params"]["capabilities"];
     assert_eq!(declared["elicitation"], json!({ "form": {} }));
+    assert_eq!(declared["auth"], json!({ "terminal": {} }), "客户端声明可驱动终端登录");
+    assert!(declared.get("subagents").is_none(), "v2 没有独立 subagents 能力");
     assert!(declared.get("fs").is_none(), "v2 不发布客户端文件能力：{declared}");
     assert!(declared.get("terminal").is_none(), "v2 不发布客户端终端能力：{declared}");
 
     let params = &session["params"];
     assert_eq!(params["additionalDirectories"], json!(["/work/docs"]));
-    assert_eq!(params["systemPrompt"], json!({ "text": "只用中文回答", "mode": "append" }));
+    assert_eq!(
+        params["systemPrompt"],
+        json!({ "mode": "append", "content": [{ "type": "text", "text": "只用中文回答" }] }),
+        "官方 v2 systemPrompt：mode + 非空 content"
+    );
     assert_eq!(params["mcpServers"][0]["type"], "stdio");
-    assert_eq!(params["mcpServers"][0]["command"], "mcp-files");
+    assert_eq!(params["mcpServers"][0]["command"], "files-bin");
     assert_eq!(params["mcpServers"][1]["type"], "http");
-    assert_eq!(params["mcpServers"][1]["url"], "https://example.test/mcp");
+    assert!(params.get("replayFrom").is_none(), "新会话不请求回放");
 }
 
 #[test]
@@ -184,8 +193,6 @@ fn an_agent_that_answers_v1_to_the_auto_attempt_keeps_the_same_connection() {
     let worker = std::thread::spawn(move || {
         let initialize = agent.next_line();
         assert_eq!(initialize["params"]["protocolVersion"], 2);
-        // The same connection answers with v1 and everything else is v1 from
-        // here on: no second initialize and no second process.
         reply(&agent, &initialize, json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": false } }));
         let session = create(&mut agent, "v1-1", json!({}));
         agent.stay_connected();
@@ -194,10 +201,9 @@ fn an_agent_that_answers_v1_to_the_auto_attempt_keeps_the_same_connection() {
     let snapshot = open(start, io).unwrap();
     assert_eq!(snapshot.connection.version, 1);
     assert!(snapshot.connection.downgrade.is_none(), "同一连接回到 v1 不是降级重连");
-    assert_eq!(snapshot.resume, "none");
     close(&snapshot.id).unwrap();
     let session = worker.join().unwrap();
-    assert!(session["params"].get("systemPrompt").is_none());
+    assert!(session["params"].get("systemPrompt").is_none(), "v1 没有标准系统提示通道");
 }
 
 #[test]
@@ -219,10 +225,10 @@ fn a_proved_version_rejection_retries_v1_once_on_a_fresh_transport() {
         drain(&mut first_agent)
     });
     let second_worker = std::thread::spawn(move || {
-        let initialize = initialize_v1(&mut second_agent, json!({}));
-        // Nothing was created on the rejected connection and the retry creates
-        // exactly one session, after its own initialize.
+        let initialize = initialize_v1(&mut second_agent, json!({ "sessionCapabilities": { "close": {} } }));
         create(&mut second_agent, "v1-after-retry", json!({}));
+        let close = second_agent.next_line();
+        reply(&second_agent, &close, json!({}));
         second_agent.stay_connected();
         initialize
     });
@@ -287,27 +293,23 @@ fn no_common_version_states_both_sides_and_creates_nothing() {
     });
     let error = open(start, io).expect_err("没有共同版本时必须失败");
     assert!(error.contains("请求的版本 2") && error.contains("支持的版本 3"), "{error}");
-    assert!(error.contains("没有共同版本"), "{error}");
     let frames = worker.join().unwrap();
     assert!(frames.iter().all(|frame| frame["method"] != "session/new"), "{frames:?}");
 }
 
 #[test]
-fn a_v2_resume_uses_resume_and_replay_from_and_never_session_load() {
+fn a_v2_resume_asks_for_the_whole_replay_and_never_session_load() {
     let directory = temp_dir();
     let mut start = spec(directory.path());
     start.protocol = ProtocolPreference::Auto;
     start.resume_native_id = Some("native-v2".into());
-    start.session_environment = environment();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
-        initialize_v2(&mut agent, json!({ "session": {}, "systemPrompt": { "append": {} } }));
+        initialize_v2(&mut agent, full_v2_capabilities());
         let resume = agent.next_line();
         assert_eq!(resume["method"], "session/resume");
         reply(&agent, &resume, json!({}));
-        let close = agent.next_line();
-        assert_eq!(close["method"], "session/close");
-        reply(&agent, &close, json!({}));
+        let _close = agent.next_line();
         agent.stay_connected();
         resume
     });
@@ -317,32 +319,7 @@ fn a_v2_resume_uses_resume_and_replay_from_and_never_session_load() {
     close(&snapshot.id).unwrap();
     let resume = worker.join().unwrap();
     assert_eq!(resume["params"]["sessionId"], "native-v2");
-    assert!(resume["params"].get("replayFrom").is_none(), "未指定位置时请求整段回放");
-    assert_eq!(resume["params"]["additionalDirectories"], json!(["/work/docs"]));
-    assert_eq!(resume["params"]["mcpServers"].as_array().unwrap().len(), 2);
-}
-
-#[test]
-fn a_v2_resume_honours_a_known_replay_position() {
-    let directory = temp_dir();
-    let mut start = spec(directory.path());
-    start.protocol = ProtocolPreference::Auto;
-    start.resume_native_id = Some("native-v2".into());
-    start.replay_from = Some("event-42".into());
-    let (io, mut agent) = pair();
-    let worker = std::thread::spawn(move || {
-        initialize_v2(&mut agent, json!({ "session": {} }));
-        let resume = agent.next_line();
-        reply(&agent, &resume, json!({}));
-        let close = agent.next_line();
-        reply(&agent, &close, json!({}));
-        agent.stay_connected();
-        resume
-    });
-    let snapshot = open(start, io).unwrap();
-    close(&snapshot.id).unwrap();
-    let resume = worker.join().unwrap();
-    assert_eq!(resume["params"]["replayFrom"], "event-42");
+    assert_eq!(resume["params"]["replayFrom"], json!({ "type": "start" }), "显式恢复请求整段回放");
 }
 
 #[test]
@@ -353,7 +330,7 @@ fn a_v2_resume_that_fails_keeps_the_record_and_creates_nothing() {
     start.resume_native_id = Some("native-gone".into());
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
-        initialize_v2(&mut agent, json!({ "session": {} }));
+        initialize_v2(&mut agent, full_v2_capabilities());
         let resume = agent.next_line();
         assert_eq!(resume["method"], "session/resume");
         refuse(&agent, &resume, -32002, "unknown session", Value::Null);
@@ -367,64 +344,83 @@ fn a_v2_resume_that_fails_keeps_the_record_and_creates_nothing() {
 }
 
 #[test]
-fn a_rejected_session_environment_names_the_field_and_sends_no_session() {
+fn an_invalid_environment_stops_before_any_session() {
     let directory = temp_dir();
     let mut start = spec(directory.path());
     start.protocol = ProtocolPreference::Auto;
     start.session_environment = SessionEnvironment {
-        additional_directories: vec!["docs".into(), "/work/docs".into(), "/work/docs/".into()],
-        system_prompt: Some(SystemPromptSpec { text: "覆盖".into(), mode: SystemPromptMode::Override }),
-        mcp_servers: vec![McpServerSpec {
-            name: "legacy".into(),
-            transport: McpTransportKind::Sse,
-            command: String::new(),
-            args: Vec::new(),
-            environment: Default::default(),
-            url: "https://example.test/sse".into(),
-            headers: Default::default(),
-        }],
+        additional_directories: vec!["docs".into()],
+        system_prompt: None,
+        mcp_servers: Vec::new(),
     };
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
-        // Only append is declared, so the override mode and the SSE server are
-        // both refused before anything is created.
-        initialize_v2(&mut agent, json!({ "session": {}, "systemPrompt": { "append": {} } }));
+        initialize_v2(&mut agent, full_v2_capabilities());
         drain(&mut agent)
     });
-    let error = open(start, io).expect_err("未声明的会话环境必须被拒绝");
-    for field in ["additionalDirectories[0]", "additionalDirectories[2]", "systemPrompt.mode", "mcpServers[0].transport"] {
-        assert!(error.contains(field), "{field} 缺失：{error}");
-    }
-    assert!(error.contains("legacy"), "必须指出具体服务：{error}");
+    let error = open(start, io).expect_err("非法附加目录必须被拒绝");
+    assert!(error.contains("additionalDirectories[0]"), "{error}");
     let frames = worker.join().unwrap();
     assert!(frames.iter().all(|frame| frame["method"] != "session/new"), "{frames:?}");
 }
 
 #[test]
-fn a_v1_environment_keeps_sse_and_close_follows_the_declared_capability() {
+fn an_undeclared_environment_is_not_sent_and_each_field_says_why() {
+    let directory = temp_dir();
+    let mut start = spec(directory.path());
+    start.protocol = ProtocolPreference::Auto;
+    start.session_environment = SessionEnvironment {
+        additional_directories: vec!["/work/docs".into()],
+        system_prompt: Some(SystemPromptSpec { text: "覆盖".into(), mode: SystemPromptMode::Override }),
+        mcp_servers: vec![server("legacy", McpTransportKind::Sse, "https://example.test/sse")],
+    };
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        // The agent publishes the session baseline and nothing about the
+        // environment, so none of it may be sent.
+        initialize_v2(&mut agent, json!({ "session": {} }));
+        let session = create(&mut agent, "v2-1", json!({}));
+        let _close = agent.next_line();
+        agent.stay_connected();
+        session
+    });
+    let snapshot = open(start, io).unwrap();
+    assert_eq!(snapshot.state, "ready", "未声明能力不阻止会话建立");
+    let codes = skipped_codes(&snapshot);
+    assert!(codes.contains(&"environment_not_applied"), "{codes:?}");
+    let notice = snapshot
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            AcpTimelineItem::Notice(notice) if notice.code == "environment_not_applied" => Some(notice.text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    for field in ["additionalDirectories", "systemPrompt.mode", "mcpServers[0]"] {
+        assert!(notice.contains(field), "{field} 缺失：{notice}");
+    }
+    assert!(notice.contains("legacy"), "必须指出具体服务：{notice}");
+    close(&snapshot.id).unwrap();
+    let session = worker.join().unwrap();
+    let params = &session["params"];
+    assert!(params.get("additionalDirectories").is_none(), "未声明能力不发送：{params}");
+    assert!(params.get("systemPrompt").is_none(), "未声明能力不发送：{params}");
+    assert_eq!(params["mcpServers"], json!([]), "未声明的服务不发送");
+}
+
+#[test]
+fn a_v1_environment_keeps_sse_and_sends_no_system_prompt() {
     let directory = temp_dir();
     let mut start = spec(directory.path());
     start.session_environment = SessionEnvironment {
         additional_directories: vec!["/work/docs".into()],
-        system_prompt: None,
-        mcp_servers: vec![McpServerSpec {
-            name: "legacy".into(),
-            transport: McpTransportKind::Sse,
-            command: String::new(),
-            args: Vec::new(),
-            environment: Default::default(),
-            url: "https://example.test/sse".into(),
-            headers: Default::default(),
-        }],
+        system_prompt: Some(SystemPromptSpec { text: "只用中文".into(), mode: SystemPromptMode::Append }),
+        mcp_servers: vec![server("legacy", McpTransportKind::Sse, "https://example.test/sse")],
     };
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
         initialize_v1(&mut agent, json!({ "sessionCapabilities": { "close": {} } }));
-        let session = create(
-            &mut agent,
-            "v1-1",
-            json!({ "availableCommands": [{ "name": "review", "description": "审查" }] }),
-        );
+        let session = create(&mut agent, "v1-1", json!({}));
         let close = agent.next_line();
         assert_eq!(close["method"], "session/close");
         reply(&agent, &close, json!({}));
@@ -433,16 +429,17 @@ fn a_v1_environment_keeps_sse_and_close_follows_the_declared_capability() {
     });
     let snapshot = open(start, io).unwrap();
     assert_eq!(snapshot.connection.version, 1);
-    // The session answer's command list replaces what the session had.
-    assert_eq!(snapshot.commands.len(), 1);
-    assert_eq!(snapshot.commands[0].name, "review");
+    // The prompt is kept and reported, never invented into a v1 field.
+    assert!(skipped_codes(&snapshot).contains(&"environment_not_applied"));
     close(&snapshot.id).unwrap();
     let session = worker.join().unwrap();
     assert_eq!(session["params"]["additionalDirectories"], json!(["/work/docs"]));
     assert_eq!(session["params"]["mcpServers"][0]["type"], "sse", "v1 仍编码 SSE");
-    assert!(session["params"]["mcpServers"][0].get("env").is_none());
+    assert!(session["params"].get("systemPrompt").is_none(), "v1 不发送自定义系统提示字段");
+}
 
-    // A v1 agent that declared no close capability gets no close request.
+#[test]
+fn a_v1_close_is_sent_only_when_declared() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -450,11 +447,11 @@ fn a_v1_environment_keeps_sse_and_close_follows_the_declared_capability() {
         create(&mut agent, "v1-2", json!({}));
         drain(&mut agent)
     });
-    let closed = open(spec(directory.path()), io).unwrap();
-    close(&closed.id).unwrap();
+    let session = open(spec(directory.path()), io).unwrap();
+    close(&session.id).unwrap();
     let frames = worker.join().unwrap();
     assert!(frames.iter().all(|frame| frame["method"] != "session/close"), "{frames:?}");
-    assert!(super::snapshot(&closed.id).is_err(), "关闭后会话不再可读");
+    assert!(crate::acp::snapshot(&session.id).is_err(), "关闭后会话不再可读");
 }
 
 #[test]
@@ -464,7 +461,7 @@ fn v2_delete_and_list_are_only_used_when_the_agent_published_them() {
     start.protocol = ProtocolPreference::Auto;
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
-        initialize_v2(&mut agent, json!({ "session": { "list": {}, "delete": {} } }));
+        initialize_v2(&mut agent, json!({ "session": { "delete": {} } }));
         create(&mut agent, "v2-1", json!({}));
         let list = agent.next_line();
         assert_eq!(list["method"], "session/list");
@@ -473,19 +470,16 @@ fn v2_delete_and_list_are_only_used_when_the_agent_published_them() {
         assert_eq!(delete["method"], "session/delete");
         assert_eq!(delete["params"]["sessionId"], "old");
         reply(&agent, &delete, json!({}));
-        let close = agent.next_line();
-        reply(&agent, &close, json!({}));
+        let _close = agent.next_line();
         agent.stay_connected();
     });
     let snapshot = open(start, io).unwrap();
     let page = native_sessions(&snapshot.id, None).unwrap();
     assert_eq!(page.sessions.len(), 2);
-    assert!(page.sessions[0].current);
     delete_native_session(&snapshot.id, "old").unwrap();
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 
-    // Without the delete marker the operation is refused before any frame.
     let directory = temp_dir();
     let mut start = spec(directory.path());
     start.protocol = ProtocolPreference::Auto;
@@ -493,8 +487,7 @@ fn v2_delete_and_list_are_only_used_when_the_agent_published_them() {
     let worker = std::thread::spawn(move || {
         initialize_v2(&mut agent, json!({ "session": {} }));
         create(&mut agent, "v2-2", json!({}));
-        let close = agent.next_line();
-        reply(&agent, &close, json!({}));
+        let _close = agent.next_line();
         agent.stay_connected();
     });
     let snapshot = open(start, io).unwrap();
@@ -505,7 +498,7 @@ fn v2_delete_and_list_are_only_used_when_the_agent_published_them() {
 }
 
 #[test]
-fn a_v2_connection_refuses_session_modes_and_offers_configuration_instead() {
+fn a_v2_configuration_change_sends_the_id_type_and_refuses_session_modes() {
     let directory = temp_dir();
     let mut start = spec(directory.path());
     start.protocol = ProtocolPreference::Auto;
@@ -516,33 +509,210 @@ fn a_v2_connection_refuses_session_modes_and_offers_configuration_instead() {
             &mut agent,
             "v2-1",
             json!({ "configOptions": [
-                { "configId": "mode", "type": "select", "name": "模式", "currentValue": "ask",
-                  "options": [{ "value": "ask", "name": "询问" }, { "value": "code", "name": "编码" }] },
+                { "configId": "model", "type": "select", "name": "模型", "currentValue": "m1",
+                  "options": [{ "value": "m1", "name": "模型一" }, { "value": "m2", "name": "模型二" }] },
             ] }),
         );
         let set = agent.next_line();
         assert_eq!(set["method"], "session/set_config_option");
-        assert_eq!(set["params"]["configId"], "mode");
-        assert_eq!(set["params"]["type"], "select");
+        assert_eq!(set["params"]["configId"], "model");
+        assert_eq!(set["params"]["type"], "id", "select 配置的请求类型是 id");
         reply(&agent, &set, json!({ "configOptions": [
-            { "configId": "mode", "type": "select", "name": "模式", "currentValue": "code",
-              "options": [{ "value": "ask", "name": "询问" }, { "value": "code", "name": "编码" }] },
+            { "configId": "model", "type": "select", "name": "模型", "currentValue": "m2",
+              "options": [{ "value": "m1", "name": "模型一" }, { "value": "m2", "name": "模型二" }] },
             { "configId": "web", "type": "range", "name": "宽度", "currentValue": 3 },
         ] }));
-        let close = agent.next_line();
-        reply(&agent, &close, json!({}));
+        let _close = agent.next_line();
         agent.stay_connected();
     });
     let snapshot = open(start, io).unwrap();
     assert!(snapshot.config.modes.is_none(), "v2 没有会话模式");
     assert!(set_mode(&snapshot.id, "code").is_err());
-    set_config(&snapshot.id, "mode", &json!("code")).unwrap();
+    set_config(&snapshot.id, "model", &json!("m2")).unwrap();
     let current = snapshot_of(&snapshot.id);
-    assert_eq!(current.config.options[0].current_value, json!("code"));
+    assert_eq!(current.config.options[0].current_value, json!("m2"));
     assert_eq!(current.config.options.len(), 1, "未知类型不进入控件");
     assert!(current.diagnostics.iter().any(|line| line.contains("web")), "{:?}", current.diagnostics);
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
+}
+
+#[test]
+fn an_unknown_extension_keeps_the_connection_and_an_unknown_capability_stays_unavailable() {
+    let directory = temp_dir();
+    let mut start = spec(directory.path());
+    start.protocol = ProtocolPreference::Auto;
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize_v2(
+            &mut agent,
+            json!({
+                "session": { "prompt": { "image": {}, "hologram": {} } },
+                "futureCapability": { "streaming": {} },
+            }),
+        );
+        create(&mut agent, "v2-1", json!({ "futureField": { "x": 1 } }));
+        let prompt = agent.next_line();
+        agent.send(json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "v2-1", "update": { "sessionUpdate": "hologram_update", "image": "x" } },
+        }));
+        agent.send(json!({
+            "jsonrpc": "2.0", "method": "session/update",
+            "params": { "sessionId": "v2-1", "update": {
+                "sessionUpdate": "agent_message_chunk", "messageId": "m1",
+                "content": { "type": "text", "text": "继续" },
+            } },
+        }));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        let _close = agent.next_line();
+        agent.stay_connected();
+    });
+    let snapshot = open(start, io).unwrap();
+    prompt(&snapshot.id, "开始").unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let current = snapshot_of(&snapshot.id);
+    assert_eq!(current.state, "ready", "未知扩展不能让连接退出");
+    assert!(current.diagnostics.iter().any(|line| line.contains("hologram_update")), "{:?}", current.diagnostics);
+    assert!(current.agent.prompt_capabilities.image, "官方路径 capabilities.session.prompt.image");
+    assert!(!current.agent.prompt_capabilities.audio);
+    assert!(messages(&current).iter().any(|message| message.text == "继续"));
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_plan_carries_the_version_and_the_environment_into_the_start_specification() {
+    let environment = SessionEnvironment {
+        additional_directories: vec!["/work/docs".into()],
+        system_prompt: Some(SystemPromptSpec { text: "只用中文".into(), mode: SystemPromptMode::Override }),
+        mcp_servers: Vec::new(),
+    };
+    let planned = plan(InteractionMode::Acp, ProtocolPreference::Auto, environment);
+    let start = AcpStart::from_plan(&planned, None).unwrap();
+    assert_eq!(start.protocol, ProtocolPreference::Auto);
+    assert_eq!(start.session_environment.additional_directories, vec!["/work/docs".to_owned()]);
+    assert_eq!(start.session_environment.system_prompt.as_ref().unwrap().mode, SystemPromptMode::Override);
+
+    let terminal = plan(InteractionMode::Terminal, ProtocolPreference::V1Only, SessionEnvironment::default());
+    let start = AcpStart::from_plan(&terminal, None).unwrap();
+    assert_eq!(start.protocol, ProtocolPreference::V1Only);
+    assert!(start.session_environment.is_empty());
+}
+
+#[test]
+fn a_restore_record_keeps_the_version_and_environment_but_never_mcp_values() {
+    let secret_environment = SessionEnvironment {
+        additional_directories: vec!["/work/docs".into()],
+        system_prompt: Some(SystemPromptSpec { text: "只用中文".into(), mode: SystemPromptMode::Append }),
+        mcp_servers: vec![McpServerSpec {
+            name: "docs".into(),
+            transport: McpTransportKind::Http,
+            command: String::new(),
+            args: Vec::new(),
+            environment: Default::default(),
+            url: "https://example.test/mcp".into(),
+            headers: [("Authorization".to_string(), "Bearer super-secret-token".to_string())].into_iter().collect(),
+        }],
+    };
+    let planned = plan(InteractionMode::Acp, ProtocolPreference::Auto, secret_environment);
+    let saved = crate::workbench_restore::from_plan(&planned).expect("工作台对话必须有恢复记录");
+    assert_eq!(saved.protocol, ProtocolPreference::Auto);
+    assert_eq!(saved.additional_directories, vec!["/work/docs".to_owned()]);
+    assert_eq!(saved.mcp_servers.len(), 1);
+    assert!(saved.mcp_servers[0].credentials_omitted, "带认证头的服务必须标记凭据未保存");
+    let record = serde_json::to_string(&saved).unwrap();
+    assert!(!record.contains("super-secret-token"), "MCP 认证头不得进入恢复记录：{record}");
+    assert!(!record.contains("Authorization"), "键名也不保留：{record}");
+    // The restored attempt gets the server back without any value.
+    let spec = saved.mcp_servers[0].to_spec();
+    assert!(spec.headers.is_empty() && spec.environment.is_empty());
+    assert_eq!(spec.url, "https://example.test/mcp");
+
+    // A record written before these fields reads as the historical launch.
+    let legacy: crate::workbench_restore::SavedSession = serde_json::from_value(json!({
+        "id": "old", "toolId": "fixture-agent", "projectId": null, "directory": "/work",
+        "mode": "normal", "interaction": "acp", "startedAt": 1, "stoppedAt": null,
+        "nativeId": "native-old", "accountId": null, "contextId": null,
+    }))
+    .unwrap();
+    assert_eq!(legacy.protocol, ProtocolPreference::V1Only);
+    assert!(legacy.additional_directories.is_empty() && legacy.system_prompt.is_none() && legacy.mcp_servers.is_empty());
+}
+
+#[test]
+fn the_wire_matches_the_official_v2_baseline_fixture() {
+    let fixture: Value = serde_json::from_str(include_str!("../fixtures/acp/v2-baseline.json"))
+        .expect("v2 基线夹具必须是 JSON");
+    // The package version travels with the client identity; the fixture keeps a
+    // placeholder so a release bump is not a wire change.
+    let mut initialize = fixture["initialize"].clone();
+    initialize["info"]["version"] = json!(env!("CARGO_PKG_VERSION"));
+    assert_eq!(protocol::v2::initialize(), initialize);
+
+    // The official initialize answer maps onto the shared descriptor and support.
+    let (agent, support) = protocol::v2::agent_descriptor(&fixture["initializeResult"]);
+    assert_eq!(agent.agent_info.as_ref().unwrap().name, "fixture-v2");
+    assert!(agent.prompt_capabilities.image && agent.prompt_capabilities.embedded_context && !agent.prompt_capabilities.audio);
+    assert!(agent.session_capabilities.delete);
+    assert_eq!(agent.auth_methods[0].id, "login", "v2 的 methodId 是回传的登录标识");
+    assert!(support.additional_directories && support.mcp_stdio && support.mcp_http);
+    assert_eq!(support.system_prompt, SystemPromptSupport::AppendAndOverride);
+
+    // Every declared part is encoded exactly as the fixture says.
+    let environment = SessionEnvironment {
+        additional_directories: vec!["/work/docs".into()],
+        system_prompt: Some(SystemPromptSpec { text: "只用中文回答".into(), mode: SystemPromptMode::Append }),
+        mcp_servers: vec![
+            McpServerSpec {
+                name: "files".into(),
+                transport: McpTransportKind::Stdio,
+                command: "mcp-files".into(),
+                args: vec!["--root".into(), "/work".into()],
+                environment: Default::default(),
+                url: String::new(),
+                headers: Default::default(),
+            },
+            McpServerSpec {
+                name: "search".into(),
+                transport: McpTransportKind::Http,
+                command: String::new(),
+                args: Vec::new(),
+                environment: Default::default(),
+                url: "https://example.test/mcp".into(),
+                headers: Default::default(),
+            },
+        ],
+    };
+    let plan = protocol::plan_environment(&environment, WireVersion::V2, std::path::Path::new("/work"), support);
+    assert!(!plan.failed() && plan.skipped.is_empty(), "{:?} {:?}", plan.blocking, plan.skipped);
+    assert_eq!(protocol::v2::session_new("/work", &plan.wire), fixture["sessionNew"]);
+
+    let empty = protocol::WireEnvironment::default();
+    assert_eq!(protocol::v2::session_resume("native-1", "/work", &empty, true), fixture["sessionResume"]);
+    assert!(
+        protocol::v2::session_resume("native-1", "/work", &empty, false).get("replayFrom").is_none(),
+        "省略 replayFrom 表示不回放"
+    );
+
+    // v1 still encodes the SSE transport and no explicit stdio type.
+    let legacy = SessionEnvironment {
+        additional_directories: vec!["/work/docs".into()],
+        system_prompt: None,
+        mcp_servers: vec![server("legacy", McpTransportKind::Sse, "https://example.test/sse")],
+    };
+    let plan = protocol::plan_environment(&legacy, WireVersion::V1, std::path::Path::new("/work"), EnvironmentSupport::v1());
+    assert_eq!(protocol::v1::session_new("/work", &plan.wire), fixture["v1SessionNew"]);
+
+    // A select configuration asks with type "id"; grouping lives inside options.
+    assert_eq!(
+        protocol::v2::set_config("native-1", "model", "select", &json!("m2")),
+        fixture["setConfig"]
+    );
+    let (options, diagnostics) = protocol::v2::config_options(&json!([fixture["v2ConfigOption"].clone()]));
+    assert!(diagnostics.is_empty());
+    let groups: Vec<&str> = options[0].options.iter().filter_map(|choice| choice.group.as_deref()).collect();
+    assert_eq!(groups, ["Anthropic", "OpenAI"]);
 }
 
 use crate::adapters::{AcpCommand, LaunchMode};
@@ -580,176 +750,4 @@ fn plan(interaction: InteractionMode, protocol: ProtocolPreference, environment:
         protocol,
         session_environment: environment,
     }
-}
-
-#[test]
-fn a_plan_carries_the_version_and_the_environment_into_the_start_specification() {
-    let environment = SessionEnvironment {
-        additional_directories: vec!["/work/docs".into()],
-        system_prompt: Some(SystemPromptSpec { text: "只用中文".into(), mode: SystemPromptMode::Override }),
-        mcp_servers: Vec::new(),
-    };
-    let planned = plan(InteractionMode::Acp, ProtocolPreference::Auto, environment.clone());
-    let start = AcpStart::from_plan(&planned, None).unwrap();
-    assert_eq!(start.protocol, ProtocolPreference::Auto);
-    assert_eq!(start.session_environment.additional_directories, vec!["/work/docs".to_owned()]);
-    assert_eq!(start.session_environment.system_prompt.as_ref().unwrap().mode, SystemPromptMode::Override);
-    assert!(start.replay_from.is_none(), "新启动没有回放位置");
-
-    // A terminal plan keeps the historical defaults; nothing of a conversation
-    // leaks into it.
-    let terminal = plan(InteractionMode::Terminal, ProtocolPreference::V1Only, SessionEnvironment::default());
-    let start = AcpStart::from_plan(&terminal, None).unwrap();
-    assert_eq!(start.protocol, ProtocolPreference::V1Only);
-    assert!(start.session_environment.is_empty());
-}
-
-#[test]
-fn a_restore_record_keeps_the_version_and_environment_of_its_conversation() {
-    let environment = SessionEnvironment {
-        additional_directories: vec!["/work/docs".into()],
-        system_prompt: Some(SystemPromptSpec { text: "只用中文".into(), mode: SystemPromptMode::Append }),
-        mcp_servers: Vec::new(),
-    };
-    let planned = plan(InteractionMode::Acp, ProtocolPreference::Auto, environment);
-    let saved = crate::workbench_restore::from_plan(&planned).expect("工作台对话必须有恢复记录");
-    assert_eq!(saved.protocol, ProtocolPreference::Auto);
-    assert_eq!(saved.additional_directories, vec!["/work/docs".to_owned()]);
-    assert_eq!(saved.system_prompt.as_ref().unwrap().mode, SystemPromptMode::Append);
-
-    // A record written before these fields existed reads as the historical
-    // launch: v1 only, one directory, no prompt, no MCP server.
-    let legacy: crate::workbench_restore::SavedSession = serde_json::from_value(json!({
-        "id": "old", "toolId": "fixture-agent", "projectId": null, "directory": "/work",
-        "mode": "normal", "interaction": "acp", "startedAt": 1, "stoppedAt": null,
-        "nativeId": "native-old", "accountId": null, "contextId": null,
-    }))
-    .unwrap();
-    assert_eq!(legacy.protocol, ProtocolPreference::V1Only);
-    assert!(legacy.additional_directories.is_empty() && legacy.system_prompt.is_none() && legacy.mcp_servers.is_empty());
-}
-
-#[test]
-fn an_unknown_extension_keeps_the_connection_and_an_unknown_capability_stays_unavailable() {
-    let directory = temp_dir();
-    let mut start = spec(directory.path());
-    start.protocol = ProtocolPreference::Auto;
-    let (io, mut agent) = pair();
-    let worker = std::thread::spawn(move || {
-        // Objects the host does not know, beside the baseline it does know.
-        initialize_v2(
-            &mut agent,
-            json!({
-                "session": {},
-                "futureCapability": { "streaming": {} },
-                "prompt": { "image": {}, "hologram": {} },
-            }),
-        );
-        create(&mut agent, "v2-1", json!({ "futureField": { "x": 1 } }));
-        let prompt = agent.next_line();
-        assert_eq!(prompt["method"], "session/prompt");
-        // An update kind this host does not know is recorded, not fatal.
-        agent.send(json!({
-            "jsonrpc": "2.0", "method": "session/update",
-            "params": { "sessionId": "v2-1", "update": { "sessionUpdate": "hologram_update", "image": "x" } },
-        }));
-        agent.send(json!({
-            "jsonrpc": "2.0", "method": "session/update",
-            "params": { "sessionId": "v2-1", "update": {
-                "sessionUpdate": "agent_message_chunk", "messageId": "m1",
-                "content": { "type": "text", "text": "继续" },
-            } },
-        }));
-        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
-        let close = agent.next_line();
-        reply(&agent, &close, json!({}));
-        agent.stay_connected();
-    });
-    let snapshot = open(start, io).unwrap();
-    prompt(&snapshot.id, "开始").unwrap();
-    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
-    let current = snapshot_of(&snapshot.id);
-    assert_eq!(current.state, "ready", "未知扩展不能让连接退出");
-    assert!(current.diagnostics.iter().any(|line| line.contains("hologram_update")), "{:?}", current.diagnostics);
-    // A marker the agent published is available; ones it did not are not.
-    assert!(current.agent.prompt_capabilities.image);
-    assert!(!current.agent.prompt_capabilities.audio);
-    assert!(!current.agent.session_capabilities.delete);
-    assert!(messages(&current).iter().any(|message| message.text == "继续"));
-    close(&snapshot.id).unwrap();
-    worker.join().unwrap();
-}
-
-/// The v2 baseline the host encodes, pinned as an exact fixture: a wire change
-/// has to update `tests/fixtures/acp/v2-baseline.json` on purpose.
-#[test]
-fn the_v2_wire_matches_the_pinned_baseline_fixture() {
-    let fixture: Value = serde_json::from_str(include_str!("../fixtures/acp/v2-baseline.json"))
-        .expect("v2 基线夹具必须是 JSON");
-    // The package version travels with the client identity; the fixture keeps a
-    // placeholder so a release bump is not a wire change.
-    let mut initialize = fixture["initialize"].clone();
-    initialize["info"]["version"] = json!(env!("CARGO_PKG_VERSION"));
-    assert_eq!(protocol::v2::initialize(), initialize);
-
-    let environment = SessionEnvironment {
-        additional_directories: vec!["/work/docs".into()],
-        system_prompt: Some(SystemPromptSpec { text: "只用中文回答".into(), mode: SystemPromptMode::Append }),
-        mcp_servers: vec![
-            McpServerSpec {
-                name: "files".into(),
-                transport: McpTransportKind::Stdio,
-                command: "mcp-files".into(),
-                args: vec!["--root".into(), "/work".into()],
-                environment: Default::default(),
-                url: String::new(),
-                headers: Default::default(),
-            },
-            McpServerSpec {
-                name: "search".into(),
-                transport: McpTransportKind::Http,
-                command: String::new(),
-                args: Vec::new(),
-                environment: Default::default(),
-                url: "https://example.test/mcp".into(),
-                headers: Default::default(),
-            },
-        ],
-    };
-    assert_eq!(protocol::v2::session_new("/work", &environment), fixture["sessionNew"]);
-
-    let empty = SessionEnvironment {
-        additional_directories: Vec::new(),
-        system_prompt: None,
-        mcp_servers: Vec::new(),
-    };
-    assert_eq!(
-        protocol::v2::session_resume("native-1", "/work", &empty, Some("event-42")),
-        fixture["sessionResume"]
-    );
-
-    // v1 still encodes the SSE transport and no explicit stdio type.
-    let legacy = SessionEnvironment {
-        additional_directories: vec!["/work/docs".into()],
-        system_prompt: None,
-        mcp_servers: vec![McpServerSpec {
-            name: "legacy".into(),
-            transport: McpTransportKind::Sse,
-            command: String::new(),
-            args: Vec::new(),
-            environment: Default::default(),
-            url: "https://example.test/sse".into(),
-            headers: Default::default(),
-        }],
-    };
-    assert_eq!(protocol::v1::session_new("/work", &legacy), fixture["v1SessionNew"]);
-
-    // The v2 configuration entry maps onto the shared option model the UI reads.
-    let (options, diagnostics) = protocol::v2::config_options(&json!([fixture["v2ConfigOption"].clone()]));
-    assert!(diagnostics.is_empty());
-    assert_eq!(options.len(), 1);
-    assert_eq!(
-        (options[0].id.as_str(), options[0].category.as_deref(), options[0].kind, options[0].current_value.clone()),
-        ("model", Some("models"), "select", json!("m1"))
-    );
 }

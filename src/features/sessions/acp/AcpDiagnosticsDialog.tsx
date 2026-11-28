@@ -58,7 +58,9 @@ export function AcpDiagnosticsDialog({ open, snapshot, toolName, onClose }: {
             reason: connection.downgrade.message,
           })}
         </span>}
-        {!!connection?.limits.length && <span className={styles.diagnosticsAgent} data-acp-limits="">{connection.limits.join(' · ')}</span>}
+        {!!connection?.limits.length && <span className={styles.diagnosticsAgent} data-acp-limits="">
+          {connection.limits.map((limit) => t(`sessions.acpLimit_${limit}`)).join(' · ')}
+        </span>}
         <Button size="sm" variant="secondary" data-copy-result={result || undefined} disabled={!text} onClick={() => {
           // The clipboard call runs first, inside the click (see writeClipboard).
           void writeClipboard(text).then((ok) => {

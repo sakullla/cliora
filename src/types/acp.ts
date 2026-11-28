@@ -335,8 +335,6 @@ export type AcpSessionCapabilities = {
   resume: boolean;
   delete: boolean;
   close: boolean;
-  /** v2 only: the agent accepts a `replayFrom` position on resume. */
-  replayFrom: boolean;
 };
 
 /** The system prompt modes the agent declared. Both false means none. */
@@ -375,6 +373,14 @@ export type AcpDowngradeReason = {
   message: string;
 };
 
+/** Stable identifiers of what a negotiated version cannot do here; the view translates them. */
+export type AcpConnectionLimit =
+  | 'v1ClientServices'
+  | 'v2NoClientServices'
+  | 'v2NoModes'
+  | 'v2ReplayNeedsResume'
+  | 'remoteNoClientServices';
+
 /**
  * What one connection negotiated: the preference, the version actually in use,
  * the connection generation and what this version cannot do here.
@@ -387,7 +393,7 @@ export type AcpConnectionDescriptor = {
   transport: 'stdio' | 'ssh_stdio';
   target: 'local' | 'remote';
   downgrade: AcpDowngradeReason | null;
-  limits: string[];
+  limits: AcpConnectionLimit[];
 };
 
 /** 'auth_required' waits for the user to log in with one of agent.authMethods. */
@@ -502,7 +508,10 @@ export type AcpMcpTransport = 'stdio' | 'http' | 'sse';
 
 /**
  * One MCP server a conversation offers. The whole current set is resent on
- * every new or resumed session, so a removed entry disappears.
+ * every new or resumed session, so a removed entry disappears. `environment`
+ * and `headers` travel to the agent for this attempt only: a restore record
+ * keeps the server's identity and transport, never these values, so they must
+ * be entered again after a restore.
  */
 export type AcpMcpServer = {
   name: string;
@@ -510,9 +519,10 @@ export type AcpMcpServer = {
   /** stdio: the program to run. */
   command?: string;
   args?: string[];
-  /** stdio: non-secret values only; they never enter a snapshot. */
+  /** stdio: this attempt's values only; they are never stored or returned. */
   environment?: Record<string, string>;
   /** http/sse: the endpoint. */
   url?: string;
+  /** http/sse: this attempt's headers only; they are never stored or returned. */
   headers?: Record<string, string>;
 };

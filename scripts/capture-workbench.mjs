@@ -419,7 +419,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       agent: {
         protocolVersion: 1, agentInfo: { name: 'codex-acp', title: 'Codex', version: '0.1.0' },
         promptCapabilities: { image: acpMode === 'composer' || acpMode === 'images', audio: false, embeddedContext: acpMode === 'composer' },
-        sessionCapabilities: { list: acpMode === 'composer', resume: acpMode === 'composer', delete: acpMode === 'composer', close: false, replayFrom: false }, loadSession: false,
+        sessionCapabilities: { list: acpMode === 'composer', resume: acpMode === 'composer', delete: acpMode === 'composer', close: false }, loadSession: false,
         authMethods: acpMode === 'login' ? [
           { id: 'chatgpt', name: 'ChatGPT 账号', description: '在浏览器里完成登录', type: 'agent' },
           { id: 'api-key', name: 'API 密钥', description: '设置 OPENAI_API_KEY 后重试', type: 'env_var' },
@@ -428,7 +428,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       },
       connection: {
         preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null,
-        limits: ['v1：由客户端提供文件与终端能力，会话模式按 v1 语义'],
+        limits: ['v1ClientServices'],
       },
       diagnostics: acpMode === 'stopping' ? ['agent 标准错误：正在结束本轮（已脱敏）'] : acpMode === 'disconnected' ? ['agent 标准错误：unexpected EOF on stdin（已脱敏）'] : [],
       lastTurnReason: acpLargeScene || acpMode === 'starting' || acpMode === 'stopping' || acpMode === 'empty' || acpMode === 'tools' || acpMode === 'permission' || acpMode === 'access' || acpMode === 'process' || acpMode === 'queue' ? '' : acpMode === 'disconnected' ? 'disconnected' : 'end_turn',
@@ -442,7 +442,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       agent: {
         protocolVersion: 1, agentInfo: { name: 'claude-acp', title: 'Claude Code', version: '0.2.0' },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
-        sessionCapabilities: { list: false, resume: false, delete: false, close: false, replayFrom: false }, loadSession: false, authMethods: [],
+        sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [],
         systemPrompt: { append: false, override: false },
       },
       connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
@@ -457,7 +457,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       agent: {
         protocolVersion: 1, agentInfo: { name: 'bridge-acp', title: 'Bridge', version: '0.2.0' },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
-        sessionCapabilities: { list: false, resume: false, delete: false, close: false, replayFrom: false }, loadSession: false, authMethods: [],
+        sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [],
         systemPrompt: { append: false, override: false },
       },
       connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },

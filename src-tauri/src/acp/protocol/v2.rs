@@ -1,24 +1,28 @@
-//! The v2 Preview wire.
+//! The v2 Preview wire (stable baseline, 2026-11-29).
 //!
 //! Baseline this file implements: initialize with a required `info` and unified
-//! `capabilities` whose support markers are the presence of an object;
-//! `session/new`, `session/list`, `session/resume` (+ `replayFrom`),
-//! `session/close`, `session/prompt`, `session/cancel` and `session/update` once
-//! `capabilities.session` is published; `session/delete` only when the agent
-//! publishes it. `session/load` no longer exists — a restore resumes with
-//! `replayFrom`. Configuration is addressed with `configId`, grouped by
-//! `groupId` and discriminated by `type`. The client publishes no file-system
-//! or terminal capability in v2, for any target.
+//! `capabilities` whose support markers are objects; `session/new`,
+//! `session/list`, `session/resume` (+ `replayFrom`), `session/close`,
+//! `session/prompt`, `session/cancel` and `session/update` once
+//! `capabilities.session` is published; `session/delete` only when published.
+//! `session/load` no longer exists — a restore resumes and asks for the replay
+//! it can accept. Configuration is addressed with `configId` and discriminated
+//! by `type`; grouping lives inside `options` as `{groupId, name, options}`.
+//! The client publishes no file-system or terminal capability in v2, for any
+//! target, and no capability the stable baseline does not define.
 //!
-//! Only the stable v2 baseline is encoded here. Experimental methods from the
-//! unstable schema are not opened by `protocolVersion: 2`.
+//! Every optional part of the session environment is gated by its own marker:
+//! `capabilities.session.systemPrompt` (`{}` = append, `mode.override` =
+//! override), `capabilities.session.additionalDirectories`, and
+//! `capabilities.session.mcp.stdio` / `.mcp.http`. `protocol/mod.rs` leaves out
+//! what is not declared and reports the field.
 
 use serde_json::{json, Value};
 
-use super::{mcp_servers, system_prompt_instruction, EnvironmentSupport, SessionEnvironment, WireVersion};
+use super::{EnvironmentSupport, SystemPromptSupport, WireEnvironment, WireVersion};
 use crate::acp::capabilities::{
     self, AcpAgentDescriptor, AcpAuthMethod, AcpAvailableCommand, AcpConfigOption, AcpImplementation, AcpPromptCapabilities,
-    AcpSessionCapabilities, AcpSessionConfig,
+    AcpSessionCapabilities, AcpSessionConfig, AcpSystemPromptSupport,
 };
 
 const MAX_LABEL_CHARS: usize = 300;
@@ -49,40 +53,41 @@ pub fn initialize() -> Value {
     json!({
         "protocolVersion": WireVersion::V2.number(),
         "info": capabilities::client_info(),
-        // v2 has no client file-system or terminal service, so neither is
-        // published here — for a local or a remote target.
+        // v2 has no client file-system or terminal service and no subagents
+        // capability of its own, so neither is published here — for a local or a
+        // remote target. The client can drive the agent's terminal login.
         "capabilities": {
             "elicitation": { "form": {} },
-            "subagents": {},
+            "auth": { "terminal": {} },
         },
     })
 }
 
-fn environment(params: &mut Value, environment_spec: &SessionEnvironment) {
-    let directories: Vec<&str> = environment_spec.additional_directories.iter().map(|path| path.trim()).filter(|path| !path.is_empty()).collect();
-    if !directories.is_empty() {
-        params["additionalDirectories"] = json!(directories);
+fn environment(params: &mut Value, wire: &WireEnvironment) {
+    if !wire.additional_directories.is_empty() {
+        params["additionalDirectories"] = json!(wire.additional_directories);
     }
-    if let Some(prompt) = &environment_spec.system_prompt {
-        if let Some(instruction) = system_prompt_instruction(prompt, WireVersion::V2) {
-            params["systemPrompt"] = instruction;
-        }
+    if let Some(prompt) = &wire.system_prompt {
+        params["systemPrompt"] = prompt.clone();
     }
+    params["mcpServers"] = json!(wire.mcp_servers);
 }
 
-pub fn session_new(cwd: &str, environment_spec: &SessionEnvironment) -> Value {
-    let mut params = json!({ "cwd": cwd, "mcpServers": mcp_servers(environment_spec, WireVersion::V2) });
-    environment(&mut params, environment_spec);
+pub fn session_new(cwd: &str, wire: &WireEnvironment) -> Value {
+    let mut params = json!({ "cwd": cwd });
+    environment(&mut params, wire);
     params
 }
 
-/// `session/resume`, optionally from a known position. Omitting `replayFrom`
-/// asks for the whole replay, which is what an explicit restore wants.
-pub fn session_resume(native: &str, cwd: &str, environment_spec: &SessionEnvironment, replay_from: Option<&str>) -> Value {
-    let mut params = json!({ "sessionId": native, "cwd": cwd, "mcpServers": mcp_servers(environment_spec, WireVersion::V2) });
-    environment(&mut params, environment_spec);
-    if let Some(position) = replay_from.filter(|position| !position.trim().is_empty()) {
-        params["replayFrom"] = Value::String(position.to_owned());
+/// `session/resume`. `replay` asks the agent to replay from the very beginning
+/// (`{ "type": "start" }`); without it the agent replays nothing, which is what
+/// a plain resume means. There is no other position yet: a saved position would
+/// be its own `type`.
+pub fn session_resume(native: &str, cwd: &str, wire: &WireEnvironment, replay: bool) -> Value {
+    let mut params = json!({ "sessionId": native, "cwd": cwd });
+    environment(&mut params, wire);
+    if replay {
+        params["replayFrom"] = json!({ "type": "start" });
     }
     params
 }
@@ -111,21 +116,29 @@ pub fn cancel(native: &str) -> Value {
     json!({ "sessionId": native })
 }
 
-/// One configuration change: the id, its type and the new value.
+/// One configuration change: the declared type decides the request type. An
+/// id-typed selector (the UI's `select`) is sent as `"id"`; only a boolean is
+/// sent as `"boolean"`.
 pub fn set_config(native: &str, config_id: &str, kind: &str, value: &Value) -> Value {
-    json!({ "sessionId": native, "configId": config_id, "type": kind, "value": value })
+    let request_type = if kind == "boolean" { "boolean" } else { "id" };
+    json!({ "sessionId": native, "configId": config_id, "type": request_type, "value": value })
 }
 
 pub fn authenticate(method_id: &str) -> Value {
     json!({ "methodId": method_id })
 }
 
-/// The agent's `info` and `capabilities`, mapped onto the shared descriptor.
-/// A marker the agent did not publish stays unavailable; nothing is inferred
-/// from its name.
+/// The agent's `info` and `capabilities`, mapped onto the shared descriptor and
+/// the environment support the host gates on. A marker the agent did not
+/// publish stays unavailable; nothing is inferred from its name.
 pub fn agent_descriptor(result: &Value) -> (AcpAgentDescriptor, EnvironmentSupport) {
     let capabilities = result.get("capabilities").cloned().unwrap_or(Value::Null);
     let info = result.get("info");
+    let session = capabilities.get("session").cloned().unwrap_or(Value::Null);
+    let prompt_marks = session.get("prompt").cloned().unwrap_or(Value::Null);
+    let system_prompt = session.get("systemPrompt").cloned().unwrap_or(Value::Null);
+    let append = marker(&system_prompt, &[]);
+    let override_mode = marker(&system_prompt, &["mode", "override"]);
     let descriptor = AcpAgentDescriptor {
         protocol_version: result.get("protocolVersion").and_then(Value::as_u64),
         agent_info: info.and_then(|info| {
@@ -136,35 +149,41 @@ pub fn agent_descriptor(result: &Value) -> (AcpAgentDescriptor, EnvironmentSuppo
             })
         }),
         prompt_capabilities: AcpPromptCapabilities {
-            image: marker(&capabilities, &["prompt", "image"]),
-            audio: marker(&capabilities, &["prompt", "audio"]),
-            embedded_context: marker(&capabilities, &["prompt", "embeddedContext"]),
+            // The prompt capabilities live under capabilities.session.prompt.
+            image: marker(&prompt_marks, &["image"]),
+            audio: marker(&prompt_marks, &["audio"]),
+            embedded_context: marker(&prompt_marks, &["embeddedContext"]),
         },
         session_capabilities: AcpSessionCapabilities {
             // `capabilities.session` publishes the whole session baseline:
-            // new/list/resume/close/prompt/cancel/update. Delete and replayFrom
-            // stay optional markers inside it.
-            list: marker(&capabilities, &["session"]) || marker(&capabilities, &["session", "list"]),
-            resume: marker(&capabilities, &["session"]) || marker(&capabilities, &["session", "resume"]),
-            close: marker(&capabilities, &["session"]) || marker(&capabilities, &["session", "close"]),
-            delete: marker(&capabilities, &["session", "delete"]),
-            replay_from: marker(&capabilities, &["session", "replayFrom"]),
+            // new/list/resume/close/prompt/cancel/update. Delete stays optional.
+            list: marker(&session, &[]) || marker(&session, &["list"]),
+            resume: marker(&session, &[]) || marker(&session, &["resume"]),
+            close: marker(&session, &[]) || marker(&session, &["close"]),
+            delete: marker(&session, &["delete"]),
         },
         // v2 removed session/load: a restore is always resume + replayFrom.
         load_session: false,
-        system_prompt: crate::acp::capabilities::AcpSystemPromptSupport {
-            append: marker(&capabilities, &["systemPrompt", "append"]),
-            override_mode: marker(&capabilities, &["systemPrompt", "override"]),
-        },
+        system_prompt: AcpSystemPromptSupport { append, override_mode },
         auth_methods: auth_methods(result, &capabilities),
     };
     let support = EnvironmentSupport {
-        system_prompt_append: marker(&capabilities, &["systemPrompt", "append"]),
-        system_prompt_override: marker(&capabilities, &["systemPrompt", "override"]),
+        system_prompt: match (append, override_mode) {
+            (false, _) => SystemPromptSupport::None,
+            (true, false) => SystemPromptSupport::AppendOnly,
+            (true, true) => SystemPromptSupport::AppendAndOverride,
+        },
+        additional_directories: marker(&session, &["additionalDirectories"]),
+        mcp_stdio: marker(&session, &["mcp", "stdio"]),
+        mcp_http: marker(&session, &["mcp", "http"]),
+        // v2 has no SSE transport.
+        mcp_sse: false,
     };
     (descriptor, support)
 }
 
+/// v2 names each authentication method with `methodId`; the shared descriptor
+/// keeps it as the id the login request sends back.
 fn auth_methods(result: &Value, capabilities: &Value) -> Vec<AcpAuthMethod> {
     let methods = dig(capabilities, &["auth", "methods"])
         .or_else(|| result.get("authMethods"))
@@ -174,7 +193,7 @@ fn auth_methods(result: &Value, capabilities: &Value) -> Vec<AcpAuthMethod> {
             methods
                 .iter()
                 .filter_map(|method| {
-                    let id = label(method.get("id"))?;
+                    let id = label(method.get("methodId")).or_else(|| label(method.get("id")))?;
                     Some(AcpAuthMethod {
                         name: label(method.get("name")).unwrap_or_else(|| id.clone()),
                         id,
@@ -188,16 +207,16 @@ fn auth_methods(result: &Value, capabilities: &Value) -> Vec<AcpAuthMethod> {
 }
 
 /// Translate one v2 configuration entry into the shared v1-shaped keys so both
-/// versions share one parser. Returns `None` when the entry is not a selector
-/// this host can set; the caller keeps the others and reports the type.
+/// versions share one parser. Grouping is already inside `options` as
+/// `{groupId, name, options}` and passes through unchanged.
 fn translate(item: &Value) -> Option<Value> {
     let id = item.get("configId")?;
     let kind = item.get("type")?.as_str()?;
     let mut translated = serde_json::Map::new();
     translated.insert("id".into(), id.clone());
     translated.insert("type".into(), Value::String(kind.to_owned()));
-    if let Some(group) = item.get("groupId").filter(|value| !value.is_null()) {
-        translated.insert("category".into(), group.clone());
+    if let Some(category) = item.get("category").filter(|value| !value.is_null()) {
+        translated.insert("category".into(), category.clone());
     }
     for key in ["name", "description", "currentValue", "options"] {
         if let Some(value) = item.get(key) {
@@ -248,49 +267,102 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_v2_initialize_answer_maps_info_and_object_markers() {
+    fn the_initialize_publishes_only_standard_client_capabilities() {
+        let frame = initialize();
+        assert_eq!(frame["protocolVersion"], 2);
+        assert_eq!(frame["info"]["name"], "Cliora");
+        let capabilities = &frame["capabilities"];
+        assert_eq!(capabilities["elicitation"], json!({ "form": {} }));
+        assert_eq!(capabilities["auth"], json!({ "terminal": {} }));
+        assert!(capabilities.get("subagents").is_none(), "v2 没有独立 subagents 能力");
+        // v2 removed the client file-system and terminal services.
+        assert!(capabilities.get("fs").is_none());
+        assert!(capabilities.get("terminal").is_none());
+    }
+
+    #[test]
+    fn a_v2_initialize_answer_maps_info_and_session_capabilities() {
         let (agent, support) = agent_descriptor(&json!({
             "protocolVersion": 2,
             "info": { "name": "fixture", "title": "Fixture", "version": "3.0.0" },
             "capabilities": {
-                "prompt": { "image": {}, "audio": null, "embeddedContext": {} },
-                "session": { "list": {}, "resume": {}, "close": {}, "delete": {}, "replayFrom": {} },
-                "systemPrompt": { "append": {}, "override": {} },
-                "auth": { "methods": [{ "id": "login", "name": "登录" }] },
+                "session": {
+                    "prompt": { "image": {}, "audio": null, "embeddedContext": {} },
+                    "delete": {},
+                    "additionalDirectories": {},
+                    "mcp": { "stdio": {}, "http": {} },
+                    "systemPrompt": { "mode": { "override": {} } },
+                },
+                "auth": { "methods": [{ "methodId": "login", "name": "登录", "type": "terminal" }] },
             },
         }));
         assert_eq!(agent.protocol_version, Some(2));
         assert_eq!(agent.agent_info.as_ref().unwrap().name, "fixture");
         assert!(agent.prompt_capabilities.image);
         assert!(!agent.prompt_capabilities.audio);
-        assert!(agent.session_capabilities.replay_from);
+        assert!(agent.prompt_capabilities.embedded_context);
+        assert!(agent.session_capabilities.list && agent.session_capabilities.resume && agent.session_capabilities.close);
         assert!(agent.session_capabilities.delete);
         assert!(!agent.load_session);
+        assert!(agent.system_prompt.append && agent.system_prompt.override_mode);
         assert_eq!(agent.auth_methods.len(), 1);
-        assert!(support.system_prompt_append && support.system_prompt_override);
+        assert_eq!(agent.auth_methods[0].id, "login", "v2 使用 methodId");
+        assert_eq!(agent.auth_methods[0].kind, "terminal");
+        assert!(support.additional_directories && support.mcp_stdio && support.mcp_http);
+        assert!(!support.mcp_sse);
+        assert_eq!(support.system_prompt, SystemPromptSupport::AppendAndOverride);
     }
 
     #[test]
-    fn a_published_session_marker_covers_the_baseline_and_delete_stays_optional() {
-        let (agent, _) = agent_descriptor(&json!({ "protocolVersion": 2, "capabilities": { "session": {} } }));
-        assert!(agent.session_capabilities.list && agent.session_capabilities.resume && agent.session_capabilities.close);
-        assert!(!agent.session_capabilities.delete);
-        assert!(!agent.session_capabilities.replay_from);
+    fn an_empty_session_system_prompt_object_means_append_only() {
+        let (agent, support) = agent_descriptor(&json!({
+            "protocolVersion": 2,
+            "capabilities": { "session": { "systemPrompt": {} } },
+        }));
+        assert!(agent.system_prompt.append);
+        assert!(!agent.system_prompt.override_mode);
+        assert_eq!(support.system_prompt, SystemPromptSupport::AppendOnly);
+        let (agent, support) = agent_descriptor(&json!({ "protocolVersion": 2, "capabilities": {} }));
+        assert!(!agent.system_prompt.append);
+        assert_eq!(support.system_prompt, SystemPromptSupport::None);
     }
 
     #[test]
     fn an_unknown_configuration_type_keeps_the_others_and_reports_one_line() {
         let (options, diagnostics) = config_options(&json!([
-            { "configId": "model", "groupId": "models", "type": "select", "name": "模型", "currentValue": "m1",
+            { "configId": "model", "type": "select", "name": "模型", "currentValue": "m1",
               "options": [{ "value": "m1", "name": "模型一" }] },
             { "configId": "slider", "type": "range", "name": "温度", "currentValue": 1 },
         ]));
         assert_eq!(options.len(), 1);
         assert_eq!(options[0].id, "model");
-        assert_eq!(options[0].category.as_deref(), Some("models"));
         assert_eq!(options[0].kind, "select");
         assert_eq!(diagnostics.len(), 1);
         assert!(diagnostics[0].contains("slider") && diagnostics[0].contains("range"), "{diagnostics:?}");
+    }
+
+    #[test]
+    fn a_v2_configuration_group_lives_inside_options() {
+        let (options, diagnostics) = config_options(&json!([{
+            "configId": "model",
+            "type": "select",
+            "name": "模型",
+            "currentValue": "m1",
+            "options": [
+                { "groupId": "anthropic", "name": "Anthropic", "options": [{ "value": "m1", "name": "模型一" }] },
+                { "groupId": "openai", "name": "OpenAI", "options": [{ "value": "m2", "name": "模型二" }] },
+            ],
+        }]));
+        assert!(diagnostics.is_empty());
+        let groups: Vec<&str> = options[0].options.iter().filter_map(|choice| choice.group.as_deref()).collect();
+        assert_eq!(groups, ["Anthropic", "OpenAI"], "分组来自 options 内的 name，不是顶层 groupId");
+        assert!(options[0].category.is_none());
+    }
+
+    #[test]
+    fn a_select_configuration_sends_the_id_type_and_a_boolean_sends_boolean() {
+        assert_eq!(set_config("s", "model", "select", &json!("m2"))["type"], "id");
+        assert_eq!(set_config("s", "fast", "boolean", &json!(true))["type"], "boolean");
     }
 
     #[test]
@@ -304,29 +376,5 @@ mod tests {
         assert!(diagnostics.is_empty());
         assert_eq!(config.options[0].kind, "boolean");
         assert_eq!(commands[0].name, "review");
-    }
-
-    #[test]
-    fn the_wire_states_the_transport_and_the_additional_directories() {
-        let mut environment = SessionEnvironment::default();
-        environment.additional_directories = vec!["/work/docs".into()];
-        environment.system_prompt = Some(super::super::SystemPromptSpec { text: "只用中文".into(), mode: super::super::SystemPromptMode::Append });
-        environment.mcp_servers = vec![super::super::McpServerSpec {
-            name: "files".into(),
-            transport: super::super::McpTransportKind::Stdio,
-            command: "mcp-files".into(),
-            args: vec!["--root".into(), "/work".into()],
-            environment: Default::default(),
-            url: String::new(),
-            headers: Default::default(),
-        }];
-        let params = session_new("/work", &environment);
-        assert_eq!(params["additionalDirectories"], json!(["/work/docs"]));
-        assert_eq!(params["systemPrompt"]["mode"], "append");
-        assert_eq!(params["mcpServers"][0]["type"], "stdio");
-        let resumed = session_resume("session-1", "/work", &environment, None);
-        assert!(resumed.get("replayFrom").is_none());
-        let resumed = session_resume("session-1", "/work", &environment, Some("42"));
-        assert_eq!(resumed["replayFrom"], "42");
     }
 }

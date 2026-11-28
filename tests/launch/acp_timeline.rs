@@ -652,7 +652,7 @@ fn initialize_publishes_client_info_and_only_honoured_capabilities_and_keeps_the
     assert!(record.prompt_capabilities.embedded_context);
     assert_eq!(
         record.session_capabilities,
-        AcpSessionCapabilities { list: true, resume: true, delete: false, close: false, replay_from: false }
+        AcpSessionCapabilities { list: true, resume: true, delete: false, close: false }
     );
     assert!(record.load_session);
     assert_eq!(record.auth_methods.len(), 1);
