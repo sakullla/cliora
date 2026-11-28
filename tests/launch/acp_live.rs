@@ -309,6 +309,9 @@ fn run_session(adapter: &dyn crate::adapters::CliAdapter, command: &AcpCommand, 
         resume_native_id: None,
         timeout: Duration::from_secs(90),
         yolo_mode,
+        protocol: crate::acp::ProtocolPreference::V1Only,
+        session_environment: crate::acp::SessionEnvironment::default(),
+        replay_from: None,
     };
     let probe = Arc::new(Mutex::new(Probe::default()));
     let started = Instant::now();

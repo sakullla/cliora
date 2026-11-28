@@ -5144,6 +5144,10 @@ fn launch_now_reported(
                     worktree: worktree_options,
                     resume_native_id,
                     acp_terminal_login: envelope.acp_terminal_login,
+                    protocol: envelope.protocol,
+                    additional_directories: envelope.additional_directories,
+                    system_prompt: envelope.system_prompt,
+                    mcp_servers: envelope.mcp_servers,
                 },
                 &mut progress,
             ))

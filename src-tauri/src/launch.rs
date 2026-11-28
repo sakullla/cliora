@@ -264,6 +264,24 @@ pub struct LaunchEnvelope {
     /// launch.
     #[serde(default)]
     pub resume_native_id: Option<String>,
+    /// Protocol preference of this launch. Absent — and every launch and record
+    /// written before this field — is v1 only, so an existing agent and an old
+    /// record keep their exact handshake.
+    #[serde(default)]
+    pub protocol: Option<crate::acp::ProtocolPreference>,
+    /// Additional working directories of this ACP session, absolute on the
+    /// target host. A remote target is never checked against this machine.
+    #[serde(default)]
+    pub additional_directories: Vec<String>,
+    /// The system prompt the session starts with, before the first user
+    /// message. Only a mode the agent declared is sent; the rest is kept and
+    /// reported by field.
+    #[serde(default)]
+    pub system_prompt: Option<crate::acp::SystemPromptSpec>,
+    /// The MCP servers this session offers. The whole current set is resent on
+    /// every new or resumed session, so a removed entry disappears.
+    #[serde(default)]
+    pub mcp_servers: Vec<crate::acp::McpServerSpec>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -306,6 +324,10 @@ impl From<LaunchRequest> for LaunchEnvelope {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         }
     }
 }
@@ -389,6 +411,13 @@ pub struct LaunchPlan {
     pub remote_end_args: Option<Vec<String>>,
     /// Non-secret variables for the spawned process (remote askpass wiring).
     pub environment: Vec<(String, String)>,
+    /// Which protocol versions this launch may negotiate. Only an ACP launch
+    /// reads it; a plan built from an older request or record stays v1 only.
+    pub protocol: crate::acp::ProtocolPreference,
+    /// The extra working directories, system prompt and MCP collection of this
+    /// ACP session. Every new or resumed session sends the whole set, so a
+    /// removed entry disappears instead of lingering.
+    pub session_environment: crate::acp::SessionEnvironment,
 }
 
 /// Durable metadata for remote sessions.  The SSH attachment is ephemeral,
@@ -911,6 +940,8 @@ fn remote_launch_plan(
         remote_session_id: Some(session),
         remote_end_args: (!windows).then_some(remote_end_args),
         environment: crate::remote::password::askpass_environment(&target),
+        protocol: crate::acp::ProtocolPreference::V1Only,
+        session_environment: crate::acp::SessionEnvironment::default(),
     }))
 }
 
@@ -954,6 +985,8 @@ fn remote_acp_plan(
         executable: ssh, cli_args: Vec::new(), environment: crate::remote::password::askpass_environment(target),
         account_context: None, account_version: None, credential: None, session_markers: &[],
         remote_session_id: None, remote_end_args: None,
+        protocol: crate::acp::ProtocolPreference::V1Only,
+        session_environment: crate::acp::SessionEnvironment::default(),
     })
 }
 
@@ -1600,6 +1633,14 @@ pub fn plan_envelope_with_progress(
     progress: &mut dyn FnMut(crate::git_worktree::WorktreeProgress),
 ) -> Result<LaunchPlan, LaunchPlanError> {
     let mut envelope = envelope;
+    // This launch's ACP session options are read before the request is moved:
+    // the plan keeps them for the host and for the restore record.
+    let protocol = envelope.protocol.unwrap_or_default();
+    let session_environment = crate::acp::SessionEnvironment {
+        additional_directories: envelope.additional_directories.clone(),
+        system_prompt: envelope.system_prompt.clone(),
+        mcp_servers: envelope.mcp_servers.clone(),
+    };
     let resume = conversation_resume(&mut envelope)?;
     let login = if envelope.acp_terminal_login {
         let request = &envelope.request;
@@ -1639,6 +1680,22 @@ pub fn plan_envelope_with_progress(
         }
         plan.resume_native_id = Some(native);
     }
+    // A protocol preference or a session environment only means something to a
+    // conversation. A terminal launch refuses them by field instead of
+    // silently dropping what the user typed.
+    if plan.interaction != InteractionMode::Acp {
+        if protocol != crate::acp::ProtocolPreference::V1Only {
+            return Err(LaunchPlanError::new(LaunchStage::Tool, "protocol：只有 ACP 对话可以选择协议版本".into()));
+        }
+        if !session_environment.is_empty() {
+            return Err(LaunchPlanError::new(
+                LaunchStage::Tool,
+                "additionalDirectories / systemPrompt / mcpServers：只有 ACP 对话可以使用会话环境".into(),
+            ));
+        }
+    }
+    plan.protocol = protocol;
+    plan.session_environment = session_environment;
     Ok(plan)
 }
 
@@ -2225,6 +2282,8 @@ fn plan_with_stage_at(
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
+        protocol: crate::acp::ProtocolPreference::V1Only,
+        session_environment: crate::acp::SessionEnvironment::default(),
     })
 }
 
@@ -2235,7 +2294,7 @@ pub fn login_plan(db: &Database, registry: &Registry, home: &Path, tool: &str, c
     let probe = adapter::probe_registered(registry, tool, custom, home, None, Scope::Global)?;
     let selected = probe.selected_path.ok_or("未找到可验证的 CLI，先安装或重新检测")?;
     Ok(LaunchPlan {resume_native_id:None,interaction:InteractionMode::Terminal,acp:None,initial_prompt:None,account_version:None,account_context:None,tool_id:tool.into(),project_id:None,mode:LaunchMode::Normal,executable:PathBuf::from(selected),cli_args,
-        directory:projects::checked_directory(&home.display().to_string())?,session_markers:adapter.session_env_markers(),terminal:selected_terminal(db)?,credential:None,remote_session_id:None,remote_end_args:None,environment:Vec::new()})
+        directory:projects::checked_directory(&home.display().to_string())?,session_markers:adapter.session_env_markers(),terminal:selected_terminal(db)?,credential:None,remote_session_id:None,remote_end_args:None,environment:Vec::new(),protocol:crate::acp::ProtocolPreference::V1Only,session_environment:crate::acp::SessionEnvironment::default()})
 }
 
 fn quote_powershell(value: &str) -> String {
@@ -3194,6 +3253,8 @@ mod desktop_launch {
             interaction: InteractionMode::Terminal,
             acp: None,
             initial_prompt: None,
+            protocol: crate::acp::ProtocolPreference::V1Only,
+            session_environment: crate::acp::SessionEnvironment::default(),
         }
     }
 
@@ -3539,6 +3600,10 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         let isolated = plan_envelope(&db, &registry, temp.path(), base(false)).unwrap();
         assert_ne!(isolated.directory, canonical);
@@ -3563,6 +3628,10 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         }).unwrap();
         assert_eq!(resumed.directory, canonical);
         assert!(resumed.cli_args.iter().any(|arg| arg == "--continue"));
@@ -3636,6 +3705,10 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         let bare = plan_envelope(&db, &registry, temp.path(), envelope(WorktreeIntent::Preference, false)).unwrap();
         assert_ne!(bare.directory, canonical);
@@ -3687,6 +3760,10 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         }).unwrap();
         assert_eq!(resumed.directory, canonical);
         assert!(resumed.cli_args.iter().any(|arg| arg == "--continue"));
@@ -3738,6 +3815,10 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         let stayed = plan_envelope(&db, &registry, temp.path(), envelope.clone()).unwrap();
         assert_eq!(stayed.directory, canonical);
@@ -3897,6 +3978,10 @@ mod installed_desktop_launch {
             worktree: options,
             acp_terminal_login: false,
             resume_native_id: None,
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         }
     }
 
@@ -4059,6 +4144,10 @@ mod conversation_resume_tests {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         }
     }
 

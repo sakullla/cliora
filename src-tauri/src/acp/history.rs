@@ -7,10 +7,10 @@
 //! open conversation is never replaced underneath its view.
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::timeline::cap;
-use super::{guard, Session};
+use super::{guard, protocol, Session, WireVersion};
 
 /// The most sessions one page keeps.
 const MAX_SESSIONS: usize = 200;
@@ -77,10 +77,10 @@ impl Session {
             return Err("该 agent 没有声明会话列表能力（sessionCapabilities.list），无法列出历史会话".into());
         }
         let cwd = crate::launch::terminal_path(&self.directory)?;
-        let mut params = json!({ "cwd": cwd });
-        if let Some(cursor) = cursor.filter(|cursor| !cursor.is_empty()) {
-            params["cursor"] = Value::String(cursor.to_owned());
-        }
+        let params = match self.version() {
+            WireVersion::V1 => protocol::v1::session_list(&cwd, cursor),
+            WireVersion::V2 => protocol::v2::session_list(&cwd, cursor),
+        };
         let result = self.request("session/list", params).map_err(|error| format!("无法列出历史会话：{error}"))?;
         let current = guard(&self.native_session_id).clone();
         Ok(parse_page(&result, current.as_deref()))
@@ -99,7 +99,11 @@ impl Session {
         if guard(&self.native_session_id).as_deref() == Some(native_id) {
             return Err("不能删除当前正在使用的会话".into());
         }
-        match self.request_raw("session/delete", json!({ "sessionId": native_id }), self.timeout) {
+        let params = match self.version() {
+            WireVersion::V1 => protocol::v1::session_delete(native_id),
+            WireVersion::V2 => protocol::v2::session_delete(native_id),
+        };
+        match self.request_raw("session/delete", params, self.timeout) {
             Ok(_) => Ok(()),
             Err(error) if error.code == Some(-32002) => Ok(()),
             Err(error) => Err(format!("删除历史会话失败：{}", error.message)),

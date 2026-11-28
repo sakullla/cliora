@@ -466,6 +466,10 @@ fn old_checkpoint_gets_exact_project_scope_without_rewriting_account_or_director
         context_id: Some("context".into()),
         interaction: crate::launch::InteractionMode::Terminal,
         program_resume_cleared: false,
+        protocol: Default::default(),
+        additional_directories: Vec::new(),
+        system_prompt: None,
+        mcp_servers: Vec::new(),
     };
     crate::workbench_restore::save(&db, &saved).unwrap();
     let contexts = session_contexts(&db).unwrap();

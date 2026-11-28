@@ -256,6 +256,8 @@ fn sample(terminal: TerminalId) -> LaunchPlan {
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
+        protocol: crate::acp::ProtocolPreference::V1Only,
+        session_environment: crate::acp::SessionEnvironment::default(),
     }
 }
 
@@ -1172,6 +1174,8 @@ fn workbench_session_accepts_input_resize_and_close_without_leaking_credentials(
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
+        protocol: crate::acp::ProtocolPreference::V1Only,
+        session_environment: crate::acp::SessionEnvironment::default(),
         interaction: crate::launch::InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,

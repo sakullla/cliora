@@ -335,6 +335,14 @@ export type AcpSessionCapabilities = {
   resume: boolean;
   delete: boolean;
   close: boolean;
+  /** v2 only: the agent accepts a `replayFrom` position on resume. */
+  replayFrom: boolean;
+};
+
+/** The system prompt modes the agent declared. Both false means none. */
+export type AcpSystemPromptSupport = {
+  append: boolean;
+  override: boolean;
 };
 
 export type AcpAuthMethod = {
@@ -352,6 +360,34 @@ export type AcpAgentDescriptor = {
   sessionCapabilities: AcpSessionCapabilities;
   loadSession: boolean;
   authMethods: AcpAuthMethod[];
+  /** v1 declares this under agentCapabilities.systemPrompt; v2 under capabilities.systemPrompt. */
+  systemPrompt: AcpSystemPromptSupport;
+};
+
+/** Which versions a launch may negotiate: v1 only, or the v2 Preview first. */
+export type AcpProtocolPreference = 'v1' | 'auto';
+
+/** Why a connection fell back to v1. */
+export type AcpDowngradeReason = {
+  code: number | null;
+  requested: number;
+  supported: number[];
+  message: string;
+};
+
+/**
+ * What one connection negotiated: the preference, the version actually in use,
+ * the connection generation and what this version cannot do here.
+ */
+export type AcpConnectionDescriptor = {
+  preference: AcpProtocolPreference;
+  requested: number;
+  version: number;
+  generation: number;
+  transport: 'stdio' | 'ssh_stdio';
+  target: 'local' | 'remote';
+  downgrade: AcpDowngradeReason | null;
+  limits: string[];
 };
 
 /** 'auth_required' waits for the user to log in with one of agent.authMethods. */
@@ -392,6 +428,8 @@ export type AcpSessionSnapshot = {
   config: AcpSessionConfig;
   info: AcpSessionInfo;
   agent: AcpAgentDescriptor;
+  /** Which protocol version this connection negotiated, why, and its limits. */
+  connection: AcpConnectionDescriptor;
   /** Bounded, redacted standard-error lines; never a protocol body. */
   diagnostics: string[];
   /** The reason the last turn ended. Empty means no turn has ended yet; 'unknown'
@@ -449,4 +487,32 @@ export type AcpNativeSession = {
 export type AcpNativeSessionPage = {
   sessions: AcpNativeSession[];
   nextCursor: string | null;
+};
+
+/** How a session's system prompt reaches the agent. Only a declared mode is sent. */
+export type AcpSystemPromptMode = 'append' | 'override';
+
+export type AcpSystemPrompt = {
+  text: string;
+  mode: AcpSystemPromptMode;
+};
+
+/** v1 encodes stdio, http and sse; v2 only stdio and http, stated explicitly. */
+export type AcpMcpTransport = 'stdio' | 'http' | 'sse';
+
+/**
+ * One MCP server a conversation offers. The whole current set is resent on
+ * every new or resumed session, so a removed entry disappears.
+ */
+export type AcpMcpServer = {
+  name: string;
+  transport: AcpMcpTransport;
+  /** stdio: the program to run. */
+  command?: string;
+  args?: string[];
+  /** stdio: non-secret values only; they never enter a snapshot. */
+  environment?: Record<string, string>;
+  /** http/sse: the endpoint. */
+  url?: string;
+  headers?: Record<string, string>;
 };

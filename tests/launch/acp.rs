@@ -201,6 +201,9 @@ pub(super) fn spec(directory: &Path) -> AcpStart {
         resume_native_id: None,
         timeout: Duration::from_secs(5),
         yolo_mode: None,
+        protocol: crate::acp::ProtocolPreference::V1Only,
+        session_environment: crate::acp::SessionEnvironment::default(),
+        replay_from: None,
     }
 }
 
@@ -499,7 +502,7 @@ fn a_disconnect_keeps_content_and_drops_the_authorization_card() {
 }
 
 #[test]
-fn resume_requires_negotiated_load_and_falls_back_to_a_new_session() {
+fn resume_requires_a_negotiated_load_and_never_opens_a_new_session_by_itself() {
     // Negotiated and loaded: no session/new is sent.
     let directory = temp_dir();
     let (io, mut agent) = pair();
@@ -523,21 +526,34 @@ fn resume_requires_negotiated_load_and_falls_back_to_a_new_session() {
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 
-    // Not negotiated: a new session is created and the reason is recorded.
+    // Not negotiated: nothing is created; the reason names the missing
+    // capability and the table stays restorable.
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
-        agent.handshake(false);
+        let initialize = agent.next_line();
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "id": initialize["id"],
+            "result": { "protocolVersion": 1, "agentCapabilities": {} },
+        }));
+        let mut frames = Vec::new();
+        while let Ok(chunk) = agent.inbox.recv() {
+            agent.buffer.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8(std::mem::take(&mut agent.buffer)).unwrap();
+        frames.extend(text.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str::<Value>(line).unwrap()));
+        frames
     });
     let mut start = spec(directory.path());
     start.resume_native_id = Some("previous-2".into());
-    let snapshot = open(start, io).unwrap();
-    assert_eq!(snapshot.resume, "unsupported");
-    assert_eq!(snapshot.native_session_id.as_deref(), Some("session-1"));
-    close(&snapshot.id).unwrap();
-    worker.join().unwrap();
+    let error = open(start, io).expect_err("未声明恢复能力时不能新建会话");
+    assert!(error.contains("不支持恢复原会话") && error.contains("明确新建会话"), "{error}");
+    let rest = worker.join().unwrap();
+    assert!(rest.iter().all(|frame| frame["method"] != "session/new"), "未声明恢复能力时不能新建会话：{rest:?}");
 
-    // Negotiated but the load fails: a new session, and the failure is kept.
+    // Negotiated but the load fails: no session/new, and the agent's reason is
+    // kept for the user.
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -553,17 +569,12 @@ fn resume_requires_negotiated_load_and_falls_back_to_a_new_session() {
             "id": load["id"],
             "error": { "code": -32602, "message": "unknown session" },
         }));
-        let new = agent.next_line();
-        assert_eq!(new["method"], "session/new");
-        agent.send(json!({ "jsonrpc": "2.0", "id": new["id"], "result": { "sessionId": "fresh-1" } }));
+        agent.stay_connected();
     });
     let mut start = spec(directory.path());
     start.resume_native_id = Some("previous-3".into());
-    let snapshot = open(start, io).unwrap();
-    assert_eq!(snapshot.resume, "failed");
-    assert_eq!(snapshot.native_session_id.as_deref(), Some("fresh-1"));
-    assert!(snapshot.diagnostics.iter().any(|line| line.contains("恢复原会话失败")));
-    close(&snapshot.id).unwrap();
+    let error = open(start, io).expect_err("恢复失败时不能自动新建会话");
+    assert!(error.contains("unknown session") && error.contains("明确新建"), "{error}");
     worker.join().unwrap();
 }
 

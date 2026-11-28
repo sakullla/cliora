@@ -36,6 +36,19 @@ pub struct SavedSession {
     pub program_resume_cleared: bool,
     pub account_id: Option<String>,
     pub context_id: Option<String>,
+    /// Protocol preference this conversation negotiated. A record written
+    /// before this field existed reads as v1 only, which is what it used.
+    #[serde(default)]
+    pub protocol: crate::acp::ProtocolPreference,
+    /// The conversation's session environment. A record written before these
+    /// fields existed restores with one directory, no system prompt and no MCP
+    /// servers, exactly as it started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_directories: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_prompt: Option<crate::acp::SystemPromptSpec>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<crate::acp::McpServerSpec>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -60,6 +73,7 @@ fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.a
 
 pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
     if plan.terminal != TerminalId::Workbench || plan.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")) { return None; }
+    let additional_directories = plan.session_environment.additional_directories.clone();
     Some(SavedSession {
         id: String::new(), tool_id: plan.tool_id.clone(), project_id: plan.project_id.clone(),
         directory: plan.directory.display().to_string(), mode: plan.mode, interaction: plan.interaction,
@@ -68,6 +82,10 @@ pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
         program_resume_cleared: false,
         account_id: plan.account_context.as_ref().map(|(id, _)| id.clone()),
         context_id: plan.account_context.as_ref().map(|(_, context)| context.id.clone()),
+        protocol: plan.protocol,
+        additional_directories,
+        system_prompt: plan.session_environment.system_prompt.clone(),
+        mcp_servers: plan.session_environment.mcp_servers.clone(),
     })
 }
 
@@ -564,11 +582,10 @@ fn restore_items(
     outcomes
 }
 
-/// What a restored conversation may claim. Only a negotiated load continues the
-/// original conversation; anything else is a new session, and reporting it as
-/// restored would close the old record for a conversation that never came back.
-fn conversation_resume_failure(resume: &str, native: Option<&str>) -> Option<String> {
-    let fresh = native.map(|id| format!("（新会话 {id}）")).unwrap_or_default();
+/// What a restored conversation may claim. Only a negotiated load or resume
+/// continues the original conversation; anything else is a failure, and a new
+/// session is opened only when the user explicitly asks for one.
+fn conversation_resume_failure(resume: &str, _native: Option<&str>) -> Option<String> {
     match resume {
         // A replayed load and a resume without replay both continue the
         // original conversation.
@@ -576,17 +593,17 @@ fn conversation_resume_failure(resume: &str, native: Option<&str>) -> Option<Str
         "auth_required" => Some(
             "该 agent 需要先登录才能恢复原会话；原记录已保留，登录后可重试".to_string(),
         ),
-        // The old record stays; the user can retry later or fall back to the
-        // terminal, and the first prompt is never resent automatically.
-        "unsupported" => Some(format!(
-            "该 agent 不支持恢复原会话，已在原目录新开一段会话{fresh}；原记录已保留，可稍后重试"
-        )),
-        "failed" => Some(format!(
-            "agent 无法加载原会话，已在原目录新开一段会话{fresh}；原记录已保留，可稍后重试"
-        )),
-        _ => Some(format!(
-            "原会话未被恢复，已在原目录新开一段会话{fresh}；原记录已保留，可稍后重试"
-        )),
+        // The old record stays with its environment; the user may retry later,
+        // start a new conversation explicitly, or fall back to the terminal.
+        "unsupported" => Some(
+            "该 agent 不支持恢复原会话；原记录与环境已保留，如需新会话请明确新建，首条提示不会自动重发".to_string(),
+        ),
+        "failed" => Some(
+            "agent 无法加载原会话；原记录与环境已保留，如需新会话请明确新建，首条提示不会自动重发".to_string(),
+        ),
+        _ => Some(
+            "原会话未被恢复；原记录与环境已保留，如需新会话请明确新建，首条提示不会自动重发".to_string(),
+        ),
     }
 }
 
@@ -640,6 +657,15 @@ fn restore_conversation_items(
             // The conversation is identified by the protocol's own session id,
             // not by a CLI resume flag.
             plan.resume_native_id = Some(native);
+            // The same version and the same environment it started with: a
+            // restore resends the whole current set, and an entry the user
+            // removed is gone.
+            plan.protocol = session.protocol;
+            plan.session_environment = crate::acp::SessionEnvironment {
+                additional_directories: session.additional_directories.clone(),
+                system_prompt: session.system_prompt.clone(),
+                mcp_servers: session.mcp_servers.clone(),
+            };
             let result = launch::spawn_with_baseline(db, plan, Some(saved_baseline(db, &session.id)?))?;
             let id = result.session_id.ok_or("未创建恢复会话")?;
             // Starting the agent is not the restore. Only the load the agent
@@ -720,6 +746,10 @@ mod tests {
             started_at: 0, stopped_at: None, native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
             program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         let path = temp.path().join("restore.db");
         baseline::capture(&saved.id, &root);
@@ -776,6 +806,10 @@ mod tests {
             started_at: 0, stopped_at: None, native_id: identities[0].native_id.clone(), account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
             program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         assert!(candidate(&saved, &identities[0], now()));
         std::fs::remove_file(&sources[0].path).unwrap();
@@ -789,6 +823,10 @@ mod tests {
         let session = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
         program_resume_cleared: false,
+        protocol: Default::default(),
+        additional_directories: Vec::new(),
+        system_prompt: None,
+        mcp_servers: Vec::new(),
     };
         save(&db, &session).unwrap();
         assert_eq!(list(&db).unwrap()[0].id, "tab");
@@ -800,6 +838,10 @@ mod tests {
         let saved = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
         program_resume_cleared: false,
+        protocol: Default::default(),
+        additional_directories: Vec::new(),
+        system_prompt: None,
+        mcp_servers: Vec::new(),
     };
         let mut parsed = SessionIdentity {
             cwd: Some("/work".into()), native_id: Some("one".into()), started_at: Some(10_000), ..Default::default()
@@ -835,6 +877,10 @@ mod tests {
         let legacy = SavedSession { id: "legacy".into(), tool_id: "claude".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
         program_resume_cleared: false,
+        protocol: Default::default(),
+        additional_directories: Vec::new(),
+        system_prompt: None,
+        mcp_servers: Vec::new(),
     };
         let named = SavedSession { id: "named".into(), native_id: Some("two".into()), started_at: 9_000, ..legacy.clone() };
         let all = [named.clone(), legacy.clone()];
@@ -860,6 +906,10 @@ mod tests {
             id: id.into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(),
             mode: LaunchMode::Normal, started_at: 1, stopped_at: None, native_id: None,
             account_id: Some("account".into()), context_id: Some("ctx".into()), interaction, program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         let targets = vec![
             saved("terminal-1", crate::launch::InteractionMode::Terminal),
@@ -889,11 +939,15 @@ mod tests {
         assert!(conversation_resume_failure("auth_required", None).unwrap().contains("登录"));
         let unsupported = conversation_resume_failure("unsupported", Some("fresh-1")).unwrap();
         assert!(unsupported.contains("不支持"), "{unsupported}");
-        assert!(unsupported.contains("原记录已保留"), "{unsupported}");
+        assert!(unsupported.contains("原记录与环境已保留"), "{unsupported}");
         let failed = conversation_resume_failure("failed", None).unwrap();
         assert!(failed.contains("无法加载"), "{failed}");
-        assert!(failed.contains("原记录已保留"), "{failed}");
-        assert!(conversation_resume_failure("none", None).unwrap().contains("原记录已保留"));
+        assert!(failed.contains("原记录与环境已保留"), "{failed}");
+        // A failed restore never claims a new session was opened for the user.
+        for detail in [&unsupported, &failed] {
+            assert!(detail.contains("明确新建"), "{detail}");
+        }
+        assert!(conversation_resume_failure("none", None).unwrap().contains("原记录与环境已保留"));
     }
 
     #[test]
@@ -917,11 +971,70 @@ mod tests {
             mode: LaunchMode::Normal, started_at: 1, stopped_at: None, native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
             program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         let json = serde_json::to_value(&saved).unwrap();
         assert_eq!(json["toolId"], "codex");
         assert_eq!(json["startedAt"], 1);
         assert!(json.get("nativeId").is_some());
+    }
+
+    /// A conversation record keeps the version it negotiated and the whole
+    /// environment it started with; a record written before those fields
+    /// restores as v1 with one directory, no prompt and no MCP servers.
+    #[test]
+    fn a_conversation_record_keeps_its_version_and_environment() {
+        let saved = SavedSession {
+            id: "tab".into(),
+            tool_id: "codex".into(),
+            project_id: None,
+            directory: "/work".into(),
+            mode: LaunchMode::Normal,
+            interaction: crate::launch::InteractionMode::Acp,
+            started_at: 1,
+            stopped_at: None,
+            native_id: Some("native-1".into()),
+            account_id: None,
+            context_id: None,
+            program_resume_cleared: false,
+            protocol: crate::acp::ProtocolPreference::Auto,
+            additional_directories: vec!["/work/docs".into()],
+            system_prompt: Some(crate::acp::SystemPromptSpec {
+                text: "只用中文".into(),
+                mode: crate::acp::SystemPromptMode::Append,
+            }),
+            mcp_servers: vec![crate::acp::McpServerSpec {
+                name: "legacy".into(),
+                transport: crate::acp::McpTransportKind::Sse,
+                command: String::new(),
+                args: Vec::new(),
+                environment: Default::default(),
+                url: "https://example.test/sse".into(),
+                headers: Default::default(),
+            }],
+        };
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(json["protocol"], "auto");
+        assert_eq!(json["additionalDirectories"], serde_json::json!(["/work/docs"]));
+        assert_eq!(json["systemPrompt"]["mode"], "append");
+        assert_eq!(json["mcpServers"][0]["transport"], "sse");
+        let round_trip: SavedSession = serde_json::from_value(json).unwrap();
+        assert_eq!(round_trip.protocol, crate::acp::ProtocolPreference::Auto);
+        assert_eq!(round_trip.mcp_servers.len(), 1);
+
+        let legacy: SavedSession = serde_json::from_value(serde_json::json!({
+            "id": "old", "toolId": "codex", "projectId": null, "directory": "/work",
+            "mode": "normal", "interaction": "acp", "startedAt": 1, "stoppedAt": null,
+            "nativeId": "native-old", "accountId": null, "contextId": null,
+        }))
+        .unwrap();
+        assert_eq!(legacy.protocol, crate::acp::ProtocolPreference::V1Only, "旧记录缺省为 v1");
+        assert!(legacy.additional_directories.is_empty());
+        assert!(legacy.system_prompt.is_none());
+        assert!(legacy.mcp_servers.is_empty());
     }
 
     /// The account context selects the native history root and it is
@@ -974,6 +1087,10 @@ mod tests {
             native_id: Some(native.into()), account_id: Some(account.id.clone()), context_id: Some(context.id.clone()),
             interaction: crate::launch::InteractionMode::Terminal,
             program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         save(&db, &saved).unwrap();
         let mut registry = Registry::builtins();
@@ -1043,6 +1160,10 @@ mod tests {
             mode: LaunchMode::Normal, started_at, stopped_at: Some(now()), native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
             program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         // This tab names a conversation its own native history never held.
         let missing = SavedSession { id: "claude-tab".into(), tool_id: "claude_code".into(), project_id: None, directory,
@@ -1050,6 +1171,10 @@ mod tests {
             account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
             program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
         };
         let db = Database::open(&home.join("restore.db")).unwrap();
         save(&db, &missing).unwrap();
@@ -1103,6 +1228,10 @@ mod tests {
         let saved = SavedSession { id: "previous-process".into(), tool_id: "codex".into(), project_id: None, directory: home.display().to_string(), mode: LaunchMode::Normal, started_at, stopped_at: Some(now()), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
         program_resume_cleared: false,
+        protocol: Default::default(),
+        additional_directories: Vec::new(),
+        system_prompt: None,
+        mcp_servers: Vec::new(),
     };
         let original: crate::session_baseline::SessionBaseline = serde_json::from_value(serde_json::json!({
             "root": home, "head": "a".repeat(40), "dirty": {"old.txt": null}
@@ -1235,6 +1364,10 @@ mod restore_fixture {
                 stopped_at: Some(20_000), native_id: Some((*native).into()), account_id: None, context_id: None,
                 interaction: crate::launch::InteractionMode::Terminal,
                 program_resume_cleared: false,
+                protocol: Default::default(),
+                additional_directories: Vec::new(),
+                system_prompt: None,
+                mcp_servers: Vec::new(),
             });
         }
         for (index, native) in claude.iter().enumerate() {
@@ -1244,6 +1377,10 @@ mod restore_fixture {
                 stopped_at: Some(20_000), native_id: Some((*native).into()), account_id: None, context_id: None,
                 interaction: crate::launch::InteractionMode::Terminal,
                 program_resume_cleared: false,
+                protocol: Default::default(),
+                additional_directories: Vec::new(),
+                system_prompt: None,
+                mcp_servers: Vec::new(),
             });
         }
         saved

@@ -48,7 +48,15 @@ import { acpIsLive, acpRow, acpStateKey } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpImages } from './acp/acpImageCache';
 import { clearAcpQueue } from './acp/acpQueue.ts';
-import type { AcpAttachment, AcpEvent, AcpSessionSnapshot } from '../../types/acp';
+import type {
+  AcpAttachment,
+  AcpEvent,
+  AcpMcpServer,
+  AcpMcpTransport,
+  AcpProtocolPreference,
+  AcpSessionSnapshot,
+  AcpSystemPromptMode,
+} from '../../types/acp';
 import { WorkbenchComposer } from './WorkbenchComposer';
 import { PromptPicker } from './PromptPicker';
 import { TerminalAppearance } from './TerminalAppearance';
@@ -62,6 +70,9 @@ import styles from './SessionWorkbench.module.css';
 import { isAcpLaunch, workbenchSessionId, type WorkbenchFailure, type RemoteWorkbenchIntent } from './workbenchLaunch';
 
 type WorkbenchFindMatch = { kind: 'terminal'; match: TerminalMatch } | { kind: 'acp'; match: AcpFindMatch };
+
+/** One MCP server as the new-session dialog edits it; the launch request gets the finished shape. */
+type AcpServerDraft = { name: string; transport: AcpMcpTransport; command: string; args: string; url: string };
 
 function subscribeVisibility(notify: () => void): () => void {
   document.addEventListener('visibilitychange', notify);
@@ -716,6 +727,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // Advanced options start folded on every opening; the drafts they hold are dialog state.
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState('');
+  // ACP session options of the next conversation: the protocol preference, the
+  // extra working directories, the system prompt and the MCP servers. Every
+  // opening starts from v1 and an empty environment, which is what an older
+  // launch did; the user opts in per launch.
+  const [acpProtocol, setAcpProtocol] = useState<AcpProtocolPreference>('v1');
+  const [acpDirectories, setAcpDirectories] = useState<string[]>([]);
+  const [acpDirectoryDraft, setAcpDirectoryDraft] = useState('');
+  const [acpPrompt, setAcpPrompt] = useState('');
+  const [acpPromptMode, setAcpPromptMode] = useState<AcpSystemPromptMode>('append');
+  const [acpServers, setAcpServers] = useState<AcpServerDraft[]>([]);
   const [launchingNew, setLaunchingNew] = useState(false);
   const newLaunchPending = useRef(false);
   const [dialogError, setDialogError] = useState('');
@@ -2486,6 +2507,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     launchModeTouched.current = false;
     applyPreferredMode(launchSettings, prefill ? (prefill.projectId || prefill.remoteProjectId ? 'project' : 'cli') : dialogModeTarget(inheritedValue), nextToolId);
     setAdvancedOpen(false);
+    // Every opening starts from the historical conversation shape: v1 only, one
+    // directory, no system prompt and no MCP server. The user opts in here.
+    setAcpProtocol('v1');
+    setAcpDirectories([]);
+    setAcpDirectoryDraft('');
+    setAcpPrompt('');
+    setAcpPromptMode('append');
+    setAcpServers([]);
     setNewDialogOpen(true);
   }
 
@@ -2608,6 +2637,29 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
+  /** Patch one MCP server row while the dialog edits it. */
+  function updateAcpServer(index: number, patch: Partial<AcpServerDraft>) {
+    setAcpServers((current) => current.map((server, at) => at === index ? { ...server, ...patch } : server));
+  }
+
+  /** Add one absolute directory to this conversation's additional directories. */
+  function addAcpDirectory(value: string) {
+    const directory = value.trim();
+    if (!directory) return;
+    setAcpDirectories((current) => current.includes(directory) ? current : [...current, directory]);
+    setAcpDirectoryDraft('');
+  }
+
+  /** The MCP servers of the request, in the shape the host encodes per version. */
+  function acpServerSpecs(): AcpMcpServer[] {
+    return acpServers
+      .map((server) => ({ ...server, name: server.name.trim() }))
+      .filter((server) => !!server.name)
+      .map((server) => server.transport === 'stdio'
+        ? { name: server.name, transport: 'stdio' as const, command: server.command.trim(), args: server.args.split(/\s+/).filter(Boolean) }
+        : { name: server.name, transport: server.transport, url: server.url.trim() });
+  }
+
   /** `fallback` retries the same launch as an explicit terminal start in the same
    *  directory, which is the documented recovery when a conversation cannot start. */
   async function launchFromDialog(fallback?: 'terminal') {
@@ -2723,6 +2775,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         // needs the field: a plain terminal launch keeps its historical request shape.
         ...(fallback || savedInteraction === 'acp' ? { interaction: fallback ?? savedInteraction } : {}),
         ...(!remoteLaunch && !resume && useWorkbench && taskLine ? { taskText: taskLine } : {}),
+        // The conversation's own version and environment. A terminal retry never
+        // carries them: the host refuses them for a terminal launch.
+        ...(!fallback && savedInteraction === 'acp' ? {
+          protocol: acpProtocol,
+          ...(acpDirectories.length ? { additionalDirectories: acpDirectories } : {}),
+          ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
+          ...(acpServerSpecs().length ? { mcpServers: acpServerSpecs() } : {}),
+        } : {}),
       };
       // An explicit creation runs in the background: the dialog closes at once,
       // real stages arrive as events and no other session is blocked.
@@ -4905,6 +4965,67 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           {!launchAcp.usable && <span className={styles.workspaceMissingActions}>
             <Button size="sm" variant="secondary" disabled={launchingNew} onClick={() => void launchFromDialog('terminal')} icon={<Icon name="terminal" size={13} />}>{t('sessions.launchInteractionAcpTerminal')}</Button>
           </span>}
+        </div>}
+        {/* The conversation's version and environment. Both stay out of a
+            terminal launch; the host refuses them there by field. A tool that
+            can hold no conversation shows only its reason above. */}
+        {savedInteraction === 'acp' && launchAcp.usable && <div className={styles.dialogField} data-acp-session-options="">
+          <span className={styles.fieldLabel}>{t('sessions.acpProtocolLabel')}</span>
+          <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.acpProtocolLabel')}>
+            <button type="button" role="radio" aria-checked={acpProtocol === 'v1'} data-acp-protocol="v1" className={styles.placeOption} onClick={() => setAcpProtocol('v1')}><span>{t('sessions.acpProtocolV1')}</span></button>
+            <button type="button" role="radio" aria-checked={acpProtocol === 'auto'} data-acp-protocol="auto" className={styles.placeOption} onClick={() => setAcpProtocol('auto')}><span>{t('sessions.acpProtocolAuto')}</span></button>
+          </div>
+          <span className={styles.baseHint} data-acp-protocol-hint="">{acpProtocol === 'auto' ? t('sessions.acpProtocolAutoHint') : t('sessions.acpProtocolV1Hint')}</span>
+          <div className={styles.baseRow}>
+            <label className={styles.baseLabel} htmlFor="acp-additional-directory">{t('sessions.acpAdditionalDirs')}</label>
+            <span className={styles.baseEdit}>
+              <input id="acp-additional-directory" value={acpDirectoryDraft} placeholder={t('sessions.acpAdditionalDirPlaceholder')} spellCheck={false} autoComplete="off" onChange={(event) => setAcpDirectoryDraft(event.target.value)} onKeyDown={(event) => {
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                addAcpDirectory(acpDirectoryDraft);
+              }} />
+            </span>
+            <Button size="sm" variant="secondary" disabled={!acpDirectoryDraft.trim()} onClick={() => addAcpDirectory(acpDirectoryDraft)}>{t('sessions.acpAdditionalDirAdd')}</Button>
+          </div>
+          {acpDirectories.length > 0 && <div className={styles.baseCandidates} role="group" aria-label={t('sessions.acpAdditionalDirs')}>
+            {acpDirectories.map((directory) => <button key={directory} type="button" className={styles.baseCandidate} aria-label={t('sessions.acpRemoveEntry', { name: directory })} title={t('sessions.acpRemoveEntry', { name: directory })} onClick={() => setAcpDirectories((current) => current.filter((item) => item !== directory))}>
+              <span>{directory}</span><Icon name="close" size={11} />
+            </button>)}
+          </div>}
+          <div className={styles.baseRow}>
+            <label className={styles.baseLabel} htmlFor="acp-system-prompt">{t('sessions.acpSystemPrompt')}</label>
+            <span className={styles.baseEdit}>
+              <textarea id="acp-system-prompt" rows={2} className={styles.dialogTextarea} value={acpPrompt} placeholder={t('sessions.acpSystemPromptPlaceholder')} onChange={(event) => setAcpPrompt(event.target.value)} />
+            </span>
+          </div>
+          <div className={styles.baseRow}>
+            <label className={styles.baseLabel} htmlFor="acp-system-prompt-mode">{t('sessions.acpSystemPromptMode')}</label>
+            <select id="acp-system-prompt-mode" value={acpPromptMode} onChange={(event) => setAcpPromptMode(event.target.value === 'override' ? 'override' : 'append')}>
+              <option value="append">{t('sessions.acpSystemPromptAppend')}</option>
+              <option value="override">{t('sessions.acpSystemPromptOverride')}</option>
+            </select>
+          </div>
+          <span className={styles.baseHint}>{t('sessions.acpSystemPromptHint')}</span>
+          <div className={styles.baseRow}>
+            <span className={styles.baseLabel}>{t('sessions.acpMcpServers')}</span>
+            <Button size="sm" variant="secondary" onClick={() => setAcpServers((current) => [...current, { name: '', transport: 'stdio', command: '', args: '', url: '' }])}>{t('sessions.acpMcpAdd')}</Button>
+          </div>
+          {acpServers.map((server, index) => <div key={index} className={styles.basePanel} data-acp-server={index}>
+            <div className={styles.baseRow}>
+              <input aria-label={t('sessions.acpMcpName')} value={server.name} placeholder={t('sessions.acpMcpName')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { name: event.target.value })} />
+              <select aria-label={t('sessions.acpMcpTransport')} value={server.transport} onChange={(event) => updateAcpServer(index, { transport: event.target.value as AcpMcpTransport })}>
+                <option value="stdio">{t('sessions.acpMcpStdio')}</option>
+                <option value="http">{t('sessions.acpMcpHttp')}</option>
+                <option value="sse">{t('sessions.acpMcpSse')}</option>
+              </select>
+              <IconButton size="sm" icon={<Icon name="trash" size={12} />} aria-label={t('sessions.acpRemoveEntry', { name: server.name || t('sessions.acpMcpServers') })} title={t('sessions.acpRemoveEntry', { name: server.name || t('sessions.acpMcpServers') })} onClick={() => setAcpServers((current) => current.filter((_, at) => at !== index))} />
+            </div>
+            {server.transport === 'stdio' ? <>
+              <input aria-label={t('sessions.acpMcpCommand')} value={server.command} placeholder={t('sessions.acpMcpCommand')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { command: event.target.value })} />
+              <input aria-label={t('sessions.acpMcpArgs')} value={server.args} placeholder={t('sessions.acpMcpArgs')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { args: event.target.value })} />
+            </> : <input aria-label={t('sessions.acpMcpUrl')} value={server.url} placeholder={t('sessions.acpMcpUrl')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { url: event.target.value })} />}
+            {server.transport === 'sse' && <span className={styles.baseHint}>{t('sessions.acpMcpSseHint')}</span>}
+          </div>)}
         </div>}
         <div className={styles.dialogField}><span className={styles.fieldLabel}>{t('sessions.launchModeLabel')}</span><div className={styles.modeCards} role="radiogroup" aria-label={t('sessions.launchModeLabel')}>
           <button type="button" role="radio" aria-checked={launchMode === 'normal'} className={styles.modeCard} onClick={() => { launchModeTouched.current = true; setLaunchMode('normal'); }}><span className={styles.modeCardGlyph} aria-hidden="true"><Icon name="shield" size={16} /></span><span className={styles.modeCardCopy}><strong>{t('sessions.modeNormal')}</strong><small>{t('sessions.modeNormalDesc')}</small></span><span className={styles.modeCardCheck}><Icon name="check" size={12} /></span></button>

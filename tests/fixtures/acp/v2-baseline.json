@@ -1,0 +1,36 @@
+{
+  "//": "The v2 Preview baseline this host encodes. tests/launch/acp_protocol.rs asserts the encoders produce exactly these frames, so a wire change is a deliberate fixture change. Baseline: agentclientprotocol.com v2 migration + schema/v2 (stable), read 2026-11-29; only the stable baseline is encoded, unstable draft methods are not.",
+  "initialize": {
+    "protocolVersion": 2,
+    "info": { "name": "Cliora", "title": "Cliora", "version": "<package>" },
+    "capabilities": { "elicitation": { "form": {} }, "subagents": {} }
+  },
+  "sessionNew": {
+    "cwd": "/work",
+    "mcpServers": [
+      { "name": "files", "command": "mcp-files", "args": ["--root", "/work"], "env": {}, "type": "stdio" },
+      { "name": "search", "type": "http", "url": "https://example.test/mcp", "headers": {} }
+    ],
+    "additionalDirectories": ["/work/docs"],
+    "systemPrompt": { "text": "只用中文回答", "mode": "append" }
+  },
+  "sessionResume": {
+    "sessionId": "native-1",
+    "cwd": "/work",
+    "mcpServers": [],
+    "replayFrom": "event-42"
+  },
+  "v1SessionNew": {
+    "cwd": "/work",
+    "mcpServers": [{ "name": "legacy", "type": "sse", "url": "https://example.test/sse", "headers": {} }],
+    "additionalDirectories": ["/work/docs"]
+  },
+  "v2ConfigOption": {
+    "configId": "model",
+    "groupId": "models",
+    "type": "select",
+    "name": "模型",
+    "currentValue": "m1",
+    "options": [{ "value": "m1", "name": "模型一" }]
+  }
+}

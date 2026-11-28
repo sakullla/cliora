@@ -304,7 +304,11 @@ fn notices_and_turn_ends_enter_the_timeline() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
-        agent.handshake(false);
+        let initialize = agent.next_line();
+        reply(&agent, &initialize, json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "resume": {} } } }));
+        let resume = agent.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        reply(&agent, &resume, json!({}));
         let first = agent.next_line();
         reply(&agent, &first, json!({ "stopReason": "max_tokens" }));
         let second = agent.next_line();
@@ -312,7 +316,7 @@ fn notices_and_turn_ends_enter_the_timeline() {
         agent.stay_connected();
     });
     let mut start = spec(directory.path());
-    // Not negotiated: the host says so in the timeline.
+    // Negotiated: the resume continues the session and adds no notice.
     start.resume_native_id = Some("previous".into());
     let snapshot = open(start, io).unwrap();
     prompt(&snapshot.id, "一").unwrap();
@@ -322,7 +326,7 @@ fn notices_and_turn_ends_enter_the_timeline() {
     let current = snapshot_of(&snapshot.id);
     assert_eq!(
         kinds(&current),
-        vec!["notice:resume_unsupported", "message:user", "turn:limit", "message:user", "turn:refusal"]
+        vec!["message:user", "turn:limit", "message:user", "turn:refusal"]
     );
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
@@ -648,7 +652,7 @@ fn initialize_publishes_client_info_and_only_honoured_capabilities_and_keeps_the
     assert!(record.prompt_capabilities.embedded_context);
     assert_eq!(
         record.session_capabilities,
-        AcpSessionCapabilities { list: true, resume: true, delete: false, close: false }
+        AcpSessionCapabilities { list: true, resume: true, delete: false, close: false, replay_from: false }
     );
     assert!(record.load_session);
     assert_eq!(record.auth_methods.len(), 1);
@@ -674,8 +678,8 @@ fn another_protocol_version_fails_with_a_stated_reason() {
         reply(&agent, &initialize, json!({ "protocolVersion": 2, "agentCapabilities": {} }));
     });
     let error = open(spec(directory.path()), io).expect_err("协议版本不为 1 时必须失败");
-    assert!(error.contains("协议版本 2"), "{error}");
-    assert!(error.contains("版本 1"), "{error}");
+    assert!(error.contains("请求的版本 1") && error.contains("支持的版本 2"), "{error}");
+    assert!(error.contains("没有共同版本"), "{error}");
     let leaked = list()
         .into_iter()
         .filter(|session| session.directory == directory.path().display().to_string())

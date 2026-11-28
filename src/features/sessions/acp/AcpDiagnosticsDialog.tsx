@@ -34,6 +34,8 @@ export function AcpDiagnosticsDialog({ open, snapshot, toolName, onClose }: {
   useEffect(() => { if (!open) setResult(''); }, [open]);
   const text = snapshot.diagnostics.join('\n');
   const agent = agentIdentity(snapshot);
+  const connection = snapshot.connection;
+  const preference = connection?.preference === 'auto' ? t('sessions.acpProtocolAuto') : t('sessions.acpProtocolV1');
   const copyLabel = result === 'copied' ? t('sessions.acpCopied') : result === 'failed' ? t('sessions.acpCopyFailed') : t('sessions.acpCopyDiagnostics');
 
   return <GuideDialog open={open} wide title={t('sessions.acpDiagnosticsTitle', { tool: toolName })} hint={t('sessions.acpDiagnosticsHint')} onClose={onClose}>
@@ -43,6 +45,20 @@ export function AcpDiagnosticsDialog({ open, snapshot, toolName, onClose }: {
           <Icon name="terminal" size={13} />
           {agent ? t('sessions.acpDiagnosticsAgent', { agent }) : t('sessions.acpDiagnosticsAgentUnknown')}
         </span>
+        {/* What this connection actually negotiated, and why it differs from
+            the preference. An old snapshot without the descriptor shows nothing. */}
+        {connection && <span className={styles.diagnosticsAgent} data-acp-connection="">
+          <Icon name="info" size={13} />
+          {t('sessions.acpConnectionSummary', { preference, version: connection.version })}
+        </span>}
+        {connection?.downgrade && <span className={styles.diagnosticsAgent} data-acp-downgrade="">
+          {t('sessions.acpConnectionDowngrade', {
+            requested: connection.downgrade.requested,
+            supported: connection.downgrade.supported.length ? connection.downgrade.supported.join('、') : t('sessions.acpConnectionUnstated'),
+            reason: connection.downgrade.message,
+          })}
+        </span>}
+        {!!connection?.limits.length && <span className={styles.diagnosticsAgent} data-acp-limits="">{connection.limits.join(' · ')}</span>}
         <Button size="sm" variant="secondary" data-copy-result={result || undefined} disabled={!text} onClick={() => {
           // The clipboard call runs first, inside the click (see writeClipboard).
           void writeClipboard(text).then((ok) => {

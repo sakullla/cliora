@@ -64,6 +64,7 @@ pub mod elicitation;
 pub mod files;
 pub mod history;
 pub mod prompt;
+pub mod protocol;
 pub mod terminal;
 pub mod timeline;
 
@@ -85,11 +86,15 @@ use crate::launch::LaunchPlan;
 pub use capabilities::{
     AcpAgentDescriptor, AcpAuthMethod, AcpAvailableCommand, AcpConfigChoice, AcpConfigOption, AcpCost,
     AcpImplementation, AcpMode, AcpModel, AcpModels, AcpModes, AcpPlanEntry, AcpPromptCapabilities,
-    AcpSessionCapabilities, AcpSessionConfig, AcpSessionInfo, AcpUsage, LEGACY_MODEL_CONFIG_ID,
+    AcpSessionCapabilities, AcpSessionConfig, AcpSessionInfo, AcpSystemPromptSupport, AcpUsage, LEGACY_MODEL_CONFIG_ID,
 };
 pub use access::{AccessAnswer, AccessKind};
 pub use files::AcpFileList;
 pub use history::{AcpNativeSession, AcpNativeSessionPage};
+pub use protocol::{
+    AcpConnectionDescriptor, AcpDowngradeReason, McpServerSpec, McpTransportKind, ProtocolPreference, SessionEnvironment,
+    SystemPromptMode, SystemPromptSpec, WireVersion,
+};
 pub use prompt::{AcpAttachment, AcpImageFile};
 pub use terminal::{AcpTerminal, AcpTerminalExit};
 pub use timeline::{
@@ -125,11 +130,13 @@ pub(crate) struct RpcError {
     /// The agent itself answered with a JSON-RPC error; false for a timeout,
     /// a write failure or an exit, which the host reports on its own.
     pub reply: bool,
+    /// The error's own `data`, kept only for version diagnostics.
+    pub data: Option<Value>,
 }
 
 impl RpcError {
     fn local(message: impl Into<String>) -> Self {
-        Self { code: None, message: message.into(), reply: false }
+        Self { code: None, message: message.into(), reply: false, data: None }
     }
 }
 
@@ -215,6 +222,15 @@ pub struct AcpStart {
     /// A session mode to switch to once the session exists: the entry's
     /// declared YOLO mode, for a YOLO launch only.
     pub yolo_mode: Option<String>,
+    /// Which protocol versions this connection may negotiate. A launch written
+    /// before this field existed stays v1 only.
+    pub protocol: ProtocolPreference,
+    /// The extra working directories, system prompt and MCP collection of this
+    /// attempt. Every new or resumed session sends the whole set.
+    pub session_environment: SessionEnvironment,
+    /// A v2 replay position to resume from. None asks for the whole replay,
+    /// which is what an explicit restore wants.
+    pub replay_from: Option<String>,
 }
 
 pub(crate) fn remote_project(project_id: Option<&str>) -> bool {
@@ -264,6 +280,9 @@ impl AcpStart {
                 .map(ToOwned::to_owned),
             resume_native_id: plan.resume_native_id.clone(),
             timeout: Duration::from_secs(120),
+            protocol: plan.protocol,
+            session_environment: plan.session_environment.clone(),
+            replay_from: None,
         })
     }
 }
@@ -315,6 +334,9 @@ pub struct AcpSessionSnapshot {
     pub info: AcpSessionInfo,
     /// What the agent declared during initialize.
     pub agent: AcpAgentDescriptor,
+    /// Which protocol version this connection negotiated, why, and what it
+    /// cannot do here. Read by the diagnostics view.
+    pub connection: AcpConnectionDescriptor,
     pub diagnostics: Vec<String>,
     /// The reason the last turn ended: one of end_turn, limit, refusal,
     /// cancelled, disconnected, failed or unknown. An empty string means no turn
@@ -487,12 +509,26 @@ pub(crate) struct Session {
     config: Mutex<AcpSessionConfig>,
     info: Mutex<AcpSessionInfo>,
     agent: Mutex<AcpAgentDescriptor>,
+    /// The negotiated protocol version of this connection and its descriptor.
+    /// A v2 request answered with v1 changes it once, before any session.
+    version: Mutex<WireVersion>,
+    connection: Mutex<AcpConnectionDescriptor>,
+    /// The session environment this attempt sends on every new or resumed
+    /// session: additional directories, system prompt and the MCP set.
+    environment: SessionEnvironment,
+    /// What the agent declared about the system prompt channel.
+    system_prompt_support: Mutex<protocol::EnvironmentSupport>,
+    /// A v2 restore may resume from a known position.
+    replay_from: Mutex<Option<String>>,
     /// Registered child sessions and the session that owns each (None: the
     /// conversation itself).
     children: Mutex<HashMap<String, Option<String>>>,
     diagnostics: Mutex<Vec<String>>,
     last_turn_reason: Mutex<&'static str>,
     seq: AtomicU64,
+    /// An attempt that will be retried on a fresh transport stays silent: its
+    /// failure is not a conversation the view ever shows.
+    silent: AtomicBool,
     /// Orders state changes, their seq and their events (see `order`).
     order: Order,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
@@ -536,16 +572,27 @@ pub(crate) struct Session {
     terminal_environment: ChildEnvironment,
 }
 
+/// How one connection attempt starts: the version it asks for, its generation
+/// and the rejection the previous attempt answered (a v1 retry only).
+pub(crate) struct ConnectionStart {
+    pub version: WireVersion,
+    pub generation: u64,
+    pub downgrade: Option<AcpDowngradeReason>,
+}
+
 impl Session {
     fn remote(&self) -> bool { remote_project(self.project_id.as_deref()) }
 
     fn new(
         id: String,
         spec: &AcpStart,
+        start: ConnectionStart,
         writer: Box<dyn Write + Send>,
         shutdown: Option<Box<dyn FnMut() + Send>>,
         secret_session: Option<crate::secrets::session::LocalSession>,
     ) -> Self {
+        let remote = remote_project(spec.project_id.as_deref());
+        let ConnectionStart { version, generation, downgrade } = start;
         Self {
             id,
             tool_id: spec.tool_id.clone(),
@@ -562,10 +609,16 @@ impl Session {
             config: Mutex::new(AcpSessionConfig::default()),
             info: Mutex::new(AcpSessionInfo::default()),
             agent: Mutex::new(AcpAgentDescriptor::default()),
+            version: Mutex::new(version),
+            connection: Mutex::new(AcpConnectionDescriptor::new(spec.protocol, version, generation, remote, downgrade)),
+            environment: spec.session_environment.clone(),
+            system_prompt_support: Mutex::new(protocol::EnvironmentSupport::default()),
+            replay_from: Mutex::new(spec.replay_from.clone()),
             children: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(Vec::new()),
             last_turn_reason: Mutex::new(""),
             seq: AtomicU64::new(0),
+            silent: AtomicBool::new(false),
             order: Order::default(),
             writer: Mutex::new(Some(writer)),
             shutdown: Mutex::new(shutdown),
@@ -607,18 +660,28 @@ impl Session {
         let mut snapshot = self.snapshot();
         let seq = self.next_seq();
         snapshot.seq = seq;
-        emit(AcpEvent { session_id: self.id.clone(), seq, update: AcpUpdate::Snapshot { snapshot: Box::new(snapshot) } });
+        if !self.silent.load(Ordering::SeqCst) {
+            emit(AcpEvent { session_id: self.id.clone(), seq, update: AcpUpdate::Snapshot { snapshot: Box::new(snapshot) } });
+        }
     }
 
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Stop publishing this attempt: it is replaced by a retried connection.
+    fn silence(&self) {
+        self.silent.store(true, Ordering::SeqCst);
+    }
+
     /// Emit one delta. The caller that changed state for it holds `order()`
     /// across the change and this call.
     fn emit_update(&self, update: AcpUpdate) {
         let _order = self.order();
-        emit(AcpEvent { session_id: self.id.clone(), seq: self.next_seq(), update });
+        let seq = self.next_seq();
+        if !self.silent.load(Ordering::SeqCst) {
+            emit(AcpEvent { session_id: self.id.clone(), seq, update });
+        }
     }
 
     fn pending_ids(&self) -> Vec<String> {
@@ -664,6 +727,7 @@ impl Session {
             config: guard(&self.config).clone(),
             info: guard(&self.info).clone(),
             agent: guard(&self.agent).clone(),
+            connection: guard(&self.connection).clone(),
             diagnostics: guard(&self.diagnostics).clone(),
             last_turn_reason: *guard(&self.last_turn_reason),
             seq: self.seq.load(Ordering::SeqCst),
@@ -868,7 +932,8 @@ impl Session {
                         .and_then(Value::as_str)
                         .unwrap_or("agent 拒绝了该请求");
                     let code = error.get("code").and_then(Value::as_i64);
-                    self.resolve_response(number, Err(RpcError { code, message: redact(message), reply: true }));
+                    let data = error.get("data").cloned().filter(|value| !value.is_null());
+                    self.resolve_response(number, Err(RpcError { code, message: redact(message), reply: true, data }));
                 } else {
                     self.resolve_response(number, Ok(value.get("result").cloned().unwrap_or(Value::Null)));
                 }
@@ -1181,12 +1246,20 @@ impl Session {
                 self.emit_update(AcpUpdate::Config { config });
             }
             "config_option_update" => {
-                let config = {
-                    let mut config = guard(&self.config);
-                    config.options =
-                        capabilities::parse_config_options(update.get("configOptions").unwrap_or(&Value::Null));
-                    config.clone()
+                let value = update.get("configOptions").unwrap_or(&Value::Null);
+                let diagnostics = {
+                    let _order = self.order();
+                    let (options, diagnostics) = match self.version() {
+                        WireVersion::V1 => (protocol::v1::config_options(value), Vec::new()),
+                        WireVersion::V2 => protocol::v2::config_options(value),
+                    };
+                    guard(&self.config).options = options;
+                    diagnostics
                 };
+                for line in diagnostics {
+                    self.diagnostic(&line);
+                }
+                let config = guard(&self.config).clone();
                 self.emit_update(AcpUpdate::Config { config });
             }
             "session_info_update" => {
@@ -1419,10 +1492,9 @@ impl Session {
         guard(&self.timeline).upsert(user_message(labels));
         self.settle_state();
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
-        let params = json!({
-            "sessionId": native,
-            "prompt": blocks,
-        });
+        let params = match self.version() {
+            WireVersion::V1 => protocol::v1::prompt(&native, &blocks),
+            WireVersion::V2 => protocol::v2::prompt(&native, &blocks),        };
         // The prompt must be written before this returns: a stop or a second
         // turn issued right after must never overtake it on the wire.
         let (_, receiver) = match self.send_request("session/prompt", params) {
@@ -1446,11 +1518,11 @@ impl Session {
             }
         };
         if stop_requested {
-            let _ = self.write_value(&json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
-                "params": { "sessionId": native },
-            }));
+            let params = match self.version() {
+                WireVersion::V1 => protocol::v1::cancel(&native),
+                WireVersion::V2 => protocol::v2::cancel(&native),
+            };
+            let _ = self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
         }
         let session = Arc::clone(self);
         std::thread::spawn(move || {
@@ -1551,11 +1623,11 @@ impl Session {
         // turn), and one being written is cancelled by its own thread right
         // after it.
         if phase == TurnPhase::Sent {
-            self.write_value(&json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
-                "params": { "sessionId": native },
-            }))?;
+            let params = match self.version() {
+                WireVersion::V1 => protocol::v1::cancel(&native),
+                WireVersion::V2 => protocol::v2::cancel(&native),
+            };
+            self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }))?;
         }
         // The turn stays open until the agent reports its own result: a stop
         // request is not a stop confirmation, so the session shows stopping.
@@ -1610,6 +1682,11 @@ impl Session {
     /// refused switch keeps the previous mode, and the unchanged snapshot is
     /// published so a view that already showed the new value returns to it.
     fn set_mode(&self, mode_id: &str) -> Result<(), String> {
+        // v2 removed session modes: they are configuration options there, and a
+        // mode id would be an unread field.
+        if self.version() == WireVersion::V2 {
+            return Err("v2 不提供会话模式，请改用配置项切换".into());
+        }
         let declared = guard(&self.config)
             .modes
             .as_ref()
@@ -1620,7 +1697,7 @@ impl Session {
             Some(true) => {}
         }
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
-        if let Err(error) = self.request("session/set_mode", json!({ "sessionId": native, "modeId": mode_id })) {
+        if let Err(error) = self.request("session/set_mode", protocol::v1::set_mode(&native, mode_id)) {
             self.publish();
             return Err(format!("切换模式失败：{error}"));
         }
@@ -1636,11 +1713,12 @@ impl Session {
         Ok(())
     }
 
-    /// Set one configuration option (or the legacy model). The value must fit
-    /// the option the agent declared. A refused change keeps the previous
-    /// value and republishes it.
+    /// Set one configuration option (or, under v1, the legacy model). The value
+    /// must fit the option the agent declared. A refused change keeps the
+    /// previous value and republishes it.
     fn set_config(&self, config_id: &str, value: &Value) -> Result<(), String> {
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
+        let version = self.version();
         let (method, params) = {
             let config = guard(&self.config);
             if let Some(option) = config.options.iter().find(|option| option.id == config_id) {
@@ -1649,25 +1727,28 @@ impl Session {
                         let Some(flag) = value.as_bool() else {
                             return Err("该配置项只接受开或关".into());
                         };
-                        (
-                            "session/set_config_option",
-                            json!({ "sessionId": native, "configId": config_id, "type": "boolean", "value": flag }),
-                        )
+                        let params = match version {
+                            WireVersion::V1 => protocol::v1::set_config(&native, config_id, "boolean", &Value::Bool(flag)),
+                            WireVersion::V2 => protocol::v2::set_config(&native, config_id, "boolean", &Value::Bool(flag)),
+                        };
+                        ("session/set_config_option", params)
                     }
-                    _ => {
+                    kind => {
                         let Some(choice) = value.as_str() else {
                             return Err("该配置项需要选择一个取值".into());
                         };
                         if !option.options.iter().any(|item| item.value == choice) {
                             return Err("该取值不在 agent 声明的选项中".into());
                         }
-                        (
-                            "session/set_config_option",
-                            json!({ "sessionId": native, "configId": config_id, "value": choice }),
-                        )
+                        let value = Value::String(choice.to_owned());
+                        let params = match version {
+                            WireVersion::V1 => protocol::v1::set_config(&native, config_id, kind, &value),
+                            WireVersion::V2 => protocol::v2::set_config(&native, config_id, kind, &value),
+                        };
+                        ("session/set_config_option", params)
                     }
                 }
-            } else if config_id == LEGACY_MODEL_CONFIG_ID && config.models.is_some() {
+            } else if version == WireVersion::V1 && config_id == LEGACY_MODEL_CONFIG_ID && config.models.is_some() {
                 let Some(model) = value.as_str() else {
                     return Err("模型需要选择一个取值".into());
                 };
@@ -1678,7 +1759,7 @@ impl Session {
                 if !known {
                     return Err("该模型不在 agent 声明的模型中".into());
                 }
-                ("session/set_model", json!({ "sessionId": native, "modelId": model }))
+                ("session/set_model", protocol::v1::legacy_set_model(&native, model))
             } else {
                 return Err("该 agent 没有声明这个配置项".into());
             }
@@ -1699,7 +1780,16 @@ impl Session {
                 }
             } else if let Some(options) = result.get("configOptions").filter(|value| value.is_array()) {
                 // The answer carries the full set: other options may have moved too.
-                config.options = capabilities::parse_config_options(options);
+                match version {
+                    WireVersion::V1 => config.options = protocol::v1::config_options(options),
+                    WireVersion::V2 => {
+                        let (parsed, unknown) = protocol::v2::config_options(options);
+                        config.options = parsed;
+                        for line in unknown {
+                            self.diagnostic(&line);
+                        }
+                    }
+                }
             } else if let Some(option) = config.options.iter_mut().find(|option| option.id == config_id) {
                 option.current_value = value.clone();
             }
@@ -1707,6 +1797,44 @@ impl Session {
         };
         self.emit_update(AcpUpdate::Config { config });
         Ok(())
+    }
+
+    /// Tell the agent this conversation is over before the local session goes
+    /// away: v2 always closes the session, v1 does it when the agent declared
+    /// `session/close`. A turn still running is cancelled first, so the agent
+    /// does not keep working for a session the user closed. Closing a tab and
+    /// deleting a session from the agent's history stay separate operations.
+    fn close_protocol(&self) {
+        if matches!(*guard(&self.state), "failed" | "closed") {
+            return;
+        }
+        let Some(native) = guard(&self.native_session_id).clone() else { return };
+        let version = self.version();
+        if guard(&self.turn).is_some() {
+            let params = match version {
+                WireVersion::V1 => protocol::v1::cancel(&native),
+                WireVersion::V2 => protocol::v2::cancel(&native),
+            };
+            let _ = self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
+        }
+        let declared = match version {
+            // `capabilities.session` publishes the close baseline in v2.
+            WireVersion::V2 => true,
+            WireVersion::V1 => guard(&self.agent).session_capabilities.close,
+        };
+        if !declared {
+            self.diagnostic("该 agent 未声明 session/close；关闭只清理本机会话与恢复记录");
+            return;
+        }
+        let params = match version {
+            WireVersion::V1 => protocol::v1::session_close(&native),
+            WireVersion::V2 => protocol::v2::session_close(&native),
+        };
+        let wait = self.timeout.min(Duration::from_secs(5));
+        match self.request_raw("session/close", params, wait) {
+            Ok(_) => self.diagnostic("已通知 agent 关闭会话"),
+            Err(error) => self.diagnostic(&format!("关闭会话时 agent 没有确认：{}", error.message)),
+        }
     }
 
     /// Final cleanup. Content stays for the view; the connection, its waiting
@@ -1943,6 +2071,7 @@ pub fn set_config(id: &str, config_id: &str, value: &Value) -> Result<(), String
 pub fn close(id: &str) -> Result<(), String> {
     let session = sessions().remove(id);
     if let Some(session) = session {
+        session.close_protocol();
         crate::session_baseline::forget(id);
         session.exited(None);
     }
@@ -1952,6 +2081,7 @@ pub fn close(id: &str) -> Result<(), String> {
 pub fn shutdown() {
     let all: Vec<Arc<Session>> = sessions().drain().map(|(_, session)| session).collect();
     for session in all {
+        session.close_protocol();
         crate::session_baseline::forget(&session.id);
         session.exited(None);
     }
@@ -1961,12 +2091,25 @@ fn lookup(id: &str) -> Result<Arc<Session>, String> {
     sessions().get(id).cloned().ok_or_else(|| "ACP 会话不存在或已结束".to_string())
 }
 
+/// Why one connection attempt did not finish.
+enum OpenFailure {
+    /// The agent cannot speak the requested version and nothing was created: a
+    /// fresh connection may retry v1 (ADR-1 rule 2).
+    Retry(protocol::VersionRejection),
+    Failed(String),
+}
+
+/// The streams one attempt talks to. A retry gets a brand-new pair, so no
+/// reader, writer, late response or event of the first attempt can reach the
+/// second connection.
+type Connector<'a> = dyn FnMut(u64) -> Result<(AcpIo, Option<crate::secrets::session::LocalSession>), String> + 'a;
+
 /// Start a real conversation: spawn the agent, then run the shared handshake.
 pub(crate) fn start(spec: AcpStart, credential: Option<(String, String)>, restored: Option<Option<crate::session_baseline::SessionBaseline>>) -> Result<AcpSessionSnapshot, String> {
     let mut spec = spec;
     spec.credential = credential;
-    let (io, secret_session) = spawn_io(&spec)?;
-    open_with(spec, io, secret_session, restored)
+    let mut connect = |_generation: u64| spawn_io(&spec);
+    open_negotiating(&spec, &mut connect, restored)
 }
 
 /// Start from an already connected stream pair: the tests use this, and the
@@ -1976,17 +2119,106 @@ pub(crate) fn open(spec: AcpStart, io: AcpIo) -> Result<AcpSessionSnapshot, Stri
     open_with(spec, io, None, None)
 }
 
-/// The one start path. A session that cannot finish its handshake — or whose
-/// first turn cannot be submitted — is failed and then removed: a launcher that
-/// shows an error must not leave a registered session or a live agent behind.
+/// A test start that supplies a fresh stream pair per connection generation, so
+/// a v1 retry after a version rejection is exercised end to end.
+#[cfg(test)]
+pub(crate) fn open_negotiating_with(
+    spec: AcpStart,
+    mut connect: impl FnMut(u64) -> Result<AcpIo, String>,
+) -> Result<AcpSessionSnapshot, String> {
+    let mut connect = |generation: u64| connect(generation).map(|io| (io, None));
+    open_negotiating(&spec, &mut connect, None)
+}
+
+/// One attempt on one already connected pair: the tests own the only transport,
+/// so a version rejection that would need a retry has nowhere to go.
+#[cfg(test)]
 fn open_with(
     spec: AcpStart,
     io: AcpIo,
     secret_session: Option<crate::secrets::session::LocalSession>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
+    let mut slot = Some((io, secret_session));
+    let mut connect = move |_generation: u64| slot.take().ok_or_else(|| "测试连接没有第二个 transport".to_string());
+    open_negotiating(&spec, &mut connect, restored)
+}
+
+/// Whether a rejection leaves v1 as a possible common version. A v2-only (or
+/// newer) agent that answered another version has nothing to retry; a `-32022`
+/// that lists v1, and a pre-v2 initialize that could not read the request, do.
+fn may_retry_v1(rejection: &protocol::VersionRejection) -> bool {
+    rejection.supported.is_empty() || rejection.supported.contains(&1)
+}
+
+/// Negotiate the version for this connection, then run one attempt.
+///
+/// An `Auto` launch asks for v2 first. When the agent answers v1 on the same
+/// connection, that connection speaks v1 from there on. Only a proved version
+/// rejection — `-32022`, or an initialize that could not read the requested
+/// version — closes the attempt with nothing created and starts a fresh
+/// transport/process that asks for v1. Authentication, business errors and any
+/// error after initialization never retry.
+fn open_negotiating(
+    spec: &AcpStart,
+    connect: &mut Connector<'_>,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+) -> Result<AcpSessionSnapshot, String> {
+    let requested = WireVersion::requested(spec.protocol);
+    let (io, secret_session) = connect(1)?;
+    match open_attempt(spec, io, secret_session, restored.clone(), requested, 1, None) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(OpenFailure::Retry(rejection)) => {
+            if spec.protocol != ProtocolPreference::Auto || requested != WireVersion::V2 || !may_retry_v1(&rejection) {
+                return Err(no_common_version_message(&rejection));
+            }
+            // A fresh transport and process: the failed attempt is gone and
+            // nothing was created on it.
+            let (io, secret_session) = connect(2)?;
+            match open_attempt(spec, io, secret_session, restored, WireVersion::V1, 2, Some(rejection.reason())) {
+                Ok(snapshot) => Ok(snapshot),
+                Err(OpenFailure::Retry(rejection)) => Err(no_common_version_message(&rejection)),
+                Err(OpenFailure::Failed(message)) => Err(message),
+            }
+        }
+        Err(OpenFailure::Failed(message)) => Err(message),
+    }
+}
+
+/// The readable no-common-version diagnostic, with both sides stated.
+fn no_common_version_message(rejection: &protocol::VersionRejection) -> String {
+    let supported = if rejection.supported.is_empty() {
+        "未声明".to_owned()
+    } else {
+        rejection.supported.iter().map(u64::to_string).collect::<Vec<_>>().join("、")
+    };
+    let message = format!(
+        "本次请求的版本 {} 与 agent 支持的版本 {} 没有共同版本，无法建立对话",
+        rejection.requested, supported
+    );
+    // The agent's own wording is added only when it says something else.
+    if rejection.message.is_empty() || rejection.message.contains("没有共同版本") {
+        message
+    } else {
+        format!("{message}。agent 的说明：{}", rejection.message)
+    }
+}
+
+/// The one attempt path. A session that cannot finish its handshake — or whose
+/// first turn cannot be submitted — is failed and never registered: a launcher
+/// that shows an error must not leave a live session or agent behind, and a v1
+/// retry must not leave a failed tab from the attempt it replaced.
+fn open_attempt(
+    spec: &AcpStart,
+    io: AcpIo,
+    secret_session: Option<crate::secrets::session::LocalSession>,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+    requested: WireVersion,
+    generation: u64,
+    downgrade: Option<AcpDowngradeReason>,
+) -> Result<AcpSessionSnapshot, OpenFailure> {
     if !remote_project(spec.project_id.as_deref()) && !spec.directory.is_dir() {
-        return Err("工作目录不存在，无法在选定的目录创建 ACP 会话".into());
+        return Err(OpenFailure::Failed("工作目录不存在，无法在选定的目录创建 ACP 会话".into()));
     }
     let id = uuid::Uuid::new_v4().to_string();
     if !remote_project(spec.project_id.as_deref()) {
@@ -1996,8 +2228,22 @@ fn open_with(
         }
     }
     let AcpIo { reader, writer, diagnostics, shutdown } = io;
-    let session = Arc::new(Session::new(id.clone(), &spec, writer, shutdown, secret_session));
-    sessions().insert(id.clone(), Arc::clone(&session));
+    let session = Arc::new(Session::new(
+        id.clone(),
+        spec,
+        ConnectionStart { version: requested, generation, downgrade },
+        writer,
+        shutdown,
+        secret_session,
+    ));
+    // A retried connection says what the first one answered, so the view can
+    // explain the downgrade instead of silently showing version 1.
+    if let Some(reason) = guard(&session.connection).downgrade.clone() {
+        session.diagnostic(&format!(
+            "上一个连接请求版本 {} 被拒绝（{}），已用新的 transport 重试版本 1",
+            reason.requested, reason.message
+        ));
+    }
 
     let reader_session = Arc::clone(&session);
     std::thread::spawn(move || read_frames(reader_session, reader));
@@ -2006,35 +2252,62 @@ fn open_with(
         std::thread::spawn(move || read_diagnostics(diagnostic_session, diagnostics));
     }
 
-    let handshake = (|| -> Result<(), String> {
-        let result = session.request(
-            "initialize",
-            json!({
-                "protocolVersion": capabilities::PROTOCOL_VERSION,
-                "clientInfo": capabilities::client_info(),
-                "clientCapabilities": capabilities::client_capabilities(session.remote()),
-            }),
-        )?;
-        capabilities::check_protocol(&result)?;
-        let agent = capabilities::agent_descriptor(&result);
-        if !agent.auth_methods.is_empty() {
-            let names: Vec<&str> = agent.auth_methods.iter().map(|method| method.id.as_str()).collect();
-            session.diagnostic(&format!("该 agent 声明了认证方式：{}", names.join(", ")));
+    let handshake = (|| -> Result<VersionReply, OpenFailure> {
+        let params = match requested {
+            WireVersion::V1 => protocol::v1::initialize(session.remote()),
+            WireVersion::V2 => protocol::v2::initialize(),
+        };
+        let result = session.request_raw("initialize", params, session.timeout).map_err(|error| {
+            match protocol::version_rejection(requested, error.code, &error.message, error.data.as_ref()) {
+                Some(rejection) => {
+                    session.diagnostic(&format!("agent 拒绝了版本 {} 的初始化：{}", requested.number(), error.message));
+                    OpenFailure::Retry(rejection)
+                }
+                None => OpenFailure::Failed(error.message),
+            }
+        })?;
+        match protocol::interpret_initialize(requested, &result) {
+            protocol::Negotiation::Accepted(version) => Ok(VersionReply { version, result }),
+            protocol::Negotiation::NoCommonVersion { supported, message } => {
+                Err(OpenFailure::Retry(protocol::VersionRejection {
+                    code: None,
+                    requested: requested.number(),
+                    supported,
+                    message,
+                }))
+            }
         }
-        *guard(&session.agent) = agent;
-        Ok(())
     })();
-    if let Err(error) = handshake {
-        session.fail(&error);
-        abandon(&session);
-        return Err(error);
+    let reply = match handshake {
+        Ok(reply) => reply,
+        Err(failure) => {
+            if let OpenFailure::Failed(message) = &failure {
+                session.fail(message);
+            } else {
+                // This attempt is replaced by a retried connection, so it never
+                // becomes a conversation the view could show.
+                session.silence();
+            }
+            crate::session_baseline::forget(&id);
+            session.exited(None);
+            return Err(failure);
+        }
+    };
+    session.adopt_version(reply.version, &reply.result);
+    if let Err(issues) = session.check_environment() {
+        let message = issues.iter().map(protocol::EnvironmentIssue::text).collect::<Vec<_>>().join("；");
+        session.fail(&message);
+        crate::session_baseline::forget(&id);
+        session.exited(None);
+        return Err(OpenFailure::Failed(format!("会话环境无法发送：{message}")));
     }
     match session.establish() {
         Ok(resumed) => {
             if let Err(error) = session.become_ready(resumed) {
                 session.fail(&error);
-                abandon(&session);
-                return Err(error);
+                crate::session_baseline::forget(&id);
+                session.exited(None);
+                return Err(OpenFailure::Failed(error));
             }
         }
         // The agent wants a login first. That is not a failed start: the
@@ -2042,14 +2315,105 @@ fn open_with(
         Err(SetupError::AuthRequired(reason)) => session.require_auth(reason),
         Err(SetupError::Failed(error)) => {
             session.fail(&error);
-            abandon(&session);
-            return Err(error);
+            crate::session_baseline::forget(&id);
+            session.exited(None);
+            return Err(OpenFailure::Failed(error));
         }
     }
+    sessions().insert(id, Arc::clone(&session));
     Ok(session.snapshot())
 }
 
+/// What a successful initialize answered: the version this connection speaks
+/// plus the raw result both version parsers read.
+struct VersionReply {
+    version: WireVersion,
+    result: Value,
+}
+
 impl Session {
+    /// The protocol version this connection actually speaks.
+    pub(super) fn version(&self) -> WireVersion {
+        *guard(&self.version)
+    }
+
+    /// Take the version the initialize answer selected and the agent's
+    /// declaration. A v2 request answered with v1 keeps this connection and
+    /// speaks v1 from here on; the descriptor records what really happened.
+    fn adopt_version(&self, version: WireVersion, result: &Value) {
+        let declared = match version {
+            WireVersion::V1 => {
+                let agent = capabilities::agent_descriptor(result);
+                *guard(&self.system_prompt_support) = protocol::EnvironmentSupport {
+                    system_prompt_append: agent.system_prompt.append,
+                    system_prompt_override: agent.system_prompt.override_mode,
+                };
+                agent
+            }
+            WireVersion::V2 => {
+                let (agent, support) = protocol::v2::agent_descriptor(result);
+                *guard(&self.system_prompt_support) = support;
+                agent
+            }
+        };
+        if !declared.auth_methods.is_empty() {
+            let names: Vec<&str> = declared.auth_methods.iter().map(|method| method.id.as_str()).collect();
+            self.diagnostic(&format!("该 agent 声明了认证方式：{}", names.join(", ")));
+        }
+        {
+            let mut current = guard(&self.version);
+            *current = version;
+            let preference = guard(&self.connection).preference;
+            let generation = guard(&self.connection).generation;
+            let downgrade = guard(&self.connection).downgrade.clone();
+            *guard(&self.connection) =
+                AcpConnectionDescriptor::new(preference, version, generation, self.remote(), downgrade);
+        }
+        *guard(&self.agent) = declared;
+        let limits = guard(&self.connection).limits.clone();
+        for limit in limits {
+            self.diagnostic(&format!("连接限制：{limit}"));
+        }
+    }
+
+    /// Check the session environment against the target and the version the
+    /// agent declared. A rejected field keeps the user's input: the caller
+    /// reports the exact field instead of dropping it silently.
+    fn check_environment(&self) -> Result<(), Vec<protocol::EnvironmentIssue>> {
+        if self.environment.is_empty() {
+            return Ok(());
+        }
+        let issues = protocol::validate_environment(
+            &self.environment,
+            self.version(),
+            &self.directory,
+            self.remote(),
+            *guard(&self.system_prompt_support),
+        );
+        if issues.is_empty() {
+            Ok(())
+        } else {
+            Err(issues)
+        }
+    }
+
+    /// The session/new parameters of the negotiated version.
+    fn new_session_params(&self, cwd: &str) -> Value {
+        match self.version() {
+            WireVersion::V1 => protocol::v1::session_new(cwd, &self.environment),
+            WireVersion::V2 => protocol::v2::session_new(cwd, &self.environment),
+        }
+    }
+
+    /// The session/resume parameters of the negotiated version. v2 never sends
+    /// `session/load`: a restore resumes and asks for the replay it can accept.
+    fn resume_session_params(&self, native: &str, cwd: &str) -> Value {
+        match self.version() {
+            WireVersion::V1 => protocol::v1::session_resume(native, cwd, &self.environment),
+            WireVersion::V2 => protocol::v2::session_resume(native, cwd, &self.environment, guard(&self.replay_from).as_deref()),
+        }
+    }
+
     /// Whether a failed session request means "log in first": the protocol's
     /// auth_required code, or a legacy session/new reply explicitly asking for login.
     fn needs_login(&self, error: &RpcError, allow_legacy: bool) -> bool {
@@ -2061,62 +2425,59 @@ impl Session {
     }
 
     /// Create the protocol session, or continue the one the launch named.
-    /// `session/resume` (no replay) is preferred when the agent declares it,
-    /// then `session/load` (history replay). A resume that cannot happen falls
-    /// back to a new session and says so. Returns whether the requested
-    /// session was continued.
+    ///
+    /// v1 prefers `session/resume` (no replay) when the agent declares it, then
+    /// `session/load` (history replay). v2 always resumes and never sends
+    /// `session/load`. A resume that cannot happen is a failure that keeps the
+    /// original record and the reason: a fresh session is only ever opened by
+    /// the user, and the launch's first prompt is never resent into it.
+    /// Returns whether the requested session was continued.
     fn establish(&self) -> Result<bool, SetupError> {
         let cwd = crate::launch::terminal_path(&self.directory).map_err(SetupError::Failed)?;
-        let agent = guard(&self.agent).clone();
-        if let Some(native) = self.resume_target.as_deref() {
-            let method = if agent.session_capabilities.resume {
-                Some(("session/resume", "resumed"))
-            } else if agent.load_session {
-                Some(("session/load", "loaded"))
-            } else {
-                None
+        if let Some(native) = self.resume_target.clone() {
+            let method = self.resume_method();
+            let Some((method, outcome)) = method else {
+                *guard(&self.resume) = "unsupported";
+                let reason = match self.version() {
+                    WireVersion::V1 => "该 agent 不支持恢复原会话（未声明 session/resume 或 session/load），原记录已保留；请明确新建会话",
+                    WireVersion::V2 => "该 agent 未发布会话基线，无法恢复原会话，原记录已保留；请明确新建会话",
+                };
+                self.diagnostic(reason);
+                return Err(SetupError::Failed(reason.to_owned()));
             };
-            match method {
-                Some((method, outcome)) => {
-                    // The replay that answers a load names this session: the
-                    // id is known before the first replayed update arrives, so
-                    // another session's frames are still told apart.
-                    *guard(&self.native_session_id) = Some(native.to_owned());
-                    self.replaying.store(method == "session/load", Ordering::SeqCst);
-                    let result = self.request_raw(
-                        method,
-                        json!({ "sessionId": native, "cwd": cwd, "mcpServers": [] }),
-                        self.timeout,
-                    );
-                    self.replaying.store(false, Ordering::SeqCst);
-                    match result {
-                        Ok(result) => {
-                            capabilities::apply_session_setup(&mut guard(&self.config), &result);
-                            *guard(&self.resume) = outcome;
-                            return Ok(true);
-                        }
-                        Err(error) => {
-                            *guard(&self.native_session_id) = None;
-                            if self.needs_login(&error, false) {
-                                return Err(SetupError::AuthRequired(error.message));
-                            }
-                            *guard(&self.resume) = "failed";
-                            self.diagnostic(&format!("恢复原会话失败：{}", error.message));
-                            self.notice(
-                                "warning",
-                                "resume_failed",
-                                "无法恢复原会话，已新建一段会话；首条提示不会自动重发",
-                            );
-                        }
-                    }
+            // The replay that answers a load or resume names this session: the
+            // id is known before the first replayed update arrives, so another
+            // session's frames are still told apart.
+            *guard(&self.native_session_id) = Some(native.clone());
+            self.replaying.store(method == "session/load", Ordering::SeqCst);
+            let params = match method {
+                "session/load" => protocol::v1::session_load(&native, &cwd, &self.environment),
+                _ => self.resume_session_params(&native, &cwd),
+            };
+            let result = self.request_raw(method, params, self.timeout);
+            self.replaying.store(false, Ordering::SeqCst);
+            match result {
+                Ok(result) => {
+                    self.apply_session_setup(&result);
+                    *guard(&self.resume) = outcome;
+                    return Ok(true);
                 }
-                None => {
-                    *guard(&self.resume) = "unsupported";
-                    self.notice("info", "resume_unsupported", "该 agent 不支持恢复原会话，已新建一段会话");
+                Err(error) => {
+                    *guard(&self.native_session_id) = None;
+                    if self.needs_login(&error, false) {
+                        return Err(SetupError::AuthRequired(error.message));
+                    }
+                    *guard(&self.resume) = "failed";
+                    let reason = format!(
+                        "无法恢复原会话（{method}）：{}。原记录与环境已保留；如需新会话请明确新建，首条提示不会自动重发",
+                        error.message
+                    );
+                    self.diagnostic(&reason);
+                    return Err(SetupError::Failed(reason));
                 }
             }
         }
-        let result = match self.request_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), self.timeout) {
+        let result = match self.request_raw("session/new", self.new_session_params(&cwd), self.timeout) {
             Ok(result) => result,
             Err(error) if self.needs_login(&error, true) => return Err(SetupError::AuthRequired(error.message)),
             Err(error) => return Err(SetupError::Failed(error.message)),
@@ -2126,10 +2487,46 @@ impl Session {
             .and_then(Value::as_str)
             .ok_or_else(|| SetupError::Failed("agent 未返回会话编号，无法继续对话".into()))?
             .to_owned();
-        capabilities::apply_session_setup(&mut guard(&self.config), &result);
+        self.apply_session_setup(&result);
         *guard(&self.native_session_id) = Some(native);
         Ok(false)
     }
+
+    /// The resume method this version may use, or none when the agent declared
+    /// no way to continue a session.
+    fn resume_method(&self) -> Option<(&'static str, &'static str)> {
+        let agent = guard(&self.agent);
+        match self.version() {
+            // v2 removed session/load: resume is the baseline.
+            WireVersion::V2 => agent.session_capabilities.resume.then_some(("session/resume", "resumed")),
+            WireVersion::V1 => {
+                if agent.session_capabilities.resume {
+                    Some(("session/resume", "resumed"))
+                } else if agent.load_session {
+                    Some(("session/load", "loaded"))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Apply a session answer the way the negotiated version reports it, keeping
+    /// any unknown-configuration diagnostic for the view. The answer replaces
+    /// the whole option and command set; the snapshot a view reads afterwards
+    /// carries it.
+    fn apply_session_setup(&self, result: &Value) {
+        match self.version() {
+            WireVersion::V1 => protocol::v1::apply_session_setup(&mut guard(&self.config), &mut guard(&self.commands), result),
+            WireVersion::V2 => {
+                let diagnostics = protocol::v2::apply_session_setup(&mut guard(&self.config), &mut guard(&self.commands), result);
+                for line in diagnostics {
+                    self.diagnostic(&line);
+                }
+            }
+        }
+    }
+
 
     /// The session exists: it accepts prompts. A declared YOLO mode is
     /// switched to, then the launch's first prompt is submitted — unless the
@@ -2199,7 +2596,12 @@ impl Session {
         }
         self.publish();
         let timeout = self.timeout.max(AUTH_TIMEOUT_FLOOR);
-        if let Err(error) = self.request_raw("authenticate", json!({ "methodId": method_id }), timeout) {
+        let (rpc_method, params) = match self.version() {
+            WireVersion::V1 => ("authenticate", protocol::v1::authenticate(method_id)),
+            // v2 renamed the method; the declared method id still identifies it.
+            WireVersion::V2 => ("auth/login", protocol::v2::authenticate(method_id)),
+        };
+        if let Err(error) = self.request_raw(rpc_method, params, timeout) {
             return Err(self.auth_failed(format!("登录失败：{}", error.message)));
         }
         // A turn asked for the login: the protocol session already exists and
@@ -2246,17 +2648,6 @@ impl Session {
         self.publish();
         reason
     }
-}
-
-/// Give up on a session that never became usable: drop it from the registry,
-/// close its streams and terminate the agent. The failure stays on the snapshot
-/// the caller already received through its events, but nothing stays reachable
-/// by id, so a retry starts from a clean state instead of colliding with a
-/// half-started session.
-fn abandon(session: &Arc<Session>) {
-    crate::session_baseline::forget(&session.id);
-    sessions().remove(&session.id);
-    session.exited(None);
 }
 
 fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
@@ -2474,6 +2865,10 @@ mod client_tests;
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_session_ops.rs"]
 mod session_ops_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_protocol.rs"]
+mod protocol_tests;
 
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_live.rs"]

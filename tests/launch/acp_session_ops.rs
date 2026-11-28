@@ -1135,7 +1135,9 @@ fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 
-    // The load fails: a new session, and the first prompt is not sent.
+    // The load fails: the launch reports the reason and creates nothing. A new
+    // conversation is only opened when the user explicitly asks for one, and
+    // the first prompt is never resent.
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -1143,21 +1145,21 @@ fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt
         let load = agent.next_line();
         assert_eq!(load["method"], "session/load");
         refuse(&agent, &load, -32002, "unknown session");
-        create(&mut agent, "fresh-1");
         drain(&mut agent)
     });
     let mut start = spec(directory.path());
     start.resume_native_id = Some("previous-2".into());
     start.initial_prompt = Some("不要发到新会话".into());
-    let snapshot = open(start, io).unwrap();
-    assert_eq!(snapshot.resume, "failed");
-    assert_eq!(snapshot.native_session_id.as_deref(), Some("fresh-1"));
-    assert!(messages(&snapshot).is_empty());
-    let codes = notices(&snapshot);
-    assert!(codes.contains(&"resume_failed") && codes.contains(&"prompt_not_sent"), "{codes:?}");
-    close(&snapshot.id).unwrap();
+    let error = open(start, io).expect_err("恢复失败时不能自动新建会话");
+    assert!(error.contains("原记录与环境已保留") && error.contains("明确新建"), "{error}");
+    assert!(error.contains("unknown session"), "原因必须保留：{error}");
     let rest = worker.join().unwrap();
+    assert!(rest.iter().all(|frame| frame["method"] != "session/new"), "恢复失败时不自动新建会话");
     assert!(rest.iter().all(|frame| frame["method"] != "session/prompt"), "恢复失败时不重发提示");
+    assert!(
+        list().iter().all(|item| item.directory != directory.path().display().to_string()),
+        "恢复失败不留下会话"
+    );
 }
 
 #[test]
@@ -1232,6 +1234,10 @@ fn saved(id: &str, directory: &Path) -> crate::workbench_restore::SavedSession {
         stopped_at: None,
         native_id: Some("session-1".into()),
         program_resume_cleared: false,
+        protocol: Default::default(),
+        additional_directories: Vec::new(),
+        system_prompt: None,
+        mcp_servers: Vec::new(),
         account_id: None,
         context_id: None,
     }

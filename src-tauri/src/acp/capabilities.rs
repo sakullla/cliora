@@ -9,10 +9,6 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-/// JSON-RPC protocol revision this host speaks. The check is exact: an agent
-/// that answers with another revision is refused with a stated reason.
-pub const PROTOCOL_VERSION: u64 = 1;
-
 /// The configuration id under which the legacy `models` selector is addressed.
 /// It cannot collide with an agent's own option id because the agent's options
 /// are matched first and this id is only honoured when legacy models exist.
@@ -62,20 +58,6 @@ pub fn client_capabilities(remote: bool) -> Value {
     })
 }
 
-/// Refuse an agent that negotiated another protocol revision. A missing version
-/// is not a match either: the field is required.
-pub fn check_protocol(result: &Value) -> Result<(), String> {
-    match result.get("protocolVersion").and_then(Value::as_u64) {
-        Some(PROTOCOL_VERSION) => Ok(()),
-        Some(other) => Err(format!(
-            "agent 使用 ACP 协议版本 {other}，Cliora 只支持版本 {PROTOCOL_VERSION}，无法建立对话"
-        )),
-        None => Err(format!(
-            "agent 没有返回 ACP 协议版本，Cliora 只支持版本 {PROTOCOL_VERSION}，无法建立对话"
-        )),
-    }
-}
-
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpImplementation {
@@ -101,6 +83,19 @@ pub struct AcpSessionCapabilities {
     pub resume: bool,
     pub delete: bool,
     pub close: bool,
+    /// v2 only: the agent accepts a `replayFrom` position on resume. v1 ignores
+    /// the field and always replays through `session/load`.
+    pub replay_from: bool,
+}
+
+/// The system prompt modes the agent declared. Both stay false when it declared
+/// none, and an undeclared mode is kept in the input and reported, never sent.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSystemPromptSupport {
+    pub append: bool,
+    #[serde(rename = "override")]
+    pub override_mode: bool,
 }
 
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -124,6 +119,7 @@ pub struct AcpAgentDescriptor {
     pub session_capabilities: AcpSessionCapabilities,
     pub load_session: bool,
     pub auth_methods: Vec<AcpAuthMethod>,
+    pub system_prompt: AcpSystemPromptSupport,
 }
 
 fn present(value: Option<&Value>) -> bool {
@@ -134,6 +130,7 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
     let capabilities = result.get("agentCapabilities").cloned().unwrap_or(Value::Null);
     let prompt = capabilities.get("promptCapabilities").cloned().unwrap_or(Value::Null);
     let session = capabilities.get("sessionCapabilities").cloned().unwrap_or(Value::Null);
+    let system_prompt = capabilities.get("systemPrompt").cloned().unwrap_or(Value::Null);
     let flag = |value: &Value, name: &str| value.get(name).and_then(Value::as_bool).unwrap_or(false);
     AcpAgentDescriptor {
         protocol_version: result.get("protocolVersion").and_then(Value::as_u64),
@@ -154,8 +151,14 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
             resume: present(session.get("resume")),
             delete: present(session.get("delete")),
             close: present(session.get("close")),
+            // v1 has no replay position: a restore replays the whole session.
+            replay_from: false,
         },
         load_session: flag(&capabilities, "loadSession"),
+        system_prompt: AcpSystemPromptSupport {
+            append: present(system_prompt.get("append")),
+            override_mode: present(system_prompt.get("override")),
+        },
         auth_methods: result
             .get("authMethods")
             .and_then(Value::as_array)

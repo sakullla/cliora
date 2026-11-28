@@ -754,3 +754,61 @@ test('two conversations side by side stay apart without a strip and fit a split'
   await expect(first.locator('[data-acp-settings]')).toHaveAttribute('data-acp-settings', 'menu');
   await noHorizontalOverflow(page);
 });
+
+test('the new-session dialog carries the version preference and the session environment into the launch', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp' });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  const options = dialog.locator('[data-acp-session-options]');
+  await expect(options).toBeVisible();
+  // A conversation starts v1 only, exactly like an older launch.
+  await expect(options.getByRole('radio', { name: '仅 v1', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await options.getByRole('radio', { name: /自动（v2 Preview/ }).click();
+  await expect(options.getByRole('radio', { name: /自动（v2 Preview/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(options.locator('[data-acp-protocol-hint]')).toContainText('v2 Preview');
+
+  await options.locator('#acp-additional-directory').fill('/work/docs');
+  await options.getByRole('button', { name: '添加', exact: true }).click();
+  await expect(options.getByRole('button', { name: '移除 /work/docs', exact: true })).toBeVisible();
+  await options.locator('#acp-system-prompt').fill('只用中文回答');
+  await options.locator('#acp-system-prompt-mode').selectOption('override');
+  await options.getByRole('button', { name: '添加服务', exact: true }).click();
+  const server = options.locator('[data-acp-server="0"]');
+  await server.getByLabel('名称', { exact: true }).fill('docs');
+  await server.getByLabel('要运行的程序', { exact: true }).fill('mcp-docs');
+  await server.getByLabel('参数，用空格分隔', { exact: true }).fill('--root /work');
+  await dialog.locator('[data-dialog-save]').click();
+
+  const launch = await page.evaluate(() => (window as any).__acpTest.launches.at(-1));
+  expect(launch.protocol).toBe('auto');
+  expect(launch.additionalDirectories).toEqual(['/work/docs']);
+  expect(launch.systemPrompt).toEqual({ text: '只用中文回答', mode: 'override' });
+  expect(launch.mcpServers).toEqual([{ name: 'docs', transport: 'stdio', command: 'mcp-docs', args: ['--root', '/work'] }]);
+});
+
+test('the diagnostics dialog states the negotiated version, the preference and the downgrade', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      diagnostics: ['agent 标准错误：x（已脱敏）'],
+      connection: {
+        preference: 'auto', requested: 2, version: 1, generation: 2, transport: 'stdio', target: 'local',
+        downgrade: { code: -32022, requested: 2, supported: [1], message: 'unsupported protocol version' },
+        limits: ['v1：由客户端提供文件与终端能力，会话模式按 v1 语义'],
+      },
+    })],
+  });
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await openWorkbench(page);
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menuitem', { name: '诊断信息（1 条）', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('[data-acp-connection]')).toContainText('自动（v2 Preview，兼容 v1）');
+  await expect(dialog.locator('[data-acp-connection]')).toContainText('ACP v1');
+  await expect(dialog.locator('[data-acp-downgrade]')).toContainText('请求 v2');
+  await expect(dialog.locator('[data-acp-downgrade]')).toContainText('unsupported protocol version');
+  await expect(dialog.locator('[data-acp-limits]')).toContainText('由客户端提供文件与终端能力');
+});
