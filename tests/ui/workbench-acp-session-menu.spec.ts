@@ -1,0 +1,212 @@
+import { type Page } from '@playwright/test';
+import { expect, test } from './sharedPage';
+import { agentMessage, installAcpMock, openWorkbench, snapshot } from './acpMock';
+
+/**
+ * A conversation's session menu (R23): the row menu the session list already owns, reached
+ * from a row, from the row's keyboard, and from the terminal surface. Everything it lists
+ * acts on the row it was opened for — a right-click never moves the selection — and an
+ * action the host did not report stays out of the list instead of failing after the click.
+ */
+
+const testState = (page: Page) => page.evaluate(() => (window as any).__acpTest);
+const panelOf = (page: Page, id = 'a1') => page.locator(`[data-acp="true"][data-pane-session="${id}"]`);
+const rowOf = (page: Page, id: string) => page.locator(`[role="tab"][data-session-id="${id}"]`);
+const menu = (page: Page) => page.getByRole('menu');
+const item = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true });
+
+/** Two conversations: the first is on screen, the second waits in the list. */
+async function twoConversations(page: Page, extra: Parameters<typeof installAcpMock>[1] = {}) {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [
+      snapshot({ id: 'a1', timeline: [agentMessage('a1-reply', 'first answer')] as never }),
+      snapshot({ id: 'a2', directory: 'C:/work/repo', state: 'running', timeline: [agentMessage('a2-reply', 'second answer')] as never }),
+    ],
+    ...extra,
+  });
+  await openWorkbench(page);
+  await expect(panelOf(page)).toBeVisible();
+  await expect(rowOf(page, 'a2')).toBeVisible();
+}
+
+test('a right-click on another row acts on that row and leaves the selection alone', async ({ page }) => {
+  await twoConversations(page);
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await expect(menu(page)).toBeVisible();
+  await expect(menu(page)).toHaveAccessibleName('Codex 会话操作');
+  // The row it was opened for is still the one the actions will touch, and the pane on
+  // screen did not move: selecting it would fit its PTY and clear its unread mark.
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+  await expect(rowOf(page, 'a2')).toHaveAttribute('aria-selected', 'false');
+  await expect(panelOf(page)).toBeVisible();
+
+  await item(page, '标记待审阅').click();
+  await expect(menu(page)).toBeHidden();
+  await expect(page.locator('[data-marked] [role="tab"][data-session-id="a2"]')).toHaveCount(1);
+  await expect(page.locator('[data-marked] [role="tab"][data-session-id="a1"]')).toHaveCount(0);
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+
+  // Pin is the same arrangement the list already persists, on the same row.
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '置顶').click();
+  await expect(rowOf(page, 'a2').getByTitle('取消置顶')).toBeVisible();
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+  expect((await testState(page)).prompts).toEqual([]);
+});
+
+test('collapsing a conversation moves its row and never stops the task behind it', async ({ page }) => {
+  await twoConversations(page);
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '收起为后台').click();
+  await expect(menu(page)).toBeHidden();
+
+  // The row is listed as collapsed, and the task it holds keeps running: nothing was
+  // closed, killed or interrupted to move it out of the way.
+  await expect(page.locator('[data-collapsed="true"]')).toHaveCount(0);
+  const collapsedToggle = page.getByRole('button', { name: /已收起/ });
+  await expect(collapsedToggle).toBeVisible();
+  await collapsedToggle.click();
+  const collapsedRow = page.locator('[data-collapsed="true"] [role="tab"][data-session-id="a2"]');
+  await expect(collapsedRow).toBeVisible();
+  // The row wrapper keeps the state it had: a collapse only moves the list.
+  await expect(page.locator('[data-collapsed="true"][data-running] [role="tab"][data-session-id="a2"]')).toHaveCount(1);
+  const state = await testState(page);
+  expect(state.closes).toEqual([]);
+  expect(state.kills).toEqual([]);
+  await expect(panelOf(page)).toBeVisible();
+
+  // Restoring it puts the row back where it was.
+  await collapsedRow.click({ button: 'right' });
+  await item(page, '恢复关注').click();
+  await expect(page.locator('[role="tab"][data-session-id="a2"][data-collapsed="true"]')).toHaveCount(0);
+});
+
+test('a new conversation and a terminal in the same directory keep the row’s tool and place', async ({ page }) => {
+  await twoConversations(page);
+
+  // The terminal fallback keeps the agent, the workspace and the directory, and never
+  // resends the first prompt the conversation was opened with.
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '改用终端在此目录启动').click();
+  await expect(menu(page)).toBeHidden();
+  await expect.poll(async () => (await testState(page)).launches.length).toBe(1);
+  expect((await testState(page)).launches[0]).toMatchObject({
+    toolId: 'codex', projectId: null, directory: 'C:/work/repo', interaction: 'terminal', initialPrompt: null, sessionId: null,
+  });
+  expect((await testState(page)).prompts).toEqual([]);
+
+  // A new conversation is the same place and the same agent, with nothing replayed: no
+  // prompt is sent until the person writes one.
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '新开一个对话').click();
+  await expect.poll(async () => (await testState(page)).launches.length).toBe(2);
+  expect((await testState(page)).launches[1]).toMatchObject({
+    toolId: 'codex', projectId: null, directory: 'C:/work/repo', interaction: 'acp', initialPrompt: null, sessionId: null, resumeLatest: false,
+  });
+  expect((await testState(page)).prompts).toEqual([]);
+});
+
+test('the row opens its menu from the keyboard, moves with the arrows and returns focus', async ({ page }) => {
+  await twoConversations(page);
+  await rowOf(page, 'a2').focus();
+  await page.keyboard.press('Shift+F10');
+  await expect(menu(page)).toBeVisible();
+  // The first entry takes focus, so ArrowDown, Enter and Escape work without a Tab.
+  await expect(item(page, '置顶')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await expect(item(page, '标记待审阅')).toBeFocused();
+  await page.keyboard.press('ArrowUp');
+  await expect(item(page, '置顶')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toBeHidden();
+  await expect(rowOf(page, 'a2')).toBeFocused();
+
+  // The ContextMenu key reaches the same menu, and Enter applies the entry it points at.
+  await page.keyboard.press('ContextMenu');
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(menu(page)).toBeHidden();
+  await expect(rowOf(page, 'a2').getByTitle('取消置顶')).toBeVisible();
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+});
+
+/** The same menu in the narrowest supported window, in both themes (R22/R23). */
+function narrowMenu(theme: 'light' | 'dark') {
+  test(`the menu stays inside a 720px window in the ${theme} theme`, async ({ page }) => {
+    await page.setViewportSize({ width: 720, height: 900 });
+    await twoConversations(page, { theme });
+    const row = rowOf(page, 'a2');
+    await expect(row).toBeVisible();
+    // A press at the window's bottom-right corner would push the list off it; the menu is
+    // moved back inside instead, and a real MouseEvent carries the coordinates it is
+    // placed from.
+    await row.evaluate((node) => node.dispatchEvent(new MouseEvent('contextmenu', {
+      bubbles: true, cancelable: true, clientX: 716, clientY: 896,
+    })));
+    await expect(menu(page)).toBeVisible();
+    // The list is measured before it is placed, so it starts off-window. The reduced-motion
+    // reset gives every element a 0.01ms transition, so the placed box settles a frame
+    // later; read it once it is on screen.
+    const placed = async () => (await menu(page).boundingBox()) ?? { x: -1000, y: -1000, width: 0, height: 0 };
+    await expect.poll(async () => (await placed()).x).toBeGreaterThanOrEqual(8);
+    const box = await placed();
+    const size = page.viewportSize()!;
+    expect(box.y).toBeGreaterThanOrEqual(8);
+    expect(box.x + box.width).toBeLessThanOrEqual(size.width - 4);
+    expect(box.y + box.height).toBeLessThanOrEqual(size.height - 4);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+    await page.keyboard.press('Escape');
+    await expect(menu(page)).toBeHidden();
+  });
+}
+
+narrowMenu('light');
+narrowMenu('dark');
+
+test('an action the host never reported stays out of the menu, and a closed one keeps only what still works', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [
+      snapshot({ id: 'a1', state: 'ready', timeline: [] as never }),
+      // The agent reports reading its history but not deleting from it.
+      snapshot({ id: 'a2', state: 'idle' as never, timeline: [] as never, agent: {
+        ...snapshot({ id: 'x' }).agent,
+        sessionCapabilities: { list: true, resume: false, delete: false, close: false },
+      } }),
+      // A conversation that already ended: history cannot be read, no turn is running.
+      snapshot({ id: 'a3', state: 'closed', endReason: 'exited', timeline: [] as never }),
+    ],
+  });
+  await openWorkbench(page);
+  await expect(panelOf(page)).toBeVisible();
+
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await expect(item(page, '历史会话…')).toBeVisible();
+  await expect(page.locator('[data-acp-menu-delete-history]')).toHaveCount(0);
+  // No turn is in flight, so there is nothing to stop and no entry pretending otherwise.
+  await expect(page.locator('[data-acp-menu-end-turn]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await rowOf(page, 'a3').click({ button: 'right' });
+  await expect(item(page, '关闭会话')).toBeVisible();
+  await expect(item(page, '历史会话…')).toHaveCount(0);
+  await expect(page.locator('[data-acp-menu-end-turn]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // The same conversation with a turn in flight offers the stop, and deletion appears only
+  // when the agent declares both reading and deleting.
+  await page.evaluate(() => (window as any).__acpSessionState('a2', { state: 'running', agent: {
+    protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false },
+    sessionCapabilities: { list: true, resume: false, delete: true, close: false }, loadSession: false, authMethods: [],
+    systemPrompt: { append: false, override: false }, logout: false,
+  }, seq: 9 }));
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await expect(page.locator('[data-acp-menu-end-turn]')).toBeVisible();
+  await expect(page.locator('[data-acp-menu-delete-history]')).toBeVisible();
+  await expect(item(page, '删除历史会话…')).toBeVisible();
+  await page.keyboard.press('Escape');
+});

@@ -33,6 +33,17 @@ export function toolStatusKey(status: AcpToolCall['status']): string {
   }
 }
 
+/**
+ * A tool call whose arguments are still arriving. The host reports a call once and then
+ * patches its raw input as the agent writes it, so a large write parameter arrives over
+ * many updates: the row reports how much has arrived instead of drawing the half-written
+ * JSON, and the input itself is read once the call settles.
+ */
+export function acpInputStreaming(call: Pick<AcpToolCall, 'rawInput' | 'status'>): boolean {
+  if (!call.rawInput) return false;
+  return call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused';
+}
+
 export function toolStatusIcon(status: AcpToolCall['status']): IconName {
   switch (status) {
     case 'in_progress': return 'refresh';

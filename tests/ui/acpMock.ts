@@ -164,7 +164,19 @@ export async function installAcpMock(page: Page, config: Config = {}) {
     Object.assign(window, {
       isTauri: true,
       __acpTest: state,
-      __acpEvent: (event: Record<string, unknown>) => emit('cliora:acp-event', event),
+      __acpEvent: (event: Record<string, unknown>) => {
+        // The mock is the host side: what it publishes stays readable afterwards, so a
+        // media record announced by an event answers a later acp_media read for it.
+        const snapshot = find(String(event.sessionId ?? ''));
+        const record = event.record as { id?: string } | undefined;
+        if (snapshot && event.kind === 'media' && record?.id) {
+          const media = (snapshot.media ??= []) as Array<{ id: string }>;
+          const at = media.findIndex((item) => item.id === record.id);
+          if (at < 0) media.push(record as { id: string });
+          else media[at] = record as { id: string };
+        }
+        emit('cliora:acp-event', event);
+      },
       /** A native (desktop) drop: the webview delivers paths at a physical position. */
       __acpDrop: (paths: string[], position: { x: number; y: number }) => emit('tauri://drag-drop', { type: 'drop', paths, position }),
       __acpSessionState: (id: string, patch: Record<string, unknown>) => {

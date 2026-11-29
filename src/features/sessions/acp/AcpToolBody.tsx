@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpToolCall, AcpToolContent } from '../../../types/acp';
 import { acpIsLive, acpTerminal } from '../acpSession';
+import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff } from './AcpDiff';
+import { AcpToolImages } from './AcpImagePreview';
 import { AcpTerminalOutput } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
 import { insideDirectory, locationTarget, visibleControls } from './acpView';
@@ -12,9 +14,43 @@ import styles from './acp.module.css';
 /** Text longer than this starts folded to a few lines, with "show all". */
 const LONG_TEXT = 600;
 const LONG_LINES = 8;
+/** A step line cuts a long title; its body carries the whole thing, copyable. */
+const LONG_TITLE = 48;
 
 function isLong(text: string) {
   return text.length > LONG_TEXT || text.split('\n').length > LONG_LINES;
+}
+
+/**
+ * The agent's own input for a call (R18). A structured result is what the reader came
+ * for, so the JSON stays behind "原始输入" and is only rendered once it is opened: the
+ * payload can be a large write parameter, and rendering it for every step would cost the
+ * conversation time and space it does not need.
+ */
+function RawInput({ text, searchQuery = '', searchCase = false, forceExpand = false }: {
+  text: string;
+  searchQuery?: string;
+  searchCase?: boolean;
+  forceExpand?: boolean;
+}) {
+  const { t } = useTranslation();
+  const bodyId = useId();
+  const [all, setAll] = useState(false);
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!forceExpand || !trimmed) return;
+    const hay = visibleControls(text);
+    if (searchCase ? hay.includes(trimmed) : hay.toLowerCase().includes(trimmed.toLowerCase())) setAll(true);
+  }, [forceExpand, searchQuery, searchCase, text]);
+  return <div className={styles.toolText} data-acp-raw-input="">
+    <button type="button" className={styles.linkAction} aria-expanded={all} aria-controls={bodyId} onClick={() => setAll((value) => !value)}>
+      {t('sessions.acpToolInput')}
+    </button>
+    {all && <div className={styles.inlineActions}>
+      <AcpCopyButton text={text} label={t('sessions.acpToolInputCopy')} />
+    </div>}
+    {all && <pre id={bodyId} className={styles.toolPre}>{renderRuns(text, searchQuery, searchCase)}</pre>}
+  </div>;
 }
 
 /** What a typed diff says about itself, worded for the reader. A plain edit or a
@@ -108,6 +144,7 @@ export function AcpToolBody({
   const { t } = useTranslation();
   const [openError, setOpenError] = useState('');
   const live = acpIsLive(snapshot);
+  const firstImage = call.content.findIndex((content) => content.type === 'image');
 
   function contentView(content: AcpToolContent, index: number) {
     switch (content.type) {
@@ -147,7 +184,14 @@ export function AcpToolBody({
           searchCase={searchCase}
         />;
       case 'image':
-        return <div key={index} className={styles.contentNote} data-content="image" data-media-id={content.mediaId ?? undefined}><Icon name="eye" size={12} />{t('sessions.acpImageContent', { type: content.mimeType })}</div>;
+        // A picture a tool returned shows itself (R25): the real previews from the
+        // records the host bound to this call, or the reason they cannot be shown. The
+        // step never draws an empty frame or a mere type label. Every picture of the
+        // call sits in one grid, placed where the first of them was, so several images
+        // read as one result instead of one list per image.
+        return index === firstImage ? <div key={`images-${index}`} className={styles.toolMedia} data-content="image" data-media-id={content.mediaId ?? undefined}>
+          <AcpToolImages images={call.content.filter((entry): entry is Extract<AcpToolContent, { type: 'image' }> => entry.type === 'image')} media={snapshot.media ?? []} />
+        </div> : null;
       case 'audio':
         // Audio is only ever played when the view can, and never from a restored
         // transcript on its own: the record is named, its bytes stay in the host.
@@ -159,11 +203,30 @@ export function AcpToolBody({
     }
   }
 
+  const title = call.title || call.callId;
+  // A diff heading already names its path: the same path with no line is not repeated
+  // under the call as a second, empty "place it touched". Identical targets fold too.
+  const diffPaths = new Set(call.content.flatMap((content) => content.type === 'diff' ? [content.path] : []));
+  const seen = new Set<string>();
+  const locations = call.locations.filter((location) => {
+    if (location.line == null && diffPaths.has(location.path)) return false;
+    const target = locationTarget(location.path, location.line);
+    if (seen.has(target)) return false;
+    seen.add(target);
+    return true;
+  });
+
   return <div id={id} className={styles.toolBody}>
-    {call.rawInput && <FoldedText text={call.rawInput} truncated={false} label={t('sessions.acpToolInput')} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />}
+    {title.length > LONG_TITLE && <div className={styles.toolText} data-acp-tool-title="">
+      <span className={styles.fieldLabel}>{t('sessions.acpStepCommand')}</span>
+      <div className={styles.commandLine}>
+        <code className={styles.commandText}>{renderRuns(title, searchQuery, searchCase)}</code>
+        <AcpCopyButton text={title} label={t('sessions.acpStepCommandCopy')} />
+      </div>
+    </div>}
     {call.content.map(contentView)}
-    {call.locations.length > 0 && <ul className={styles.locations} aria-label={t('sessions.acpLocations')}>
-      {call.locations.map((location, index) => {
+    {locations.length > 0 && <ul className={styles.locations} aria-label={t('sessions.acpLocations')}>
+      {locations.map((location, index) => {
         const target = locationTarget(location.path, location.line);
         const inside = !!onOpenPath && insideDirectory(snapshot.directory, location.path);
         return <li key={index}>
@@ -176,6 +239,7 @@ export function AcpToolBody({
         </li>;
       })}
     </ul>}
+    {call.rawInput && <RawInput text={call.rawInput} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />}
     {openError && <p className={styles.error} role="alert">{openError}</p>}
   </div>;
 }

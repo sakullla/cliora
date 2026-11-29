@@ -714,6 +714,14 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
   }, blank: empty, language: english ? 'en' : 'zh', remoteState, promptFailure, directoryMode, writeRecovery, acpMode });
 }
 
+/** The page's cumulative main-thread times, as CDP counts them (seconds). The difference
+ *  across one measurement is what the client spent handling its events: script, layout and
+ *  style work, including whatever the harness's dispatch cost inside the same tasks. */
+async function mainThread(cdp) {
+  const { metrics } = await cdp.send('Performance.getMetrics');
+  return Object.fromEntries(metrics.map((item) => [item.name, item.value]));
+}
+
 /** Characters a timeline holds against the host's budget, counted as
  *  src-tauri/src/acp/timeline.rs `weight()` does (Unicode scalar values). */
 function hostTimelineChars(timeline) {
@@ -732,15 +740,62 @@ function hostTimelineChars(timeline) {
 }
 
 /**
- * The long-conversation measurement (R13), on the synthetic host only. The large
- * conversation starts hidden behind a small one. Recorded: the GC'd heap and DOM after
- * loading; how long switching to the large conversation takes until its latest entry is
- * laid out in view (and one more frame); the DOM and rendered entries then, after its
- * open turn's diff and live terminal are opened the way a reader would; long tasks
- * while it streams 200 reply chunks and 200 terminal lines, one of each every 16ms when
- * the page keeps up, with two background conversations streaming a chunk each as often;
- * and the GC'd heap after closing it. Browser observations of a preview build, not
- * native WebView2 or long-duration leak acceptance.
+ * The tool input the measurement streams (R24): a large write parameter, sized like the
+ * largest the host keeps (MAX_RAW_INPUT_CHARS = 4 000 characters in
+ * src-tauri/src/acp/timeline.rs). It arrives in fragments, each update carrying the input
+ * accumulated so far, the way a host that replaces a call's input sends it.
+ */
+function syntheticWriteInput(rounds) {
+  const rows = Array.from({ length: 44 }, (_, index) => '  { id: ' + index + ', label: \'行 ' + index + '\', spacing: \'var(--space-1)\' }');
+  return JSON.stringify({ path: 'src/features/module-' + (rounds + 1) + '/Widget.tsx', mode: 'overwrite', content: 'export const rows = [\n' + rows.join(',\n') + ',\n];\n' });
+}
+/** How many updates the streamed write input arrives in. */
+const WRITE_FRAGMENTS = 40;
+/** A substring only the streamed write input holds, for counting it in the page. */
+const WRITE_MARKER = '"mode":"overwrite"';
+/**
+ * The backlog scenarios (R24). The paced stream never queues more than one round, so
+ * neither build shows a long task there; these two deliver a whole burst with no frame
+ * between the events, which is what a host that stops and then reports a backlog costs.
+ *
+ * `FLOOD_ROUNDS` output updates for one finished command whose terminal is not the one on
+ * screen: the frame that receives the backlog appends all of it and draws none of it, so
+ * what is measured is the fold alone. Neither build reports a long task here: appending to
+ * a terminal's output is a cons string, not a copy, so the backlog costs what its batches
+ * cost, not what its text weighs.
+ */
+const FLOOD_ROUNDS = 3000;
+/** The command the flood belongs to: a finished turn's terminal, off screen. */
+const FLOOD_TERMINAL = 'term-600';
+/** What each flooded update starts with; the round number follows it in parentheses. */
+const FLOOD_TOKEN = '积压 (';
+/** The reply chunk delivered after the flood: seeing it means the flood was folded. */
+const FLOOD_MARKER = '〔积压完成〕';
+/**
+ * `TEXT_BURST_ROUNDS` of a reply chunk, a terminal line and a background chunk each: the
+ * frame that receives the backlog also draws a body that grew by all of it, so this one
+ * measures how far a bounded fold can go when the drawing itself is what is large.
+ */
+const TEXT_BURST_ROUNDS = 2000;
+
+/**
+ * The long-conversation measurement (R13, extended for R24), on the synthetic host only.
+ * The large conversation starts hidden behind a small one. Recorded: the GC'd heap and
+ * DOM after loading; how long switching to the large conversation takes until its latest
+ * entry is laid out in view (and one more frame); the DOM and rendered entries then,
+ * after its open turn's diff and live terminal are opened the way a reader would; the
+ * latency from each of a sample of streamed events to the frame that shows it, and the
+ * long tasks while it streams 200 reply chunks, 200 terminal lines and a large write
+ * parameter in 40 fragments, one round every 16ms when the page keeps up, with two
+ * background conversations streaming a chunk each as often; then the same four events per
+ * round delivered with no frame between the events, and a backlog of one finished command's
+ * output delivered the same way, in the three backlog scenarios above, each ended by a marker
+ * that shows when the page had folded it; the main-thread task and
+ * script time that streaming cost, apart from the harness's own dispatch time; whether
+ * the final reply text, terminal lines and tool input are complete and appear once; and
+ * the GC'd heap after closing it. Browser observations of a preview build, not native
+ * WebView2 or long-duration leak acceptance; nothing here runs an agent, so inference,
+ * network and disk time are absent by construction rather than measured as zero.
  */
 async function measureLargeConversation(page, rounds) {
   const cdp = await page.context().newCDPSession(page);
@@ -794,28 +849,272 @@ async function measureLargeConversation(page, rounds) {
     diffLines: document.querySelectorAll('[data-pane-session="acp1"] [data-item-id="tool:live-edit"] [data-op]').length,
     terminalText: document.querySelector('[data-pane-session="acp1"] [data-item-id="tool:live-run"]')?.textContent?.includes('build:module') ?? false,
   }));
-  const stream = await page.evaluate(async () => {
+  const writeInput = syntheticWriteInput(rounds);
+  const mainThreadBefore = await mainThread(cdp);
+  const stream = await page.evaluate(async ({ writeInput: input, fragments, marker, burstRounds }) => {
     const tasks = [];
     const observer = new PerformanceObserver((list) => { for (const entry of list.getEntries()) tasks.push(entry.duration); });
     observer.observe({ type: 'longtask' });
     const seq = { acp1: 1000, acp2: 1000, acp3: 1000 };
     const started = performance.now();
     let events = 0;
+    let dispatchMs = 0;
+    /** What the streaming write row holds in the middle of the stream. */
+    let writeWhileStreaming = null;
+    const latencies = { reply: [], terminal: [] };
+    // How evenly the page kept its frames while all of that arrived: a reader notices the
+    // pauses between frames before any single task passes 50ms.
+    const frameGaps = [];
+    let lastFrame = performance.now();
+    let watching = true;
+    const watchFrames = () => {
+      const now = performance.now();
+      frameGaps.push(now - lastFrame);
+      lastFrame = now;
+      if (watching) requestAnimationFrame(watchFrames);
+    };
+    requestAnimationFrame(watchFrames);
+    const pending = [];
+    const panel = () => document.querySelector('[data-pane-session="acp1"]');
+    // Whether one entry of the large conversation shows a piece of text: the node's own
+    // tail, so checking costs the same whatever the conversation holds.
+    const shownIn = (id, token) => {
+      const text = panel()?.querySelector('[data-item-id="' + id + '"]')?.textContent;
+      return !!text && text.slice(-4096).includes(token);
+    };
+    // The frame that shows a just-sent event's text, counted from sending it. Reading the
+    // node each frame is the measurement's own work and is the same in every build.
+    const untilShown = (id, token, sentAt) => new Promise((resolve) => {
+      const step = () => {
+        if (shownIn(id, token)) { resolve(Math.round((performance.now() - sentAt) * 10) / 10); return; }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+    // A tool update whose row leaves nothing to look for cannot be timed from outside:
+    // whether a build draws the input or reports its progress is recorded separately
+    // (writeWhileStreaming) and the input itself is checked once the call settles.
+    const send = (event, latency) => {
+      const at = performance.now();
+      window.__acpEvent(event);
+      dispatchMs += performance.now() - at;
+      if (!latency) return;
+      pending.push(untilShown(latency.id, latency.token, at).then((ms) => latencies[latency.kind].push(ms)));
+    };
+    const step = Math.ceil(input.length / fragments);
     // A fixed workload, so every build receives the same events: 200 rounds of a reply
     // chunk and a terminal line for the large conversation and a chunk for each
-    // background one, one round every 16ms (about 60 per second) when it keeps up.
+    // background one, one round every 16ms (about 60 per second) when it keeps up, plus a
+    // large write parameter that arrives in `fragments` updates over the first 42 rounds.
     for (let round = 0; round < 200; round += 1) {
-      window.__acpEvent({ sessionId: 'acp1', seq: seq.acp1++, kind: 'chunk', messageId: 'live', role: 'agent', text: '流式输出的一段文字，含 `code` 与 **强调**。', truncated: false, turnId: 'turn-open', subagent: null });
-      window.__acpEvent({ sessionId: 'acp1', seq: seq.acp1++, kind: 'terminalOutput', terminalId: 'term-live', text: 'transforming (' + (round + 1) + ') src/features/module-live/part-' + round + '.tsx\n', dropped: 0, truncated: false, exitStatus: null, released: false });
-      for (const id of ['acp2', 'acp3']) window.__acpEvent({ sessionId: id, seq: seq[id]++, kind: 'chunk', messageId: 'bg-live', role: 'agent', text: '后台输出。', truncated: false, turnId: 'turn-1', subagent: null });
-      events += 4;
+      const reply = '流式输出的一段文字，含 `code` 与 **强调**。〔r' + round + '〕';
+      send({ sessionId: 'acp1', seq: seq.acp1++, kind: 'chunk', messageId: 'live', role: 'agent', text: reply, truncated: false, turnId: 'turn-open', subagent: null },
+        round % 10 === 0 ? { id: 'live', token: '〔r' + round + '〕', kind: 'reply' } : null);
+      send({ sessionId: 'acp1', seq: seq.acp1++, kind: 'terminalOutput', terminalId: 'term-live', text: 'transforming (' + (round + 1) + ') src/features/module-live/part-' + round + '.tsx\n', dropped: 0, truncated: false, exitStatus: null, released: false },
+        round % 10 === 0 ? { id: 'tool:live-run', token: 'part-' + round + '.tsx', kind: 'terminal' } : null);
+      for (const id of ['acp2', 'acp3']) send({ sessionId: id, seq: seq[id]++, kind: 'chunk', messageId: 'bg-live', role: 'agent', text: '后台输出。', truncated: false, turnId: 'turn-1', subagent: null });
+      // The write parameter of another turn lives on its own: it is not folded into the
+      // open turn's process, so the streaming reply keeps its place as the last reply. The
+      // reader leaves its input folded: what a build draws for a write still arriving is
+      // recorded, not forced open.
+      if (round < fragments + 1) {
+        const end = round === fragments ? input.length : Math.min(input.length, (round + 1) * step);
+        send({
+          sessionId: 'acp1', seq: seq.acp1++, kind: 'tool',
+          call: {
+            kind: 'tool', id: 'tool:live-write', callId: 'live-write', title: '写入 src/features/module-live/Widget.tsx', toolKind: 'edit',
+            status: 'in_progress', content: [], locations: [], rawInput: input.slice(0, end), capabilities: [],
+            turnId: 'turn-write', subagent: null, permission: null,
+          },
+        });
+        if (round === 20) {
+          const row = panel()?.querySelector('[data-item-id="tool:live-write"]');
+          const text = row?.textContent ?? '';
+          writeWhileStreaming = { jsonDrawn: text.includes(marker), rowChars: text.length, progress: !!row?.querySelector('[data-acp-raw-progress]') };
+        }
+      }
+      events += 4 + (round < fragments + 1 ? 1 : 0);
       await new Promise((resolve) => setTimeout(resolve, 16));
     }
+    // The call settles: what it wrote is complete and shown once.
+    send({
+      sessionId: 'acp1', seq: seq.acp1++, kind: 'tool',
+      call: {
+        kind: 'tool', id: 'tool:live-write', callId: 'live-write', title: '写入 src/features/module-live/Widget.tsx', toolKind: 'edit',
+        status: 'completed', content: [], locations: [], rawInput: input, capabilities: [], turnId: 'turn-write', subagent: null, permission: null,
+      },
+    });
+    events += 1;
     await new Promise((resolve) => setTimeout(resolve, 500));
+    await Promise.all(pending);
     observer.disconnect();
+    watching = false;
     const total = tasks.reduce((sum, value) => sum + value, 0);
-    return { seconds: Math.round((performance.now() - started) / 100) / 10, events, eventsPerSecond: Math.round(events / ((performance.now() - started) / 1000)), longTasks: tasks.length, over50ms: tasks.filter((value) => value > 50).length, longestMs: Math.round(Math.max(0, ...tasks)), totalLongMs: Math.round(total) };
-  });
+    const gaps = frameGaps.slice(1);
+    const spread = (values) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      const at = (fraction) => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))] * 10) / 10 : null;
+      return { count: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
+    };
+    const pacedTasks = tasks;
+    return {
+      seconds: Math.round((performance.now() - started) / 100) / 10, events, eventsPerSecond: Math.round(events / ((performance.now() - started) / 1000)),
+      longTasks: pacedTasks.length, over50ms: pacedTasks.filter((value) => value > 50).length, longestMs: Math.round(Math.max(0, ...pacedTasks)), totalLongMs: Math.round(pacedTasks.reduce((sum, value) => sum + value, 0)),
+      frames: { count: gaps.length, over32ms: gaps.filter((value) => value > 32).length, p95: spread(gaps).p95, max: Math.round(Math.max(0, ...gaps)) },
+      harnessDispatchMs: Math.round(dispatchMs), latency: { reply: spread(latencies.reply), terminal: spread(latencies.terminal) },
+      writeWhileStreaming,
+    };
+  }, { writeInput, fragments: WRITE_FRAGMENTS, marker: WRITE_MARKER });
+  const mainThreadAfter = await mainThread(cdp);
+  // ---- the backlog scenario (R24): every round of the same four events, no frame between
+  // them, so one frame holds the whole backlog to fold. Measured on its own, with its own
+  // main-thread reading, because a paced stream never queues more than one round.
+  const burstBefore = await mainThread(cdp);
+  const burst = await page.evaluate(async ({ floodRounds, floodTerminal, floodMarker, floodToken, textRounds }) => {
+    const panel = () => document.querySelector('[data-pane-session="acp1"]');
+    const bodyOf = (id) => panel()?.querySelector('[data-item-id="' + id + '"]')?.textContent ?? '';
+    /** Long tasks and frame gaps for one phase, from just before its dispatch. */
+    const watch = () => {
+      const state = { tasks: [], gaps: [], last: performance.now(), watching: true };
+      const observer = new PerformanceObserver((list) => { for (const entry of list.getEntries()) state.tasks.push(entry.duration); });
+      observer.observe({ type: 'longtask' });
+      const step = () => {
+        const now = performance.now();
+        state.gaps.push(now - state.last);
+        state.last = now;
+        if (state.watching) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+      return () => { observer.disconnect(); state.watching = false; return state; };
+    };
+    const spread = (values) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      const at = (fraction) => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))] * 10) / 10 : null;
+      return { count: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
+    };
+    /** Deliver every event of `rounds` with no frame between, then wait for the page to
+     *  show all of it: until then the backlog is not folded. */
+    const phase = async (rounds, perRound, send, drained, done) => {
+      const stop = watch();
+      const dispatchedAt = performance.now();
+      for (let round = 0; round < rounds; round += 1) send(round);
+      if (done) done();
+      const dispatchMs = performance.now() - dispatchedAt;
+      const drainStartedAt = performance.now();
+      await new Promise((resolve) => {
+        const step = () => {
+          if (drained()) { resolve(); return; }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      });
+      const drainMs = performance.now() - drainStartedAt;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const state = stop();
+      const gaps = state.gaps.slice(1);
+      return {
+        rounds, events: rounds * perRound, dispatchMs: Math.round(dispatchMs), drainMs: Math.round(drainMs),
+        longTasks: state.tasks.length, over50ms: state.tasks.filter((value) => value > 50).length,
+        longestMs: Math.round(Math.max(0, ...state.tasks)), totalLongMs: Math.round(state.tasks.reduce((sum, value) => sum + value, 0)),
+        frames: { count: gaps.length, over32ms: gaps.filter((value) => value > 32).length, p95: spread(gaps).p95, max: Math.round(Math.max(0, ...gaps)) },
+      };
+    };
+    // Sequence numbers well above the paced ones, so the order guard accepts every event.
+    let seq = 90000;
+    // A host that stopped reporting and then delivered the backlog of one command: every
+    // update goes to a terminal of a finished turn, which no visible row draws. Folding
+    // each update appends to the output the terminal already holds; drawing nothing is what
+    // makes this the fold alone. A reply chunk after the flood marks that it was folded.
+    const flood = await phase(floodRounds, 1,
+      (round) => {
+        window.__acpEvent({ sessionId: 'acp1', seq: seq++, kind: 'terminalOutput', terminalId: floodTerminal, text: floodToken + (round + 1) + ') src/features/module-600/part-' + (round % 97) + '.tsx\n', dropped: 0, truncated: false, exitStatus: null, released: false });
+      }, () => bodyOf('live').includes(floodMarker),
+      () => {
+        window.__acpEvent({ sessionId: 'acp1', seq: seq++, kind: 'chunk', messageId: 'live', role: 'agent', text: floodMarker, truncated: false, turnId: 'turn-open', subagent: null });
+      });
+    // Text as well as folding: every round adds markdown and a terminal line, so the frame
+    // that receives the backlog also draws a body that grew by all of it.
+    const lastTextToken = '〔b' + (textRounds - 1) + '〕';
+    const text = await phase(textRounds, 4,
+      (round) => {
+        window.__acpEvent({ sessionId: 'acp1', seq: seq++, kind: 'chunk', messageId: 'live', role: 'agent', text: '突发到达的一段文字，含 `code` 与 **强调**。〔b' + round + '〕', truncated: false, turnId: 'turn-open', subagent: null });
+        window.__acpEvent({ sessionId: 'acp1', seq: seq++, kind: 'terminalOutput', terminalId: 'term-live', text: 'burst (' + (round + 1) + ') src/features/module-live/line-' + round + '.tsx\n', dropped: 0, truncated: false, exitStatus: null, released: false });
+        for (const id of ['acp2', 'acp3']) window.__acpEvent({ sessionId: id, seq: seq++, kind: 'chunk', messageId: 'bg-live', role: 'agent', text: '后台输出。', truncated: false, turnId: 'turn-1', subagent: null });
+      }, () => bodyOf('live').slice(-65536).includes(lastTextToken));
+    return { flood, text };
+  }, { floodRounds: FLOOD_ROUNDS, floodTerminal: FLOOD_TERMINAL, floodMarker: FLOOD_MARKER, floodToken: FLOOD_TOKEN, textRounds: TEXT_BURST_ROUNDS });
+  const burstAfter = await mainThread(cdp);
+  burst.mainThread = {
+    taskMs: Math.round((burstAfter.TaskDuration - burstBefore.TaskDuration) * 1000),
+    scriptMs: Math.round((burstAfter.ScriptDuration - burstBefore.ScriptDuration) * 1000),
+    layoutMs: Math.round((burstAfter.LayoutDuration - burstBefore.LayoutDuration) * 1000),
+    styleMs: Math.round((burstAfter.RecalcStyleDuration - burstBefore.RecalcStyleDuration) * 1000),
+  };
+  // The final text and tool input: open the settled write the way a reader would and read
+  // back what the page holds. The reply and the terminal are read where they stand.
+  const writeRow = page.locator('[data-pane-session="acp1"] [data-item-id="tool:live-write"]');
+  const writeToggle = writeRow.locator('button[aria-expanded]').first();
+  if (await writeToggle.getAttribute('aria-expanded') === 'false') await writeToggle.click();
+  const rawToggle = writeRow.locator('[data-acp-raw-input] button').first();
+  if (await rawToggle.count() && await rawToggle.getAttribute('aria-expanded') === 'false') await rawToggle.click();
+  const content = await page.evaluate(({ expected, rounds: total, marker, burstRounds: burstCount, floodMarker, floodToken }) => {
+    const panel = document.querySelector('[data-pane-session="acp1"]');
+    const text = (id) => panel?.querySelector('[data-item-id="' + id + '"]')?.textContent ?? '';
+    const count = (hay, needle) => hay.split(needle).length - 1;
+    const reply = text('live');
+    const terminal = text('tool:live-run');
+    let replyOnce = true;
+    let replyInOrder = true;
+    let previous = -1;
+    for (let round = 0; round < total; round += 1) {
+      const token = '〔r' + round + '〕';
+      if (count(reply, token) !== 1) replyOnce = false;
+      const at = reply.indexOf(token);
+      if (at > previous) previous = at; else replyInOrder = false;
+    }
+    let terminalOnce = true;
+    for (let round = 0; round < total; round += 1) if (count(terminal, 'part-' + round + '.tsx') !== 1) terminalOnce = false;
+    // The burst wrote into the same two bodies: each of its tokens is there once, after the
+    // paced ones and in the order it was sent.
+    let burstOnce = true;
+    let burstInOrder = true;
+    for (let round = 0; round < burstCount; round += 1) {
+      const token = '〔b' + round + '〕';
+      if (count(reply, token) !== 1) burstOnce = false;
+      const at = reply.indexOf(token);
+      if (at > previous) previous = at; else burstInOrder = false;
+    }
+    let burstTerminalOnce = true;
+    for (let round = 0; round < burstCount; round += 1) if (count(terminal, 'line-' + round + '.tsx') !== 1) burstTerminalOnce = false;
+    // The flood folded into a terminal, never into the reply; the chunk sent after it
+    // arrived once, which is also what told the phase the backlog was folded.
+    const floodMarkerOnce = count(reply, floodMarker) === 1;
+    const floodInReply = count(reply, floodToken);
+    const pre = panel?.querySelector('[data-item-id="tool:live-write"] pre');
+    return {
+      replyEntries: total, replyOnce, replyInOrder, replyChars: reply.length,
+      terminalOnce, terminalChars: terminal.length,
+      burstEntries: burstCount, burstOnce, burstInOrder, burstTerminalOnce, floodMarkerOnce, floodInReply,
+      writeExact: !!pre && pre.textContent === expected,
+      writeChars: pre?.textContent?.length ?? 0, writeExpectedChars: expected.length,
+      writeOccurrences: count(panel?.textContent ?? '', marker), writeLines: count(pre?.textContent ?? '', '\n'),
+    };
+  }, { expected: writeInput, rounds: 200, marker: WRITE_MARKER, burstRounds: TEXT_BURST_ROUNDS, floodMarker: FLOOD_MARKER, floodToken: FLOOD_TOKEN });
+  // The oldest entries are unchanged by what streams into the newest: scroll back to the
+  // first finished round and read its reply whole.
+  let early = null;
+  if (rounds > 0) {
+    const log = page.locator('[data-pane-session="acp1"] [role="log"]');
+    await log.evaluate((node) => { node.scrollTop = 0; });
+    await page.locator('[data-pane-session="acp1"] [data-item-id="a1"]').first().waitFor({ timeout: 30000 });
+    early = await page.evaluate(() => {
+      const reply = document.querySelector('[data-pane-session="acp1"] [data-item-id="a1"]')?.textContent ?? '';
+      const phrase = '保持每一处都使用共享令牌。';
+      return { firstReplyChars: reply.length, firstReplyPhraseCount: reply.split(phrase).length - 1 };
+    });
+    await log.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  }
+  const afterStream = await sample();
   const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
   await stage.getByRole('button', { name: copy('结束此会话', 'End this session'), exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: copy('结束进程', 'End process'), exact: true }).click();
@@ -823,8 +1122,11 @@ async function measureLargeConversation(page, rounds) {
   await page.waitForTimeout(500);
   const afterClose = await sample();
   await cdp.detach();
-  return { synthetic: true, kind: 'browser-acp-large-conversation', rounds, entries: timelineEntries, timelineChars, terminalsRetained, terminalsOmitted, afterLoad, switchMs, shown, openedBodies, stream, afterClose,
-    nativePlatform: 'unverified', note: 'Browser preview with synthetic IPC; not native WebView2, CPU/memory or long-duration leak acceptance.' };
+  return { synthetic: true, kind: 'browser-acp-large-conversation', rounds, entries: timelineEntries, timelineChars, terminalsRetained, terminalsOmitted, afterLoad, switchMs, shown, openedBodies, stream, burst,
+    mainThread: { taskMs: Math.round((mainThreadAfter.TaskDuration - mainThreadBefore.TaskDuration) * 1000), scriptMs: Math.round((mainThreadAfter.ScriptDuration - mainThreadBefore.ScriptDuration) * 1000), layoutMs: Math.round((mainThreadAfter.LayoutDuration - mainThreadBefore.LayoutDuration) * 1000), styleMs: Math.round((mainThreadAfter.RecalcStyleDuration - mainThreadBefore.RecalcStyleDuration) * 1000) },
+    content, early, afterStream, afterClose,
+    nativePlatform: 'unverified', agentMs: 'not measured: the synthetic host runs no agent, no network and no disk',
+    note: 'Browser preview with synthetic IPC; not native WebView2, CPU/memory or long-duration leak acceptance.' };
 }
 
 const manifest = [];
@@ -1791,7 +2093,7 @@ fs.writeFileSync(out + '/README.md', [
   'CLIORA_PREVIEW_URL=http://127.0.0.1:14736 node scripts/capture-workbench.mjs',
   '```',
   '',
-  '`--theme all|light|dark`、`--size all|1360,900,720`（640 需显式指定或 CLIORA_CAPTURE_640=1）和 `--only "workbench-remote-*"` 可缩小范围；`CLIORA_CAPTURE_OUT` 指定输出目录，`CLIORA_CAPTURE_LOCALE=en-US` 捕获英文界面并写入独立目录。预览服务器需运行当前 frontend build。远程连接状态覆盖连接中、已连接、断开、未知和远端结束；`--only "workbench-remote-prompts-*"` 捕获快捷输入与新建会话提示词读取失败、旧成功陈旧标记及重试入口，保留输入草稿；`--performance` 仅在首个主题/尺寸执行一次 stream 压力场景，在三会话持续输出和切换后记录 GC 后 heap、DOM/listener、CPU task duration 等浏览器观察，并对长 ACP 对话（600 与 1200 轮，含 diff 与终端输出，2× 约 1.92M 宿主字符；另有只含进行中一轮的参照场景，`workbench-acp-large-perf*`）记录 DOM、切换后首次渲染时间、流式期间长任务与关闭后的 GC 后 heap；均不构成原生或长时间泄漏验收。',
+  '`--theme all|light|dark`、`--size all|1360,900,720`（640 需显式指定或 CLIORA_CAPTURE_640=1）和 `--only "workbench-remote-*"` 可缩小范围；`CLIORA_CAPTURE_OUT` 指定输出目录，`CLIORA_CAPTURE_LOCALE=en-US` 捕获英文界面并写入独立目录。预览服务器需运行当前 frontend build。远程连接状态覆盖连接中、已连接、断开、未知和远端结束；`--only "workbench-remote-prompts-*"` 捕获快捷输入与新建会话提示词读取失败、旧成功陈旧标记及重试入口，保留输入草稿；`--performance` 仅在首个主题/尺寸执行一次 stream 压力场景，在三会话持续输出和切换后记录 GC 后 heap、DOM/listener、CPU task duration 等浏览器观察，并对长 ACP 对话（600 与 1200 轮，含 diff 与终端输出，2× 约 1.92M 宿主字符；另有只含进行中一轮的参照场景，`workbench-acp-large-perf*`）记录 DOM、切换后首次渲染时间、流式期间长任务、事件到最新内容可见的帧延迟、主线程 task/script/layout 时间、大段写入参数的工具流与关闭后的 GC 后 heap，并核对最终回复、终端行与工具输入逐字完整且仅出现一次；均不构成原生或长时间泄漏验收。',
   '',
   '终端文本、项目与提示词均为合成数据。' + acceptanceNote + '真实登录与计费也未验证。',
   '',

@@ -44,9 +44,10 @@ import { placeParts, railPlace, railTaskTitle } from './railTitle';
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
 import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationHandle, type AcpFindMatch } from './AcpConversation';
-import { acpIsLive, acpRow, acpStateKey } from './acpSession';
+import { acpIsLive, acpRow, acpStateKey, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpImages } from './acp/acpImageCache';
+import { releaseAcpMedia } from './acp/acpMediaCache';
 import { clearAcpQueue } from './acp/acpQueue.ts';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import type {
@@ -3111,6 +3112,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     acpStore.retire(sessionId);
     clearAcpQueue(sessionId);
     releaseAcpImages(sessionId);
+    releaseAcpMedia(sessionId);
     forgetSession(sessionId);
     const rest = sessionsRef.current.filter((item) => item.id !== sessionId);
     setSelectedId((current) => selectionAfterClose(current, new Set([sessionId]), order, rest));
@@ -4950,6 +4952,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const handle = acpHandles.current.get(session.id);
         if (handle) open(handle);
       };
+      // Reading the history and deleting from it are two actions (R23): the host refuses to
+      // delete the session in use, so deletion is listed for the agent's other sessions and
+      // the entry says so before it opens anything.
+      const conversationSnapshot = conversation ? acpStore.get(session.id)?.snapshot ?? null : null;
+      const declared = conversationSnapshot?.agent?.sessionCapabilities;
+      const canDeleteHistory = !!conversationSnapshot && acpIsLive(conversationSnapshot) && !!declared?.list && !!declared?.delete;
+      const turnInFlight = !!conversationSnapshot && (acpTurnActive(conversationSnapshot) || conversationSnapshot.state === 'waiting_permission');
       const conversationItems = conversation && <>
         {acpIsLive(conversation) && <button role="menuitem" data-acp-menu-history="" onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="clock" size={14} /><span>{t('sessions.acpHistoryOpen')}</span></button>}
         {diagnosticsCount > 0 && <button role="menuitem" data-acp-menu-diagnostics="" onClick={() => openConversationDialog((handle) => handle.openDiagnostics())}><Icon name="info" size={14} /><span>{t('sessions.acpDiagnostics', { count: diagnosticsCount })}</span></button>}
@@ -4984,7 +4993,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           {conversationItems}
           {!session.projectId?.startsWith('remote:') && <button role="menuitem" onClick={() => openWorktreeSetup(setupDirectoryOf(session))}><Icon name="gitWorktree" size={14} /><span>{t('sessions.worktreeSetupOpen')}</span>{ledger.length > 0 && <span className={styles.menuCount}>{ledger.length}</span>}</button>}
           <span className={styles.menuDivider} role="separator" />
-          <button role="menuitem" data-danger="true" disabled={!!busy} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{session.running ? t('sessions.end') : t('sessions.closeTab')}</span></button>
+          {conversation && turnInFlight && <button role="menuitem" data-acp-menu-end-turn="" disabled={!!busy} title={t('sessions.acpEndTurnHint')} onClick={() => { selectSession(session.id, false); void stopConversation(session.id); }}><Icon name="square" size={14} /><span>{t('sessions.acpEndTurn')}</span></button>}
+          {conversation && canDeleteHistory && <button role="menuitem" data-acp-menu-delete-history="" title={t('sessions.acpDeleteHistoryHint')} onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="trash" size={14} /><span>{t('sessions.acpDeleteHistory')}</span></button>}
+          <button role="menuitem" data-acp-menu-close="" data-danger="true" disabled={!!busy} title={conversation ? t('sessions.acpCloseHint') : undefined} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.closeTab')}</span></button>
         </> : <>
           <button role="menuitem" aria-pressed={pinnedIds.has(session.id)} onClick={() => togglePinSession(session.id)}><Icon name="pin" size={14} /><span>{pinnedIds.has(session.id) ? t('sessions.unpinSession') : t('sessions.pinSession')}</span>{pinnedIds.has(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
           <button role="menuitem" aria-pressed={arrangement.reviewMarks.includes(session.id)} title={arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint')} onClick={() => toggleReviewMark(session.id)}><Icon name="eye" size={14} /><span>{arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReview') : t('sessions.taskMarkReview')}</span>{arrangement.reviewMarks.includes(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
@@ -5002,7 +5013,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           {/* The short row menu only surfaces worktree settings when there is something to clean up. */}
           {!session.projectId?.startsWith('remote:') && ledger.length > 0 && <button role="menuitem" onClick={() => openWorktreeSetup(setupDirectoryOf(session))}><Icon name="gitWorktree" size={14} /><span>{t('sessions.worktreeSetupOpen')}</span>{ledger.length > 0 && <span className={styles.menuCount}>{ledger.length}</span>}</button>}
           <span className={styles.menuDivider} role="separator" />
-          <button role="menuitem" data-danger="true" disabled={!!busy} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{session.running ? t('sessions.end') : t('sessions.removeSession')}</span></button>
+          {conversation && turnInFlight && <button role="menuitem" data-acp-menu-end-turn="" disabled={!!busy} title={t('sessions.acpEndTurnHint')} onClick={() => { selectSession(session.id, false); void stopConversation(session.id); }}><Icon name="square" size={14} /><span>{t('sessions.acpEndTurn')}</span></button>}
+          {conversation && canDeleteHistory && <button role="menuitem" data-acp-menu-delete-history="" title={t('sessions.acpDeleteHistoryHint')} onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="trash" size={14} /><span>{t('sessions.acpDeleteHistory')}</span></button>}
+          <button role="menuitem" data-acp-menu-close="" data-danger="true" disabled={!!busy} title={conversation ? t('sessions.acpCloseHint') : undefined} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.removeSession')}</span></button>
         </>}
       </div>, document.body);
     })()}

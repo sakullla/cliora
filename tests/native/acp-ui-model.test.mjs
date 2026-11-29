@@ -908,6 +908,27 @@ test('toolBodySnapshotEqual ignores output streaming into another call and sees 
   assert.equal(toolBodyPropsEqual(props, { ...props, call: { ...edit } }), false);
 });
 
+test('toolBodySnapshotEqual redraws a tool picture when its media record arrives, and only then', () => {
+  const picture = (mediaId) => toolItem('i1', { toolKind: 'other', content: [{ type: 'image', mimeType: 'image/png', mediaId }] });
+  const noMedia = { state: 'running', directory: 'C:/p', terminals: [], omittedTerminalIds: [], media: [] };
+  const record = { id: 'm1', kind: 'image', mimeType: 'image/png', size: 68, messageId: null, toolCallId: 'i1', source: 'tool', available: true, reason: null };
+  const withRecord = { ...noMedia, media: [record] };
+  const call = picture('m1');
+  // The step was already on screen; the picture appears when its record does (R25).
+  assert.equal(toolBodySnapshotEqual(call, noMedia, withRecord), false);
+  // A second snapshot carrying the same record, or a picture without a record id,
+  // changes nothing the body draws.
+  assert.equal(toolBodySnapshotEqual(call, withRecord, { ...withRecord }), true);
+  assert.equal(toolBodySnapshotEqual(picture(null), noMedia, withRecord), true);
+  const other = { ...record, id: 'm2' };
+  assert.equal(toolBodySnapshotEqual(call, withRecord, { ...noMedia, media: [other] }), false);
+  // Streaming into a terminal still leaves a picture-only body alone.
+  const run = toolItem('r1', { toolKind: 'execute', content: [{ type: 'terminal', terminalId: 'term-own' }] });
+  assert.equal(toolBodySnapshotEqual(run, withRecord, { ...withRecord, media: [] }), true);
+  // A picture that stops being available is a different record, so its reason is drawn.
+  assert.equal(toolBodySnapshotEqual(call, withRecord, { ...noMedia, media: [{ ...record, available: false, reason: 'oversize' }] }), false);
+});
+
 test('ACP font tokens keep code and meta below the body at every size the panel offers', () => {
   for (let size = TERMINAL_FONT_SIZE_MIN; size <= TERMINAL_FONT_SIZE_MAX; size += 1) {
     const tokens = acpFontTokens(size);

@@ -75,6 +75,15 @@ export const frameScheduler: AcpFlushScheduler = (flush) => {
   };
 };
 
+/** A fold of one session never applies more than this many events at once. A burst that
+ *  arrives while the page was hidden, or a host that reports faster than frames, becomes
+ *  several bounded folds instead of one long task; the rest stays buffered in order and
+ *  is applied at the next frame. */
+export const FOLD_SLICE_EVENTS = 400;
+
+/** Nor does one frame fold for longer than this, however cheap the events are. */
+export const FOLD_SLICE_MS = 8;
+
 export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
   return {
     id: snapshot.id,
@@ -134,25 +143,39 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
     if (nextSummaries) for (const listener of [...summaryListeners]) listener();
   }
 
-  /** Folds the buffered events of one session; true when its conversation changed. A
-   *  batch that cannot be applied is dropped and reported: that session keeps its previous
+  /** Folds a bounded slice of one session's buffered events, whole when asked to. A
+   *  slice that cannot be applied is dropped and reported: that session keeps its previous
    *  conversation, and the other sessions of the same frame are not affected. */
-  function fold(id: string): boolean {
+  function fold(id: string, whole = false): { folded: boolean; rest: boolean } {
     const events = buffer.get(id);
-    if (!events) return false;
-    buffer.delete(id);
+    if (!events) return { folded: false, rest: false };
     const current = conversations.get(id);
-    let updated: AcpConversation | null;
-    try {
-      updated = applyAcpEvents(current, events);
-    } catch (error) {
-      failures += 1;
-      try { reportFoldError(id, error); } catch { /* a failing reporter must not stop the frame */ }
-      return false;
+    let updated: AcpConversation | null = current ?? null;
+    const done = (rest: boolean) => {
+      if (!updated || updated === current) return { folded: false, rest };
+      conversations.set(id, updated);
+      return { folded: true, rest };
+    };
+    const started = performance.now();
+    for (;;) {
+      const batch = events.splice(0, whole ? events.length : FOLD_SLICE_EVENTS);
+      if (!batch.length) break;
+      try {
+        updated = applyAcpEvents(updated ?? undefined, batch) ?? updated;
+      } catch (error) {
+        failures += 1;
+        try { reportFoldError(id, error); } catch { /* a failing reporter must not stop the frame */ }
+        buffer.delete(id);
+        return { folded: false, rest: false };
+      }
+      if (!events.length) {
+        buffer.delete(id);
+        return done(false);
+      }
+      if (!whole && performance.now() - started >= FOLD_SLICE_MS) return done(true);
     }
-    if (!updated || updated === current) return false;
-    conversations.set(id, updated);
-    return true;
+    buffer.delete(id);
+    return done(false);
   }
 
   function flush() {
@@ -160,9 +183,16 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
     cancelScheduled = null;
     if (!buffer.size) return;
     const changed: string[] = [];
+    let rest = false;
     try {
-      for (const id of [...buffer.keys()]) if (fold(id)) changed.push(id);
+      for (const id of [...buffer.keys()]) {
+        const result = fold(id);
+        if (result.folded) changed.push(id);
+        if (result.rest) rest = true;
+      }
     } finally {
+      // Events left over from a sliced fold are applied at the next frame, in order.
+      if (rest) cancelScheduled = schedule(flush);
       // Whatever was folded is published, even if something above went wrong.
       commit(changed);
     }
@@ -176,7 +206,7 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
       if (!snapshot || typeof snapshot.id !== 'string' || retiredIds.has(snapshot.id)) return;
       const id = snapshot.id;
       // Events that arrived before this read are applied first, as they were received.
-      const folded = fold(id);
+      const folded = fold(id, true).folded;
       const existing = conversations.get(id);
       if (existing && existing.snapshot.seq > snapshot.seq) {
         if (folded) commit([id]);

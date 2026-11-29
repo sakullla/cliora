@@ -1,10 +1,11 @@
-import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpMessage as Message } from '../../../types/acp';
+import type { AcpMediaRecord, AcpMessage as Message } from '../../../types/acp';
 import { AcpCodeBlock } from './AcpCodeBlock';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpUserImages } from './AcpImagePreview';
+import { imageFileName } from './acpImageCache';
 import { useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { visibleControls } from './acpView';
@@ -22,29 +23,12 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
     : run.text);
 }
 
-/** While a reply streams, its Markdown is parsed again at most this often (R13): a
- *  chunk arrives every frame, and parsing and laying out the whole growing reply on each
- *  one is the largest cost of a streaming frame. The last text always shows once the
- *  interval has passed, and at once when the reply ends. */
-export const STREAMING_MARKDOWN_MS = 100;
-
-function useStreamingText(text: string, streaming: boolean): string {
-  const [shown, setShown] = useState(text);
-  const lastRef = useRef(0);
-  // Outside streaming the text shows as it is; keeping `shown` with it means a reply
-  // that starts streaming again continues from what is on screen.
-  if (!streaming && shown !== text) setShown(text);
-  useEffect(() => {
-    if (!streaming || text === shown) return;
-    const wait = Math.max(0, STREAMING_MARKDOWN_MS - (performance.now() - lastRef.current));
-    const timer = window.setTimeout(() => {
-      lastRef.current = performance.now();
-      setShown(text);
-    }, wait);
-    return () => window.clearTimeout(timer);
-  }, [text, streaming, shown]);
-  return streaming ? shown : text;
-}
+/** A body as plain text: what a reply shows while the Markdown renderer is still loading.
+ *  It is a component, not an element built on every render, so a streaming reply does not
+ *  scan its whole text again on each chunk for a body that is never drawn. */
+const PlainBody = memo(function PlainBody({ text, query, caseSensitive }: { text: string; query: string; caseSensitive: boolean }) {
+  return <p className={styles.plainText}>{renderRuns(text, query, caseSensitive)}</p>;
+});
 
 function containsQuery(text: string, query: string, caseSensitive: boolean): boolean {
   const trimmed = query.trim();
@@ -78,6 +62,7 @@ export const AcpMessage = memo(function AcpMessage({
   searchCase = false,
   findActive = false,
   located = false,
+  media = [],
 }: {
   message: Message;
   toolName: string;
@@ -94,6 +79,9 @@ export const AcpMessage = memo(function AcpMessage({
   searchCase?: boolean;
   findActive?: boolean;
   located?: boolean;
+  /** The conversation's media records, so a picture this window did not send (a
+   *  restore or a replay) still shows with the message it arrived with (R25). */
+  media?: readonly AcpMediaRecord[];
 }) {
   const { t } = useTranslation();
   const [thoughtOpen, setThoughtOpen] = useViewMemory(`thought:${message.id}`, false);
@@ -146,7 +134,8 @@ export const AcpMessage = memo(function AcpMessage({
 
   if (role === 'user') {
     const showReuse = canReuse && !!onReuse && message.text.trim().length > 0;
-    const imageCount = message.attachments?.filter((attachment) => attachment.type === 'image').length ?? 0;
+    const imageAttachments = message.attachments?.filter((attachment) => attachment.type === 'image') ?? [];
+    const imageCount = imageAttachments.length;
     const files = message.attachments?.filter((attachment) => attachment.type !== 'image') ?? [];
     return <div
       className={styles.message}
@@ -159,7 +148,7 @@ export const AcpMessage = memo(function AcpMessage({
       <div className={styles.userBubble}>
         <span className={styles.srOnly}>{roleLabel}</span>
         <p className={styles.plainText}>{message.text ? renderRuns(message.text, searchQuery, searchCase) : ' '}{truncated}</p>
-        <AcpUserImages messageId={message.id} count={imageCount} />
+        <AcpUserImages messageId={message.id} count={imageCount} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
         {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
           {files.map((attachment, index) => <li key={index} className={styles.attachment} data-type={attachment.type}>
             <Icon name="file" size={12} />
@@ -184,7 +173,6 @@ export const AcpMessage = memo(function AcpMessage({
     </div>;
   }
 
-  const markdownText = useStreamingText(message.text, streaming);
   const markdownHighlight = useMemo(
     () => (searchQuery.trim() ? { query: searchQuery, caseSensitive: searchCase } : undefined),
     [searchQuery, searchCase],
@@ -196,7 +184,7 @@ export const AcpMessage = memo(function AcpMessage({
     [searchQuery, searchCase],
   );
 
-  const plain = <p className={styles.plainText}>{renderRuns(message.text, searchQuery, searchCase)}</p>;
+  const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
   return <div
     className={styles.message}
     data-item-id={message.id}
@@ -214,7 +202,7 @@ export const AcpMessage = memo(function AcpMessage({
         </div>
       : copy && <div className={styles.messageFloat}>{copy}</div>}
     <div className={styles.agentBody}>
-      {renderMarkdown && message.text ? <Suspense fallback={plain}><MarkdownView text={markdownText} tone="terminal" codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
+      {renderMarkdown && message.text ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
       {truncated}
       {cursor}
     </div>

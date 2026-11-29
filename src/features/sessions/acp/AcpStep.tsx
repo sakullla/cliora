@@ -1,11 +1,11 @@
-import { memo, useId, useState } from 'react';
+import { memo, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
-import { toolKindOf, toolKindView, toolStatusKey } from './acpView';
+import { acpInputStreaming, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
@@ -26,6 +26,66 @@ function statusIcon(status: StepStatus): IconName {
 /** Interim text longer than this folds to a few lines, with "show all". */
 const LONG_NOTE = 360;
 const LONG_NOTE_LINES = 4;
+
+/**
+ * When each call first showed as running, and how long settled ones took (R18). The
+ * protocol carries no timestamps, so the view times what it sees. The map lives outside
+ * React, like the other view memory, so a folded or unrendered step keeps its number.
+ */
+const stepStarts = new Map<string, number>();
+const stepTakes = new Map<string, number>();
+const STEP_MEMORY = 800;
+
+function isRunningStatus(status: AcpToolCall['status']): boolean {
+  return status === 'pending' || status === 'in_progress' || status === 'paused';
+}
+
+function rememberStep(key: string, status: AcpToolCall['status'], now: number): number | null {
+  if (isRunningStatus(status)) {
+    let started = stepStarts.get(key);
+    if (started === undefined) {
+      if (stepStarts.size >= STEP_MEMORY) {
+        const oldest = stepStarts.keys().next().value;
+        if (oldest !== undefined) stepStarts.delete(oldest);
+      }
+      started = now;
+      stepStarts.set(key, started);
+    }
+    return now - started;
+  }
+  const known = stepTakes.get(key);
+  if (known !== undefined) return known;
+  const started = stepStarts.get(key);
+  if (started === undefined) return null;
+  const took = Math.max(0, now - started);
+  stepStarts.delete(key);
+  stepTakes.set(key, took);
+  return took;
+}
+
+/** A quiet duration: seconds below a minute, then minutes, then hours. */
+function stepTime(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes < 60) return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes ? `${hours}h ${remMinutes}m` : `${hours}h`;
+}
+
+/** How long this call has been running, or how long it took. A running one counts up. */
+function useStepTook(sessionId: string, callId: string, status: AcpToolCall['status']): number | null {
+  const running = isRunningStatus(status);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!running) return;
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running]);
+  return rememberStep(`${sessionId}:${callId}`, status, running ? Date.now() : now);
+}
 
 function oneLine(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
@@ -157,11 +217,13 @@ export const AcpStep = memo(function AcpStep({
   const open = override ?? status === 'failed';
   const title = call.title || call.callId;
   const summary = stepSummaryShown(call, toolSummaryOf(call));
+  const arriving = acpInputStreaming(call);
   // The object's own capability list decides: a report without `cancel` removes
   // the action, and a settled step offers nothing to stop.
   const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
   const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : t(toolStatusKey(call.status));
+  const took = useStepTook(snapshot.id, call.id, call.status);
   return <div
     className={styles.step}
     data-item-id={call.id}
@@ -177,12 +239,16 @@ export const AcpStep = memo(function AcpStep({
       <span className={styles.stepIcon} role="img" aria-label={t(view.key)}><Icon name={view.icon} size={12} /></span>
       <span className={styles.stepTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
       {!open && summary && <span className={styles.stepSummary}>{renderRuns(summary, searchQuery, searchCase)}</span>}
+      {/* The write parameter is still arriving: say how much has (R24). */}
+      {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
     </button>
     {status === 'completed'
       ? <span className={styles.stepStatus} data-status={status} role="img" aria-label={statusWord}><Icon name="check" size={12} /></span>
       : <span className={styles.stepStatus} data-status={status} data-active={(latest && status === 'in_progress') || undefined}>
           <Icon name={statusIcon(status)} size={12} />{statusWord}
         </span>}
+    {took !== null && took >= 0 && <span className={styles.stepTime} data-acp-took={Math.round(took / 1000)}
+      title={t('sessions.acpStepTook', { time: stepTime(took) })}>{stepTime(took)}</span>}
     {open && <ToolBody
       id={bodyId}
       call={call}

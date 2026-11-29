@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpTerminal } from '../../../types/acp';
@@ -6,26 +6,6 @@ import { AcpCopyButton } from './AcpCopyButton';
 import { splitMatchRuns } from './acpSearch';
 import { terminalText, visibleControls } from './acpView';
 import styles from './acp.module.css';
-
-/** How often streamed output repaints. */
-const REPAINT_MS = 100;
-
-/** `value`, updated at most once per `interval`; the last value always lands. */
-function useThrottled<T>(value: T, interval: number): T {
-  const [shown, setShown] = useState(value);
-  const last = useRef(0);
-  useEffect(() => {
-    const wait = last.current + interval - Date.now();
-    if (wait <= 0) {
-      last.current = Date.now();
-      setShown(value);
-      return;
-    }
-    const timer = window.setTimeout(() => { last.current = Date.now(); setShown(value); }, wait);
-    return () => window.clearTimeout(timer);
-  }, [value, interval]);
-  return shown;
-}
 
 function renderRuns(text: string, query: string, caseSensitive: boolean) {
   if (!query.trim()) return text;
@@ -61,8 +41,10 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const output = useThrottled(terminal?.output ?? '', REPAINT_MS);
-  const text = terminalText(output);
+  // Every arriving line is drawn in the frame it arrives (R24): the text is read once per
+  // output value, so a growing command costs a string read and a text update, not a rescan.
+  const output = terminal?.output ?? '';
+  const text = useMemo(() => terminalText(output), [output]);
   const outputRef = useRef<HTMLPreElement | null>(null);
   const followRef = useRef(true);
   useLayoutEffect(() => {
