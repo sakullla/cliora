@@ -156,7 +156,27 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
     const off = disabled || !!busy;
     if (setting.type === 'boolean') {
       return <label key={setting.key} className={styles.setting} data-setting={setting.key} data-type="boolean" title={setting.description ?? undefined}>
-        <input type="checkbox" role="switch" className={styles.settingSwitch} checked={value === true} disabled={off} onChange={(event) => void change(setting, event.currentTarget.checked)} />
+        <input
+          type="checkbox"
+          role="switch"
+          className={styles.settingSwitch}
+          checked={value === true}
+          // The same rule as the selectors' trigger: only an unavailable session really
+          // disables the switch, while a change on its way merely marks it busy. A really
+          // disabled box drops the keyboard the press was made from; this one keeps it
+          // and refuses the change, so the person stays on the control they used.
+          disabled={disabled}
+          aria-disabled={off ? true : undefined}
+          aria-busy={busy === setting.key || undefined}
+          onChange={(event) => {
+            if (off) {
+              // change refuses while busy; keeping the shown value is the whole answer.
+              event.preventDefault();
+              return;
+            }
+            void change(setting, event.currentTarget.checked);
+          }}
+        />
         <span className={styles.settingName}>{setting.name}</span>
       </label>;
     }
@@ -299,12 +319,20 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
   }, [active, state.filter]);
 
   function key(event: ReactKeyboardEvent<HTMLElement>) {
+    // Escape gives the list up from anywhere inside it, its own close button included.
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       onClose();
       return;
     }
+    // The other keys below belong to the list itself or to the filter field it owns. The
+    // head's close button is reachable with Shift+Tab, and its own Enter or Space is the
+    // press that closes the list: a key that bubbled from there — or from any other head
+    // control — must never choose the highlighted option, which would change the
+    // session's setting instead of closing the list.
+    const fromField = event.target === fieldRef.current;
+    if (!fromField && event.target !== listRef.current) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       if (!selectable.length) return;
       event.preventDefault();
@@ -315,6 +343,9 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
       return;
     }
     if (event.key === 'Home' || event.key === 'End') {
+      // The filter field keeps Home and End for its own caret: in a text a person types,
+      // the keys mean the start and the end of that text, not of the list.
+      if (fromField) return;
       if (!selectable.length) return;
       event.preventDefault();
       onActive(event.key === 'Home' ? selectable[0] : selectable[selectable.length - 1]);
@@ -328,7 +359,7 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
     // A letter jumps to the next option that starts with it, in either mode: in a list
     // with a filter the field already takes the letters as its query, so only the keys
     // that arrive at the list itself come here.
-    if (event.target !== fieldRef.current && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    if (!fromField && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const next = typeaheadRow(rows, active, event.key);
       if (next >= 0) {
         event.preventDefault();

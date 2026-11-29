@@ -156,6 +156,45 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
+test('in the filter field Home and End move the caret, never the highlighted option', async ({ page }) => {
+  const { panel, picker } = await openModelList(page, 'light');
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+  const filter = picker.getByRole('combobox', { name: '筛选模型', exact: true });
+
+  // Four options match, and the active row is the current one: End must not jump to the
+  // last of them, because in a text the key means the end of that text.
+  await filter.fill('claude');
+  await expect(list.getByRole('option')).toHaveCount(4);
+  await expect(picker.locator('[data-active="true"]')).toContainText('Claude Opus 5.5');
+  await filter.press('End');
+  expect(await filter.evaluate((node) => (node as HTMLInputElement).selectionStart)).toBe(6);
+  await expect(picker.locator('[data-active="true"]')).toContainText('Claude Opus 5.5');
+  await filter.press('Home');
+  expect(await filter.evaluate((node) => (node as HTMLInputElement).selectionStart)).toBe(0);
+  await expect(picker.locator('[data-active="true"]')).toContainText('Claude Opus 5.5');
+  await expect(filter).toHaveValue('claude');
+  expect((await testState(page)).configs).toEqual([]);
+});
+
+test('in a filtered list the close button is one Shift+Tab from the filter field, and Enter there closes without choosing', async ({ page }) => {
+  const { panel, trigger, picker } = await openModelList(page, 'light');
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+  const filter = picker.getByRole('combobox', { name: '筛选模型', exact: true });
+  const close = picker.getByRole('button', { name: '关闭列表', exact: true });
+
+  await filter.fill('opus');
+  await expect(list.getByRole('option')).toHaveCount(2);
+  await expect(filter).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(close).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(list).toHaveCount(0);
+  // A choice that was never made: no request, and the button still holds its value.
+  expect((await testState(page)).configs).toEqual([]);
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute('data-value', 'opus-5-5');
+});
+
 test('a list with no room below opens upward at the window edge, inside the window and scrolling inside itself', async ({ page }) => {
   const { panel, trigger, picker } = await openModelList(page, 'light', 'opus-5-5', { width: 1360, height: 600 });
   const list = panel.getByRole('listbox', { name: '模型', exact: true });
@@ -232,6 +271,62 @@ test('a three-option list with no filter is driven from the keyboard: focus ente
   await panel.locator('[data-item-id="m1"]').click();
   await expect(list).toHaveCount(0);
   expect((await testState(page)).configs).toHaveLength(1);
+});
+
+test('the list\'s own close button closes on Enter and on Space, and neither press changes the setting', async ({ page }) => {
+  const panel = await openShortList(page, { width: 1360, height: 820 });
+  const trigger = panel.getByRole('button', { name: '模型', exact: true });
+  const picker = panel.locator('[data-acp-picker="config:model"]');
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+  const close = picker.getByRole('button', { name: '关闭列表', exact: true });
+
+  // The head's close button is one Shift+Tab from the list. Its Enter used to bubble to
+  // the list's own key handler and choose the highlighted option, changing the session's
+  // setting; the button's own press must close the list and send nothing.
+  for (const press of ['Enter', 'Space'] as const) {
+    await trigger.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(list).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(close).toBeFocused();
+    await page.keyboard.press(press);
+    await expect(list).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    await expect(trigger).toHaveAttribute('data-value', 'balanced');
+    await expect(trigger.locator('span').first()).toHaveText('Balanced');
+    expect((await testState(page)).configs).toEqual([]);
+  }
+  // The list can still be chosen from where it belongs, and then only the one request goes out.
+  await trigger.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'deep']]);
+});
+
+test('at 720px the list opened from the folded menu closes on the close button\'s Enter and Space without choosing', async ({ page }) => {
+  const panel = await openShortList(page, { width: 720, height: 720 });
+  const more = panel.getByRole('button', { name: '会话设置', exact: true });
+  const picker = panel.locator('[data-acp-picker="config:model"]');
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+  const close = picker.getByRole('button', { name: '关闭列表', exact: true });
+
+  for (const press of ['Enter', 'Space'] as const) {
+    await more.click();
+    await expect(more).toHaveAttribute('aria-expanded', 'true');
+    await panel.getByRole('button', { name: '模型', exact: true }).focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(list).toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(close).toBeFocused();
+    await page.keyboard.press(press);
+    await expect(list).toHaveCount(0);
+    // The menu closed with the list; the keyboard goes back to the menu's own button.
+    await expect(more).toBeFocused();
+    await expect(more).toHaveAttribute('data-summary', 'Balanced');
+    expect((await testState(page)).configs).toEqual([]);
+  }
 });
 
 test('at 720px a short list opened from the 会话设置 menu takes the keyboard, and Escape returns it to the menu button', async ({ page }) => {
@@ -350,7 +445,47 @@ test('a change still on its way keeps the keyboard on the button the list gave i
   await expect(trigger).toBeFocused();
 });
 
-test('@ lists files and folders as it is typed, marks the match, inserts a reference that can be taken back, and keeps the text on Escape', async ({ page }) => {  await page.setViewportSize({ width: 1360, height: 820 });
+test('a boolean setting keeps the keyboard while its change is on its way, refuses a second press, and is usable when the answer returns', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      config: { modes: null, models: null, options: [{ id: 'notify', name: 'Notify', description: null, category: null, type: 'boolean' as const, currentValue: false, options: [] }] },
+      timeline: [agentMessage('m1', '有一个开关')],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const toggle = panel.locator('[data-setting="config:notify"] input[role="switch"]');
+  await expect(toggle).toBeVisible();
+  await expect(toggle).not.toBeChecked();
+
+  await page.evaluate(() => { (window as any).__acpTest.holdSetting = true; });
+  await toggle.focus();
+  await page.keyboard.press('Space');
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'notify', true]]);
+  // The answer is out: the switch says it is busy and stays under the keyboard, like the
+  // selectors' trigger, instead of turning into a disabled box that drops the focus.
+  await expect(toggle).toHaveAttribute('aria-busy', 'true');
+  await expect(toggle).toHaveAttribute('aria-disabled', 'true');
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toBeChecked();
+  // A press that arrives meanwhile changes nothing and sends nothing.
+  await page.keyboard.press('Space');
+  await expect(toggle).toBeChecked();
+  expect((await testState(page)).configs).toHaveLength(1);
+
+  await page.evaluate(() => (window as any).__acpReleaseSetting());
+  await expect(toggle).not.toHaveAttribute('aria-busy', 'true');
+  await expect(toggle).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(toggle).toBeFocused();
+  await page.keyboard.press('Space');
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'notify', true], ['a1', 'notify', false]]);
+});
+
+test('@ lists files and folders as it is typed, marks the match, inserts a reference that can be taken back, and keeps the text on Escape', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
   await installAcpMock(page, { interaction: 'acp', files: FILES, conversations: [snapshot({ id: 'a1', timeline: [agentMessage('m1', '可以引用文件')] })] });
   await openWorkbench(page);
   const panel = panelOf(page);
