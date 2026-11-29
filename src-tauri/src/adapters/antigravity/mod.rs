@@ -915,15 +915,25 @@ impl CliAdapter for Antigravity {
     fn install_command(&self) -> Option<String> {
         self.native_install_command()
     }
-    fn native_install_command(&self) -> Option<String> {
+    fn remote_extra_path_dirs(&self, os: super::RemoteOs) -> Vec<String> {
+        match os {
+            super::RemoteOs::Windows => vec!["$LOCALAPPDATA/agy/bin".into()],
+            super::RemoteOs::MacOs => vec!["$HOME/Library/Application Support/agy/bin".into()],
+            super::RemoteOs::Linux => vec!["$HOME/.local/share/agy/bin".into()],
+        }
+    }
+    fn remote_native_install_command_for(&self, os: super::RemoteOs) -> Option<String> {
         Some(
-            if cfg!(windows) {
+            if os.is_windows() {
                 "irm https://antigravity.google/cli/install.ps1 | iex"
             } else {
                 "curl -fsSL https://antigravity.google/cli/install.sh | bash"
             }
             .into(),
         )
+    }
+    fn native_install_command(&self) -> Option<String> {
+        self.remote_native_install_command_for(super::RemoteOs::current())
     }
     fn upgrade_command(&self, source: &str) -> Option<String> {
         (source == "native").then(|| "agy update".to_owned())

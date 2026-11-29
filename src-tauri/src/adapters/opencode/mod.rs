@@ -271,6 +271,9 @@ impl CliAdapter for OpenCode {
     fn native_binary_directories(&self, home: &Path) -> Vec<PathBuf> {
         vec![home.join(NATIVE_BIN)]
     }
+    fn remote_extra_path_dirs(&self, _os: super::RemoteOs) -> Vec<String> {
+        vec!["$HOME/.opencode/bin".into()]
+    }
     fn recognizes_native_install_path(&self, path: &Path) -> bool {
         path.parent().is_some_and(|parent| parent.ends_with(NATIVE_BIN))
     }

@@ -422,6 +422,19 @@ impl CliAdapter for QoderAdapter {
         self.native_install_command()
             .or_else(|| self.npm_install_command())
     }
+    fn remote_extra_path_dirs(&self, _os: super::RemoteOs) -> Vec<String> {
+        vec!["$HOME/.qoder-cn/bin".into()]
+    }
+    fn remote_native_install_command_for(&self, os: super::RemoteOs) -> Option<String> {
+        self.install_script.map(|_| {
+            if os.is_windows() {
+                "irm https://static.qoder.com.cn/qoder-cli-cn/install.ps1 | iex"
+            } else {
+                "curl -fsSL https://static.qoder.com.cn/qoder-cli-cn/install.sh | bash -s -- --force"
+            }
+            .to_owned()
+        })
+    }
     fn native_install_command(&self) -> Option<String> {
         self.install_script.map(str::to_owned)
     }

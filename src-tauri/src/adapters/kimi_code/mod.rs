@@ -562,15 +562,21 @@ impl CliAdapter for KimiCode {
     fn install_command(&self) -> Option<String> {
         self.native_install_command()
     }
-    fn native_install_command(&self) -> Option<String> {
+    fn remote_extra_path_dirs(&self, _os: super::RemoteOs) -> Vec<String> {
+        vec!["$HOME/.kimi-code/bin".into()]
+    }
+    fn remote_native_install_command_for(&self, os: super::RemoteOs) -> Option<String> {
         Some(
-            if cfg!(windows) {
+            if os.is_windows() {
                 "irm https://code.kimi.com/kimi-code/install.ps1 | iex"
             } else {
                 "curl -fsSL https://code.kimi.com/kimi-code/install.sh | bash"
             }
             .into(),
         )
+    }
+    fn native_install_command(&self) -> Option<String> {
+        self.remote_native_install_command_for(super::RemoteOs::current())
     }
     fn upgrade_command(&self, source: &str) -> Option<String> {
         match source {

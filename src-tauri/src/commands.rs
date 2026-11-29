@@ -967,9 +967,9 @@ async fn remote_blocking<T: Send + 'static>(
             context.check().map_err(|error| native_error(error.to_string()))?;
             let result = operation();
             crate::remote::transactions::retain_snapshot(&context);
-            if context.kind == crate::remote::operations::Kind::Write {
-                if let Some(target_id) = context.bound_target_id() { crate::remote::read_cache::invalidate(&target_id); }
-            }
+            // Cache invalidation is now domain-scoped inside each write service
+            // (and full-host on target config/delete/rollback), never wiping the
+            // entire host cache on every write operation.
             // Trigger point three: any successful remote operation proves the
             // host is reachable, so pending upload records of this target are
             // re-checked in the background (never blocking this result).
@@ -3721,7 +3721,7 @@ pub async fn acp_dependency_installed(
             let db = app.state::<AppState>().database(&app)?;
             let target = enabled_target(&db, &id)?;
             bind_remote_target(&target)?;
-            return entry.remote_installed(&target).map_err(native_error);
+            return entry.remote_installed(adapter, &target).map_err(native_error);
         }
         let mut dirs = adapter.acp_search_directories(&home()?);
         let db = app.state::<AppState>().database(&app)?;
@@ -3790,9 +3790,10 @@ pub async fn maintain_remote_cli(
         let result = match action.as_str() {
             "install_acp" => (|| {
                 let entry = adapter.acp().entry.ok_or("此 CLI 没有 ACP 入口")?;
-                let script = entry.dependency.and_then(|d| d.install_command(true)).ok_or("此 ACP 入口没有自动安装命令")?;
-                let result = adapter.dispatch_remote_owned_command(&target, &script)?;
-                if !entry.remote_installed(&target)? { return Err("安装完成后找不到远程 ACP 入口".to_owned()); }
+                let os = crate::remote::target_os(&target).map_err(|e| e.to_string())?;
+                let script = entry.dependency.and_then(|d| d.install_command_for(true, os)).ok_or("此 ACP 入口没有自动安装命令")?;
+                let result = adapter.dispatch_remote_owned_command_for_os(&target, os, &script)?;
+                if !entry.remote_installed(adapter, &target)? { return Err("安装完成后找不到远程 ACP 入口".to_owned()); }
                 Ok(result)
             })(),
             "install" | "install_native" => adapter.remote_install(&target),
@@ -3800,6 +3801,7 @@ pub async fn maintain_remote_cli(
             "uninstall_npm" => adapter.remote_uninstall(&target),
             _ => Err("不支持的远程维护操作".into()),
         }.map_err(native_error)?;
+        crate::remote::read_cache::invalidate_domain(&target.id, &crate::remote::read_cache::CacheDomain::CliProbes);
         let stdout = result.stdout;
         let output = if result.stderr.trim().is_empty() { stdout.clone() } else { format!("{}\n{}", stdout, result.stderr) };
         Ok(crate::native::maintenance::MaintenanceResult { output, version: version.or_else(|| stdout.lines().find(|line| !line.trim().is_empty()).map(ToOwned::to_owned)) })
@@ -4807,7 +4809,15 @@ fn probe_session_presence(
         std::time::Duration::from_secs(40),
     );
     let result = crate::remote::operations::scoped(context, || {
-        crate::remote::run_command(target, &command)
+        if crate::remote::target_os(target)?.is_windows() {
+            return Ok(crate::remote::RemoteCommandResult {
+                target_id: target.id.clone(),
+                exit_code: 0,
+                stdout: SESSION_PRESENCE_ABSENT.to_owned(),
+                stderr: String::new(),
+            });
+        }
+        crate::remote::exec_owned_shell(target, &command, Some("sh"))
     });
     match result {
         Ok(output) => match output.stdout.lines().rev().find(|line| !line.trim().is_empty()) {
@@ -6110,6 +6120,7 @@ pub async fn test_remote_target(
 /// Probe one registered CLI on the selected remote target. A missing remote
 /// executable is a per-CLI result so the UI can keep rendering the rest of
 /// the target instead of treating one missing tool as a connection failure.
+#[cfg(test)]
 fn remote_cli_probe_result(
     target_id: &str,
     tool_id: &str,
@@ -6151,16 +6162,30 @@ pub async fn probe_remote_cli(
             .find(|item| item.id == target_id && item.enabled)
             .ok_or_else(|| native_error("远程目标不存在或已停用".into()))?;
         bind_remote_target(&target)?;
-        let adapter = crate::adapters::Registry::builtins()
-            .get(&tool_id)
-            .ok_or_else(|| native_error("未注册的 CLI 不能探测".into()))?;
-        let executable = adapter.command().to_owned();
-        let cache_target = target.clone();
-        crate::remote::read_cache::read(&cache_target, &format!("probe_cli:{tool_id}"), false, move || {
-            remote_cli_probe_result(&target.id, &tool_id, &executable, adapter.remote_probe(&target))
-                .map_err(|error| error.remote.map(crate::remote::RemoteError::Operation).unwrap_or(crate::remote::RemoteError::Storage(error.message)))
-        }).map_err(|error| native_error(error.to_string()))
+        crate::remote::probe_cli(&target, &tool_id).map_err(|error| native_error(error.to_string()))
     }).await
+}
+
+#[tauri::command]
+pub async fn list_local_remote_agents(
+) -> Result<Vec<crate::remote::agent_store::LocalRemoteAgentInfo>, ApiError> {
+    blocking(move || {
+        let config = crate::remote::agent_store::AgentStoreConfig::default();
+        Ok(crate::remote::agent_store::list_local_agents(&config))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn import_local_remote_agent(
+    path: String,
+) -> Result<crate::remote::agent_store::LocalRemoteAgentInfo, ApiError> {
+    blocking(move || {
+        let config = crate::remote::agent_store::AgentStoreConfig::default();
+        crate::remote::agent_store::import_local_archive(&config, std::path::Path::new(&path))
+            .map_err(|error| native_error(error.to_string()))
+    })
+    .await
 }
 
 #[tauri::command]

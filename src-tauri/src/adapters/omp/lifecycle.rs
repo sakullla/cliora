@@ -457,11 +457,15 @@ pub(crate) fn source_uninstall_command(source: &str, _version: Option<&str>) -> 
     }
 }
 
-pub(crate) fn native_install_command() -> Option<String> {
+pub(crate) fn native_install_command_for(os: crate::adapters::RemoteOs) -> Option<String> {
     // Verified on Windows with the official installer in an isolated
     // LOCALAPPDATA. The script is the documented official entry; no download
     // URL or command is guessed for other platforms.
-    cfg!(windows).then(|| NATIVE_INSTALL_COMMAND.to_owned())
+    os.is_windows().then(|| NATIVE_INSTALL_COMMAND.to_owned())
+}
+
+pub(crate) fn native_install_command() -> Option<String> {
+    native_install_command_for(crate::adapters::RemoteOs::current())
 }
 
 pub(crate) fn npm_install_command() -> Option<String> {

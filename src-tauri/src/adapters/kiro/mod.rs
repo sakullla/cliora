@@ -490,15 +490,25 @@ impl CliAdapter for Kiro {
     fn install_command(&self) -> Option<String> {
         self.native_install_command()
     }
-    fn native_install_command(&self) -> Option<String> {
+    fn remote_extra_path_dirs(&self, os: super::RemoteOs) -> Vec<String> {
+        if os.is_windows() {
+            vec!["$LOCALAPPDATA/Kiro-Cli".into()]
+        } else {
+            Vec::new()
+        }
+    }
+    fn remote_native_install_command_for(&self, os: super::RemoteOs) -> Option<String> {
         Some(
-            if cfg!(windows) {
+            if os.is_windows() {
                 "irm https://cli.kiro.dev/install.ps1 | iex"
             } else {
                 "curl -fsSL https://cli.kiro.dev/install | bash"
             }
             .into(),
         )
+    }
+    fn native_install_command(&self) -> Option<String> {
+        self.remote_native_install_command_for(super::RemoteOs::current())
     }
     fn upgrade_command(&self, source: &str) -> Option<String> {
         (source == "native").then(|| self.native_install_command()).flatten()

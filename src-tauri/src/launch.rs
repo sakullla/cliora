@@ -734,7 +734,7 @@ fn resolve_remote_resume(
         return Err("此远程环境没有可用的原生会话读取方式".into());
     }
     let verify = format!("{}; cliora_probe; printf '%s\\n' \"$?\"", remote_mux_probe(&origin.remote_session_id));
-    let probe = crate::remote::run_command(target, &verify).map_err(|error| error.to_string())?;
+    let probe = crate::remote::exec_owned_shell(target, &verify, Some("sh")).map_err(|error| error.to_string())?;
     match probe.stdout.trim() {
         "0" => return Err("原远程进程仍在运行，请重新连接".into()),
         "1" => {}
@@ -877,13 +877,13 @@ fn remote_launch_plan(
             return Err(LaunchPlanError::new(LaunchStage::Tool, "Windows SSH 会话已断开，请启动新的会话".into()));
         }
         crate::remote::twiglane_review::windows_launch_command(
-            &session_directory, adapter.command(), &launch_args, &session,
+            &session_directory, adapter.remote_command(crate::adapters::RemoteOs::Windows), &launch_args, &session,
             adapter.remote_launch_environment(request.mode),
         ).map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message.into()))?
     } else if recover && !resume {
         remote_reattach_command(&session)
     } else {
-        remote_persistent_command(&session_directory, adapter.command(), &launch_args, &session, adapter.remote_launch_environment(session_mode))
+        remote_persistent_command(&session_directory, adapter.remote_command(crate::adapters::RemoteOs::Linux), &launch_args, &session, adapter.remote_launch_environment(session_mode))
     };
     let mut remote_end_args = args.clone();
     remote_end_args[0] = "-T".into();
@@ -932,8 +932,11 @@ fn remote_acp_plan(
     let capability = adapter.acp();
     let entry = capability.entry.filter(|_| capability.state != "unsupported").ok_or_else(|| issue(capability.reason.into()))?;
     if entry.version_range.is_some() {
-        let result = adapter.remote_probe(target).map_err(issue)?;
-        let version = crate::native::adapter::version_from_output(adapter, Path::new(adapter.command()), &result.stdout);
+        // R6: ACP launch stays independent of the non-terminal remote agent.
+        let executable = adapter.remote_command(crate::adapters::RemoteOs::Linux);
+        let result = crate::remote::run_acp_version_probe(target, executable)
+            .map_err(|error| issue(error.to_string()))?;
+        let version = crate::native::adapter::version_from_output(adapter, Path::new(executable), &result.stdout);
         let checked = adapter.acp_for_version(version.as_deref());
         if checked.state == "unsupported" { return Err(issue(checked.reason.into())); }
     }

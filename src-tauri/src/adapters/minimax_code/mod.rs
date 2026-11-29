@@ -491,15 +491,25 @@ impl CliAdapter for MiniMaxCode {
     fn install_command(&self) -> Option<String> {
         self.native_install_command()
     }
-    fn native_install_command(&self) -> Option<String> {
+    fn remote_extra_path_dirs(&self, os: super::RemoteOs) -> Vec<String> {
+        if os.is_windows() {
+            vec!["$HOME/.minimax-code".into()]
+        } else {
+            vec!["$HOME/.minimax-code/bin".into()]
+        }
+    }
+    fn remote_native_install_command_for(&self, os: super::RemoteOs) -> Option<String> {
         Some(
-            if cfg!(windows) {
+            if os.is_windows() {
                 "irm https://filecdn.minimax.chat/public/install.ps1 | iex"
             } else {
                 "curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash"
             }
             .into(),
         )
+    }
+    fn native_install_command(&self) -> Option<String> {
+        self.remote_native_install_command_for(super::RemoteOs::current())
     }
     fn upgrade_command(&self, source: &str) -> Option<String> {
         match source {

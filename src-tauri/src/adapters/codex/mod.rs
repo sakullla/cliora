@@ -687,15 +687,18 @@ impl CliAdapter for Codex {
     fn install_command(&self) -> Option<String> {
         self.native_install_command()
     }
-    fn native_install_command(&self) -> Option<String> {
+    fn remote_native_install_command_for(&self, os: super::RemoteOs) -> Option<String> {
         Some(
-            if cfg!(windows) {
+            if os.is_windows() {
                 "irm https://chatgpt.com/codex/install.ps1 | iex"
             } else {
                 "curl -fsSL https://chatgpt.com/codex/install.sh | sh"
             }
             .into(),
         )
+    }
+    fn native_install_command(&self) -> Option<String> {
+        self.remote_native_install_command_for(super::RemoteOs::current())
     }
     fn upgrade_command(&self, source: &str) -> Option<String> {
         match source {

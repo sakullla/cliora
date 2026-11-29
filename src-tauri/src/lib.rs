@@ -532,6 +532,8 @@ pub fn run() {
             commands::test_remote_target,
             commands::probe_remote_cli,
             commands::probe_remote_clis,
+            commands::list_local_remote_agents,
+            commands::import_local_remote_agent,
             commands::get_remote_write_snapshot,
             commands::list_remote_write_receipts,
             commands::inspect_remote_write,
@@ -617,6 +619,7 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         }
         acp::shutdown();
         session_host::shutdown();
+        remote::agent_pool::shutdown_all();
     }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen {

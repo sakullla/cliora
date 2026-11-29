@@ -28,9 +28,20 @@ pub(crate) fn remote_rule_file(global: Option<&str>, project: Option<&str>, scop
 
 pub(crate) fn safe_rule_relative(value: &str) -> bool {
     !value.is_empty()
+        && value.len() <= 512
         && !value.starts_with('/')
-        && value.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
-        && value.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '/' | '.' | '-' | '_'))
+        && !value.ends_with('/')
+        && !value.contains('\\')
+        && value.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && !part.starts_with(' ')
+                && !part.ends_with(' ')
+                && part
+                    .chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_' | ' '))
+        })
 }
 
 fn remote_rule_relative_from_rule_path<T: CliAdapter + ?Sized>(adapter: &T, scope: Scope) -> Option<String> {
@@ -53,21 +64,81 @@ fn remote_rule_relative_from_rule_path<T: CliAdapter + ?Sized>(adapter: &T, scop
     safe_rule_relative(rest).then(|| rest.to_owned())
 }
 
-/// Adapter install declarations are authored for the local OS. A Cliora
-/// process running on Windows can therefore receive a PowerShell installer
-/// even when the selected SSH host is Linux/macOS. Translate the common
-/// official `install.ps1` form to its POSIX counterpart before sending it
-/// over SSH; all other adapter-owned commands remain unchanged.
-fn portable_remote_install_command(command: &str) -> String {
-    let trimmed = command.trim();
-    if let Some(rest) = trimmed.strip_prefix("irm ") {
-        if let Some((url, suffix)) = rest.split_once(" | iex") {
-            if url.starts_with("http://") || url.starts_with("https://") {
-                return format!("curl -fsSL {} | bash{}", url.replace(".ps1", ".sh"), suffix);
-            }
+/// Target operating system of a remote SSH host, reported by the persistent
+/// remote agent handshake. Adapters declare OS-specific commands, paths,
+/// and installers against this enum rather than the local desktop `cfg!()`.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RemoteOs {
+    #[default]
+    Linux,
+    #[serde(rename = "macos")]
+    MacOs,
+    Windows,
+}
+
+impl RemoteOs {
+    pub fn current() -> Self {
+        if cfg!(windows) {
+            Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
+        } else {
+            Self::Linux
         }
     }
-    trimmed.to_owned()
+
+    pub fn from_agent_os(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "windows" => Self::Windows,
+            "macos" | "darwin" => Self::MacOs,
+            _ => Self::Linux,
+        }
+    }
+
+    pub fn is_windows(self) -> bool {
+        matches!(self, Self::Windows)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::MacOs => "macos",
+            Self::Windows => "windows",
+        }
+    }
+
+    pub fn path_sep(self) -> char {
+        if self.is_windows() { '\\' } else { '/' }
+    }
+}
+
+/// Logical root anchor on a remote host resolved by the remote agent from real
+/// environment variables (`HOME`/`USERPROFILE`, `APPDATA`, `LOCALAPPDATA`,
+/// `ProgramData`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemotePathAnchor {
+    #[default]
+    Home,
+    AppData,
+    LocalAppData,
+    ProgramData,
+}
+
+impl RemotePathAnchor {
+    pub const fn prefix(self) -> &'static str {
+        match self {
+            Self::Home => "$HOME",
+            Self::AppData => "$APPDATA",
+            Self::LocalAppData => "$LOCALAPPDATA",
+            Self::ProgramData => "$PROGRAMDATA",
+        }
+    }
+
+    pub fn join(self, relative: &str) -> String {
+        format!("{}/{relative}", self.prefix())
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -172,10 +243,20 @@ pub enum AcpInstaller { Npm, Pipx }
 
 impl AcpDependency {
     pub fn install_command(&self, remote: bool) -> Option<String> {
+        self.install_command_for(remote, RemoteOs::Linux)
+    }
+
+    pub fn install_command_for(&self, remote: bool, os: RemoteOs) -> Option<String> {
         match self.installer? {
             AcpInstaller::Npm => {
                 // The local maintenance runner starts in the user's home directory.
-                let prefix = if remote { "\"$HOME/.cliora/acp\"" } else { ".cliora/acp" };
+                let prefix = if !remote {
+                    ".cliora/acp"
+                } else if os.is_windows() {
+                    "\"$env:USERPROFILE\\.cliora\\acp\""
+                } else {
+                    "\"$HOME/.cliora/acp\""
+                };
                 Some(format!("npm install -g --prefix {prefix} {} --no-audit --no-fund", self.name))
             }
             AcpInstaller::Pipx => Some(format!("pipx install {}", self.name)),
@@ -1066,7 +1147,7 @@ pub(crate) fn npm_uninstall_command_for(package: &str) -> Option<String> {
     (!package.is_empty()).then(|| format!("npm uninstall -g {package}"))
 }
 
-fn remote_command(executable: &str, args: &[&str]) -> String {
+fn format_remote_command(executable: &str, args: &[&str]) -> String {
     let mut command = crate::remote::quote_command_arg(executable);
     for arg in args {
         command.push(' ');
@@ -1078,9 +1159,31 @@ fn remote_command(executable: &str, args: &[&str]) -> String {
 pub type ProgramResumeParser = fn(&[String]) -> Option<String>;
 
 pub trait CliAdapter: Sync {
+    /// Executable name for a remote target OS. Defaults to `self.command()`,
+    /// overridden by adapters whose executable differs between Windows and
+    /// POSIX (e.g. `cmdc` vs `cmd`) so desktop `cfg!(windows)` never leaks.
+    fn remote_command(&self, os: RemoteOs) -> &str {
+        let _ = os;
+        self.command()
+    }
+
+    /// Version identity check parameterized by remote OS so probing a Linux
+    /// remote host from a Windows desktop uses the remote OS rules.
+    fn remote_version_identity(&self, os: RemoteOs, basename: &str, output: &str) -> bool {
+        let _ = os;
+        self.version_identity(basename, output)
+    }
+
+    /// Extra binary search directories (using `$HOME`/`$APPDATA`/`$LOCALAPPDATA`)
+    /// consulted by remote `cli.probe_batch` for the given target OS.
+    fn remote_extra_path_dirs(&self, os: RemoteOs) -> Vec<String> {
+        let _ = os;
+        Vec::new()
+    }
+
     /// Dispatches one adapter-owned, read-only remote command through the
-    /// shared OpenSSH transport. Capability checks happen before transport
-    /// launch, so unsupported ports never create a remote connection.
+    /// persistent remote agent (`cli.exec_owned`). Capability checks happen
+    /// before transport launch, so unsupported ports never open a connection.
     fn dispatch_remote(
         &self,
         target: &RemoteTarget,
@@ -1099,12 +1202,12 @@ pub trait CliAdapter: Sync {
         if facet.state != "supported" {
             return Err(format!("远程{}不可用：{}", capability.label(), facet.reason));
         }
-        let command = crate::remote::with_remote_user_path(&remote_command(self.command(), args));
-        crate::remote::run_command(target, &command).map_err(|error| error.to_string())
+        let os = crate::remote::target_os(target).map_err(|error| error.to_string())?;
+        crate::remote::exec_owned_program(target, self.remote_command(os), args)
+            .map_err(|error| error.to_string())
     }
 
-    /// Adapter-owned executable probe. The shared transport only carries the
-    /// command; the adapter owns the executable and probe arguments.
+    /// Adapter-owned executable probe over the persistent remote agent.
     fn remote_probe(&self, target: &RemoteTarget) -> Result<RemoteCommandResult, String> {
         self.dispatch_remote(target, RemoteCapability::Probe, &["--version"])
     }
@@ -1118,27 +1221,99 @@ pub trait CliAdapter: Sync {
         if capabilities.probe.state != "supported" {
             return Err(format!("远程探测不可用：{}", capabilities.probe.reason));
         }
-        crate::remote::run_command(target, &crate::remote::with_remote_user_path(command)).map_err(|error| error.to_string())
+        let os = crate::remote::target_os(target).map_err(|error| error.to_string())?;
+        self.dispatch_remote_owned_command_for_os(target, os, command)
+    }
+
+    fn dispatch_remote_owned_command_for_os(
+        &self,
+        target: &RemoteTarget,
+        os: RemoteOs,
+        command: &str,
+    ) -> Result<RemoteCommandResult, String> {
+        let capabilities = self.remote_capabilities();
+        if capabilities.probe.state != "supported" {
+            return Err(format!("远程探测不可用：{}", capabilities.probe.reason));
+        }
+        let shell = if os.is_windows() { Some("powershell") } else { Some("sh") };
+        crate::remote::exec_owned_shell(target, command, shell)
+            .map_err(|error| error.to_string())
+    }
+
+    fn remote_native_install_command_for(&self, os: RemoteOs) -> Option<String> {
+        let _ = os;
+        None
+    }
+
+    fn remote_install_command_for(&self, os: RemoteOs) -> Option<String> {
+        self.remote_native_install_command_for(os)
+            .or_else(|| self.install_command())
+    }
+
+    fn remote_upgrade_command_for(&self, source: &str, os: RemoteOs) -> Option<String> {
+        if source == "native" {
+            if let Some(cmd) = self.upgrade_command(source) {
+                if !cmd.trim_start().starts_with("irm ")
+                    && !cmd.trim_start().starts_with("curl ")
+                {
+                    return Some(cmd);
+                }
+            }
+            return self.remote_native_install_command_for(os);
+        }
+        self.upgrade_command(source)
+    }
+
+    fn remote_uninstall_command_for(&self, os: RemoteOs) -> Option<String> {
+        let _ = os;
+        self.uninstall_command()
     }
 
     fn remote_install(&self, target: &RemoteTarget) -> Result<RemoteCommandResult, String> {
+        if self.remote_install_command_for(RemoteOs::Linux).is_none()
+            && self.remote_install_command_for(RemoteOs::MacOs).is_none()
+            && self.remote_install_command_for(RemoteOs::Windows).is_none()
+        {
+            return Err("此 CLI 未声明远程安装命令".to_owned());
+        }
+        let os = crate::remote::target_os(target).map_err(|error| error.to_string())?;
         let command = self
-            .install_command()
-            .map(|command| portable_remote_install_command(&command))
-            .ok_or_else(|| "此 CLI 未声明远程安装命令".to_owned())?;
-        self.dispatch_remote_owned_command(target, &format!("{}; {command}", crate::remote::LINUX_TMUX_INSTALL))
+            .remote_install_command_for(os)
+            .ok_or_else(|| "此 CLI 未声明适用于当前远程系统的安装命令".to_owned())?;
+        let full = if os == RemoteOs::Linux {
+            format!("{}; {command}", crate::remote::LINUX_TMUX_INSTALL)
+        } else {
+            command
+        };
+        self.dispatch_remote_owned_command_for_os(target, os, &full)
     }
 
     fn remote_upgrade(&self, target: &RemoteTarget, source: &str) -> Result<RemoteCommandResult, String> {
-        let command = self.upgrade_command(source).ok_or_else(|| "此 CLI 未声明远程升级命令".to_owned())?;
-        self.dispatch_remote_owned_command(target, &command)
+        if self.remote_upgrade_command_for(source, RemoteOs::Linux).is_none()
+            && self.remote_upgrade_command_for(source, RemoteOs::MacOs).is_none()
+            && self.remote_upgrade_command_for(source, RemoteOs::Windows).is_none()
+        {
+            return Err("此 CLI 未声明远程升级命令".to_owned());
+        }
+        let os = crate::remote::target_os(target).map_err(|error| error.to_string())?;
+        let command = self
+            .remote_upgrade_command_for(source, os)
+            .ok_or_else(|| "此 CLI 未声明适用于当前远程系统的升级命令".to_owned())?;
+        self.dispatch_remote_owned_command_for_os(target, os, &command)
     }
 
     fn remote_uninstall(&self, target: &RemoteTarget) -> Result<RemoteCommandResult, String> {
+        if self.remote_uninstall_command_for(RemoteOs::Linux).is_none()
+            && self.remote_uninstall_command_for(RemoteOs::MacOs).is_none()
+            && self.remote_uninstall_command_for(RemoteOs::Windows).is_none()
+        {
+            return Err("此 CLI 未声明远程卸载命令".to_owned());
+        }
+        let os = crate::remote::target_os(target).map_err(|error| error.to_string())?;
         let command = self
-            .uninstall_command()
-            .ok_or_else(|| "此 CLI 未声明远程卸载命令".to_owned())?;
-        self.dispatch_remote_owned_command(target, &command)
+            .remote_uninstall_command_for(os)
+            .ok_or_else(|| "此 CLI 未声明适用于当前远程系统的卸载命令".to_owned())?;
+        self.dispatch_remote_owned_command_for_os(target, os, &command)
     }
 
     /// Capability-specific declarations are opt-in. A local port alone does
@@ -1176,7 +1351,7 @@ pub trait CliAdapter: Sync {
         if facet.state != "supported" {
             return Err(format!("远程{}不可用：{}", capability.label(), facet.reason));
         }
-        Ok(remote_command(self.command(), args))
+        Ok(format_remote_command(self.remote_command(RemoteOs::Linux), args))
     }
 
     fn remote_configuration_command(&self, args: &[&str]) -> Result<String, String> {
@@ -1219,7 +1394,8 @@ pub trait CliAdapter: Sync {
         if facet.state != "supported" {
             return Err(format!("远程{}不可用：{}", capability.label(), facet.reason));
         }
-        crate::remote::run_command(target, &command).map_err(|error| error.to_string())
+        crate::remote::exec_owned_shell(target, &command, None)
+            .map_err(|error| error.to_string())
     }
 
     fn remote_operation(
@@ -1828,8 +2004,24 @@ pub trait CliAdapter: Sync {
         super::remote_resources::render(layout, text, value)
     }
     fn remote_resource_layout(&self) -> RemoteResourceLayout { RemoteResourceLayout::default() }
+    fn remote_resource_anchor_for(&self, os: RemoteOs) -> RemotePathAnchor {
+        let _ = os;
+        RemotePathAnchor::Home
+    }
+    fn remote_resource_layout_for(&self, os: RemoteOs) -> RemoteResourceLayout {
+        let _ = os;
+        self.remote_resource_layout()
+    }
     fn remote_native_documents(&self) -> &'static [RemoteNativeDocument] {
         &[]
+    }
+    fn remote_native_anchor_for(&self, os: RemoteOs) -> RemotePathAnchor {
+        let _ = os;
+        RemotePathAnchor::Home
+    }
+    fn remote_native_documents_for(&self, os: RemoteOs) -> &'static [RemoteNativeDocument] {
+        let _ = os;
+        self.remote_native_documents()
     }
     /// Version-specific launch arguments. The default ignores the version and
     /// keeps `launch_args`. Adapters override this when a verified major needs
@@ -1923,6 +2115,14 @@ pub trait CliAdapter: Sync {
     /// copy of this CLI's native history.
     fn remote_history_layout(&self) -> Option<RemoteHistoryLayout> {
         None
+    }
+    fn remote_history_layout_for(&self, os: RemoteOs) -> Option<RemoteHistoryLayout> {
+        let _ = os;
+        self.remote_history_layout()
+    }
+    fn remote_history_anchor_for(&self, os: RemoteOs) -> RemotePathAnchor {
+        let _ = os;
+        RemotePathAnchor::Home
     }
     /// Directory under the remote login home that holds this CLI's native history.
     fn native_history_relative(&self) -> Option<&'static str> {
@@ -2267,6 +2467,16 @@ pub trait CliAdapter: Sync {
             relative, read_only: false, detail: "远程主机目录",
         }]).unwrap_or_default()
     }
+    fn remote_skill_directories_for(&self, os: RemoteOs) -> Vec<RemoteSkillDirectory> {
+        let layout = self.remote_resource_layout_for(os);
+        if os == RemoteOs::Linux || layout.skill_root == self.remote_resource_layout().skill_root {
+            self.remote_skill_directories()
+        } else {
+            layout.skill_root.map(|relative| vec![RemoteSkillDirectory {
+                relative, read_only: false, detail: "远程主机目录",
+            }]).unwrap_or_default()
+        }
+    }
     /// Public MCP views omit literal secrets. Removing the entry keeps those
     /// values in the credential store until the next enable writes them back.
     fn mcp_redacts_secrets(&self) -> bool {
@@ -2280,6 +2490,16 @@ pub trait CliAdapter: Sync {
     /// directory. Local environment variables and Windows paths are not used.
     fn remote_rule_relative(&self, scope: Scope) -> Option<String> {
         remote_rule_relative_from_rule_path(self, scope)
+    }
+    fn remote_rule_relative_for(&self, scope: Scope, os: RemoteOs) -> Option<String> {
+        let _ = os;
+        self.remote_rule_relative(scope)
+    }
+    fn remote_rule_anchor_for(&self, scope: Scope, os: RemoteOs) -> RemotePathAnchor {
+        match scope {
+            Scope::Global => self.remote_resource_anchor_for(os),
+            Scope::Project => RemotePathAnchor::Home,
+        }
     }
     /// Project or user rules stored as many files instead of one document.
     fn uses_rule_catalog(&self, _scope: Scope) -> bool {
@@ -2671,21 +2891,50 @@ pub struct AdapterCatalog {
 
 #[cfg(test)]
 mod remote_install_command_tests {
-    use super::portable_remote_install_command;
+    use super::{CliAdapter, RemoteOs, RemotePathAnchor};
+    use crate::native::adapter::Scope;
 
     #[test]
-    fn translates_windows_official_installer_for_posix_hosts() {
+    fn remote_commands_and_installers_follow_remote_os_not_desktop_cfg() {
+        assert_eq!(crate::adapters::COMMAND_CODE.remote_command(RemoteOs::Linux), "cmd");
+        assert_eq!(crate::adapters::COMMAND_CODE.remote_command(RemoteOs::MacOs), "cmd");
+        assert_eq!(crate::adapters::COMMAND_CODE.remote_command(RemoteOs::Windows), "cmdc");
+
         assert_eq!(
-            portable_remote_install_command("irm https://x.ai/cli/install.ps1 | iex"),
-            "curl -fsSL https://x.ai/cli/install.sh | bash"
+            crate::adapters::GROK.remote_install_command_for(RemoteOs::Windows).as_deref(),
+            Some("irm https://x.ai/cli/install.ps1 | iex")
         );
-    }
-
-    #[test]
-    fn leaves_adapter_owned_posix_commands_unchanged() {
         assert_eq!(
-            portable_remote_install_command("curl -fsSL https://x.ai/cli/install.sh | bash"),
-            "curl -fsSL https://x.ai/cli/install.sh | bash"
+            crate::adapters::GROK.remote_install_command_for(RemoteOs::Linux).as_deref(),
+            Some("curl -fsSL https://x.ai/cli/install.sh | bash")
+        );
+        assert_eq!(
+            crate::adapters::KIRO.remote_install_command_for(RemoteOs::Linux).as_deref(),
+            Some("curl -fsSL https://cli.kiro.dev/install | bash")
+        );
+        assert_eq!(
+            crate::adapters::KIRO.remote_install_command_for(RemoteOs::Windows).as_deref(),
+            Some("irm https://cli.kiro.dev/install.ps1 | iex")
+        );
+        assert_eq!(
+            crate::adapters::qoder_cn::QODER_CN.remote_install_command_for(RemoteOs::Linux).as_deref(),
+            Some("curl -fsSL https://static.qoder.com.cn/qoder-cli-cn/install.sh | bash -s -- --force")
+        );
+        assert_eq!(
+            crate::adapters::CODEX.remote_install_command_for(RemoteOs::Linux).as_deref(),
+            Some("curl -fsSL https://chatgpt.com/codex/install.sh | sh")
+        );
+        assert_eq!(
+            crate::adapters::DEVIN.remote_resource_anchor_for(RemoteOs::Windows),
+            RemotePathAnchor::AppData
+        );
+        assert_eq!(
+            crate::adapters::DEVIN.remote_rule_relative_for(Scope::Global, RemoteOs::Windows).as_deref(),
+            Some("devin/AGENTS.md")
+        );
+        assert_eq!(
+            crate::adapters::DEVIN.remote_resource_anchor_for(RemoteOs::Linux),
+            RemotePathAnchor::Home
         );
     }
 }
@@ -2906,7 +3155,7 @@ mod association_facet_tests {
     #[test]
     fn remote_probe_command_is_owned_by_the_adapter() {
         let adapter = AssociationCli(AssociationCase::Declared);
-        assert_eq!(remote_command(adapter.command(), &["--version"]), "'association-fixture' '--version'");
+        assert_eq!(format_remote_command(adapter.remote_command(RemoteOs::Linux), &["--version"]), "'association-fixture' '--version'");
         assert_eq!(adapter.remote_capabilities().probe.state, "supported");
     }
 

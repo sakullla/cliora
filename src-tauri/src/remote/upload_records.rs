@@ -59,6 +59,7 @@ pub fn record(
         if !valid(&file.remote_path, 8192)
             || !valid(&file.local_name, 255)
             || file.local_name.contains('/')
+            || file.local_name.contains('\\')
         {
             return Err("上传记录路径无效".into());
         }

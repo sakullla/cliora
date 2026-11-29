@@ -440,6 +440,13 @@ impl CliAdapter for CodeBuddy {
     fn native_binary_directories(&self, home: &Path) -> Vec<PathBuf> {
         vec![home.join("AppData/Local/codebuddy/bin")]
     }
+    fn remote_extra_path_dirs(&self, os: super::RemoteOs) -> Vec<String> {
+        if os.is_windows() {
+            vec!["$LOCALAPPDATA/codebuddy/bin".into()]
+        } else {
+            Vec::new()
+        }
+    }
     fn recognizes_native_install_path(&self, path: &Path) -> bool {
         path.parent().is_some_and(|parent| parent.ends_with("codebuddy/bin"))
     }

@@ -959,24 +959,28 @@ pub fn host_scope_key(scope: Scope, project_path: Option<&str>) -> Result<String
     match scope {
         Scope::Global => Ok("global".into()),
         Scope::Project => {
-            let path = project_path.unwrap_or("").trim().trim_end_matches('/');
-            if !remote_project_path_ok(path) {
+            let raw = project_path.unwrap_or("").trim();
+            let normalized = if crate::remote::is_windows_drive_path(raw) {
+                let mut trimmed = raw.trim_end_matches(['\\', '/']).to_owned();
+                if trimmed.len() == 2 && trimmed.ends_with(':') {
+                    trimmed.push('\\');
+                }
+                trimmed
+            } else if raw == "/" {
+                "/".to_owned()
+            } else {
+                raw.trim_end_matches('/').to_owned()
+            };
+            if !remote_project_path_ok(&normalized) {
                 return Err("请选择项目目录".into());
             }
-            Ok(format!("project:{path}"))
+            Ok(format!("project:{normalized}"))
         }
     }
 }
 
 fn remote_project_path_ok(path: &str) -> bool {
-    if !path.starts_with('/') || path.contains('\\') || path.starts_with('~') || path.chars().any(|ch| ch.is_control()) {
-        return false;
-    }
-    let mut parts = path.split('/');
-    if parts.next() != Some("") {
-        return false;
-    }
-    parts.all(|part| !part.is_empty() && part != "." && part != "..")
+    crate::remote::valid_remote_project_path(path)
 }
 
 fn split_host_scope(scope_key: &str) -> (Scope, Option<String>) {

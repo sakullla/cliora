@@ -98,6 +98,9 @@ impl CliAdapter for CommandCode {
             "cmd"
         }
     }
+    fn remote_command(&self, os: super::RemoteOs) -> &str {
+        if os.is_windows() { "cmdc" } else { "cmd" }
+    }
     /// ACP 入口：官方 `cmd acp`。Windows 上 `cmd.exe` 就在 PATH 里，所以入口
     /// 使用 `cmdc` 别名，并拒绝任何落在系统目录下的同名候选。
     fn acp(&self) -> super::AcpCapability {
@@ -133,8 +136,11 @@ impl CliAdapter for CommandCode {
     /// binary name is the only identity signal; the Windows `cmd.exe`
     /// collision stays out of scope.
     fn version_identity(&self, basename: &str, output: &str) -> bool {
+        self.remote_version_identity(super::RemoteOs::current(), basename, output)
+    }
+    fn remote_version_identity(&self, os: super::RemoteOs, basename: &str, output: &str) -> bool {
         let name = basename == "cmdc" || basename.starts_with("cmdc-")
-            || (!cfg!(windows) && basename == "cmd");
+            || (!os.is_windows() && basename == "cmd");
         name && (output.contains("cmdc")
             || semver::Version::parse(output.trim().trim_start_matches('v')).is_ok())
     }

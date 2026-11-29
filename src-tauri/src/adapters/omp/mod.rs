@@ -474,6 +474,10 @@ impl CliAdapter for Omp {
         skills::rule_path(scope, home, project)
     }
 
+    fn remote_rule_relative(&self, scope: Scope) -> Option<String> {
+        crate::adapters::remote_rule_file(Some(".omp/agent/AGENTS.md"), Some(".omp/AGENTS.md"), scope)
+    }
+
     fn rule_support(&self) -> RuleSupport {
         skills::rule_support()
     }
@@ -598,6 +602,22 @@ impl CliAdapter for Omp {
     }
 
     fn install_command(&self) -> Option<String> {
+        lifecycle::install_command()
+    }
+
+    fn remote_extra_path_dirs(&self, os: crate::adapters::RemoteOs) -> Vec<String> {
+        if os.is_windows() {
+            vec!["$LOCALAPPDATA/omp".into()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn remote_native_install_command_for(&self, os: crate::adapters::RemoteOs) -> Option<String> {
+        lifecycle::native_install_command_for(os)
+    }
+
+    fn remote_install_command_for(&self, _os: crate::adapters::RemoteOs) -> Option<String> {
         lifecycle::install_command()
     }
 

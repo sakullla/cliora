@@ -105,6 +105,47 @@ impl CliAdapter for Devin {
     fn remote_resource_layout(&self) -> super::RemoteResourceLayout {
         super::RemoteResourceLayout { mcp: Some(super::RemoteMcpLayout { relative: ".devin/mcp_config.json", format: "json", table: "mcpServers", nested: false }), skill_root: Some(".config/devin/skills"), agent_root: Some(".devin/agents"), agent_extension: Some("md") }
     }
+    fn remote_resource_anchor_for(&self, os: super::RemoteOs) -> super::RemotePathAnchor {
+        if os.is_windows() {
+            super::RemotePathAnchor::AppData
+        } else {
+            super::RemotePathAnchor::Home
+        }
+    }
+    fn remote_resource_layout_for(&self, os: super::RemoteOs) -> super::RemoteResourceLayout {
+        match os {
+            super::RemoteOs::Windows => super::RemoteResourceLayout {
+                mcp: Some(super::RemoteMcpLayout {
+                    relative: "devin/mcp_config.json",
+                    format: "json",
+                    table: "mcpServers",
+                    nested: false,
+                }),
+                skill_root: Some("devin/skills"),
+                agent_root: Some("devin/agents"),
+                agent_extension: Some("md"),
+            },
+            super::RemoteOs::MacOs => super::RemoteResourceLayout {
+                mcp: Some(super::RemoteMcpLayout {
+                    relative: "Library/Application Support/devin/mcp_config.json",
+                    format: "json",
+                    table: "mcpServers",
+                    nested: false,
+                }),
+                skill_root: Some("Library/Application Support/devin/skills"),
+                agent_root: Some("Library/Application Support/devin/agents"),
+                agent_extension: Some("md"),
+            },
+            super::RemoteOs::Linux => self.remote_resource_layout(),
+        }
+    }
+    fn remote_extra_path_dirs(&self, os: super::RemoteOs) -> Vec<String> {
+        if os.is_windows() {
+            vec!["$LOCALAPPDATA/devin/cli/bin".into()]
+        } else {
+            Vec::new()
+        }
+    }
 
     fn memory(&self) -> Option<&dyn super::memory::MemoryAdapter> {
         Some(self)
@@ -391,8 +432,15 @@ impl CliAdapter for Devin {
         })
     }
     fn remote_rule_relative(&self, scope: Scope) -> Option<String> {
-        // The Windows config dir is AppData; a remote host uses the POSIX layout.
+        // Default POSIX remote layout.
         crate::adapters::remote_rule_file(Some(".config/devin/AGENTS.md"), Some("AGENTS.md"), scope)
+    }
+    fn remote_rule_relative_for(&self, scope: Scope, os: super::RemoteOs) -> Option<String> {
+        match (scope, os) {
+            (Scope::Global, super::RemoteOs::Windows) => Some("devin/AGENTS.md".into()),
+            (Scope::Global, super::RemoteOs::MacOs) => Some("Library/Application Support/devin/AGENTS.md".into()),
+            _ => self.remote_rule_relative(scope),
+        }
     }
     fn history_sources(
         &self,
@@ -446,15 +494,18 @@ impl CliAdapter for Devin {
     fn install_command(&self) -> Option<String> {
         self.native_install_command()
     }
-    fn native_install_command(&self) -> Option<String> {
+    fn remote_native_install_command_for(&self, os: super::RemoteOs) -> Option<String> {
         Some(
-            if cfg!(windows) {
+            if os.is_windows() {
                 "irm https://cli.devin.ai/install.ps1 | iex"
             } else {
                 "curl -fsSL https://cli.devin.ai/install.sh | bash"
             }
             .into(),
         )
+    }
+    fn native_install_command(&self) -> Option<String> {
+        self.remote_native_install_command_for(super::RemoteOs::current())
     }
     fn upgrade_command(&self, source: &str) -> Option<String> {
         (source == "native").then(|| self.native_install_command()).flatten()
