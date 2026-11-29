@@ -65,6 +65,15 @@ impl Frame {
     pub fn json<T: Serialize>(kind: FrameKind, req_id: u64, value: &T) -> io::Result<Self> {
         let payload = serde_json::to_vec(value)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        if payload.len() > MAX_FRAME_PAYLOAD {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "JSON frame payload exceeds limit ({} > {MAX_FRAME_PAYLOAD})",
+                    payload.len()
+                ),
+            ));
+        }
         Ok(Self {
             kind,
             req_id,

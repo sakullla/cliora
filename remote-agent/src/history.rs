@@ -40,7 +40,7 @@ pub const MAX_FILES: usize = 4096;
 pub const MAX_INDEX_ROWS: usize = 20_000;
 pub const MAX_TABLE_ROWS: usize = 250_000;
 pub const JSONL_HEAD_CAP: usize = 256 * 1024;
-const MAX_COMPRESSED_ARCHIVE: usize = MAX_FRAME_PAYLOAD - 64 * 1024;
+const MAX_COMPRESSED_ARCHIVE: usize = MAX_FRAME_PAYLOAD - 512 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -931,6 +931,7 @@ fn quote_ident(name: &str) -> String {
 }
 
 fn sqlite_readonly_uri(path: &Path) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
     let raw = path.to_string_lossy().replace('\\', "/");
     let mut encoded = String::with_capacity(raw.len() + 16);
     if raw.starts_with('/') {
@@ -938,12 +939,13 @@ fn sqlite_readonly_uri(path: &Path) -> String {
     } else {
         encoded.push_str("file:///");
     }
-    for byte in raw.as_bytes() {
-        match *byte {
-            b'?' => encoded.push_str("%3F"),
-            b'#' => encoded.push_str("%23"),
-            b'%' => encoded.push_str("%25"),
-            b' ' => encoded.push_str("%20"),
+    for &byte in raw.as_bytes() {
+        match byte {
+            b'?' | b'#' | b'%' | b' ' | 0x00..=0x1F | 0x7F..=0xFF => {
+                encoded.push('%');
+                encoded.push(HEX[(byte >> 4) as usize] as char);
+                encoded.push(HEX[(byte & 0x0F) as usize] as char);
+            }
             other => encoded.push(other as char),
         }
     }
@@ -2048,5 +2050,61 @@ mod tests {
         };
         let err = export_history(&env, &layout, "", &CancelToken::new()).unwrap_err();
         assert!(err.message.contains("symbolic link"));
+    }
+
+    #[test]
+    fn sqlite_readonly_uri_percent_encodes_non_ascii_utf8_and_exports_wal_db() {
+        let uri = sqlite_readonly_uri(Path::new("/home/用户/测试 #1?%/opencode.db"));
+        assert_eq!(
+            uri,
+            "file:///home/%E7%94%A8%E6%88%B7/%E6%B5%8B%E8%AF%95%20%231%3F%25/opencode.db?mode=ro"
+        );
+        let win_uri = sqlite_readonly_uri(Path::new("C:\\Users\\张三\\AppData\\opencode.db"));
+        assert_eq!(
+            win_uri,
+            "file:///C:/Users/%E5%BC%A0%E4%B8%89/AppData/opencode.db?mode=ro"
+        );
+
+        let outer = tempfile::tempdir().unwrap();
+        let home = outer.path().join("用户目录 #1");
+        let root = home.join(".local/share/opencode");
+        fs::create_dir_all(&root).unwrap();
+        let db = Connection::open(root.join("opencode.db")).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL;
+             CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, time_updated INTEGER);
+             INSERT INTO session_v2 VALUES ('s-utf8', '中文会话', 42);",
+        )
+        .unwrap();
+
+        let env = HostEnv::with_home(home);
+        let layout = HistoryLayoutSpec {
+            anchor: PathAnchor::Home,
+            relative: ".local/share/opencode".into(),
+            fallbacks: vec![],
+            pinned: vec![],
+            sessions: vec!["opencode.db".into()],
+            companion: None,
+            order: HistoryOrder::MtimeDesc,
+            sqlite: Some(HistorySqliteSpec {
+                index: "opencode.db".into(),
+                tables: vec![HistoryTableSpec {
+                    name: "session_v2".into(),
+                    query: "SELECT id, title, time_updated FROM session_v2 ORDER BY time_updated DESC LIMIT :limit".into(),
+                    required_columns: vec!["id".into(), "title".into()],
+                    id: Some("id".into()),
+                    link: None,
+                }],
+                files: vec![],
+                file_tables: vec![],
+            }),
+            catalogs: vec![],
+        };
+        let resp = export_history(&env, &layout, "", &CancelToken::new()).unwrap();
+        let meta: HistoryExportResult = serde_json::from_value(resp.meta).unwrap();
+        assert_eq!(meta.status, "exported");
+        assert!(meta.unread.is_empty());
+        let entries = decode_gzip_entries(&resp.binary);
+        assert!(entries.contains_key(".local/share/opencode/opencode.db"));
     }
 }

@@ -24,7 +24,8 @@ pub const MAX_PROBE_TIMEOUT_MS: u64 = 30_000;
 pub const DEFAULT_EXEC_TIMEOUT_MS: u64 = 60_000;
 pub const MAX_EXEC_TIMEOUT_MS: u64 = 600_000;
 pub const DEFAULT_EXEC_MAX_OUTPUT: usize = 2 * 1024 * 1024;
-pub const HARD_EXEC_MAX_OUTPUT: usize = 16 * 1024 * 1024;
+/// Per-stream cap; combined stdout + stderr (<= 30 MiB) always fits inside `MAX_FRAME_PAYLOAD` (32 MiB).
+pub const HARD_EXEC_MAX_OUTPUT: usize = 15 * 1024 * 1024;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,9 +99,26 @@ fn default_true() -> bool {
 #[serde(rename_all = "camelCase")]
 pub struct ExecOwnedResult {
     pub exit_code: i32,
-    pub stdout: String,
-    pub stderr: String,
+    pub stdout_len: usize,
+    pub stderr_len: usize,
     pub timed_out: bool,
+}
+
+impl ExecOwnedResult {
+    /// Splits the raw binary payload returned by `cli.exec_owned` into `(stdout, stderr)`.
+    pub fn split_output<'a>(&self, binary: &'a [u8]) -> Result<(&'a [u8], &'a [u8]), RpcError> {
+        let end = self
+            .stdout_len
+            .checked_add(self.stderr_len)
+            .ok_or_else(|| RpcError::new("invalid_response", "exec output length overflow"))?;
+        if end > binary.len() {
+            return Err(RpcError::new(
+                "invalid_response",
+                "exec output lengths exceed binary payload",
+            ));
+        }
+        Ok((&binary[..self.stdout_len], &binary[self.stdout_len..end]))
+    }
 }
 
 pub fn handle_probe_batch(
@@ -259,12 +277,20 @@ pub fn handle_exec_owned(
 
     let stdin_bytes = params.stdin.map(|s| s.into_bytes());
     let output = run_owned_process(&mut command, stdin_bytes, timeout, max_output, cancel)?;
-    RpcResponse::json(ExecOwnedResult {
-        exit_code: output.exit_code,
-        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        timed_out: output.timed_out,
-    })
+    let stdout_len = output.stdout.len();
+    let stderr_len = output.stderr.len();
+    let mut combined = Vec::with_capacity(stdout_len + stderr_len);
+    combined.extend_from_slice(&output.stdout);
+    combined.extend_from_slice(&output.stderr);
+    RpcResponse::with_binary(
+        ExecOwnedResult {
+            exit_code: output.exit_code,
+            stdout_len,
+            stderr_len,
+            timed_out: output.timed_out,
+        },
+        combined,
+    )
 }
 
 fn build_shell_command(
@@ -518,7 +544,7 @@ fn run_owned_process(
     })?;
 
     #[cfg(windows)]
-    let job = WindowsJobGuard::attach(&child);
+    let mut job = WindowsJobGuard::attach(&child);
 
     let stdin_pipe = child.stdin.take();
     let stdout_pipe = child.stdout.take();
@@ -541,7 +567,7 @@ fn run_owned_process(
         if cancel.is_cancelled() {
             terminate_process_tree(&mut child);
             #[cfg(windows)]
-            drop(job);
+            drop(job.take());
             if let Some(t) = stdin_task {
                 let _ = t.join();
             }
@@ -556,7 +582,7 @@ fn run_owned_process(
                     timed_out = true;
                     terminate_process_tree(&mut child);
                     #[cfg(windows)]
-                    drop(job);
+                    drop(job.take());
                     break 124;
                 }
                 std::thread::sleep(Duration::from_millis(15));
@@ -564,7 +590,7 @@ fn run_owned_process(
             Err(error) => {
                 terminate_process_tree(&mut child);
                 #[cfg(windows)]
-                drop(job);
+                drop(job.take());
                 if let Some(t) = stdin_task {
                     let _ = t.join();
                 }
@@ -582,7 +608,7 @@ fn run_owned_process(
     #[cfg(unix)]
     kill_process_group(child.id());
     #[cfg(windows)]
-    drop(job);
+    drop(job.take());
 
     if let Some(t) = stdin_task {
         let _ = t.join();
@@ -647,6 +673,7 @@ struct WindowsJobGuard {
 impl WindowsJobGuard {
     fn attach(child: &Child) -> Option<Self> {
         use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
             SetInformationJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
@@ -658,14 +685,21 @@ impl WindowsJobGuard {
         }
         let mut info: JOBOBJECT_EXTENDED_LIMIT_INFORMATION = unsafe { std::mem::zeroed() };
         info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        unsafe {
-            SetInformationJobObject(
+        let ok = unsafe {
+            let configured = SetInformationJobObject(
                 handle,
                 JobObjectExtendedLimitInformation,
                 std::ptr::addr_of!(info).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             );
-            AssignProcessToJobObject(handle, child.as_raw_handle());
+            let assigned = AssignProcessToJobObject(handle, child.as_raw_handle());
+            configured != 0 && assigned != 0
+        };
+        if !ok {
+            unsafe {
+                CloseHandle(handle);
+            }
+            return None;
         }
         Some(Self { handle })
     }

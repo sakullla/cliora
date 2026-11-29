@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -14,12 +14,13 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::paths::{is_symlink_or_reparse, path_is_symlink_or_reparse, HostEnv};
-use crate::protocol::{RpcError, RpcResponse};
+use crate::protocol::{RpcError, RpcResponse, MAX_RPC_JSON_LEN};
 use crate::server::CancelToken;
 
 pub const MAX_TX_ITEMS: usize = 512;
 pub const MAX_TX_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_LIST_BYTES: usize = 4 * 1024 * 1024;
+/// Raw on-disk receipt bytes cap; serialized JSON is additionally checked against `MAX_RPC_JSON_LEN`.
+pub const MAX_LIST_BYTES: usize = 1024 * 1024;
 pub const MAX_SETTLED_RECEIPTS: usize = 32;
 pub const LOCK_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -189,7 +190,17 @@ pub fn handle_list_receipts(
         })?
     };
     let receipts = list_receipts(env, params.target_id.as_deref().unwrap_or(""))?;
-    RpcResponse::json(TxListResult { receipts })
+    let result = TxListResult { receipts };
+    let encoded_len = serde_json::to_vec(&result)
+        .map_err(|error| RpcError::new("internal", error.to_string()))?
+        .len();
+    if encoded_len > MAX_RPC_JSON_LEN {
+        return Err(RpcError::new(
+            "limit_exceeded",
+            "远程写入回执超出读取上限",
+        ));
+    }
+    RpcResponse::json(result)
 }
 
 pub fn handle_inspect(
@@ -237,7 +248,14 @@ pub fn fingerprint(path: &Path) -> Result<String, RpcError> {
     if is_symlink_or_reparse(&meta) || !meta.is_file() {
         return Ok("unsafe".to_owned());
     }
-    let mut file = File::open(path).map_err(|error| {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(path).map_err(|error| {
         RpcError::new(
             "tx_io_error",
             format!("Failed opening {} for hashing: {error}", path.display()),
@@ -501,11 +519,40 @@ fn require_settled(guard: &TxLockGuard) -> Result<(), RpcError> {
 fn archive_to_settled(guard: &TxLockGuard, id: &str) -> Result<(), RpcError> {
     let src = guard.active_dir.join(id);
     let dst = guard.settled_dir.join(id);
-    if !src.exists() {
-        return Ok(());
+    match fs::symlink_metadata(&src) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => {
+            return Err(RpcError::new(
+                "tx_io_error",
+                format!("Failed inspecting active transaction {id}: {error}"),
+            ));
+        }
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(RpcError::new(
+                    "permission",
+                    format!("Active transaction directory {id} is a symbolic link or invalid"),
+                ));
+            }
+        }
     }
-    if dst.exists() {
-        let _ = fs::remove_dir_all(&dst);
+    match fs::symlink_metadata(&dst) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(RpcError::new(
+                "tx_io_error",
+                format!("Failed inspecting settled transaction {id}: {error}"),
+            ));
+        }
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(RpcError::new(
+                    "permission",
+                    format!("Settled transaction directory {id} is a symbolic link or invalid"),
+                ));
+            }
+            let _ = fs::remove_dir_all(&dst);
+        }
     }
     fs::rename(&src, &dst).map_err(|error| {
         RpcError::new(
@@ -517,21 +564,49 @@ fn archive_to_settled(guard: &TxLockGuard, id: &str) -> Result<(), RpcError> {
     Ok(())
 }
 
-fn move_settled_to_active(guard: &TxLockGuard, id: &str) -> Result<PathBuf, RpcError> {
+fn move_settled_to_active(guard: &TxLockGuard, id: &str) -> Result<(PathBuf, bool), RpcError> {
     let active = guard.active_dir.join(id);
-    if active.exists() {
-        return Ok(active);
+    match fs::symlink_metadata(&active) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(RpcError::new(
+                    "permission",
+                    format!("Active transaction directory {id} is a symbolic link or invalid"),
+                ));
+            }
+            return Ok((active, false));
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(RpcError::new(
+                "tx_io_error",
+                format!("Failed inspecting active transaction {id}: {error}"),
+            ));
+        }
     }
     let settled = guard.settled_dir.join(id);
-    if settled.exists() {
-        fs::rename(&settled, &active).map_err(|error| {
-            RpcError::new(
-                "tx_io_error",
-                format!("Failed reactivating settled transaction {id}: {error}"),
-            )
-        })?;
+    match fs::symlink_metadata(&settled) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(RpcError::new(
+                    "permission",
+                    format!("Settled transaction directory {id} is a symbolic link or invalid"),
+                ));
+            }
+            fs::rename(&settled, &active).map_err(|error| {
+                RpcError::new(
+                    "tx_io_error",
+                    format!("Failed reactivating settled transaction {id}: {error}"),
+                )
+            })?;
+            Ok((active, true))
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok((active, false)),
+        Err(error) => Err(RpcError::new(
+            "tx_io_error",
+            format!("Failed inspecting settled transaction {id}: {error}"),
+        )),
     }
-    Ok(active)
 }
 
 fn prune_settled(settled_dir: &Path) {
@@ -628,7 +703,137 @@ pub fn parse_receipt(env: &HostEnv, target_id: &str, text: &str) -> Result<TxRec
     })
 }
 
+fn ensure_safe_tx_dir(tx_dir: &Path) -> Result<(), RpcError> {
+    let meta = fs::symlink_metadata(tx_dir).map_err(|error| {
+        RpcError::new(
+            "tx_journal_failed",
+            format!("Failed inspecting transaction directory: {error}"),
+        )
+    })?;
+    if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+        return Err(RpcError::new(
+            "permission",
+            format!("Transaction directory is a symbolic link or invalid: {}", tx_dir.display()),
+        ));
+    }
+    Ok(())
+}
+
+fn read_safe_receipt_file(receipt_path: &Path) -> Result<String, RpcError> {
+    let meta = fs::symlink_metadata(receipt_path).map_err(|error| {
+        RpcError::new("tx_io_error", format!("Failed inspecting receipt: {error}"))
+    })?;
+    if is_symlink_or_reparse(&meta) || !meta.is_file() {
+        return Err(RpcError::new(
+            "permission",
+            "Transaction receipt is a symbolic link or invalid",
+        ));
+    }
+    if meta.len() as usize > MAX_LIST_BYTES {
+        return Err(RpcError::new(
+            "limit_exceeded",
+            "远程写入回执超出读取上限",
+        ));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut file = options.open(receipt_path).map_err(|error| {
+        RpcError::new("tx_io_error", format!("Failed opening receipt: {error}"))
+    })?;
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    loop {
+        let read = file.read(&mut chunk).map_err(|error| {
+            RpcError::new("tx_io_error", format!("Failed reading receipt: {error}"))
+        })?;
+        if read == 0 {
+            break;
+        }
+        if buf.len().saturating_add(read) > MAX_LIST_BYTES {
+            return Err(RpcError::new(
+                "limit_exceeded",
+                "远程写入回执超出读取上限",
+            ));
+        }
+        buf.extend_from_slice(&chunk[..read]);
+    }
+    String::from_utf8(buf).map_err(|_| {
+        RpcError::new(
+            "invalid_receipt",
+            "远程写入回执编码无效；请保留备份并核查",
+        )
+    })
+}
+
+fn read_safe_tx_receipt(
+    env: &HostEnv,
+    tx_dir: &Path,
+    target_id: &str,
+) -> Result<Option<TxReceipt>, RpcError> {
+    match fs::symlink_metadata(tx_dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(RpcError::new(
+                "tx_io_error",
+                format!("Failed inspecting transaction directory: {error}"),
+            ));
+        }
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(RpcError::new(
+                    "permission",
+                    format!(
+                        "Transaction directory is a symbolic link or invalid: {}",
+                        tx_dir.display()
+                    ),
+                ));
+            }
+        }
+    }
+    let receipt_path = tx_dir.join("receipt");
+    match fs::symlink_metadata(&receipt_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(RpcError::new(
+                "tx_io_error",
+                format!("Failed inspecting receipt: {error}"),
+            ));
+        }
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                return Err(RpcError::new(
+                    "permission",
+                    "Transaction receipt is a symbolic link or invalid",
+                ));
+            }
+        }
+    }
+    let text = read_safe_receipt_file(&receipt_path)?;
+    let parsed = parse_receipt(env, target_id, &text)?;
+    Ok(Some(parsed))
+}
+
 fn persist_receipt(tx_dir: &Path, receipt: &TxReceipt, hooks: &FaultHooks) -> Result<(), RpcError> {
+    ensure_safe_tx_dir(tx_dir)?;
+    let next_path = tx_dir.join("receipt.next");
+    let final_path = tx_dir.join("receipt");
+    if path_is_symlink_or_reparse(&next_path).unwrap_or(true) {
+        return Err(RpcError::new(
+            "permission",
+            "Transaction receipt.next is a symbolic link",
+        ));
+    }
+    if path_is_symlink_or_reparse(&final_path).unwrap_or(true) {
+        return Err(RpcError::new(
+            "permission",
+            "Transaction receipt is a symbolic link",
+        ));
+    }
     #[cfg(test)]
     if hooks.fail_journal_write {
         return Err(RpcError::new(
@@ -638,14 +843,12 @@ fn persist_receipt(tx_dir: &Path, receipt: &TxReceipt, hooks: &FaultHooks) -> Re
     }
     let _ = hooks;
     let body = format_receipt(receipt);
-    let next_path = tx_dir.join("receipt.next");
-    let final_path = tx_dir.join("receipt");
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(&next_path).map_err(|error| {
         RpcError::new(
@@ -755,7 +958,7 @@ fn commit_with_hooks(
     }
 
     let tx_dir = guard.active_dir.join(&id);
-    if tx_dir.exists() {
+    if fs::symlink_metadata(&tx_dir).is_ok() {
         return Err(RpcError::new("tx_conflict", "Transaction ID already exists"));
     }
     fs::create_dir(&tx_dir).map_err(|error| {
@@ -1049,39 +1252,136 @@ fn restore_before(
 
 fn list_receipts(env: &HostEnv, target_id: &str) -> Result<Vec<TxReceipt>, RpcError> {
     let tx_root = env.cliora_root().join("transactions");
-    if !tx_root.exists() {
-        return Ok(Vec::new());
+    match fs::symlink_metadata(&tx_root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(RpcError::new(
+                "tx_io_error",
+                format!("Failed inspecting transactions directory: {error}"),
+            ));
+        }
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
+                return Err(RpcError::new(
+                    "permission",
+                    "Transactions directory is a symbolic link or invalid",
+                ));
+            }
+        }
     }
     let mut receipts = Vec::new();
     let mut total_bytes = 0usize;
 
-    let mut read_bucket = |dir: &Path, skip_buckets: bool| -> Result<Vec<(SystemTime, TxReceipt)>, RpcError> {
+    let mut read_bucket = |dir: &Path,
+                           skip_buckets: bool,
+                           strict_blocking: bool|
+     -> Result<Vec<(SystemTime, TxReceipt)>, RpcError> {
         let mut collected = Vec::new();
-        let Ok(entries) = fs::read_dir(dir) else {
-            return Ok(collected);
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(collected),
+            Err(error) => {
+                if strict_blocking {
+                    return Err(RpcError::new(
+                        "tx_io_error",
+                        format!("Failed reading transactions directory {}: {error}", dir.display()),
+                    ));
+                }
+                return Ok(collected);
+            }
         };
-        for entry in entries.flatten() {
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    if strict_blocking {
+                        return Err(RpcError::new(
+                            "tx_io_error",
+                            format!("Failed reading transaction entry: {error}"),
+                        ));
+                    }
+                    continue;
+                }
+            };
             let name = entry.file_name();
-            if skip_buckets && matches!(name.to_string_lossy().as_ref(), "active" | "settled" | "lock") {
+            let name_str = name.to_string_lossy();
+            if skip_buckets && matches!(name_str.as_ref(), "active" | "settled" | "lock") {
                 continue;
             }
-            let receipt_path = entry.path().join("receipt");
-            let Ok(meta) = fs::symlink_metadata(&receipt_path) else {
+            let entry_path = entry.path();
+            let dir_meta = match fs::symlink_metadata(&entry_path) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    if strict_blocking {
+                        return Err(RpcError::new(
+                            "invalid_receipt",
+                            format!("Unsettled transaction entry {name_str} is unreadable: {error}"),
+                        ));
+                    }
+                    continue;
+                }
+            };
+            if is_symlink_or_reparse(&dir_meta) || !dir_meta.is_dir() {
+                if strict_blocking {
+                    return Err(RpcError::new(
+                        "invalid_receipt",
+                        format!(
+                            "Unsettled transaction entry {name_str} is invalid or a symbolic link"
+                        ),
+                    ));
+                }
                 continue;
+            }
+            let receipt_path = entry_path.join("receipt");
+            let meta = match fs::symlink_metadata(&receipt_path) {
+                Ok(meta) => meta,
+                Err(error) => {
+                    if strict_blocking {
+                        return Err(RpcError::new(
+                            "invalid_receipt",
+                            format!(
+                                "Unsettled transaction receipt {name_str} is missing or unreadable: {error}"
+                            ),
+                        ));
+                    }
+                    continue;
+                }
             };
             if is_symlink_or_reparse(&meta) || !meta.is_file() {
+                if strict_blocking {
+                    return Err(RpcError::new(
+                        "invalid_receipt",
+                        format!(
+                            "Unsettled transaction receipt {name_str} is invalid or a symbolic link"
+                        ),
+                    ));
+                }
                 continue;
             }
-            let Ok(text) = fs::read_to_string(&receipt_path) else {
-                continue;
+            let text = match read_safe_receipt_file(&receipt_path) {
+                Ok(text) => text,
+                Err(error) => {
+                    if strict_blocking || error.code == "limit_exceeded" {
+                        return Err(error);
+                    }
+                    continue;
+                }
             };
             total_bytes = total_bytes.saturating_add(text.len());
             if total_bytes > MAX_LIST_BYTES {
                 return Err(RpcError::new("limit_exceeded", "远程写入回执超出读取上限"));
             }
             let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-            if let Ok(parsed) = parse_receipt(env, target_id, &text) {
-                collected.push((modified, parsed));
+            match parse_receipt(env, target_id, &text) {
+                Ok(parsed) => collected.push((modified, parsed)),
+                Err(error) => {
+                    if strict_blocking {
+                        return Err(RpcError::new(
+                            "invalid_receipt",
+                            format!("Unsettled transaction receipt {name_str} is malformed: {}", error.message),
+                        ));
+                    }
+                }
             }
         }
         collected.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
@@ -1089,9 +1389,10 @@ fn list_receipts(env: &HostEnv, target_id: &str) -> Result<Vec<TxReceipt>, RpcEr
     };
 
     // Active receipts first, then legacy, then settled.
-    let active = read_bucket(&tx_root.join("active"), false)?;
-    let legacy = read_bucket(&tx_root, true)?;
-    let settled = read_bucket(&tx_root.join("settled"), false)?;
+    // Active and legacy buckets block `require_settled`, so unreadable or malformed entries must surface.
+    let active = read_bucket(&tx_root.join("active"), false, true)?;
+    let legacy = read_bucket(&tx_root, true, true)?;
+    let settled = read_bucket(&tx_root.join("settled"), false, false)?;
 
     let mut seen = std::collections::HashSet::new();
     for (_, r) in active.into_iter().chain(legacy).chain(settled) {
@@ -1120,18 +1421,12 @@ fn inspect_with_hooks(
     let active_tx = guard.active_dir.join(&params.id);
     let settled_tx = guard.settled_dir.join(&params.id);
 
-    let (mut tx_dir, mut receipt) = if active_tx.join("receipt").exists() {
-        let text = fs::read_to_string(active_tx.join("receipt")).map_err(|error| {
-            RpcError::new("tx_io_error", format!("Failed reading receipt: {error}"))
-        })?;
-        let parsed = parse_receipt(env, &params.target_id, &text)?;
+    let (mut tx_dir, mut receipt) = if let Some(parsed) =
+        read_safe_tx_receipt(env, &active_tx, &params.target_id)?
+    {
         (active_tx, parsed)
-    } else if settled_tx.join("receipt").exists() {
-        let text = fs::read_to_string(settled_tx.join("receipt")).map_err(|error| {
-            RpcError::new("tx_io_error", format!("Failed reading receipt: {error}"))
-        })?;
-        let parsed = parse_receipt(env, &params.target_id, &text)?;
-        (settled_tx, parsed)
+    } else if let Some(parsed) = read_safe_tx_receipt(env, &settled_tx, &params.target_id)? {
+        (settled_tx.clone(), parsed)
     } else {
         let fallback = params.fallback.ok_or_else(|| {
             RpcError::new(
@@ -1210,7 +1505,19 @@ fn inspect_with_hooks(
             true
         };
         if may_restore {
-            tx_dir = move_settled_to_active(&guard, &receipt.id)?;
+            let (active_dir, moved_from_settled) = move_settled_to_active(&guard, &receipt.id)?;
+            tx_dir = active_dir;
+            let previous_outcome = receipt.outcome.clone();
+            receipt.outcome = "recovering".to_owned();
+            if let Err(error) = persist_receipt(&tx_dir, &receipt, hooks) {
+                receipt.outcome = previous_outcome;
+                if moved_from_settled {
+                    // No target file has been mutated yet; move the untouched receipt back
+                    // to `settled/` so a transient journal failure never deadlocks `require_settled`.
+                    let _ = fs::rename(&tx_dir, &settled_tx);
+                }
+                return Err(error);
+            }
             restore_started = true;
             // Perform rollback directly on tx_dir without auto-archiving yet (observe pass finishes state).
             run_rollback_in_place(&tx_dir, &ordered, &mut receipt, hooks)?;
@@ -1245,9 +1552,8 @@ fn inspect_with_hooks(
         } else {
             receipt.outcome = "recovery_required".to_owned();
         }
+        persist_receipt(&tx_dir, &receipt, hooks)?;
     }
-
-    persist_receipt(&tx_dir, &receipt, hooks)?;
 
     if matches!(receipt.outcome.as_str(), "committed" | "rolled_back") {
         cleanup_staging_files(&ordered, &receipt);
@@ -1280,9 +1586,6 @@ fn run_rollback_in_place(
     receipt: &mut TxReceipt,
     hooks: &FaultHooks,
 ) -> Result<(), RpcError> {
-    receipt.outcome = "recovering".to_owned();
-    persist_receipt(tx_dir, receipt, hooks)?;
-
     for n in (0..receipt.items.len()).rev() {
         let state = receipt.items[n].state.as_str();
         if !matches!(
@@ -1857,5 +2160,142 @@ mod tests {
         assert_eq!(recovered.outcome, "rolled_back");
         assert_eq!(fs::read(home.path().join("a")).unwrap(), b"old-a");
         assert_eq!(fs::read(home.path().join("b")).unwrap(), b"old-b");
+    }
+
+    #[test]
+    fn inspect_start_barrier_failure_returns_settled_receipt_without_deadlocking() {
+        let (home, env) = test_env();
+        fs::write(home.path().join("a"), b"old-a").unwrap();
+        let committed = commit_files(
+            &env,
+            &[("$HOME/a", Some(b"new-a"), &digest_hex(b"old-a"))],
+            &FaultHooks::default(),
+        )
+        .unwrap();
+        assert_eq!(committed.outcome, "committed");
+
+        let fail_hooks = FaultHooks {
+            fail_journal_write: true,
+            ..Default::default()
+        };
+        let err = inspect_with_hooks(
+            &env,
+            TxInspectParams {
+                id: committed.id.clone(),
+                target_id: "target-1".into(),
+                target_revision: 7,
+                identity: "user@host:22".into(),
+                rollback: true,
+                fallback: None,
+            },
+            &CancelToken::new(),
+            &fail_hooks,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "tx_journal_failed");
+
+        // File must remain untouched and receipt must be back in settled/ (active/ empty)
+        assert_eq!(fs::read(home.path().join("a")).unwrap(), b"new-a");
+        let tx_root = home.path().join(".cliora/transactions");
+        assert_eq!(fs::read_dir(tx_root.join("active")).unwrap().count(), 0);
+        assert!(tx_root.join("settled").join(&committed.id).join("receipt").is_file());
+
+        // Subsequent commit must NOT deadlock with unsettled_transaction
+        let next = commit_files(
+            &env,
+            &[("$HOME/b", Some(b"ok"), "missing")],
+            &FaultHooks::default(),
+        )
+        .unwrap();
+        assert_eq!(next.outcome, "committed");
+    }
+
+    #[test]
+    fn list_receipts_surfaces_corrupted_active_and_legacy_receipts() {
+        let (home, env) = test_env();
+        let tx_root = home.path().join(".cliora/transactions");
+        let bad_active = tx_root.join("active").join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&bad_active).unwrap();
+        fs::write(bad_active.join("receipt"), "not-a-valid-receipt").unwrap();
+
+        let err = list_receipts(&env, "target-1").unwrap_err();
+        assert_eq!(err.code, "invalid_receipt");
+
+        fs::remove_dir_all(&bad_active).unwrap();
+        let bad_legacy = tx_root.join(Uuid::new_v4().to_string());
+        fs::create_dir_all(&bad_legacy).unwrap();
+        fs::write(bad_legacy.join("receipt"), "corrupt-legacy").unwrap();
+
+        let legacy_err = list_receipts(&env, "target-1").unwrap_err();
+        assert_eq!(legacy_err.code, "invalid_receipt");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tx_rejects_symlinks_on_tx_dir_receipt_and_receipt_next() {
+        let (home, env) = test_env();
+        let outside = tempfile::tempdir().unwrap();
+        let victim = outside.path().join("victim");
+        fs::write(&victim, b"secret").unwrap();
+
+        let tx_root = home.path().join(".cliora/transactions");
+        fs::create_dir_all(tx_root.join("active")).unwrap();
+        fs::create_dir_all(tx_root.join("settled")).unwrap();
+
+        // 1. Symlinked tx_dir in active/
+        let sym_dir_id = Uuid::new_v4().to_string();
+        std::os::unix::fs::symlink(outside.path(), tx_root.join("active").join(&sym_dir_id)).unwrap();
+        let err = inspect_with_hooks(
+            &env,
+            TxInspectParams {
+                id: sym_dir_id.clone(),
+                target_id: "target-1".into(),
+                target_revision: 7,
+                identity: "user@host:22".into(),
+                rollback: false,
+                fallback: None,
+            },
+            &CancelToken::new(),
+            &FaultHooks::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "permission");
+        fs::remove_file(tx_root.join("active").join(&sym_dir_id)).unwrap();
+
+        // 2. Symlinked receipt file inside active/<id>/
+        let sym_receipt_id = Uuid::new_v4().to_string();
+        let tx_dir = tx_root.join("active").join(&sym_receipt_id);
+        fs::create_dir_all(&tx_dir).unwrap();
+        std::os::unix::fs::symlink(&victim, tx_dir.join("receipt")).unwrap();
+        let err = inspect_with_hooks(
+            &env,
+            TxInspectParams {
+                id: sym_receipt_id.clone(),
+                target_id: "target-1".into(),
+                target_revision: 7,
+                identity: "user@host:22".into(),
+                rollback: false,
+                fallback: None,
+            },
+            &CancelToken::new(),
+            &FaultHooks::default(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "permission");
+
+        // 3. Symlinked receipt.next inside active/<id>/ rejected by persist_receipt
+        fs::remove_file(tx_dir.join("receipt")).unwrap();
+        std::os::unix::fs::symlink(&victim, tx_dir.join("receipt.next")).unwrap();
+        let dummy_receipt = TxReceipt {
+            id: sym_receipt_id,
+            target_id: "target-1".into(),
+            target_revision: 7,
+            identity: "user@host:22".into(),
+            outcome: "preparing".into(),
+            items: Vec::new(),
+        };
+        let err = persist_receipt(&tx_dir, &dummy_receipt, &FaultHooks::default()).unwrap_err();
+        assert_eq!(err.code, "permission");
+        assert_eq!(fs::read(&victim).unwrap(), b"secret");
     }
 }

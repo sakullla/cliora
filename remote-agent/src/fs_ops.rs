@@ -16,7 +16,8 @@ use crate::tx;
 pub const DEFAULT_LIST_LIMIT: usize = 200;
 pub const MAX_LIST_LIMIT: usize = 2000;
 pub const DEFAULT_READ_MAX_BYTES: usize = 16 * 1024 * 1024;
-pub const HARD_READ_MAX_BYTES: usize = 30 * 1024 * 1024;
+/// Leaves room for `MAX_RPC_JSON_LEN` (4 MiB) inside `MAX_FRAME_PAYLOAD` (32 MiB).
+pub const HARD_READ_MAX_BYTES: usize = 27 * 1024 * 1024;
 pub const DEFAULT_SCAN_MAX_ENTRIES: usize = 128;
 pub const DEFAULT_SCAN_MAX_FILE_BYTES: usize = 262_144;
 
@@ -299,7 +300,7 @@ pub fn handle_read_file(
         ));
     }
 
-    let bytes = read_bounded(&resolved, max_bytes, cancel)?;
+    let bytes = read_bounded(&resolved, max_bytes, params.reject_symlink, cancel)?;
     let sha256 = sha256_hex(&bytes);
     let size = bytes.len();
     RpcResponse::with_binary(
@@ -347,7 +348,7 @@ pub fn handle_bundle_read(
         let resolved = env.resolve_path(&item.path)?;
         let resolved_str = env.format_path(&resolved);
         if item.check_ancestors {
-            check_anchor_ancestors(env, &item.path, &resolved)?;
+            check_anchor_ancestors(env, &item.path)?;
         }
         let max_bytes = item.max_bytes.unwrap_or(max_total).min(max_total);
         match read_bundle_file(&resolved, max_bytes, item.reject_symlink, cancel) {
@@ -446,7 +447,7 @@ pub fn handle_bundle_read(
             .min(max_total);
 
         if scan.check_ancestors {
-            check_anchor_ancestors(env, &scan.root, &resolved_root)?;
+            check_anchor_ancestors(env, &scan.root)?;
         }
 
         let scanned_paths = match scan.mode {
@@ -546,7 +547,7 @@ fn join_logical_path(root: &str, rel: &Path, is_windows: bool) -> String {
     }
 }
 
-fn check_anchor_ancestors(env: &HostEnv, raw: &str, resolved: &Path) -> Result<(), RpcError> {
+fn check_anchor_ancestors(env: &HostEnv, raw: &str) -> Result<(), RpcError> {
     let Some((anchor, rest)) = split_anchor_prefix(raw) else {
         return Ok(());
     };
@@ -558,16 +559,32 @@ fn check_anchor_ancestors(env: &HostEnv, raw: &str, resolved: &Path) -> Result<(
     if segments.is_empty() {
         return Ok(());
     }
+    // The anchor root itself ($HOME/$APPDATA/$LOCALAPPDATA) may legitimately be a
+    // symlink on hosts with relocated home dirs; validate accessibility via metadata,
+    // and enforce `is_symlink_or_reparse` strictly on child segments beneath `base`.
+    check_anchor_root(base)?;
     let mut current = base.to_path_buf();
-    // Check base and every parent segment strictly above the target path.
     for segment in segments.iter().take(segments.len().saturating_sub(1)) {
-        check_existing_traversable_dir(&current)?;
         current.push(segment);
-    }
-    if current != resolved {
         check_existing_traversable_dir(&current)?;
     }
     Ok(())
+}
+
+fn check_anchor_root(base: &Path) -> Result<(), RpcError> {
+    match fs::symlink_metadata(base) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(RpcError::new(
+            "directory_access",
+            format!("Anchor directory is not accessible: {error}"),
+        )),
+        Ok(_) => probe_accessible_directory(base).map_err(|err| {
+            RpcError::new(
+                "directory_access",
+                format!("Anchor directory is not accessible: {}", err.message),
+            )
+        }),
+    }
 }
 
 fn check_existing_traversable_dir(dir: &Path) -> Result<(), RpcError> {
@@ -782,7 +799,7 @@ fn read_bundle_file(
     if meta.len() as usize > max_bytes {
         return Err(FileReadOutcome::TooLarge);
     }
-    match read_bounded(path, max_bytes, cancel) {
+    match read_bounded(path, max_bytes, reject_symlink, cancel) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.code == "cancelled" => Err(FileReadOutcome::Cancelled),
         Err(error) if error.code == "limit_exceeded" => Err(FileReadOutcome::TooLarge),
@@ -790,8 +807,23 @@ fn read_bundle_file(
     }
 }
 
-fn read_bounded(path: &Path, max_bytes: usize, cancel: &CancelToken) -> Result<Vec<u8>, RpcError> {
-    let mut file = fs::File::open(path).map_err(|error| classify_file_io_error(&error))?;
+fn read_bounded(
+    path: &Path,
+    max_bytes: usize,
+    reject_symlink: bool,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, RpcError> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    if reject_symlink {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    let _ = reject_symlink;
+    let mut file = options
+        .open(path)
+        .map_err(|error| classify_file_io_error(&error))?;
     let mut out = Vec::new();
     let mut buf = [0u8; 65_536];
     loop {
@@ -825,4 +857,72 @@ fn classify_file_io_error(error: &std::io::Error) -> RpcError {
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn bundle_read_allows_symlinked_home_anchor_but_rejects_symlinked_child_ancestor() {
+        let outer = tempfile::tempdir().unwrap();
+        let real_home = outer.path().join("real-home");
+        fs::create_dir_all(real_home.join(".cliora")).unwrap();
+        fs::write(real_home.join(".cliora/library.json"), br#"{"ok":true}"#).unwrap();
+        fs::create_dir_all(real_home.join(".codex/skills/s1")).unwrap();
+        fs::write(real_home.join(".codex/skills/s1/SKILL.md"), b"# Skill 1\n").unwrap();
+
+        let home_link = outer.path().join("home-link");
+        std::os::unix::fs::symlink(&real_home, &home_link).unwrap();
+
+        let env = HostEnv::with_home(home_link.clone());
+        let resp = handle_bundle_read(
+            &env,
+            serde_json::json!({
+                "files": [
+                    {
+                        "key": "lib",
+                        "path": "$HOME/.cliora/library.json",
+                        "rejectSymlink": true,
+                        "checkAncestors": true
+                    }
+                ],
+                "scans": [
+                    {
+                        "key": "skills",
+                        "root": "$HOME/.codex/skills",
+                        "mode": "skill_md",
+                        "checkAncestors": true
+                    }
+                ]
+            }),
+            &CancelToken::new(),
+        )
+        .unwrap();
+        let result: BundleReadResult = serde_json::from_value(resp.meta).unwrap();
+        assert_eq!(result.files[0].status, "ok");
+        assert_eq!(result.scans[0].entries.len(), 1);
+
+        // Now place a symlink at a child ancestor beneath $HOME -> must be rejected!
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.json"), b"nope").unwrap();
+        std::os::unix::fs::symlink(outside.path(), real_home.join(".evil")).unwrap();
+        let err = handle_bundle_read(
+            &env,
+            serde_json::json!({
+                "files": [
+                    {
+                        "key": "escaped",
+                        "path": "$HOME/.evil/secret.json",
+                        "rejectSymlink": true,
+                        "checkAncestors": true
+                    }
+                ]
+            }),
+            &CancelToken::new(),
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "directory_access");
+    }
 }

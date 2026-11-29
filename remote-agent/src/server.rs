@@ -312,20 +312,51 @@ fn worker_loop(
             let mut guard = inflight.lock().unwrap_or_else(|e| e.into_inner());
             guard.remove(&work.req_id);
         }
-        if let Ok(frame) = response_frame {
-            let _ = tx_out.send(frame);
-        }
+        let _ = tx_out.send(response_frame);
     }
 }
 
-fn execute_work(env: &HostEnv, work: &WorkItem) -> io::Result<Frame> {
+fn encode_response_frame(req_id: u64, resp: &RpcResponse) -> Frame {
+    match Frame::rpc_res(req_id, &resp.meta, &resp.binary) {
+        Ok(frame) => frame,
+        Err(error) => encode_error_frame(
+            req_id,
+            &RpcError::new(
+                "limit_exceeded",
+                format!("RPC response exceeds frame limits: {error}"),
+            ),
+        ),
+    }
+}
+
+fn encode_error_frame(req_id: u64, err: &RpcError) -> Frame {
+    if let Ok(frame) = Frame::rpc_err(req_id, err) {
+        return frame;
+    }
+    let code = if err.code.is_empty() {
+        "internal".to_owned()
+    } else {
+        err.code.chars().take(64).collect()
+    };
+    let message: String = err.message.chars().take(512).collect();
+    let fallback = RpcError::new(code, message);
+    Frame::rpc_err(req_id, &fallback).unwrap_or_else(|_| {
+        Frame::new(
+            FrameKind::Err,
+            req_id,
+            br#"{"code":"internal","message":"Response encoding failed"}"#.to_vec(),
+        )
+    })
+}
+
+fn execute_work(env: &HostEnv, work: &WorkItem) -> Frame {
     if work.cancel.is_cancelled() {
-        return Frame::rpc_err(work.req_id, &RpcError::cancelled());
+        return encode_error_frame(work.req_id, &RpcError::cancelled());
     }
     let (meta_bytes, binary) = match decode_rpc_payload(&work.payload) {
         Ok(parts) => parts,
         Err(error) => {
-            return Frame::rpc_err(
+            return encode_error_frame(
                 work.req_id,
                 &RpcError::invalid_request(format!("Invalid RPC frame payload: {error}")),
             );
@@ -334,7 +365,7 @@ fn execute_work(env: &HostEnv, work: &WorkItem) -> io::Result<Frame> {
     let req: RpcRequestMeta = match serde_json::from_slice(meta_bytes) {
         Ok(req) => req,
         Err(error) => {
-            return Frame::rpc_err(
+            return encode_error_frame(
                 work.req_id,
                 &RpcError::invalid_request(format!("Invalid RPC JSON metadata: {error}")),
             );
@@ -342,8 +373,8 @@ fn execute_work(env: &HostEnv, work: &WorkItem) -> io::Result<Frame> {
     };
 
     match dispatch_rpc(env, &req.method, req.params, binary, &work.cancel) {
-        Ok(resp) => Frame::rpc_res(work.req_id, &resp.meta, &resp.binary),
-        Err(err) => Frame::rpc_err(work.req_id, &err),
+        Ok(resp) => encode_response_frame(work.req_id, &resp),
+        Err(err) => encode_error_frame(work.req_id, &err),
     }
 }
 
@@ -375,5 +406,51 @@ pub fn dispatch_rpc(
             "unsupported_method",
             format!("Unsupported RPC method: {other}"),
         )),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{MAX_FRAME_PAYLOAD, MAX_RPC_JSON_LEN};
+
+    #[test]
+    fn encode_response_frame_maps_oversized_meta_and_binary_to_limit_exceeded_err() {
+        let huge_meta = RpcResponse {
+            meta: serde_json::json!({ "blob": "a".repeat(MAX_RPC_JSON_LEN + 1024) }),
+            binary: Vec::new(),
+        };
+        let frame = encode_response_frame(7, &huge_meta);
+        assert_eq!(frame.kind, FrameKind::Err);
+        assert_eq!(frame.req_id, 7);
+        let err: RpcError = serde_json::from_slice(&frame.payload).unwrap();
+        assert_eq!(err.code, "limit_exceeded");
+
+        let huge_binary = RpcResponse {
+            meta: serde_json::json!({ "ok": true }),
+            binary: vec![0u8; MAX_FRAME_PAYLOAD],
+        };
+        let frame = encode_response_frame(8, &huge_binary);
+        assert_eq!(frame.kind, FrameKind::Err);
+        assert_eq!(frame.req_id, 8);
+        let err: RpcError = serde_json::from_slice(&frame.payload).unwrap();
+        assert_eq!(err.code, "limit_exceeded");
+    }
+
+    #[test]
+    fn encode_error_frame_falls_back_when_error_data_exceeds_frame_limit() {
+        let huge_err = RpcError::with_data(
+            "upload_stage_failed",
+            "boom",
+            serde_json::json!({ "junk": "x".repeat(MAX_FRAME_PAYLOAD + 16) }),
+        );
+        let frame = encode_error_frame(9, &huge_err);
+        assert_eq!(frame.kind, FrameKind::Err);
+        assert_eq!(frame.req_id, 9);
+        assert!(frame.payload.len() <= MAX_FRAME_PAYLOAD);
+        let decoded: RpcError = serde_json::from_slice(&frame.payload).unwrap();
+        assert_eq!(decoded.code, "upload_stage_failed");
+        assert_eq!(decoded.message, "boom");
+        assert!(decoded.data.is_none());
     }
 }

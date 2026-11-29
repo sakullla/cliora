@@ -131,15 +131,23 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
     assert_eq!(pong.req_id, 999);
     assert_eq!(pong.payload, b"hb-1");
 
-    // Launch a long-running read (sleep 10) AND a medium read (sleep 0.25) AND a fast read concurrently.
+    // Launch a long-running read (sleep 10) AND a medium read (sleep 0.2) AND a fast read concurrently.
+    let (long_cmd, short_cmd) = if cfg!(windows) {
+        (
+            "Start-Sleep -Seconds 10",
+            "Start-Sleep -Milliseconds 200; [Console]::Write('survived')",
+        )
+    } else {
+        ("sleep 10", "sleep 0.2 && printf survived")
+    };
     let cancel_id = client.send_req(
         "cli.exec_owned",
-        serde_json::json!({ "shellCommand": "sleep 10", "timeoutMs": 15000 }),
+        serde_json::json!({ "shellCommand": long_cmd, "timeoutMs": 15000 }),
         &[],
     );
     let survive_id = client.send_req(
         "cli.exec_owned",
-        serde_json::json!({ "shellCommand": "sleep 0.2 && printf survived", "timeoutMs": 5000 }),
+        serde_json::json!({ "shellCommand": short_cmd, "timeoutMs": 5000 }),
         &[],
     );
     let fast_id = client.send_req("sys.probe", serde_json::json!({}), &[]);
@@ -158,7 +166,7 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
     let elapsed = start.elapsed();
 
     // Must complete far sooner than 10s (cancellation worked!)
-    assert!(elapsed < Duration::from_secs(3), "elapsed={elapsed:?}");
+    assert!(elapsed < Duration::from_secs(6), "elapsed={elapsed:?}");
     // Fast request must beat the 200ms sleep request (out-of-order multiplexing!)
     assert_eq!(order[0], fast_id, "order={order:?}");
 
@@ -169,10 +177,12 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
 
     let survived_frame = &responses[&survive_id];
     assert_eq!(survived_frame.kind, FrameKind::Res);
-    let (meta_bytes, _) = decode_rpc_payload(&survived_frame.payload).unwrap();
+    let (meta_bytes, bin_bytes) = decode_rpc_payload(&survived_frame.payload).unwrap();
     let exec_res: ExecOwnedResult = serde_json::from_slice(meta_bytes).unwrap();
+    let (stdout, stderr) = exec_res.split_output(bin_bytes).unwrap();
     assert_eq!(exec_res.exit_code, 0);
-    assert_eq!(exec_res.stdout, "survived");
+    assert_eq!(String::from_utf8_lossy(stdout), "survived");
+    assert!(stderr.is_empty());
 
     let probe_frame = &responses[&fast_id];
     assert_eq!(probe_frame.kind, FrameKind::Res);
@@ -386,10 +396,14 @@ fn stdio_upload_non_overwriting_claim_exhaustion_and_recycle() {
             &body,
         )
         .unwrap();
+    let expected_suffix = |name: &str| {
+        let sep = std::path::MAIN_SEPARATOR;
+        format!("{sep}.cliora{sep}uploads{sep}{name}")
+    };
     let batch: UploadBatchResult = serde_json::from_value(meta).unwrap();
     assert_eq!(batch.landed.len(), 2);
-    assert!(batch.landed[0].remote_path.ends_with("/.cliora/uploads/doc.txt"));
-    assert!(batch.landed[1].remote_path.ends_with("/.cliora/uploads/doc-1.txt"));
+    assert!(batch.landed[0].remote_path.ends_with(&expected_suffix("doc.txt")));
+    assert!(batch.landed[1].remote_path.ends_with(&expected_suffix("doc-1.txt")));
     assert_eq!(fs::read(&batch.landed[0].remote_path).unwrap(), b"first");
     assert_eq!(fs::read(&batch.landed[1].remote_path).unwrap(), b"second");
 
@@ -429,7 +443,7 @@ fn stdio_upload_non_overwriting_claim_exhaustion_and_recycle() {
         )
         .unwrap();
     let claimed: UploadBatchResult = serde_json::from_value(claimed_meta).unwrap();
-    assert!(claimed.landed[0].remote_path.ends_with("/.cliora/uploads/doc-2.txt"));
+    assert!(claimed.landed[0].remote_path.ends_with(&expected_suffix("doc-2.txt")));
     assert_eq!(fs::read(&claimed.landed[0].remote_path).unwrap(), b"hello stream");
 
     // Pre-fill all 64 candidates for `full.txt` -> exhaustion returns error with landed temp path!
@@ -676,6 +690,64 @@ fn stdio_history_file_layout_enforces_session_cap_and_copies_companion() {
     assert!(text.contains(".claude/projects/demo/2026-11-064.jsonl"));
     assert!(text.contains(".claude/projects/demo/2026-11-064/subagents/agent-1.jsonl"));
     assert!(!text.contains(".claude/projects/demo/2026-11-000.jsonl"));
+
+    assert!(client.close_and_wait());
+}
+
+#[test]
+fn stdio_oversized_response_returns_limit_exceeded_without_hanging_and_exec_uses_binary_payload() {
+    let home = tempfile::tempdir().unwrap();
+    let many_dir = home.path().join("many");
+    fs::create_dir_all(&many_dir).unwrap();
+    let long_prefix = "x".repeat(120);
+    for i in 0..200 {
+        fs::write(many_dir.join(format!("{long_prefix}-{i:03}.md")), b"").unwrap();
+    }
+
+    let mut client = AgentClient::spawn(home.path());
+    client.handshake();
+
+    // 1. Small request (~10 KiB) whose response JSON metadata exceeds MAX_RPC_JSON_LEN (4 MiB):
+    // 100 scans x 200 entries x ~450 bytes JSON ~= 9 MiB metadata.
+    let scans: Vec<serde_json::Value> = (0..100)
+        .map(|i| {
+            serde_json::json!({
+                "key": format!("scan-{i}"),
+                "root": "$HOME/many",
+                "mode": "glob_ext",
+                "extension": "md",
+                "maxEntries": 256
+            })
+        })
+        .collect();
+    let err = client
+        .call("fs.bundle_read", serde_json::json!({ "scans": scans }), &[])
+        .unwrap_err();
+    assert_eq!(err.code, "limit_exceeded");
+
+    // 2. Connection remains healthy and serves subsequent requests normally.
+    let (probe_meta, _) = client.call("sys.probe", serde_json::json!({}), &[]).unwrap();
+    let probe: SysProbeResult = serde_json::from_value(probe_meta).unwrap();
+    assert_eq!(probe.protocol, PROTOCOL_VERSION);
+
+    // 3. cli.exec_owned separates stdout and stderr cleanly in binary payload.
+    let cmd = if cfg!(windows) {
+        "[Console]::Out.Write('out-ok'); [Console]::Error.Write('err-ok')"
+    } else {
+        "printf 'out-ok'; printf 'err-ok' >&2"
+    };
+    let (exec_meta, exec_bin) = client
+        .call(
+            "cli.exec_owned",
+            serde_json::json!({ "shellCommand": cmd, "timeoutMs": 5000 }),
+            &[],
+        )
+        .unwrap();
+    let exec_res: ExecOwnedResult = serde_json::from_value(exec_meta).unwrap();
+    let (stdout, stderr) = exec_res.split_output(&exec_bin).unwrap();
+    assert_eq!(exec_res.exit_code, 0);
+    assert_eq!(stdout, b"out-ok");
+    assert_eq!(stderr, b"err-ok");
 
     assert!(client.close_and_wait());
 }

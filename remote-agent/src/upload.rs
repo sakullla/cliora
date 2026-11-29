@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::paths::{validate_file_name, HostEnv};
+use crate::paths::{is_symlink_or_reparse, path_is_symlink_or_reparse, validate_file_name, HostEnv};
 use crate::protocol::{RpcError, RpcResponse};
 use crate::sys::{classify_dir_io_error, probe_accessible_directory};
 
@@ -142,7 +142,7 @@ pub fn handle_put_batch(
                     local_name: name.clone(),
                 })
                 .collect();
-            if temp_path.exists() {
+            if fs::symlink_metadata(&temp_path).is_ok() {
                 landed.push(LandedUpload {
                     remote_path: env.format_path(&temp_path),
                     local_name: spec.file_name.clone(),
@@ -175,6 +175,17 @@ pub fn handle_write_chunk(
     validate_temp_name(&params.temp_name)?;
     let uploads_dir = prepare_uploads_directory(env, &params.project_path)?;
     let temp_path = uploads_dir.join(&params.temp_name);
+    if path_is_symlink_or_reparse(&temp_path).map_err(|error| {
+        RpcError::new(
+            "upload_stage_failed",
+            format!("Failed inspecting staged upload file: {error}"),
+        )
+    })? {
+        return Err(RpcError::new(
+            "directory_access",
+            "Staged upload temp file is a symbolic link",
+        ));
+    }
 
     let mut options = OpenOptions::new();
     options.write(true).create(true);
@@ -184,7 +195,7 @@ pub fn handle_write_chunk(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(&temp_path).map_err(|error| {
         RpcError::new(
@@ -300,21 +311,39 @@ fn prepare_uploads_directory(env: &HostEnv, project_path: &str) -> Result<PathBu
     probe_accessible_directory(&project)?;
 
     let cliora_dir = project.join(".cliora");
-    if let Err(error) = fs::create_dir(&cliora_dir) {
-        if error.kind() != std::io::ErrorKind::AlreadyExists {
-            return Err(classify_dir_io_error(&error));
-        }
-    }
-    probe_accessible_directory(&cliora_dir)?;
+    ensure_non_symlink_directory(&cliora_dir, ".cliora directory")?;
 
     let uploads_dir = cliora_dir.join("uploads");
-    if let Err(error) = fs::create_dir(&uploads_dir) {
+    ensure_non_symlink_directory(&uploads_dir, ".cliora/uploads directory")?;
+    Ok(uploads_dir)
+}
+
+fn ensure_non_symlink_directory(dir: &Path, label: &str) -> Result<(), RpcError> {
+    if path_is_symlink_or_reparse(dir).map_err(|error| classify_dir_io_error(&error))? {
+        return Err(RpcError::new(
+            "directory_access",
+            format!("{label} is a symbolic link"),
+        ));
+    }
+    if let Err(error) = fs::create_dir(dir) {
         if error.kind() != std::io::ErrorKind::AlreadyExists {
             return Err(classify_dir_io_error(&error));
         }
     }
-    probe_accessible_directory(&uploads_dir)?;
-    Ok(uploads_dir)
+    let sym_meta = fs::symlink_metadata(dir).map_err(|error| classify_dir_io_error(&error))?;
+    if is_symlink_or_reparse(&sym_meta) {
+        return Err(RpcError::new(
+            "directory_access",
+            format!("{label} is a symbolic link"),
+        ));
+    }
+    if !sym_meta.is_dir() {
+        return Err(RpcError::new(
+            "directory_type",
+            format!("{label} is not a directory"),
+        ));
+    }
+    probe_accessible_directory(dir)
 }
 
 fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
@@ -323,7 +352,7 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
     let mut file = options.open(path)?;
     file.write_all(bytes)?;
@@ -384,6 +413,18 @@ fn claim_single_file(
     temp_path: &Path,
     file_name: &str,
 ) -> Result<PathBuf, RpcError> {
+    let temp_meta = fs::symlink_metadata(temp_path).map_err(|error| {
+        RpcError::new(
+            "upload_claim_failed",
+            format!("Failed inspecting staged upload {file_name}: {error}"),
+        )
+    })?;
+    if is_symlink_or_reparse(&temp_meta) || !temp_meta.is_file() {
+        return Err(RpcError::new(
+            "directory_access",
+            format!("Staged upload temp file for {file_name} is a symbolic link or invalid"),
+        ));
+    }
     let candidates = claim_candidates(file_name, NAME_ATTEMPTS);
     for candidate in &candidates {
         let dest = uploads_dir.join(candidate);
@@ -465,5 +506,77 @@ mod tests {
             claim_candidates("README", 2),
             vec!["README", "README-1"]
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_on_cliora_dir_uploads_dir_and_temp_files() {
+        let home = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let env = HostEnv::with_home(home.path().to_path_buf());
+
+        // 1. Symlinked `<project>/.cliora`
+        let proj1 = home.path().join("proj1");
+        fs::create_dir_all(&proj1).unwrap();
+        std::os::unix::fs::symlink(outside.path(), proj1.join(".cliora")).unwrap();
+        let err = handle_put_batch(
+            &env,
+            serde_json::json!({
+                "projectPath": proj1.to_string_lossy(),
+                "files": [{ "fileName": "a.txt", "byteOffset": 0, "byteLen": 2 }]
+            }),
+            b"hi",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "directory_access");
+
+        // 2. Symlinked `<project>/.cliora/uploads`
+        let proj2 = home.path().join("proj2");
+        fs::create_dir_all(proj2.join(".cliora")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), proj2.join(".cliora/uploads")).unwrap();
+        let err = handle_put_batch(
+            &env,
+            serde_json::json!({
+                "projectPath": proj2.to_string_lossy(),
+                "files": [{ "fileName": "a.txt", "byteOffset": 0, "byteLen": 2 }]
+            }),
+            b"hi",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "directory_access");
+
+        // 3. Symlinked chunk temp file in `upload.write_chunk` and `upload.claim_batch`
+        let proj3 = home.path().join("proj3");
+        let uploads3 = proj3.join(".cliora/uploads");
+        fs::create_dir_all(&uploads3).unwrap();
+        let victim = outside.path().join("victim.txt");
+        fs::write(&victim, b"untouched").unwrap();
+        let temp_link = uploads3.join(".cliora-upload-sym01");
+        std::os::unix::fs::symlink(&victim, &temp_link).unwrap();
+
+        let err = handle_write_chunk(
+            &env,
+            serde_json::json!({
+                "projectPath": proj3.to_string_lossy(),
+                "tempName": ".cliora-upload-sym01",
+                "offset": 0,
+                "truncate": true
+            }),
+            b"pwned",
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "directory_access");
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+
+        let claim_err = handle_claim_batch(
+            &env,
+            serde_json::json!({
+                "projectPath": proj3.to_string_lossy(),
+                "entries": [{ "tempName": ".cliora-upload-sym01", "fileName": "escaped.txt" }]
+            }),
+        )
+        .unwrap_err();
+        assert_eq!(claim_err.code, "directory_access");
+        assert!(!uploads3.join("escaped.txt").exists());
     }
 }
