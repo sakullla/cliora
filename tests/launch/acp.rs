@@ -852,6 +852,7 @@ fn an_unrecognized_stop_reason_is_reported_as_unknown() {
 fn stopping_withdraws_the_card_and_refuses_a_late_answer() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let worker = std::thread::spawn(move || {
         agent.handshake(false);
         let prompt = agent.next_line();
@@ -871,6 +872,7 @@ fn stopping_withdraws_the_card_and_refuses_a_late_answer() {
         assert_eq!(withdrawn["result"]["outcome"]["outcome"], "cancelled");
         let stop = agent.next_line();
         assert_eq!(stop["method"], "session/cancel");
+        let _ = release_rx.recv();
         agent.send(json!({
             "jsonrpc": "2.0",
             "id": prompt["id"],
@@ -889,6 +891,7 @@ fn stopping_withdraws_the_card_and_refuses_a_late_answer() {
     // The retired card can no longer be answered.
     let refused = respond_permission(&snapshot.id, "902", Some("allow")).unwrap_err();
     assert!(refused.contains("失效"), "{refused}");
+    let _ = release_tx.send(());
     wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
     let ended = snapshot_of(&snapshot.id);
     assert_eq!(ended.last_turn_reason, "cancelled");

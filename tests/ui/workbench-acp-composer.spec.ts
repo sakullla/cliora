@@ -801,8 +801,16 @@ test('a form select is as wide as the text field above it', async ({ page }) => 
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', timeline: [form] as any, pending: ['q1'] })] });
   await openWorkbench(page);
   const card = panelOf(page).locator('[data-item-id="e1"]');
-  const text = await card.getByRole('textbox', { name: '名称' }).boundingBox();
-  const select = await card.getByRole('combobox', { name: '颜色' }).boundingBox();
+  const textField = card.getByRole('textbox', { name: '名称' });
+  const selectField = card.getByRole('combobox', { name: '颜色' });
+  await expect(textField).toBeVisible();
+  await expect(selectField).toBeVisible();
+  await expect.poll(async () => {
+    const [text, select] = await Promise.all([textField.boundingBox(), selectField.boundingBox()]);
+    if (!text || !select) return null;
+    return { dw: Math.abs(text.width - select.width), dx: Math.abs(text.x - select.x) };
+  }).toEqual({ dw: expect.any(Number), dx: expect.any(Number) });
+  const [text, select] = await Promise.all([textField.boundingBox(), selectField.boundingBox()]);
   expect(Math.abs(text!.width - select!.width)).toBeLessThanOrEqual(1);
   expect(Math.abs(text!.x - select!.x)).toBeLessThanOrEqual(1);
 });

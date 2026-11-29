@@ -223,7 +223,22 @@ impl CliAdapter for Pi {
                     rejects_system_program: false,
                     yolo: None,
                 };
-                probe.locate(&directories).map_err(|mut issue| {
+                let resolved = match installation.filter(|installed| installed.exists()) {
+                    Some(installed) => {
+                        let beside = installed.parent().unwrap_or(installed).to_path_buf();
+                        probe
+                            .locate(std::slice::from_ref(&beside))
+                            .or_else(|_| {
+                                if probe.same_program(installed) && probe.accepts_candidate(installed) {
+                                    Ok(installed.to_path_buf())
+                                } else {
+                                    probe.locate(&directories)
+                                }
+                            })
+                    }
+                    None => probe.locate(&directories),
+                };
+                resolved.map_err(|mut issue| {
                     issue.code = "dependency-missing";
                     issue.reason = format!("{}：{}", dependency.name, dependency.install_hint);
                     issue.help = dependency.help_url;

@@ -2725,6 +2725,19 @@ impl Session {
         if withdrew {
             self.emit_pending();
         }
+        // Mark the session stopping before writing `session/cancel` to the wire:
+        // once all cards are withdrawn the session must never remain in
+        // `waiting_permission`, and a fast agent reply settling the turn during
+        // `write_value` must transition `stopping -> ready` cleanly rather than
+        // racing past the state update.
+        {
+            let _order = self.order();
+            let open = guard(&self.turn).as_ref().is_some_and(|turn| turn.id == turn_id);
+            if open && !matches!(*guard(&self.state), "closed" | "failed") {
+                *guard(&self.state) = "stopping";
+            }
+            self.publish();
+        }
         // Only a prompt on the wire is cancelled through the protocol. One
         // still being prepared never reaches the agent (its thread ends the
         // turn), and one being written is cancelled by its own thread right
@@ -2735,26 +2748,6 @@ impl Session {
                 WireVersion::V2 => protocol::v2::cancel(&native),
             };
             self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }))?;
-        }
-        // The turn stays open until the agent reports its own result: a stop
-        // request is not a stop confirmation, so the session shows stopping.
-        // That holds only while this same turn is still open: a turn that
-        // already ended (or never sent its prompt and ended above) has
-        // settled, and stopping would never be cleared.
-        //
-        // On v2 the confirmation is the agent's own `state_update` (cancelled,
-        // failed or idle). An agent that never sends one keeps this turn open
-        // for good: `stopping` is then the truth — the host asked, the agent
-        // never answered — and the session neither settles nor accepts another
-        // prompt. Closing the conversation (or losing the connection) is what
-        // ends it; the host does not invent the agent's confirmation.
-        {
-            let _order = self.order();
-            let open = guard(&self.turn).as_ref().is_some_and(|turn| turn.id == turn_id);
-            if open && !matches!(*guard(&self.state), "closed" | "failed") {
-                *guard(&self.state) = "stopping";
-            }
-            self.publish();
         }
         Ok(())
     }

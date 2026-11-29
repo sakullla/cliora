@@ -179,7 +179,7 @@ details[open] > summary > .disclosure,
 /* One rendered segment: the agent's name (when it opens a round) above its content,
    spaced like the column itself. A new user message gently separates rounds. */
 .segmentRow { display: flex; flex-direction: column; gap: var(--space-2_5); min-width: 0; }
-.segmentRow:not(:first-child):has(> .message[data-role='user']) { margin-top: var(--space-3); }
+.segmentRow:not(:first-child):has(> .message[data-role='user']) { padding-top: var(--space-3); }
 .segmentRow > * { min-width: 0; }
 
 /* Empty states (starting vs ready vs ended). */

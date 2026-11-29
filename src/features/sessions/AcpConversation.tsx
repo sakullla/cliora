@@ -163,9 +163,13 @@ type AcpConversationProps = {
 function AcpResumeHint({ resume, resumeKey, mark, busy }: { resume: string; resumeKey: string; mark: number; busy: boolean }) {
   const { t } = useTranslation();
   const anchor = useRef(mark);
+  // A resumed conversation that mounts already busy (e.g. an initial turn in flight)
+  // keeps the note readable until new content arrives or a later turn starts.
+  const initialBusy = useRef(busy);
+  if (!busy && initialBusy.current) initialBusy.current = false;
   const [gone, setGone] = useState(false);
   const [fading, setFading] = useState(false);
-  const moved = busy || mark > anchor.current;
+  const moved = (!initialBusy.current && busy) || mark > anchor.current;
   useEffect(() => {
     if (!moved) return undefined;
     setFading(true);
