@@ -171,7 +171,7 @@
 .menuPath { flex: 1 1 auto; }
 .menuDetail { flex: 1 1 12em; min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .menuHint { color: var(--term-text-3); font-size: var(--fs-micro); font-style: italic; overflow-wrap: anywhere; }
-.menuGlyph { flex: none; margin-top: 2px; color: var(--term-text-3); }
+.menuGlyph { flex: none; margin-top: var(--space-0_5); color: var(--term-text-3); }
 .menuOption[data-mention-kind='directory'] .menuLabel { color: var(--term-text-2); font-weight: var(--fw-medium); }
 .menuStatus { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: 0; padding: var(--space-1_5) var(--space-2); color: var(--term-danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .menuAction {
@@ -461,7 +461,7 @@
    meta bar beside the two action buttons, no motion of their own. */
 .skeletonBar { display: block; height: 10px; border-radius: var(--radius-xs); background: var(--surface-2); }
 .skeletonTitle { width: min(22em, 60%); }
-.skeletonMeta { width: min(14em, 40%); height: 8px; margin-top: 2px; }
+.skeletonMeta { width: min(14em, 40%); height: 8px; margin-top: var(--space-0_5); }
 .skeletonActions { display: flex; flex: none; gap: var(--space-1); }
 .skeletonButton { display: block; width: 56px; height: 22px; border-radius: var(--radius-sm); background: var(--surface-2); }
 

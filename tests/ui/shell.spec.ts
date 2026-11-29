@@ -721,6 +721,8 @@ async function installTerminalTool(page: Page) {
 }
 
 test('new session leads the palette and Alt+N opens it from any page', async ({ page }) => {
+  // The printed key follows the keyboard: macOS labels Option ⌥, everything else Alt.
+  const altN = `${process.platform === 'darwin' ? '⌥' : 'Alt'}+N`;
   await installTerminalTool(page);
   await page.goto('/');
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
@@ -733,7 +735,7 @@ test('new session leads the palette and Alt+N opens it from any page', async ({ 
   const first = palette.getByRole('option').first();
   await expect(first).toHaveAccessibleName(/新建会话/);
   await expect(first).toHaveAttribute('aria-selected', 'true');
-  await expect(first).toContainText('Alt+N');
+  await expect(first).toContainText(altN);
   await page.keyboard.press('Enter');
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
   await expect(dialog).toBeVisible();
@@ -753,7 +755,7 @@ test('new session leads the palette and Alt+N opens it from any page', async ({ 
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
 
   await page.keyboard.press('?');
-  await expect(page.getByRole('dialog', { name: '键盘快捷键' })).toContainText('Alt+N');
+  await expect(page.getByRole('dialog', { name: '键盘快捷键' })).toContainText(altN);
 });
 
 test('a desktop command-palette resume failure stays on the current page', async ({ page }) => {
