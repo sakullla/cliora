@@ -292,7 +292,9 @@ pub fn commit(
         operations::Context::local(operations::Kind::Write, std::time::Duration::from_secs(40))
     });
 
-    match agent_call_rpc(target, "tx.commit", &params, &binary) {
+    match operations::scoped(context.clone(), || {
+        agent_call_rpc(target, "tx.commit", &params, &binary)
+    }) {
         Ok(response) => {
             let parsed: TxCommitResult = serde_json::from_value(response.meta)
                 .map_err(|_| failure(&local_receipt, true))?;
@@ -406,7 +408,10 @@ pub fn inspect(
             std::time::Duration::from_secs(40),
         )
     });
-    let response = agent_call_rpc(target, "tx.inspect", &params, &[]).map_err(|err| match err {
+    let response = operations::scoped(context.clone(), || {
+        agent_call_rpc(target, "tx.inspect", &params, &[])
+    })
+    .map_err(|err| match err {
         AgentRpcFailure::Remote(remote) => remote,
         AgentRpcFailure::Rpc(rpc) => match rpc.code.as_str() {
             "not_found" => RemoteError::Storage(
@@ -435,6 +440,7 @@ pub fn inspect(
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn fixture() -> RemoteTarget {
         RemoteTarget {
             id: "transaction-fixture".into(),
@@ -452,6 +458,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn local_fixture(run: impl FnOnce(&RemoteTarget, &str)) {
         let target = RemoteTarget {
             id: uuid::Uuid::new_v4().to_string(),
@@ -460,6 +467,7 @@ mod tests {
         super::super::tests::with_local_transport(&target, |home| run(&target, home));
     }
 
+    #[cfg(unix)]
     fn submit(target: &RemoteTarget, files: &[(&str, &[u8])]) -> Result<(), RemoteError> {
         let files: Vec<_> = files
             .iter()
@@ -475,6 +483,7 @@ mod tests {
         result
     }
 
+    #[cfg(unix)]
     #[test]
     fn commit_list_inspect_and_rollback_work_via_persistent_agent_and_archive_settled_receipts() {
         local_fixture(|target, home| {
@@ -509,6 +518,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn cas_mismatch_rejects_write_in_single_commit_roundtrip_without_mutating() {
         local_fixture(|target, home| {
@@ -525,6 +535,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn terminal_history_inspection_and_conflicting_explicit_restore_do_not_undo_later_writes() {
         for rolled_back in [false, true] {
@@ -558,6 +569,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn versions_frames_existing_empty_missing_and_rejects_dir_and_symlink() {
         local_fixture(|target, home| {
@@ -593,6 +605,7 @@ mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn missing_journal_is_resolved_against_original_versions_via_fallback() {
         for (contents, expected) in [

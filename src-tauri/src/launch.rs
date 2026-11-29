@@ -933,10 +933,16 @@ fn remote_acp_plan(
     let entry = capability.entry.filter(|_| capability.state != "unsupported").ok_or_else(|| issue(capability.reason.into()))?;
     if entry.version_range.is_some() {
         // R6: ACP launch stays independent of the non-terminal remote agent.
-        let executable = adapter.remote_command(crate::adapters::RemoteOs::Linux);
+        let remote_os = crate::adapters::RemoteOs::Linux;
+        let executable = adapter.remote_command(remote_os);
         let result = crate::remote::run_acp_version_probe(target, executable)
             .map_err(|error| issue(error.to_string()))?;
-        let version = crate::native::adapter::version_from_output(adapter, Path::new(executable), &result.stdout);
+        let version = crate::adapters::remote_version_from_output(
+            adapter,
+            remote_os,
+            executable,
+            &result.stdout,
+        );
         let checked = adapter.acp_for_version(version.as_deref());
         if checked.state == "unsupported" { return Err(issue(checked.reason.into())); }
     }

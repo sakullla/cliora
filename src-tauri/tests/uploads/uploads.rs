@@ -1,6 +1,8 @@
 use super::*;
+#[cfg(unix)]
 use super::super::tests::{with_local_transport, with_local_transport_and_spawns};
 
+#[cfg(unix)]
 fn upload_target_with(host: &str) -> RemoteTarget {
     RemoteTarget {
         id: host.into(),
@@ -18,6 +20,7 @@ fn upload_target_with(host: &str) -> RemoteTarget {
     }
 }
 
+#[cfg(unix)]
 fn upload_database(
     target: &RemoteTarget,
     project_path: &str,

@@ -1158,6 +1158,41 @@ fn format_remote_command(executable: &str, args: &[&str]) -> String {
 
 pub type ProgramResumeParser = fn(&[String]) -> Option<String>;
 
+/// Parse a CLI version from `--version` output using the remote target's OS
+/// identity rules so desktop `cfg!(windows)` never leaks into cross-OS probes.
+pub fn remote_version_from_output(
+    adapter: &dyn CliAdapter,
+    os: RemoteOs,
+    executable: &str,
+    output: &str,
+) -> Option<String> {
+    let file_name = executable
+        .trim()
+        .rsplit(['/', '\\'])
+        .find(|segment| !segment.is_empty())?;
+    let basename = Path::new(file_name)
+        .file_stem()?
+        .to_str()?
+        .to_ascii_lowercase();
+    let lower = output.to_ascii_lowercase();
+    if !adapter.remote_version_identity(os, &basename, &lower) {
+        return None;
+    }
+    if let Some(version) = output
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
+        .map(|token| token.trim_start_matches('v'))
+        .find(|token| semver::Version::parse(token).is_ok())
+    {
+        return Some(version.to_owned());
+    }
+    output
+        .split(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .find(|part| {
+            part.matches('.').count() >= 2 && part.split('.').all(|piece| !piece.is_empty())
+        })
+        .map(str::to_string)
+}
+
 pub trait CliAdapter: Sync {
     /// Executable name for a remote target OS. Defaults to `self.command()`,
     /// overridden by adapters whose executable differs between Windows and
@@ -2891,7 +2926,7 @@ pub struct AdapterCatalog {
 
 #[cfg(test)]
 mod remote_install_command_tests {
-    use super::{CliAdapter, RemoteOs, RemotePathAnchor};
+    use super::{remote_version_from_output, CliAdapter, RemoteOs, RemotePathAnchor};
     use crate::native::adapter::Scope;
 
     #[test]
@@ -2935,6 +2970,48 @@ mod remote_install_command_tests {
         assert_eq!(
             crate::adapters::DEVIN.remote_resource_anchor_for(RemoteOs::Linux),
             RemotePathAnchor::Home
+        );
+    }
+
+    #[test]
+    fn remote_version_from_output_uses_remote_os_and_stemmed_lowercase_basename() {
+        let adapter = &crate::adapters::COMMAND_CODE;
+        // On POSIX remote hosts, `/usr/local/bin/cmd` is valid Command Code regardless of desktop OS.
+        assert_eq!(
+            remote_version_from_output(adapter, RemoteOs::Linux, "/usr/local/bin/cmd", "1.88.0\n")
+                .as_deref(),
+            Some("1.88.0")
+        );
+        // On Windows remote hosts, `cmd.exe` collides with Windows shell and must be rejected.
+        assert_eq!(
+            remote_version_from_output(
+                adapter,
+                RemoteOs::Windows,
+                "C:\\Windows\\System32\\cmd.exe",
+                "1.88.0\n"
+            ),
+            None
+        );
+        // On Windows remote hosts, uppercase/suffixed `CMDC.EXE` and `cmdc.cmd` stem cleanly.
+        assert_eq!(
+            remote_version_from_output(
+                adapter,
+                RemoteOs::Windows,
+                "C:\\Users\\Alice\\AppData\\Roaming\\npm\\CMDC.EXE",
+                "v1.88.0\n"
+            )
+            .as_deref(),
+            Some("1.88.0")
+        );
+        assert_eq!(
+            remote_version_from_output(
+                adapter,
+                RemoteOs::Windows,
+                "C:\\Users\\Alice\\AppData\\Roaming\\npm\\cmdc.cmd",
+                "cmdc 1.89.1\n"
+            )
+            .as_deref(),
+            Some("1.89.1")
         );
     }
 }

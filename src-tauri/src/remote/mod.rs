@@ -570,7 +570,7 @@ fn load_resource_stores_uncached(
     }
 
     // Batch if scan requests exceed the agent's 128-scan per-call cap.
-    let mut file_map: BTreeMap<String, (String, Option<Vec<u8>>)> = BTreeMap::new();
+    let mut file_map: BundleFileMap = BTreeMap::new();
     let mut scan_map: BTreeMap<String, Vec<(usize, String, String)>> = BTreeMap::new();
 
     if scan_reqs.len() <= 128 && file_reqs.len() <= 512 {
@@ -605,33 +605,77 @@ fn load_resource_stores_uncached(
         }
     }
 
+    let single_tool = accepted.len() == 1;
     let mut stores = serde_json::Map::new();
     for tool_id in &accepted {
         let store_path = format!("$HOME/.cliora/resources/{tool_id}/{kind}.json");
-        let stored_bytes = file_map
-            .get(&format!("store:{tool_id}"))
-            .and_then(|(_, bytes)| bytes.as_deref());
-        transactions::observe(&store_path, stored_bytes);
+        let stored_bytes = match file_map.remove(&format!("store:{tool_id}")) {
+            Some((_, Ok(bytes))) => bytes,
+            Some((_, Err(error))) => return Err(error),
+            None => None,
+        };
+        let config_entry = if kind == "mcp" {
+            file_map.remove(&format!("config:{tool_id}"))
+        } else {
+            None
+        };
+        if single_tool {
+            if let Some((_, Err(error))) = config_entry {
+                return Err(error);
+            }
+        }
+        transactions::observe(&store_path, stored_bytes.as_deref());
         let stored = stored_bytes
+            .as_deref()
             .and_then(|bytes| std::str::from_utf8(bytes).ok())
             .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
 
         let value = if kind == "mcp" {
-            let config_bytes = file_map
-                .get(&format!("config:{tool_id}"))
-                .and_then(|(_, bytes)| bytes.as_deref());
-            if let Some(mcp_path) = mcp_seed_path_for(tool_id, os) {
-                transactions::observe(&mcp_path, config_bytes);
+            match config_entry {
+                Some((path, Err(error))) => {
+                    // Multi-tool MCP inventory: surface explicit stale+issues
+                    // for this tool without recording `missing` in CAS.
+                    let entries = stored
+                        .as_ref()
+                        .and_then(|val| val.get("entries"))
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!([]));
+                    let definitions = stored
+                        .as_ref()
+                        .and_then(|val| val.get("definitions"))
+                        .cloned()
+                        .unwrap_or_else(|| serde_json::json!([]));
+                    serde_json::json!({
+                        "entries": entries,
+                        "definitions": definitions,
+                        "stale": true,
+                        "issues": [{
+                            "kind": "mcp_read",
+                            "path": mcp_seed_path_for(tool_id, os).unwrap_or(path),
+                            "message": error.to_string(),
+                        }],
+                    })
+                }
+                config_entry => {
+                    let config_bytes = match config_entry {
+                        Some((_, Ok(bytes))) => bytes,
+                        _ => None,
+                    };
+                    if let Some(mcp_path) = mcp_seed_path_for(tool_id, os) {
+                        transactions::observe(&mcp_path, config_bytes.as_deref());
+                    }
+                    let config_text = config_bytes
+                        .as_deref()
+                        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+                        .unwrap_or_default();
+                    reconcile_mcp_store_for(
+                        tool_id,
+                        os,
+                        stored.as_ref().unwrap_or(&serde_json::json!({})),
+                        config_text,
+                    )
+                }
             }
-            let config_text = config_bytes
-                .and_then(|bytes| std::str::from_utf8(bytes).ok())
-                .unwrap_or_default();
-            reconcile_mcp_store_for(
-                tool_id,
-                os,
-                stored.as_ref().unwrap_or(&serde_json::json!({})),
-                config_text,
-            )
         } else if kind == "skills" {
             let scanned = scan_map.remove(tool_id).unwrap_or_default();
             let live = skill_store_from_files_for(tool_id, os, &scanned);
@@ -645,12 +689,14 @@ fn load_resource_stores_uncached(
     Ok(serde_json::json!({ "stores": stores }))
 }
 
+type BundleFileMap = BTreeMap<String, (String, Result<Option<Vec<u8>>, RemoteError>)>;
+
 fn execute_resource_bundle_rpc(
     target: &RemoteTarget,
     files: &[serde_json::Value],
     scans: &[serde_json::Value],
     skill_root_meta: &BTreeMap<String, (String, usize)>,
-    file_map: &mut BTreeMap<String, (String, Option<Vec<u8>>)>,
+    file_map: &mut BundleFileMap,
     scan_map: &mut BTreeMap<String, Vec<(usize, String, String)>>,
 ) -> Result<(), RemoteError> {
     let response = agent_call(
@@ -667,12 +713,8 @@ fn execute_resource_bundle_rpc(
     let parsed: BundleReadResponse = serde_json::from_value(response.meta)
         .map_err(|_| RemoteError::Storage("远程资源批量读取响应无法解析".into()))?;
     for entry in parsed.files {
-        let bytes = match entry.status.as_str() {
-            "missing" => None,
-            "ok" => bundle_slice(&entry, &response.binary)?.map(|b| b.to_vec()),
-            _ => None,
-        };
-        file_map.insert(entry.key, (entry.path, bytes));
+        let outcome = bundle_slice(&entry, &response.binary).map(|opt| opt.map(|b| b.to_vec()));
+        file_map.insert(entry.key, (entry.path, outcome));
     }
     for scan in parsed.scans {
         let Some((tool_id, root_index)) = skill_root_meta.get(&scan.key) else {
@@ -858,8 +900,7 @@ fn seed_remote_agents(
 
     let mut scans = Vec::new();
     if let Some(enabled) = remote_agent_root_for(tool_id, os, "global", None) {
-        let parent = enabled.trim_end_matches('/').trim_end_matches("/agents");
-        let disabled = format!("{parent}/.cliora-disabled-agents/agents");
+        let disabled = remote_disabled_agent_root(&enabled);
         for (key, root) in [("enabled", enabled), ("disabled", disabled)] {
             scans.push(serde_json::json!({
                 "key": key,
@@ -896,10 +937,7 @@ fn seed_remote_agents(
             let parsed: BundleReadResponse = serde_json::from_value(response.meta)
                 .map_err(|_| RemoteError::Storage("远程 Agent 读取响应无法解析".into()))?;
             if let Some(store_entry) = parsed.files.iter().find(|item| item.key == "store") {
-                let bytes = match store_entry.status.as_str() {
-                    "ok" => bundle_slice(store_entry, &response.binary)?,
-                    _ => None,
-                };
+                let bytes = bundle_slice(store_entry, &response.binary)?;
                 transactions::observe(&store_path, bytes);
             }
             for scan in parsed.scans {
@@ -993,10 +1031,7 @@ fn assemble_remote_agents_for(
                 })
         };
         if let Some(root) = remote_agent_root_for(tool_id, os, "global", None) {
-            let disabled = format!(
-                "{}/.cliora-disabled-agents/agents",
-                root.trim_end_matches("/agents")
-            );
+            let disabled = remote_disabled_agent_root(&root);
             if let Some(canonical) = canonical_agent_path(canonical_hint, &root)
                 .or_else(|| canonical_agent_path(canonical_hint, &disabled))
                 .or_else(|| canonical_agent_path(display_path, &root))
@@ -1005,8 +1040,9 @@ fn assemble_remote_agents_for(
                 transactions::observe(&canonical, Some(content.as_bytes()));
             }
         }
+        let normalized_hint = canonical_hint.replace('\\', "/");
         let enabled = !normalized_display.contains("/.cliora-disabled-agents/")
-            && !canonical_hint.contains("/.cliora-disabled-agents/");
+            && !normalized_hint.contains("/.cliora-disabled-agents/");
         let format = if extension == "toml" { "toml" } else { "markdown" };
         entries.push(crate::resources::agents::entry(
             tool_id,
@@ -1736,10 +1772,7 @@ fn materialize_remote_agents_for(
         .pointer("/target/projectPath")
         .and_then(serde_json::Value::as_str);
     let root = remote_agent_root_for(tool_id, os, scope, project).ok_or(RemoteError::InvalidPath)?;
-    let disabled = format!(
-        "{}/.cliora-disabled-agents/agents",
-        root.trim_end_matches("/agents")
-    );
+    let disabled = remote_disabled_agent_root(&root);
     let mut removes = Vec::new();
     for old in &previous_entries {
         if old.get("readOnly").and_then(serde_json::Value::as_bool) == Some(true) {
@@ -1888,19 +1921,52 @@ fn remote_project_agent_relative(tool_id: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
+fn remote_disabled_agent_root(root: &str) -> String {
+    let trimmed = root.trim_end_matches(['/', '\\']);
+    let parent = trimmed
+        .strip_suffix("/agents")
+        .or_else(|| trimmed.strip_suffix("\\agents"))
+        .unwrap_or(trimmed);
+    let base = if parent.is_empty() && root.starts_with('/') {
+        "/".to_owned()
+    } else if parent.len() == 2
+        && parent.as_bytes()[0].is_ascii_alphabetic()
+        && parent.as_bytes()[1] == b':'
+    {
+        format!("{parent}\\")
+    } else {
+        parent.to_owned()
+    };
+    join_remote_path(&base, ".cliora-disabled-agents/agents")
+}
+
 fn canonical_agent_path(path: &str, root: &str) -> Option<String> {
-    if remote_agent_path_allowed(path, root) {
-        return Some(path.to_owned());
-    }
     let normalized = path.replace('\\', "/");
     let normalized_root = root.replace('\\', "/");
+    let canonicalize = |candidate: String| -> Option<String> {
+        let (formatted, canonical_root) = if is_windows_drive_path(root) {
+            (
+                candidate.replace('/', "\\"),
+                normalized_root.replace('/', "\\"),
+            )
+        } else {
+            (candidate, normalized_root.clone())
+        };
+        (remote_agent_path_allowed(&formatted, &canonical_root)
+            && valid_remote_path(&formatted, 4096))
+        .then_some(formatted)
+    };
     if remote_agent_path_allowed(&normalized, &normalized_root) {
-        return Some(normalized);
+        return canonicalize(normalized);
     }
     let (_, relative_root) = split_anchor_prefix(&normalized_root)?;
     let (_, suffix) = normalized.split_once(&format!("/{relative_root}/"))?;
     let candidate = format!("{normalized_root}/{suffix}");
-    remote_agent_path_allowed(&candidate, &normalized_root).then_some(candidate)
+    if remote_agent_path_allowed(&candidate, &normalized_root) {
+        canonicalize(candidate)
+    } else {
+        None
+    }
 }
 
 fn remote_agent_path_allowed(path: &str, root: &str) -> bool {
@@ -2539,31 +2605,11 @@ fn probe_specs(
             .as_deref()
             .map(str::trim)
             .filter(|v| !v.is_empty());
-        let version = raw.and_then(|value| {
-            registry
-                .get(&item.tool_id)
-                .and_then(|adapter| {
-                    let basename = Path::new(&item.executable)
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(&item.executable);
-                    let trimmed = value.trim();
-                    if adapter.remote_version_identity(os, basename, trimmed) {
-                        crate::native::adapter::version_from_output(
-                            adapter,
-                            Path::new(&item.executable),
-                            trimmed,
-                        )
-                        .or_else(|| Some(trimmed.to_owned()))
-                    } else {
-                        crate::native::adapter::version_from_output(
-                            adapter,
-                            Path::new(&item.executable),
-                            trimmed,
-                        )
-                    }
-                })
-                .or_else(|| Some(value.to_owned()))
+        let version = raw.and_then(|value| match registry.get(&item.tool_id) {
+            Some(adapter) => {
+                crate::adapters::remote_version_from_output(adapter, os, &item.executable, value)
+            }
+            None => Some(value.to_owned()),
         });
         probes.push(RemoteCliProbe {
             target_id: target.id.clone(),
@@ -3809,6 +3855,10 @@ pub fn probe_target_using_credentials(
     operations::scoped(context, || probe_target_inner(target, credentials))
 }
 
+fn probe_uses_ephemeral_pool(target: &RemoteTarget, credentials: &RemoteTarget) -> bool {
+    credentials.id != target.id || target.id.trim().is_empty()
+}
+
 fn probe_target_inner(
     target: &RemoteTarget,
     credentials: &RemoteTarget,
@@ -3817,15 +3867,28 @@ fn probe_target_inner(
     let params = serde_json::json!({
         "defaultPath": target.default_path,
     });
-    let response = if credentials.id == target.id {
+    let response = if !probe_uses_ephemeral_pool(target, credentials) {
         agent_call(target, "sys.probe", &params, &[])?
     } else {
-        // Ephemeral "test before save" password target: run in a throwaway
-        // pool so the temporary credential id never lingers in the global pool.
-        let pool = agent_pool::AgentPool::default();
-        let res = pool.call(credentials, "sys.probe", &params, &[]);
-        let _ = pool.shutdown_all();
-        res?
+        // Ephemeral "test before save" target (unsaved key-auth target with
+        // empty id, or temporary password credentials): run in a throwaway pool
+        // so it never lingers in the global pool.
+        #[cfg(test)]
+        if let Some(pool) = tests::local_pool(credentials) {
+            pool.call(credentials, "sys.probe", &params, &[])?
+        } else {
+            let pool = agent_pool::AgentPool::default();
+            let res = pool.call(credentials, "sys.probe", &params, &[]);
+            let _ = pool.shutdown_all();
+            res?
+        }
+        #[cfg(not(test))]
+        {
+            let pool = agent_pool::AgentPool::default();
+            let res = pool.call(credentials, "sys.probe", &params, &[]);
+            let _ = pool.shutdown_all();
+            res?
+        }
     };
     let probed: SysProbeResult = serde_json::from_value(response.meta)
         .map_err(|_| RemoteError::Storage("远端主机探测响应无法解析".into()))?;
@@ -4161,12 +4224,14 @@ pub fn create_directory(target: &RemoteTarget, path: &str) -> Result<(), RemoteE
     }
     let context = operations::current()
         .unwrap_or_else(|| operations::Context::local(operations::Kind::Write, SSH_COMMAND_DEADLINE));
-    agent_call_rpc(
-        target,
-        "fs.create_dir",
-        &serde_json::json!({ "path": path }),
-        &[],
-    )
+    operations::scoped(context.clone(), || {
+        agent_call_rpc(
+            target,
+            "fs.create_dir",
+            &serde_json::json!({ "path": path }),
+            &[],
+        )
+    })
     .map_err(|err| match err {
         agent_pool::AgentRpcFailure::Remote(remote) => remote,
         agent_pool::AgentRpcFailure::Rpc(rpc) => match rpc.code.as_str() {
@@ -4209,6 +4274,7 @@ pub fn ensure_enabled(db: &Database) -> Result<(), RemoteError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::PathBuf;
     use std::sync::Arc;
 
@@ -4227,27 +4293,59 @@ pub(crate) mod tests {
             .cloned()
     }
 
+    #[cfg(unix)]
     fn real_agent_binary() -> PathBuf {
-        let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let bin_name = if cfg!(windows) {
-            "cliora-remote-agent.exe"
-        } else {
-            "cliora-remote-agent"
-        };
-        let candidates = [
-            manifest_dir
-                .join("../remote-agent/target/debug")
-                .join(bin_name),
-            manifest_dir
-                .join("../remote-agent/target/release")
-                .join(bin_name),
-        ];
-        if let Some(found) = candidates.into_iter().find(|path| path.is_file()) {
-            return found;
-        }
-        panic!(
-            "remote-agent binary not found; build it with `cargo build --manifest-path remote-agent/Cargo.toml`"
-        );
+        static AGENT_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        AGENT_BIN
+            .get_or_init(|| {
+                let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+                let agent_dir = manifest_dir.join("../remote-agent");
+                let agent_target_dir = agent_dir.join("target");
+                let bin_name = if cfg!(windows) {
+                    "cliora-remote-agent.exe"
+                } else {
+                    "cliora-remote-agent"
+                };
+                let debug_bin = agent_target_dir.join("debug").join(bin_name);
+                if debug_bin.is_file() {
+                    return debug_bin;
+                }
+                let release_bin = agent_target_dir.join("release").join(bin_name);
+                if release_bin.is_file() {
+                    return release_bin;
+                }
+                let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+                let manifest_path = agent_dir.join("Cargo.toml");
+                let output = Command::new(&cargo)
+                    .arg("build")
+                    .arg("--locked")
+                    .arg("--manifest-path")
+                    .arg(&manifest_path)
+                    .arg("--target-dir")
+                    .arg(&agent_target_dir)
+                    .env_remove("CARGO_TARGET_DIR")
+                    .output()
+                    .unwrap_or_else(|error| {
+                        panic!(
+                            "failed to invoke cargo to build remote-agent ({}): {error}",
+                            manifest_path.display()
+                        )
+                    });
+                assert!(
+                    output.status.success(),
+                    "failed to build remote-agent ({}):\nstdout: {}\nstderr: {}",
+                    manifest_path.display(),
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr),
+                );
+                assert!(
+                    debug_bin.is_file(),
+                    "remote-agent build succeeded but binary is missing at {}",
+                    debug_bin.display()
+                );
+                debug_bin
+            })
+            .clone()
     }
 
     #[cfg(unix)]
@@ -4257,6 +4355,7 @@ pub(crate) mod tests {
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
     }
 
+    #[cfg(unix)]
     pub(crate) fn with_local_transport_and_spawns(
         target: &RemoteTarget,
         run: impl FnOnce(&str, &dyn Fn() -> usize),
@@ -4268,7 +4367,6 @@ pub(crate) mod tests {
         let spawn_log = fixture.path().join("spawns.log");
         let ssh_script = fixture.path().join("fake-ssh.sh");
 
-        #[cfg(unix)]
         write_executable(
             &ssh_script,
             &format!(
@@ -4314,10 +4412,12 @@ pub(crate) mod tests {
         run(&home_str, &spawns);
     }
 
+    #[cfg(unix)]
     pub(crate) fn with_local_transport(target: &RemoteTarget, run: impl FnOnce(&str)) {
         with_local_transport_and_spawns(target, |home, _| run(home));
     }
 
+    #[cfg(unix)]
     pub(super) fn write_with_versions(
         target: &RemoteTarget,
         versions: transactions::Versions,
@@ -4361,6 +4461,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn single_persistent_channel_serves_probe_dirs_tools_resources_rules_and_reads() {
         let target = gate_target(&format!("e2e-reuse-{}.invalid", Uuid::new_v4()));
@@ -4408,6 +4509,7 @@ pub(crate) mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn missing_and_empty_resource_management_files_read_then_save_with_matching_versions() {
         let target = gate_target(&format!("first-resource-{}.invalid", Uuid::new_v4()));
@@ -4464,6 +4566,7 @@ pub(crate) mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn two_full_skill_inventories_use_canonical_versions_and_allow_single_cli_save() {
         let target = gate_target(&format!("large-skills-{}.invalid", Uuid::new_v4()));
@@ -4507,6 +4610,7 @@ pub(crate) mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn write_domain_invalidation_keeps_unrelated_domains_warm() {
         let target = gate_target(&format!("domain-cache-{}.invalid", Uuid::new_v4()));
@@ -4559,6 +4663,7 @@ pub(crate) mod tests {
         });
     }
 
+    #[cfg(unix)]
     #[test]
     fn remote_agents_read_and_write_in_single_bundle_without_n_plus_1() {
         let target = gate_target(&format!("agents-bundle-{}.invalid", Uuid::new_v4()));
@@ -4755,5 +4860,190 @@ pub(crate) mod tests {
         assert!(args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
         assert!(args.iter().any(|a| a == "PreferredAuthentications=publickey"));
         assert!(args.iter().any(|a| a == "ServerAliveInterval=15"));
+    }
+
+    #[test]
+    fn windows_project_scope_agents_keep_canonical_backslash_disabled_and_enabled_paths() {
+        let enabled_root = "C:\\Users\\Alice\\My App\\.claude\\agents";
+        let disabled_root = remote_disabled_agent_root(enabled_root);
+        assert_eq!(
+            disabled_root,
+            "C:\\Users\\Alice\\My App\\.claude\\.cliora-disabled-agents\\agents"
+        );
+        assert_eq!(
+            remote_disabled_agent_root("C:\\agents"),
+            "C:\\.cliora-disabled-agents\\agents"
+        );
+        assert_eq!(
+            remote_disabled_agent_root("/srv/app/.claude/agents"),
+            "/srv/app/.claude/.cliora-disabled-agents/agents"
+        );
+        assert_eq!(
+            canonical_agent_path(
+                "C:/Users/Alice/My App/.claude/agents/reviewer.md",
+                enabled_root
+            )
+            .as_deref(),
+            Some("C:\\Users\\Alice\\My App\\.claude\\agents\\reviewer.md")
+        );
+        assert_eq!(
+            canonical_agent_path(
+                "C:\\Users\\Alice\\My App\\.claude\\agents/reviewer.md",
+                enabled_root
+            )
+            .as_deref(),
+            Some("C:\\Users\\Alice\\My App\\.claude\\agents\\reviewer.md")
+        );
+
+        let previous = serde_json::json!({
+            "snapshot": {
+                "target": {
+                    "toolId": "claude_code",
+                    "scope": "project",
+                    "projectPath": "C:\\Users\\Alice\\My App"
+                },
+                "entries": [{
+                    "name": "reviewer",
+                    "path": "C:/Users/Alice/My App/.claude/agents/reviewer.md",
+                    "enabled": true,
+                    "readOnly": false,
+                    "content": "---\nname: reviewer\n---\nbody"
+                }]
+            }
+        });
+        let next = serde_json::json!({
+            "snapshot": {
+                "target": {
+                    "toolId": "claude_code",
+                    "scope": "project",
+                    "projectPath": "C:\\Users\\Alice\\My App"
+                },
+                "entries": [{
+                    "name": "reviewer",
+                    "path": "C:/Users/Alice/My App/.claude/agents/reviewer.md",
+                    "enabled": false,
+                    "readOnly": false,
+                    "content": "---\nname: reviewer\n---\nbody"
+                }]
+            }
+        });
+        let upload = materialize_remote_agents_for(
+            "claude_code",
+            RemoteOs::Windows,
+            Some(&previous),
+            &next,
+        )
+        .unwrap();
+        assert_eq!(
+            upload.removes,
+            vec!["C:\\Users\\Alice\\My App\\.claude\\agents\\reviewer.md".to_owned()]
+        );
+        assert_eq!(upload.files.len(), 1);
+        assert_eq!(
+            upload.files[0].0,
+            "C:\\Users\\Alice\\My App\\.claude\\.cliora-disabled-agents\\agents\\reviewer.md"
+        );
+    }
+
+    #[test]
+    fn probe_uses_ephemeral_pool_for_unsaved_key_and_temp_password_targets() {
+        let mut unsaved = gate_target("unsaved.example");
+        unsaved.id = String::new();
+        assert!(probe_uses_ephemeral_pool(&unsaved, &unsaved));
+
+        let mut whitespace = gate_target("blank.example");
+        whitespace.id = "   ".into();
+        assert!(probe_uses_ephemeral_pool(&whitespace, &whitespace));
+
+        let saved = gate_target("saved.example");
+        let mut temp_creds = saved.clone();
+        temp_creds.id = "temp-cred-id".into();
+        assert!(probe_uses_ephemeral_pool(&saved, &temp_creds));
+        assert!(!probe_uses_ephemeral_pool(&saved, &saved));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_resource_store_or_mcp_config_never_silently_observes_missing() {
+        let target = gate_target(&format!("symlink-resource-{}.invalid", Uuid::new_v4()));
+        with_local_transport(&target, |home| {
+            let store_dir = format!("{home}/.cliora/resources/codex");
+            std::fs::create_dir_all(&store_dir).unwrap();
+            let decoy = format!("{home}/decoy.json");
+            std::fs::write(&decoy, "{}").unwrap();
+
+            // 1. Symlinked store file must return an error and never record `missing` in CAS.
+            let store_file = format!("{store_dir}/mcp.json");
+            std::os::unix::fs::symlink(&decoy, &store_file).unwrap();
+            let ctx = operations::Context::local(operations::Kind::Read, Duration::from_secs(40));
+            let res = operations::scoped(ctx.clone(), || {
+                load_resource_store(&target, "codex", "mcp")
+            });
+            assert!(res.is_err(), "symlinked store file must fail loudly");
+            assert!(
+                !ctx.file_versions()
+                    .contains_key("$HOME/.cliora/resources/codex/mcp.json"),
+                "unsafe store must not be observed as missing in CAS"
+            );
+
+            // 2. Replace store with a regular file, symlink the native MCP config.
+            std::fs::remove_file(&store_file).unwrap();
+            std::fs::write(
+                &store_file,
+                r#"{"entries":[{"name":"cached"}],"definitions":[{"name":"cached"}]}"#,
+            )
+            .unwrap();
+            std::fs::create_dir_all(format!("{home}/.codex")).unwrap();
+            let mcp_config = format!("{home}/.codex/config.toml");
+            std::os::unix::fs::symlink(&decoy, &mcp_config).unwrap();
+
+            // Single-tool read propagates the error without observing `missing`.
+            read_cache::invalidate(&target.id);
+            let ctx = operations::Context::local(operations::Kind::Read, Duration::from_secs(40));
+            let single = operations::scoped(ctx.clone(), || {
+                load_resource_store(&target, "codex", "mcp")
+            });
+            assert!(single.is_err(), "single-tool symlinked MCP config must fail");
+            assert!(
+                !ctx.file_versions().contains_key("$HOME/.codex/config.toml"),
+                "unsafe MCP config must not be observed as missing in CAS"
+            );
+
+            // Multi-tool MCP inventory surfaces explicit stale + mcp_read issue for codex
+            // without recording `missing` in CAS, while keeping other tools readable.
+            read_cache::invalidate(&target.id);
+            let ctx = operations::Context::local(operations::Kind::Read, Duration::from_secs(40));
+            let multi = operations::scoped(ctx.clone(), || {
+                load_resource_stores(
+                    &target,
+                    &["codex".into(), "claude_code".into()],
+                    "mcp",
+                )
+            })
+            .unwrap();
+            assert_eq!(multi["stores"]["codex"]["stale"], true);
+            assert_eq!(multi["stores"]["codex"]["issues"][0]["kind"], "mcp_read");
+            assert_eq!(multi["stores"]["codex"]["entries"][0]["name"], "cached");
+            assert!(
+                !ctx.file_versions().contains_key("$HOME/.codex/config.toml"),
+                "multi-tool unsafe MCP config must not be observed as missing in CAS"
+            );
+
+            // 3. Symlinked agents store in seed_remote_agents must also fail loudly.
+            let agents_dir = format!("{home}/.cliora/resources/claude_code");
+            std::fs::create_dir_all(&agents_dir).unwrap();
+            std::os::unix::fs::symlink(&decoy, format!("{agents_dir}/agents.json")).unwrap();
+            read_cache::invalidate(&target.id);
+            let ctx = operations::Context::local(operations::Kind::Read, Duration::from_secs(40));
+            let agents_res = operations::scoped(ctx.clone(), || {
+                load_resource_store(&target, "claude_code", "agents")
+            });
+            assert!(agents_res.is_err(), "symlinked agents store must fail loudly");
+            assert!(
+                !ctx.file_versions()
+                    .contains_key("$HOME/.cliora/resources/claude_code/agents.json"),
+                "unsafe agents store must not be observed as missing in CAS"
+            );
+        });
     }
 }

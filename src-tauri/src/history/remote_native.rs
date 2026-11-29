@@ -97,10 +97,13 @@ pub fn list_snapshot(
     target: &RemoteTarget,
     refresh: bool,
 ) -> Result<HistorySnapshot, String> {
-    let (sessions, source_failures) = snapshot(registry, target, refresh)?;
+    let os = crate::remote::target_os(target).map_err(|error| error.to_string())?;
+    let (sessions, source_failures) = snapshot_for_os(registry, target, os, refresh)?;
     let available_sources = registry
         .iter()
-        .filter(|adapter| adapter.history_supported() && adapter.remote_history_layout().is_some())
+        .filter(|adapter| {
+            adapter.history_supported() && adapter.remote_history_layout_for(os).is_some()
+        })
         .map(|adapter| adapter.id().to_owned())
         .collect();
     Ok(HistorySnapshot {
@@ -121,7 +124,12 @@ pub fn detail(
         .ok_or("会话不属于当前主机")?;
     let adapter = registry
         .get(tool)
-        .filter(|adapter| adapter.history_supported() && adapter.remote_history_layout().is_some())
+        .filter(|adapter| {
+            adapter.history_supported()
+                && [RemoteOs::Linux, RemoteOs::MacOs, RemoteOs::Windows]
+                    .into_iter()
+                    .any(|os| adapter.remote_history_layout_for(os).is_some())
+        })
         .ok_or("当前历史来源不可用")?;
     let owned = target.clone();
     let details = crate::remote::read_cache::read_shared_in_domain(
@@ -140,16 +148,17 @@ pub fn detail(
         .ok_or_else(|| "会话已从当前主机的记录中移除".to_owned())
 }
 
-fn snapshot(
+fn snapshot_for_os(
     registry: &Registry,
     target: &RemoteTarget,
+    os: RemoteOs,
     refresh: bool,
 ) -> Result<(Vec<HistorySession>, Vec<SourceFailure>), String> {
-    let os = crate::remote::target_os(target).map_err(|error| error.to_string())?;
     let present = source_presence(registry, target, os, refresh)?;
-    snapshot_with_loader(
+    snapshot_with_loader_for_os(
         registry,
         target,
+        os,
         refresh,
         Arc::new(move |adapter, target| {
             if present.get(adapter.id()) == Some(&false) {
@@ -212,9 +221,20 @@ fn source_presence(
 type SourceLoader =
     Arc<dyn Fn(&dyn CliAdapter, &RemoteTarget) -> Result<SourceSnapshot, String> + Send + Sync>;
 
+#[cfg(test)]
 fn snapshot_with_loader(
     registry: &Registry,
     target: &RemoteTarget,
+    refresh: bool,
+    loader: SourceLoader,
+) -> Result<(Vec<HistorySession>, Vec<SourceFailure>), String> {
+    snapshot_with_loader_for_os(registry, target, RemoteOs::Linux, refresh, loader)
+}
+
+fn snapshot_with_loader_for_os(
+    registry: &Registry,
+    target: &RemoteTarget,
+    os: RemoteOs,
     refresh: bool,
     loader: SourceLoader,
 ) -> Result<(Vec<HistorySession>, Vec<SourceFailure>), String> {
@@ -227,7 +247,9 @@ fn snapshot_with_loader(
     context.bind(target).map_err(|error| error.to_string())?;
     let adapters: Vec<_> = registry
         .iter()
-        .filter(|adapter| adapter.history_supported() && adapter.remote_history_layout().is_some())
+        .filter(|adapter| {
+            adapter.history_supported() && adapter.remote_history_layout_for(os).is_some()
+        })
         .collect();
     let mut details = Vec::new();
     let mut failures = Vec::new();
@@ -443,8 +465,13 @@ fn decode_rpc_source(
         .map_err(|error| error.to_string())?;
     let files = decode_archive(&archive, layout.relative)?;
     write_tree(home.path(), &files)?;
-    let (mut details, errors) =
-        sessions_from_home_report(adapter, home.path(), &target.id, &meta.partial)?;
+    let (mut details, errors) = sessions_from_home_report(
+        adapter,
+        home.path(),
+        &target.id,
+        &meta.partial,
+        layout.sqlite.is_none(),
+    )?;
     if !errors.is_empty() {
         if let Some(previous) = previous {
             let found = details
@@ -592,7 +619,11 @@ fn sessions_from_home(
     home: &Path,
     target_id: &str,
 ) -> Result<Vec<HistoryDetail>, String> {
-    sessions_from_home_report(adapter, home, target_id, &[]).map(|(details, _)| details)
+    let clear_usage_when_clipped = adapter
+        .remote_history_layout_for(RemoteOs::current())
+        .is_some_and(|layout| layout.sqlite.is_none());
+    sessions_from_home_report(adapter, home, target_id, &[], clear_usage_when_clipped)
+        .map(|(details, _)| details)
 }
 
 fn sessions_from_home_report(
@@ -600,6 +631,7 @@ fn sessions_from_home_report(
     home: &Path,
     target_id: &str,
     truncated: &[String],
+    clear_usage_when_clipped: bool,
 ) -> Result<(Vec<HistoryDetail>, Vec<String>), String> {
     // A local account context must never redirect a remote mirror into local files.
     let _account_context = crate::accounts::selection::enter(None);
@@ -655,11 +687,7 @@ fn sessions_from_home_report(
                 })
         });
         parsed.partial |= clipped;
-        if clipped
-            && adapter
-                .remote_history_layout()
-                .is_some_and(|layout| layout.sqlite.is_none())
-        {
+        if clipped && clear_usage_when_clipped {
             parsed.usage.clear();
         }
         let key = parsed.native_id.clone().unwrap_or(relative_key);
