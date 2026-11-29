@@ -173,6 +173,7 @@ export function AcpDiff({
         onClick={() => setExpanded((value) => !value)}
       >
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
+        <Icon name="file" size={12} className={styles.diffGlyph} />
         <span className={styles.diffPath} title={path}>
           {renderHighlighted(heading, searchQuery, searchCase)}
         </span>

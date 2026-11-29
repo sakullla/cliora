@@ -50,7 +50,10 @@ export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
         <Icon name="play" size={12} />{t('sessions.acpQueueResume')}
       </button>
     </div>}
-    <p className={styles.queueHint} data-acp-queue-hint="">{t('sessions.acpQueueAfterTurn')}</p>
+    <div className={styles.queueHead}>
+      <p className={styles.queueHint} data-acp-queue-hint="">{t('sessions.acpQueueAfterTurn')}</p>
+      <span className={styles.queueCount} aria-hidden="true">{queue.items.length}</span>
+    </div>
     <ol className={styles.queueList}>
       {queue.items.map((entry, index) => {
         const preview = queuePreview(entry.text) || t('sessions.acpQueueNoText');
@@ -109,15 +112,17 @@ export function AcpUnsentQueue({ sessionId }: { sessionId: string }) {
       {queue.items.map((entry) => {
         const folded = folds(entry.text) && !expanded.has(entry.id);
         return <li key={entry.id} className={styles.unsentItem} data-acp-unsent-item="" data-folded={folded || undefined}>
-          <p className={styles.unsentText}>{entry.text || t('sessions.acpQueueNoText')}</p>
-          <div className={styles.unsentMeta}>
-            {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
-            {folds(entry.text) && <button type="button" className={styles.button} data-variant="quiet" aria-expanded={!folded} onClick={() => setExpanded((current) => {
-              const next = new Set(current);
-              if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id);
-              return next;
-            })}>{folded ? t('sessions.acpQueueExpand') : t('sessions.acpQueueCollapse')}</button>}
-            <AcpCopyButton text={entry.text} label={t('sessions.acpQueueCopy')} />
+          <div className={styles.unsentRow}>
+            <p className={styles.unsentText}>{entry.text || t('sessions.acpQueueNoText')}</p>
+            <div className={styles.unsentMeta}>
+              {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
+              {folds(entry.text) && <button type="button" className={styles.button} data-variant="quiet" aria-expanded={!folded} onClick={() => setExpanded((current) => {
+                const next = new Set(current);
+                if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id);
+                return next;
+              })}>{folded ? t('sessions.acpQueueExpand') : t('sessions.acpQueueCollapse')}</button>}
+              <AcpCopyButton text={entry.text} label={t('sessions.acpQueueCopy')} />
+            </div>
           </div>
         </li>;
       })}

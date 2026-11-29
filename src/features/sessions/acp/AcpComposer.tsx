@@ -222,7 +222,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const node = inputRef.current;
     if (!node) return;
     node.style.height = 'auto';
-    const height = Math.min(200, Math.max(38, node.scrollHeight + 2));
+    const height = Math.min(200, Math.max(40, node.scrollHeight + 2));
     node.style.height = `${height}px`;
     node.style.overflowY = node.scrollHeight + 2 > height ? 'auto' : 'hidden';
   }, [draft]);
@@ -791,6 +791,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <Icon name={slashOpen ? 'command' : 'file'} size={12} />
         <span>{slashOpen ? t('sessions.acpCommandsLabel') : t('sessions.acpFilesLabel')}</span>
         {!slashOpen && fileState.truncated && <span className={styles.menuNote}>{t('sessions.acpFilesTruncated')}</span>}
+        <span className={styles.menuKeys} aria-hidden="true">{t('sessions.acpMenuKeys')}</span>
       </p>
       {slashOpen ? <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpCommandsLabel')} className={styles.menuList}>
         {slashMatches.map((command, index) => <div key={command.name} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
@@ -919,6 +920,18 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             triggerLabelClassName={styles.toolLabel}
             onPick={(prompt) => insertPromptBody(prompt.body)}
           />
+          {commands.length > 0 && <button
+            type="button"
+            className={styles.toolButton}
+            data-acp-attach-command=""
+            disabled={!live}
+            aria-label={t('sessions.acpAttachCommand')}
+            title={t('sessions.acpAttachCommandHint')}
+            onClick={() => triggerPrefix('/')}
+          >
+            <Icon name="command" size={13} />
+            <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
+          </button>}
           {localFiles && <button
             type="button"
             className={styles.toolButton}

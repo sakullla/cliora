@@ -36,7 +36,7 @@ export function AcpRunStatus({ snapshot, toolName }: { snapshot: AcpSessionSnaps
     const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
   }, [waitOnAgent]);
-  if (snapshot.state === 'ready' || !acpIsLive(snapshot)) return null;
+  if (snapshot.state === 'ready' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;
   const waited = waitOnAgent ? waitedSpan(now - since.current) : null;
   return <p className={styles.runStatus} data-acp-status={phase.phase} data-waited={waited ? `${waited.minutes}m${waited.seconds}s` : undefined}>
     <span className={styles.runStatusPulse} aria-hidden="true" />
