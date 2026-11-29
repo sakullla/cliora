@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
 import type { PromptContext } from '../../types/prompts';
+import type { LaunchPreview } from '../../types/launch';
 import type { BusinessWorkspace } from '../../types/workspaces';
 import type { AcpConversation as Conversation } from './acpSession';
 import { acpIsLive, acpNeedsLogin, acpResumeKey, acpStateKey, acpTurnActive } from './acpSession';
@@ -92,6 +93,8 @@ type AcpConversationProps = {
   onRevokeGrants: (kinds: AcpAccessKind[]) => Promise<void>;
   /** Ends one terminal's process tree. */
   onKillTerminal: (terminalId: string) => Promise<void>;
+  /** Stops one work item the object itself published `cancel` for (v2). */
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
   /** Opens a path inside the session directory; absent where nothing can be opened. */
   onOpenPath?: (target: string) => Promise<void>;
   onClose: () => Promise<void>;
@@ -103,6 +106,14 @@ type AcpConversationProps = {
   /** Opens a terminal session in the same directory from the ended recovery banner. */
   onOpenTerminal?: () => Promise<void>;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
+  /** Answers one url request (accept opens the page); absent where nothing can open it. */
+  onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
+  /** Tries an accepted url request again after the browser refused it. */
+  onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
+  /** Signs out with the agent's declared method; absent where it published none. */
+  onLogout?: (methodId: string | null) => Promise<void>;
+  /** What the terminal login will run, for its confirmation. */
+  onPreviewTerminalLogin?: () => Promise<LaunchPreview>;
   onListFiles: (query: string) => Promise<AcpFileList>;
   /** Reads a dropped image file for the composer's preview. */
   onReadImage: (path: string) => Promise<AcpImageFile>;
@@ -150,6 +161,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onAnswerAccess,
   onRevokeGrants,
   onKillTerminal,
+  onCancelWorkItem,
   onOpenPath,
   onClose,
   onSetMode,
@@ -158,6 +170,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onLoginTerminal,
   onOpenTerminal,
   onRespondElicitation,
+  onRespondUrlElicitation,
+  onOpenUrlElicitation,
+  onLogout,
+  onPreviewTerminalLogin,
   onListFiles,
   onReadImage,
   onNativeSessions,
@@ -312,8 +328,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onAnswer={(requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
         onAnswerAccess={(accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
         onKillTerminal={onKillTerminal}
+        onCancelWorkItem={onCancelWorkItem}
         onOpenPath={onOpenPath}
         onRespondElicitation={onRespondElicitation}
+        onRespondUrlElicitation={onRespondUrlElicitation}
+        onOpenUrlElicitation={onOpenUrlElicitation}
         onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
         onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
         onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}
@@ -339,7 +358,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       <AcpPendingBar count={waiting.length} onLocate={locatePending} />
       {error && <p className={styles.acpError} role="alert">{error}</p>}
       {live ? <>
-        {login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal} />}
+        {login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
+          onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
         {/* Hidden rather than removed during a login, so the draft (and a prompt a
             failed turn gave back) is still there afterwards. */}
         <AcpComposer

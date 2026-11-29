@@ -137,6 +137,25 @@ pub fn authenticate(method_id: &str) -> Value {
     json!({ "methodId": method_id })
 }
 
+/// `auth/logout`. The declared method identifies what is signed out; without
+/// one the agent signs out of whatever login it holds.
+pub fn logout(method_id: Option<&str>) -> Value {
+    match method_id.filter(|id| !id.is_empty()) {
+        Some(id) => json!({ "methodId": id }),
+        None => json!({}),
+    }
+}
+
+/// `tool_call/cancel`: one tool call, named by the id it was reported under.
+pub fn tool_cancel(native: &str, tool_call_id: &str) -> Value {
+    json!({ "sessionId": native, "toolCallId": tool_call_id })
+}
+
+/// `terminal/cancel`: one agent-owned terminal.
+pub fn terminal_cancel(native: &str, terminal_id: &str) -> Value {
+    json!({ "sessionId": native, "terminalId": terminal_id })
+}
+
 /// The agent's `info` and `capabilities`, mapped onto the shared descriptor and
 /// the environment support the host gates on. A marker the agent did not
 /// publish stays unavailable; nothing is inferred from its name.
@@ -175,6 +194,8 @@ pub fn agent_descriptor(result: &Value) -> (AcpAgentDescriptor, EnvironmentSuppo
         load_session: false,
         system_prompt: AcpSystemPromptSupport { append, override_mode },
         auth_methods: auth_methods(result, &capabilities),
+        // The sign-out method is published under the authentication capability.
+        logout: marker(&capabilities, &["auth", "logout"]),
     };
     let support = EnvironmentSupport {
         system_prompt: match (append, override_mode) {

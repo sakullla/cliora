@@ -125,6 +125,20 @@ export type RemoteLaunchIntent = { kind: 'new' } | { kind: 'reattach' | 'resume'
 export type LaunchRequest = { workspaceId?: string; repositoryId?: string; toolId: string; projectId: string | null; sessionId: string | null; mode: LaunchMode; directory?: string | null; initialPrompt?: string | null; resumeLatest?: boolean; remoteIntent?: RemoteLaunchIntent; worktreeIntent?: WorktreeLaunchIntent; taskText?: string | null; worktree?: WorktreeLaunchOptions; /** Native agent roster selection for a new session; only CLIs that publish `agentLaunchAvailable` honor it. */ agent?: string | null; /** Session-only parameter values validated against the adapter's published options for the resolved installation; absent adds no arguments. */ sessionOptions?: Record<string, string> | null; /** Explicit interaction for this launch only. Absent follows the stored preference; 'terminal' is how a failed ACP start retries in the same directory. */ interaction?: InteractionMode | null; /** The agent's own session (an acp_native_sessions entry) a new ACP conversation continues: session/resume when declared, else session/load. Implies interaction 'acp'; never with sessionId, resumeLatest or a new worktree. A resume that does not happen fails with the agent's reason and keeps the record and its environment; a new conversation is only opened when the user explicitly asks for one, and initialPrompt is never resent. */ resumeNativeId?: string | null; acpTerminalLogin?: boolean; /** Protocol preference of this ACP launch: 'v1' keeps the historical handshake, 'auto' asks for the v2 Preview first and keeps v1 available. Absent is v1 only, like every older record. */ protocol?: AcpProtocolPreference | null; /** Additional working directories of this ACP session, absolute on the target host. */ additionalDirectories?: string[]; /** The system prompt the session starts with; only a declared mode is sent. */ systemPrompt?: AcpSystemPrompt | null; /** The MCP servers this session offers; the whole set is resent on every new or resumed session. */ mcpServers?: AcpMcpServer[] };
 /** Which host actually owns the session: the terminal PTY or the shared ACP host. */
 export type LaunchResult = { toolId: string; projectId: string | null; mode: LaunchMode; terminal: TerminalId; interaction: InteractionMode; status: 'terminal_requested' | 'desktop_requested' | 'session_started' | 'acp_started'; sessionId?: string | null; remoteSessionId?: string | null; warnings?: string[] };
+/** What a launch will run, resolved by the same planner without starting it. Used
+ *  by the login confirmation: program, arguments, directory and target. */
+export type LaunchPreview = {
+  toolId: string;
+  interaction: InteractionMode;
+  terminal: TerminalId;
+  program: string;
+  args: string[];
+  directory: string;
+  /** 'local' or the remote target the plan talks to. */
+  host: string;
+  login: boolean;
+  account: string | null;
+};
 /** Recent session output: a mode prelude plus the retained bytes, ending at stream offset `endOffset`. */
 export type WorkbenchReplay = { dataBase64: string; endOffset: number; cols: number; rows: number };
 export type WorkbenchTerminalSize = { cols: number; rows: number };

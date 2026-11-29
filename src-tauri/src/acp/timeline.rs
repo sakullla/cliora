@@ -117,13 +117,28 @@ pub struct AcpAttachmentLabel {
 #[serde(rename_all = "camelCase")]
 pub struct AcpElicitation {
     pub id: String,
+    /// form (the fields below hold a schema) or url (the agent asks the user to
+    /// open an external page and reports completion later).
+    pub mode: &'static str,
     pub message: String,
-    /// The flat object schema of the requested fields.
+    /// The flat object schema of the requested fields; empty for a url request.
     pub requested_schema: Value,
     /// The tool call this question belongs to, when the agent named one.
     pub tool_call_id: Option<String>,
-    /// pending, accepted, declined, cancelled or withdrawn (stop, turn end or
-    /// session end took the form away).
+    /// url mode: the connection's id for this request, matched by
+    /// `elicitation/complete`. Never shown as a credential channel.
+    pub elicitation_id: Option<String>,
+    /// url mode: the address without query or fragment, so a callback token in
+    /// it never reaches the timeline, an export or a log.
+    pub url: Option<String>,
+    /// url mode: the host the page belongs to, shown before anything opens.
+    pub site: Option<String>,
+    /// Why an accepted page could not be opened (or the last completion
+    /// diagnostic). Bounded; carries no URL.
+    pub detail: Option<String>,
+    /// pending, accepted (the page is open, waiting for the agent's
+    /// `elicitation/complete`), completed, declined, cancelled, open_failed or
+    /// withdrawn (a stop, the turn end or the session end took the request away).
     pub decision: &'static str,
     /// The id to answer with while pending; none once decided.
     pub request_id: Option<String>,
@@ -185,6 +200,13 @@ pub struct AcpPermissionRequest {
     pub request_id: String,
     pub turn_id: String,
     pub options: Vec<AcpPermissionOption>,
+    /// v2's own description of what the request is about, shown with the
+    /// options. The title already belongs to the tool call it addresses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// v2's `subject`: the object the request names, as the agent described it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 /// One tool call, merged by its call id within its session.
@@ -204,6 +226,10 @@ pub struct AcpToolCall {
     pub locations: Vec<AcpToolLocation>,
     /// A bounded JSON summary of the tool input.
     pub raw_input: Option<String>,
+    /// The operations the object itself published (most recently reported
+    /// list). `cancel` is what makes stopping this one call available; a later
+    /// update that drops it takes the action away at once.
+    pub capabilities: Vec<String>,
     pub turn_id: String,
     pub subagent: Option<String>,
     pub permission: Option<AcpPermissionRequest>,
@@ -400,7 +426,13 @@ impl AcpTimelineItem {
             Self::Message(item) => {
                 chars(&item.text) + item.attachments.iter().map(|label| chars(&label.name)).sum::<usize>()
             }
-            Self::Elicitation(item) => chars(&item.message) + item.requested_schema.to_string().len(),
+            Self::Elicitation(item) => {
+                chars(&item.message)
+                    + item.requested_schema.to_string().len()
+                    + item.url.as_deref().map(chars).unwrap_or(0)
+                    + item.site.as_deref().map(chars).unwrap_or(0)
+                    + item.detail.as_deref().map(chars).unwrap_or(0)
+            }
             Self::Tool(item) => {
                 chars(&item.title)
                     + item.raw_input.as_deref().map(chars).unwrap_or(0)
@@ -717,6 +749,34 @@ fn merge_tool(call: &mut AcpToolCall, update: &Value) {
     if let Some(input) = update.get("rawInput").filter(|value| !value.is_null()) {
         call.raw_input = raw_input(input);
     }
+    if let Some(names) = capabilities_of(update) {
+        call.capabilities = names;
+    }
+}
+
+/// The operations an object publishes under `capabilities`, as a bounded list
+/// of names. An array lists them; an object publishes the marker names it holds.
+/// `None` when the frame says nothing about them (unchanged).
+pub fn capabilities_of(update: &Value) -> Option<Vec<String>> {
+    match update.get("capabilities") {
+        None => None,
+        Some(Value::Array(list)) => Some(
+            list.iter()
+                .filter_map(Value::as_str)
+                .take(MAX_TOOL_ENTRIES)
+                .map(|name| cap(name, 100).0)
+                .collect(),
+        ),
+        Some(Value::Object(map)) => Some(
+            map.keys()
+                .take(MAX_TOOL_ENTRIES)
+                .map(|name| cap(name, 100).0)
+                .collect(),
+        ),
+        // A withdrawn capability list is the empty list.
+        Some(Value::Null) => Some(Vec::new()),
+        Some(_) => None,
+    }
 }
 
 /// One field of a v2 patch: absent, explicitly cleared, or a new value.
@@ -790,6 +850,15 @@ fn merge_tool_v2(call: &mut AcpToolCall, update: &Value, media: &mut dyn FnMut(&
         Patch::Missing => {}
         Patch::Clear => call.raw_input = None,
         Patch::Value(value) => call.raw_input = raw_input(value),
+    }
+    match patch(update, "capabilities") {
+        Patch::Missing => {}
+        Patch::Clear => call.capabilities.clear(),
+        Patch::Value(_) => {
+            if let Some(names) = capabilities_of(update) {
+                call.capabilities = names;
+            }
+        }
     }
 }
 
@@ -1034,6 +1103,7 @@ impl Timeline {
                 raw_input: None,
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
+                capabilities: Vec::new(),
                 permission: None,
             },
         };
@@ -1069,6 +1139,7 @@ impl Timeline {
                 raw_input: None,
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
+                capabilities: Vec::new(),
                 permission: None,
             },
         };
@@ -1102,6 +1173,7 @@ impl Timeline {
                 raw_input: None,
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
+                capabilities: Vec::new(),
                 permission: None,
             },
         };

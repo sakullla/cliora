@@ -69,8 +69,10 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {  cons
     : run.text);
 }
 
-const SubagentItem = memo(function SubagentItem({ item, forceOpen = false, searchQuery = '', searchCase = false, findActive = false, located = false }: {
+const SubagentItem = memo(function SubagentItem({ item, onCancel, forceOpen = false, searchQuery = '', searchCase = false, findActive = false, located = false }: {
   item: AcpSubagent;
+  /** Stops this child on its own; present only where the child published `cancel`. */
+  onCancel?: (sessionId: string) => Promise<void>;
   forceOpen?: boolean;
   searchQuery?: string;
   searchCase?: boolean;
@@ -79,11 +81,16 @@ const SubagentItem = memo(function SubagentItem({ item, forceOpen = false, searc
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useViewMemory(`subagent:${item.id}`, false);
+  const [busy, setBusy] = useState(false);
+  const [failure, setFailure] = useState('');
   const [prevForceOpen, setPrevForceOpen] = useState(false);
   if (forceOpen !== prevForceOpen) {
     setPrevForceOpen(forceOpen);
     if (forceOpen) setOpen(true);
   }
+  // The capability is read from the last list the child published: a withdrawal
+  // removes the action at once.
+  const stopper = onCancel && (item.capabilities ?? []).includes('cancel') ? onCancel : null;
 
   return <details
     className={styles.subagent}
@@ -105,6 +112,17 @@ const SubagentItem = memo(function SubagentItem({ item, forceOpen = false, searc
       {item.summary && <p className={styles.subagentSummary}>{renderRuns(item.summary, searchQuery, searchCase)}</p>}
       {item.stopReason && <p className={styles.note}>{t('sessions.acpSubagentStopped', { reason: item.stopReason })}</p>}
       <p className={styles.note}>{t('sessions.acpSubagentReadOnly')}</p>
+      {stopper && <div className={styles.cardActions}>
+        <button type="button" className={styles.action} data-variant="quiet" disabled={busy} data-work-cancel="session"
+          onClick={() => {
+            setBusy(true);
+            setFailure('');
+            void stopper(item.sessionId)
+              .catch((value) => setFailure(String((value as { message?: string })?.message ?? value)))
+              .finally(() => setBusy(false));
+          }}>{t('sessions.acpCancelItem')}</button>
+      </div>}
+      {failure && <p className={styles.error} role="alert">{failure}</p>}
     </div>
   </details>;
 });
@@ -158,8 +176,14 @@ type RowHandlers = {
   onAnswer: (requestId: string, optionId: string | null) => void;
   onAnswerAccess: (accessId: string, decision: AccessAnswer) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;
+  /** Stops one work item the object itself published `cancel` for (v2). */
+  onCancelWorkItem: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
   onOpenPath: (target: string) => Promise<void>;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
+  /** Answers one url request: accept (open the page), decline or cancel. */
+  onRespondUrlElicitation: (requestId: string, action: ElicitationAction) => Promise<void>;
+  /** Tries opening an accepted url request again after the browser refused it. */
+  onOpenUrlElicitation: (elicitationId: string) => Promise<void>;
   onReuseMessage: (text: string) => void;
 };
 
@@ -238,6 +262,7 @@ const SegmentRow = memo(function SegmentRow({
           busy={!!busyKey || (!!request && busyKey === request)}
           onAnswer={handlers.onAnswer}
           onKillTerminal={handlers.onKillTerminal}
+          onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
           forceOpen={isFindActive || isLocated}
           searchQuery={searchQuery}
@@ -292,6 +317,7 @@ const SegmentRow = memo(function SegmentRow({
       case 'subagent':
         return <SubagentItem
           item={item}
+          onCancel={(sessionId) => handlers.onCancelWorkItem('session', sessionId)}
           forceOpen={isFindActive || isLocated}
           searchQuery={searchQuery}
           searchCase={searchCase}
@@ -317,9 +343,21 @@ const SegmentRow = memo(function SegmentRow({
           <Icon name={item.status === 'failed' ? 'alert' : 'info'} size={12} />
           <span>{renderRuns(item.summary || t(compactionKey(item.status)), searchQuery, searchCase)}</span>
         </p>;
-      case 'elicitation':        if (item.decision === 'pending' && item.requestId && snapshot.pending.includes(item.requestId)) {
+      case 'elicitation': {
+        // A url request keeps showing where the page leads after it is answered:
+        // "opened", "the browser refused it" and "the agent finished" are
+        // separate facts the user still needs to see.
+        const live = item.decision === 'pending' && item.requestId && snapshot.pending.includes(item.requestId);
+        if (live || item.mode === 'url') {
           return <div className={styles.elicitationWrap} data-find-hit={isFindActive ? 'active' : undefined} data-located={isLocated || undefined}>
-            <AcpElicitationForm item={item} toolName={toolName} answerable={acpCardAnswerable(snapshot, item.requestId)} onRespond={handlers.onRespondElicitation} />
+            <AcpElicitationForm
+              item={item}
+              toolName={toolName}
+              answerable={!!item.requestId && acpCardAnswerable(snapshot, item.requestId)}
+              onRespond={handlers.onRespondElicitation}
+              onRespondUrl={handlers.onRespondUrlElicitation}
+              onOpenUrl={handlers.onOpenUrlElicitation}
+            />
           </div>;
         }
         return <section
@@ -339,6 +377,7 @@ const SegmentRow = memo(function SegmentRow({
           <p className={styles.plainText}>{renderRuns(item.message, searchQuery, searchCase)}</p>
           <span className={styles.note}>{t(elicitationKey(item.decision))}</span>
         </section>;
+      }
       default:
         return null;
     }
@@ -357,6 +396,7 @@ const SegmentRow = memo(function SegmentRow({
           busyKey={busyKey}
           onAnswer={handlers.onAnswer}
           onKillTerminal={handlers.onKillTerminal}
+          onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
           forceOpen={forced}
           activeFindItemId={activeFindItemId}
@@ -382,6 +422,7 @@ const SegmentRow = memo(function SegmentRow({
           snapshot={snapshot}
           streamingId={streamingId}
           onKillTerminal={handlers.onKillTerminal}
+          onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
           forceOpen={forced}
           activeFindItemId={activeFindItemId}
@@ -426,9 +467,16 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onAnswer: (requestId: string, optionId: string | null) => void;
   onAnswerAccess: (accessId: string, decision: AccessAnswer) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;
+  /** Stops one work item the object itself published `cancel` for; absent where
+   *  the surface cannot ask the agent. */
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   /** Answers one elicitation form; rejects with the host's reason. */
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
+  /** Answers one url elicitation; rejects with the host's reason. */
+  onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
+  /** Tries an accepted url elicitation again. */
+  onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
   /** Reuses a previous user message in the composer draft (live sessions only). */
   onReuseMessage?: (text: string) => void;
   /** Inserts a '/' or '@' trigger into the composer from the ready empty state. */
@@ -449,8 +497,11 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onAnswer,
   onAnswerAccess,
   onKillTerminal,
+  onCancelWorkItem,
   onOpenPath,
   onRespondElicitation,
+  onRespondUrlElicitation,
+  onOpenUrlElicitation,
   onReuseMessage,
   onQuickTrigger,
   onOpenPromptPicker,
@@ -512,14 +563,17 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [snapshot.id, snapshot.state, snapshot.pending, snapshot.terminals, snapshot.omittedTerminalIds, snapshot.directory],
   );
-  const handlersRef = useRef({ onAnswer, onAnswerAccess, onKillTerminal, onOpenPath, onRespondElicitation, onReuseMessage });
-  handlersRef.current = { onAnswer, onAnswerAccess, onKillTerminal, onOpenPath, onRespondElicitation, onReuseMessage };
+  const handlersRef = useRef({ onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation, onReuseMessage });
+  handlersRef.current = { onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation, onReuseMessage };
   const [handlers] = useState<RowHandlers>(() => ({
     onAnswer: (requestId, optionId) => handlersRef.current.onAnswer(requestId, optionId),
     onAnswerAccess: (accessId, decision) => handlersRef.current.onAnswerAccess(accessId, decision),
     onKillTerminal: (terminalId) => handlersRef.current.onKillTerminal(terminalId),
+    onCancelWorkItem: (kind, target) => handlersRef.current.onCancelWorkItem?.(kind, target) ?? Promise.reject(new Error('该视图不能取消工作项')),
     onOpenPath: (target) => handlersRef.current.onOpenPath?.(target) ?? Promise.resolve(),
     onRespondElicitation: (requestId, action, content) => handlersRef.current.onRespondElicitation(requestId, action, content),
+    onRespondUrlElicitation: (requestId, action) => handlersRef.current.onRespondUrlElicitation?.(requestId, action) ?? Promise.reject(new Error('该视图不能回答链接提问')),
+    onOpenUrlElicitation: (elicitationId) => handlersRef.current.onOpenUrlElicitation?.(elicitationId) ?? Promise.reject(new Error('该视图不能打开链接')),
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
   }));
 

@@ -145,8 +145,28 @@ function worktreeStepStates(operation: WorktreeOperation): WorktreeStepState[] {
   return steps.map((_, step) => step < index ? 'done' : step === index ? (failed ? 'failed' : 'active') : 'pending');
 }
 
-function newWorktreeOperationId(): string {
-  return 'wt-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+/**
+ * The launch request an interactive ACP login uses: the same tool, target and
+ * directory as the conversation, a normal mode and no prompt. The confirmation
+ * dialog previews exactly this request, and the launch itself sends it, so the
+ * program, arguments and directory shown are the ones that run.
+ */
+function terminalLoginRequest(session: WorkbenchSession): LaunchRequest {
+  return {
+    toolId: session.toolId,
+    projectId: session.projectId,
+    sessionId: null,
+    mode: 'normal',
+    acpTerminalLogin: true,
+    directory: session.directory || null,
+    worktreeIntent: 'given',
+    initialPrompt: null,
+    resumeLatest: false,
+    interaction: 'terminal',
+  };
+}
+
+function newWorktreeOperationId(): string {  return 'wt-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 }
 
 /** A remote session's library prompts come from that host. `null` means the host is not known yet. */
@@ -3033,18 +3053,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (!await ensureAcpDependency(terminalTools.find(tool => tool.id === session.toolId), target,
           () => launchSelection.current.host === target)) return;
       }
-      const result = await native.launchCli({
-        toolId: session.toolId,
-        projectId: session.projectId,
-        sessionId: null,
-        mode: login ? 'normal' : session.mode,
-        ...(login ? { acpTerminalLogin: true } : {}),
-        directory: session.directory || null,
-        worktreeIntent: 'given',
-        initialPrompt: null,
-        resumeLatest: false,
-        interaction,
-      });
+      const result = await native.launchCli(login
+        // The confirmed preview and this launch send the same request.
+        ? terminalLoginRequest(session)
+        : {
+          toolId: session.toolId,
+          projectId: session.projectId,
+          sessionId: null,
+          mode: session.mode,
+          directory: session.directory || null,
+          worktreeIntent: 'given',
+          initialPrompt: null,
+          resumeLatest: false,
+          interaction,
+        });
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = workbenchSessionId(result);
       if (opened) {
@@ -4634,10 +4656,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
                     promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id}
                     onSend={(text, attachments) => promptConversation(session.id, text, attachments)} onStop={() => stopConversation(session.id)} onAnswer={(requestId, optionId) => answerConversation(session.id, requestId, optionId)}
-                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onOpenPath={nativeAvailable && !remotePane ? (target) => openConversationPath(session.id, target) : undefined} onClose={() => endSession(session)}
+                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target) => acp.cancelWorkItem(session.id, kind, target)} onOpenPath={nativeAvailable && !remotePane ? (target) => openConversationPath(session.id, target) : undefined} onClose={() => endSession(session)}
                     onSetMode={(modeId) => acp.setMode(session.id, modeId)} onSetConfig={(configId, value) => acp.setConfig(session.id, configId, value)}
                     onAuthenticate={(methodId) => acp.authenticate(session.id, methodId)} onLoginTerminal={() => launchInDirectory(session, 'terminal', true)} onOpenTerminal={() => launchInDirectory(session, 'terminal')}
+                    onPreviewTerminalLogin={() => native.previewLaunch(terminalLoginRequest(session))}
+                    onLogout={(methodId) => acp.logout(session.id, methodId)}
                     onRespondElicitation={(requestId, action, content) => acp.respondElicitation(session.id, requestId, action, content)}
+                    onRespondUrlElicitation={(requestId, action) => acp.respondUrlElicitation(session.id, requestId, action)}
+                    onOpenUrlElicitation={(elicitationId) => acp.openElicitationUrl(session.id, elicitationId)}
                     onListFiles={(query) => acp.listFiles(session.id, query, 50)} onReadImage={(path) => acp.readImage(session.id, path)} onNativeSessions={(cursor) => acp.nativeSessions(session.id, cursor)}
                     onDeleteNativeSession={(nativeId) => acp.deleteNativeSession(session.id, nativeId)} onResumeNative={(nativeId) => resumeNativeConversation(session, nativeId)} onNewConversation={() => launchInDirectory(session, 'acp')}
                     onSearchRevision={scheduleFindRefresh} />;

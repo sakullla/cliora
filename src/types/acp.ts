@@ -76,17 +76,40 @@ export type AcpElicitationSchema = {
   required?: string[];
 };
 
-/** How an elicitation form was decided. 'withdrawn': a stop, the end of the turn
- *  that asked, or the end of the session took it away and the agent got a cancel. */
-export type AcpElicitationDecision = 'pending' | 'accepted' | 'declined' | 'cancelled' | 'withdrawn';
+/** How an elicitation was decided. 'withdrawn': a stop, the end of the turn that
+ *  asked, or the end of the session took it away and the agent got a cancel.
+ *  'accepted' (url): the page is open and the agent has not reported completion.
+ *  'open_failed' (url): the user accepted but the browser did not open the page.
+ *  'completed' (url): the agent reported `elicitation/complete` for this id. */
+export type AcpElicitationDecision =
+  | 'pending'
+  | 'accepted'
+  | 'completed'
+  | 'declined'
+  | 'cancelled'
+  | 'open_failed'
+  | 'withdrawn';
 
-/** A structured question the agent asked (form mode). The answer is never retained. */
+/** form asks for structured fields; url asks the user to open an external page
+ *  and the agent reports `elicitation/complete` afterwards. */
+export type AcpElicitationMode = 'form' | 'url';
+
+/** A structured question the agent asked. The answer is never retained. */
 export type AcpElicitation = {
   id: string;
+  mode: AcpElicitationMode;
   message: string;
   requestedSchema: AcpElicitationSchema;
   /** The tool call this question belongs to, when the agent named one. */
   toolCallId: string | null;
+  /** url mode: the id an `elicitation/complete` names. Never a credential. */
+  elicitationId: string | null;
+  /** url mode: the address without its query or fragment. */
+  url: string | null;
+  /** url mode: the host the page belongs to. */
+  site: string | null;
+  /** url mode: why an accepted page could not be opened. */
+  detail: string | null;
   decision: AcpElicitationDecision;
   /** The id to answer with acp_respond_elicitation while pending; null once decided. */
   requestId: string | null;
@@ -127,6 +150,10 @@ export type AcpPermissionRequest = {
   requestId: string;
   turnId: string;
   options: AcpPermissionOption[];
+  /** v2's own description of the request, shown with the options. */
+  description?: string;
+  /** v2's `subject`: the object the request names. */
+  subject?: string;
 };
 
 export type AcpToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'switch_mode' | 'other';
@@ -144,6 +171,9 @@ export type AcpToolCall = {
   locations: AcpToolLocation[];
   /** A bounded JSON summary of the tool input. */
   rawInput: string | null;
+  /** Operations the object itself published; 'cancel' means this one call can be
+   *  stopped on its own. A withdrawal removes it from the list. */
+  capabilities: string[];
   turnId: string;
   subagent: string | null;
   permission: AcpPermissionRequest | null;
@@ -326,6 +356,9 @@ export type AcpTerminal = {
   subagent: string | null;
   /** The agent ran the command itself and reported it on its tool call; read-only, cannot be stopped. */
   agentOwned: boolean;
+  /** The agent published `cancel` for this terminal object: only then may the
+   *  user ask the agent to stop it. */
+  cancel: boolean;
 };
 
 export type AcpPlanEntry = {
@@ -450,6 +483,8 @@ export type AcpAgentDescriptor = {
   authMethods: AcpAuthMethod[];
   /** v1 declares this under agentCapabilities.systemPrompt; v2 under capabilities.systemPrompt. */
   systemPrompt: AcpSystemPromptSupport;
+  /** The agent published a sign-out method (v1 `logout`, v2 `auth/logout`). */
+  logout: boolean;
 };
 
 /** Which versions a launch may negotiate: v1 only, or the v2 Preview first. */

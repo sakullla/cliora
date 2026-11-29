@@ -325,7 +325,7 @@ impl Session {
     fn file_block(&self, requested: &str, embed: bool) -> Result<(Value, AcpAttachmentLabel), String> {
         let requested_path = self.requested_path(requested);
         let (path, _) = self
-            .approve_path(AccessKind::Read, Expect::File, None, &requested_path)
+            .approve_path(AccessKind::Read, Expect::File, None, &requested_path, None)
             .map_err(|error| format!("无法附带文件 {requested}：{error}"))?;
         let metadata = std::fs::metadata(&path).map_err(|error| format!("无法读取文件 {requested}：{error}"))?;
         let uri = file_uri(&path)?;

@@ -47,6 +47,7 @@ export const AcpStep = memo(function AcpStep({
   ended = false,
   streaming = false,
   onKillTerminal,
+  onCancelWorkItem,
   onOpenPath,
   forceOpen = false,
   searchQuery = '',
@@ -62,6 +63,7 @@ export const AcpStep = memo(function AcpStep({
   ended?: boolean;
   streaming?: boolean;
   onKillTerminal: (terminalId: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   forceOpen?: boolean;
   searchQuery?: string;
@@ -72,6 +74,8 @@ export const AcpStep = memo(function AcpStep({
   const { t } = useTranslation();
   const bodyId = useId();
   const [override, setOverride] = useViewMemory<boolean | null>(`step:${item.id}`, null);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState('');
   // Starts unforced, so a step that mounts already targeted opens too.
   const [prevForceOpen, setPrevForceOpen] = useState(false);
   if (forceOpen !== prevForceOpen) {
@@ -153,6 +157,10 @@ export const AcpStep = memo(function AcpStep({
   const open = override ?? status === 'failed';
   const title = call.title || call.callId;
   const summary = stepSummaryShown(call, toolSummaryOf(call));
+  // The object's own capability list decides: a report without `cancel` removes
+  // the action, and a settled step offers nothing to stop.
+  const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
+    && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
   const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : t(toolStatusKey(call.status));
   return <div
     className={styles.step}
@@ -180,10 +188,22 @@ export const AcpStep = memo(function AcpStep({
       call={call}
       snapshot={snapshot}
       onKillTerminal={onKillTerminal}
+      onCancelWorkItem={onCancelWorkItem}
       onOpenPath={onOpenPath}
       forceOpen={forceOpen}
       searchQuery={searchQuery}
       searchCase={searchCase}
     />}
+    {stoppable && <div className={styles.cardActions}>
+      <button type="button" className={styles.action} data-variant="quiet" disabled={stopping} data-work-cancel="tool"
+        onClick={() => {
+          setStopping(true);
+          setStopError('');
+          void onCancelWorkItem('tool', call.callId)
+            .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
+            .finally(() => setStopping(false));
+        }}>{t('sessions.acpCancelItem')}</button>
+    </div>}
+    {stopError && <p className={styles.error} role="alert">{stopError}</p>}
   </div>;
 });

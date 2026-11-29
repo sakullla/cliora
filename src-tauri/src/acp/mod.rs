@@ -672,6 +672,9 @@ pub(crate) struct Session {
     next_idempotency_key: Mutex<Option<String>>,
     /// Elicitation forms still waiting for an answer.
     elicitations: Mutex<Vec<elicitation::PendingElicitation>>,
+    /// Url elicitations still waiting for an answer, keyed by the connection's
+    /// own `elicitationId` as well as by their JSON-RPC id.
+    url_elicitations: Mutex<Vec<elicitation::PendingUrl>>,
     /// The project files offered to `@` references, briefly cached.
     files: Mutex<Option<files::FileIndex>>,
     turn: Mutex<Option<Turn>>,
@@ -755,6 +758,7 @@ impl Session {
             agent_notice_codes: Mutex::new(Vec::new()),
             next_idempotency_key: Mutex::new(None),
             elicitations: Mutex::new(Vec::new()),
+            url_elicitations: Mutex::new(Vec::new()),
             files: Mutex::new(None),
             turn: Mutex::new(None),
             timeout: spec.timeout,
@@ -814,6 +818,7 @@ impl Session {
             guard(&self.permissions).iter().map(|pending| pending.request_id.clone()).collect();
         ids.extend(self.access_pending_ids());
         ids.extend(self.elicitation_pending_ids());
+        ids.extend(self.url_pending_ids());
         ids
     }
 
@@ -900,7 +905,8 @@ impl Session {
         // an idle session stays ready.
         let waiting = !guard(&self.permissions).is_empty()
             || self.agent_access_waiting()
-            || !guard(&self.elicitations).is_empty();
+            || !guard(&self.elicitations).is_empty()
+            || !guard(&self.url_elicitations).is_empty();
         let running = guard(&self.turn).is_some();
         *guard(&self.state) = if waiting {
             "waiting_permission"
@@ -1123,7 +1129,21 @@ impl Session {
     fn handle_request(self: &Arc<Self>, method: &str, id: Value, params: Value) {
         match method {
             "session/request_permission" => self.open_permission(id, params),
-            "elicitation/create" => self.open_elicitation(id, params),
+            "elicitation/create" => {
+                // The two modes are validated and registered separately: a url
+                // request never becomes a form, and each keeps its own pending.
+                if params.get("mode").and_then(Value::as_str) == Some("url") {
+                    self.open_url_elicitation(id, params);
+                } else {
+                    self.open_elicitation(id, params);
+                }
+            }
+            // Some agents send the completion as a request: it is the same
+            // completion, acknowledged with an empty result.
+            "elicitation/complete" => {
+                self.complete_url_elicitation(&params);
+                self.answer_result(&id, json!({}));
+            }
             "fs/read_text_file" | "fs/write_text_file" | "terminal/create" | "terminal/output"
             | "terminal/wait_for_exit" | "terminal/kill" | "terminal/release" => self.serve_client(method, id, params),
             // Only advertised capabilities are served; anything else is refused
@@ -1158,12 +1178,13 @@ impl Session {
         };
         let session = Arc::clone(self);
         let method = method.to_owned();
+        let rpc_id = id.clone();
         std::thread::spawn(move || {
             let child = subagent.as_deref();
             let result = match method.as_str() {
-                "fs/read_text_file" => session.read_text_file(child, &params),
-                "fs/write_text_file" => session.write_text_file(child, &params),
-                "terminal/create" => session.create_terminal(child, &params),
+                "fs/read_text_file" => session.read_text_file(child, &params, Some(&rpc_id)),
+                "fs/write_text_file" => session.write_text_file(child, &params, Some(&rpc_id)),
+                "terminal/create" => session.create_terminal(child, &params, Some(&rpc_id)),
                 "terminal/output" => session.terminal_output(&params),
                 "terminal/wait_for_exit" => session.wait_for_exit(&params),
                 "terminal/kill" => params
@@ -1265,6 +1286,11 @@ impl Session {
         if tool.get("toolCallId").and_then(Value::as_str).is_none() {
             tool["toolCallId"] = Value::String(format!("permission-{request_id}"));
         }
+        // v2 states the title, the description and the object the request is
+        // about at the top level. They are applied to that tool or terminal
+        // first, so the card shows one object with one title rather than a
+        // second, unlabelled row.
+        apply_permission_subject(&mut tool, &params);
         // YOLO picks an allow-once option at once and records the decision.
         // A request without one (only allow-always, only rejections) still
         // reaches the user: an "always" rule could outlive this session.
@@ -1291,6 +1317,11 @@ impl Session {
             }
         }
         let order = self.order();
+        let description = params
+            .get("description")
+            .and_then(Value::as_str)
+            .map(|text| timeline::cap(text, timeline::MAX_MESSAGE_CHARS).0);
+        let subject = permission_subject(&params);
         let call = {
             let mut timeline = guard(&self.timeline);
             timeline
@@ -1303,6 +1334,8 @@ impl Session {
                             request_id: request_id.clone(),
                             turn_id: turn_id.clone(),
                             options: options.clone(),
+                            description: description.clone(),
+                            subject: subject.clone(),
                         }),
                     )
                 })
@@ -1340,7 +1373,53 @@ impl Session {
     fn handle_notification(&self, method: &str, params: Value) {
         match method {
             "session/update" => self.apply_update(params),
+            "elicitation/complete" => self.complete_url_elicitation(&params),
+            "$/cancel_request" => self.cancel_client_request(&params),
             _ => self.diagnostic(&format!("未处理的通知：{method}")),
+        }
+    }
+
+    /// The agent withdrew one of its own pending requests (`$/cancel_request`).
+    /// Only that request is settled — the other cards of the same turn and of
+    /// the same category stay answerable — and the agent receives the cancel its
+    /// own request expects.
+    fn cancel_client_request(&self, params: &Value) {
+        let Some(requested) = params.get("requestId") else {
+            self.diagnostic("取消请求缺少 requestId，已忽略");
+            return;
+        };
+        let mut settled = false;
+        // Permission cards: the JSON-RPC id is the card's id.
+        let permission = {
+            let mut permissions = guard(&self.permissions);
+            permissions.iter().position(|pending| pending.id == *requested).map(|index| permissions.remove(index))
+        };
+        if let Some(pending) = permission {
+            self.withdraw(pending);
+            settled = true;
+        }
+        // Forms: the JSON-RPC id is kept with the pending form.
+        let form = {
+            let mut forms = guard(&self.elicitations);
+            forms.iter().position(|form| form.id == *requested).map(|index| forms.remove(index))
+        };
+        if let Some(pending) = form {
+            let _ = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": { "action": "cancel" } }));
+            self.settle_form(&pending.item_id, "cancelled");
+            settled = true;
+        }
+        if self.cancel_url_request(requested) {
+            settled = true;
+        }
+        if self.cancel_access_request(requested) {
+            settled = true;
+        }
+        if settled {
+            self.emit_pending();
+            self.settle_state();
+            self.diagnostic("agent 撤回了它自己的一个待答请求");
+        } else {
+            self.diagnostic("取消请求指向已结束或不存在的请求，已忽略");
         }
     }
 
@@ -1946,6 +2025,14 @@ impl Session {
             }
         };
         self.emit_update(AcpUpdate::Terminal { terminal });
+        // Only a terminal object that published `cancel` may be stopped by the
+        // user; a later update that withdraws it takes the action away.
+        if let Some(cancel) = timeline::capabilities_of(update) {
+            let cancel = cancel.iter().any(|name| name == "cancel");
+            if let Some(terminal) = guard(&self.terminals).set_cancel(&id, cancel) {
+                self.emit_update(AcpUpdate::Terminal { terminal });
+            }
+        }
         if kind == "terminal_output_chunk" {
             let bytes = match update.get("dataBase64").and_then(Value::as_str) {
                 Some(encoded) => match base64::engine::general_purpose::STANDARD.decode(encoded) {
@@ -2366,6 +2453,7 @@ impl Session {
         }
         withdrew |= self.withdraw_accesses(|pending| pending.turn_id == turn_id);
         withdrew |= self.withdraw_elicitations(|pending| pending.turn_id == turn_id);
+        withdrew |= self.withdraw_urls(|pending| pending.turn_id == turn_id);
         if withdrew {
             self.emit_pending();
         }
@@ -2403,6 +2491,7 @@ impl Session {
         }
         withdrew |= self.withdraw_accesses(|_| true);
         withdrew |= self.withdraw_elicitations(|_| true);
+        withdrew |= self.withdraw_urls(|_| true);
         if withdrew {
             self.emit_pending();
         }
@@ -2605,6 +2694,20 @@ impl Session {
         }
         let Some(native) = guard(&self.native_session_id).clone() else { return };
         let version = self.version();
+        // Requests still waiting for the user are answered first: nothing may
+        // stay open in a session that is being closed, and each agent request
+        // receives its own cancel before the close.
+        let dropped: Vec<PendingPermission> = std::mem::take(&mut *guard(&self.permissions));
+        let mut withdrew = !dropped.is_empty();
+        for pending in dropped {
+            self.withdraw(pending);
+        }
+        withdrew |= self.withdraw_accesses(|_| true);
+        withdrew |= self.withdraw_elicitations(|_| true);
+        withdrew |= self.withdraw_urls(|_| true);
+        if withdrew {
+            self.emit_pending();
+        }
         if guard(&self.turn).is_some() {
             let params = match version {
                 WireVersion::V1 => protocol::v1::cancel(&native),
@@ -2641,6 +2744,7 @@ impl Session {
         // An open form is answered with a cancel while the connection may
         // still carry it; after this nothing can answer it.
         self.withdraw_elicitations(|_| true);
+        self.withdraw_urls(|_| true);
         guard(&self.writer).take();
         if let Some(mut shutdown) = guard(&self.shutdown).take() {
             shutdown();
@@ -2693,6 +2797,64 @@ impl Session {
 /// host does not know.
 /// One field of a patch: absent keeps the value, `null` clears it, a string
 /// replaces it. The outer `None` is "not named by this update".
+/// v2 states what an authorization request is about beside the options: a
+/// top-level `title`, a `description` and a `subject` naming the object (an
+/// object with `kind`/`id`, or a bare id). They are folded into the tool call
+/// this request addresses, so the view shows the tool or terminal the agent
+/// already reported instead of a second, differently named row.
+fn apply_permission_subject(tool: &mut Value, params: &Value) {
+    let subject = params.get("subject").filter(|value| !value.is_null());
+    let subject_id = subject
+        .and_then(|subject| {
+            subject
+                .as_str()
+                .or_else(|| subject.get("toolCallId").and_then(Value::as_str))
+                .or_else(|| subject.get("subjectId").and_then(Value::as_str))
+                .or_else(|| subject.get("id").and_then(Value::as_str))
+                .or_else(|| subject.get("terminalId").and_then(Value::as_str))
+        })
+        .or_else(|| params.get("toolCallId").and_then(Value::as_str));
+    if tool.get("toolCallId").and_then(Value::as_str).is_some_and(|id| id.starts_with("permission-")) {
+        if let Some(id) = subject_id {
+            tool["toolCallId"] = Value::String(timeline::cap(id, 500).0);
+        }
+    }
+    let title = params
+        .get("title")
+        .and_then(Value::as_str)
+        .or_else(|| subject.and_then(|subject| subject.get("title")).and_then(Value::as_str));
+    if let Some(title) = title {
+        tool["title"] = Value::String(timeline::cap(title, 1_000).0);
+    }
+    // A subject typed as a terminal is executed by the agent, so the card reads
+    // as an execution rather than an untyped "other" call.
+    let kind = subject.and_then(|subject| subject.get("kind").or_else(|| subject.get("type")).and_then(Value::as_str));
+    if let Some(kind) = kind.filter(|_| tool.get("kind").is_none()) {
+        let kind = match kind {
+            "tool_call" | "toolCall" => "other",
+            "terminal" => "execute",
+            other => other,
+        };
+        tool["kind"] = Value::String(kind.to_owned());
+    }
+}
+
+/// The label v2 gives the object an authorization request is about: a bare
+/// string, or the name/title/id of the object it names. Bounded and never
+/// invented when the request did not carry one.
+fn permission_subject(params: &Value) -> Option<String> {
+    let subject = params.get("subject").filter(|value| !value.is_null())?;
+    let text = subject
+        .as_str()
+        .or_else(|| subject.get("title").and_then(Value::as_str))
+        .or_else(|| subject.get("name").and_then(Value::as_str))
+        .or_else(|| subject.get("path").and_then(Value::as_str))
+        .or_else(|| subject.get("id").and_then(Value::as_str))
+        .or_else(|| subject.get("toolCallId").and_then(Value::as_str))
+        .or_else(|| subject.get("terminalId").and_then(Value::as_str))?;
+    Some(timeline::cap(text, 500).0)
+}
+
 fn patch_text(update: &Value, key: &str) -> Option<Option<String>> {
     match update.get(key) {
         None => None,
@@ -2812,6 +2974,31 @@ pub fn prompt_with(
 /// login and records why, so the user can retry.
 pub fn authenticate(id: &str, method_id: &str) -> Result<(), String> {
     lookup(id)?.authenticate(method_id)
+}
+
+/// Sign out with a declared method (v1 `logout`, v2 `auth/logout`). The agent
+/// must publish the capability; only this conversation's login is affected.
+pub fn logout(id: &str, method_id: Option<&str>) -> Result<(), String> {
+    lookup(id)?.logout(method_id)
+}
+
+/// Answer an open url elicitation once: accept (validate again and open the
+/// page), decline or cancel. Opening failure is kept apart from "waiting for
+/// the agent's completion".
+pub fn respond_url_elicitation(id: &str, request_id: &str, action: &str) -> Result<(), String> {
+    lookup(id)?.respond_url_elicitation(request_id, action)
+}
+
+/// Try to open an accepted url elicitation again; the request itself is
+/// already answered and the agent hears nothing new.
+pub fn open_elicitation_url(id: &str, elicitation_id: &str) -> Result<(), String> {
+    lookup(id)?.open_elicitation_url(elicitation_id)
+}
+
+/// Ask the agent to stop one work item it published a `cancel` capability for:
+/// a tool call, a terminal, or a child session (`tool`, `terminal`, `session`).
+pub fn cancel_work_item(id: &str, kind: &str, target: &str) -> Result<(), String> {
+    lookup(id)?.cancel_work_item(kind, target)
 }
 
 /// Answer an open elicitation form once: accept (with content), decline or
@@ -3441,8 +3628,13 @@ impl Session {
     /// session the launch wanted. Only an `agent` method is answered through
     /// the protocol; a terminal method runs in a terminal instead.
     fn authenticate(self: &Arc<Self>, method_id: &str) -> Result<(), String> {
-        let method = guard(&self.agent)
-            .auth_methods
+        let methods = guard(&self.agent).auth_methods.clone();
+        // An agent that declared no way to log in is never asked to: a call it
+        // cannot honour would only look like a login failure.
+        if methods.is_empty() {
+            return Err("该 agent 未声明任何登录方式，无法执行协议登录".into());
+        }
+        let method = methods
             .iter()
             .find(|method| method.id == method_id)
             .cloned()
@@ -3510,6 +3702,115 @@ impl Session {
         self.diagnostic(&reason);
         self.publish();
         reason
+    }
+
+    /// Sign out through the agent's declared method. Only this connection's
+    /// login ends: the confirm text the view shows names the program, the
+    /// target and the account, and nothing here touches another host or
+    /// account. A method the agent did not declare is refused instead of
+    /// guessed, and an agent that published no logout method is left alone.
+    fn logout(self: &Arc<Self>, method_id: Option<&str>) -> Result<(), String> {
+        let agent = guard(&self.agent).clone();
+        if agent.auth_methods.is_empty() {
+            return Err("该 agent 未声明任何登录方式，无法执行退出".into());
+        }
+        if !agent.logout {
+            return Err("该 agent 未声明退出登录能力".into());
+        }
+        if let Some(method_id) = method_id.filter(|id| !id.is_empty()) {
+            if !agent.auth_methods.iter().any(|method| method.id == method_id) {
+                return Err("该登录方式不在 agent 声明的方式中".into());
+            }
+        }
+        let timeout = self.timeout.max(AUTH_TIMEOUT_FLOOR);
+        let (rpc_method, params) = match self.version() {
+            WireVersion::V1 => ("logout", protocol::v1::logout(method_id)),
+            WireVersion::V2 => ("auth/logout", protocol::v2::logout(method_id)),
+        };
+        if let Err(error) = self.request_raw(rpc_method, params, timeout) {
+            return Err(format!("退出登录失败：{}", error.message));
+        }
+        // The agent signed out: this conversation can no longer talk to it
+        // without a login, and it says so instead of pretending to be ready.
+        *guard(&self.auth_error) = Some("已退出登录，需要重新登录".into());
+        {
+            let _order = self.order();
+            let mut state = guard(&self.state);
+            if !matches!(*state, "closed" | "failed") {
+                *state = "auth_required";
+            }
+        }
+        self.notice("info", "logged_out", "已退出登录；只影响本次会话使用的登录");
+        self.publish();
+        Ok(())
+    }
+
+    /// Ask the agent to stop one of its own work items (v2 only). The object
+    /// itself must publish `cancel`: this host never offers a stop the agent
+    /// did not say it accepts, and a withdrawn capability removes it at once.
+    fn cancel_work_item(&self, kind: &str, target: &str) -> Result<(), String> {
+        if self.version() != WireVersion::V2 {
+            return Err("该协议版本不提供按工作项取消，请停止整个轮次".into());
+        }
+        let native = guard(&self.native_session_id).clone().unwrap_or_default();
+        match kind {
+            "tool" => {
+                let call = match guard(&self.timeline).get(&timeline::tool_item_id(None, target)) {
+                    Some(AcpTimelineItem::Tool(call)) => call.clone(),
+                    _ => match self.find_tool(None, target) {
+                        Some(call) => call,
+                        None => return Err("该工具调用不在本会话中".into()),
+                    },
+                };
+                if !call.capabilities.iter().any(|name| name == "cancel") {
+                    return Err("该工具调用没有声明可以取消".into());
+                }
+                self.request_raw("tool_call/cancel", protocol::v2::tool_cancel(&native, target), self.timeout)
+                    .map(|_| ())
+                    .map_err(|error| format!("取消该工具调用失败：{}", error.message))
+            }
+            "terminal" => {
+                if !guard(&self.terminals).may_cancel(target) {
+                    return Err("该终端没有声明可以取消".into());
+                }
+                self.request_raw("terminal/cancel", protocol::v2::terminal_cancel(&native, target), self.timeout)
+                    .map(|_| ())
+                    .map_err(|error| format!("取消该终端失败：{}", error.message))
+            }
+            "session" => {
+                // A child session is stopped through session/cancel, and only
+                // when that child published the capability itself.
+                let child = match guard(&self.timeline).items().iter().find_map(|item| match item {
+                    AcpTimelineItem::Subagent(child) if child.session_id == target => Some(child.clone()),
+                    _ => None,
+                }) {
+                    Some(child) => child,
+                    None => return Err("该子会话不在本会话中".into()),
+                };
+                if !child.capabilities.iter().any(|name| name == "cancel") {
+                    return Err("该子会话没有声明可以取消".into());
+                }
+                let cancelled = matches!(*guard(&self.state), "closed" | "failed");
+                if cancelled {
+                    return Err("会话已结束".into());
+                }
+                self.write_value(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": { "sessionId": target },
+                }))?;
+                self.notice("info", "subagent_cancelled", format!("已请求取消子会话：{}", child.summary));
+                Ok(())
+            }
+            _ => Err("未知的工作项类型".into()),
+        }
+    }
+
+    fn find_tool(&self, subagent: Option<&str>, call_id: &str) -> Option<AcpToolCall> {
+        guard(&self.timeline).items().iter().find_map(|item| match item {
+            AcpTimelineItem::Tool(call) if call.call_id == call_id && call.subagent.as_deref() == subagent => Some(call.clone()),
+            _ => None,
+        })
     }
 }
 
@@ -3736,6 +4037,10 @@ mod protocol_tests;
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_v2_events.rs"]
 mod v2_event_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_interaction.rs"]
+mod interaction_tests;
 
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_live.rs"]

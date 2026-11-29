@@ -29,6 +29,10 @@ type Config = {
   yoloAvailable?: boolean;
   /** acp_authenticate rejects with this reason. */
   failAuth?: string | null;
+  /** Accepting or reopening a url elicitation fails with this reason. */
+  failUrlOpen?: string | null;
+  /** Fields the interactive-login preview reports instead of the defaults. */
+  loginPreview?: Partial<{ program: string; args: string[]; directory: string; host: string; account: string | null }>;
   /** acp_list_files answers from these relative paths (substring match). */
   files?: string[];
   /** acp_read_image answers: a path maps to its image or to a refusal reason; any
@@ -66,6 +70,18 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       authentications: [] as Array<[string, string]>,
       failAuth: config.failAuth ?? null,
       elicitationAnswers: [] as Array<[string, string, string, unknown]>,
+      /** acp_respond_url_elicitation: accept/decline/cancel per request id. */
+      urlElicitationAnswers: [] as Array<[string, string, string]>,
+      /** acp_open_elicitation_url: a second attempt at opening an accepted page. */
+      urlElicitationOpens: [] as Array<[string, string]>,
+      /** While set, accepting or reopening a link request fails with this reason. */
+      failUrlOpen: config.failUrlOpen ?? null,
+      /** acp_logout: the method id, or null for whatever the agent holds. */
+      logouts: [] as Array<[string, string | null]>,
+      /** acp_cancel_work_item: session, kind (tool/terminal/session) and target. */
+      workItemCancels: [] as Array<[string, string, string]>,
+      /** preview_launch requests, so a test sees what the confirmation was built from. */
+      previews: [] as Array<Record<string, unknown>>,
       fileQueries: [] as Array<[string, string, number]>,
       imageReads: [] as Array<[string, string]>,
       /** acp_media answers from here: a media id maps to its base64 payload. */
@@ -194,6 +210,34 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             return null;
           }
           if (command === 'acp_respond_elicitation') { state.elicitationAnswers.push([args.sessionId, args.requestId, args.action, args.content ?? null]); return null; }
+          if (command === 'acp_respond_url_elicitation') {
+            state.urlElicitationAnswers.push([args.sessionId, args.requestId, args.action]);
+            if (state.failUrlOpen && args.action === 'accept') throw { message: state.failUrlOpen };
+            return null;
+          }
+          if (command === 'acp_open_elicitation_url') {
+            state.urlElicitationOpens.push([args.sessionId, args.elicitationId]);
+            if (state.failUrlOpen) throw { message: state.failUrlOpen };
+            return null;
+          }
+          if (command === 'acp_logout') { state.logouts.push([args.sessionId, args.methodId ?? null]); return null; }
+          if (command === 'acp_cancel_work_item') { state.workItemCancels.push([args.sessionId, args.kind, args.target]); return null; }
+          if (command === 'preview_launch') {
+            const request = (args.request ?? {}) as Record<string, unknown>;
+            state.previews.push(request);
+            const preview = {
+              toolId: String(request.toolId ?? 'codex'),
+              interaction: 'terminal',
+              terminal: 'workbench',
+              program: '/usr/local/bin/kimi',
+              args: request.acpTerminalLogin ? ['acp', '--login'] : [],
+              directory: String(request.directory ?? 'C:/work'),
+              host: 'local',
+              login: request.acpTerminalLogin === true,
+              account: null,
+            };
+            return config.loginPreview ? { ...preview, ...config.loginPreview } : preview;
+          }
           if (command === 'acp_list_files') {
             state.fileQueries.push([args.sessionId, args.query ?? '', args.limit ?? 50]);
             const query = String(args.query ?? '').toLowerCase();
@@ -276,7 +320,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: 'first prompt', truncated: false, turnId: 'turn-0', subagent: null }],
               pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [], config: { modes: null, options: [], models: null },
               info: { title: null, updatedAt: null, usage: null },
-              agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
+              agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false }, logout: false },
               connection: { preference: (request.protocol as 'v1' | 'auto' | null) ?? 'v1', requested: request.protocol === 'auto' ? 2 : 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: request.protocol === 'auto' ? { code: -32022, requested: 2, supported: [1], message: 'unsupported protocol version' } : null, limits: [] },
               foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: 'turn-0-user', idempotencyKey: null } },
               background: { known: false, items: [] },
@@ -317,7 +361,7 @@ export function agentMessage(id: string, text: string, extra: Record<string, unk
 
 /** One tool call as the host publishes it, merged in place by its id. */
 export function toolCall(callId: string, extra: Record<string, unknown> = {}) {
-  return { id: `tool:${callId}`, callId, title: callId, toolKind: 'other', status: 'pending', content: [], locations: [], rawInput: null, turnId: 'turn-1', subagent: null, permission: null, ...extra };
+  return { id: `tool:${callId}`, callId, title: callId, toolKind: 'other', status: 'pending', content: [], locations: [], rawInput: null, capabilities: [], turnId: 'turn-1', subagent: null, permission: null, ...extra };
 }
 
 /** Opens an entry of the selected session's "⋯" menu in the stage bar. */

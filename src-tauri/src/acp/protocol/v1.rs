@@ -96,6 +96,15 @@ pub fn authenticate(method_id: &str) -> Value {
     json!({ "methodId": method_id })
 }
 
+/// `logout`: the declared method identifies the login to end, when the agent
+/// asked for one.
+pub fn logout(method_id: Option<&str>) -> Value {
+    match method_id.filter(|id| !id.is_empty()) {
+        Some(id) => json!({ "methodId": id }),
+        None => json!({}),
+    }
+}
+
 pub fn config_options(value: &Value) -> Vec<AcpConfigOption> {
     capabilities::parse_config_options(value)
 }

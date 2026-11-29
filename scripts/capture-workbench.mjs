@@ -532,7 +532,9 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
             return null;
           }
           if (command === 'acp_prompt' || command === 'acp_cancel' || command === 'acp_respond_permission' || command === 'acp_respond_access' || command === 'acp_revoke_grants' || command === 'acp_kill_terminal' || command === 'acp_set_mode' || command === 'acp_set_config' || command === 'acp_close'
-            || command === 'acp_authenticate' || command === 'acp_respond_elicitation' || command === 'acp_delete_native_session') return null;
+            || command === 'acp_authenticate' || command === 'acp_respond_elicitation' || command === 'acp_delete_native_session'
+            || command === 'acp_respond_url_elicitation' || command === 'acp_open_elicitation_url' || command === 'acp_logout'
+            || command === 'acp_cancel_work_item') return null;
           // A dropped picture: a tiny PNG the tray previews; one named "reading" stays
           // in the host's hands so the tray's reading state can be captured.
           if (command === 'acp_read_image' && String(args.path).includes('reading')) return new Promise(() => {});

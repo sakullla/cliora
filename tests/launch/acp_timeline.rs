@@ -646,7 +646,7 @@ fn initialize_publishes_client_info_and_only_honoured_capabilities_and_keeps_the
     assert_eq!(declared["fs"]["readTextFile"], true, "已实现的文件能力必须声明");
     assert_eq!(declared["fs"]["writeTextFile"], true);
     assert_eq!(declared["terminal"], true);
-    assert_eq!(declared["elicitation"], json!({ "form": {} }), "elicitation 只声明已实现的表单形式");
+    assert_eq!(declared["elicitation"], json!({ "form": {}, "url": {} }), "elicitation 声明已实现的表单与链接两种形式");
     assert_eq!(declared["subagents"], json!({}));
     assert_eq!(created["params"]["mcpServers"], json!([]));
 

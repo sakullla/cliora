@@ -383,6 +383,51 @@ pub struct LaunchCredential {
     pub secret_ref: String,
 }
 
+/// What a plan will run, without starting it. A confirmation dialog shows this
+/// so the program, the target, the directory and the way it logs in are all
+/// visible before anything opens. It carries no credential and no environment
+/// value: those are resolved at spawn time only.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchPreview {
+    pub tool_id: String,
+    pub interaction: InteractionMode,
+    pub terminal: TerminalId,
+    /// The program the plan runs, exactly as resolved.
+    pub program: String,
+    /// The argument vector, in order, never joined into a shell line.
+    pub args: Vec<String>,
+    pub directory: String,
+    /// local, or the remote target label the plan talks to.
+    pub host: String,
+    /// Whether this plan runs the agent's interactive login.
+    pub login: bool,
+    /// The account label the plan carries, when the launch is bound to one.
+    pub account: Option<String>,
+}
+
+impl LaunchPlan {
+    pub fn preview(&self, login: bool) -> LaunchPreview {
+        LaunchPreview {
+            tool_id: self.tool_id.clone(),
+            interaction: self.interaction,
+            terminal: self.terminal,
+            program: self.executable.display().to_string(),
+            args: self.cli_args.clone(),
+            directory: self.directory.display().to_string(),
+            host: self
+                .remote_session_id
+                .as_deref()
+                .or(self.project_id.as_deref())
+                .filter(|value| value.starts_with("remote:"))
+                .map(|value| value.trim_start_matches("remote:").to_owned())
+                .unwrap_or_else(|| "local".to_owned()),
+            login,
+            account: self.account_context.as_ref().map(|(label, _)| label.clone()),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct LaunchPlan {
     /// Native conversation this launch resumes, or the id assigned to a new

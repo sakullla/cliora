@@ -24,6 +24,7 @@ export const AcpToolGroup = memo(function AcpToolGroup({
   busyKey,
   onAnswer,
   onKillTerminal,
+  onCancelWorkItem,
   onOpenPath,
   forceOpen = false,
   activeFindItemId = null,
@@ -38,6 +39,7 @@ export const AcpToolGroup = memo(function AcpToolGroup({
   busyKey: string;
   onAnswer: (requestId: string, optionId: string | null) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   forceOpen?: boolean;
   activeFindItemId?: string | null;
@@ -95,6 +97,7 @@ export const AcpToolGroup = memo(function AcpToolGroup({
           busy={!!busyKey || (!!request && busyKey === request)}
           onAnswer={onAnswer}
           onKillTerminal={onKillTerminal}
+          onCancelWorkItem={onCancelWorkItem}
           onOpenPath={onOpenPath}
           forceOpen={isFindActive || isLocated}
           searchQuery={searchQuery}

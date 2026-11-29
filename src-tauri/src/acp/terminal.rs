@@ -111,6 +111,10 @@ pub struct AcpTerminal {
     /// The agent ran the command itself and reported it through `_meta`; the
     /// host only shows it and cannot stop it.
     pub agent_owned: bool,
+    /// The agent published `cancel` for this terminal object: only then may the
+    /// user ask the agent to stop it. A later update that drops the capability
+    /// clears it, and the action disappears at once.
+    pub cancel: bool,
 }
 
 /// The handle that ends a terminal's process tree.
@@ -257,6 +261,8 @@ impl Terminals {
             released: false,
             subagent: subagent.map(ToOwned::to_owned),
             agent_owned: true,
+
+            cancel: false,
         };
         self.omitted.retain(|known| known != id);
         self.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
@@ -307,6 +313,24 @@ impl Terminals {
         }
         entry.state.released = true;
         Some(entry.state.clone())
+    }
+
+    /// Record what the terminal object published about cancellation. Only an
+    /// agent-owned record can change: the host already decides for its own.
+    pub fn set_cancel(&mut self, id: &str, cancel: bool) -> Option<AcpTerminal> {
+        let entry = self.get_mut(id)?;
+        if !entry.state.agent_owned || entry.state.cancel == cancel {
+            return None;
+        }
+        entry.state.cancel = cancel;
+        Some(entry.state.clone())
+    }
+
+    /// Whether this agent-owned terminal published `cancel`.
+    pub fn may_cancel(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.state.terminal_id == id && entry.state.agent_owned && entry.state.cancel && !entry.state.released)
     }
 
     /// The next id of a terminal the host starts, never one an agent-owned
@@ -697,7 +721,7 @@ fn param_str<'a>(params: &'a Value, name: &str) -> Result<&'a str, String> {
 impl Session {
     /// terminal/create. Runs on a worker thread: an out-of-directory working
     /// directory may wait for the user's approval.
-    pub(super) fn create_terminal(self: &Arc<Self>, subagent: Option<&str>, params: &Value) -> Result<Value, String> {
+    pub(super) fn create_terminal(self: &Arc<Self>, subagent: Option<&str>, params: &Value, rpc_id: Option<&Value>) -> Result<Value, String> {
         let command = param_str(params, "command")?.to_owned();
         let args: Vec<String> = match params.get("args") {
             None | Some(Value::Null) => Vec::new(),
@@ -743,6 +767,7 @@ impl Session {
                         subagent,
                         &crate::safe_fs::display(&target),
                         Some(label(&line)),
+                        rpc_id,
                     )?;
                     let again =
                         crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
@@ -797,6 +822,8 @@ impl Session {
                 released: false,
                 subagent: subagent.map(ToOwned::to_owned),
                 agent_owned: false,
+
+                cancel: false,
             };
             terminals.entries.push_back(Entry { state: state.clone(), limit, tree: Some(Arc::clone(&tree)), carry: Vec::new() });
             terminals.prune();
@@ -1083,6 +1110,8 @@ impl Session {
                     released: false,
                     subagent: subagent.map(ToOwned::to_owned),
                     agent_owned: true,
+
+                    cancel: false,
                 };
                 terminals.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
                 self.emit_update(AcpUpdate::Terminal { terminal: state });
@@ -1197,6 +1226,8 @@ pub(crate) fn omitted_for_tests(prefix: &str, count: usize, named: impl Fn(&str)
             released: true,
             subagent: None,
             agent_owned: true,
+
+            cancel: false,
         };
         terminals.entries.push_back(Entry { state, limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
         terminals.prune();

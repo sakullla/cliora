@@ -44,7 +44,7 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
  * (`active`: the tool call is pending or in progress), or that the host dropped
  * the record past its retention bound (`omitted`) — never "no output" then.
  */
-export function AcpTerminalOutput({ terminalId, terminal, live, active = false, omitted = false, onKill, searchQuery = '', searchCase = false }: {
+export function AcpTerminalOutput({ terminalId, terminal, live, active = false, omitted = false, onKill, onCancel, searchQuery = '', searchCase = false }: {
   terminalId: string;
   terminal: AcpTerminal | null;
   live: boolean;
@@ -53,6 +53,8 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   /** The host dropped this terminal's record; its output was omitted, not empty. */
   omitted?: boolean;
   onKill: (terminalId: string) => Promise<void>;
+  /** Stops this terminal through the agent; present only where it published `cancel`. */
+  onCancel?: (terminalId: string) => Promise<void>;
   searchQuery?: string;
   searchCase?: boolean;
 }) {
@@ -96,6 +98,15 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
           .catch((value) => setError(String((value as { message?: string })?.message ?? value)))
           .finally(() => setBusy(false));
       }}><Icon name="square" size={11} />{t('sessions.acpTerminalKill')}</button>}
+      {/* An agent-owned terminal can only be stopped when the object itself published
+          `cancel`; a withdrawal removes the button with the next snapshot. */}
+      {running && live && terminal.agentOwned && terminal.cancel && onCancel && <button type="button" className={styles.action} data-variant="danger" data-work-cancel="terminal" disabled={busy} onClick={() => {
+        setBusy(true);
+        setError('');
+        void onCancel(terminalId)
+          .catch((value) => setError(String((value as { message?: string })?.message ?? value)))
+          .finally(() => setBusy(false));
+      }}><Icon name="square" size={11} />{t('sessions.acpCancelItem')}</button>}
     </div>
     {terminal.truncated && <p className={styles.truncatedNote}>{t('sessions.acpTerminalTruncated')}</p>}
     <pre ref={outputRef} className={styles.terminalOutput} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {

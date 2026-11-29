@@ -43,17 +43,18 @@ pub fn client_info() -> Value {
 /// published once the host serves it. File reads and writes go through
 /// `client_fs` (shared `safe_fs`, approvals outside the session directory),
 /// terminals through `terminal` (no shell, process trees ended with the
-/// session). Elicitation is served in form mode only (`elicitation`): a form
-/// card in the timeline, answered once. URL mode would open external pages,
-/// which this client does not do, so it is not advertised. Subagents are
-/// served: a child session is registered, its updates and requests are
-/// attributed to it, and nothing is ever sent for a child.
+/// session). Elicitation is served in both modes: a form card in the timeline
+/// answered once, and a url request whose address is validated before the
+/// desktop browser opens it and whose completion is matched by
+/// `elicitationId`. Subagents are served: a child session is registered, its
+/// updates and requests are attributed to it, and nothing is ever sent for a
+/// child.
 pub fn client_capabilities(remote: bool) -> Value {
-    if remote { return json!({"elicitation": {"form": {}}, "subagents": {}}); }
+    if remote { return json!({"elicitation": {"form": {}, "url": {}}, "subagents": {}}); }
     json!({
         "fs": { "readTextFile": true, "writeTextFile": true },
         "terminal": true,
-        "elicitation": { "form": {} },
+        "elicitation": { "form": {}, "url": {} },
         "subagents": {},
     })
 }
@@ -118,6 +119,10 @@ pub struct AcpAgentDescriptor {
     pub load_session: bool,
     pub auth_methods: Vec<AcpAuthMethod>,
     pub system_prompt: AcpSystemPromptSupport,
+    /// Whether the agent declared a sign-out method. Without it no logout is
+    /// offered: this host never claims an agent can be signed out because its
+    /// name suggests it.
+    pub logout: bool,
 }
 
 fn present(value: Option<&Value>) -> bool {
@@ -152,6 +157,8 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
         load_session: flag(&capabilities, "loadSession"),
         // v1 has no standard system prompt channel: never advertise one.
         system_prompt: AcpSystemPromptSupport::default(),
+        // v1 publishes the sign-out method under its authentication marker.
+        logout: present(capabilities.get("logout")),
         auth_methods: result
             .get("authMethods")
             .and_then(Value::as_array)

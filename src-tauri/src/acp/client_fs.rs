@@ -40,8 +40,9 @@ impl Session {
         expect: Expect,
         subagent: Option<&str>,
         requested: &Path,
+        rpc_id: Option<&Value>,
     ) -> Result<(PathBuf, Option<String>), String> {
-        self.approve(expect, requested, |path| self.authorize_outside(kind, subagent, path, None))
+        self.approve(expect, requested, |path| self.authorize_outside(kind, subagent, path, None, rpc_id))
     }
 
     /// `approve_path` for the user's own action (a dropped image): YOLO or an
@@ -79,23 +80,23 @@ impl Session {
 
     /// fs/read_text_file: the text, optionally from a 1-based line and for a
     /// number of lines.
-    pub(super) fn read_text_file(&self, subagent: Option<&str>, params: &Value) -> Result<Value, String> {
+    pub(super) fn read_text_file(&self, subagent: Option<&str>, params: &Value, rpc_id: Option<&Value>) -> Result<Value, String> {
         let requested = param_path(params)?;
         let line = params.get("line").and_then(Value::as_u64);
         let limit = params.get("limit").and_then(Value::as_u64);
-        let (path, _) = self.approve_path(AccessKind::Read, Expect::File, subagent, &requested)?;
+        let (path, _) = self.approve_path(AccessKind::Read, Expect::File, subagent, &requested, rpc_id)?;
         let content = safe_fs::read_text(&path, line, limit, safe_fs::MAX_READ_BYTES)?;
         Ok(json!({ "content": content }))
     }
 
     /// fs/write_text_file: an atomic replacement, recorded with its diff.
-    pub(super) fn write_text_file(&self, subagent: Option<&str>, params: &Value) -> Result<Value, String> {
+    pub(super) fn write_text_file(&self, subagent: Option<&str>, params: &Value, rpc_id: Option<&Value>) -> Result<Value, String> {
         let requested = param_path(params)?;
         let content = params.get("content").and_then(Value::as_str).ok_or("缺少参数 content")?;
         if content.len() > MAX_WRITE_BYTES {
             return Err(format!("写入内容超过 {} MiB 上限", MAX_WRITE_BYTES / (1024 * 1024)));
         }
-        let (path, record) = self.approve_path(AccessKind::Write, Expect::FileOrNew, subagent, &requested)?;
+        let (path, record) = self.approve_path(AccessKind::Write, Expect::FileOrNew, subagent, &requested, rpc_id)?;
         let outcome = safe_fs::write_text_atomic(&path, content)?;
         let display = safe_fs::display(&path);
         let record = match record {

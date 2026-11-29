@@ -405,6 +405,11 @@ test('the terminal login starts a terminal session in the conversation directory
   const login = panelOf(page).getByRole('region', { name: 'Codex 需要登录', exact: true });
   await expect(login).toContainText('Codex 没有声明可以在对话里完成的登录方式');
   await login.getByRole('button', { name: '用终端登录', exact: true }).click();
+  // The program, arguments and directory are confirmed before anything opens (R6).
+  const confirm = page.locator('dialog.confirmation-dialog');
+  await expect(confirm).toBeVisible();
+  await expect(confirm.locator('#confirmation-message')).toContainText('C:/work/app');
+  await confirm.getByRole('button', { name: '打开终端并登录', exact: true }).click();
   await expect.poll(async () => (await testState(page)).launches.at(-1)).toMatchObject({ toolId: 'codex', interaction: 'terminal', acpTerminalLogin: true, directory: 'C:/work/app', sessionId: null });
   await expect(page.locator('[data-pane-session="t1"] textarea')).toBeVisible();
   await expect(page.locator('[data-pane-session="t1"] textarea')).toBeEnabled();

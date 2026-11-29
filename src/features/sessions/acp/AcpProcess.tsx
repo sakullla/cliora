@@ -38,6 +38,7 @@ export const AcpProcess = memo(function AcpProcess({
   snapshot,
   streamingId = null,
   onKillTerminal,
+  onCancelWorkItem,
   onOpenPath,
   forceOpen = false,
   activeFindItemId = null,
@@ -50,6 +51,7 @@ export const AcpProcess = memo(function AcpProcess({
   /** The item the agent is streaming into, if any. */
   streamingId?: string | null;
   onKillTerminal: (terminalId: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   forceOpen?: boolean;
   activeFindItemId?: string | null;
@@ -91,6 +93,7 @@ export const AcpProcess = memo(function AcpProcess({
       ended={ended}
       streaming={item.id === streamingId}
       onKillTerminal={onKillTerminal}
+      onCancelWorkItem={onCancelWorkItem}
       onOpenPath={onOpenPath}
       forceOpen={targeted(item.id)}
       searchQuery={searchQuery}

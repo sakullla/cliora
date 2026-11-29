@@ -3882,6 +3882,55 @@ pub fn acp_respond_elicitation(session_id: String, request_id: String, action: S
     crate::acp::respond_elicitation(&session_id, &request_id, &action, content.as_ref()).map_err(native_error)
 }
 
+/// Answer a url elicitation once: `accept` opens the page in the desktop
+/// browser, `decline` and `cancel` answer the agent without opening anything.
+#[tauri::command]
+pub fn acp_respond_url_elicitation(session_id: String, request_id: String, action: String) -> Result<(), ApiError> {
+    crate::acp::respond_url_elicitation(&session_id, &request_id, &action).map_err(native_error)
+}
+
+/// Try to open an accepted url elicitation again, after the browser refused it.
+#[tauri::command]
+pub fn acp_open_elicitation_url(session_id: String, elicitation_id: String) -> Result<(), ApiError> {
+    crate::acp::open_elicitation_url(&session_id, &elicitation_id).map_err(native_error)
+}
+
+/// Sign out through the agent's declared method (v1 `logout`, v2 `auth/logout`).
+/// Only this conversation's login ends; another host or account is untouched.
+#[tauri::command]
+pub async fn acp_logout(session_id: String, method_id: Option<String>) -> Result<(), ApiError> {
+    blocking(move || crate::acp::logout(&session_id, method_id.as_deref()).map_err(native_error)).await
+}
+
+/// Ask the agent to stop one work item it published `cancel` for: `tool`,
+/// `terminal` or `session` (a child conversation). v2 only.
+#[tauri::command]
+pub async fn acp_cancel_work_item(session_id: String, kind: String, target: String) -> Result<(), ApiError> {
+    blocking(move || crate::acp::cancel_work_item(&session_id, &kind, &target).map_err(native_error)).await
+}
+
+/// What a launch will run, without starting it: the confirmation dialog reads
+/// this before an interactive login opens. The plan is the same planner the
+/// launch itself uses, so the program and arguments shown are the ones run.
+#[tauri::command]
+pub async fn preview_launch(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
+    app: AppHandle,
+    request: launch::LaunchEnvelope,
+) -> Result<launch::LaunchPreview, ApiError> {
+    remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || {
+        let home = home()?;
+        let login = request.acp_terminal_login;
+        app.state::<AppState>().with_database(&app, |db| {
+            let plan = launch::plan_envelope(db, &adapters::Registry::builtins(), &home, request)
+                .map_err(|error| native_error(error.message))?;
+            Ok(plan.preview(login))
+        })
+    })
+    .await
+}
+
 /// Files inside the conversation's directory for `@` references, relative
 /// paths only, best matches of `query` first.
 #[tauri::command]

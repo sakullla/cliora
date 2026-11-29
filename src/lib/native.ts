@@ -11,7 +11,7 @@ import type { AccountCapability, AccountImpact, AccountReapplyRequest, AuthAccou
 import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequest, PluginSnapshot, PluginResult, PluginContents, PluginFile } from '../types/resources';
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
-import type { InteractionMode, LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand } from '../types/launch';
+import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand } from '../types/launch';
 import type { AcpAccessKind, AcpAttachment, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpSessionSnapshot } from '../types/acp';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
@@ -477,6 +477,17 @@ export const native = {
   setCustomTerminal: (program: string, args: string[]) => command<LaunchSettings>('set_custom_terminal', { program, args }).then((next) => { notifyLaunchSettings(next); return next; }),
   setDefaultLaunchMode: (target: 'cli' | 'project', mode: LaunchMode) => command<LaunchSettings>('set_default_launch_mode', { target, mode }).then((next) => { notifyLaunchSettings(next); return next; }),
   setWorktreeLaunch: (mode: 'direct' | 'worktree') => command<LaunchSettings>('set_worktree_launch', { mode }).then((next) => { notifyLaunchSettings(next); return next; }),
+  /** What this launch will run, without starting it. The confirmation dialog for an
+   *  interactive login reads the program, arguments, directory and target here; the
+   *  same planner builds the launch, so what is shown is what runs. */
+  previewLaunch: async (request: LaunchRequest, options?: RemoteOperationOptions) => {
+    if (request.projectId?.startsWith('remote:')) {
+      const projects = await command<RemoteProject[]>('list_remote_projects', { targetId: null });
+      const targetId = projects.find(item => `remote:${item.id}` === request.projectId)?.targetId ?? '';
+      return remoteCommand<LaunchPreview>('preview_launch', { request, targetId }, 'read', options);
+    }
+    return command<LaunchPreview>('preview_launch', { request });
+  },
   launchCli: async (request: LaunchRequest, options?: RemoteOperationOptions) => {
     let result: LaunchResult;
     if (request.projectId?.startsWith('remote:')) {
@@ -665,6 +676,23 @@ export const acp = {
    *  schema again; a refusal keeps the form open. */
   respondElicitation: (sessionId: string, requestId: string, action: 'accept' | 'decline' | 'cancel', content: Record<string, unknown> | null = null) =>
     command<void>('acp_respond_elicitation', { sessionId, requestId, action, content }),
+  /** Answer a url elicitation once: `accept` validates the address again and opens
+   *  it in the desktop browser; the agent hears the same action either way, and a
+   *  failed opening stays visible on the card. */
+  respondUrlElicitation: (sessionId: string, requestId: string, action: 'accept' | 'decline' | 'cancel') =>
+    command<void>('acp_respond_url_elicitation', { sessionId, requestId, action }),
+  /** Try to open an accepted url request again after the browser refused it. */
+  openElicitationUrl: (sessionId: string, elicitationId: string) =>
+    command<void>('acp_open_elicitation_url', { sessionId, elicitationId }),
+  /** Sign out with a declared method (v1 `logout`, v2 `auth/logout`). The agent
+   *  must have published the capability; only this conversation's login ends. */
+  logout: (sessionId: string, methodId: string | null = null) =>
+    command<void>('acp_logout', { sessionId, methodId }),
+  /** Ask the agent to stop one work item it published `cancel` for: a tool call,
+   *  an agent-owned terminal or a child conversation. v2 only; an object without
+   *  the capability is refused by the host. */
+  cancelWorkItem: (sessionId: string, kind: 'tool' | 'terminal' | 'session', target: string) =>
+    command<void>('acp_cancel_work_item', { sessionId, kind, target }),
   /** Files inside the session directory for `@` references (relative paths only). */
   listFiles: (sessionId: string, query = '', limit = 50) => command<AcpFileList>('acp_list_files', { sessionId, query, limit }),
   /** Read an image file dropped on the composer (a desktop drop delivers paths):

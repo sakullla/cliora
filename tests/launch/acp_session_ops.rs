@@ -381,7 +381,11 @@ fn an_elicitation_form_is_answered_once_validated_and_withdrawn_on_stop_turn_end
     });
     let snapshot = open(spec(directory.path()), io).unwrap();
     let declared = init_rx.recv_timeout(Duration::from_secs(8)).unwrap();
-    assert_eq!(declared["params"]["clientCapabilities"]["elicitation"], json!({ "form": {} }), "只声明表单形式");
+    assert_eq!(
+        declared["params"]["clientCapabilities"]["elicitation"],
+        json!({ "form": {}, "url": {} }),
+        "只声明已实现的表单和链接两种形式"
+    );
     let id = snapshot.id.clone();
     prompt(&id, "需要问你点事").unwrap();
 

@@ -27,6 +27,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   busy,
   onAnswer,
   onKillTerminal,
+  onCancelWorkItem,
   onOpenPath,
   forceOpen = false,
   searchQuery = '',
@@ -39,6 +40,8 @@ export const AcpToolCard = memo(function AcpToolCard({
   busy: boolean;
   onAnswer: (requestId: string, optionId: string | null) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;
+  /** Stops this one call; present only where the object published `cancel`. */
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   /** Automatically opens a folded card when targeted by find or locate. */
   forceOpen?: boolean;
@@ -50,6 +53,8 @@ export const AcpToolCard = memo(function AcpToolCard({
   const { t } = useTranslation();
   const bodyId = useId();
   const [override, setOverride] = useViewMemory<boolean | null>(`card:${call.id}`, null);
+  const [stopping, setStopping] = useState(false);
+  const [stopError, setStopError] = useState('');
   // Starts unforced, so a card that mounts already targeted opens too.
   const [prevForceOpen, setPrevForceOpen] = useState(false);
   if (forceOpen !== prevForceOpen) {
@@ -64,6 +69,10 @@ export const AcpToolCard = memo(function AcpToolCard({
   const open = override ?? (call.status !== 'completed' || answerable);
   const title = call.title || call.callId;
   const summary = toolSummaryOf(call);
+  // The capability list is the object's own: a report that no longer lists
+  // `cancel` takes the action away, and a settled call offers nothing to stop.
+  const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
+    && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
 
   return <div
     className={styles.tool}
@@ -89,11 +98,23 @@ export const AcpToolCard = memo(function AcpToolCard({
       call={call}
       snapshot={snapshot}
       onKillTerminal={onKillTerminal}
+      onCancelWorkItem={onCancelWorkItem}
       onOpenPath={onOpenPath}
       forceOpen={forceOpen}
       searchQuery={searchQuery}
       searchCase={searchCase}
     />}
+    {stoppable && <div className={styles.cardActions}>
+      <button type="button" className={styles.action} data-variant="quiet" disabled={stopping} data-work-cancel="tool"
+        onClick={() => {
+          setStopping(true);
+          setStopError('');
+          void onCancelWorkItem('tool', call.callId)
+            .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
+            .finally(() => setStopping(false));
+        }}>{t('sessions.acpCancelItem')}</button>
+    </div>}
+    {stopError && <p className={styles.error} role="alert">{stopError}</p>}
     {request && answerable && <AcpPermissionCard title={title} request={request} busy={busy} onAnswer={onAnswer} />}
   </div>;
 });
