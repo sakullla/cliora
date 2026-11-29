@@ -1,0 +1,34 @@
+{
+  "version": "0.0.35",
+  "upstream": {
+    "path": "bundle/index.js",
+    "install_path": "dist/index.js",
+    "sha256": "4d5d0c8e992c3e7b86eede71acc004fe5838153598f44c946153a7db9d94ba2e"
+  },
+  "patched": {
+    "path": "pi-acp-bridge.mjs",
+    "sha256": "2144b6864ef73fbe02f6fb08426814b1cccf74ddaa1e2aa8b2eb5a48ac490432"
+  },
+  "patches": [
+    {
+      "name": "text-request",
+      "find": "    if (method === \"input\" || method === \"editor\") {\n      this.emit({\n        sessionUpdate: \"agent_message_chunk\",\n        content: {\n          type: \"text\",\n          text: `Pi ${method} UI request is not supported in ACP yet; cancelling it.`\n        }\n      });\n      await this.proc.sendExtensionUiResponse({ id, cancelled: true });\n      return;\n    }\n",
+      "replace": "    if (method === \"input\" || method === \"editor\") {\n      await this.handleExtensionText(ev, id, method);\n      return;\n    }\n"
+    },
+    {
+      "name": "text-and-nested-methods",
+      "find": "  async requestExtensionPermission(id, ev, options) {\n",
+      "replace": "  async handleExtensionText(ev, id, method) {\n    const title = stringProp(ev, \"title\") ?? `Pi ${method}`;\n    const placeholder = stringProp(ev, \"placeholder\");\n    const prefill = stringProp(ev, \"prefill\");\n    const property = { type: \"string\", title };\n    if (placeholder !== null) property.description = placeholder;\n    if (prefill !== null) property.default = prefill;\n    const lines = [title];\n    if (placeholder !== null && method === \"input\") lines.push(`placeholder: ${placeholder}`);\n    if (prefill !== null && method === \"editor\") lines.push(`prefill: ${prefill.slice(0, 2000)}`);\n    let answer;\n    try {\n      answer = await this.conn.extMethod(\"elicitation/create\", {\n        sessionId: this.sessionId,\n        toolCallId: `pi-ui-${id}`,\n        mode: \"form\",\n        message: lines.join(\"\\n\"),\n        requestedSchema: {\n          type: \"object\",\n          properties: { value: property },\n          required: [\"value\"]\n        }\n      });\n    } catch {\n      await this.proc.sendExtensionUiResponse({ id, cancelled: true });\n      return;\n    }\n    const action = answer && typeof answer.action === \"string\" ? answer.action : \"cancel\";\n    const content = answer && typeof answer.content === \"object\" && answer.content !== null ? answer.content : null;\n    const value = content ? content.value : void 0;\n    if (action !== \"accept\" || typeof value !== \"string\") {\n      await this.proc.sendExtensionUiResponse({ id, cancelled: true });\n      return;\n    }\n    await this.proc.sendExtensionUiResponse({ id, value });\n  }\n  emitTo(sessionId, update) {\n    this.lastEmit = this.lastEmit.then(() => this.conn.sessionUpdate({ sessionId, update })).catch(() => {\n    });\n  }\n  routeNestedEvent(ev, type) {\n    if (type !== \"tool_execution_start\" && type !== \"tool_execution_update\" && type !== \"tool_execution_end\") {\n      return false;\n    }\n    const parentToolCallId = typeof ev.parentToolCallId === \"string\" ? ev.parentToolCallId : \"\";\n    const toolCallId = typeof ev.toolCallId === \"string\" ? ev.toolCallId : \"\";\n    if (!parentToolCallId || !toolCallId || parentToolCallId === toolCallId) {\n      return false;\n    }\n    const childSessionId = `pi-nested-${parentToolCallId}`;\n    if (childSessionId === this.sessionId) {\n      return false;\n    }\n    const toolName = String(ev.toolName ?? \"tool\");\n    if (type === \"tool_execution_start\") {\n      if (!this.nestedChildren.has(childSessionId)) {\n        this.nestedChildren.add(childSessionId);\n        this.emitTo(this.sessionId, {\n          sessionUpdate: \"subagent_update\",\n          sessionId: childSessionId,\n          title: `Pi 嵌套工具 ${parentToolCallId}`,\n          description: `Pi 只公开 ctx.executeTool 的嵌套工具执行（parentToolCallId=${parentToolCallId}），没有子会话事件；这里按该明确字段登记子范围，不从正文推断代理身份。`,\n          state: \"running\",\n          cwd: this.cwd\n        });\n      }\n      this.emitTo(childSessionId, {\n        sessionUpdate: \"tool_call\",\n        toolCallId,\n        title: toolName,\n        kind: toToolKind(toolName),\n        status: \"in_progress\",\n        rawInput: ev.args\n      });\n      return true;\n    }\n    if (type === \"tool_execution_update\") {\n      const partial = ev.partialResult;\n      const text = typeof partial === \"string\" ? partial : \"\";\n      this.emitTo(childSessionId, {\n        sessionUpdate: \"tool_call_update\",\n        toolCallId,\n        status: \"in_progress\",\n        ...text ? { content: [{ type: \"content\", content: { type: \"text\", text } }] } : { rawOutput: partial }\n      });\n      return true;\n    }\n    const failed = Boolean(ev.isError);\n    const result = ev.result;\n    const text = typeof result === \"string\" ? result : \"\";\n    this.emitTo(childSessionId, {\n      sessionUpdate: \"tool_call_update\",\n      toolCallId,\n      status: failed ? \"failed\" : \"completed\",\n      ...text ? { content: [{ type: \"content\", content: { type: \"text\", text } }] } : {},\n      rawOutput: result\n    });\n    this.emitTo(this.sessionId, {\n      sessionUpdate: \"subagent_update\",\n      sessionId: childSessionId,\n      state: failed ? \"failed\" : \"completed\",\n      stopReason: failed ? \"error\" : \"end_turn\"\n    });\n    return true;\n  }\n  async requestExtensionPermission(id, ev, options) {\n"
+    },
+    {
+      "name": "nested-children-set",
+      "find": "  lastEmit = Promise.resolve();\n  constructor(opts) {\n",
+      "replace": "  lastEmit = Promise.resolve();\n  nestedChildren = /* @__PURE__ */ new Set();\n  constructor(opts) {\n"
+    },
+    {
+      "name": "nested-event-routing",
+      "find": "  handlePiEvent(ev) {\n    const type = String(ev.type ?? \"\");\n    switch (type) {\n",
+      "replace": "  handlePiEvent(ev) {\n    const type = String(ev.type ?? \"\");\n    if (this.routeNestedEvent(ev, type)) {\n      return;\n    }\n    switch (type) {\n"
+    }
+  ]
+}

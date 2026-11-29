@@ -1,4 +1,5 @@
 pub mod accounts;
+pub(crate) mod bridge;
 pub(crate) mod memory;
 pub(crate) mod configuration;
 pub(crate) mod agents;
@@ -105,10 +106,14 @@ impl CliAdapter for Pi {
     }
     /// ACP 入口：`pi-acp` 桥接。桥接自身运行 PATH 上的 `pi`（0.81.0 起），
     /// 会话映射保存在 `~/.pi/pi-acp/session-map.json`，因此 Pi 必须在场。
+    ///
+    /// Cliora 只启动自己校验并打过补丁的私有副本：上游 0.0.35 会取消
+    /// `input`/`editor` 自由文本请求，客户端无法从 ACP 侧补救。版本、源文件
+    /// 摘要或补丁后摘要不符时入口保持 unverified 并给出升级/改用终端的理由。
     fn acp(&self) -> super::AcpCapability {
         super::AcpCapability::unverified(
             "documented",
-            "已核对 2026-11-26 ACP 注册表 pi-acp@0.0.35 与桥接说明；本机未安装桥接，握手与真实对话待验证",
+            "已核对 pi-acp@0.0.35 并用 Cliora 私有补丁副本运行（自由文本转标准表单、嵌套工具按 parentToolCallId 归入子范围）；真实 Pi 对话待验证",
             super::AcpEntry {
                 executable: "pi-acp",
                 args: &[],
@@ -118,7 +123,7 @@ impl CliAdapter for Pi {
                     program: Some("pi"),
                     installer: Some(super::AcpInstaller::Npm),
                     obsolete_package: None,
-                    install_hint: "npm install -g pi-acp，并保持 pi 0.81.0 起可用（桥接运行该 pi）",
+                    install_hint: "npm install -g pi-acp@0.0.35；Cliora 运行校验后的私有补丁副本，其他 pi-acp 版本会拒绝并提示升级或改用终端",
                     help_url: "https://github.com/svkozak/pi-acp",
                 }),
                 environment: super::AcpEnvironmentPolicy::NONE,
@@ -129,6 +134,94 @@ impl CliAdapter for Pi {
                 yolo: Some(super::AcpYolo::Client),
             },
         )
+    }
+
+    /// Start Cliora's verified private bridge instead of the installed program.
+    ///
+    /// The installed `pi-acp` is only read: its package version, its
+    /// `dist/index.js` digest and the patched digest must all match the
+    /// reviewed record, and only then is a private copy materialized under
+    /// `~/.cliora/pi-bridge`. A mismatch fails closed with the specific
+    /// reason (upgrade or switch to the terminal); it never runs the
+    /// unpatched bridge, whose `input`/`editor` handling is what this fix
+    /// removes.
+    fn acp_command(
+        &self,
+        home: &Path,
+        installation: Option<&Path>,
+        version: Option<&str>,
+    ) -> Result<super::AcpCommand, super::AcpIssue> {
+        let capability = self.acp_for_version(version);
+        let Some(entry) = capability.entry else {
+            return Err(super::AcpIssue { code: "unsupported", reason: capability.reason.into(), help: "" });
+        };
+        if capability.state == "unsupported" {
+            return Err(super::AcpIssue {
+                code: "version-unsupported",
+                reason: capability.reason.into(),
+                help: "",
+            });
+        }
+        let directories = self.acp_search_directories(home);
+        // The bridge starts the local `pi` itself, so a missing Pi is reported
+        // as the dependency it is instead of surfacing as a bridge crash.
+        if let Some(dependency) = entry.dependency {
+            if let Some(program) = dependency.program {
+                let probe = super::AcpEntry {
+                    executable: program,
+                    args: &[],
+                    origin: entry.origin,
+                    dependency: None,
+                    environment: super::AcpEnvironmentPolicy::NONE,
+                    version_range: None,
+                    version_range_reason: "",
+                    capabilities: super::AcpCapabilities::NONE,
+                    rejects_system_program: false,
+                    yolo: None,
+                };
+                probe.locate(&directories).map_err(|mut issue| {
+                    issue.code = "dependency-missing";
+                    issue.reason = format!("{}：{}", dependency.name, dependency.install_hint);
+                    issue.help = dependency.help_url;
+                    issue
+                })?;
+            }
+        }
+        // Same precedence as the shared resolver: the selected installation's
+        // own directory first, then the adapter/PATH search. Patching one
+        // installation while launching another would run unverified content.
+        let bridge = match installation.filter(|program| program.exists()) {
+            Some(program) => {
+                let beside = program.parent().unwrap_or(program).to_path_buf();
+                match entry.locate(std::slice::from_ref(&beside)) {
+                    Ok(found) => found,
+                    Err(_) if entry.same_program(program) && entry.accepts_candidate(program) => program.to_path_buf(),
+                    Err(_) => entry.locate(&directories)?,
+                }
+            }
+            None => entry.locate(&directories)?,
+        };
+        let private = bridge::prepare(home, &bridge)?;
+        // The bridge starts `pi` itself; bind it to the installation the launch
+        // already resolved, so ACP never runs a different Pi than the terminal.
+        let mut environment: Vec<(String, String)> = entry
+            .environment
+            .set
+            .iter()
+            .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
+            .collect();
+        if let Some(pi) = installation.map(std::path::Path::to_path_buf).filter(|pi| pi.is_file()) {
+            environment.push(("PI_ACP_PI_COMMAND".into(), pi.to_string_lossy().into_owned()));
+        }
+        Ok(super::AcpCommand {
+            program: private.node,
+            args: vec![private.script.to_string_lossy().into_owned()],
+            environment,
+            remove_environment: entry.environment.remove.iter().map(|key| (*key).to_owned()).collect(),
+            origin: entry.origin.as_str(),
+            yolo: entry.yolo,
+            yolo_mode: None,
+        })
     }
 
     fn npm_package(&self) -> &'static str {
@@ -690,6 +783,10 @@ impl CliAdapter for Pi {
     fn npm_script_dependencies(&self) -> &'static [&'static str] { &["esbuild", "@google/genai", "protobufjs"] }
 
 }
+
+#[cfg(test)]
+#[path = "../../../../tests/adapter/pi-bridge.rs"]
+mod pi_bridge_tests;
 
 #[cfg(test)]
 mod tests {
