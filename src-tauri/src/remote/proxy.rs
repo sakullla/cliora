@@ -25,8 +25,10 @@ use super::RemoteTarget;
 /// First argument OpenSSH passes when it starts Cliora as the proxy helper.
 pub const HELPER_FLAG: &str = "--cliora-ssh-proxy";
 const OVERRIDE_ENV: &str = "CLIORA_SSH_PROXY";
+pub const DIRECT_MEMORY_TTL: Duration = Duration::from_secs(300);
+pub const DIRECT_FALLBACK_MARKER: &str = "cliora:proxy-direct-fallback:";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Http,
     Socks5,
@@ -48,11 +50,154 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Endpoint {
     pub kind: Kind,
     pub host: String,
     pub port: u16,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DirectRouteKey {
+    pub endpoint: Endpoint,
+    pub host: String,
+    pub port: u16,
+}
+
+#[derive(Default)]
+struct DirectMemory {
+    active_endpoint: Option<Endpoint>,
+    entries: HashMap<DirectRouteKey, Instant>,
+}
+
+fn direct_memory() -> &'static Mutex<DirectMemory> {
+    static MEMORY: LazyLock<Mutex<DirectMemory>> = LazyLock::new(|| Mutex::new(DirectMemory::default()));
+    &MEMORY
+}
+
+fn normalize_host(host: &str) -> String {
+    host.trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn route_key(endpoint: &Endpoint, host: &str, port: u16) -> DirectRouteKey {
+    DirectRouteKey {
+        endpoint: Endpoint {
+            kind: endpoint.kind,
+            host: normalize_host(&endpoint.host),
+            port: endpoint.port,
+        },
+        host: normalize_host(host),
+        port,
+    }
+}
+
+/// Synchronize direct-reachability memory with the currently active system proxy
+/// endpoint. Any change in active proxy endpoint invalidates remembered routes.
+pub fn sync_active_endpoint(active: Option<&Endpoint>) {
+    let normalized = active.map(|endpoint| Endpoint {
+        kind: endpoint.kind,
+        host: normalize_host(&endpoint.host),
+        port: endpoint.port,
+    });
+    let mut memory = direct_memory().lock().unwrap_or_else(|e| e.into_inner());
+    if memory.active_endpoint != normalized {
+        memory.entries.clear();
+        memory.active_endpoint = normalized;
+    }
+}
+
+pub fn remember_direct(endpoint: &Endpoint, host: &str, port: u16) {
+    remember_direct_at(endpoint, host, port, Instant::now());
+}
+
+fn remember_direct_at(endpoint: &Endpoint, host: &str, port: u16, now: Instant) {
+    let key = route_key(endpoint, host, port);
+    let mut memory = direct_memory().lock().unwrap_or_else(|e| e.into_inner());
+    memory.entries.retain(|_, recorded| now.saturating_duration_since(*recorded) < DIRECT_MEMORY_TTL);
+    if memory.entries.len() >= 512 {
+        memory.entries.clear();
+    }
+    memory.entries.insert(key, now);
+}
+
+pub fn is_direct_remembered(endpoint: &Endpoint, host: &str, port: u16) -> bool {
+    is_direct_remembered_at(endpoint, host, port, Instant::now())
+}
+
+fn is_direct_remembered_at(endpoint: &Endpoint, host: &str, port: u16, now: Instant) -> bool {
+    let key = route_key(endpoint, host, port);
+    let mut memory = direct_memory().lock().unwrap_or_else(|e| e.into_inner());
+    match memory.entries.get(&key).copied() {
+        Some(recorded) if now.saturating_duration_since(recorded) < DIRECT_MEMORY_TTL => true,
+        Some(_) => {
+            memory.entries.remove(&key);
+            false
+        }
+        None => false,
+    }
+}
+
+/// Drop remembered direct routes for `(host, port)` so subsequent connections
+/// retry the system proxy after a direct connection failure.
+pub fn invalidate_direct_route(host: &str, port: u16) {
+    let normalized = normalize_host(host);
+    let mut memory = direct_memory().lock().unwrap_or_else(|e| e.into_inner());
+    memory.entries.retain(|key, _| !(key.host == normalized && key.port == port));
+}
+
+pub fn invalidate_direct_for_target(target: &RemoteTarget) {
+    invalidate_direct_route(&target.host, target.port);
+    if let Some(resolution) = resolve(target) {
+        if let Some(hostname) = resolution.hostname.as_deref() {
+            invalidate_direct_route(hostname, target.port);
+        }
+    }
+}
+
+pub fn clear_direct_memory() {
+    let mut memory = direct_memory().lock().unwrap_or_else(|e| e.into_inner());
+    memory.entries.clear();
+    memory.active_endpoint = None;
+}
+
+pub fn format_direct_fallback_marker(endpoint: &Endpoint, host: &str, port: u16) -> String {
+    format!(
+        "{DIRECT_FALLBACK_MARKER}{}|{}|{}|{}|{port}",
+        endpoint.kind.as_str(),
+        endpoint.host,
+        endpoint.port,
+        host
+    )
+}
+
+/// Inspect SSH stderr forwarded from `--cliora-ssh-proxy` and record any
+/// verified direct-fallback routes into the in-memory direct-reachability table.
+pub fn observe_ssh_stderr(stderr: &str) -> usize {
+    let mut recorded = 0usize;
+    for line in stderr.lines() {
+        let Some(rest) = line.trim().strip_prefix(DIRECT_FALLBACK_MARKER) else {
+            continue;
+        };
+        let parts: Vec<&str> = rest.split('|').collect();
+        if parts.len() != 5 {
+            continue;
+        }
+        let Some(kind) = Kind::parse(parts[0]) else { continue };
+        let proxy_host = parts[1].trim();
+        let Ok(proxy_port) = parts[2].trim().parse::<u16>() else { continue };
+        let host = parts[3].trim();
+        let Ok(port) = parts[4].trim().parse::<u16>() else { continue };
+        if proxy_host.is_empty() || proxy_port == 0 || host.is_empty() || port == 0 {
+            continue;
+        }
+        remember_direct(&Endpoint { kind, host: proxy_host.to_owned(), port: proxy_port }, host, port);
+        recorded += 1;
+    }
+    recorded
 }
 
 /// A detected proxy and the hosts it must not be used for.
@@ -311,6 +456,7 @@ pub fn detect() -> Option<Settings> {
         }
     }
     let settings = detect_uncached();
+    sync_active_endpoint(settings.as_ref().map(|item| &item.endpoint));
     *cache = Some((Instant::now(), settings.clone()));
     settings
 }
@@ -423,6 +569,26 @@ pub fn proxy_command(executable: &Path, endpoint: &Endpoint) -> Option<String> {
     ))
 }
 
+pub fn ssh_option_for_settings(
+    target: &RemoteTarget,
+    settings: &Settings,
+    resolution: &Resolution,
+    executable: &Path,
+) -> Option<String> {
+    sync_active_endpoint(Some(&settings.endpoint));
+    if resolution.has_proxy {
+        return None;
+    }
+    let host = resolution.hostname.as_deref().unwrap_or(&target.host);
+    if settings.bypassed(host) {
+        return None;
+    }
+    if is_direct_remembered(&settings.endpoint, host, target.port) {
+        return None;
+    }
+    proxy_command(executable, &settings.endpoint).map(|command| format!("ProxyCommand={command}"))
+}
+
 /// The `-o ProxyCommand=…` value for `target`, when this computer has a proxy
 /// enabled and nothing else decides the route.
 pub fn ssh_option(target: &RemoteTarget) -> Option<String> {
@@ -433,15 +599,8 @@ pub fn ssh_option(target: &RemoteTarget) -> Option<String> {
     // An SSH configuration that cannot be read, or that routes the host itself,
     // keeps the user's own connection path.
     let resolution = resolve(target)?;
-    if resolution.has_proxy {
-        return None;
-    }
-    let host = resolution.hostname.as_deref().unwrap_or(&target.host);
-    if settings.bypassed(host) {
-        return None;
-    }
     let executable = std::env::current_exe().ok()?;
-    proxy_command(&executable, &settings.endpoint).map(|command| format!("ProxyCommand={command}"))
+    ssh_option_for_settings(target, &settings, &resolution, &executable)
 }
 
 const PROXY_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
@@ -579,17 +738,44 @@ fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant) 
     Ok((stream, greeting))
 }
 
-/// Prefer the proxy; connect directly when it fails. Returns the stream and the
-/// server bytes already read from it.
-pub fn connect(endpoint: &Endpoint, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {
+/// Prefer the proxy; connect directly when it fails. Returns the stream, any
+/// server bytes already read from it, and whether it fell back to direct.
+pub fn connect_outcome(endpoint: &Endpoint, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>, bool), String> {
     let started = Instant::now();
     let proxy_error = match through_proxy(endpoint, host, port, started + PROXY_BUDGET) {
-        Ok(connected) => return Ok(connected),
+        Ok((stream, greeting)) => return Ok((stream, greeting, false)),
         Err(error) => error,
     };
     connect_any(host, port, started + TOTAL_BUDGET, TOTAL_BUDGET)
-        .map(|stream| (stream, Vec::new()))
+        .map(|stream| (stream, Vec::new(), true))
         .map_err(|direct| format!("通过代理 {} 连接失败（{proxy_error}），直接连接也失败（{direct}）", authority(&endpoint.host, endpoint.port)))
+}
+
+/// Prefer the proxy; connect directly when it fails. Returns the stream and the
+/// server bytes already read from it.
+pub fn connect(endpoint: &Endpoint, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {
+    connect_outcome(endpoint, host, port).map(|(stream, greeting, _)| (stream, greeting))
+}
+
+/// Same as `connect`, but consults and updates the in-memory direct-reachability
+/// table so subsequent connections skip an unreachable proxy for `DIRECT_MEMORY_TTL`.
+pub fn connect_with_memory(endpoint: &Endpoint, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>), String> {
+    sync_active_endpoint(Some(endpoint));
+    if is_direct_remembered(endpoint, host, port) {
+        let started = Instant::now();
+        match connect_any(host, port, started + TOTAL_BUDGET, TOTAL_BUDGET) {
+            Ok(stream) => return Ok((stream, Vec::new())),
+            Err(_) => {
+                // Direct path stopped working; invalidate memory and fall through to try proxy.
+                invalidate_direct_route(host, port);
+            }
+        }
+    }
+    let (stream, greeting, fell_back) = connect_outcome(endpoint, host, port)?;
+    if fell_back {
+        remember_direct(endpoint, host, port);
+    }
+    Ok((stream, greeting))
 }
 
 /// Copy `input` to the stream and the stream to `output` until the server closes.
@@ -635,7 +821,10 @@ fn helper(args: &[String]) -> Result<(), String> {
         port: proxy_port.parse().map_err(|_| "代理端口无效")?,
     };
     let port: u16 = port.parse().map_err(|_| "端口无效")?;
-    let (stream, greeting) = connect(&endpoint, host, port)?;
+    let (stream, greeting, fell_back) = connect_outcome(&endpoint, host, port)?;
+    if fell_back {
+        eprintln!("{}", format_direct_fallback_marker(&endpoint, host, port));
+    }
     relay(stream, &greeting, std::io::stdin(), std::io::stdout().lock())
 }
 
@@ -889,5 +1078,84 @@ mod tests {
         let unreachable = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
         let error = connect(&endpoint(Kind::Http, closed), "127.0.0.1", unreachable.port()).unwrap_err();
         assert!(error.contains("通过代理") && error.contains("直接连接也失败"), "{error}");
+    }
+
+    fn memory_test_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+        LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    #[test]
+    fn direct_memory_skips_unreachable_proxy_and_invalidates_on_change_or_failure() {
+        let _guard = memory_test_lock();
+        clear_direct_memory();
+
+        let server = ssh_server();
+        let requests = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let refusing = http_proxy("refuse", requests.clone());
+        let proxy_ep = endpoint(Kind::Http, refusing);
+
+        // First call hits proxy (fails with 403), falls back to direct, and remembers the route.
+        let (stream, greeting) = connect_with_memory(&proxy_ep, "127.0.0.1", server.port()).unwrap();
+        let mut out = Vec::new();
+        relay(stream, &greeting, std::io::Cursor::new(b"first".to_vec()), &mut out).unwrap();
+        assert_eq!(out, [GREETING, b"first"].concat());
+        assert_eq!(requests.lock().unwrap().len(), 1);
+        assert!(is_direct_remembered(&proxy_ep, "127.0.0.1", server.port()));
+
+        // Second call skips proxy completely (proxy request count stays 1).
+        let (stream, greeting) = connect_with_memory(&proxy_ep, "127.0.0.1", server.port()).unwrap();
+        let mut out = Vec::new();
+        relay(stream, &greeting, std::io::Cursor::new(b"second".to_vec()), &mut out).unwrap();
+        assert_eq!(out, [GREETING, b"second"].concat());
+        assert_eq!(requests.lock().unwrap().len(), 1, "memorized direct route must bypass proxy");
+
+        // ssh_option_for_settings also skips ProxyCommand while memorized.
+        let target = RemoteTarget {
+            id: "mem-target".into(),
+            name: "mem".into(),
+            host: "remote.example".into(),
+            port: server.port(),
+            user: "dev".into(),
+            auth_method: "key".into(),
+            identity_file: None,
+            ssh_config: None,
+            default_path: None,
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let settings = Settings::direct(proxy_ep.clone());
+        let resolution = Resolution { hostname: Some("remote.example".into()), has_proxy: false };
+        assert!(ssh_option_for_settings(&target, &settings, &resolution, Path::new("/usr/bin/cliora")).is_some());
+        let marker = format_direct_fallback_marker(&proxy_ep, "remote.example", server.port());
+        assert_eq!(observe_ssh_stderr(&format!("debug\n{marker}\n")), 1);
+        assert!(
+            ssh_option_for_settings(&target, &settings, &resolution, Path::new("/usr/bin/cliora")).is_none(),
+            "ssh_option must skip ProxyCommand once direct fallback is observed"
+        );
+
+        // Changing system proxy endpoint invalidates memorized entries immediately.
+        let other_ep = Endpoint { kind: Kind::Socks5, host: "127.0.0.1".into(), port: 1080 };
+        let other_settings = Settings::direct(other_ep.clone());
+        assert!(
+            ssh_option_for_settings(&target, &other_settings, &resolution, Path::new("/usr/bin/cliora")).is_some(),
+            "proxy endpoint change must invalidate direct memory"
+        );
+        assert!(!is_direct_remembered(&proxy_ep, "remote.example", server.port()));
+
+        // Re-record and verify manual invalidation.
+        remember_direct(&other_ep, "remote.example", server.port());
+        assert!(is_direct_remembered(&other_ep, "remote.example", server.port()));
+        invalidate_direct_route("remote.example", server.port());
+        assert!(!is_direct_remembered(&other_ep, "remote.example", server.port()));
+
+        // TTL expiry check.
+        let past = Instant::now();
+        remember_direct_at(&other_ep, "ttl.example", 22, past);
+        assert!(is_direct_remembered_at(&other_ep, "ttl.example", 22, past + Duration::from_secs(299)));
+        assert!(!is_direct_remembered_at(&other_ep, "ttl.example", 22, past + DIRECT_MEMORY_TTL));
+
+        clear_direct_memory();
     }
 }

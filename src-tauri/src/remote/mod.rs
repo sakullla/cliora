@@ -33,6 +33,10 @@ pub mod password;
 pub mod proxy;
 pub mod operations;
 pub mod read_cache;
+pub mod agent_protocol;
+pub mod agent_store;
+pub mod agent_bootstrap;
+pub mod agent_pool;
 pub mod transactions;
 pub mod directory_receipts;
 pub mod upload_records;
@@ -1959,13 +1963,20 @@ pub fn save_target_with_auth_change(db: &Database, mut target: RemoteTarget, aut
     if target.id.trim().is_empty() {
         target.id = Uuid::new_v4().to_string();
     }
-    db.with_connection(|conn| {
+    let (saved, should_disconnect) = db.with_connection(|conn| {
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(|e| e.to_string())?;
         let previous = lookup_target(&tx, &target.id).map_err(|e| e.to_string())?;
         write_target(&tx, &mut target, previous.as_ref(), auth_changed)?;
         tx.commit().map_err(|e| e.to_string())?;
-        Ok(target)
-    }).map_err(RemoteError::Storage)
+        let should_disconnect = !target.enabled
+            || auth_changed
+            || previous.as_ref().is_some_and(|old| old.updated_at != target.updated_at);
+        Ok((target, should_disconnect))
+    }).map_err(RemoteError::Storage)?;
+    if should_disconnect {
+        agent_pool::disconnect_target(&saved.id);
+    }
+    Ok(saved)
 }
 
 fn write_target(conn: &rusqlite::Connection, target: &mut RemoteTarget, previous: Option<&RemoteTarget>, auth_changed: bool) -> Result<(), String> {
@@ -2005,7 +2016,9 @@ pub fn delete_target(db: &Database, id: &str) -> Result<(), RemoteError> {
         }
         Ok(())
     })
-    .map_err(RemoteError::Storage)
+    .map_err(RemoteError::Storage)?;
+    agent_pool::disconnect_target(id);
+    Ok(())
 }
 
 pub fn list_projects(

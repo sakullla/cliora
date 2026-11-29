@@ -12,9 +12,43 @@ const ENTRY_LIMIT: usize = 96;
 const BYTE_LIMIT: usize = 48 * 1024 * 1024;
 const TTL: Duration = Duration::from_secs(30);
 
-struct Entry { target: String, at: Instant, value: Value, bytes: usize, versions: super::transactions::Versions }
+/// Explicit cache invalidation domains so writing one resource on a remote host
+/// only evicts affected entries instead of wiping the entire host cache.
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub enum CacheDomain {
+    Directories,
+    CliProbes,
+    ToolStore(String),
+    Resources { tool_id: String, kind: String },
+    LibraryAndRules,
+    Prompts,
+    History,
+}
+
+impl CacheDomain {
+    pub fn tool_store(tool_id: impl Into<String>) -> Self {
+        Self::ToolStore(tool_id.into())
+    }
+
+    pub fn resources(tool_id: impl Into<String>, kind: impl Into<String>) -> Self {
+        Self::Resources {
+            tool_id: tool_id.into(),
+            kind: kind.into(),
+        }
+    }
+}
+
+struct Entry {
+    target: String,
+    domains: Vec<CacheDomain>,
+    at: Instant,
+    value: Value,
+    bytes: usize,
+    versions: super::transactions::Versions,
+}
 struct Flight {
     target: String,
+    domains: Vec<CacheDomain>,
     context: Arc<Context>,
     readers: AtomicUsize,
     invalidated: AtomicBool,
@@ -28,6 +62,8 @@ fn state() -> &'static Mutex<State> {
     STATE.get_or_init(|| Mutex::new(State::default()))
 }
 
+/// Full-host invalidation. Used when a target's configuration, credentials,
+/// enabled status, or revision changes, or when a host is deleted.
 pub fn invalidate(target_id: &str) {
     let mut cache = state().lock().unwrap_or_else(|e| e.into_inner());
     cache.entries.retain(|_, entry| entry.target != target_id);
@@ -39,6 +75,113 @@ pub fn invalidate(target_id: &str) {
         flight.ready.notify_all();
         false
     });
+}
+
+/// Invalidate a single resource domain on `target_id` without disturbing
+/// unrelated cached reads or in-flight requests on the same host.
+pub fn invalidate_domain(target_id: &str, domain: &CacheDomain) {
+    invalidate_domains(target_id, std::slice::from_ref(domain));
+}
+
+/// Invalidate a set of resource domains on `target_id`.
+pub fn invalidate_domains(target_id: &str, domains: &[CacheDomain]) {
+    if domains.is_empty() {
+        return;
+    }
+    let mut cache = state().lock().unwrap_or_else(|e| e.into_inner());
+    cache.entries.retain(|_, entry| {
+        entry.target != target_id || !entry.domains.iter().any(|existing| domains.contains(existing))
+    });
+    cache.bytes = cache.entries.values().map(|entry| entry.bytes).sum();
+    cache.flights.retain(|_, flight| {
+        if flight.target != target_id || !flight.domains.iter().any(|existing| domains.contains(existing)) {
+            return true;
+        }
+        flight.invalidated.store(true, Ordering::Release);
+        flight.context.cancel();
+        flight.ready.notify_all();
+        false
+    });
+}
+
+fn infer_domains(resource: &str) -> Vec<CacheDomain> {
+    if resource.starts_with("list_directories:") {
+        return vec![CacheDomain::Directories];
+    }
+    if resource.starts_with("probe_cli:") || resource.starts_with("probe_clis:") {
+        return vec![CacheDomain::CliProbes];
+    }
+    if resource.starts_with("history:") {
+        return vec![CacheDomain::History];
+    }
+    if resource == "prompt_snapshot" || resource.starts_with("prompts:") {
+        return vec![CacheDomain::Prompts];
+    }
+    if resource == "library_json" || resource == "list_rule_placements" || resource.starts_with("library:") {
+        return vec![CacheDomain::LibraryAndRules];
+    }
+    if let Some(rest) = resource
+        .strip_prefix("load_tool_store:")
+        .or_else(|| resource.strip_prefix("load_scoped_tool_store:"))
+        .or_else(|| resource.strip_prefix("read_scope_native:"))
+    {
+        if let Some(tool_id) = first_quoted_token(rest) {
+            return vec![CacheDomain::ToolStore(tool_id)];
+        }
+    }
+    if let Some(rest) = resource.strip_prefix("load_resource_store:") {
+        let tokens = quoted_tokens(rest);
+        if tokens.len() >= 2 {
+            return vec![CacheDomain::Resources {
+                tool_id: tokens[0].clone(),
+                kind: tokens[1].clone(),
+            }];
+        }
+    }
+    if let Some(rest) = resource.strip_prefix("load_resource_stores:") {
+        let tokens = quoted_tokens(rest);
+        if tokens.len() >= 2 {
+            let kind = tokens.last().cloned().unwrap_or_default();
+            return tokens[..tokens.len() - 1]
+                .iter()
+                .map(|tool_id| CacheDomain::Resources {
+                    tool_id: tool_id.clone(),
+                    kind: kind.clone(),
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+fn first_quoted_token(input: &str) -> Option<String> {
+    quoted_tokens(input).into_iter().next()
+}
+
+fn quoted_tokens(input: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '"' {
+            continue;
+        }
+        let mut token = String::new();
+        let mut escaped = false;
+        for next in chars.by_ref() {
+            if escaped {
+                token.push(next);
+                escaped = false;
+            } else if next == '\\' {
+                escaped = true;
+            } else if next == '"' {
+                out.push(token);
+                break;
+            } else {
+                token.push(next);
+            }
+        }
+    }
+    out
 }
 
 /// Retained success for an explicitly marked stale history source. Identity
@@ -56,12 +199,37 @@ pub fn previous_shared<T: Send + Sync + 'static>(target: &RemoteTarget, resource
 pub fn read<T>(target: &RemoteTarget, resource: &str, refresh: bool,
     load: impl FnOnce() -> Result<T, RemoteError> + Send + 'static) -> Result<T, RemoteError>
 where T: Serialize + Clone + Send + Sync + 'static {
-    read_shared(target, resource, refresh, load).map(|value| Arc::try_unwrap(value).unwrap_or_else(|value| (*value).clone()))
+    read_in_domains(target, infer_domains(resource), resource, refresh, load)
+}
+
+pub fn read_in_domain<T>(target: &RemoteTarget, domain: CacheDomain, resource: &str, refresh: bool,
+    load: impl FnOnce() -> Result<T, RemoteError> + Send + 'static) -> Result<T, RemoteError>
+where T: Serialize + Clone + Send + Sync + 'static {
+    read_in_domains(target, vec![domain], resource, refresh, load)
+}
+
+pub fn read_in_domains<T>(target: &RemoteTarget, domains: Vec<CacheDomain>, resource: &str, refresh: bool,
+    load: impl FnOnce() -> Result<T, RemoteError> + Send + 'static) -> Result<T, RemoteError>
+where T: Serialize + Clone + Send + Sync + 'static {
+    read_shared_in_domains(target, domains, resource, refresh, load)
+        .map(|value| Arc::try_unwrap(value).unwrap_or_else(|value| (*value).clone()))
 }
 
 /// Immutable consumers can select a summary or one transcript without copying
 /// the entire source. Admission, cancellation and eviction remain shared.
 pub fn read_shared<T>(target: &RemoteTarget, resource: &str, refresh: bool,
+    load: impl FnOnce() -> Result<T, RemoteError> + Send + 'static) -> Result<Arc<T>, RemoteError>
+where T: Serialize + Send + Sync + 'static {
+    read_shared_in_domains(target, infer_domains(resource), resource, refresh, load)
+}
+
+pub fn read_shared_in_domain<T>(target: &RemoteTarget, domain: CacheDomain, resource: &str, refresh: bool,
+    load: impl FnOnce() -> Result<T, RemoteError> + Send + 'static) -> Result<Arc<T>, RemoteError>
+where T: Serialize + Send + Sync + 'static {
+    read_shared_in_domains(target, vec![domain], resource, refresh, load)
+}
+
+pub fn read_shared_in_domains<T>(target: &RemoteTarget, domains: Vec<CacheDomain>, resource: &str, refresh: bool,
     load: impl FnOnce() -> Result<T, RemoteError> + Send + 'static) -> Result<Arc<T>, RemoteError>
 where T: Serialize + Send + Sync + 'static {
     let caller = operations::current().unwrap_or_else(|| Context::local(Kind::Read, Duration::from_secs(40)));
@@ -82,7 +250,15 @@ where T: Serialize + Send + Sync + 'static {
     let flight = if let Some(flight) = cache.flights.get(&key) { flight.clone() } else {
         if cache.flights.len() >= 128 { return Err(caller.failure("queue", "远程读取队列已满")); }
         start = true;
-        let flight = Arc::new(Flight { target: target.id.clone(), context: caller.shared_read(), readers: AtomicUsize::new(0), invalidated: AtomicBool::new(false), result: Mutex::new(None), ready: Condvar::new() });
+        let flight = Arc::new(Flight {
+            target: target.id.clone(),
+            domains: domains.clone(),
+            context: caller.shared_read(),
+            readers: AtomicUsize::new(0),
+            invalidated: AtomicBool::new(false),
+            result: Mutex::new(None),
+            ready: Condvar::new(),
+        });
         cache.flights.insert(key.clone(), flight.clone());
         flight
     };
@@ -111,7 +287,14 @@ where T: Serialize + Send + Sync + 'static {
                             let oldest = cache.entries.iter().min_by_key(|(_, entry)| entry.at).map(|(key, _)| key.clone()).unwrap();
                             if let Some(old) = cache.entries.remove(&oldest) { cache.bytes -= old.bytes; }
                         }
-                        cache.entries.insert(worker_key.clone(), Entry { target: target.id, at: Instant::now(), value: value.clone(), bytes, versions: worker.context.file_versions() });
+                        cache.entries.insert(worker_key.clone(), Entry {
+                            target: target.id,
+                            domains: worker.domains.clone(),
+                            at: Instant::now(),
+                            value: value.clone(),
+                            bytes,
+                            versions: worker.context.file_versions(),
+                        });
                         cache.bytes += bytes;
                     }
                 }
@@ -363,5 +546,116 @@ mod tests {
         cancelling.cancel();
         assert!(slow.join().unwrap().is_err());
         stop.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn domain_invalidation_only_evicts_matching_domain_on_target_host() {
+        let host_a = target();
+        let host_b = target();
+
+        let _ = read_in_domain(&host_a, CacheDomain::Directories, "dirs:/srv", false, || Ok(vec!["a".to_owned()])).unwrap();
+        let _ = read_in_domain(&host_a, CacheDomain::tool_store("codex"), "store:codex", false, || Ok(vec!["codex-v1".to_owned()])).unwrap();
+        let _ = read_in_domain(&host_a, CacheDomain::tool_store("claude"), "store:claude", false, || Ok(vec!["claude-v1".to_owned()])).unwrap();
+        let _ = read_in_domains(
+            &host_a,
+            vec![CacheDomain::resources("codex", "mcp"), CacheDomain::resources("claude", "mcp")],
+            "mcp:bundle",
+            false,
+            || Ok(vec!["mcp-v1".to_owned()]),
+        ).unwrap();
+        let _ = read_in_domain(&host_a, CacheDomain::History, "history:codex", false, || Ok(vec!["hist-v1".to_owned()])).unwrap();
+        let _ = read_in_domain(&host_b, CacheDomain::tool_store("codex"), "store:codex", false, || Ok(vec!["host-b".to_owned()])).unwrap();
+
+        // Invalidate only codex tool store on host_a.
+        invalidate_domain(&host_a.id, &CacheDomain::tool_store("codex"));
+
+        assert_eq!(
+            read_in_domain(&host_a, CacheDomain::tool_store("codex"), "store:codex", false, || Ok(vec!["codex-v2".to_owned()])).unwrap(),
+            vec!["codex-v2"]
+        );
+        // Unrelated domains on host_a and same domain on host_b remain warm.
+        assert_eq!(
+            read_in_domain(&host_a, CacheDomain::Directories, "dirs:/srv", false, || -> Result<Vec<String>, _> { panic!("dirs should stay warm") }).unwrap(),
+            vec!["a"]
+        );
+        assert_eq!(
+            read_in_domain(&host_a, CacheDomain::tool_store("claude"), "store:claude", false, || -> Result<Vec<String>, _> { panic!("claude should stay warm") }).unwrap(),
+            vec!["claude-v1"]
+        );
+        assert_eq!(
+            read_in_domain(&host_a, CacheDomain::History, "history:codex", false, || -> Result<Vec<String>, _> { panic!("history should stay warm") }).unwrap(),
+            vec!["hist-v1"]
+        );
+        assert_eq!(
+            read_in_domain(&host_b, CacheDomain::tool_store("codex"), "store:codex", false, || -> Result<Vec<String>, _> { panic!("host_b should stay warm") }).unwrap(),
+            vec!["host-b"]
+        );
+
+        // Multi-domain bundle entry is evicted when one of its member domains is invalidated.
+        invalidate_domain(&host_a.id, &CacheDomain::resources("codex", "mcp"));
+        assert_eq!(
+            read_in_domains(
+                &host_a,
+                vec![CacheDomain::resources("codex", "mcp"), CacheDomain::resources("claude", "mcp")],
+                "mcp:bundle",
+                false,
+                || Ok(vec!["mcp-v2".to_owned()]),
+            ).unwrap(),
+            vec!["mcp-v2"]
+        );
+        // History still warm.
+        assert_eq!(
+            read_in_domain(&host_a, CacheDomain::History, "history:codex", false, || -> Result<Vec<String>, _> { panic!("history should stay warm") }).unwrap(),
+            vec!["hist-v1"]
+        );
+    }
+
+    #[test]
+    fn domain_invalidation_cancels_matching_inflight_without_disrupting_other_domains() {
+        let host = target();
+        let (dir_started, dir_rx) = mpsc::channel();
+        let (dir_release, dir_gate) = mpsc::channel();
+        let (hist_started, hist_rx) = mpsc::channel();
+        let (hist_release, hist_gate) = mpsc::channel();
+
+        let host_dir = host.clone();
+        let dir_handle = std::thread::spawn(move || {
+            read_in_domain(&host_dir, CacheDomain::Directories, "dirs:/", false, move || {
+                dir_started.send(()).unwrap();
+                dir_gate.recv().unwrap();
+                Ok(vec!["stale-dir".to_owned()])
+            })
+        });
+        let host_hist = host.clone();
+        let hist_handle = std::thread::spawn(move || {
+            read_in_domain(&host_hist, CacheDomain::History, "history:all", false, move || {
+                hist_started.send(()).unwrap();
+                hist_gate.recv().unwrap();
+                Ok(vec!["fresh-history".to_owned()])
+            })
+        });
+
+        dir_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        hist_rx.recv_timeout(Duration::from_secs(2)).unwrap();
+
+        invalidate_domain(&host.id, &CacheDomain::Directories);
+
+        dir_release.send(()).unwrap();
+        hist_release.send(()).unwrap();
+
+        assert!(dir_handle.join().unwrap().is_err(), "invalidated domain flight must fail");
+        assert_eq!(hist_handle.join().unwrap().unwrap(), vec!["fresh-history"]);
+    }
+
+    #[test]
+    fn write_bind_does_not_blindly_invalidate_unrelated_domains() {
+        let host = target();
+        let _ = read_in_domain(&host, CacheDomain::History, "history:codex", false, || Ok(vec!["warm".to_owned()])).unwrap();
+        let write_ctx = Context::local(Kind::Write, Duration::from_secs(2));
+        write_ctx.bind(&host).unwrap();
+        assert_eq!(
+            read_in_domain(&host, CacheDomain::History, "history:codex", false, || -> Result<Vec<String>, _> { panic!("must remain warm") }).unwrap(),
+            vec!["warm"]
+        );
     }
 }

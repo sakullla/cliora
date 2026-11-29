@@ -1,0 +1,1068 @@
+//! Dual-OS (POSIX + Windows PowerShell) silent remote agent bootstrapper.
+//!
+//! Design invariants:
+//! - Single `ssh -T` connection per host; explicitly disables OpenSSH
+//!   `ControlMaster`/`ControlPath` so multiplexing is uniformly owned by
+//!   `cliora-agent-v1` across Windows, macOS, and Linux.
+//! - Fast path: passes known `expected_sha256` and immediately `exec`s into
+//!   `--stdio` inside the same SSH process with zero extra probe round-trips.
+//! - Single-connection install path: if missing or mismatched, streams the
+//!   minisign-verified binary over the same SSH stdin, atomically verifies and
+//!   installs it into a private directory, and immediately enters `--stdio`.
+//! - Remembers detected OS flavor (`Posix` vs `Windows`) per target identity so
+//!   Windows targets skip POSIX probing on reconnect.
+//! - Strict failure boundary (R5): never falls back to legacy per-command SSH.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use base64::Engine;
+
+use super::agent_protocol::{
+    read_frame, write_frame, Frame, FrameKind, RpcError, WelcomeMessage, PROTOCOL_VERSION,
+};
+use super::agent_store::{self, AgentStoreConfig, AgentTarget};
+use super::operations::{self, Context};
+use super::{password, proxy, RemoteError, RemoteTarget};
+
+const POSIX_SCRIPT: &str = include_str!("agent_bootstrap.sh");
+const WINDOWS_SCRIPT: &str = include_str!("agent_bootstrap.ps1");
+const MAX_WINDOWS_COMMAND_LEN: usize = 7800;
+const MAX_STDERR_BYTES: usize = 16 * 1024;
+const MAX_BOOTSTRAP_LINE_BYTES: usize = 2048;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum OsFlavor {
+    Posix,
+    Windows,
+}
+
+#[derive(Clone, Debug)]
+struct TargetHint {
+    target_id: String,
+    flavor: OsFlavor,
+    agent_target: Option<AgentTarget>,
+}
+
+fn target_hints() -> &'static Mutex<HashMap<String, TargetHint>> {
+    static HINTS: LazyLock<Mutex<HashMap<String, TargetHint>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    &HINTS
+}
+
+pub fn remembered_flavor(identity: &str) -> Option<OsFlavor> {
+    target_hints()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(identity)
+        .map(|hint| hint.flavor)
+}
+
+pub fn remembered_agent_target(identity: &str) -> Option<AgentTarget> {
+    target_hints()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(identity)
+        .and_then(|hint| hint.agent_target)
+}
+
+pub fn remember_target_hint(
+    identity: &str,
+    target_id: &str,
+    flavor: OsFlavor,
+    agent_target: Option<AgentTarget>,
+) {
+    let mut hints = target_hints().lock().unwrap_or_else(|e| e.into_inner());
+    if hints.len() >= 256 {
+        hints.clear();
+    }
+    hints.insert(
+        identity.to_owned(),
+        TargetHint {
+            target_id: target_id.to_owned(),
+            flavor,
+            agent_target,
+        },
+    );
+}
+
+pub fn forget_target_hints(target_id: &str) {
+    target_hints()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|_, hint| hint.target_id != target_id);
+}
+
+pub fn clear_target_hints() {
+    target_hints()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clear();
+}
+
+/// Build POSIX `sh -c` remote bootstrap command line.
+pub fn posix_bootstrap_command(expected_sha256: Option<&str>) -> String {
+    let expected = expected_sha256
+        .filter(|value| agent_store::valid_sha256(value))
+        .unwrap_or("");
+    let script = format!("expected={expected}\n{POSIX_SCRIPT}");
+    format!("exec sh -c {}", super::shell_quote(&script))
+}
+
+/// Build compressed Windows PowerShell `-EncodedCommand` bootstrap invocation,
+/// staying strictly below OpenSSH / `cmd.exe`'s 8191-character command limit.
+pub fn windows_bootstrap_command(expected_sha256: Option<&str>) -> Result<String, String> {
+    let expected = expected_sha256
+        .filter(|value| agent_store::valid_sha256(value))
+        .unwrap_or("");
+    let script = WINDOWS_SCRIPT
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut compressed =
+        flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::best());
+    compressed
+        .write_all(script.as_bytes())
+        .map_err(|error| format!("压缩 Windows 引导脚本失败：{error}"))?;
+    let packed = base64::engine::general_purpose::STANDARD.encode(
+        compressed
+            .finish()
+            .map_err(|error| format!("封装 Windows 引导脚本失败：{error}"))?,
+    );
+    let loader = format!(
+        "$expected='{expected}';$b=[Convert]::FromBase64String('{packed}');$m=[IO.MemoryStream]::new($b);$d=[IO.Compression.DeflateStream]::new($m,[IO.Compression.CompressionMode]::Decompress);$r=[IO.StreamReader]::new($d);&([ScriptBlock]::Create($r.ReadToEnd()))"
+    );
+    let utf16_le: Vec<u8> = loader
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let encoded = base64::engine::general_purpose::STANDARD.encode(utf16_le);
+    let command = format!(
+        "powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand {encoded}"
+    );
+    if command.len() > MAX_WINDOWS_COMMAND_LEN {
+        return Err(format!(
+            "Windows 引导命令过长（{} > {MAX_WINDOWS_COMMAND_LEN}）",
+            command.len()
+        ));
+    }
+    Ok(command)
+}
+
+/// OpenSSH arguments for the persistent `-T` multiplexed agent channel.
+/// Explicitly disables OpenSSH `ControlMaster`/`ControlPath` so all platforms
+/// share identical application-layer frame multiplexing.
+pub fn agent_ssh_args(target: &RemoteTarget) -> Vec<String> {
+    let mut args = vec![
+        "-T".into(),
+        "-o".into(),
+        "StrictHostKeyChecking=yes".into(),
+        "-o".into(),
+        "ConnectionAttempts=1".into(),
+        "-o".into(),
+        "ConnectTimeout=12".into(),
+        "-o".into(),
+        "ServerAliveInterval=15".into(),
+        "-o".into(),
+        "ServerAliveCountMax=4".into(),
+        "-o".into(),
+        "IPQoS=none".into(),
+        "-o".into(),
+        format!("Port={}", target.port),
+        "-o".into(),
+        "ControlMaster=no".into(),
+        "-o".into(),
+        "ControlPath=none".into(),
+        "-o".into(),
+        "ControlPersist=no".into(),
+    ];
+    if target.auth_method == "password" {
+        args.extend([
+            "-o".into(),
+            "BatchMode=no".into(),
+            "-o".into(),
+            "PreferredAuthentications=password".into(),
+            "-o".into(),
+            "PubkeyAuthentication=no".into(),
+            "-o".into(),
+            "GSSAPIAuthentication=no".into(),
+        ]);
+    } else {
+        args.extend([
+            "-o".into(),
+            "GSSAPIAuthentication=no".into(),
+            "-o".into(),
+            "PreferredAuthentications=publickey".into(),
+        ]);
+        if let Some(identity_file) = target
+            .identity_file
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+        {
+            args.extend([
+                "-o".into(),
+                "IdentitiesOnly=yes".into(),
+                "-i".into(),
+                identity_file.into(),
+            ]);
+        }
+    }
+    if let Some(config) = target.ssh_config.as_deref() {
+        args.extend(["-F".into(), config.into()]);
+    }
+    if let Some(option) = proxy::ssh_option(target) {
+        args.extend(["-o".into(), option]);
+    }
+    args.push(format!("{}@{}", target.user, target.host));
+    args
+}
+
+/// Owned child process with platform-specific process-tree isolation (`process_group`
+/// on Unix, `JobObject` on Windows) so disconnecting a host reaps all descendants.
+pub struct ManagedProcess {
+    child: Mutex<Option<Child>>,
+    pid: u32,
+    #[cfg(windows)]
+    job: Mutex<Option<crate::session_host::process_tree::Job>>,
+}
+
+impl ManagedProcess {
+    pub fn spawn(command: &mut Command) -> Result<(Self, ChildStdin, ChildStdout, std::process::ChildStderr), String> {
+        super::hide_console_window(command);
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0004); // CREATE_NO_WINDOW | CREATE_SUSPENDED
+        }
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = command
+            .spawn()
+            .map_err(|error| format!("无法启动 SSH 常驻通道进程：{error}"))?;
+        let pid = child.id();
+        #[cfg(windows)]
+        let job = match crate::session_host::process_tree::Job::resume_child(&mut child) {
+            Ok(job) => Some(job),
+            Err(detail) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(detail.to_owned());
+            }
+        };
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| "无法获取 SSH 标准输入管道".to_owned())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "无法获取 SSH 标准输出管道".to_owned())?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| "无法获取 SSH 标准错误管道".to_owned())?;
+
+        Ok((
+            Self {
+                child: Mutex::new(Some(child)),
+                pid,
+                #[cfg(windows)]
+                job: Mutex::new(job),
+            },
+            stdin,
+            stdout,
+            stderr,
+        ))
+    }
+
+    pub fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub fn try_exit_code(&self) -> Option<i32> {
+        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        let child = guard.as_mut()?;
+        match child.try_wait() {
+            Ok(Some(status)) => status.code(),
+            _ => None,
+        }
+    }
+
+    /// Wait briefly for graceful EOF exit before terminating the entire process tree.
+    pub fn shutdown_gracefully(&self, grace: Duration) -> Option<i32> {
+        let deadline = std::time::Instant::now() + grace;
+        while std::time::Instant::now() < deadline {
+            {
+                let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+                let child = guard.as_mut()?;
+                if let Ok(Some(status)) = child.try_wait() {
+                    let code = status.code();
+                    *guard = None;
+                    self.terminate_tree_only();
+                    return code;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.terminate_and_reap()
+    }
+
+    fn terminate_tree_only(&self) {
+        #[cfg(windows)]
+        if let Some(job) = self.job.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = job.terminate_and_wait();
+        }
+        #[cfg(unix)]
+        super::kill_owned_process_group(self.pid);
+    }
+
+    pub fn terminate_and_reap(&self) -> Option<i32> {
+        self.terminate_tree_only();
+        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(mut child) = guard.take() {
+            let _ = child.kill();
+            return child.wait().ok().and_then(|status| status.code());
+        }
+        None
+    }
+}
+
+impl Drop for ManagedProcess {
+    fn drop(&mut self) {
+        let _ = self.terminate_and_reap();
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NeedProbe {
+    pub system: String,
+    pub arch: String,
+    pub installed: Option<String>,
+}
+
+pub fn parse_need_line(line: &str) -> Option<NeedProbe> {
+    let rest = line.trim().strip_prefix("CLIORA_AGENT_NEED ")?;
+    let mut system = None;
+    let mut arch = None;
+    let mut installed = None;
+    for token in rest.split_whitespace() {
+        let Some((key, value)) = token.split_once('=') else {
+            continue;
+        };
+        match key {
+            "system" if !value.is_empty() => system = Some(value.to_owned()),
+            "arch" if !value.is_empty() => arch = Some(value.to_owned()),
+            "installed" if value != "none" && agent_store::valid_sha256(value) => {
+                installed = Some(value.to_owned());
+            }
+            _ => {}
+        }
+    }
+    Some(NeedProbe {
+        system: system?,
+        arch: arch?,
+        installed,
+    })
+}
+
+pub fn parse_agent_error_stderr(stderr: &str) -> Option<(&'static str, String)> {
+    for line in stderr.lines().rev() {
+        let Some(rest) = line.trim().strip_prefix("CLIORA_AGENT_ERR ") else {
+            continue;
+        };
+        let (code, detail) = match rest.split_once(' ') {
+            Some((c, d)) => (c.trim(), d.trim().to_owned()),
+            None => (rest.trim(), String::new()),
+        };
+        let stage = match code {
+            "agent_remote_permission" => "agent_remote_permission",
+            "agent_digest_mismatch" => "agent_verify_failed",
+            _ => "agent_handshake_failed",
+        };
+        return Some((stage, detail));
+    }
+    None
+}
+
+fn should_switch_to_windows(stderr: &str, exit_code: Option<i32>) -> bool {
+    if matches!(exit_code, Some(127 | 9009)) {
+        return true;
+    }
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("'sh' is not recognized")
+        || lower.contains("not recognized as an internal or external command")
+        || lower.contains("the term 'sh' is not recognized")
+        || lower.contains("exec: not found")
+}
+
+/// Read one ASCII line byte-by-byte without over-reading past `\n`, keeping
+/// subsequent binary `cliora-agent-v1` frame bytes intact in the OS pipe.
+fn read_bootstrap_line(stdout: &mut ChildStdout) -> std::io::Result<Option<String>> {
+    let mut buf = Vec::with_capacity(128);
+    let mut byte = [0u8; 1];
+    loop {
+        match stdout.read(&mut byte) {
+            Ok(0) => {
+                if buf.is_empty() {
+                    return Ok(None);
+                }
+                break;
+            }
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    break;
+                }
+                if byte[0] != b'\r' {
+                    if buf.len() >= MAX_BOOTSTRAP_LINE_BYTES {
+                        return Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "bootstrap line exceeds limit",
+                        ));
+                    }
+                    buf.push(byte[0]);
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
+}
+
+pub struct BootstrappedChannel {
+    pub process: Arc<ManagedProcess>,
+    pub stdin: ChildStdin,
+    pub stdout: ChildStdout,
+    pub stderr_tail: Arc<Mutex<Vec<u8>>>,
+    pub stderr_thread: Option<JoinHandle<()>>,
+    pub welcome: WelcomeMessage,
+    pub flavor: OsFlavor,
+    pub agent_target: Option<AgentTarget>,
+}
+
+fn spawn_stderr_collector(
+    mut stderr: std::process::ChildStderr,
+    tail: Arc<Mutex<Vec<u8>>>,
+) -> JoinHandle<()> {
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 2048];
+        let mut pending_line = Vec::new();
+        while let Ok(n) = stderr.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let chunk = &buf[..n];
+            {
+                let mut guard = tail.lock().unwrap_or_else(|e| e.into_inner());
+                guard.extend_from_slice(chunk);
+                if guard.len() > MAX_STDERR_BYTES {
+                    let drop_n = guard.len() - MAX_STDERR_BYTES;
+                    guard.drain(..drop_n);
+                }
+            }
+            pending_line.extend_from_slice(chunk);
+            while let Some(pos) = pending_line.iter().position(|b| *b == b'\n') {
+                let line_bytes: Vec<u8> = pending_line.drain(..=pos).collect();
+                let line = String::from_utf8_lossy(&line_bytes);
+                if line.contains(proxy::DIRECT_FALLBACK_MARKER) {
+                    proxy::observe_ssh_stderr(&line);
+                }
+            }
+            if pending_line.len() > 4096 {
+                pending_line.clear();
+            }
+        }
+        if !pending_line.is_empty() {
+            let line = String::from_utf8_lossy(&pending_line);
+            if line.contains(proxy::DIRECT_FALLBACK_MARKER) {
+                proxy::observe_ssh_stderr(&line);
+            }
+        }
+    })
+}
+
+fn read_stderr_text(tail: &Arc<Mutex<Vec<u8>>>) -> String {
+    let guard = tail.lock().unwrap_or_else(|e| e.into_inner());
+    String::from_utf8_lossy(&guard).trim().to_owned()
+}
+
+fn classify_bootstrap_failure(
+    context: &Context,
+    target: &RemoteTarget,
+    stderr: &str,
+    exit_code: Option<i32>,
+    fallback_message: &str,
+    stdout_received: bool,
+) -> RemoteError {
+    if let Some((stage, detail)) = parse_agent_error_stderr(stderr) {
+        let msg = if detail.is_empty() {
+            fallback_message.to_owned()
+        } else {
+            detail
+        };
+        return context.failure_with_exit(stage, &msg, exit_code);
+    }
+    let stage = super::classify_ssh_failure(stderr, exit_code);
+    let mapped_stage = match stage {
+        "authentication" | "host_key" | "client_arguments" => stage,
+        "permission" => "agent_remote_permission",
+        "connect" if !stdout_received && exit_code != Some(0) => {
+            proxy::invalidate_direct_for_target(target);
+            "connect"
+        }
+        _ => "agent_handshake_failed",
+    };
+    let msg = if stderr.is_empty() {
+        fallback_message.to_owned()
+    } else {
+        stderr.chars().take(500).collect()
+    };
+    context.failure_with_exit(mapped_stage, &msg, exit_code)
+}
+
+enum AttemptOutcome {
+    Ready(Box<BootstrappedChannel>),
+    SwitchWindows,
+}
+
+fn spawn_bootstrap_watchdog(
+    context: &Context,
+    process: Arc<ManagedProcess>,
+    done: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    let deadline = std::time::Instant::now() + context.remaining();
+    let cancel_proc = process.clone();
+    let cancel_done = done.clone();
+    context.on_cancel(move || {
+        if !cancel_done.load(Ordering::Acquire) {
+            let _ = cancel_proc.terminate_and_reap();
+        }
+    });
+    std::thread::spawn(move || {
+        while !done.load(Ordering::Acquire) {
+            if std::time::Instant::now() >= deadline {
+                if !done.load(Ordering::Acquire) {
+                    let _ = process.terminate_and_reap();
+                }
+                break;
+            }
+            let wait = deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .min(Duration::from_millis(25));
+            if !wait.is_zero() {
+                std::thread::sleep(wait);
+            }
+        }
+    })
+}
+
+fn attempt_bootstrap(
+    target: &RemoteTarget,
+    identity: &str,
+    flavor: OsFlavor,
+    store_config: &AgentStoreConfig,
+    context: &Context,
+    ssh_binary: &str,
+    allow_windows_switch: bool,
+) -> Result<AttemptOutcome, RemoteError> {
+    context.check()?;
+
+    let hinted_agent_target = remembered_agent_target(identity);
+    let expected_sha256 = hinted_agent_target
+        .filter(|item| item.is_windows() == (flavor == OsFlavor::Windows))
+        .and_then(|item| agent_store::cached_digest(store_config, item));
+
+    let remote_cmd = match flavor {
+        OsFlavor::Posix => posix_bootstrap_command(expected_sha256.as_deref()),
+        OsFlavor::Windows => windows_bootstrap_command(expected_sha256.as_deref())
+            .map_err(|detail| context.failure("agent_handshake_failed", &detail))?,
+    };
+
+    let mut command = Command::new(ssh_binary);
+    command.args(agent_ssh_args(target));
+    password::apply(target, &mut command);
+    command.arg(&remote_cmd);
+
+    let (process, mut stdin, mut stdout, stderr) = ManagedProcess::spawn(&mut command)
+        .map_err(|detail| context.failure("launch", &detail))?;
+    let process = Arc::new(process);
+    let stderr_tail = Arc::new(Mutex::new(Vec::new()));
+    let mut stderr_thread = Some(spawn_stderr_collector(stderr, stderr_tail.clone()));
+
+    let done = Arc::new(AtomicBool::new(false));
+    let watchdog = spawn_bootstrap_watchdog(context, process.clone(), done.clone());
+
+    let cleanup_on_err = |process: &Arc<ManagedProcess>,
+                          done: &Arc<AtomicBool>,
+                          stdin: Option<ChildStdin>,
+                          stderr_thread: &mut Option<JoinHandle<()>>|
+     -> (Option<i32>, String) {
+        done.store(true, Ordering::Release);
+        drop(stdin);
+        let code = process.shutdown_gracefully(Duration::from_millis(120));
+        if let Some(handle) = stderr_thread.take() {
+            let _ = handle.join();
+        }
+        (code, read_stderr_text(&stderr_tail))
+    };
+
+    let first_line = match read_bootstrap_line(&mut stdout) {
+        Ok(Some(line)) => line,
+        Ok(None) => {
+            let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+            let _ = watchdog.join();
+            context.check()?;
+            if allow_windows_switch
+                && flavor == OsFlavor::Posix
+                && should_switch_to_windows(&err_text, code)
+            {
+                return Ok(AttemptOutcome::SwitchWindows);
+            }
+            return Err(classify_bootstrap_failure(
+                context,
+                target,
+                &err_text,
+                code,
+                "远端 Agent 引导意外退出",
+                false,
+            ));
+        }
+        Err(error) => {
+            let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+            let _ = watchdog.join();
+            context.check()?;
+            return Err(classify_bootstrap_failure(
+                context,
+                target,
+                &err_text,
+                code,
+                &format!("读取远端 Agent 引导响应失败：{error}"),
+                false,
+            ));
+        }
+    };
+
+    let mut resolved_agent_target = hinted_agent_target;
+
+    if first_line == "CLIORA_AGENT_SWITCH_WINDOWS" {
+        let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+        let _ = watchdog.join();
+        if allow_windows_switch && flavor == OsFlavor::Posix {
+            return Ok(AttemptOutcome::SwitchWindows);
+        }
+        return Err(context.failure("agent_handshake_failed", "远端要求切换至 Windows 引导但当前不可切换"));
+    } else if first_line.starts_with("CLIORA_AGENT_NEED ") {
+        let Some(probe) = parse_need_line(&first_line) else {
+            let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+            let _ = watchdog.join();
+            return Err(classify_bootstrap_failure(
+                context,
+                target,
+                &err_text,
+                code,
+                &format!("远端 Agent 探测响应无效：{first_line}"),
+                true,
+            ));
+        };
+        let Some(agent_target) = AgentTarget::from_probe(&probe.system, &probe.arch) else {
+            let _ = stdin.write_all(b"ABORT\n").and_then(|_| stdin.flush());
+            let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+            let _ = watchdog.join();
+            return Err(context.failure_with_agent(
+                "agent_unsupported_platform",
+                &format!(
+                    "不支持的远端主机平台：{} / {}（当前仅支持 Linux x86_64/arm64、macOS arm64/x86_64、Windows x86_64）",
+                    probe.system, probe.arch
+                ),
+                Some(format!("{}-{}", probe.system, probe.arch)),
+                Some(store_config.release_page_url()),
+            ));
+        };
+        resolved_agent_target = Some(agent_target);
+        remember_target_hint(identity, &target.id, flavor, Some(agent_target));
+
+        let cached_sha = agent_store::cached_digest(store_config, agent_target);
+        if let (Some(installed), Some(expected)) = (probe.installed.as_deref(), cached_sha.as_deref()) {
+            if installed == expected {
+                if let Err(error) = stdin
+                    .write_all(format!("EXEC {expected}\n").as_bytes())
+                    .and_then(|_| stdin.flush())
+                {
+                    let (code, err_text) =
+                        cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+                    let _ = watchdog.join();
+                    return Err(classify_bootstrap_failure(
+                        context,
+                        target,
+                        &err_text,
+                        code,
+                        &format!("发送远端 Agent 启动指令失败：{error}"),
+                        true,
+                    ));
+                }
+            } else {
+                let resolved = match agent_store::resolve_agent(store_config, agent_target, Some(context)) {
+                    Ok(item) => item,
+                    Err(error) => {
+                        let _ = stdin.write_all(b"ABORT\n").and_then(|_| stdin.flush());
+                        let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+                        let _ = watchdog.join();
+                        return Err(error);
+                    }
+                };
+                if let Err(error) = write_install_or_exec(&mut stdin, probe.installed.as_deref(), &resolved) {
+                    let (code, err_text) =
+                        cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+                    let _ = watchdog.join();
+                    return Err(classify_bootstrap_failure(
+                        context,
+                        target,
+                        &err_text,
+                        code,
+                        &error,
+                        true,
+                    ));
+                }
+            }
+        } else {
+            let resolved = match agent_store::resolve_agent(store_config, agent_target, Some(context)) {
+                Ok(item) => item,
+                Err(error) => {
+                    let _ = stdin.write_all(b"ABORT\n").and_then(|_| stdin.flush());
+                    let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+                    let _ = watchdog.join();
+                    return Err(error);
+                }
+            };
+            if let Err(error) = write_install_or_exec(&mut stdin, probe.installed.as_deref(), &resolved) {
+                let (code, err_text) =
+                    cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+                let _ = watchdog.join();
+                return Err(classify_bootstrap_failure(
+                    context,
+                    target,
+                    &err_text,
+                    code,
+                    &error,
+                    true,
+                ));
+            }
+        }
+
+        // Wait for CLIORA_AGENT_READY after EXEC / INSTALL.
+        match read_bootstrap_line(&mut stdout) {
+            Ok(Some(line)) if line == "CLIORA_AGENT_READY" => {}
+            Ok(Some(other)) => {
+                let (code, err_text) =
+                    cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+                let _ = watchdog.join();
+                return Err(classify_bootstrap_failure(
+                    context,
+                    target,
+                    &err_text,
+                    code,
+                    &format!("远端 Agent 部署后返回非预期输出：{other}"),
+                    true,
+                ));
+            }
+            Ok(None) => {
+                let (code, err_text) =
+                    cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+                let _ = watchdog.join();
+                context.check()?;
+                return Err(classify_bootstrap_failure(
+                    context,
+                    target,
+                    &err_text,
+                    code,
+                    "远端 Agent 部署或启动失败",
+                    true,
+                ));
+            }
+            Err(error) => {
+                let (code, err_text) =
+                    cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+                let _ = watchdog.join();
+                context.check()?;
+                return Err(classify_bootstrap_failure(
+                    context,
+                    target,
+                    &err_text,
+                    code,
+                    &format!("等待远端 Agent 就绪失败：{error}"),
+                    true,
+                ));
+            }
+        }
+    } else if first_line != "CLIORA_AGENT_READY" {
+        let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+        let _ = watchdog.join();
+        context.check()?;
+        if allow_windows_switch
+            && flavor == OsFlavor::Posix
+            && should_switch_to_windows(&err_text, code)
+        {
+            return Ok(AttemptOutcome::SwitchWindows);
+        }
+        return Err(classify_bootstrap_failure(
+            context,
+            target,
+            &err_text,
+            code,
+            &format!("远端标准输出被非预期内容污染，无法握手：{first_line}"),
+            true,
+        ));
+    }
+
+    // Perform cliora-agent-v1 HELLO / WELCOME handshake on the exact same SSH stream.
+    let hello = Frame::hello(0, &store_config.expected_version)
+        .map_err(|error| context.failure("agent_handshake_failed", &error.to_string()))?;
+    if let Err(error) = write_frame(&mut stdin, &hello).and_then(|_| stdin.flush()) {
+        let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+        let _ = watchdog.join();
+        context.check()?;
+        return Err(classify_bootstrap_failure(
+            context,
+            target,
+            &err_text,
+            code,
+            &format!("发送 Agent HELLO 握手帧失败：{error}"),
+            true,
+        ));
+    }
+
+    let welcome_frame = match read_frame(&mut stdout) {
+        Ok(Some(frame)) => frame,
+        Ok(None) => {
+            let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+            let _ = watchdog.join();
+            context.check()?;
+            return Err(classify_bootstrap_failure(
+                context,
+                target,
+                &err_text,
+                code,
+                "远端 Agent 在 WELCOME 握手前关闭了连接",
+                true,
+            ));
+        }
+        Err(error) => {
+            let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+            let _ = watchdog.join();
+            context.check()?;
+            return Err(classify_bootstrap_failure(
+                context,
+                target,
+                &err_text,
+                code,
+                &format!("读取 Agent WELCOME 握手帧失败：{error}"),
+                true,
+            ));
+        }
+    };
+
+    if welcome_frame.kind == FrameKind::Err {
+        let detail = serde_json::from_slice::<RpcError>(&welcome_frame.payload)
+            .map(|err| format!("{}: {}", err.code, err.message))
+            .unwrap_or_else(|_| "远端 Agent 拒绝了握手".to_owned());
+        let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+        let _ = watchdog.join();
+        return Err(context.failure("agent_handshake_failed", &detail));
+    }
+    if welcome_frame.kind != FrameKind::Welcome {
+        let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+        let _ = watchdog.join();
+        return Err(context.failure(
+            "agent_handshake_failed",
+            &format!("远端 Agent 返回了非预期握手帧：{:?}", welcome_frame.kind),
+        ));
+    }
+    let welcome: WelcomeMessage = match serde_json::from_slice(&welcome_frame.payload) {
+        Ok(msg) => msg,
+        Err(error) => {
+            let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+            let _ = watchdog.join();
+            return Err(context.failure(
+                "agent_handshake_failed",
+                &format!("解析 Agent WELCOME 载荷失败：{error}"),
+            ));
+        }
+    };
+    if welcome.protocol != PROTOCOL_VERSION {
+        let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
+        let _ = watchdog.join();
+        return Err(context.failure(
+            "agent_handshake_failed",
+            &format!(
+                "远端 Agent 协议版本不兼容：{}（期望 {PROTOCOL_VERSION}）",
+                welcome.protocol
+            ),
+        ));
+    }
+
+    done.store(true, Ordering::Release);
+    let _ = watchdog.join();
+
+    if resolved_agent_target.is_none() {
+        resolved_agent_target = AgentTarget::from_probe(&welcome.os, &welcome.arch);
+    }
+    remember_target_hint(identity, &target.id, flavor, resolved_agent_target);
+
+    Ok(AttemptOutcome::Ready(Box::new(BootstrappedChannel {
+        process,
+        stdin,
+        stdout,
+        stderr_tail,
+        stderr_thread,
+        welcome,
+        flavor,
+        agent_target: resolved_agent_target,
+    })))
+}
+
+fn write_install_or_exec(
+    stdin: &mut ChildStdin,
+    installed: Option<&str>,
+    resolved: &agent_store::ResolvedAgent,
+) -> Result<(), String> {
+    if installed == Some(resolved.sha256.as_str()) {
+        stdin
+            .write_all(format!("EXEC {}\n", resolved.sha256).as_bytes())
+            .and_then(|_| stdin.flush())
+            .map_err(|error| format!("发送远端 Agent 启动指令失败：{error}"))
+    } else {
+        stdin
+            .write_all(format!("INSTALL {} {}\n", resolved.sha256, resolved.bytes.len()).as_bytes())
+            .and_then(|_| stdin.write_all(&resolved.bytes))
+            .and_then(|_| stdin.flush())
+            .map_err(|error| format!("流式上传远端 Agent 二进制失败：{error}"))
+    }
+}
+
+/// Establish and bootstrap a persistent remote agent SSH channel for `target`.
+/// Uses the conservative cold-SSH admission gate during connection setup.
+pub fn bootstrap_channel(
+    target: &RemoteTarget,
+    store_config: &AgentStoreConfig,
+    context: &Context,
+    ssh_binary: &str,
+) -> Result<BootstrappedChannel, RemoteError> {
+    super::validate_target(target)?;
+    let _cold_slot = operations::acquire(target, context)?;
+    context.check()?;
+
+    let identity = operations::target_identity(target);
+    let initial_flavor = remembered_flavor(&identity).unwrap_or(OsFlavor::Posix);
+    let allow_switch = initial_flavor == OsFlavor::Posix;
+
+    match attempt_bootstrap(
+        target,
+        &identity,
+        initial_flavor,
+        store_config,
+        context,
+        ssh_binary,
+        allow_switch,
+    )? {
+        AttemptOutcome::Ready(channel) => Ok(*channel),
+        AttemptOutcome::SwitchWindows => {
+            remember_target_hint(&identity, &target.id, OsFlavor::Windows, None);
+            match attempt_bootstrap(
+                target,
+                &identity,
+                OsFlavor::Windows,
+                store_config,
+                context,
+                ssh_binary,
+                false,
+            )? {
+                AttemptOutcome::Ready(channel) => Ok(*channel),
+                AttemptOutcome::SwitchWindows => {
+                    Err(context.failure("agent_handshake_failed", "Windows 远端 Agent 引导失败"))
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_encoded_bootstrap_command_stays_within_openssh_limit() {
+        let digest = "a".repeat(64);
+        let cmd = windows_bootstrap_command(Some(&digest)).unwrap();
+        assert!(cmd.starts_with("powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand "));
+        assert!(
+            cmd.len() <= MAX_WINDOWS_COMMAND_LEN,
+            "windows bootstrap command too long: {}",
+            cmd.len()
+        );
+    }
+
+    #[test]
+    fn agent_ssh_args_disables_pty_and_control_master() {
+        let target = RemoteTarget {
+            id: "t1".into(),
+            name: "prod".into(),
+            host: "example.invalid".into(),
+            port: 2222,
+            user: "alice".into(),
+            auth_method: "key".into(),
+            identity_file: Some("/home/alice/.ssh/id_ed25519".into()),
+            ssh_config: Some("/home/alice/.ssh/config".into()),
+            default_path: None,
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let args = agent_ssh_args(&target);
+        assert!(args.iter().any(|a| a == "-T"));
+        assert!(args.iter().any(|a| a == "ControlMaster=no"));
+        assert!(args.iter().any(|a| a == "ControlPath=none"));
+        assert!(args.iter().any(|a| a == "ControlPersist=no"));
+        assert!(args.iter().any(|a| a == "StrictHostKeyChecking=yes"));
+        assert!(args.iter().any(|a| a == "Port=2222"));
+        assert!(args.iter().any(|a| a == "IdentitiesOnly=yes"));
+        assert_eq!(args.last().map(String::as_str), Some("alice@example.invalid"));
+    }
+
+    #[test]
+    fn parses_need_probe_and_agent_error_markers() {
+        let digest = "b".repeat(64);
+        let probe = parse_need_line(&format!(
+            "CLIORA_AGENT_NEED system=Linux arch=x86_64 installed={digest}"
+        ))
+        .unwrap();
+        assert_eq!(probe.system, "Linux");
+        assert_eq!(probe.arch, "x86_64");
+        assert_eq!(probe.installed.as_deref(), Some(digest.as_str()));
+
+        let missing = parse_need_line("CLIORA_AGENT_NEED system=Windows arch=AMD64 installed=none").unwrap();
+        assert_eq!(missing.installed, None);
+
+        assert_eq!(
+            parse_agent_error_stderr("noise\nCLIORA_AGENT_ERR agent_remote_permission symlink not allowed\n"),
+            Some(("agent_remote_permission", "symlink not allowed".into()))
+        );
+        assert_eq!(
+            parse_agent_error_stderr("CLIORA_AGENT_ERR agent_digest_mismatch bad hash"),
+            Some(("agent_verify_failed", "bad hash".into()))
+        );
+    }
+}

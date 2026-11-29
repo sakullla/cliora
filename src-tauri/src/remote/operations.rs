@@ -9,7 +9,14 @@ use super::{RemoteError, RemoteTarget};
 
 pub const HOST_LIMIT: usize = 2;
 pub const GLOBAL_LIMIT: usize = 8;
+pub const AGENT_HOST_LIMIT: usize = 8;
+pub const AGENT_HOST_BACKGROUND_LIMIT: usize = 4;
+pub const AGENT_GLOBAL_LIMIT: usize = 32;
+pub const AGENT_GLOBAL_BACKGROUND_LIMIT: usize = 24;
 const QUEUE_LIMIT: usize = 128;
+const AGENT_QUEUE_LIMIT: usize = 256;
+const HOST_QUEUE_LIMIT: usize = 32;
+const AGENT_HOST_QUEUE_LIMIT: usize = 64;
 /// Default admission budget for one remote request, and the hard maximum an
 /// explicit `deadline_ceiling_ms` may raise it to (uploads).
 pub const DEADLINE_BUDGET: Duration = Duration::from_millis(120_000);
@@ -69,6 +76,10 @@ pub struct Failure {
     pub exit_code: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt: Option<super::transactions::Receipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_url: Option<String>,
 }
 
 impl std::fmt::Display for Failure {
@@ -96,6 +107,7 @@ pub struct Context {
     phase: Mutex<&'static str>,
     observations: Mutex<Vec<(u64, Weak<Context>)>>,
     parent_observation: Mutex<Option<u64>>,
+    cancel_hooks: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
 }
 
 thread_local! { static CURRENT: RefCell<Option<Arc<Context>>> = const { RefCell::new(None) }; }
@@ -113,7 +125,7 @@ impl Context {
     pub fn local(kind: Kind, timeout: Duration) -> Arc<Self> {
         Arc::new(Self { files: Mutex::new(BTreeMap::new()), request: None, kind, priority: Priority::Interactive, refresh_reads: false, parent: None,
             deadline: Instant::now() + timeout, cancelled: AtomicBool::new(false),
-            dispatched: AtomicBool::new(false), accepted: AtomicBool::new(false), identity: Mutex::new(None), target_id: Mutex::new(None), destination: Mutex::new(None), phase: Mutex::new("worker_queue"), observations: Mutex::new(Vec::new()), parent_observation: Mutex::new(None) })
+            dispatched: AtomicBool::new(false), accepted: AtomicBool::new(false), identity: Mutex::new(None), target_id: Mutex::new(None), destination: Mutex::new(None), phase: Mutex::new("worker_queue"), observations: Mutex::new(Vec::new()), parent_observation: Mutex::new(None), cancel_hooks: Mutex::new(Vec::new()) })
     }
 
     /// A detached context for housekeeping work (for example the pending
@@ -149,7 +161,43 @@ impl Context {
     pub fn merge_files(&self, versions: BTreeMap<String, String>) { self.files.lock().unwrap_or_else(|e| e.into_inner()).extend(versions); }
     pub fn expected_files(&self) -> BTreeMap<String, String> { self.request.as_ref().map(|r| r.expected_files.clone()).unwrap_or_default() }
     pub fn refresh(&self) -> bool { self.refresh_reads }
-    pub fn cancel(&self) { self.cancelled.store(true, Ordering::Release); }
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+            || self.parent.as_ref().is_some_and(|parent| parent.is_cancelled())
+    }
+
+    fn fire_cancel_hooks(&self) {
+        let hooks: Vec<_> = {
+            let mut guard = self.cancel_hooks.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *guard)
+        };
+        for hook in hooks {
+            hook();
+        }
+    }
+
+    /// Registers a one-shot callback invoked when this context (or an ancestor)
+    /// is cancelled. If already cancelled, invokes `hook` immediately.
+    pub fn on_cancel(&self, hook: impl FnOnce() + Send + 'static) {
+        if self.is_cancelled() {
+            hook();
+            return;
+        }
+        let mut guard = self.cancel_hooks.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_cancelled() {
+            drop(guard);
+            hook();
+            return;
+        }
+        guard.push(Box::new(hook));
+    }
+
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.fire_cancel_hooks();
+        gate().ready.notify_all();
+        agent_gate().ready.notify_all();
+    }
     pub fn bound_target_id(&self) -> Option<String> { self.target_id.lock().unwrap_or_else(|e| e.into_inner()).clone() }
     pub fn read_child(self: &Arc<Self>, budget: Duration) -> Arc<Self> {
         let mut child = Self::local(Kind::Read, budget.min(self.remaining()));
@@ -158,6 +206,12 @@ impl Context {
         }
         let token = self.add_observation(&child);
         *child.parent_observation.lock().unwrap_or_else(|e| e.into_inner()) = Some(token);
+        let weak = Arc::downgrade(&child);
+        self.on_cancel(move || {
+            if let Some(child) = weak.upgrade() {
+                child.fire_cancel_hooks();
+            }
+        });
         child
     }
 
@@ -227,7 +281,6 @@ impl Context {
         if bound.as_ref().is_some_and(|previous| previous != &identity) {
             return Err(self.failure("identity", "远程请求不能跨主机身份执行"));
         }
-        if bound.is_none() && self.kind == Kind::Write { super::read_cache::invalidate(&target.id); }
         *bound = Some(identity);
         *self.target_id.lock().unwrap_or_else(|e| e.into_inner()) = Some(target.id.clone());
         *self.destination.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("{}@{}:{}", target.user, target.host, target.port));
@@ -249,8 +302,16 @@ impl Context {
             "dependency" => "检查远端所需命令和会话依赖。",
             "cancelled" => "需要时重新发起读取。",
             "identity" => "刷新主机配置并重新发起操作。",
+            "agent_unsupported_platform" => "当前远端主机操作系统或架构不在受支持列表（支持 Linux x86_64/arm64、macOS arm64/x86_64、Windows x86_64）。",
+            "agent_download_failed" => "可重试下载远端 Agent，或在离线/受限网络环境中手动导入本地已签名 Agent 归档包。",
+            "agent_verify_failed" => "远端 Agent 归档包签名、版本或校验和不匹配，请重新下载官方发布包或核对手动导入文件。",
+            "agent_remote_permission" => "检查远端主机用户目录（~/.cliora/agent 或 %LOCALAPPDATA%\\Cliora\\agent）的写权限、属主与执行权限，且不能为符号链接。",
+            "agent_handshake_failed" => "远端 Agent 进程未能完成协议握手；检查远端磁盘空间、架构兼容性及登录脚本标准输出。",
             _ => "检查网络与远端状态后重试。",
         };
+        let retryable = !uncertain
+            && ((self.kind == Kind::Read && matches!(stage, "connect" | "agent_handshake_failed"))
+                || stage == "agent_download_failed");
         RemoteError::Operation(Box::new(Failure {
             code: if uncertain { "remote_unknown".into() } else { format!("remote_{stage}") },
             stage: if matches!(stage, "cancelled" | "timeout") { self.effective_phase().into() } else { stage.into() },
@@ -263,8 +324,23 @@ impl Context {
             outcome: if uncertain { "unknown" } else { "failed" }.into(),
             receipt: None,
             exit_code: None,
-            retryable: !uncertain && self.kind == Kind::Read && stage == "connect",
+            retryable,
+            agent_target: None,
+            release_url: None,
         }))
+    }
+
+    pub fn failure_with_agent(
+        &self,
+        stage: &str,
+        message: &str,
+        agent_target: Option<String>,
+        release_url: Option<String>,
+    ) -> RemoteError {
+        let RemoteError::Operation(mut failure) = self.failure(stage, message) else { unreachable!() };
+        failure.agent_target = agent_target;
+        failure.release_url = release_url;
+        RemoteError::Operation(failure)
     }
 
     pub fn failure_with_exit(&self, stage: &str, message: &str, exit_code: Option<i32>) -> RemoteError {
@@ -336,34 +412,75 @@ pub fn register(owner: &str, request: Request, kind: Kind) -> Result<Lease, Remo
     if registry.active.contains_key(&request.request_id) || registry.active.len() >= 1024 { return Err(invalid()); }
     let cancelled = registry.cancelled.remove(&(owner.into(), request.request_id.clone(), request.cancel_token.clone())).is_some();
     let context = Arc::new(Context { files: Mutex::new(BTreeMap::new()), priority: request.priority, refresh_reads: request.refresh, parent: None, kind, deadline: Instant::now() + Duration::from_millis(remaining),
-        cancelled: AtomicBool::new(cancelled), dispatched: AtomicBool::new(false), accepted: AtomicBool::new(false), identity: Mutex::new(None), target_id: Mutex::new(None), destination: Mutex::new(None), phase: Mutex::new("worker_queue"), observations: Mutex::new(Vec::new()), parent_observation: Mutex::new(None), request: Some(request.clone()) });
+        cancelled: AtomicBool::new(cancelled), dispatched: AtomicBool::new(false), accepted: AtomicBool::new(false), identity: Mutex::new(None), target_id: Mutex::new(None), destination: Mutex::new(None), phase: Mutex::new("worker_queue"), observations: Mutex::new(Vec::new()), parent_observation: Mutex::new(None), cancel_hooks: Mutex::new(Vec::new()), request: Some(request.clone()) });
     registry.active.insert(request.request_id.clone(), Registration { owner: owner.into(), token: request.cancel_token, context: context.clone() });
     Ok(Lease { id: request.request_id, context })
 }
 
 pub fn cancel(owner: &str, id: &str, token: &str) -> bool {
-    let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(entry) = registry.active.get(id) {
-        if entry.owner != owner || entry.token != token { return false; }
-        entry.context.cancelled.store(true, Ordering::Release);
-        gate().ready.notify_all();
+    let target_context = {
+        let mut registry = registry().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = registry.active.get(id) {
+            if entry.owner != owner || entry.token != token { return false; }
+            Some(entry.context.clone())
+        } else {
+            // Cancellation can overtake the operation IPC. Bounded tombstones prevent
+            // that race from starting an already abandoned process.
+            registry.cancelled.retain(|_, at| at.elapsed() < Duration::from_secs(120));
+            if registry.cancelled.len() < 1024 && uuid::Uuid::parse_str(id).is_ok() && uuid::Uuid::parse_str(token).is_ok() {
+                registry.cancelled.insert((owner.into(), id.into(), token.into()), Instant::now());
+            }
+            None
+        }
+    };
+    if let Some(context) = target_context {
+        context.cancel();
         return true;
     }
-    // Cancellation can overtake the operation IPC. Bounded tombstones prevent
-    // that race from starting an already abandoned process.
-    registry.cancelled.retain(|_, at| at.elapsed() < Duration::from_secs(120));
-    if registry.cancelled.len() < 1024 && uuid::Uuid::parse_str(id).is_ok() && uuid::Uuid::parse_str(token).is_ok() {
-        registry.cancelled.insert((owner.into(), id.into(), token.into()), Instant::now());
-    }
     false
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GateLimits {
+    pub host_limit: usize,
+    pub host_background_limit: usize,
+    pub global_limit: usize,
+    pub global_background_limit: usize,
+    pub host_queue_limit: usize,
+    pub global_queue_limit: usize,
+}
+
+impl GateLimits {
+    pub const fn cold_ssh() -> Self {
+        Self {
+            host_limit: HOST_LIMIT,
+            host_background_limit: HOST_LIMIT - 1,
+            global_limit: GLOBAL_LIMIT,
+            global_background_limit: GLOBAL_LIMIT - 1,
+            host_queue_limit: HOST_QUEUE_LIMIT,
+            global_queue_limit: QUEUE_LIMIT,
+        }
+    }
+
+    pub const fn agent_mux() -> Self {
+        Self {
+            host_limit: AGENT_HOST_LIMIT,
+            host_background_limit: AGENT_HOST_BACKGROUND_LIMIT,
+            global_limit: AGENT_GLOBAL_LIMIT,
+            global_background_limit: AGENT_GLOBAL_BACKGROUND_LIMIT,
+            host_queue_limit: AGENT_HOST_QUEUE_LIMIT,
+            global_queue_limit: AGENT_QUEUE_LIMIT,
+        }
+    }
 }
 
 struct Waiting { ticket: u64, destination: String, priority: Priority }
 #[derive(Default)]
 struct State { inflight: BTreeMap<String, usize>, background_inflight: BTreeMap<String, usize>, queue: VecDeque<Waiting>, next: u64, interactive_streak: usize, last_host: String }
-pub struct Gate { state: Mutex<State>, ready: Condvar }
-impl Default for Gate { fn default() -> Self { Self { state: Mutex::new(State::default()), ready: Condvar::new() } } }
+pub struct Gate { state: Mutex<State>, ready: Condvar, limits: GateLimits }
+impl Default for Gate { fn default() -> Self { Self::with_limits(GateLimits::cold_ssh()) } }
 fn gate() -> &'static Gate { static GATE: OnceLock<Gate> = OnceLock::new(); GATE.get_or_init(Gate::default) }
+fn agent_gate() -> &'static Gate { static AGENT_GATE: OnceLock<Gate> = OnceLock::new(); AGENT_GATE.get_or_init(Gate::agent_mux) }
 
 pub struct Slot<'a> { gate: &'a Gate, destination: String, background: bool }
 impl Drop for Slot<'_> {
@@ -381,14 +498,22 @@ impl Drop for Slot<'_> {
 }
 
 impl Gate {
-    fn selected(state: &State) -> Option<u64> {
-        if state.inflight.values().sum::<usize>() >= GLOBAL_LIMIT { return None; }
+    pub fn with_limits(limits: GateLimits) -> Self {
+        Self { state: Mutex::new(State::default()), ready: Condvar::new(), limits }
+    }
+
+    pub fn agent_mux() -> Self {
+        Self::with_limits(GateLimits::agent_mux())
+    }
+
+    fn selected_with_limits(state: &State, limits: GateLimits) -> Option<u64> {
+        if state.inflight.values().sum::<usize>() >= limits.global_limit { return None; }
         let background_total = state.background_inflight.values().sum::<usize>();
         let eligible: Vec<_> = state.queue.iter().filter(|w| {
-            state.inflight.get(&w.destination).copied().unwrap_or(0) < HOST_LIMIT
-                // Background-only work cannot fill the final foreground slot.
-                && (w.priority != Priority::Background || (background_total < GLOBAL_LIMIT - 1
-                    && state.background_inflight.get(&w.destination).copied().unwrap_or(0) < HOST_LIMIT - 1))
+            state.inflight.get(&w.destination).copied().unwrap_or(0) < limits.host_limit
+                // Background-only work cannot consume foreground-reserved slots.
+                && (w.priority != Priority::Background || (background_total < limits.global_background_limit
+                    && state.background_inflight.get(&w.destination).copied().unwrap_or(0) < limits.host_background_limit))
         }).collect();
         let preferred = if state.interactive_streak >= 3 { Priority::Background } else { Priority::Interactive };
         let priority = if eligible.iter().any(|w| w.priority == preferred) { preferred } else if preferred == Priority::Interactive { Priority::Background } else { Priority::Interactive };
@@ -397,11 +522,16 @@ impl Gate {
             .or_else(|| eligible.iter().find(|w| w.priority == priority)).map(|w| w.ticket)
     }
 
+    #[cfg(test)]
+    fn selected(state: &State) -> Option<u64> {
+        Self::selected_with_limits(state, GateLimits::cold_ssh())
+    }
+
     pub fn acquire<'a>(&'a self, destination: &str, context: &Context) -> Result<Slot<'a>, RemoteError> {
         context.set_phase("queue");
         context.check()?;
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.queue.len() >= QUEUE_LIMIT || state.queue.iter().filter(|w| w.destination == destination).count() >= 32 {
+        if state.queue.len() >= self.limits.global_queue_limit || state.queue.iter().filter(|w| w.destination == destination).count() >= self.limits.host_queue_limit {
             return Err(context.failure("queue", "远程操作队列已满，请稍后再试"));
         }
         state.next += 1;
@@ -413,7 +543,7 @@ impl Gate {
                 self.ready.notify_all();
                 return Err(error);
             }
-            if Self::selected(&state) == Some(ticket) {
+            if Self::selected_with_limits(&state, self.limits) == Some(ticket) {
                 state.queue.retain(|w| w.ticket != ticket);
                 *state.inflight.entry(destination.into()).or_default() += 1;
                 if context.priority == Priority::Background { *state.background_inflight.entry(destination.into()).or_default() += 1; }
@@ -428,9 +558,17 @@ impl Gate {
     }
 }
 
+/// Conservative admission gate for cold SSH handshakes and terminal launches.
 pub fn acquire(target: &RemoteTarget, context: &Context) -> Result<Slot<'static>, RemoteError> {
     context.bind(target)?;
     gate().acquire(&format!("{}@{}:{}", target.user, target.host, target.port), context)
+}
+
+/// Higher-concurrency admission gate for multiplexed RPCs over an established
+/// persistent remote agent channel, preserving foreground slots and cancellation.
+pub fn acquire_agent(target: &RemoteTarget, context: &Context) -> Result<Slot<'static>, RemoteError> {
+    context.bind(target)?;
+    agent_gate().acquire(&format!("{}@{}:{}", target.user, target.host, target.port), context)
 }
 
 pub fn acquire_bound(context: &Context) -> Result<Option<Slot<'static>>, RemoteError> {
@@ -634,6 +772,82 @@ mod tests {
             assert_eq!(failure.outcome, if kind == Kind::Write { "unknown" } else { "failed" });
             let RemoteError::Operation(failure) = context.failure("authentication", "denied") else { unreachable!() };
             assert_eq!(failure.outcome, "failed");
+        }
+    }
+
+    #[test]
+    fn agent_mux_gate_allows_eight_per_host_while_reserving_foreground_slots() {
+        let gate = Gate::agent_mux();
+        let bg = Context::background(Kind::Read, Duration::from_secs(2));
+        let fg = Context::local(Kind::Read, Duration::from_secs(2));
+        let mut bg_slots = Vec::new();
+        for _ in 0..AGENT_HOST_BACKGROUND_LIMIT {
+            bg_slots.push(gate.acquire("host-a", &bg).unwrap());
+        }
+        // A 5th background request on the same host must wait while foreground still has 4 slots.
+        let bg_blocked = Context::background(Kind::Read, Duration::from_millis(40));
+        assert!(gate.acquire("host-a", &bg_blocked).is_err());
+
+        let mut fg_slots = Vec::new();
+        for _ in 0..(AGENT_HOST_LIMIT - AGENT_HOST_BACKGROUND_LIMIT) {
+            fg_slots.push(gate.acquire("host-a", &fg).unwrap());
+        }
+        // 8th slot filled -> 9th foreground must wait.
+        let fg_blocked = Context::local(Kind::Read, Duration::from_millis(40));
+        assert!(gate.acquire("host-a", &fg_blocked).is_err());
+        drop((bg_slots, fg_slots));
+        assert!(gate.state.lock().unwrap().inflight.is_empty());
+    }
+
+    #[test]
+    fn cancel_hooks_fire_for_direct_and_child_contexts() {
+        let parent = Context::local(Kind::Read, Duration::from_secs(2));
+        let child = parent.read_child(Duration::from_secs(2));
+        let parent_fired = Arc::new(AtomicBool::new(false));
+        let child_fired = Arc::new(AtomicBool::new(false));
+        let pf = parent_fired.clone();
+        let cf = child_fired.clone();
+        parent.on_cancel(move || pf.store(true, Ordering::SeqCst));
+        child.on_cancel(move || cf.store(true, Ordering::SeqCst));
+        assert!(!parent_fired.load(Ordering::SeqCst));
+        assert!(!child_fired.load(Ordering::SeqCst));
+        parent.cancel();
+        assert!(parent_fired.load(Ordering::SeqCst));
+        assert!(child_fired.load(Ordering::SeqCst));
+
+        // Registering after cancel fires immediately.
+        let late = Arc::new(AtomicBool::new(false));
+        let late_clone = late.clone();
+        child.on_cancel(move || late_clone.store(true, Ordering::SeqCst));
+        assert!(late.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn agent_failure_stages_and_metadata_serialize_cleanly() {
+        let context = Context::local(Kind::Read, Duration::from_secs(2));
+        for stage in [
+            "agent_unsupported_platform",
+            "agent_download_failed",
+            "agent_verify_failed",
+            "agent_remote_permission",
+            "agent_handshake_failed",
+        ] {
+            let RemoteError::Operation(failure) = context.failure_with_agent(
+                stage,
+                "detail",
+                Some("x86_64-unknown-linux-musl".into()),
+                Some("https://github.com/sakullla/cliora/releases/tag/v0.4.189".into()),
+            ) else {
+                unreachable!()
+            };
+            assert_eq!(failure.code, format!("remote_{stage}"));
+            assert_eq!(failure.stage, stage);
+            assert_eq!(failure.agent_target.as_deref(), Some("x86_64-unknown-linux-musl"));
+            assert!(failure.release_url.is_some());
+            assert_eq!(failure.retryable, matches!(stage, "agent_download_failed" | "agent_handshake_failed"));
+            let json = serde_json::to_value(&*failure).unwrap();
+            assert_eq!(json["agentTarget"], "x86_64-unknown-linux-musl");
+            assert!(json["releaseUrl"].is_string());
         }
     }
 }
