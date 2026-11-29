@@ -504,13 +504,13 @@ fn files_inside_are_embedded_or_linked_and_files_outside_need_approval() {
     let id = snapshot.id.clone();
 
     // No image capability: refused before a turn exists.
-    let refused = prompt_with(&id, "看图", &[image("image/png", png())]).unwrap_err();
+    let refused = prompt_with(&id, "看图", &[image("image/png", png())], None).unwrap_err();
     assert!(refused.contains("图片"), "{refused}");
     assert!(messages(&snapshot_of(&id)).is_empty(), "被拒绝的提示不进入时间线");
     assert_eq!(snapshot_of(&id).state, "ready");
 
     let big = directory.join("big.log").display().to_string();
-    prompt_with(&id, "看看这些", &[file("notes.md"), file(big), file("binary.bin")]).unwrap();
+    prompt_with(&id, "看看这些", &[file("notes.md"), file(big), file("binary.bin")], None).unwrap();
     let sent = prompts_rx.recv_timeout(Duration::from_secs(8)).unwrap();
     let blocks = sent["params"]["prompt"].as_array().unwrap().clone();
     assert_eq!(blocks.len(), 4, "{blocks:?}");
@@ -542,7 +542,7 @@ fn files_inside_are_embedded_or_linked_and_files_outside_need_approval() {
     let session = id.clone();
     let path = outside_text.clone();
     std::thread::spawn(move || {
-        let _ = done_tx.send(prompt_with(&session, "", &[file(path)]));
+        let _ = done_tx.send(prompt_with(&session, "", &[file(path)], None));
     });
     let card = wait_for(|| snapshot_of(&id).pending.first().cloned(), "目录外附件的审批卡");
     respond_access(&id, &card, "once").unwrap();
@@ -557,7 +557,7 @@ fn files_inside_are_embedded_or_linked_and_files_outside_need_approval() {
     let (done_tx, done_rx) = channel();
     let session = id.clone();
     std::thread::spawn(move || {
-        let _ = done_tx.send(prompt_with(&session, "再看一次", &[file(outside_text)]));
+        let _ = done_tx.send(prompt_with(&session, "再看一次", &[file(outside_text)], None));
     });
     let card = wait_for(|| snapshot_of(&id).pending.first().cloned(), "第二张审批卡");
     respond_access(&id, &card, "deny").unwrap();
@@ -598,7 +598,7 @@ fn a_stop_while_an_attachment_waits_for_approval_ends_the_turn_and_sends_nothing
         let session = id.clone();
         let path = outside.clone();
         std::thread::spawn(move || {
-            let _ = done_tx.send(prompt_with(&session, "看看外面", &[file(path)]));
+            let _ = done_tx.send(prompt_with(&session, "看看外面", &[file(path)], None));
         });
         let card = wait_for(|| snapshot_of(&id).pending.first().cloned(), "目录外附件的审批卡");
         if round == 0 {
@@ -654,14 +654,14 @@ fn images_need_the_capability_and_stay_within_count_type_and_size() {
     let snapshot = open(spec(directory.path()), io).unwrap();
     let id = snapshot.id.clone();
     let nine: Vec<AcpAttachment> = (0..9).map(|_| image("image/png", png())).collect();
-    assert!(prompt_with(&id, "", &nine).unwrap_err().contains('8'));
-    assert!(prompt_with(&id, "", &[image("image/bmp", png())]).is_err());
+    assert!(prompt_with(&id, "", &nine, None).unwrap_err().contains('8'));
+    assert!(prompt_with(&id, "", &[image("image/bmp", png())], None).is_err());
     let huge = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 6 * 1024 * 1024]);
-    assert!(prompt_with(&id, "", &[image("image/png", huge)]).unwrap_err().contains("MiB"));
-    assert!(prompt_with(&id, "", &[image("image/png", "不是 base64".into())]).is_err());
-    assert!(prompt_with(&id, "  ", &[]).is_err());
+    assert!(prompt_with(&id, "", &[image("image/png", huge)], None).unwrap_err().contains("MiB"));
+    assert!(prompt_with(&id, "", &[image("image/png", "不是 base64".into())], None).is_err());
+    assert!(prompt_with(&id, "  ", &[], None).is_err());
 
-    prompt_with(&id, "看图", &[image("image/png", png()), file("notes.md")]).unwrap();
+    prompt_with(&id, "看图", &[image("image/png", png()), file("notes.md")], None).unwrap();
     wait_until_idle(&id, Duration::from_secs(8)).unwrap();
     let user = messages(&snapshot_of(&id)).into_iter().find(|message| message.role == "user").unwrap();
     assert_eq!(user.attachments[0].kind, "image");

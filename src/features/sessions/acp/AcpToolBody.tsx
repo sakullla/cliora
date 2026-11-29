@@ -17,6 +17,19 @@ function isLong(text: string) {
   return text.length > LONG_TEXT || text.split('\n').length > LONG_LINES;
 }
 
+/** What a typed diff says about itself, worded for the reader. A plain edit or a
+ *  new file needs no extra line: the diff body says it. */
+function diffLabel(content: Extract<AcpToolContent, { type: 'diff' }>): string {
+  switch (content.change) {
+    case 'delete': return 'sessions.acpDiffDelete';
+    case 'rename': return 'sessions.acpDiffRename';
+    case 'copy': return 'sessions.acpDiffCopy';
+    case 'binary': return 'sessions.acpDiffBinary';
+    case 'patch': return 'sessions.acpDiffPartial';
+    default: return '';
+  }
+}
+
 export function renderRuns(text: string, query: string, caseSensitive: boolean) {
   const safe = visibleControls(text);
   if (!query.trim()) return safe;
@@ -97,19 +110,26 @@ export function AcpToolBody({
     switch (content.type) {
       case 'text':
         return <FoldedText key={index} text={content.text} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />;
-      case 'diff':
-        return <AcpDiff
-          key={index}
-          path={content.path}
-          oldText={content.oldText}
-          newText={content.newText}
-          truncated={content.truncated}
-          forceOpen={forceOpen}
-          directory={snapshot.directory}
-          onOpenPath={onOpenPath}
-          searchQuery={searchQuery}
-          searchCase={searchCase}
-        />;
+      case 'diff': {
+        // The kind of change says what the two sides mean: a deletion has no new
+        // text, an added empty file is not a deletion, a rename names both paths,
+        // and a binary or partial change is not a text diff.
+        const label = diffLabel(content);
+        return <div key={index} className={styles.diffBlock} data-diff-change={content.change}>
+          {label && <p className={styles.fieldLabel} data-diff-label="">{t(label, { path: content.path, old: content.oldPath ?? '' })}</p>}
+          {!content.isBinary && <AcpDiff
+            path={content.path}
+            oldText={content.oldText}
+            newText={content.newText}
+            truncated={content.truncated}
+            forceOpen={forceOpen}
+            directory={snapshot.directory}
+            onOpenPath={onOpenPath}
+            searchQuery={searchQuery}
+            searchCase={searchCase}
+          />}
+        </div>;
+      }
       case 'terminal':
         return <AcpTerminalOutput
           key={index}
@@ -123,7 +143,11 @@ export function AcpToolBody({
           searchCase={searchCase}
         />;
       case 'image':
-        return <div key={index} className={styles.contentNote} data-content="image"><Icon name="eye" size={12} />{t('sessions.acpImageContent', { type: content.mimeType })}</div>;
+        return <div key={index} className={styles.contentNote} data-content="image" data-media-id={content.mediaId ?? undefined}><Icon name="eye" size={12} />{t('sessions.acpImageContent', { type: content.mimeType })}</div>;
+      case 'audio':
+        // Audio is only ever played when the view can, and never from a restored
+        // transcript on its own: the record is named, its bytes stay in the host.
+        return <div key={index} className={styles.contentNote} data-content="audio" data-media-id={content.mediaId ?? undefined}><Icon name="info" size={12} />{t('sessions.acpAudioContent', { type: content.mimeType })}</div>;
       case 'session':
         return <div key={index} className={styles.contentNote} data-content="session"><Icon name="branch" size={12} />{t('sessions.acpSessionContent', { id: content.sessionId })}</div>;
       default:

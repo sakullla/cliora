@@ -9,7 +9,7 @@ import { test } from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
-const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history']
+const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media']
   .map((name) => read(`src-tauri/src/acp/${name}.rs`)).join('\n');
 const commandsRs = read('src-tauri/src/commands.rs');
 const libRs = read('src-tauri/src/lib.rs');

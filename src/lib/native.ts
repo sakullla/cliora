@@ -12,7 +12,7 @@ import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequ
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { InteractionMode, LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpEvent, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpSessionSnapshot } from '../types/acp';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
 import type { McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
@@ -653,8 +653,10 @@ export const acp = {
   session: (sessionId: string) => command<AcpSessionSnapshot>('acp_session', { sessionId }),
   /** Submit one turn. Attachments: images only when the agent declared the image
    *  capability; a file outside the session directory waits for its approval card,
-   *  so the call resolves once that card is answered. */
-  prompt: (sessionId: string, text: string, attachments: AcpAttachment[] = []) => command<void>('acp_prompt', { sessionId, text, attachments }),
+   *  so the call resolves once that card is answered. `idempotencyKey` is set only
+   *  when the user explicitly retries one submission. */
+  prompt: (sessionId: string, text: string, attachments: AcpAttachment[] = [], idempotencyKey: string | null = null) =>
+    command<void>('acp_prompt', { sessionId, text, attachments, idempotencyKey }),
   /** Log in with one of snapshot.agent.authMethods (type 'agent' only; a terminal
    *  method runs in a terminal). Rejects with the reason and leaves the session
    *  waiting for a login. */
@@ -670,6 +672,9 @@ export const acp = {
    *  image limit. A file outside the session directory waits for its approval card.
    *  Rejects with the reason. */
   readImage: (sessionId: string, path: string) => command<AcpImageFile>('acp_read_image', { sessionId, path }),
+  /** The bytes of one media record, for a preview that shows the real picture.
+   *  Rejects with the reason the record could not be kept. */
+  media: (sessionId: string, mediaId: string) => command<AcpMediaBlob>('acp_media', { sessionId, mediaId }),
   /** One page of the agent's own session history; rejects with the reason when the
    *  agent did not declare session listing. */
   nativeSessions: (sessionId: string, cursor: string | null = null) => command<AcpNativeSessionPage>('acp_native_sessions', { sessionId, cursor }),

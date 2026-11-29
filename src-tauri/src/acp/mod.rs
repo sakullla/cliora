@@ -63,6 +63,7 @@ pub mod client_fs;
 pub mod elicitation;
 pub mod files;
 pub mod history;
+pub mod media;
 pub mod prompt;
 pub mod protocol;
 pub mod terminal;
@@ -76,6 +77,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -91,6 +93,7 @@ pub use capabilities::{
 pub use access::{AccessAnswer, AccessKind};
 pub use files::AcpFileList;
 pub use history::{AcpNativeSession, AcpNativeSessionPage};
+pub use media::{AcpMediaBlob, AcpMediaRecord};
 pub use protocol::{
     AcpConnectionDescriptor, AcpDowngradeReason, McpServerSpec, McpTransportKind, ProtocolPreference, SessionEnvironment,
     SystemPromptMode, SystemPromptSpec, WireVersion,
@@ -98,8 +101,9 @@ pub use protocol::{
 pub use prompt::{AcpAttachment, AcpImageFile};
 pub use terminal::{AcpTerminal, AcpTerminalExit};
 pub use timeline::{
-    AcpAccess, AcpAttachmentLabel, AcpElicitation, AcpFileDiff, AcpMessage, AcpNotice, AcpPermissionOption,
-    AcpPermissionRequest, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolContent, AcpToolLocation, AcpTurnEnd,
+    AcpAccess, AcpAttachmentLabel, AcpCompaction, AcpElicitation, AcpFileDiff, AcpMessage, AcpNotice,
+    AcpPermissionOption, AcpPermissionRequest, AcpPlanItem, AcpSubagent, AcpTimelineItem, AcpToolCall,
+    AcpToolContent, AcpToolLocation, AcpTurnEnd,
 };
 use timeline::Timeline;
 
@@ -120,6 +124,12 @@ pub const AUTH_REQUIRED_CODE: i64 = -32000;
 /// An `authenticate` request may wait for the user to finish a login the agent
 /// opened (a browser, a device code), so it waits at least this long.
 const AUTH_TIMEOUT_FLOOR: Duration = Duration::from_secs(300);
+/// How long a v2 turn waits for the agent's own `state_update` when the
+/// connection has never reported one. v2 settles a turn through that state, not
+/// through the prompt's answer; an agent that never reports one would otherwise
+/// leave the turn open forever, so after this grace the prompt's own result is
+/// used and a diagnostic says so.
+const V2_SETTLE_GRACE: Duration = Duration::from_millis(1_200);
 
 /// A failed protocol request: the agent's error code when it sent one (none
 /// for a timeout or an exit) and a redacted message.
@@ -137,6 +147,32 @@ pub(crate) struct RpcError {
 impl RpcError {
     fn local(message: impl Into<String>) -> Self {
         Self { code: None, message: message.into(), reply: false, data: None }
+    }
+}
+
+/// The media records one tool update produced, handed to the timeline in the
+/// order it asks for them: one record per image or audio block that carried
+/// data.
+#[derive(Default)]
+struct ToolMedia {
+    created: Vec<AcpMediaRecord>,
+    cursor: usize,
+}
+
+impl ToolMedia {
+    fn take(&mut self, _kind: &str, _mime_type: &str) -> Option<String> {
+        let id = self.created.get(self.cursor).map(|record| record.id.clone());
+        if id.is_some() {
+            self.cursor += 1;
+        }
+        id
+    }
+
+    /// Announce every record the update produced, so a view can ask for it.
+    fn publish(&self, session: &Session) {
+        for record in &self.created {
+            session.emit_update(AcpUpdate::Media { record: record.clone() });
+        }
     }
 }
 
@@ -283,11 +319,79 @@ impl AcpStart {
     }
 }
 
+/// How far a submitted prompt got, and what the agent confirmed about it. This
+/// is answered separately from the foreground state: "was my message taken"
+/// is a different question from "is the agent still working".
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpInsertion {
+    /// none (nothing submitted), sent (written, not confirmed), confirmed (the
+    /// agent answered with a message id), failed (refused or errored) or
+    /// unknown (the connection was lost before any answer).
+    pub state: &'static str,
+    /// The timeline message id the prompt was confirmed as: the agent's
+    /// `messageId` in v2, this host's own id in v1.
+    pub message_id: Option<String>,
+    /// The protocol's idempotency key this submission carried, when it carried
+    /// one. Only an explicit retry of the same submission reuses it; a
+    /// reconnected session never resubmits on its own.
+    pub idempotency_key: Option<String>,
+}
+
+/// The v2 foregroound lifecycle: what the agent said about its own turn.
+/// `state` is one of unknown, running, requires_action or idle. In v1 it stays
+/// `unknown` — v1 has no separate signal, so the prompt's own result is the
+/// only settlement there is.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpForeground {
+    pub state: &'static str,
+    /// The reason the agent gave with its idle state, as it sent it.
+    pub stop_reason: Option<String>,
+    /// The prompt submission this foreground belongs to.
+    pub insertion: AcpInsertion,
+}
+
+impl Default for AcpForeground {
+    fn default() -> Self {
+        Self {
+            state: "unknown",
+            stop_reason: None,
+            insertion: AcpInsertion { state: "none", message_id: None, idempotency_key: None },
+        }
+    }
+}
+
+/// One unit of work the agent says is running in the background, apart from the
+/// foreground turn. Its own state settles it; a foreground idle never does.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpBackgroundItem {
+    /// tool, terminal or session.
+    pub kind: &'static str,
+    pub id: String,
+    pub title: String,
+    /// The state the agent reported for it, as it sent it.
+    pub state: String,
+    /// The child session it runs in, when it runs in one.
+    pub session: Option<String>,
+}
+
+/// The agent's background work. `known` is the difference the view must keep:
+/// an agent that never listed its background work has an *unknown* list, which
+/// is not the same as an agent that reported nothing running. `known: false`
+/// with an empty `items` means "not reported", never "nothing running".
+#[derive(Clone, Debug, Serialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpBackground {
+    pub known: bool,
+    pub items: Vec<AcpBackgroundItem>,
+}
+
 /// Full state of one conversation, for a view that mounts later.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpSessionSnapshot {
-    pub id: String,
+pub struct AcpSessionSnapshot {    pub id: String,
     pub tool_id: String,
     pub project_id: Option<String>,
     pub directory: String,
@@ -320,7 +424,11 @@ pub struct AcpSessionSnapshot {
     /// call in the timeline may still name: their output was omitted, not
     /// empty. Bounded, and only ids the timeline still names.
     pub omitted_terminal_ids: Vec<String>,
-    /// The agent's current plan; empty when it has none.
+    /// The agent's current plans, in their fixed order; empty when it has none.
+    pub plans: Vec<AcpPlanItem>,
+    /// The agent's current plan; empty when it has none. The legacy v1 field:
+    /// it carries the entries of the newest plan, so a view that knows only one
+    /// plan keeps working.
     pub plan: Vec<AcpPlanEntry>,
     /// The slash commands the agent currently offers.
     pub commands: Vec<AcpAvailableCommand>,
@@ -333,6 +441,15 @@ pub struct AcpSessionSnapshot {
     /// Which protocol version this connection negotiated, why, and what it
     /// cannot do here. Read by the diagnostics view.
     pub connection: AcpConnectionDescriptor,
+    /// What the agent said about its own foreground turn, and whether the last
+    /// prompt was confirmed as inserted. Independent of the local session state.
+    pub foreground: AcpForeground,
+    /// The agent's background work, with the difference between "not reported"
+    /// and "nothing running" kept.
+    pub background: AcpBackground,
+    /// Media this conversation holds, by id: images and audio the user sent, the
+    /// agent sent back or a tool returned. Bounded; carries no bytes.
+    pub media: Vec<AcpMediaRecord>,
     pub diagnostics: Vec<String>,
     /// The reason the last turn ended: one of end_turn, limit, refusal,
     /// cancelled, disconnected, failed or unknown. An empty string means no turn
@@ -378,6 +495,9 @@ pub enum AcpUpdate {
     Pending { pending: Vec<String> },
     /// A terminal the agent created; it replaces the view's copy.
     Terminal { terminal: AcpTerminal },
+    /// One media record the conversation now holds; it replaces the view's copy
+    /// of that record. The bytes are read by id, never carried here.
+    Media { record: AcpMediaRecord },
     /// Output appended to a terminal: drop `dropped` UTF-16 code units from the head of (held output + text); exit and release are reported here too.
     TerminalOutput { terminal_id: String, text: String, dropped: usize, truncated: bool, exit_status: Option<AcpTerminalExit>, released: bool },
 }
@@ -544,6 +664,21 @@ pub(crate) struct Session {
     /// A session/load is replaying history: chunks without a message id are
     /// distinct history messages, not increments of the latest one.
     replaying: AtomicBool,
+    /// The agent reported at least one foreground state on this connection: a
+    /// v2 agent that does settles its turns through those states alone.
+    state_reported: AtomicBool,
+    /// What the agent last said about its foreground turn and the prompt it
+    /// belongs to.
+    foreground: Mutex<AcpForeground>,
+    /// The agent's background list, if it ever published one.
+    background: Mutex<AcpBackground>,
+    /// Media records of this conversation (images, audio), bounded.
+    media: Mutex<media::Media>,
+    /// The stable words the agent used for its own notices, bounded.
+    agent_notice_codes: Mutex<Vec<&'static str>>,
+    /// The idempotency key the next submission carries: set only when the user
+    /// explicitly retries one submission, and spent by that one submission.
+    next_idempotency_key: Mutex<Option<String>>,
     /// Elicitation forms still waiting for an answer.
     elicitations: Mutex<Vec<elicitation::PendingElicitation>>,
     /// The project files offered to `@` references, briefly cached.
@@ -623,6 +758,12 @@ impl Session {
             initial_prompt: Mutex::new(spec.initial_prompt.clone()),
             yolo_mode: spec.yolo_mode.clone(),
             replaying: AtomicBool::new(false),
+            state_reported: AtomicBool::new(false),
+            foreground: Mutex::new(AcpForeground::default()),
+            background: Mutex::new(AcpBackground::default()),
+            media: Mutex::new(media::Media::default()),
+            agent_notice_codes: Mutex::new(Vec::new()),
+            next_idempotency_key: Mutex::new(None),
             elicitations: Mutex::new(Vec::new()),
             files: Mutex::new(None),
             turn: Mutex::new(None),
@@ -700,6 +841,13 @@ impl Session {
             let terminals = guard(&self.terminals);
             (terminals.states(), terminals.omitted_ids())
         };
+        // The timeline is read once: two guards of it in the literal below would
+        // wait on each other (a temporary in a struct literal lives to the end of
+        // the statement).
+        let (timeline, plans) = {
+            let items = guard(&self.timeline);
+            (items.items().to_vec(), items.plans())
+        };
         AcpSessionSnapshot {
             id: self.id.clone(),
             tool_id: self.tool_id.clone(),
@@ -711,17 +859,21 @@ impl Session {
             native_session_id: guard(&self.native_session_id).clone(),
             resume: *guard(&self.resume),
             auth_error: guard(&self.auth_error).clone(),
-            timeline: guard(&self.timeline).items().to_vec(),
+            timeline,
             pending: self.pending_ids(),
             grants: guard(&self.grants).list(),
             terminals,
             omitted_terminal_ids,
             plan: guard(&self.plan).clone(),
+            plans,
             commands: guard(&self.commands).clone(),
             config: guard(&self.config).clone(),
             info: guard(&self.info).clone(),
             agent: guard(&self.agent).clone(),
             connection: guard(&self.connection).clone(),
+            foreground: guard(&self.foreground).clone(),
+            background: guard(&self.background).clone(),
+            media: guard(&self.media).states(),
             diagnostics: guard(&self.diagnostics).clone(),
             last_turn_reason: *guard(&self.last_turn_reason),
             seq: self.seq.load(Ordering::SeqCst),
@@ -791,18 +943,34 @@ impl Session {
     }
 
     /// A host notice enters the timeline, so a view that mounts later still
-    /// reads it in its place.
+    /// reads it in its place. `code` is the stable word the view uses; a notice
+    /// the agent announced keeps `source: "agent"` so it never reads as this
+    /// host's own report.
     fn notice(&self, level: &'static str, code: &'static str, text: impl Into<String>) {
+        self.push_notice("host", level, code, text.into(), None);
+    }
+
+    /// One notice, from the host or from the agent, in its turn's place.
+    fn push_notice(&self, source: &'static str, level: &'static str, code: &'static str, text: String, subagent: Option<&str>) -> AcpTimelineItem {
         let turn_id = self.current_turn_id();
         let _order = self.order();
         let item = {
             let mut timeline = guard(&self.timeline);
             let id = timeline.auto_id("notice");
-            let item = AcpTimelineItem::Notice(AcpNotice { id, level, code, text: text.into(), turn_id });
+            let item = AcpTimelineItem::Notice(AcpNotice {
+                id,
+                level,
+                code,
+                text,
+                turn_id,
+                source,
+                subagent: subagent.map(ToOwned::to_owned),
+            });
             timeline.upsert(item.clone());
             item
         };
-        self.emit_update(AcpUpdate::Item { item });
+        self.emit_update(AcpUpdate::Item { item: item.clone() });
+        item
     }
 
     /// Drop the oldest finished history once the timeline is over budget, and
@@ -1082,6 +1250,13 @@ impl Session {
             self.notice("warning", "permission_cancelled", "本轮已停止，新的授权请求已取消");
             return;
         }
+        // A request that arrives while history is replaying belongs to that
+        // history: it was answerable when it happened, never now.
+        if self.replaying.load(Ordering::SeqCst) {
+            let _ = self.answer_permission(&id, cancelled_outcome);
+            self.diagnostic("回放中的授权请求不可再答，已取消");
+            return;
+        }
         // The conversation's own request needs a live turn. A child's request
         // is accepted without one, because a child keeps working after its
         // parent's turn ended; such a request carries no turn and stays open
@@ -1202,17 +1377,28 @@ impl Session {
             "session_message_chunk" => self.append_chunk("session", &update, child),
             "session_message" => self.session_message(&update, child),
             "tool_call" | "tool_call_update" => self.upsert_tool(&update, child),
+            "tool_call_content_chunk" => self.append_tool_content(&update, child),
+            // The v2 foreground: the only signal that settles a v2 turn.
+            "state_update" => self.apply_state_update(&update, child),
+            // The replay ended. It ends the replay only: no turn end, no idle.
+            "replay_complete" => self.replay_complete(),
             "subagent_update" => self.register_subagent(&update, child),
+            "plan_update" | "plan_removed" | "compaction_update" | "compaction_summary_chunk" => {
+                self.apply_plan_or_compaction(kind, &update, child)
+            }
+            "notice" => self.apply_agent_notice(&update, child),
+            // v2 display terminals: shown, never executed here.
+            "terminal_update" | "terminal_output_chunk" => self.apply_display_terminal(kind, &update, child),
             // A child's own plan, commands, settings, title and usage describe
             // the child, not this conversation; its commands must never be
             // offered as input.
             "plan" | "available_commands_update" | "current_mode_update" | "config_option_update"
             | "session_info_update" | "usage_update"
-                if child.is_some() => {}
+                if child.is_some() => self.apply_child_update(kind, &update, child),
             "plan" => {
-                let entries = capabilities::parse_plan(&update);
-                *guard(&self.plan) = entries.clone();
-                self.emit_update(AcpUpdate::Plan { entries });
+                // A v1 plan has no id: it replaces the one plan of its session,
+                // in place, and its entries are what the legacy field carries.
+                self.apply_plan_or_compaction("plan", &update, child);
             }
             "available_commands_update" => {
                 let commands = capabilities::parse_commands(&update);
@@ -1281,9 +1467,32 @@ impl Session {
     }
 
     fn append_chunk(&self, role: &'static str, update: &Value, subagent: Option<&str>) {
-        let Some(text) = update.get("content").and_then(timeline::block_text) else { return };
-        if text.is_empty() {
+        // Inbound media is kept as a bounded record, never in the message text:
+        // the text only says what arrived, and the record holds what it was.
+        let mut inbound: Vec<(&'static str, String, Option<String>)> = Vec::new();
+        if let Some(block) = update.get("content") {
+            if let Some(kind @ ("image" | "audio")) = block.get("type").and_then(Value::as_str) {
+                let mime = block.get("mimeType").and_then(Value::as_str).unwrap_or(kind);
+                inbound.push((
+                    if kind == "image" { "image" } else { "audio" },
+                    mime.to_owned(),
+                    block.get("data").and_then(Value::as_str).map(ToOwned::to_owned),
+                ));
+            }
+        }
+        let mut text = update.get("content").and_then(timeline::block_text).unwrap_or_default();
+        if text.is_empty() && inbound.is_empty() {
             return;
+        }
+        if !inbound.is_empty() {
+            let kinds: Vec<String> = inbound
+                .iter()
+                .map(|(kind, mime, _)| format!("{}（{mime}）", if *kind == "image" { "图片" } else { "音频" }))
+                .collect();
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&kinds.join("、"));
         }
         let turn_id = self.current_turn_id();
         let outcome = {
@@ -1300,6 +1509,21 @@ impl Session {
             let message_id = update.get("messageId").and_then(Value::as_str).or(replayed.as_deref());
             timeline.append_chunk(role, message_id, subagent, &turn_id, &text)
         };
+        for (kind, mime, data) in inbound {
+            let bytes = data.as_deref().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
+            match bytes {
+                Some(bytes) => {
+                    let record = guard(&self.media).add(kind, &mime, "inbound", Some(bytes), Some(&outcome.id), None);
+                    // The record is advertised so a view can ask for its bytes.
+                    self.emit_update(AcpUpdate::Media { record });
+                }
+                None => {
+                    let record = guard(&self.media).add_unavailable(kind, &mime, "inbound", "undecodable", Some(&outcome.id), None);
+                    self.diagnostic("入站媒体数据无法解码，已保留记录与原因");
+                    self.emit_update(AcpUpdate::Media { record });
+                }
+            }
+        }
         if outcome.text.is_empty() {
             return;
         }
@@ -1315,30 +1539,66 @@ impl Session {
     }
 
     /// A message another session sent, as it appears in this transcript. Its
-    /// content replaces whatever the message held.
+    /// content replaces whatever the message held; its sender and recipient are
+    /// kept as the protocol named them, so two sessions that reuse one message
+    /// id are never tied together by that id alone.
     fn session_message(&self, update: &Value, subagent: Option<&str>) {
         let Some(message_id) = update.get("messageId").and_then(Value::as_str) else {
             self.diagnostic("会话消息缺少消息编号，已忽略");
             return;
         };
         let Some(content) = update.get("content") else { return };
-        let text = content
-            .as_array()
-            .map(|blocks| blocks.iter().filter_map(timeline::block_text).collect::<Vec<_>>().join("\n"))
-            .unwrap_or_default();
+        let text = match content {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_array()
+                    .map(|blocks| blocks.iter().filter_map(timeline::block_text).collect::<Vec<_>>().join("\n"))
+                    .unwrap_or_default(),
+            ),
+        };
+        let sender = update
+            .get("senderSessionId")
+            .or_else(|| update.get("fromSessionId"))
+            .and_then(Value::as_str);
+        let recipient = update
+            .get("recipientSessionId")
+            .or_else(|| update.get("toSessionId"))
+            .and_then(Value::as_str);
         let turn_id = self.current_turn_id();
-        let item = guard(&self.timeline).set_message("session", message_id, subagent, &turn_id, &text);
+        let relayed = sender.zip(recipient);
+        let item = guard(&self.timeline).set_message(
+            "session",
+            message_id,
+            subagent,
+            &turn_id,
+            text.as_deref(),
+            relayed,
+        );
         self.emit_update(AcpUpdate::Item { item });
         self.trim_timeline();
     }
 
     fn upsert_tool(&self, update: &Value, subagent: Option<&str>) {
         let turn_id = self.current_turn_id();
-        let call = guard(&self.timeline).upsert_tool(subagent, &turn_id, update, "工具调用");
+        let call_id = update.get("toolCallId").and_then(Value::as_str);
+        // Images and audio a tool returns keep their bytes in this conversation's
+        // media records; the call only names them.
+        let mut media = self.record_tool_media(update, call_id);
+        let call = match self.version() {
+            // v2 tool updates are upserts with three cases: omitted keeps,
+            // `null` clears, a value replaces.
+            WireVersion::V2 => {
+                let mut timeline = guard(&self.timeline);
+                timeline.upsert_tool_v2(subagent, &turn_id, update, "工具调用", &mut |kind, mime| media.take(kind, mime))
+            }
+            WireVersion::V1 => guard(&self.timeline).upsert_tool(subagent, &turn_id, update, "工具调用"),
+        };
         let Some(call) = call else {
             self.diagnostic("工具更新缺少调用编号，已忽略");
             return;
         };
+        media.publish(self);
         // A command the agent ran itself, reported through `_meta`: its terminal
         // record goes out before the card that embeds it.
         self.observe_agent_terminal(update, &call, subagent);
@@ -1346,9 +1606,463 @@ impl Session {
         self.trim_timeline();
     }
 
+    /// One v2 `tool_call_content_chunk`: another piece of a tool's output,
+    /// appended to the call it names. A chunk that arrives before the call's
+    /// first update creates the call rather than being dropped.
+    fn append_tool_content(&self, update: &Value, subagent: Option<&str>) {
+        let turn_id = self.current_turn_id();
+        let call_id = update.get("toolCallId").and_then(Value::as_str);
+        let mut media = self.record_tool_media(update, call_id);
+        let call = {
+            let mut timeline = guard(&self.timeline);
+            timeline.append_tool_content(subagent, &turn_id, update, &mut |kind, mime| media.take(kind, mime))
+        };
+        let Some(call) = call else {
+            self.diagnostic("工具内容片段缺少调用编号，已忽略");
+            return;
+        };
+        media.publish(self);
+        let _order = self.order();
+        self.emit_update(AcpUpdate::Tool { call });
+        self.trim_timeline();
+    }
+
+    /// The media records one tool update needs, in the order the timeline asks
+    /// for them. Only a block that carries data becomes a record; a block that
+    /// names nothing keeps its type and no id.
+    fn record_tool_media(&self, update: &Value, call_id: Option<&str>) -> ToolMedia {
+        let mut media = ToolMedia::default();
+        let block = update.get("content");
+        let blocks: Vec<&Value> = match block {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(value @ Value::Object(_)) => vec![value],
+            _ => Vec::new(),
+        };
+        for entry in blocks {
+            let block = match entry.get("type").and_then(Value::as_str) {
+                Some("content") => entry.get("content").unwrap_or(&Value::Null),
+                _ => entry,
+            };
+            let kind = match block.get("type").and_then(Value::as_str) {
+                Some("image") => "image",
+                Some("audio") => "audio",
+                _ => continue,
+            };
+            let mime_type = block.get("mimeType").and_then(Value::as_str).unwrap_or(kind);
+            let bytes = block
+                .get("data")
+                .and_then(Value::as_str)
+                .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
+            let record = match bytes {
+                Some(bytes) => guard(&self.media).add(kind, mime_type, "tool", Some(bytes), None, call_id),
+                None => guard(&self.media).add_unavailable(kind, mime_type, "tool", "not-reported", None, call_id),
+            };
+            media.created.push(record);
+        }
+        media
+    }
+
+    /// The v2 foreground state. It is the only signal that settles a v2 turn:
+    /// the prompt's own answer only confirms the user's message was inserted.
+    /// A child session's state is the child's own and never drives this turn.
+    fn apply_state_update(&self, update: &Value, subagent: Option<&str>) {
+        let (state, stop) = match update.get("state") {
+            Some(Value::String(state)) => (
+                Some(state.as_str()),
+                update.get("stopReason").and_then(Value::as_str),
+            ),
+            Some(other) => (
+                other.get("state").and_then(Value::as_str),
+                other.get("stopReason").and_then(Value::as_str),
+            ),
+            None => (None, None),
+        };
+        let Some(state) = state else {
+            self.diagnostic("前台状态更新缺少状态，已忽略");
+            return;
+        };
+        let state = match state {
+            "running" => "running",
+            "requires_action" | "requiresAction" => "requires_action",
+            "idle" => "idle",
+            _ => "unknown",
+        };
+        if let Some(child) = subagent {
+            let owner = guard(&self.children).get(child).cloned().flatten();
+            let turn_id = self.current_turn_id();
+            let item = {
+                let mut timeline = guard(&self.timeline);
+                let entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &json!({ "state": state }));
+                AcpTimelineItem::Subagent(entry)
+            };
+            self.emit_update(AcpUpdate::Item { item });
+            return;
+        }
+        self.state_reported.store(true, Ordering::SeqCst);
+        {
+            let mut foreground = guard(&self.foreground);
+            foreground.state = state;
+            if state == "running" {
+                foreground.stop_reason = None;
+            } else if let Some(stop) = stop {
+                foreground.stop_reason = Some(timeline::cap(stop, 100).0);
+            }
+        }
+        self.apply_background(update);
+        self.publish();
+        // A turn that has not been sent (attachments still resolving) is not the
+        // agent's to end: only a prompt on the wire can be settled here.
+        let settled = match state {
+            "idle" | "unknown" => {
+                let reason = if state == "unknown" {
+                    "unknown"
+                } else {
+                    stop_reason(guard(&self.foreground).stop_reason.as_deref())
+                };
+                let open = {
+                    let turn = guard(&self.turn);
+                    turn.as_ref().filter(|turn| turn.phase == TurnPhase::Sent).map(|turn| turn.id.clone())
+                };
+                if let Some(turn_id) = open {
+                    self.finish_turn(&turn_id, reason);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !settled && state == "idle" {
+            // Nothing to settle: the session's own state may still change (a
+            // card answered meanwhile).
+            self.settle_state();
+        }
+    }
+
+    /// The agent's background list, when it published one. An update that omits
+    /// it leaves the previous report alone; an empty array is a report that
+    /// nothing is running, which is not the same as never having reported.
+    fn apply_background(&self, update: &Value) {
+        let Some(list) = update.get("background") else { return };
+        let mut items = Vec::new();
+        for item in list.as_array().into_iter().flatten().take(timeline::MAX_BACKGROUND_ITEMS) {
+            let kind = match item.get("kind").and_then(Value::as_str) {
+                Some("tool") => "tool",
+                Some("terminal") => "terminal",
+                Some("session") => "session",
+                _ => "other",
+            };
+            let id = item
+                .get("id")
+                .or_else(|| item.get("toolCallId"))
+                .or_else(|| item.get("terminalId"))
+                .or_else(|| item.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(|id| timeline::cap(id, 200).0)
+                .unwrap_or_default();
+            items.push(AcpBackgroundItem {
+                kind,
+                id,
+                title: item.get("title").and_then(Value::as_str).map(|title| timeline::cap(title, 300).0).unwrap_or_default(),
+                state: item.get("state").and_then(Value::as_str).map(|state| timeline::cap(state, 100).0).unwrap_or_default(),
+                session: item.get("sessionId").and_then(Value::as_str).map(|id| timeline::cap(id, 200).0),
+            });
+        }
+        let mut background = guard(&self.background);
+        background.known = true;
+        background.items = items;
+    }
+
+    /// `replay_complete` closes the replay it belongs to and nothing else: it
+    /// is not an idle state and does not end a turn. Items that arrived during
+    /// the replay already merged with the live ones by their entity key.
+    fn replay_complete(&self) {
+        if !self.replaying.swap(false, Ordering::SeqCst) {
+            self.diagnostic("收到重复的回放完成通知，已忽略");
+            return;
+        }
+        *guard(&self.resume) = "resumed";
+        *guard(&self.foreground) = AcpForeground::default();
+        self.settle_state();
+    }
+
+    /// Plans and compactions, keyed by their own id inside their session.
+    fn apply_plan_or_compaction(&self, kind: &str, update: &Value, subagent: Option<&str>) {
+        let turn_id = self.current_turn_id();
+        let plan_id = update.get("planId").and_then(Value::as_str).unwrap_or_default();
+        match kind {
+            "plan_update" | "plan" => {
+                let entries = capabilities::parse_plan(update);
+                let markdown = update.get("markdown").and_then(Value::as_str).map(|text| timeline::cap(text, timeline::MAX_MESSAGE_CHARS).0);
+                let item = guard(&self.timeline).upsert_plan(subagent, &turn_id, plan_id, entries.clone(), markdown);
+                if subagent.is_none() {
+                    // The legacy one-plan view reads the newest plan's entries.
+                    *guard(&self.plan) = entries.clone();
+                    self.emit_update(AcpUpdate::Plan { entries });
+                }
+                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Plan(item) });
+            }
+            "plan_removed" => {
+                if plan_id.is_empty() {
+                    self.diagnostic("计划移除缺少计划编号，已忽略");
+                    return;
+                }
+                let removed = guard(&self.timeline).remove_plan(subagent, plan_id);
+                if removed.is_none() {
+                    self.diagnostic("计划移除指向未知计划，已忽略");
+                    return;
+                }
+                if subagent.is_none() {
+                    let entries: Vec<AcpPlanEntry> = guard(&self.timeline)
+                        .plans()
+                        .into_iter()
+                        .filter(|plan| plan.subagent.is_none())
+                        .flat_map(|plan| plan.entries)
+                        .collect();
+                    *guard(&self.plan) = entries.clone();
+                    self.emit_update(AcpUpdate::Plan { entries });
+                }
+                // The item is gone; a snapshot is what removes it from a view.
+                self.publish();
+            }
+            _ => {
+                let Some(compaction_id) = update.get("compactionId").and_then(Value::as_str) else {
+                    self.diagnostic("压缩更新缺少标识，已忽略");
+                    return;
+                };
+                let status = update.get("status").and_then(Value::as_str);
+                let summary = if kind == "compaction_summary_chunk" {
+                    update.get("content").and_then(|content| match content {
+                        Value::String(text) => Some(text.as_str()),
+                        other => other.get("text").and_then(Value::as_str),
+                    })
+                } else {
+                    update.get("summary").and_then(Value::as_str)
+                };
+                let progress = update.get("progress").and_then(Value::as_u64);
+                let item = guard(&self.timeline).upsert_compaction(subagent, &turn_id, compaction_id, status, summary, progress);
+                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
+            }
+        }
+        self.trim_timeline();
+    }
+
+    /// A notice the agent itself announced. It keeps `source: "agent"` so the
+    /// view never words it as this host's own report.
+    fn apply_agent_notice(&self, update: &Value, subagent: Option<&str>) {
+        let text = update
+            .get("text")
+            .or_else(|| update.get("message"))
+            .and_then(Value::as_str)
+            .map(|text| timeline::cap(text, 4_000).0);
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+            self.diagnostic("会话通知缺少正文，已忽略");
+            return;
+        };
+        let level = match update.get("level").and_then(Value::as_str) {
+            Some("warning") => "warning",
+            Some("error") => "error",
+            _ => "info",
+        };
+        let code = match update.get("code").and_then(Value::as_str) {
+            Some(code) if code.chars().count() <= 60 => Some(code),
+            _ => None,
+        };
+        // A notice the agent sent while replaying history is history: it was
+        // shown once when it happened and is not shown again.
+        if self.replaying.load(Ordering::SeqCst) {
+            self.diagnostic("回放中的会话通知不回放");
+            return;
+        }
+        let code = code.map(|code| self.intern_notice_code(code)).unwrap_or("");
+        self.push_notice("agent", level, code, text, subagent);
+        self.trim_timeline();
+    }
+
+    /// Keep one of the agent's own notice codes as a stable word. The set is
+    /// bounded: once full, a new code is reported as free text instead.
+    fn intern_notice_code(&self, code: &str) -> &'static str {
+        let mut known = guard(&self.agent_notice_codes);
+        if let Some(found) = known.iter().copied().find(|known| *known == code) {
+            return found;
+        }
+        if known.len() >= timeline::MAX_AGENT_NOTICE_CODES {
+            return "";
+        }
+        let leaked: &'static str = Box::leak(code.to_owned().into_boxed_str());
+        known.push(leaked);
+        leaked
+    }
+
+    /// A v2 display terminal: `terminal_update` opens or patches the record,
+    /// `terminal_output_chunk` appends bytes. Nothing is executed, no file is
+    /// written and no process exists here — this is an agent-owned record shown
+    /// read-only, exactly like one described through `_meta`.
+    fn apply_display_terminal(&self, kind: &str, update: &Value, subagent: Option<&str>) {
+        let Some(id) = update
+            .get("terminalId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| timeline::cap(id, 200).0)
+        else {
+            self.diagnostic("终端更新缺少终端编号，已忽略");
+            return;
+        };
+        let _order = self.order();
+        let opened = {
+            let mut terminals = guard(&self.terminals);
+            let command = update.get("command").and_then(Value::as_str).unwrap_or_default();
+            let cwd = update
+                .get("cwd")
+                .and_then(Value::as_str)
+                .filter(|cwd| !cwd.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| crate::safe_fs::display(&self.directory));
+            terminals.open_display(&id, command, &cwd, subagent)
+        };
+        let terminal = match opened {
+            Ok(terminal) => terminal,
+            Err(()) => {
+                self.diagnostic("终端更新指向本机启动的终端，已忽略");
+                return;
+            }
+        };
+        self.emit_update(AcpUpdate::Terminal { terminal });
+        if kind == "terminal_output_chunk" {
+            let bytes = match update.get("dataBase64").and_then(Value::as_str) {
+                Some(encoded) => match base64::engine::general_purpose::STANDARD.decode(encoded) {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        self.diagnostic("终端输出片段不是有效的 base64，已忽略");
+                        return;
+                    }
+                },
+                None => update.get("data").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec(),
+            };
+            if let Some((text, dropped, truncated)) = guard(&self.terminals).display_output(&id, &bytes) {
+                if !text.is_empty() || dropped > 0 {
+                    self.emit_update(AcpUpdate::TerminalOutput {
+                        terminal_id: id.clone(),
+                        text,
+                        dropped,
+                        truncated,
+                        exit_status: None,
+                        released: false,
+                    });
+                }
+            }
+        }
+        let exit = update.get("exitStatus").or_else(|| update.get("exit"));
+        let released = update.get("released").and_then(Value::as_bool).unwrap_or(false);
+        if let Some(report) = exit.filter(|value| !value.is_null()) {
+            let status = AcpTerminalExit {
+                exit_code: report.get("exitCode").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok()),
+                signal: report.get("signal").and_then(Value::as_str).map(|signal| timeline::cap(signal, 100).0),
+            };
+            if let Some(terminal) = guard(&self.terminals).display_exit(&id, status, true) {
+                self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
+                self.emit_update(AcpUpdate::TerminalOutput {
+                    terminal_id: id.clone(),
+                    text: String::new(),
+                    dropped: 0,
+                    truncated: terminal.truncated,
+                    exit_status: terminal.exit_status.clone(),
+                    released: terminal.released,
+                });
+            }
+        } else if released {
+            if let Some(terminal) = guard(&self.terminals).release_display(&id) {
+                self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
+                self.emit_update(AcpUpdate::TerminalOutput {
+                    terminal_id: id.clone(),
+                    text: String::new(),
+                    dropped: 0,
+                    truncated: terminal.truncated,
+                    exit_status: terminal.exit_status.clone(),
+                    released: true,
+                });
+            }
+        }
+    }
+
+    /// Updates that describe a child session itself rather than the
+    /// conversation: its plan, commands, settings, title and usage stay with the
+    /// child. Its commands are never offered as this conversation's input.
+    fn apply_child_update(&self, kind: &str, update: &Value, child: Option<&str>) {
+        let Some(child) = child else { return };
+        match kind {
+            "plan" => {
+                let entries = capabilities::parse_plan(update);
+                let owner = guard(&self.children).get(child).cloned().flatten();
+                let turn_id = self.current_turn_id();
+                let (item, child_item) = {
+                    let mut timeline = guard(&self.timeline);
+                    let plan = timeline.upsert_plan(Some(child), &turn_id, "", entries.clone(), None);
+                    // The child's own record carries its plan, so a view that
+                    // opens the child reads it there and not in the parent's.
+                    let mut entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &json!({}));
+                    entry.plan = entries;
+                    timeline.upsert(AcpTimelineItem::Subagent(entry.clone()));
+                    (AcpTimelineItem::Plan(plan), AcpTimelineItem::Subagent(entry))
+                };
+                self.emit_update(AcpUpdate::Item { item });
+                self.emit_update(AcpUpdate::Item { item: child_item });
+            }
+            "usage_update" => {
+                let Some(usage) = capabilities::parse_usage(update) else {
+                    self.diagnostic("子会话用量更新缺少字段，已忽略");
+                    return;
+                };
+                let owner = guard(&self.children).get(child).cloned().flatten();
+                let turn_id = self.current_turn_id();
+                let item = {
+                    let mut timeline = guard(&self.timeline);
+                    let mut entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &json!({}));
+                    entry.usage = Some(usage);
+                    timeline.upsert(AcpTimelineItem::Subagent(entry.clone()));
+                    AcpTimelineItem::Subagent(entry)
+                };
+                self.emit_update(AcpUpdate::Item { item });
+            }
+            "config_option_update" => {
+                let value = update.get("configOptions").unwrap_or(&Value::Null);
+                let (options, diagnostics) = match self.version() {
+                    WireVersion::V1 => (protocol::v1::config_options(value), Vec::new()),
+                    WireVersion::V2 => protocol::v2::config_options(value),
+                };
+                for line in diagnostics {
+                    self.diagnostic(&line);
+                }
+                let owner = guard(&self.children).get(child).cloned().flatten();
+                let turn_id = self.current_turn_id();
+                let item = {
+                    let mut timeline = guard(&self.timeline);
+                    let mut entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &json!({}));
+                    // The child's configuration belongs to the child: it never
+                    // replaces this conversation's own controls.
+                    entry.config = options;
+                    timeline.upsert(AcpTimelineItem::Subagent(entry.clone()));
+                    AcpTimelineItem::Subagent(entry)
+                };
+                self.emit_update(AcpUpdate::Item { item });
+            }
+            "available_commands_update" | "current_mode_update" | "session_info_update" => {
+                // Kept out of this conversation's own settings on purpose: a
+                // child's commands are not the parent's, and the parent's input
+                // must never offer them.
+                self.diagnostic("子会话的命令与标题更新不进入父会话");
+            }
+            _ => {}
+        }
+    }
+
     /// Register or patch a child session. The first announcement fixes the
     /// child's owner; a later update cannot move it, and the conversation can
     /// never become its own child.
+    /// Register or patch a child session. The first announcement fixes the
+    /// child's owner; a later update patches only the fields it names, and can
+    /// never move the child under another parent, make it its own parent or
+    /// point it at the conversation itself.
     fn register_subagent(&self, update: &Value, owner: Option<&str>) {
         let Some(child) = update.get("sessionId").and_then(Value::as_str) else {
             self.diagnostic("子会话更新缺少会话编号，已忽略");
@@ -1369,37 +2083,7 @@ impl Session {
         let turn_id = self.current_turn_id();
         let item = {
             let mut timeline = guard(&self.timeline);
-            let id = timeline::subagent_item_id(child);
-            let mut entry = match timeline.get(&id) {
-                Some(AcpTimelineItem::Subagent(existing)) => existing.clone(),
-                _ => AcpSubagent {
-                    id,
-                    session_id: child.to_owned(),
-                    parent,
-                    title: None,
-                    description: None,
-                    state: None,
-                    stop_reason: None,
-                    summary: String::new(),
-                    turn_id,
-                },
-            };
-            let text = |value: &Value| value.as_str().map(|text| timeline::cap(text, 1_000).0);
-            if let Some(title) = update.get("title") {
-                entry.title = text(title);
-            }
-            if let Some(description) = update.get("description") {
-                entry.description = text(description);
-            }
-            if let Some(state) = update.get("state") {
-                entry.state = state.get("state").and_then(Value::as_str).map(|value| timeline::cap(value, 100).0);
-                entry.stop_reason =
-                    state.get("stopReason").and_then(Value::as_str).map(|value| timeline::cap(value, 100).0);
-            }
-            entry.summary = timeline.subagent_summary(child);
-            let item = AcpTimelineItem::Subagent(entry);
-            timeline.upsert(item.clone());
-            item
+            AcpTimelineItem::Subagent(timeline.patch_subagent(child, parent.as_deref(), &turn_id, update))
         };
         self.emit_update(AcpUpdate::Item { item });
     }
@@ -1407,10 +2091,16 @@ impl Session {
     /// Start one turn. Only one turn may run at a time; a failure to send is
     /// reported to the caller instead of becoming a silent gap. The turn has no
     /// deadline: it ends with the agent's answer, its exit or the user's stop.
-    fn begin_turn(self: &Arc<Self>, text: &str, attachments: &[AcpAttachment]) -> Result<(), String> {
+    fn begin_turn(self: &Arc<Self>, text: &str, attachments: &[AcpAttachment], idempotency_key: Option<&str>) -> Result<(), String> {
         if matches!(*guard(&self.state), "starting" | "auth_required") {
             return Err("会话尚未建立，请先完成登录或等待连接".into());
         }
+        // A key belongs to one submission: it is kept for this attempt only and
+        // spent by the prompt below.
+        *guard(&self.next_idempotency_key) = idempotency_key.map(|key| timeline::cap(key, 200).0);
+        // A prompt is real-time by definition: whatever the replay still had to
+        // deliver has been overtaken by this submission.
+        self.replaying.store(false, Ordering::SeqCst);
         // Images are checked before a turn exists: a refused attachment never
         // opens a turn the agent will not see.
         self.check_attachments(attachments)?;
@@ -1437,6 +2127,8 @@ impl Session {
                 turn_id: turn_id.clone(),
                 subagent: None,
                 attachments: labels,
+                sender: None,
+                recipient: None,
             })
         };
         let provisional: Vec<AcpAttachmentLabel> = attachments
@@ -1444,6 +2136,9 @@ impl Session {
             .map(|attachment| match attachment {
                 AcpAttachment::Image { mime_type, .. } => {
                     AcpAttachmentLabel { kind: "image", name: mime_type.clone(), delivery: None }
+                }
+                AcpAttachment::Audio { mime_type, .. } => {
+                    AcpAttachmentLabel { kind: "audio", name: mime_type.clone(), delivery: None }
                 }
                 AcpAttachment::File { path } => {
                     AcpAttachmentLabel { kind: "file", name: path.replace('\\', "/"), delivery: None }
@@ -1485,16 +2180,47 @@ impl Session {
         };
         guard(&self.timeline).upsert(user_message(labels));
         self.settle_state();
+        // Images and recordings the user attached are held as media of this
+        // conversation before they leave, and bound to the message: a later
+        // snapshot or replay then shows the picture with its own message instead
+        // of guessing by arrival order (R25).
+        for attachment in attachments {
+            let (kind, mime_type, data_base64) = match attachment {
+                AcpAttachment::Image { mime_type, data_base64 } => ("image", mime_type, data_base64),
+                AcpAttachment::Audio { mime_type, data_base64 } => ("audio", mime_type, data_base64),
+                AcpAttachment::File { .. } => continue,
+            };
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data_base64).ok();
+            let record = match bytes {
+                Some(bytes) => guard(&self.media).add(kind, mime_type, "user", Some(bytes), Some(&message_id), None),
+                None => guard(&self.media).add_unavailable(kind, mime_type, "user", "undecodable", Some(&message_id), None),
+            };
+            self.emit_update(AcpUpdate::Media { record });
+        }
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
+        // A key only ever belongs to one submission: it is sent with the retry
+        // the user asked for, and never with a fresh prompt of its own.
+        let idempotency = guard(&self.next_idempotency_key).take();
         let params = match self.version() {
             WireVersion::V1 => protocol::v1::prompt(&native, &blocks),
-            WireVersion::V2 => protocol::v2::prompt(&native, &blocks),        };
+            WireVersion::V2 => protocol::v2::prompt(&native, &blocks, idempotency.as_deref()),
+        };
+        // The submission is on its way: until the agent answers, nothing is known
+        // about whether it was inserted. The state rides on the publish the turn
+        // start already causes, so a prompt does not cost an extra snapshot.
+        {
+            let mut foreground = guard(&self.foreground);
+            foreground.insertion.state = "sent";
+            foreground.insertion.message_id = Some(message_id.clone());
+            foreground.insertion.idempotency_key = idempotency.clone();
+        }
         // The prompt must be written before this returns: a stop or a second
         // turn issued right after must never overtake it on the wire.
         let (_, receiver) = match self.send_request("session/prompt", params) {
             Ok(pair) => pair,
             Err(error) => {
                 *guard(&self.turn) = None;
+                guard(&self.foreground).insertion.state = "failed";
                 self.settle_state();
                 return Err(error);
             }
@@ -1525,9 +2251,10 @@ impl Session {
             // is a lost connection. The agent's own error reply ends the turn
             // as failed and the session stays usable; an auth_required reply
             // waits for a login instead, keeping the protocol session.
-            let reason = match receiver.recv() {
+            let reply = receiver.recv();
+            let reason = match &reply {
                 Ok(Ok(result)) => stop_reason(result.get("stopReason").and_then(Value::as_str)),
-                Ok(Err(error)) if error.reply && session.needs_login(&error, false) => {
+                Ok(Err(error)) if error.reply && session.needs_login(error, false) => {
                     // Waiting for the login first: the turn's end then
                     // settles into auth_required, never briefly into ready.
                     session.require_auth(redact(&error.message));
@@ -1538,14 +2265,88 @@ impl Session {
                     "failed"
                 }
                 Ok(Err(error)) => {
-                    session.notice("error", "", error.message);
+                    session.notice("error", "", error.message.clone());
                     "disconnected"
                 }
                 Err(_) => "disconnected",
             };
+            // v2: the prompt's answer confirms insertion only. The turn itself
+            // is settled by the agent's own state_update, so nothing here ends
+            // it. v1 has no such signal, so its prompt result is the settlement.
+            if session.version() == WireVersion::V2 {
+                session.finish_insertion(&message_id, &reply);
+                session.await_v2_settlement(&turn_id, reason);
+                return;
+            }
             session.finish_turn(&turn_id, reason);
         });
         Ok(())
+    }
+
+    /// What the agent's answer to a v2 prompt says about the user's message:
+    /// the id it was inserted as, or that it was refused. The foreground state
+    /// is untouched here — it is the agent's own report.
+    fn finish_insertion(&self, local_id: &str, reply: &Result<Result<Value, RpcError>, std::sync::mpsc::RecvError>) {
+        let (state, message_id) = match reply {
+            Ok(Ok(result)) => {
+                let confirmed = result.get("messageId").and_then(Value::as_str);
+                ("confirmed", confirmed.map(|id| timeline::cap(id, 200).0))
+            }
+            Ok(Err(error)) if error.reply => ("failed", None),
+            _ => ("unknown", None),
+        };
+        // The agent's own id becomes the message's id, so a later echo of the
+        // same message merges into this one instead of appearing twice.
+        let rebound = message_id.as_deref().and_then(|id| {
+            let renamed = guard(&self.timeline).rekey(local_id, id);
+            if renamed != local_id {
+                // The pictures the user attached belong to the message the agent
+                // confirmed, not to this host's provisional id.
+                guard(&self.media).rebind_message(local_id, &renamed);
+                Some(renamed)
+            } else {
+                None
+            }
+        });
+        {
+            let mut foreground = guard(&self.foreground);
+            foreground.insertion.state = state;
+            if let Some(id) = rebound.or(message_id) {
+                foreground.insertion.message_id = Some(id);
+            } else if state == "failed" {
+                foreground.insertion.message_id = None;
+            }
+        }
+        self.publish();
+    }
+
+    /// Settle a v2 turn from the agent's own foreground states. A connection
+    /// that never reports one keeps the compatibility route: the prompt answer
+    /// is the only settlement there is, so it is used after a short grace
+    /// period instead of leaving the turn open forever.
+    fn await_v2_settlement(&self, turn_id: &str, prompt_reason: &'static str) {
+        if self.state_reported.load(Ordering::SeqCst) {
+            // The agent reports its own states: the turn ends with an idle (or
+            // unknown) state, or with the connection.
+            if matches!(prompt_reason, "disconnected" | "failed") {
+                self.finish_turn(turn_id, prompt_reason);
+            }
+            return;
+        }
+        let deadline = std::time::Instant::now() + V2_SETTLE_GRACE;
+        while std::time::Instant::now() < deadline {
+            if self.state_reported.load(Ordering::SeqCst) {
+                return;
+            }
+            if guard(&self.turn).as_ref().is_none_or(|turn| turn.id != turn_id) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        if guard(&self.turn).as_ref().is_some_and(|turn| turn.id == turn_id) {
+            self.diagnostic("agent 未上报前台状态，轮次按提示词结果结算");
+            self.finish_turn(turn_id, prompt_reason);
+        }
     }
 
     fn finish_turn(&self, turn_id: &str, reason: &'static str) {
@@ -1845,6 +2646,9 @@ impl Session {
             shutdown();
         }
         guard(&self.secret_session).take();
+        // Media belongs to a live conversation: its bytes are released with the
+        // session, never held by a closed one (R12/R25).
+        guard(&self.media).clear();
         *guard(&self.turn) = None;
         // Approval cards are refused and every command the agent started ends
         // with the session: nothing it ran outlives the conversation.
@@ -1975,17 +2779,22 @@ pub fn list_ids() -> Vec<String> {
 
 /// Submit one turn of plain text.
 pub fn prompt(id: &str, text: &str) -> Result<(), String> {
-    prompt_with(id, text, &[])
+    prompt_with(id, text, &[], None)
 }
 
 /// Submit one turn: the text and its attachments. An image needs the agent's
 /// image capability; a file inside the session directory is embedded or
 /// linked, one outside it needs the user's approval first.
-pub fn prompt_with(id: &str, text: &str, attachments: &[AcpAttachment]) -> Result<(), String> {
+pub fn prompt_with(
+    id: &str,
+    text: &str,
+    attachments: &[AcpAttachment],
+    idempotency_key: Option<&str>,
+) -> Result<(), String> {
     if text.trim().is_empty() && attachments.is_empty() {
         return Err("提示词为空".into());
     }
-    lookup(id)?.begin_turn(text, attachments)
+    lookup(id)?.begin_turn(text, attachments, idempotency_key)
 }
 
 /// Log in with one of the methods the agent declared, then create (or
@@ -2015,6 +2824,30 @@ pub fn list_files(id: &str, query: &str, limit: usize) -> Result<AcpFileList, St
 /// is wrong, or the file is over the limit.
 pub fn read_image(id: &str, path: &str) -> Result<AcpImageFile, String> {
     lookup(id)?.read_image(path)
+}
+
+/// The bytes of one media record of a conversation, for a preview that shows
+/// the real picture (R25). The record is addressed by its own id; its bytes are
+/// never part of a snapshot, an event or a log.
+pub fn media_blob(id: &str, media_id: &str) -> Result<AcpMediaBlob, String> {
+    let session = lookup(id)?;
+    let blob = guard(&session.media).blob(media_id);
+    if let Some(blob) = blob {
+        return Ok(blob);
+    }
+    let reason = guard(&session.media)
+        .states()
+        .into_iter()
+        .find(|record| record.id == media_id)
+        .and_then(|record| record.reason);
+    Err(match reason {
+        Some("oversize") => "该媒体超过保留上限，原图未随会话提供".to_string(),
+        Some("unsupported") => "该媒体格式无法预览".to_string(),
+        Some("undecodable") => "该媒体数据无法解码".to_string(),
+        Some("empty") => "该媒体数据为空".to_string(),
+        Some(_) => "该媒体原始数据未随会话提供".to_string(),
+        None => "该媒体不属于这个会话".to_string(),
+    })
 }
 
 /// One page of the agent's own session history for this directory.
@@ -2335,6 +3168,12 @@ impl Session {
         *guard(&self.version)
     }
 
+    /// Whether the agent is replaying history right now: a card or a notice that
+    /// arrives meanwhile belongs to that history.
+    pub(super) fn is_replaying(&self) -> bool {
+        self.replaying.load(Ordering::SeqCst)
+    }
+
     /// Take the version the initialize answer selected and the agent's
     /// declaration. A v2 request answered with v1 keeps this connection and
     /// speaks v1 from here on; the descriptor records what really happened.
@@ -2451,7 +3290,11 @@ impl Session {
             // id is known before the first replayed update arrives, so another
             // session's frames are still told apart.
             *guard(&self.native_session_id) = Some(native.clone());
-            self.replaying.store(method == "session/load", Ordering::SeqCst);
+            // v1 `session/load` replays inside its own answer; a v2 resume asks
+            // for a replay that streams afterwards, so its replay state lasts
+            // until `replay_complete`.
+            let asks_replay = method == "session/load" || self.version() == WireVersion::V2;
+            self.replaying.store(asks_replay, Ordering::SeqCst);
             let params = match method {
                 "session/load" => protocol::v1::session_load(&native, &cwd, &plan.wire),
                 _ => self.resume_session_params(&native, &cwd, &plan.wire),
@@ -2462,6 +3305,11 @@ impl Session {
                 Ok(result) => {
                     self.apply_session_setup(&result);
                     *guard(&self.resume) = outcome;
+                    if asks_replay && self.version() == WireVersion::V2 {
+                        // The replayed updates are on their way; the first prompt
+                        // of this session also ends the state (see begin_turn).
+                        self.replaying.store(true, Ordering::SeqCst);
+                    }
                     return Ok(true);
                 }
                 Err(error) => {
@@ -2563,7 +3411,7 @@ impl Session {
             self.notice("info", "prompt_not_sent", "原会话没有恢复，首条提示没有发送");
             return Ok(());
         }
-        self.begin_turn(&prompt, &[])
+        self.begin_turn(&prompt, &[], None)
     }
 
     /// Wait for a login. The snapshot lists the agent's methods; the reason is
@@ -2874,6 +3722,10 @@ mod session_ops_tests;
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_protocol.rs"]
 mod protocol_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_v2_events.rs"]
+mod v2_event_tests;
 
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_live.rs"]

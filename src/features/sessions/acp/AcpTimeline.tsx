@@ -2,11 +2,12 @@ import { forwardRef, memo, useCallback, useContext, useEffect, useImperativeHand
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpElicitation, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem } from '../../../types/acp';
+import type { AcpCompaction, AcpElicitation, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
 import { AcpMessage } from './AcpMessage';
+import { AcpPlan } from './AcpPlan';
 import { AcpProcess } from './AcpProcess';
 import { AcpStartupGroup } from './AcpStartupGroup';
 import { AcpToolCard } from './AcpToolCard';
@@ -50,8 +51,18 @@ function elicitationKey(decision: AcpElicitation['decision']): string {
   }
 }
 
-function renderRuns(text: string, query: string, caseSensitive: boolean) {
-  const safe = visibleControls(text);
+/** How a compaction reports itself: a chunked summary says its state once. */
+function compactionKey(status: AcpCompaction['status']): string {
+  switch (status) {
+    case 'completed': return 'sessions.acpCompactionDone';
+    case 'failed': return 'sessions.acpCompactionFailed';
+    case 'cancelled': return 'sessions.acpCompactionCancelled';
+    case 'unknown': return 'sessions.acpCompactionUnknown';
+    default: return 'sessions.acpCompactionRunning';
+  }
+}
+
+function renderRuns(text: string, query: string, caseSensitive: boolean) {  const safe = visibleControls(text);
   if (!query.trim()) return safe;
   return splitMatchRuns(safe, query, caseSensitive).map((run, index) => run.hit
     ? <mark key={index} className={styles.findMark}>{run.text}</mark>
@@ -287,8 +298,26 @@ const SegmentRow = memo(function SegmentRow({
           findActive={isFindActive}
           located={isLocated}
         />;
-      case 'elicitation':
-        if (item.decision === 'pending' && item.requestId && snapshot.pending.includes(item.requestId)) {
+      case 'plan':
+        // A plan of its own (v2 keys plans by id; a v1 plan is one of these too):
+        // it keeps the place it first took in the conversation.
+        return <div className={styles.planItem} data-item-id={item.id} data-plan-id={item.planId || undefined}>
+          <AcpPlan entries={item.entries} />
+          {item.markdown && <pre className={styles.planMarkdown}>{renderRuns(item.markdown, searchQuery, searchCase)}</pre>}
+        </div>;
+      case 'compaction':
+        return <p
+          className={styles.notice}
+          data-item-id={item.id}
+          data-level={item.status === 'failed' ? 'error' : item.status === 'cancelled' ? 'warning' : 'info'}
+          data-code={`compaction_${item.status}`}
+          data-find-hit={isFindActive ? 'active' : undefined}
+          data-located={isLocated || undefined}
+        >
+          <Icon name={item.status === 'failed' ? 'alert' : 'info'} size={12} />
+          <span>{renderRuns(item.summary || t(compactionKey(item.status)), searchQuery, searchCase)}</span>
+        </p>;
+      case 'elicitation':        if (item.decision === 'pending' && item.requestId && snapshot.pending.includes(item.requestId)) {
           return <div className={styles.elicitationWrap} data-find-hit={isFindActive ? 'active' : undefined} data-located={isLocated || undefined}>
             <AcpElicitationForm item={item} toolName={toolName} answerable={acpCardAnswerable(snapshot, item.requestId)} onRespond={handlers.onRespondElicitation} />
           </div>;

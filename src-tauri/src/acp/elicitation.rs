@@ -262,6 +262,13 @@ impl Session {
             self.answer_error(&id, -32602, "缺少参数 message");
             return;
         };
+        // A form that arrives while history is replaying is history: it was
+        // answerable when it happened, never now.
+        if self.is_replaying() {
+            self.answer_result(&id, json!({ "action": "cancel" }));
+            self.diagnostic("回放中的结构化提问不可再答，已取消");
+            return;
+        }
         let schema = params.get("requestedSchema").cloned().unwrap_or(Value::Null);
         if let Err(reason) = check_schema(&schema) {
             self.answer_error(&id, -32602, &reason);

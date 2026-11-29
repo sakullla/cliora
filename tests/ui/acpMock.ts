@@ -38,6 +38,8 @@ type Config = {
   nativeSessions?: AcpNativeSession[][];
   /** acp_native_sessions rejects with this reason (an agent without session/list). */
   nativeSessionsError?: string | null;
+  /** acp_media answers these payloads: a media record id maps to its base64 data. */
+  mediaData?: Record<string, string>;
   /** The app theme the bootstrap reports; the terminal theme follows it. */
   theme?: 'light' | 'dark';
 };
@@ -66,6 +68,9 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       elicitationAnswers: [] as Array<[string, string, string, unknown]>,
       fileQueries: [] as Array<[string, string, number]>,
       imageReads: [] as Array<[string, string]>,
+      /** acp_media answers from here: a media id maps to its base64 payload. */
+      mediaReads: [] as Array<[string, string]>,
+      mediaData: (config.mediaData ?? {}) as Record<string, string>,
       /** acp_read_image waits for window.__acpReleaseImage() while set. */
       holdImage: false,
       /** acp_list_files waits for window.__acpReleaseFiles() while set. */
@@ -213,6 +218,14 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             }
             return answer();
           }
+          if (command === 'acp_media') {
+            state.mediaReads.push([args.sessionId, args.mediaId]);
+            const snapshot = find(args.sessionId);
+            const record = snapshot?.media?.find((item) => item.id === args.mediaId);
+            if (!record) throw { message: '该媒体不属于这个会话' };
+            if (!record.available || !state.mediaData[args.mediaId]) throw { message: '该媒体原始数据未随会话提供' };
+            return { mimeType: record.mimeType, size: record.size, dataBase64: state.mediaData[args.mediaId] };
+          }
           if (command === 'acp_native_sessions') {
             state.historyQueries.push([args.sessionId, args.cursor ?? null]);
             if (config.nativeSessionsError) throw { message: config.nativeSessionsError };
@@ -261,10 +274,13 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               id, toolId: String(request.toolId), projectId: (request.projectId as string | null) ?? null, directory: 'C:/work',
               mode: request.mode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp', state: 'running', nativeSessionId: (request.resumeNativeId as string | null) ?? 'native-1', resume: request.resumeNativeId ? 'resumed' : 'none', authError: null,
               timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: 'first prompt', truncated: false, turnId: 'turn-0', subagent: null }],
-              pending: [], grants: [], terminals: [], omittedTerminalIds: [], plan: [], commands: [], config: { modes: null, options: [], models: null },
+              pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [], config: { modes: null, options: [], models: null },
               info: { title: null, updatedAt: null, usage: null },
               agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
               connection: { preference: (request.protocol as 'v1' | 'auto' | null) ?? 'v1', requested: request.protocol === 'auto' ? 2 : 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: request.protocol === 'auto' ? { code: -32022, requested: 2, supported: [1], message: 'unsupported protocol version' } : null, limits: [] },
+              foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: 'turn-0-user', idempotencyKey: null } },
+              background: { known: false, items: [] },
+              media: [],
               diagnostics: [], lastTurnReason: '', seq: 1,
             };
             if (!find(id)) conversations.push(snapshot);
@@ -282,10 +298,13 @@ export async function installAcpMock(page: Page, config: Config = {}) {
 export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapshot {
   return {
     toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', interaction: 'acp', state: 'ready',
-    nativeSessionId: 'native-1', resume: 'none', authError: null, timeline: [], pending: [], grants: [], terminals: [], omittedTerminalIds: [], plan: [], commands: [],
+    nativeSessionId: 'native-1', resume: 'none', authError: null, timeline: [], pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [],
     config: { modes: null, options: [], models: null }, info: { title: null, updatedAt: null, usage: null },
     agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
     connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+    foreground: { state: 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } },
+    background: { known: false, items: [] },
+    media: [],
     diagnostics: [], lastTurnReason: '', seq: 1,
     ...overrides,
   };

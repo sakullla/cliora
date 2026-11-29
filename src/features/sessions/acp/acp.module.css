@@ -118,6 +118,18 @@ details[open] > summary > .disclosure,
 .planState { flex: none; color: var(--term-text-3); }
 .planList li[data-status='in_progress'] .planState { color: var(--term-accent); font-weight: var(--fw-semibold); }
 
+/* A plan that is its own timeline entry (v2 keys plans by id) keeps its place in
+   the conversation; the panel itself is the same as the pinned one. */
+.planItem { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; max-width: 860px; margin-inline: auto; min-width: 0; }
+.planItem .plan { max-height: none; }
+.planMarkdown {
+  margin: 0; padding: var(--space-1_5) var(--space-2_5); overflow-x: auto;
+  border: 1px solid var(--term-line); border-radius: var(--radius-sm); background: var(--term-well);
+  color: var(--term-text-2); font-family: var(--font-mono); font-size: var(--fs-micro); white-space: pre-wrap; overflow-wrap: anywhere;
+}
+/* A typed diff keeps its own block so the change kind's label stands apart. */
+.diffBlock { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+
 /* Timeline: full-height scroll canvas with centered reading column inside. */
 .timelineFrame { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0; }
 .timeline {

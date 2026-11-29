@@ -223,6 +223,15 @@ function applyEvent(current: AcpConversation | undefined, event: AcpEvent, draft
       const terminals = applyTerminalOutput(snapshot.terminals ?? [], event);
       return terminals ? { snapshot: { ...base, terminals } } : { snapshot: base };
     }
+    case 'media': {
+      if (!event.record || typeof event.record.id !== 'string') return current;
+      // One record replaces its own entry; a new one is appended. Its bytes are read
+      // by id when a preview asks, never carried here.
+      const media = snapshot.media ?? [];
+      const index = media.findIndex((entry) => entry.id === event.record.id);
+      const next = index < 0 ? [...media, event.record] : media.map((entry, at) => (at === index ? event.record : entry));
+      return { snapshot: { ...base, media: next } };
+    }
     default:
       return current;
   }

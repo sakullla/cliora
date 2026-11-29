@@ -386,6 +386,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       grants: acpMode === 'access' ? ['write'] : [],
       terminals: acpLargeScene ? acpLargeTerminals(acpLargeRounds) : acpTerminals,
       omittedTerminalIds: acpLargeScene ? acpLargeOmitted(acpLargeRounds) : [],
+      plans: [],
       plan: acpLargeScene || acpMode === 'empty' || acpMode === 'starting' || acpMode === 'long' || acpMode === 'yolo' || acpMode === 'startup' || acpMode === 'process' || acpMode === 'process-done' || acpMode === 'queue' || acpMode === 'images' ? [] : acpMode === 'tools' ? [
         { content: '读取工具栏样式与令牌', priority: 'high', status: 'completed' },
         { content: '把固定像素换成令牌相加', priority: 'high', status: 'completed' },
@@ -430,13 +431,16 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
         preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null,
         limits: ['v1ClientServices'],
       },
+      foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: 'm1', idempotencyKey: null } },
+      background: { known: false, items: [] },
+      media: [],
       diagnostics: acpMode === 'stopping' ? ['agent 标准错误：正在结束本轮（已脱敏）'] : acpMode === 'disconnected' ? ['agent 标准错误：unexpected EOF on stdin（已脱敏）'] : [],
       lastTurnReason: acpLargeScene || acpMode === 'starting' || acpMode === 'stopping' || acpMode === 'empty' || acpMode === 'tools' || acpMode === 'permission' || acpMode === 'access' || acpMode === 'process' || acpMode === 'queue' ? '' : acpMode === 'disconnected' ? 'disconnected' : 'end_turn',
       seq: 24,
     }, ...(acpMode === 'split' ? [{
       id: 'acp2', toolId: 'claude_code', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'yolo', interaction: 'acp',
       state: 'ready', nativeSessionId: 'native-acp-2', resume: 'none', authError: null,
-      timeline: acpYolo(), pending: [], grants: [], terminals: [], plan: [], commands: [],
+      timeline: acpYolo(), pending: [], grants: [], terminals: [], plans: [], plan: [], commands: [],
       config: { modes: null, options: [], models: null },
       info: { title: '分屏 YOLO 对比会话', updatedAt: null, usage: { used: 24100, size: 200000, cost: null } },
       agent: {
@@ -446,12 +450,15 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
         systemPrompt: { append: false, override: false },
       },
       connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+      foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: null, idempotencyKey: null } },
+      background: { known: false, items: [] },
+      media: [],
       diagnostics: [], lastTurnReason: 'end_turn', seq: 12,
     }] : []), ...(acpPerf ? ['acp2', 'acp3'].map((id, index) => ({
       id, toolId: index ? 'claude_code' : 'pi', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'normal', interaction: 'acp',
       state: 'running', nativeSessionId: 'native-' + id, resume: 'none', authError: null,
       timeline: [acpTurnMessage(id + '-u', 'user', '后台会话：持续输出。', 'turn-1'), acpTurnMessage('bg-live', 'agent', '后台输出：', 'turn-1')],
-      pending: [], grants: [], terminals: [], omittedTerminalIds: [], plan: [], commands: [],
+      pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [],
       config: { modes: null, options: [], models: null },
       info: { title: '后台会话 ' + (index + 1), updatedAt: null, usage: null },
       agent: {
@@ -461,6 +468,9 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
         systemPrompt: { append: false, override: false },
       },
       connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+      foreground: { state: 'running', stopReason: null, insertion: { state: 'sent', messageId: null, idempotencyKey: null } },
+      background: { known: false, items: [] },
+      media: [],
       diagnostics: [], lastTurnReason: '', seq: 2,
     })) : [])] : null;
     if (acpMode) {
@@ -527,6 +537,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           // in the host's hands so the tray's reading state can be captured.
           if (command === 'acp_read_image' && String(args.path).includes('reading')) return new Promise(() => {});
           if (command === 'acp_read_image') return { name: String(args.path).split(/[\\/]/).pop(), mimeType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', size: 70 };
+          if (command === 'acp_media') return { mimeType: 'image/png', size: 70, dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
           if (command === 'acp_list_files') return { files: ['src/features/sessions/SessionWorkbench.module.css', 'src/features/sessions/AcpConversation.tsx'], truncated: false, source: 'git' };
           if (command === 'acp_native_sessions') return acpMode === 'composer' ? { sessions: [
             { nativeId: 'native-acp-1', title: '工具栏间距改用令牌', updatedAt: '2026-11-27T08:00:00Z', cwd: 'C:\\Projects\\cliora', current: true },

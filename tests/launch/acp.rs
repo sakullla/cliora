@@ -1146,7 +1146,7 @@ fn remote_acp_uses_the_agents_directory_and_rejects_local_file_and_terminal_requ
     assert_eq!(snapshot.directory, remote_dir.display().to_string());
     assert!(list_files(&snapshot.id, "", 10).is_err());
     assert!(read_image(&snapshot.id, "test.png").is_err());
-    assert!(prompt_with(&snapshot.id, "", &[AcpAttachment::File { path: "Cargo.toml".into() }]).is_err());
+    assert!(prompt_with(&snapshot.id, "", &[AcpAttachment::File { path: "Cargo.toml".into() }], None).is_err());
     assert!(crate::terminal_paths::resolve_for_session(&snapshot.id, directory.path(), ".").is_err());
     // Keep the connection open until all three requests have received their response.
     received.recv_timeout(Duration::from_secs(5)).unwrap();

@@ -161,6 +161,9 @@ struct Entry {
     state: AcpTerminal,
     limit: usize,
     tree: Option<Arc<Tree>>,
+    /// Bytes of a display terminal's last chunk that ended mid-character: they
+    /// wait for the next chunk instead of becoming a replacement character.
+    carry: Vec<u8>,
 }
 
 /// Every terminal of one session.
@@ -226,10 +229,89 @@ impl Terminals {
         }
     }
 
+    /// Open (or find) the display record of a terminal the agent owns, for the
+    /// v2 `terminal_update`/`terminal_output_chunk` events. Nothing is executed
+    /// and no process is created here: the record only shows what the agent
+    /// reported. An id that names a terminal this host itself started is left
+    /// alone and reported back as a conflict.
+    pub fn open_display(&mut self, id: &str, command: &str, cwd: &str, subagent: Option<&str>) -> Result<AcpTerminal, ()> {
+        if let Some(entry) = self.get_mut(id) {
+            if !entry.state.agent_owned {
+                return Err(());
+            }
+            if !command.is_empty() {
+                entry.state.command = label(command);
+            }
+            if !cwd.is_empty() {
+                entry.state.cwd = label(cwd);
+            }
+            return Ok(entry.state.clone());
+        }
+        let state = AcpTerminal {
+            terminal_id: id.to_owned(),
+            command: label(command),
+            cwd: label(cwd),
+            output: String::new(),
+            truncated: self.omitted.iter().any(|known| known == id),
+            exit_status: None,
+            released: false,
+            subagent: subagent.map(ToOwned::to_owned),
+            agent_owned: true,
+        };
+        self.omitted.retain(|known| known != id);
+        self.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
+        self.prune();
+        Ok(state)
+    }
+
+    /// Append bytes the agent reported for a display terminal. A chunk may end
+    /// in the middle of a UTF-8 character; that tail waits for the next chunk,
+    /// so no character is ever replaced or split. Returns the text the view can
+    /// append, the UTF-16 code units it must drop from the head, and whether the
+    /// record is now truncated.
+    pub fn display_output(&mut self, id: &str, bytes: &[u8]) -> Option<(String, usize, bool)> {
+        let limit = self.get_mut(id)?.limit;
+        let text = {
+            let entry = self.get_mut(id)?;
+            let mut stream = TextStream::new(None);
+            stream.carry = std::mem::take(&mut entry.carry);
+            let text = stream.push(bytes);
+            entry.carry = std::mem::take(&mut stream.carry);
+            text
+        };
+        let entry = self.get_mut(id)?;
+        let dropped = append_bounded(&mut entry.state.output, &text, limit);
+        if dropped > 0 {
+            entry.state.truncated = true;
+        }
+        Some((text, dropped, entry.state.truncated))
+    }
+
+    /// Record what the agent reported about a display terminal's exit, and
+    /// whether it released it. A second exit report never overwrites the first.
+    pub fn display_exit(&mut self, id: &str, exit: AcpTerminalExit, released: bool) -> Option<AcpTerminal> {
+        let entry = self.get_mut(id)?;
+        if entry.state.exit_status.is_none() {
+            entry.state.exit_status = Some(exit);
+        }
+        entry.state.released |= released;
+        Some(entry.state.clone())
+    }
+
+    /// Release a display terminal the agent finished with, keeping its output
+    /// visible: nothing more will arrive for it.
+    pub fn release_display(&mut self, id: &str) -> Option<AcpTerminal> {
+        let entry = self.get_mut(id)?;
+        if !entry.state.agent_owned || entry.state.released {
+            return None;
+        }
+        entry.state.released = true;
+        Some(entry.state.clone())
+    }
+
     /// The next id of a terminal the host starts, never one an agent-owned
     /// record already uses or a dropped record left behind.
-    fn next_id(&mut self) -> String {
-        loop {
+    fn next_id(&mut self) -> String {        loop {
             self.next += 1;
             let id = format!("term-{}", self.next);
             if !self.entries.iter().any(|entry| entry.state.terminal_id == id) && !self.omitted.contains(&id) {
@@ -716,7 +798,7 @@ impl Session {
                 subagent: subagent.map(ToOwned::to_owned),
                 agent_owned: false,
             };
-            terminals.entries.push_back(Entry { state: state.clone(), limit, tree: Some(Arc::clone(&tree)) });
+            terminals.entries.push_back(Entry { state: state.clone(), limit, tree: Some(Arc::clone(&tree)), carry: Vec::new() });
             terminals.prune();
             // Emitted under the lock: output of this terminal can only follow it.
             self.emit_update(AcpUpdate::Terminal { terminal: state.clone() });
@@ -1002,7 +1084,7 @@ impl Session {
                     subagent: subagent.map(ToOwned::to_owned),
                     agent_owned: true,
                 };
-                terminals.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None });
+                terminals.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
                 self.emit_update(AcpUpdate::Terminal { terminal: state });
                 true
             };
@@ -1116,7 +1198,7 @@ pub(crate) fn omitted_for_tests(prefix: &str, count: usize, named: impl Fn(&str)
             subagent: None,
             agent_owned: true,
         };
-        terminals.entries.push_back(Entry { state, limit: MAX_OUTPUT_BYTES, tree: None });
+        terminals.entries.push_back(Entry { state, limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
         terminals.prune();
     }
     terminals.retain_omitted(named);

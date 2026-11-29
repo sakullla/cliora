@@ -3847,9 +3847,20 @@ pub fn list_acp_sessions() -> Vec<crate::acp::AcpSessionSnapshot> {
 
 /// Submit one turn with its attachments. A file outside the session directory
 /// waits for the user's approval card, so this runs off the main thread.
+/// `idempotencyKey` is set only when the user explicitly retries one submission;
+/// a reconnect never resends a prompt on its own.
 #[tauri::command]
-pub async fn acp_prompt(session_id: String, text: String, attachments: Option<Vec<crate::acp::AcpAttachment>>) -> Result<(), ApiError> {
-    blocking(move || crate::acp::prompt_with(&session_id, &text, &attachments.unwrap_or_default()).map_err(native_error)).await
+pub async fn acp_prompt(
+    session_id: String,
+    text: String,
+    attachments: Option<Vec<crate::acp::AcpAttachment>>,
+    idempotency_key: Option<String>,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        crate::acp::prompt_with(&session_id, &text, &attachments.unwrap_or_default(), idempotency_key.as_deref())
+            .map_err(native_error)
+    })
+    .await
 }
 
 /// Log in with one of the agent's declared methods, then create the session.
@@ -3888,6 +3899,13 @@ pub async fn acp_list_files(session_id: String, query: Option<String>, limit: Op
 #[tauri::command]
 pub async fn acp_read_image(session_id: String, path: String) -> Result<crate::acp::AcpImageFile, ApiError> {
     blocking(move || crate::acp::read_image(&session_id, &path).map_err(native_error)).await
+}
+
+/// The bytes of one media record of a conversation, for a preview that shows
+/// the real picture. Refused with the reason the record could not be kept.
+#[tauri::command]
+pub async fn acp_media(session_id: String, media_id: String) -> Result<crate::acp::AcpMediaBlob, ApiError> {
+    blocking(move || crate::acp::media_blob(&session_id, &media_id).map_err(native_error)).await
 }
 
 /// One page of the agent's own session history for this directory. Refused

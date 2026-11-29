@@ -108,8 +108,17 @@ pub fn session_list(cwd: &str, cursor: Option<&str>) -> Value {
     params
 }
 
-pub fn prompt(native: &str, blocks: &[Value]) -> Value {
-    json!({ "sessionId": native, "prompt": blocks })
+/// `session/prompt`. The answer confirms the message was inserted; it does not
+/// settle the turn (`state_update` does). `idempotencyKey` is sent only when the
+/// user explicitly retried one submission: a reconnect never resends a prompt
+/// on its own, and the key is not a promise that a server dedupes across a new
+/// connection.
+pub fn prompt(native: &str, blocks: &[Value], idempotency_key: Option<&str>) -> Value {
+    let mut params = json!({ "sessionId": native, "prompt": blocks });
+    if let Some(key) = idempotency_key.filter(|key| !key.is_empty()) {
+        params["idempotencyKey"] = Value::String(key.to_owned());
+    }
+    params
 }
 
 pub fn cancel(native: &str) -> Value {

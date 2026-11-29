@@ -34,12 +34,19 @@ use crate::safe_fs::{self, Expect};
 pub const MAX_IMAGES: usize = 8;
 /// The largest image, decoded.
 pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+/// The most recordings one prompt carries.
+pub const MAX_AUDIO: usize = 4;
+/// The largest recording, decoded.
+pub const MAX_AUDIO_BYTES: usize = 10 * 1024 * 1024;
 /// The most files one prompt carries.
 pub const MAX_FILES: usize = 32;
 /// The largest file embedded as text; anything larger is linked.
 pub const MAX_EMBEDDED_BYTES: u64 = 512 * 1024;
 /// Image formats an agent is sent.
 const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/webp"];
+/// Recording formats an agent is sent. Only when it declared the audio
+/// capability: a recording is never sent to an agent that did not ask for one.
+const AUDIO_TYPES: &[&str] = &["audio/wav", "audio/x-wav", "audio/mpeg", "audio/ogg", "audio/webm", "audio/mp4"];
 
 /// One attachment of a prompt, as the view sends it.
 #[derive(Clone, Debug, Deserialize, PartialEq)]
@@ -47,6 +54,9 @@ const IMAGE_TYPES: &[&str] = &["image/png", "image/jpeg", "image/gif", "image/we
 pub enum AcpAttachment {
     /// Image data the user pasted or dropped.
     Image { mime_type: String, data_base64: String },
+    /// A recording the user attached. Sent only to an agent that declared
+    /// accepting audio.
+    Audio { mime_type: String, data_base64: String },
     /// A file: absolute, or relative to the session directory.
     File { path: String },
 }
@@ -113,6 +123,20 @@ pub fn image_header_matches(mime: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// Whether `bytes` look like the recording format `mime` names. A container
+/// header is checked where the format has one; a format without a reliable
+/// header is accepted on its declared type alone.
+pub fn audio_header_matches(mime: &str, bytes: &[u8]) -> bool {
+    match mime {
+        "audio/wav" | "audio/x-wav" => bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE",
+        "audio/ogg" => bytes.starts_with(b"OggS"),
+        "audio/webm" => bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
+        "audio/mp4" => bytes.len() >= 12 && &bytes[4..8] == b"ftyp",
+        "audio/mpeg" => bytes.starts_with(b"ID3") || bytes.first().is_some_and(|byte| *byte == 0xff),
+        _ => false,
+    }
+}
+
 fn too_large() -> String {
     format!("图片超过 {} MiB 上限", MAX_IMAGE_BYTES / (1024 * 1024))
 }
@@ -126,13 +150,17 @@ fn file_uri(path: &Path) -> Result<String, String> {
 }
 
 impl Session {
-    /// Refuse what can be refused before a turn exists: counts, the image
-    /// capability, image formats and sizes, and malformed image data.
+    /// Refuse what can be refused before a turn exists: counts, the image and
+    /// audio capability, formats and sizes, and malformed media data.
     pub(super) fn check_attachments(&self, attachments: &[AcpAttachment]) -> Result<(), String> {
         let images = attachments.iter().filter(|item| matches!(item, AcpAttachment::Image { .. })).count();
-        let files = attachments.len() - images;
+        let recordings = attachments.iter().filter(|item| matches!(item, AcpAttachment::Audio { .. })).count();
+        let files = attachments.len() - images - recordings;
         if images > MAX_IMAGES {
             return Err(format!("一次最多附带 {MAX_IMAGES} 张图片"));
+        }
+        if recordings > MAX_AUDIO {
+            return Err(format!("一次最多附带 {MAX_AUDIO} 段录音"));
         }
         if files > 0 && self.remote() { return Err("远程 ACP 不读取本机路径附件".into()); }
         if files > MAX_FILES {
@@ -140,6 +168,9 @@ impl Session {
         }
         if images > 0 && !guard(&self.agent).prompt_capabilities.image {
             return Err("该 agent 没有声明接受图片，不能附带图片".into());
+        }
+        if recordings > 0 && !guard(&self.agent).prompt_capabilities.audio {
+            return Err("该 agent 没有声明接受音频，不能附带音频".into());
         }
         for attachment in attachments {
             match attachment {
@@ -160,6 +191,26 @@ impl Session {
                     }
                     if bytes.len() > MAX_IMAGE_BYTES {
                         return Err(format!("图片超过 {} MiB 上限", MAX_IMAGE_BYTES / (1024 * 1024)));
+                    }
+                }
+                AcpAttachment::Audio { mime_type, data_base64 } => {
+                    if !AUDIO_TYPES.contains(&mime_type.as_str()) {
+                        return Err("只支持 WAV、MP3、OGG、WebM 或 MP4 音频".into());
+                    }
+                    if data_base64.len() / 4 * 3 > MAX_AUDIO_BYTES + 3 {
+                        return Err(format!("音频超过 {} MiB 上限", MAX_AUDIO_BYTES / (1024 * 1024)));
+                    }
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(data_base64.as_bytes())
+                        .map_err(|_| "音频数据无效".to_string())?;
+                    if bytes.is_empty() {
+                        return Err("音频数据为空".into());
+                    }
+                    if bytes.len() > MAX_AUDIO_BYTES {
+                        return Err(format!("音频超过 {} MiB 上限", MAX_AUDIO_BYTES / (1024 * 1024)));
+                    }
+                    if !audio_header_matches(mime_type, &bytes) {
+                        return Err("音频内容与声明的格式不符".into());
                     }
                 }
                 AcpAttachment::File { path } => {
@@ -190,6 +241,12 @@ impl Session {
                 AcpAttachment::Image { mime_type, data_base64 } => {
                     blocks.push(json!({ "type": "image", "mimeType": mime_type, "data": data_base64 }));
                     labels.push(AcpAttachmentLabel { kind: "image", name: mime_type.clone(), delivery: None });
+                }
+                AcpAttachment::Audio { mime_type, data_base64 } => {
+                    // Only reached when the agent declared audio: the check ran
+                    // before the turn existed.
+                    blocks.push(json!({ "type": "audio", "mimeType": mime_type, "data": data_base64 }));
+                    labels.push(AcpAttachmentLabel { kind: "audio", name: mime_type.clone(), delivery: None });
                 }
                 AcpAttachment::File { path } => {
                     let (block, label) = self.file_block(path, embed)?;

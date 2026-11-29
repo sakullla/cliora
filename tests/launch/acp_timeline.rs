@@ -42,6 +42,8 @@ fn kinds(snapshot: &AcpSessionSnapshot) -> Vec<String> {
             AcpTimelineItem::Subagent(child) => format!("subagent:{}", child.session_id),
             AcpTimelineItem::Access(access) => format!("access:{}", access.access_kind),
             AcpTimelineItem::Elicitation(form) => format!("elicitation:{}", form.decision),
+            AcpTimelineItem::Plan(plan) => format!("plan:{}", plan.plan_id),
+            AcpTimelineItem::Compaction(compaction) => format!("compaction:{}", compaction.status),
         })
         .collect()
 }
@@ -59,6 +61,7 @@ fn event_kind(event: &AcpEvent) -> &'static str {
         AcpUpdate::Pending { .. } => "pending",
         AcpUpdate::Terminal { .. } => "terminal",
         AcpUpdate::TerminalOutput { .. } => "terminalOutput",
+        AcpUpdate::Media { .. } => "media",
     }
 }
 
@@ -212,6 +215,10 @@ fn tool_content_keeps_kind_locations_input_diff_terminal_and_image() {
             old_text: Some("fn main() {}".into()),
             new_text: "fn main() { run(); }".into(),
             truncated: false,
+            change: "modify",
+            old_path: None,
+            is_binary: false,
+            partial: false,
         }
     );
     match &edit.content[2] {
@@ -223,7 +230,7 @@ fn tool_content_keeps_kind_locations_input_diff_terminal_and_image() {
         other => panic!("expected a diff, got {other:?}"),
     }
     assert_eq!(edit.content[3], AcpToolContent::Terminal { terminal_id: "term-7".into() });
-    assert_eq!(edit.content[4], AcpToolContent::Image { mime_type: "image/png".into() });
+    assert_eq!(edit.content[4], AcpToolContent::Image { mime_type: "image/png".into(), media_id: None });
     assert_eq!(edit.content[5], AcpToolContent::Text { text: "资源文本".into(), truncated: false });
     let serialized = serde_json::to_string(&current).unwrap();
     assert!(!serialized.contains("iVBORw0KGgo="), "图片只保留占位，不保留数据");

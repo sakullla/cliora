@@ -19,24 +19,33 @@ export type AcpMessage = {
   subagent: string | null;
   /** What the user attached to a prompt, as labels only; absent when nothing was attached. */
   attachments?: AcpAttachmentLabel[];
+  /** The session that sent a session-to-session message, as the protocol named it.
+   *  Never inferred from a shared message id. */
+  sender?: string | null;
+  /** The session a session-to-session message was addressed to. */
+  recipient?: string | null;
 };
 
-/** One attachment of a user prompt as the timeline shows it. Image data and file
- *  contents never enter the snapshot. */
+/** One attachment of a user prompt as the timeline shows it. Image and audio data
+ *  and file contents never enter the snapshot. */
 export type AcpAttachmentLabel = {
-  type: 'image' | 'file';
-  /** A file's path relative to the session directory (or as given), or an image's media type. */
+  type: 'image' | 'audio' | 'file';
+  /** A file's path relative to the session directory (or as given), or an image's
+   *  or recording's media type. */
   name: string;
-  /** How a file reached the agent: its text embedded, or a link; null for an image. */
+  /** How a file reached the agent: its text embedded, or a link; null for an image
+   *  or a recording. */
   delivery: 'embedded' | 'link' | null;
 };
 
 /** One attachment sent with acp_prompt. An image is accepted only when the agent
- *  declared promptCapabilities.image (at most 8, 5 MiB each, PNG/JPEG/GIF/WebP); a
- *  file is absolute or relative to the session directory, and one outside it waits
+ *  declared promptCapabilities.image (at most 8, 5 MiB each, PNG/JPEG/GIF/WebP), a
+ *  recording only when it declared promptCapabilities.audio (at most 4, 10 MiB each);
+ *  a file is absolute or relative to the session directory, and one outside it waits
  *  for an approval card. */
 export type AcpAttachment =
   | { type: 'image'; mimeType: string; dataBase64: string }
+  | { type: 'audio'; mimeType: string; dataBase64: string }
   | { type: 'file'; path: string };
 
 /** One field of an elicitation form: the restricted JSON Schema primitives. */
@@ -85,13 +94,19 @@ export type AcpElicitation = {
   subagent: string | null;
 };
 
-/** One piece of tool output, as the protocol typed it. An image keeps only its type. */
+/** One piece of tool output, as the protocol typed it. Bytes of an image or audio
+ *  block live in the conversation's media records, named by `mediaId`. */
 export type AcpToolContent =
   | { type: 'text'; text: string; truncated: boolean }
-  | { type: 'diff'; path: string; oldText: string | null; newText: string; truncated: boolean }
+  | { type: 'diff'; path: string; oldText: string | null; newText: string; truncated: boolean; change: AcpDiffChange; oldPath: string | null; isBinary: boolean; partial: boolean }
   | { type: 'terminal'; terminalId: string }
-  | { type: 'image'; mimeType: string }
+  | { type: 'image'; mimeType: string; mediaId: string | null }
+  | { type: 'audio'; mimeType: string; mediaId: string | null }
   | { type: 'session'; sessionId: string };
+
+/** What a diff did: an added empty file is 'add' with an empty newText, which a
+ *  deletion ('delete', no text to show) never looks like. */
+export type AcpDiffChange = 'add' | 'modify' | 'delete' | 'rename' | 'copy' | 'binary' | 'patch';
 
 export type AcpToolLocation = {
   path: string;
@@ -116,14 +131,15 @@ export type AcpPermissionRequest = {
 
 export type AcpToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'switch_mode' | 'other';
 
-/** One tool call, merged in place by its call id within its session. */
+/** One tool call, merged in place by its call id within its session. A paused or
+ *  cancelled call is settled: only its own status ends it, never the turn's. */
 export type AcpToolCall = {
   id: string;
   callId: string;
   title: string;
   /** Named apart from the timeline item's own `kind` tag. */
   toolKind: AcpToolKind;
-  status: 'pending' | 'in_progress' | 'completed' | 'failed';
+  status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'paused' | 'cancelled';
   content: AcpToolContent[];
   locations: AcpToolLocation[];
   /** A bounded JSON summary of the tool input. */
@@ -133,13 +149,17 @@ export type AcpToolCall = {
   permission: AcpPermissionRequest | null;
 };
 
-/** A host notice. `code` is stable ('trimmed' marks dropped history); empty for free text. */
+/** A notice in the conversation. `code` is stable ('trimmed' marks dropped
+ *  history); empty for free text. `source` keeps the agent's own announcements
+ *  apart from what this host reports. */
 export type AcpNotice = {
   id: string;
   level: 'info' | 'warning' | 'error';
   code: string;
   text: string;
   turnId: string;
+  source: 'agent' | 'host';
+  subagent: string | null;
 };
 
 export type AcpTurnReason = 'end_turn' | 'limit' | 'refusal' | 'cancelled' | 'disconnected' | 'failed' | 'unknown';
@@ -151,7 +171,8 @@ export type AcpTurnEnd = {
   reason: AcpTurnReason;
 };
 
-/** A child session the agent announced. */
+/** A child session the agent announced. The first announcement fixes its owner;
+ *  a later update patches the fields it names and can never move it. */
 export type AcpSubagent = {
   id: string;
   sessionId: string;
@@ -161,7 +182,48 @@ export type AcpSubagent = {
   state: string | null;
   stopReason: string | null;
   summary: string;
+  /** The directory the child works in, as the agent reported it. */
+  cwd: string | null;
+  /** Extra directories; an empty array is an explicit empty list, null was never reported. */
+  additionalDirectories: string[] | null;
+  /** Capability names the child published (cancel and the like). */
+  capabilities: string[];
+  /** The child's own plan, as far as it reported one. */
+  plan: AcpPlanEntry[];
+  /** The child's own configuration, which never replaces the parent's. */
+  config: AcpConfigOption[];
+  /** The child's own usage, as far as it reported one. */
+  usage: AcpUsage | null;
   turnId: string;
+};
+
+/** One plan, keyed by its planId inside its session. Its place is fixed when it
+ *  first appears; an update replaces its entries there, a removal takes it away. */
+export type AcpPlanItem = {
+  id: string;
+  /** The protocol's plan id; empty for a v1 plan, which has none. */
+  planId: string;
+  entries: AcpPlanEntry[];
+  /** A Markdown rendering, when the agent sent one. */
+  markdown: string | null;
+  turnId: string;
+  subagent: string | null;
+};
+
+/** One context compaction. Progress and summary chunks merge in place by
+ *  compactionId, so a chunked summary keeps one timeline place. */
+export type AcpCompaction = {
+  id: string;
+  compactionId: string;
+  /** running, completed, failed, cancelled or unknown. */
+  status: 'running' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+  /** The summary text as far as it has arrived. */
+  summary: string;
+  truncated: boolean;
+  /** What the agent said it compacted, when it said. */
+  progress: number | null;
+  turnId: string;
+  subagent: string | null;
 };
 
 /** What an out-of-directory access does. */
@@ -213,7 +275,35 @@ export type AcpTimelineItem =
   | ({ kind: 'turn' } & AcpTurnEnd)
   | ({ kind: 'subagent' } & AcpSubagent)
   | ({ kind: 'access' } & AcpAccess)
-  | ({ kind: 'elicitation' } & AcpElicitation);
+  | ({ kind: 'elicitation' } & AcpElicitation)
+  | ({ kind: 'plan' } & AcpPlanItem)
+  | ({ kind: 'compaction' } & AcpCompaction);
+
+/** One piece of media the conversation holds. The bytes are read by id (acp_media),
+ *  never carried in a snapshot or an event. */
+export type AcpMediaRecord = {
+  id: string;
+  kind: 'image' | 'audio' | 'file';
+  mimeType: string;
+  size: number;
+  /** The message it arrived with, once the host knows which one it is. */
+  messageId: string | null;
+  /** The tool call that returned it, when a tool did. */
+  toolCallId: string | null;
+  /** user (attached here), inbound (sent by the agent) or tool. */
+  source: 'user' | 'inbound' | 'tool';
+  /** The bytes are held and can be read by id. */
+  available: boolean;
+  /** Why they are not: oversize, unsupported, undecodable, empty or not-reported. */
+  reason: 'oversize' | 'unsupported' | 'undecodable' | 'empty' | 'not-reported' | null;
+};
+
+/** The bytes of one media record, for a preview. */
+export type AcpMediaBlob = {
+  mimeType: string;
+  size: number;
+  dataBase64: string;
+};
 
 /** How a terminal's command ended. */
 export type AcpTerminalExit = {
@@ -399,6 +489,41 @@ export type AcpConnectionDescriptor = {
 /** 'auth_required' waits for the user to log in with one of agent.authMethods. */
 export type AcpSessionState = 'starting' | 'auth_required' | 'ready' | 'running' | 'stopping' | 'waiting_permission' | 'closed' | 'failed';
 
+/** How far a submitted prompt got, and what the agent confirmed about it.
+ *  'sent' was written but never confirmed; 'unknown' means the connection was
+ *  lost first — never a success. */
+export type AcpInsertion = {
+  state: 'none' | 'sent' | 'confirmed' | 'failed' | 'unknown';
+  /** The timeline message id the prompt was confirmed as. */
+  messageId: string | null;
+  /** The key this submission carried, when the user explicitly retried one. */
+  idempotencyKey: string | null;
+};
+
+/** The v2 foreground lifecycle, as the agent reported it. In v1 it stays
+ *  'unknown': v1 has no separate signal. */
+export type AcpForeground = {
+  state: 'unknown' | 'running' | 'requires_action' | 'idle';
+  stopReason: string | null;
+  insertion: AcpInsertion;
+};
+
+/** One unit of background work the agent listed. */
+export type AcpBackgroundItem = {
+  kind: 'tool' | 'terminal' | 'session' | 'other';
+  id: string;
+  title: string;
+  state: string;
+  session: string | null;
+};
+
+/** The agent's background work. `known: false` means it never reported a list —
+ *  which is not the same as an empty list. */
+export type AcpBackground = {
+  known: boolean;
+  items: AcpBackgroundItem[];
+};
+
 /** Full state of one conversation, for a view that mounts later. */
 export type AcpSessionSnapshot = {
   id: string;
@@ -429,6 +554,9 @@ export type AcpSessionSnapshot = {
   /** Ids of terminal records the host dropped past its retention bound while a
    *  tool call still names them: their output was omitted, not empty. */
   omittedTerminalIds: string[];
+  /** Every plan, in the order each first appeared. */
+  plans: AcpPlanItem[];
+  /** The entries of the newest plan; empty when the agent has none. */
   plan: AcpPlanEntry[];
   commands: AcpAvailableCommand[];
   config: AcpSessionConfig;
@@ -436,6 +564,13 @@ export type AcpSessionSnapshot = {
   agent: AcpAgentDescriptor;
   /** Which protocol version this connection negotiated, why, and its limits. */
   connection: AcpConnectionDescriptor;
+  /** What the agent said about its own foreground turn, and whether the last
+   *  prompt was confirmed as inserted. Independent of the local state. */
+  foreground: AcpForeground;
+  /** The agent's background work, keeping "not reported" apart from "none". */
+  background: AcpBackground;
+  /** Media this conversation holds, by id. Bounded; carries no bytes. */
+  media: AcpMediaRecord[];
   /** Bounded, redacted standard-error lines; never a protocol body. */
   diagnostics: string[];
   /** The reason the last turn ended. Empty means no turn has ended yet; 'unknown'
@@ -456,6 +591,7 @@ export type AcpUpdate =
   | { kind: 'info'; info: AcpSessionInfo }
   | { kind: 'pending'; pending: string[] }
   | { kind: 'terminal'; terminal: AcpTerminal }
+  | { kind: 'media'; record: AcpMediaRecord }
   | { kind: 'terminalOutput'; terminalId: string; text: string; dropped: number; truncated: boolean; exitStatus: AcpTerminalExit | null; released: boolean };
 
 export type AcpEvent = { sessionId: string; seq: number } & AcpUpdate;
