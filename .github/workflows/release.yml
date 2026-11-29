@@ -209,6 +209,38 @@ jobs:
           uploadUpdaterJson: false
           args: ${{ matrix.args }}
 
+      - name: Verify desktop bundle excludes remote agent (Linux/Windows)
+        if: matrix.platform != 'macos'
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          node -e "import('./scripts/pack-remote-agent.mjs').then((m) => m.assertDesktopConfigExcludesRemoteAgent())"
+          bundle_root="src-tauri/target/$TARGET/release/bundle"
+          if find "$bundle_root" -iname '*remote-agent*' | grep -q .; then
+            echo "::error::Desktop bundle must not embed cliora-remote-agent binaries"
+            find "$bundle_root" -iname '*remote-agent*'
+            exit 1
+          fi
+          if [ "$PLATFORM" = "linux" ]; then
+            for deb in "$bundle_root"/deb/*.deb; do
+              test -f "$deb"
+              if dpkg-deb -c "$deb" | grep -iq 'remote-agent'; then
+                echo "::error::Linux .deb package must not embed cliora-remote-agent"
+                dpkg-deb -c "$deb" | grep -i 'remote-agent'
+                exit 1
+              fi
+            done
+          elif [ "$PLATFORM" = "windows" ]; then
+            if find "src-tauri/target/$TARGET/release" -maxdepth 2 -iname '*remote-agent*' | grep -q .; then
+              echo "::error::Windows release directory must not embed cliora-remote-agent"
+              find "src-tauri/target/$TARGET/release" -maxdepth 2 -iname '*remote-agent*'
+              exit 1
+            fi
+          fi
+
       - name: Build and sign macOS disk image
         if: matrix.platform == 'macos'
         env:
@@ -299,6 +331,12 @@ jobs:
           fi
           grep -F -x -q "Authority=${APPLE_SIGNING_IDENTITY}" <<< "$signature"
           codesign --verify --deep --strict --verbose=2 "$app"
+          node -e "import('./scripts/pack-remote-agent.mjs').then((m) => m.assertDesktopConfigExcludesRemoteAgent())"
+          if find "$app" -iname '*remote-agent*' | grep -q .; then
+            echo "::error::macOS Cliora.app must not embed cliora-remote-agent binaries"
+            find "$app" -iname '*remote-agent*'
+            exit 1
+          fi
           hdiutil detach "$mount"
 
       - name: Upload verified macOS disk image
@@ -315,21 +353,278 @@ jobs:
           updater_tgz="src-tauri/target/$TARGET/release/bundle/macos/Cliora_${version}_${arch}.app.tar.gz"
           gh release upload "$RELEASE_TAG" "$dmg" "$updater_tgz" "$updater_tgz.sig" --clobber
 
+  build-remote-agents:
+    name: Build and sign remote agent (${{ matrix.target }})
+    needs: [gate, prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            platform: linux
+            target: x86_64-unknown-linux-musl
+            arch: x86_64
+            builder: musl-gcc
+            binary: cliora-remote-agent
+            archive-ext: tar.gz
+          - os: ubuntu-22.04
+            platform: linux
+            target: aarch64-unknown-linux-musl
+            arch: aarch64
+            builder: zigbuild
+            binary: cliora-remote-agent
+            archive-ext: tar.gz
+          - os: macos-latest
+            platform: macos
+            target: aarch64-apple-darwin
+            arch: arm64
+            builder: cargo
+            binary: cliora-remote-agent
+            archive-ext: tar.gz
+          - os: macos-latest
+            platform: macos
+            target: x86_64-apple-darwin
+            arch: x86_64
+            builder: cargo
+            binary: cliora-remote-agent
+            archive-ext: tar.gz
+          - os: windows-latest
+            platform: windows
+            target: x86_64-pc-windows-msvc
+            arch: x86_64
+            builder: cargo
+            binary: cliora-remote-agent.exe
+            archive-ext: zip
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: remote-agent-v1-${{ matrix.target }}
+          workspaces: remote-agent -> target
+          cache-bin: false
+          save-if: false
+
+      - name: Install musl-tools (Linux x86_64)
+        if: matrix.builder == 'musl-gcc'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          bash .github/scripts/install-linux-deps.sh --configure-only
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Install zig and cargo-zigbuild (Linux aarch64)
+        if: matrix.builder == 'zigbuild'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: zig,cargo-zigbuild
+
+      - name: Install Node dependencies for Tauri signer
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Require stable macOS signing certificate
+        if: matrix.platform == 'macos'
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          test -n "${APPLE_CERTIFICATE}"
+          test -n "${APPLE_CERTIFICATE_PASSWORD}"
+          test -n "${APPLE_SIGNING_IDENTITY}"
+
+      - name: Build remote agent (Linux x86_64 static musl)
+        if: matrix.builder == 'musl-gcc'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          export CC_x86_64_unknown_linux_musl=musl-gcc
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+          export RUSTFLAGS="-D warnings -C target-feature=+crt-static"
+          cargo build --manifest-path remote-agent/Cargo.toml --release --locked --target "$TARGET"
+          bin="remote-agent/target/$TARGET/release/$BINARY"
+          test -f "$bin"
+          file_info="$(file -b "$bin")"
+          echo "$file_info"
+          grep -Eq 'ELF 64-bit.*x86-64' <<< "$file_info"
+          if readelf -d "$bin" 2>/dev/null | grep -q '(NEEDED)'; then
+            echo "::error::Linux x86_64 remote agent must be statically linked without dynamic dependencies"
+            readelf -d "$bin"
+            exit 1
+          fi
+
+      - name: Build remote agent (Linux aarch64 static musl)
+        if: matrix.builder == 'zigbuild'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="-D warnings -C target-feature=+crt-static"
+          cargo zigbuild --manifest-path remote-agent/Cargo.toml --release --locked --target "$TARGET"
+          bin="remote-agent/target/$TARGET/release/$BINARY"
+          test -f "$bin"
+          file_info="$(file -b "$bin")"
+          echo "$file_info"
+          grep -Eq 'ELF 64-bit.*ARM aarch64' <<< "$file_info"
+          if readelf -d "$bin" 2>/dev/null | grep -q '(NEEDED)'; then
+            echo "::error::Linux aarch64 remote agent must be statically linked without dynamic dependencies"
+            readelf -d "$bin"
+            exit 1
+          fi
+
+      - name: Build and codesign remote agent (macOS)
+        if: matrix.platform == 'macos'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          TARGET: ${{ matrix.target }}
+          ARCH: ${{ matrix.arch }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          export MACOSX_DEPLOYMENT_TARGET="11.0"
+          cargo build --manifest-path remote-agent/Cargo.toml --release --locked --target "$TARGET"
+          bin="remote-agent/target/$TARGET/release/$BINARY"
+          test -f "$bin"
+          lipo -archs "$bin" | grep -F -x -q "$ARCH"
+          keychain="$RUNNER_TEMP/cliora-agent.keychain-db"
+          cleanup() {
+            rm -f "$RUNNER_TEMP/cliora-agent.p12"
+            security delete-keychain "$keychain" >/dev/null 2>&1 || true
+          }
+          trap cleanup EXIT
+          keychain_password="$(openssl rand -hex 16)"
+          security create-keychain -p "$keychain_password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$keychain_password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          security default-keychain -s "$keychain"
+          base64 --decode > "$RUNNER_TEMP/cliora-agent.p12" <<< "${APPLE_CERTIFICATE}"
+          security import "$RUNNER_TEMP/cliora-agent.p12" -k "$keychain" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign -T /usr/bin/security
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$keychain"
+          codesign --force --options runtime --keychain "$keychain" --sign "$APPLE_SIGNING_IDENTITY" "$bin"
+          signature=$(codesign --display --verbose=4 "$bin" 2>&1)
+          echo "$signature"
+          if grep -q '^Signature=adhoc$' <<< "$signature"; then
+            echo "::error::remote agent binary is ad-hoc; expected ${APPLE_SIGNING_IDENTITY}" >&2
+            exit 1
+          fi
+          grep -F -x -q "Authority=${APPLE_SIGNING_IDENTITY}" <<< "$signature"
+          codesign --verify --strict --verbose=2 "$bin"
+
+      - name: Build remote agent (Windows)
+        if: matrix.platform == 'windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          cargo build --manifest-path remote-agent/Cargo.toml --release --locked --target "$TARGET"
+          test -f "remote-agent/target/$TARGET/release/$BINARY"
+
+      - name: Pack, minisign, and verify remote agent archive
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary }}
+        run: |
+          set -euo pipefail
+          test -n "${TAURI_SIGNING_PRIVATE_KEY}"
+          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          out_dir="$RUNNER_TEMP/remote-agent-dist"
+          node scripts/pack-remote-agent.mjs pack \
+            --target "$TARGET" \
+            --binary "remote-agent/target/$TARGET/release/$BINARY" \
+            --version "$version" \
+            --tag "$RELEASE_TAG" \
+            --check-cargo-version \
+            --out-dir "$out_dir"
+
+      - name: Upload remote agent archive to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          ARCHIVE_EXT: ${{ matrix.archive-ext }}
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
+          archive="$RUNNER_TEMP/remote-agent-dist/cliora-remote-agent_${version}_${TARGET}.${ARCHIVE_EXT}"
+          test -f "$archive"
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" "$archive" --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
   verify-release:
     name: Verify and publish release
-    needs: [gate, prepare, release]
+    needs: [gate, prepare, release, build-remote-agents]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
 
     steps:
-      - name: Require all platform installers
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Node dependencies for release verification
+        run: npm ci --prefer-offline --no-audit --no-fund
+
+      - name: Require all platform installers and remote agent archives
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.prepare.outputs.release-id }}
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
           RELEASE_JSON=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}")
           IS_DRAFT=$(jq -r '.draft' <<< "$RELEASE_JSON")
           if [ "$IS_DRAFT" != "true" ]; then
@@ -340,20 +635,59 @@ jobs:
           ASSETS=$(jq -r '.assets[].name' <<< "$RELEASE_JSON")
           echo "$ASSETS"
 
-          for PATTERN in '\.exe$' '\.dmg$' '\.deb$' '\.AppImage$'; do
-            if ! grep -Eq "$PATTERN" <<< "$ASSETS"; then
-              echo "::error::Release ${GITHUB_REF_NAME} is missing an asset matching ${PATTERN}"
-              exit 1
-            fi
-          done
+          printf '%s\n' "$ASSETS" | node scripts/pack-remote-agent.mjs check-assets --version "$version"
 
-          # 应用内更新依赖各平台更新包及签名；缺失时发布出去会导致客户端检查更新失败。
-          for PATTERN in '_x64-setup\.exe\.sig$' '_amd64\.AppImage\.sig$' '_aarch64\.app\.tar\.gz$' '_aarch64\.app\.tar\.gz\.sig$'; do
-            if ! grep -Eq "$PATTERN" <<< "$ASSETS"; then
-              echo "::error::Release ${GITHUB_REF_NAME} is missing an updater artifact matching ${PATTERN}; check TAURI_SIGNING_PRIVATE_KEY secrets"
-              exit 1
-            fi
-          done
+      - name: Verify desktop packages exclude remote agent
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          repo=(-R "$GITHUB_REPOSITORY")
+          version="${GITHUB_REF_NAME#v}"
+          work="$RUNNER_TEMP/bundle-verify"
+          mkdir -p "$work"
+          gh release download "$GITHUB_REF_NAME" "${repo[@]}" \
+            --pattern "Cliora_${version}_amd64.deb" \
+            --pattern "Cliora_${version}_aarch64.app.tar.gz" \
+            --dir "$work" --clobber
+          if dpkg-deb -c "$work/Cliora_${version}_amd64.deb" | grep -iq 'remote-agent'; then
+            echo "::error::Uploaded Linux .deb embeds remote agent"
+            exit 1
+          fi
+          if tar -tzf "$work/Cliora_${version}_aarch64.app.tar.gz" | grep -iq 'remote-agent'; then
+            echo "::error::Uploaded macOS .app.tar.gz embeds remote agent"
+            exit 1
+          fi
+
+      - name: Verify remote agent archives and upload signed manifest
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "${TAURI_SIGNING_PRIVATE_KEY}"
+          repo=(-R "$GITHUB_REPOSITORY")
+          version="${GITHUB_REF_NAME#v}"
+          work="$RUNNER_TEMP/remote-agent-manifest"
+          mkdir -p "$work"
+          gh release download "$GITHUB_REF_NAME" "${repo[@]}" --pattern "cliora-remote-agent_${version}_*" --dir "$work" --clobber
+
+          manifest="$work/cliora-remote-agent-manifest.json"
+          sig="$work/cliora-remote-agent-manifest.json.minisig"
+          node scripts/pack-remote-agent.mjs manifest \
+            --dir "$work" \
+            --version "$version" \
+            --tag "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --out "$manifest"
+          node scripts/pack-remote-agent.mjs verify-manifest \
+            --manifest "$manifest" \
+            --signature "$sig" \
+            --version "$version"
+          gh release upload "$GITHUB_REF_NAME" "${repo[@]}" "$manifest" "$sig" --clobber
 
       - name: Generate and upload updater manifest
         shell: bash
@@ -361,12 +695,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          # 本 job 不 checkout 仓库，gh 必须显式指定 -R。
           repo=(-R "$GITHUB_REPOSITORY")
           version="${GITHUB_REF_NAME#v}"
           work="$RUNNER_TEMP/updater-manifest"
           mkdir -p "$work"
+          # 远端 Agent 清单使用 .minisig 后缀，确保此处 *.sig 仅收集桌面更新器签名。
           gh release download "$GITHUB_REF_NAME" "${repo[@]}" --pattern "*.sig" --dir "$work" --clobber
+          if find "$work" -iname '*remote-agent*' | grep -q .; then
+            echo "::error::Remote agent signature leaked into desktop updater *.sig glob"
+            find "$work" -iname '*remote-agent*'
+            exit 1
+          fi
 
           win_sig="$work/Cliora_${version}_x64-setup.exe.sig"
           linux_sig="$work/Cliora_${version}_amd64.AppImage.sig"
@@ -406,6 +745,18 @@ jobs:
               }
             }' > "$work/latest.json"
           gh release upload "$GITHUB_REF_NAME" "${repo[@]}" "$work/latest.json" --clobber
+
+      - name: Verify final release asset completeness
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.prepare.outputs.release-id }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          ASSETS=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.assets[].name')
+          printf '%s\n' "$ASSETS" | node scripts/pack-remote-agent.mjs check-assets --version "$version" --require-manifest
+          grep -F -x -q "latest.json" <<< "$ASSETS"
 
       - name: Publish verified release
         uses: actions/github-script@v9
