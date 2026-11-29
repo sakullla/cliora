@@ -19,6 +19,7 @@ import brandIcon from '../../../src-tauri/icons/128x128@2x.png';
 import { setLanguage, supportedLanguages, type AppLanguage } from '../../i18n';
 import type { Theme } from '../../types/domain';
 import { RemoteHosts } from './RemoteHosts';
+import { AcpEndpoints } from './AcpEndpoints';
 import styles from './GeneralSettings.module.css';
 
 type ToolItem = { id: string; name: string };
@@ -221,7 +222,9 @@ export function RemoteSshSettings({ enabled, busy, onChange, showHosts = true, s
     </div>}
     {enabled && !showHosts && <div className="setting-row"><span><strong>{t('settings.remoteSsh.manageHosts')}</strong><small>{t('settings.remoteSsh.manageHostsHint')}</small></span><Button icon={<Icon name="server" size={14} />} onClick={onOpenHosts}>{t('settings.remoteSsh.openHosts')}</Button></div>}
   </section>;
-  return showHosts ? <div className={styles.stack}>{toggle}{enabled && <RemoteHosts />}</div> : toggle;
+  // Endpoints are their own transport, not an SSH host: the section stays
+  // available whether or not remote SSH is enabled.
+  return showHosts ? <div className={styles.stack}>{toggle}{enabled && <RemoteHosts />}<AcpEndpoints /></div> : toggle;
 }
 
 /** Settings → General (appearance, updates, tray, help) or Settings → CLI tools, by `pane`. */

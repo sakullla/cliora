@@ -4,7 +4,7 @@ import { GuideDialog } from '../../../components/GuideDialog';
 import { Icon } from '../../../components/Icon';
 import { Button } from '../../../components/ui';
 import { writeClipboard } from '../../../lib/clipboard';
-import type { AcpSessionSnapshot } from '../../../types/acp';
+import type { AcpSessionSnapshot, AcpTransportStatus } from '../../../types/acp';
 import styles from './acpComposer.module.css';
 
 /** The agent's own name and version as it reported them, if it did. */
@@ -15,17 +15,43 @@ export function agentIdentity(snapshot: AcpSessionSnapshot): string {
   return [name, version].filter(Boolean).join(' ');
 }
 
+/** How this conversation is carried: the transport, its host, its authentication
+ *  and the error that stopped it. A certificate problem is named, never described
+ *  as a connection this host could have made without checking it. */
+export function transportLine(t: (key: string, options?: Record<string, unknown>) => string, transport: AcpTransportStatus): string {
+  const parts = [
+    t(`sessions.acpTransportKind_${transport.kind}`),
+    transport.host ?? t(`sessions.acpTransportTarget_${transport.target}`),
+    t(`sessions.acpTransportAuth_${transport.auth}`),
+    t('sessions.acpTransportGeneration', { generation: transport.generation }),
+  ];
+  return parts.join(' · ');
+}
+
+export function transportFailure(t: (key: string, options?: Record<string, unknown>) => string, transport: AcpTransportStatus): string {
+  const error = transport.error;
+  if (!error) return '';
+  const certificate = error.certificate
+    ? ` ${t(`sessions.acpTransportCertificate_${error.certificate}`)}`
+    : '';
+  return `${error.message}${certificate}`;
+}
+
 /**
  * The conversation's diagnostics (the agent's error output and protocol warnings, as
  * the host redacted them) with the agent's name and version, opened from the pane
  * menu while the conversation runs. They stay out of the conversation itself; the
  * copy is exactly the text shown. Closing returns focus where it came from.
  */
-export function AcpDiagnosticsDialog({ open, snapshot, toolName, onClose }: {
+export function AcpDiagnosticsDialog({ open, snapshot, toolName, onClose, onReconnect, onResumeHistory }: {
   open: boolean;
   snapshot: AcpSessionSnapshot;
   toolName: string;
   onClose: () => void;
+  /** Open a new connection generation for an endpoint conversation. */
+  onReconnect?: () => void;
+  /** Ask the agent to continue this conversation on the new connection. */
+  onResumeHistory?: () => void;
 }) {
   const { t } = useTranslation();
   const [result, setResult] = useState<'' | 'copied' | 'failed'>('');
@@ -61,6 +87,32 @@ export function AcpDiagnosticsDialog({ open, snapshot, toolName, onClose }: {
         {!!connection?.limits.length && <span className={styles.diagnosticsAgent} data-acp-limits="">
           {connection.limits.map((limit) => t(`sessions.acpLimit_${limit}`)).join(' · ')}
         </span>}
+        {/* How this connection is carried, and the one failure that stopped it.
+            An endpoint can open a new generation; a stdio or SSH process cannot. */}
+        {snapshot.transport && <span className={styles.diagnosticsAgent} data-acp-transport={snapshot.transport.phase}>
+          <Icon name="server" size={13} />
+          {transportLine(t, snapshot.transport)}
+        </span>}
+        {snapshot.transport?.error && <span className={styles.diagnosticsAgent} data-acp-transport-error={snapshot.transport.error.code}>
+          {transportFailure(t, snapshot.transport)}
+        </span>}
+        {snapshot.transport?.target === 'endpoint' && onReconnect && snapshot.transport.phase !== 'ready' && <Button
+          size="sm"
+          variant="secondary"
+          data-acp-reconnect=""
+          onClick={onReconnect}
+          icon={<Icon name="refresh" size={13} />}
+        >{t('sessions.acpReconnect')}</Button>}
+        {/* Continuing the conversation is its own, explicit action: only it asks
+            the agent to replay history, and only after a new connection exists. */}
+        {snapshot.transport?.target === 'endpoint' && onResumeHistory && snapshot.transport.phase === 'ready'
+          && !!snapshot.nativeSessionId && snapshot.state !== 'running' && snapshot.state !== 'stopping' && <Button
+          size="sm"
+          variant="secondary"
+          data-acp-resume-history=""
+          onClick={onResumeHistory}
+          icon={<Icon name="clock" size={13} />}
+        >{t('sessions.acpResumeHistory')}</Button>}
         <Button size="sm" variant="secondary" data-copy-result={result || undefined} disabled={!text} onClick={() => {
           // The clipboard call runs first, inside the click (see writeClipboard).
           void writeClipboard(text).then((ok) => {

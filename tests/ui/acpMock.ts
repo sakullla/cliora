@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import type { AcpNativeSession, AcpSessionSnapshot } from '../../src/types/acp';
+import type { AcpEndpointSettings, AcpEndpointSummary, EndpointTest, AcpNativeSession, AcpSessionSnapshot } from '../../src/types/acp';
 
 /**
  * Synthetic native IPC for the ACP conversation surface. Nothing here spawns a CLI,
@@ -48,6 +48,12 @@ type Config = {
   mediaData?: Record<string, string>;
   /** The app theme the bootstrap reports; the terminal theme follows it. */
   theme?: 'light' | 'dark';
+  /** acp_endpoints answers these rows. */
+  endpoints?: AcpEndpointSummary[];
+  /** acp_test_endpoint answers this result. */
+  endpointTest?: EndpointTest;
+  /** acp_save_endpoint rejects with this reason while set. */
+  failEndpointSave?: string | null;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -117,6 +123,18 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       opens: [] as Array<[string, string]>,
       closes: [] as string[],
       sessions: (config.sessions ?? []) as Array<Record<string, unknown>>,
+      /** acp_endpoints answers from here; a save appends one row. */
+      endpoints: (config.endpoints ?? []) as AcpEndpointSummary[],
+      endpointSaves: [] as AcpEndpointSettings[],
+      endpointDeletes: [] as string[],
+      endpointTests: [] as string[],
+      endpointStarts: [] as Array<[string, string | null]>,
+      failEndpointSave: config.failEndpointSave ?? null,
+      endpointTest: (config.endpointTest ?? null) as EndpointTest | null,
+      /** acp_reconnect: the sessions a new connection generation was opened for. */
+      reconnects: [] as string[],
+      /** acp_resume_session: the endpoint sessions asked to replay their history. */
+      resumes: [] as string[],
     };
     const emit = (name: string, payload: unknown) => {
       const index = bridge.listens[name];
@@ -313,6 +331,67 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             if (index >= 0) conversations.splice(index, 1);
             return null;
           }
+          if (command === 'acp_endpoints') return state.endpoints;
+          if (command === 'acp_save_endpoint') {
+            if (state.failEndpointSave) throw { message: state.failEndpointSave };
+            const settings = args.settings as AcpEndpointSettings;
+            state.endpointSaves.push(settings);
+            const url = new URL(settings.url);
+            const row: AcpEndpointSummary = {
+              id: settings.id || `endpoint-${state.endpoints.length + 1}`,
+              name: settings.name,
+              kind: settings.kind,
+              url: settings.url,
+              host: url.host,
+              scheme: url.protocol === 'wss:' || url.protocol === 'https:' ? 'wss' : 'ws',
+              secure: url.protocol === 'https:' || url.protocol === 'wss:',
+              loopback: url.hostname === '127.0.0.1' || url.hostname === 'localhost',
+              auth: settings.auth,
+              credentialReference: settings.credentialReference,
+              http2PriorKnowledge: settings.http2PriorKnowledge,
+            };
+            const index = state.endpoints.findIndex((item) => item.id === row.id);
+            if (index >= 0) state.endpoints[index] = row;
+            else state.endpoints.push(row);
+            return row;
+          }
+          if (command === 'acp_delete_endpoint') {
+            state.endpointDeletes.push(args.endpointId);
+            state.endpoints = state.endpoints.filter((item) => item.id !== args.endpointId);
+            return null;
+          }
+          if (command === 'acp_test_endpoint') {
+            state.endpointTests.push(args.endpointId);
+            return state.endpointTest ?? {
+              ok: true,
+              transport: { kind: 'http', target: 'endpoint', name: null, host: 'agent.example.com', scheme: 'wss', secure: true, auth: 'none', generation: 1, phase: 'ready', error: null },
+              agent: 'fixture-agent',
+              protocolVersion: 1,
+              services: { kind: 'endpoint', fs: false, terminal: false, files: false, reason: 'endpointTransportNoTargetAccess' },
+              error: null,
+              certificate: null,
+            };
+          }
+          if (command === 'acp_start_endpoint') {
+            state.endpointStarts.push([args.endpointId, args.initialPrompt ?? null]);
+            const base = conversations[0];
+            if (!base) throw { message: 'mock: an endpoint session needs one conversation fixture' };
+            const started = { ...base, id: `endpoint-${conversations.length + 1}`, toolId: 'endpoint', projectId: null, directory: '', state: 'ready' as const };
+            conversations.unshift(started);
+            return started;
+          }
+          if (command === 'acp_reconnect') {
+            state.reconnects.push(args.sessionId);
+            const found = find(args.sessionId);
+            if (!found) throw { message: 'ACP 会话不存在或已结束' };
+            return found;
+          }
+          if (command === 'acp_resume_session') {
+            state.resumes.push(args.sessionId);
+            const found = find(args.sessionId);
+            if (!found) throw { message: 'ACP 会话不存在或已结束' };
+            return found;
+          }
           if (command === 'launch_cli') {
             const request = args.request as Record<string, unknown>;
             state.launches.push(request);
@@ -335,6 +414,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               background: { known: false, items: [] },
               media: [],
               diagnostics: [], lastTurnReason: '', seq: 1,
+              services: String(request.projectId ?? '').startsWith('remote:')
+                ? { kind: 'remote', fs: false, terminal: false, files: false, reason: 'sshTargetChannelUnverified' }
+                : { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+              transport: String(request.projectId ?? '').startsWith('remote:')
+                ? { kind: 'sshStdio', target: 'remote', name: null, host: 'ssh-fixture', scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null }
+                : { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
             };
             if (!find(id)) conversations.push(snapshot);
             return { toolId: request.toolId, projectId: request.projectId ?? null, mode: snapshot.mode, terminal: 'workbench', interaction: 'acp', status: 'acp_started', sessionId: id };
@@ -359,6 +444,8 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     background: { known: false, items: [] },
     media: [],
     diagnostics: [], lastTurnReason: '', seq: 1,
+    services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+    transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     ...overrides,
   };
 }

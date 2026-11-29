@@ -121,13 +121,17 @@ pub const LIMIT_V2_NO_CLIENT_SERVICES: &str = "v2NoClientServices";
 pub const LIMIT_V2_NO_MODES: &str = "v2NoModes";
 pub const LIMIT_V2_REPLAY_NEEDS_RESUME: &str = "v2ReplayNeedsResume";
 pub const LIMIT_REMOTE_NO_CLIENT_SERVICES: &str = "remoteNoClientServices";
+/// An endpoint URL names an agent; it grants no local or target file system,
+/// terminal or `@` listing.
+pub const LIMIT_ENDPOINT_NO_CLIENT_SERVICES: &str = "endpointNoClientServices";
 
 impl AcpConnectionDescriptor {
     pub fn new(
         preference: ProtocolPreference,
         version: WireVersion,
         generation: u64,
-        remote: bool,
+        transport: &'static str,
+        target: &'static str,
         downgrade: Option<AcpDowngradeReason>,
     ) -> Self {
         let mut limits: Vec<&'static str> = Vec::new();
@@ -139,16 +143,18 @@ impl AcpConnectionDescriptor {
                 limits.push(LIMIT_V2_REPLAY_NEEDS_RESUME);
             }
         }
-        if remote {
-            limits.push(LIMIT_REMOTE_NO_CLIENT_SERVICES);
+        match target {
+            "remote" => limits.push(LIMIT_REMOTE_NO_CLIENT_SERVICES),
+            "endpoint" => limits.push(LIMIT_ENDPOINT_NO_CLIENT_SERVICES),
+            _ => {}
         }
         Self {
             preference,
             requested: WireVersion::requested(preference).number(),
             version: version.number(),
             generation,
-            transport: if remote { "ssh_stdio" } else { "stdio" },
-            target: if remote { "remote" } else { "local" },
+            transport,
+            target,
             downgrade,
             limits,
         }
@@ -878,18 +884,22 @@ mod tests {
 
     #[test]
     fn the_connection_descriptor_carries_translatable_limit_codes() {
-        let descriptor = AcpConnectionDescriptor::new(ProtocolPreference::Auto, WireVersion::V2, 2, false, None);
+        let descriptor = AcpConnectionDescriptor::new(ProtocolPreference::Auto, WireVersion::V2, 2, "stdio", "local", None);
         assert_eq!((descriptor.requested, descriptor.version, descriptor.generation), (2, 2, 2));
         assert_eq!((descriptor.transport, descriptor.target), ("stdio", "local"));
         assert_eq!(
             descriptor.limits,
             vec![LIMIT_V2_NO_CLIENT_SERVICES, LIMIT_V2_NO_MODES, LIMIT_V2_REPLAY_NEEDS_RESUME]
         );
-        let v1 = AcpConnectionDescriptor::new(ProtocolPreference::Auto, WireVersion::V1, 2, true, None);
-        assert_eq!((v1.transport, v1.target), ("ssh_stdio", "remote"));
+        let v1 = AcpConnectionDescriptor::new(ProtocolPreference::Auto, WireVersion::V1, 2, "sshStdio", "remote", None);
+        assert_eq!((v1.transport, v1.target), ("sshStdio", "remote"));
         assert_eq!(v1.limits, vec![LIMIT_V1_CLIENT_SERVICES, LIMIT_REMOTE_NO_CLIENT_SERVICES]);
+        // An endpoint names the transport it negotiated and grants nothing.
+        let endpoint = AcpConnectionDescriptor::new(ProtocolPreference::Auto, WireVersion::V1, 3, "http", "endpoint", None);
+        assert_eq!((endpoint.transport, endpoint.target, endpoint.generation), ("http", "endpoint", 3));
+        assert_eq!(endpoint.limits, vec![LIMIT_V1_CLIENT_SERVICES, LIMIT_ENDPOINT_NO_CLIENT_SERVICES]);
         // No descriptor value is a UI sentence.
-        for limit in descriptor.limits.iter().chain(v1.limits.iter()) {
+        for limit in descriptor.limits.iter().chain(v1.limits.iter()).chain(endpoint.limits.iter()) {
             assert!(limit.chars().all(|character| character.is_ascii_alphanumeric()), "{limit}");
         }
     }

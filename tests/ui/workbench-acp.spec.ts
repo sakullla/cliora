@@ -812,3 +812,47 @@ test('the diagnostics dialog states the negotiated version, the preference and t
   await expect(dialog.locator('[data-acp-downgrade]')).toContainText('unsupported protocol version');
   await expect(dialog.locator('[data-acp-limits]')).toContainText('由客户端提供文件与终端能力');
 });
+
+test('a saved endpoint is a launch source and starts a conversation without a local tool', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1' })],
+    endpoints: [{
+      id: 'endpoint-1', name: '团队网关', kind: 'http', url: 'https://agent.example.com/acp', host: 'agent.example.com',
+      scheme: 'wss', secure: true, loopback: false, auth: 'bearer',
+      credentialReference: 'connection-00000000-0000-4000-8000-000000000000', http2PriorKnowledge: false,
+    }],
+  });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('连接来源', { exact: true }).selectOption('endpoint-1');
+  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
+  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('已加密');
+  // A local tool and directory are not part of an endpoint launch.
+  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
+  await dialog.getByLabel('初始提示词（可选）', { exact: true }).fill('检查网关');
+  await dialog.locator('[data-dialog-save]').click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__acpTest.endpointStarts)).toEqual([['endpoint-1', '检查网关']]);
+});
+
+test('the endpoint source stays usable at 720px in dark', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    theme: 'dark',
+    conversations: [snapshot({ id: 'a1' })],
+    endpoints: [{
+      id: 'endpoint-1', name: '团队网关', kind: 'http', url: 'https://agent.example.com/acp', host: 'agent.example.com',
+      scheme: 'wss', secure: true, loopback: false, auth: 'bearer',
+      credentialReference: 'connection-00000000-0000-4000-8000-000000000000', http2PriorKnowledge: false,
+    }],
+  });
+  await page.setViewportSize({ width: 720, height: 720 });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('连接来源', { exact: true }).selectOption('endpoint-1');
+  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
+  await noHorizontalOverflow(page);
+});

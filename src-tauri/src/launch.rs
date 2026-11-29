@@ -473,6 +473,10 @@ pub struct LaunchPlan {
     /// ACP session. Every new or resumed session sends the whole set, so a
     /// removed entry disappears instead of lingering.
     pub session_environment: crate::acp::SessionEnvironment,
+    /// The SSH target a remote conversation runs on, as a read-only copy. A
+    /// target row holds no credential, so nothing secret is copied here; the
+    /// ACP host uses it to open the conversation's target channel.
+    pub remote_target: Option<crate::remote::RemoteTarget>,
 }
 
 /// Durable metadata for remote sessions.  The SSH attachment is ephemeral,
@@ -997,6 +1001,7 @@ fn remote_launch_plan(
         environment: crate::remote::password::askpass_environment(&target),
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
+        remote_target: Some(target.clone()),
     }))
 }
 
@@ -1048,6 +1053,7 @@ fn remote_acp_plan(
         remote_session_id: None, remote_end_args: None,
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
+        remote_target: Some(target.clone()),
     })
 }
 
@@ -2345,6 +2351,7 @@ fn plan_with_stage_at(
         environment: Vec::new(),
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
+        remote_target: None,
     })
 }
 
@@ -2355,7 +2362,7 @@ pub fn login_plan(db: &Database, registry: &Registry, home: &Path, tool: &str, c
     let probe = adapter::probe_registered(registry, tool, custom, home, None, Scope::Global)?;
     let selected = probe.selected_path.ok_or("未找到可验证的 CLI，先安装或重新检测")?;
     Ok(LaunchPlan {resume_native_id:None,interaction:InteractionMode::Terminal,acp:None,initial_prompt:None,account_version:None,account_context:None,tool_id:tool.into(),project_id:None,mode:LaunchMode::Normal,executable:PathBuf::from(selected),cli_args,
-        directory:projects::checked_directory(&home.display().to_string())?,session_markers:adapter.session_env_markers(),terminal:selected_terminal(db)?,credential:None,remote_session_id:None,remote_end_args:None,environment:Vec::new(),protocol:crate::acp::ProtocolPreference::V1Only,session_environment:crate::acp::SessionEnvironment::default()})
+        directory:projects::checked_directory(&home.display().to_string())?,session_markers:adapter.session_env_markers(),terminal:selected_terminal(db)?,credential:None,remote_session_id:None,remote_end_args:None,environment:Vec::new(),protocol:crate::acp::ProtocolPreference::V1Only,session_environment:crate::acp::SessionEnvironment::default(),remote_target:None})
 }
 
 fn quote_powershell(value: &str) -> String {
@@ -3316,6 +3323,7 @@ mod desktop_launch {
             initial_prompt: None,
             protocol: crate::acp::ProtocolPreference::V1Only,
             session_environment: crate::acp::SessionEnvironment::default(),
+            remote_target: None,
         }
     }
 

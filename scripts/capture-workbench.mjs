@@ -437,6 +437,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       diagnostics: acpMode === 'stopping' ? ['agent 标准错误：正在结束本轮（已脱敏）'] : acpMode === 'disconnected' ? ['agent 标准错误：unexpected EOF on stdin（已脱敏）'] : [],
       lastTurnReason: acpLargeScene || acpMode === 'starting' || acpMode === 'stopping' || acpMode === 'empty' || acpMode === 'tools' || acpMode === 'permission' || acpMode === 'access' || acpMode === 'process' || acpMode === 'queue' ? '' : acpMode === 'disconnected' ? 'disconnected' : 'end_turn',
       seq: 24,
+      services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+      transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     }, ...(acpMode === 'split' ? [{
       id: 'acp2', toolId: 'claude_code', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'yolo', interaction: 'acp',
       state: 'ready', nativeSessionId: 'native-acp-2', resume: 'none', authError: null,
@@ -454,6 +456,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       background: { known: false, items: [] },
       media: [],
       diagnostics: [], lastTurnReason: 'end_turn', seq: 12,
+      services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+      transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     }] : []), ...(acpPerf ? ['acp2', 'acp3'].map((id, index) => ({
       id, toolId: index ? 'claude_code' : 'pi', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'normal', interaction: 'acp',
       state: 'running', nativeSessionId: 'native-' + id, resume: 'none', authError: null,
@@ -472,6 +476,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       background: { known: false, items: [] },
       media: [],
       diagnostics: [], lastTurnReason: '', seq: 2,
+      services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+      transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     })) : [])] : null;
     if (acpMode) {
       localStorage.setItem('cliora:workbench-selected', acpPerf ? 'acp2' : 'acp1');
@@ -542,6 +548,37 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'acp_read_image') return { name: String(args.path).split(/[\\/]/).pop(), mimeType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', size: 70 };
           if (command === 'acp_media') return { mimeType: 'image/png', size: 70, dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
           if (command === 'acp_list_files') return { files: ['src/features/sessions/SessionWorkbench.module.css', 'src/features/sessions/AcpConversation.tsx'], truncated: false, source: 'git' };
+          // A stored endpoint row: the settings screen shows host, transport and
+          // the credential reference, never a credential value.
+          if (command === 'acp_endpoints') return [{
+            id: 'endpoint-1',
+            name: '团队网关',
+            kind: 'http',
+            url: 'https://agent.example.com/acp',
+            host: 'agent.example.com',
+            scheme: 'wss',
+            secure: true,
+            loopback: false,
+            auth: 'bearer',
+            credentialReference: 'connection-00000000-0000-4000-8000-000000000000',
+            http2PriorKnowledge: false,
+          }];
+          if (command === 'acp_save_endpoint' || command === 'acp_delete_endpoint') return null;
+          if (command === 'acp_test_endpoint') return {
+            ok: false,
+            transport: null,
+            agent: null,
+            protocolVersion: null,
+            services: null,
+            error: '端点证书不受系统信任，连接已中止',
+            certificate: 'untrusted',
+          };
+          if (command === 'acp_start_endpoint') {
+            const base = acpFixture?.[0];
+            return base ? { ...base, id: 'endpoint-session', toolId: 'endpoint', projectId: null, directory: '', state: 'ready' } : null;
+          }
+          if (command === 'acp_reconnect') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
+          if (command === 'acp_resume_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_native_sessions') return acpMode === 'composer' ? { sessions: [
             { nativeId: 'native-acp-1', title: '工具栏间距改用令牌', updatedAt: '2026-11-27T08:00:00Z', cwd: 'C:\\Projects\\cliora', current: true },
             { nativeId: 'native-acp-0', title: '修复登录后的恢复提示', updatedAt: '2026-11-26T09:30:00Z', cwd: 'C:\\Projects\\cliora', current: false },
@@ -889,7 +926,7 @@ if (!widths.length || widths.some((width) => ![1360, 900, 720, 640].includes(wid
 const themes = themeOption === 'all' ? ['light', 'dark'] : [themeOption];
 // Routine desktop review: one example of each distinct primary surface. The
 // exhaustive platform/error/large-list variants remain opt-in via --full/--only.
-const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-tools', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
+const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-tools', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
   'workbench-task-dialog', 'workbench-task-states', 'workbench-restore-mixed',
   'workbench-remote-disconnected', 'workbench-empty'];
 const curated = !process.argv.includes('--full') && !process.argv.includes('--only');
@@ -1120,6 +1157,12 @@ for (const width of widths) {
   // menu, an attached image with the `@` file menu, the login panel, a form and history.
   const acpPanel = (page) => page.locator('[data-acp="true"][data-pane-session="acp1"]');
   const acpInput = (page) => acpPanel(page).getByRole('textbox', { name: copy('给 Codex 的消息', 'Message to Codex'), exact: true });
+  await shot('workbench-endpoint-source-' + theme + '-' + width, theme, width, async (page) => {
+    await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
+    await dialog.getByLabel(copy('连接来源', 'Connection source'), { exact: true }).selectOption('endpoint-1');
+    await dialog.locator('[data-endpoint-source-hint]').waitFor();
+  }, false, null, null, null, false, null, 'conversation');
   await shot('workbench-acp-composer-' + theme + '-' + width, theme, width, async (page) => {
     if (width <= 720) {
       await acpPanel(page).getByRole('button', { name: copy('会话设置', 'Session settings'), exact: true }).click();

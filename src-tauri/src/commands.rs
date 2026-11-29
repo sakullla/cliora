@@ -4067,6 +4067,107 @@ pub async fn set_worktree_launch(app: AppHandle, mode: String) -> Result<launch:
     .await
 }
 
+/// The stored ACP endpoints: HTTP and WebSocket addresses this machine may talk
+/// to. A row carries the host, the transport and the credential *reference*;
+/// never a credential.
+#[tauri::command]
+pub async fn acp_endpoints(app: AppHandle) -> Result<Vec<crate::acp::EndpointSummary>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::list(db).map_err(native_error))
+    })
+    .await
+}
+
+/// Save one endpoint. The row is validated first, so a saved endpoint can
+/// always be planned.
+#[tauri::command]
+pub async fn acp_save_endpoint(app: AppHandle, settings: crate::acp::AcpEndpointSettings) -> Result<crate::acp::EndpointSummary, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::save(db, settings).map_err(native_error))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn acp_delete_endpoint(app: AppHandle, endpoint_id: String) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::delete(db, &endpoint_id).map_err(native_error))
+    })
+    .await
+}
+
+/// Test one endpoint by opening a real conversation over it and closing it
+/// again. The credential is read from the shared credential store for this one
+/// attempt and is never returned.
+#[tauri::command]
+pub async fn acp_test_endpoint(app: AppHandle, endpoint_id: String) -> Result<crate::acp::EndpointTest, ApiError> {
+    blocking(move || {
+        let settings = app
+            .state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::load(db, &endpoint_id).map_err(native_error))?;
+        let credential = endpoint_credential(&settings)?;
+        Ok(crate::acp::test_endpoint(&settings, credential))
+    })
+    .await
+}
+
+/// Start a real conversation over one stored endpoint. The credential is read
+/// from the shared store for this connection only; the prompt, when present, is
+/// submitted after the handshake so the returned snapshot is the agent's own.
+#[tauri::command]
+pub async fn acp_start_endpoint(
+    app: AppHandle,
+    endpoint_id: String,
+    initial_prompt: Option<String>,
+) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || {
+        let settings = app
+            .state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::load(db, &endpoint_id).map_err(native_error))?;
+        let credential = endpoint_credential(&settings)?;
+        let snapshot = crate::acp::start_stored_endpoint(&settings, credential).map_err(native_error)?;
+        if let Some(prompt) = initial_prompt.filter(|text| !text.trim().is_empty()) {
+            crate::acp::prompt(&snapshot.id, prompt.trim()).map_err(native_error)?;
+            return crate::acp::snapshot(&snapshot.id).map_err(native_error);
+        }
+        Ok(snapshot)
+    })
+    .await
+}
+
+/// Read the endpoint's own credential for one connection attempt. A reference
+/// that is not an app-managed connection secret is refused instead of being
+/// sent as if it were one.
+fn endpoint_credential(settings: &crate::acp::AcpEndpointSettings) -> Result<Option<String>, ApiError> {
+    if settings.auth != crate::acp::EndpointAuthMode::Bearer {
+        return Ok(None);
+    }
+    let reference = settings.credential_reference.as_deref().unwrap_or_default();
+    if !profile::valid_connection_secret_ref(reference) {
+        return Err(native_error("端点凭据引用无效，请重新选择".into()));
+    }
+    AppCredentialStore.get(reference).map(Some).map_err(native_error)
+}
+
+/// Open a new connection generation for an endpoint conversation. Nothing the
+/// previous generation did not confirm is replayed; continuing the protocol
+/// session is an explicit resume the user asks for.
+#[tauri::command]
+pub async fn acp_reconnect(session_id: String) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || crate::acp::reconnect(&session_id).map_err(native_error)).await
+}
+
+/// Continue an endpoint conversation on the connection that replaced the one it
+/// started on. The agent replays the session (v2 `session/resume` with a replay
+/// from the start); nothing this host wrote before is resent.
+#[tauri::command]
+pub async fn acp_resume_session(session_id: String) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || crate::acp::resume_after_reconnect(&session_id).map_err(native_error)).await
+}
+
 #[tauri::command]
 pub fn list_workbench_sessions() -> Vec<crate::session_host::SessionSnapshot> {
     crate::session_host::list()

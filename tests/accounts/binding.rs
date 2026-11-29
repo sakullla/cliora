@@ -300,6 +300,7 @@ fn spawn_rejects_logout_or_reauthentication_since_plan_before_terminal_side_effe
         environment: Vec::new(),
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
+        remote_target: None,
         interaction: crate::launch::InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,

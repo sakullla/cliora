@@ -764,5 +764,6 @@ fn plan(interaction: InteractionMode, protocol: ProtocolPreference, environment:
         environment: Vec::new(),
         protocol,
         session_environment: environment,
+        remote_target: None,
     }
 }

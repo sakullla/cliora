@@ -2162,8 +2162,34 @@ fn sftp_command(target: &RemoteTarget, binary: &str) -> Command {
     command
 }
 
-fn ensure_remote_command(command_line: &str) -> Result<(), RemoteError> {
-    if valid_text(command_line, 32_000) {
+/// One `ssh` process that runs `command_line` on the target. The ACP terminal
+/// service uses it so the only local process a remote command starts is the
+/// transport itself; the wrapper it carries is built from quoted data.
+pub(crate) fn terminal_command(target: &RemoteTarget, command_line: &str) -> Command {
+    let mut command = ssh_command(
+        target,
+        &std::env::var("CLIORA_SSH_BINARY").unwrap_or_else(|_| "ssh".into()),
+    );
+    command.arg(command_line);
+    command
+}
+
+/// A test-only local stand-in for the same command: the fixture transport runs
+/// the wrapper on this machine, so a test exercises the real scripts without a
+/// server.
+#[cfg(test)]
+pub(crate) fn local_terminal_command(target: &RemoteTarget, command_line: &str) -> Option<Command> {
+    tests::local_terminal_command(target, command_line)
+}
+
+/// Run `body` with `target` served by a temporary local home, so a test can
+/// exercise target-side scripts without an SSH server.
+#[cfg(test)]
+pub(crate) fn with_fixture_target(target: &RemoteTarget, body: impl FnOnce(&str)) {
+    tests::with_local_transport(target, body)
+}
+
+fn ensure_remote_command(command_line: &str) -> Result<(), RemoteError> {    if valid_text(command_line, 32_000) {
         Ok(())
     } else {
         Err(RemoteError::Transport { stage: "command", detail: "远程命令过长".into() })
@@ -2174,7 +2200,7 @@ fn command_output(target: &RemoteTarget, command_line: &str) -> Result<std::proc
     command_output_with_stdin(target, command_line, None)
 }
 
-fn run_command_with_stdin(target: &RemoteTarget, command_line: &str, stdin_payload: &[u8]) -> Result<RemoteCommandResult, RemoteError> {
+pub(crate) fn run_command_with_stdin(target: &RemoteTarget, command_line: &str, stdin_payload: &[u8]) -> Result<RemoteCommandResult, RemoteError> {
     let output = command_output_with_stdin(target, command_line, Some(stdin_payload))?;
     command_result(target, output)
 }
@@ -2599,6 +2625,24 @@ mod tests {
     fn local_homes() -> &'static std::sync::Mutex<BTreeMap<String, String>> {
         static HOMES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, String>>> = std::sync::OnceLock::new();
         HOMES.get_or_init(Default::default)
+    }
+
+    /// A registered fixture target runs its command here instead of over ssh, so
+    /// the transport-shaped path (the wrapper a terminal sends) is exercised by
+    /// the same scripts.
+    pub(crate) fn local_terminal_command(target: &RemoteTarget, command_line: &str) -> Option<Command> {
+        let home = local_homes().lock().unwrap().get(&operations::target_identity(target)).cloned()?;
+        let mut command = Command::new("sh");
+        // A target has its own environment: the fixture gives the wrapper only
+        // the home and a PATH, so nothing this machine holds (a session token, an
+        // account variable) can reach what runs "there".
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env("PATH", format!("{home}/.local/bin:{home}/bin:/usr/local/bin:/usr/bin:/bin"))
+            .arg("-c")
+            .arg(format!("export HOME={}\n{command_line}", shell_quote(&home)));
+        Some(command)
     }
     fn posix_output(script: &str) -> std::process::Output {
         let mut command = if cfg!(windows) {

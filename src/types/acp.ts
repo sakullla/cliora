@@ -504,7 +504,8 @@ export type AcpConnectionLimit =
   | 'v2NoClientServices'
   | 'v2NoModes'
   | 'v2ReplayNeedsResume'
-  | 'remoteNoClientServices';
+  | 'remoteNoClientServices'
+  | 'endpointNoClientServices';
 
 /**
  * What one connection negotiated: the preference, the version actually in use,
@@ -515,10 +516,89 @@ export type AcpConnectionDescriptor = {
   requested: number;
   version: number;
   generation: number;
-  transport: 'stdio' | 'ssh_stdio';
-  target: 'local' | 'remote';
+  transport: 'stdio' | 'sshStdio' | 'http' | 'websocket';
+  target: 'local' | 'remote' | 'endpoint';
   downgrade: AcpDowngradeReason | null;
   limits: AcpConnectionLimit[];
+};
+
+/** How a conversation is carried, and the one error that broke it. */
+export type AcpTransportStatus = {
+  kind: 'stdio' | 'sshStdio' | 'http' | 'websocket';
+  target: 'local' | 'remote' | 'endpoint';
+  /** The endpoint's display name, for an endpoint connection. */
+  name: string | null;
+  host: string | null;
+  scheme: 'ws' | 'wss' | null;
+  secure: boolean | null;
+  auth: 'none' | 'bearer';
+  generation: number;
+  phase: 'connecting' | 'ready' | 'reconnecting' | 'closed' | 'failed';
+  error: AcpTransportError | null;
+};
+
+/** A connection-level failure. A certificate or host-identity problem is named
+ *  and is never retried with verification off. */
+export type AcpTransportError = {
+  code: 'endpointUnreachable' | 'endpointCertificate' | 'endpointHostname' | 'endpointTls' | 'endpointTimeout'
+    | 'endpointUnauthorized' | 'endpointStatus' | 'endpointProtocol' | 'endpointNoCredential' | 'streamClosed' | 'frameRejected';
+  message: string;
+  certificate: 'untrusted' | 'hostname' | 'handshake' | null;
+};
+
+/** What this host may do for the agent on this conversation's target. A remote
+ *  target and an endpoint publish nothing and say why. */
+export type AcpClientServices = {
+  kind: 'local' | 'remote' | 'endpoint';
+  /** `fs/read_text_file` and `fs/write_text_file` (v1 only). */
+  fs: boolean;
+  /** `terminal/*` (v1 only). */
+  terminal: boolean;
+  /** The composer's `@` file list. */
+  files: boolean;
+  /** Stable identifier of the reason nothing is published. */
+  reason: 'sshTargetChannelUnverified' | 'endpointTransportNoTargetAccess' | null;
+};
+
+/** An HTTP or WebSocket endpoint, as the settings screen stores it. The row
+ *  keeps a credential reference; the value lives in the shared credential
+ *  store and is read for one connection only. */
+export type AcpEndpointSettings = {
+  id: string;
+  name: string;
+  kind: 'http' | 'websocket';
+  url: string;
+  auth: 'none' | 'bearer';
+  credentialReference: string | null;
+  /** A loopback development peer may speak HTTP/2 without TLS; a real endpoint
+   *  always negotiates HTTP/2 over TLS. */
+  http2PriorKnowledge: boolean;
+};
+
+/** One endpoint row as the settings screen shows it without connecting. */
+export type AcpEndpointSummary = {
+  id: string;
+  name: string;
+  kind: 'http' | 'websocket';
+  url: string;
+  host: string;
+  scheme: 'ws' | 'wss';
+  secure: boolean;
+  loopback: boolean;
+  auth: 'none' | 'bearer';
+  credentialReference: string | null;
+  http2PriorKnowledge: boolean;
+};
+
+/** The outcome of one connection test: a real handshake, closed again. */
+export type EndpointTest = {
+  ok: boolean;
+  transport: AcpTransportStatus | null;
+  agent: string | null;
+  protocolVersion: number | null;
+  services: AcpClientServices | null;
+  error: string | null;
+  certificate: 'untrusted' | 'hostname' | 'handshake' | null;
 };
 
 /** 'auth_required' waits for the user to log in with one of agent.authMethods. */
@@ -621,6 +701,10 @@ export type AcpSessionSnapshot = {
    *  means the agent ended the turn without a reason this host recognizes. */
   lastTurnReason: '' | AcpTurnReason;
   seq: number;
+  /** What this host publishes and offers for this conversation's target. */
+  services: AcpClientServices;
+  /** How the connection is carried: stdio, sshStdio, http or websocket. */
+  transport: AcpTransportStatus;
 };
 
 /** One ordered event. The session id scopes it, so two panels never mix. */

@@ -206,6 +206,14 @@ impl Session {
     /// Files inside the session directory that match `query`.
     pub(super) fn list_files(&self, query: &str, limit: usize) -> Result<AcpFileList, String> {
         let limit = limit.clamp(1, MAX_LIMIT);
+        // An SSH target indexes its own directory: the walk, the paths and any
+        // truncation are the target's answer, and a listing failure is the
+        // target's error — never an empty local index standing in for it.
+        if let Some(channel) = self.channel() {
+            let (files, truncated) = channel.list_files(limit.saturating_mul(4).max(200))?;
+            let offered: Vec<String> = ranked(&files, query).into_iter().take(limit).cloned().collect();
+            return Ok(AcpFileList { files: offered, truncated, source: "walk" });
+        }
         let (files, truncated, source) = {
             let mut cache = guard(&self.files);
             let fresh = cache.as_ref().is_some_and(|index| index.built.elapsed() < CACHE_TTL);

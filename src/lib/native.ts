@@ -12,7 +12,7 @@ import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequ
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpEndpointSettings, AcpEndpointSummary, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
 import type { McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
@@ -735,6 +735,25 @@ export const acp = {
   /** End a terminal's whole process tree; its output stays readable. */
   killTerminal: (sessionId: string, terminalId: string) => command<void>('acp_kill_terminal', { sessionId, terminalId }),
   close: (sessionId: string) => command<void>('acp_close', { sessionId }),
+  /** The stored HTTP/WebSocket endpoints. A row carries the host, the transport
+   *  and the credential reference; never a credential value. */
+  endpoints: () => command<AcpEndpointSummary[]>('acp_endpoints'),
+  saveEndpoint: (settings: AcpEndpointSettings) => command<AcpEndpointSummary>('acp_save_endpoint', { settings }),
+  deleteEndpoint: (endpointId: string) => command<void>('acp_delete_endpoint', { endpointId }),
+  /** Open a real conversation over one endpoint, report what it negotiated and
+   *  close it again. The failure is stated, and a certificate problem is named. */
+  testEndpoint: (endpointId: string) => command<EndpointTest>('acp_test_endpoint', { endpointId }),
+  /** Start a real conversation over one saved endpoint. The first prompt, when
+   *  present, is submitted after the handshake and the returned snapshot is the
+   *  agent's own state; the endpoint is never silently replaced by a local tool. */
+  startEndpoint: (endpointId: string, initialPrompt: string | null = null) =>
+    command<AcpSessionSnapshot>('acp_start_endpoint', { endpointId, initialPrompt }),
+  /** Open a new connection generation for an endpoint conversation. Nothing the
+   *  previous generation did not confirm is replayed. */
+  reconnect: (sessionId: string) => command<AcpSessionSnapshot>('acp_reconnect', { sessionId }),
+  /** Continue an endpoint conversation on the connection that replaced the one
+   *  it started on: the agent resumes the session and replays its history. */
+  resumeSession: (sessionId: string) => command<AcpSessionSnapshot>('acp_resume_session', { sessionId }),
 };
 
 /** How a local new session starts. Independent of the terminal type and of YOLO. */

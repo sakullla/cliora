@@ -257,7 +257,7 @@ test('the launch request carries the ACP version preference and session environm
 test('every protocol revision is encoded in its own module and never in shared code', () => {
   const v1 = read('src-tauri/src/acp/protocol/v1.rs');
   const v2 = read('src-tauri/src/acp/protocol/v2.rs');
-  assert.match(v1, /pub fn initialize\(remote: bool\)/);
+  assert.match(v1, /pub fn initialize\(services: &crate::acp::AcpClientServices\)/);
   assert.match(v1, /"session\/load"|fn session_load/);
   assert.match(read('src-tauri/src/acp/protocol/mod.rs'), /"sse"/);
   assert.match(v2, /"protocolVersion": WireVersion::V2\.number\(\)/);

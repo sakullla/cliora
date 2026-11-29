@@ -200,7 +200,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const turnEnds = useMemo(() => queueTurnEnds(snapshot.timeline), [snapshot.timeline]);
   const login = snapshot.state === 'auth_required';
 
-  const localFiles = !snapshot.projectId?.startsWith('remote:');
+  /** `@` needs a target-side read channel: the host publishes one for a local
+   *  session only, and says why not for a remote target or an endpoint. */
+  const localFiles = snapshot.services?.files ?? !snapshot.projectId?.startsWith('remote:');
   const imageAllowed = !!snapshot.agent?.promptCapabilities?.image;
   const commands = snapshot.commands ?? [];
 

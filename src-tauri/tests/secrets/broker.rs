@@ -1103,6 +1103,7 @@ fn macos_environmentless_helper_recovers_only_its_live_workbench_scope() {
             remote_session_id: None, remote_end_args: None, environment: vec![],
             protocol: crate::acp::ProtocolPreference::V1Only,
             session_environment: crate::acp::SessionEnvironment::default(),
+            remote_target: None,
         };
         Workbench(session_host::start(plan, None).unwrap().session_id.unwrap())
     };

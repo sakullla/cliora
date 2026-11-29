@@ -61,13 +61,17 @@ pub mod access;
 pub mod capabilities;
 pub mod client_fs;
 pub mod elicitation;
+pub mod endpoints;
 pub mod files;
 pub mod history;
 pub mod media;
 pub mod prompt;
 pub mod protocol;
+pub mod services;
+pub mod target;
 pub mod terminal;
 pub mod timeline;
+pub mod transport;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -99,6 +103,8 @@ pub use protocol::{
     SystemPromptMode, SystemPromptSpec, WireVersion,
 };
 pub use prompt::{AcpAttachment, AcpImageFile};
+pub use services::AcpClientServices;
+pub use transport::{AcpEndpointSettings, EndpointAuthMode, EndpointKind, EndpointSummary, TransportError, TransportStatus};
 pub use terminal::{AcpTerminal, AcpTerminalExit};
 pub use timeline::{
     AcpAccess, AcpAttachmentLabel, AcpCompaction, AcpElicitation, AcpFileDiff, AcpMessage, AcpNotice,
@@ -260,6 +266,15 @@ pub struct AcpStart {
     /// The extra working directories, system prompt and MCP collection of this
     /// attempt. Every new or resumed session sends the whole set.
     pub session_environment: SessionEnvironment,
+    /// The endpoint this conversation talks to instead of a local or SSH child
+    /// process. An endpoint conversation has no local program: `command` is the
+    /// adapter's declaration only, and nothing is spawned.
+    pub endpoint: Option<transport::EndpointPlan>,
+    /// The SSH target this conversation runs on, as a read-only copy: a target
+    /// row holds no credential (the password lives in the shared credential
+    /// store), so nothing secret can travel in it. Every target-side operation
+    /// goes through the channel opened from it.
+    pub remote_target: Option<crate::remote::RemoteTarget>,
 }
 
 pub(crate) fn remote_project(project_id: Option<&str>) -> bool {
@@ -311,7 +326,23 @@ impl AcpStart {
             timeout: Duration::from_secs(120),
             protocol: plan.protocol,
             session_environment: plan.session_environment.clone(),
+            endpoint: None,
+            // A target row carries no credential: the password is read from the
+            // shared store by the launch path, never copied here.
+            remote_target: plan.remote_target.clone(),
         })
+    }
+
+    /// Which machine this conversation runs on, as far as client services go
+    /// (ADR-7). An endpoint names an agent, not a host, so it is its own case.
+    pub(crate) fn target(&self) -> services::TargetKind {
+        if self.endpoint.is_some() {
+            return services::TargetKind::Endpoint;
+        }
+        if remote_project(self.project_id.as_deref()) {
+            return services::TargetKind::Ssh;
+        }
+        services::TargetKind::Local
     }
 }
 
@@ -453,6 +484,14 @@ pub struct AcpSessionSnapshot {    pub id: String,
     /// this host recognizes.
     pub last_turn_reason: &'static str,
     pub seq: u64,
+    /// What this host publishes and offers for this conversation's target: a
+    /// local session serves files and terminals, a remote target and an
+    /// endpoint publish neither and say why.
+    pub services: AcpClientServices,
+    /// How the connection is carried: stdio, sshStdio, http or websocket, with
+    /// the host, the authentication mode, the generation and the one error that
+    /// broke it.
+    pub transport: TransportStatus,
 }
 
 /// One ordered event. A chunk carries only the text the agent just appended;
@@ -714,6 +753,26 @@ pub(crate) struct Session {
     terminal_changed: Condvar,
     /// The environment a terminal command receives: the agent's own.
     terminal_environment: ChildEnvironment,
+    /// Which machine this conversation runs on, and what the host may honestly
+    /// do there (ADR-7).
+    target: services::TargetKind,
+    services: AcpClientServices,
+    /// How this connection is carried: stdio, sshStdio, http or websocket, with
+    /// the host, the authentication mode and the one failure that broke it.
+    transport_status: Arc<Mutex<TransportStatus>>,
+    /// The endpoint this conversation talks to, kept in memory so a reconnect
+    /// can open a *new* generation. A local or SSH session has none.
+    endpoint: Option<transport::EndpointLink>,
+    /// The connection generation every frame and write of this session belongs
+    /// to. A reconnect advances it; a frame of an older generation is dropped.
+    generation: transport::Generation,
+    /// Tells an endpoint connection which protocol session it now speaks, so that
+    /// session's responses travel on its own stream. Replaced with each new
+    /// connection generation.
+    bind: Mutex<Option<transport::EndpointBind>>,
+    /// The verified channel to the SSH target, when this conversation runs on
+    /// one. Every target-side file and terminal operation goes through it.
+    channel: Option<Arc<target::TargetChannel>>,
 }
 
 /// How one connection attempt starts: the version it asks for, its generation
@@ -724,8 +783,68 @@ pub(crate) struct ConnectionStart {
     pub downgrade: Option<AcpDowngradeReason>,
 }
 
+/// How one attempt is carried: the live status the diagnostics view shows and,
+/// for an endpoint, the plan and credential a reconnect opens a new generation
+/// with. A local or SSH session has no endpoint link.
+pub(crate) struct SessionTransport {
+    pub status: Arc<Mutex<TransportStatus>>,
+    pub endpoint: Option<transport::EndpointLink>,
+    /// Binds the protocol session this transport speaks (an endpoint only).
+    pub bind: Option<transport::EndpointBind>,
+    /// The verified SSH target channel of this attempt, or the reason one could
+    /// not be opened.
+    pub channel: Option<Result<Arc<target::TargetChannel>, String>>,
+}
+
+impl SessionTransport {
+    fn for_local(remote: bool, generation: u64) -> Self {
+        Self { status: Arc::new(Mutex::new(TransportStatus::stdio(remote, generation))), endpoint: None, bind: None, channel: None }
+    }
+}
+
+/// What one connection attempt produced, before a session owns it.
+pub(crate) struct Connected {
+    pub io: AcpIo,
+    pub secret_session: Option<crate::secrets::session::LocalSession>,
+    pub transport: SessionTransport,
+}
+
 impl Session {
     fn remote(&self) -> bool { remote_project(self.project_id.as_deref()) }
+
+    /// The machine this conversation runs on. Client services are decided from
+    /// it, never from the agent's name or the transport's shape.
+    fn target(&self) -> services::TargetKind {
+        self.target
+    }
+
+    fn services(&self) -> AcpClientServices {
+        self.services.clone()
+    }
+
+    /// Whether this conversation's files and terminals are the ones on *this*
+    /// machine. A remote target and an endpoint both answer no: a local path
+    /// check would validate the wrong machine (or a machine an endpoint never
+    /// named).
+    fn is_local(&self) -> bool {
+        self.target() == services::TargetKind::Local
+    }
+
+    /// The verified channel to the SSH target, or none when this conversation
+    /// runs here or over an endpoint.
+    fn channel(&self) -> Option<Arc<target::TargetChannel>> {
+        self.channel.clone()
+    }
+
+    /// Record the protocol session this conversation now speaks. An endpoint
+    /// connection learns it here, never by reading a frame.
+    fn set_native(&self, native: Option<String>) {
+        *guard(&self.native_session_id) = native.clone();
+        let bind = self.bind.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        if let Some(bind) = bind {
+            bind(native);
+        }
+    }
 
     fn new(
         id: String,
@@ -734,8 +853,9 @@ impl Session {
         writer: Box<dyn Write + Send>,
         shutdown: Option<Box<dyn FnMut() + Send>>,
         secret_session: Option<crate::secrets::session::LocalSession>,
+        session_transport: SessionTransport,
     ) -> Self {
-        let remote = remote_project(spec.project_id.as_deref());
+        let target = spec.target();
         let ConnectionStart { version, generation, downgrade } = start;
         Self {
             id,
@@ -754,7 +874,18 @@ impl Session {
             info: Mutex::new(AcpSessionInfo::default()),
             agent: Mutex::new(AcpAgentDescriptor::default()),
             version: Mutex::new(version),
-            connection: Mutex::new(AcpConnectionDescriptor::new(spec.protocol, version, generation, remote, downgrade)),
+            connection: Mutex::new(AcpConnectionDescriptor::new(
+                spec.protocol,
+                version,
+                generation,
+                match target {
+                    services::TargetKind::Local => "stdio",
+                    services::TargetKind::Ssh => "sshStdio",
+                    services::TargetKind::Endpoint => spec.endpoint.as_ref().map_or("http", |plan| plan.kind.key()),
+                },
+                target.key(),
+                downgrade,
+            )),
             environment: spec.session_environment.clone(),
             environment_support: Mutex::new(protocol::EnvironmentSupport::default()),
             children: Mutex::new(HashMap::new()),
@@ -790,6 +921,20 @@ impl Session {
             terminals: Mutex::new(terminal::Terminals::default()),
             terminal_changed: Condvar::new(),
             terminal_environment: child_environment(spec),
+            target,
+            // An SSH conversation publishes the v1 file and terminal services
+            // only once its target channel answered for this attempt; anything
+            // less is stated as unavailable with its reason. An endpoint never
+            // publishes them.
+            services: match (&session_transport.channel, target) {
+                (Some(Ok(_)), services::TargetKind::Ssh) => AcpClientServices::for_ssh(),
+                _ => AcpClientServices::for_target(target),
+            },
+            channel: session_transport.channel.and_then(Result::ok),
+            transport_status: session_transport.status,
+            endpoint: session_transport.endpoint,
+            generation: transport::Generation::new(generation),
+            bind: Mutex::new(session_transport.bind),
         }
     }
 
@@ -893,6 +1038,10 @@ impl Session {
             diagnostics: guard(&self.diagnostics).clone(),
             last_turn_reason: *guard(&self.last_turn_reason),
             seq: self.seq.load(Ordering::SeqCst),
+            // What this host may do for the agent here, and how the session is
+            // carried: two statements the view shows before the user acts.
+            services: self.services(),
+            transport: guard(&self.transport_status).clone(),
         }
     }
 
@@ -1118,6 +1267,19 @@ impl Session {
         list
     }
 
+    /// One frame of the connection generation it belongs to. A frame that
+    /// arrives from a generation this session no longer runs (a reconnected
+    /// endpoint, a late read of a previous stream) is dropped without touching
+    /// the state: it is not a duplicate to be merged, it is a different
+    /// connection's traffic.
+    fn handle_frame(self: &Arc<Self>, generation: u64, line: &[u8]) {
+        if generation != self.generation.current() {
+            self.diagnostic("已丢弃上一个连接世代的协议帧");
+            return;
+        }
+        self.handle_line(line);
+    }
+
     fn handle_line(self: &Arc<Self>, line: &[u8]) {
         let text = match std::str::from_utf8(line) {
             Ok(text) => text.trim(),
@@ -1218,8 +1380,8 @@ impl Session {
     /// approval card or a wait for exit must never stall the protocol reader.
     /// Each request is answered exactly once, with its result or an error.
     fn serve_client(self: &Arc<Self>, method: &str, id: Value, params: Value) {
-        if self.remote() {
-            self.answer_error(&id, -32601, "远程 ACP 会话不提供本机文件和终端能力");
+        if let Some(reason) = self.services().refuse() {
+            self.answer_error(&id, -32601, &reason);
             return;
         }
         let subagent = match self.scope_of(&params) {
@@ -2846,6 +3008,164 @@ impl Session {
         self.notice("error", "", message.to_owned());
         self.publish();
     }
+
+    /// Open a *new* connection generation for an endpoint conversation
+    /// (ADR-7). Nothing is replayed: every write the previous generation did
+    /// not confirm stays unknown, and the protocol session is only continued by
+    /// an explicit resume/replay the user asks for afterwards. A late frame of
+    /// the retired generation is dropped by the generation check, never applied
+    /// to the new connection.
+    fn reconnect(self: &Arc<Self>) -> Result<AcpSessionSnapshot, String> {
+        let Some(link) = self.endpoint.clone() else {
+            return Err("只有 HTTP/WebSocket 端点会话可以建立新的连接世代".into());
+        };
+        if matches!(*guard(&self.state), "running" | "stopping") {
+            return Err("会话正在运行，请先停止当前轮次再重新连接".into());
+        }
+        // The previous generation ends here: its writer, its streams and its
+        // queue are closed before the next one exists.
+        if let Some(mut shutdown) = guard(&self.shutdown).take() {
+            shutdown();
+        }
+        *guard(&self.writer) = None;
+        let generation = self.generation.advance();
+        {
+            let mut status = guard(&self.transport_status);
+            status.phase = "reconnecting";
+            status.error = None;
+            status.generation = generation;
+        }
+        let attempt = match transport::open_endpoint(&link, generation) {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                let mut status = guard(&self.transport_status);
+                status.phase = "failed";
+                status.error = Some(TransportError::new("endpointUnreachable", error.clone()));
+                drop(status);
+                self.publish();
+                return Err(error);
+            }
+        };
+        let transport::EndpointTransport { io, status: attempt_status, bind: attempt_bind } = attempt;
+        // The new generation owns the binding from here: a stream is opened on
+        // the new connection, never on the retired one.
+        *guard(&self.bind) = Some(attempt_bind);
+        let AcpIo { reader, writer, shutdown, diagnostics } = io;
+        *guard(&self.writer) = Some(writer);
+        *guard(&self.shutdown) = shutdown;
+        // A reconnected transport is usable for the next write: the HTTP
+        // streams open on that write, and a WebSocket is already open. Nothing
+        // is pending, and nothing was replayed.
+        let mut fresh = guard(&attempt_status).clone();
+        fresh.phase = "ready";
+        fresh.error = None;
+        fresh.generation = generation;
+        *guard(&self.transport_status) = fresh;
+        {
+            let mut connection = guard(&self.connection);
+            connection.generation = generation;
+        }
+        let reader_session = Arc::clone(self);
+        std::thread::spawn(move || read_frames(reader_session, reader, generation));
+        if let Some(diagnostics) = diagnostics {
+            let diagnostic_session = Arc::clone(self);
+            std::thread::spawn(move || read_diagnostics(diagnostic_session, diagnostics));
+        }
+        // A new connection is a new protocol connection: the agent is asked to
+        // initialize again, speaking the version this conversation already
+        // negotiated. This creates no session and writes nothing to it.
+        let version = self.version();
+        let params = match version {
+            WireVersion::V1 => protocol::v1::initialize(&self.services()),
+            WireVersion::V2 => protocol::v2::initialize(),
+        };
+        let initialized = self.request_raw("initialize", params, self.timeout).and_then(|result| {
+            match protocol::interpret_initialize(version, &result) {
+                protocol::Negotiation::Accepted(agreed) => {
+                    self.adopt_version(agreed, &result);
+                    Ok(())
+                }
+                protocol::Negotiation::NoCommonVersion { supported, message } => {
+                    let supported = if supported.is_empty() { "未声明".to_owned() } else { supported.iter().map(u64::to_string).collect::<Vec<_>>().join("、") };
+                    Err(RpcError::local(format!("新连接请求版本 {} 与 agent 支持的版本 {supported} 没有共同版本：{message}", version.number())))
+                }
+            }
+        });
+        if let Err(error) = initialized {
+            let message = format!("新连接无法完成协议初始化：{}", error.message);
+            self.fail(&message);
+            self.publish();
+            return Err(message);
+        }
+        // The conversation's protocol session, if it has one, gets its stream on
+        // this connection: a resume's answer must travel on it.
+        let known = guard(&self.native_session_id).clone();
+        if let Some(native) = known {
+            self.set_native(Some(native));
+        }
+        // A reconnected transport is usable for the next write: the HTTP
+        // streams open on that write, and a WebSocket is already open. Nothing
+        // is pending, and nothing was replayed.
+        let mut fresh = guard(&attempt_status).clone();
+        fresh.phase = "ready";
+        fresh.error = None;
+        fresh.generation = generation;
+        *guard(&self.transport_status) = fresh;
+        {
+            let mut connection = guard(&self.connection);
+            connection.generation = generation;
+        }
+        // A reconnected transport carries a live connection but no protocol
+        // session: the agent knows nothing about the conversation until the
+        // user resumes it.
+        *guard(&self.state) = "ready";
+        self.notice(
+            "info",
+            "transportReconnected",
+            format!("已建立第 {generation} 代连接；上一个连接未确认的写入没有重放，继续历史请在对话中显式恢复"),
+        );
+        self.diagnostic(&format!("端点连接已切换到第 {generation} 代"));
+        self.publish();
+        Ok(self.snapshot())
+    }
+
+    /// Continue the protocol session on the connection that replaced the one it
+    /// was created on: `session/resume` with a replay from the start (v2), or
+    /// v1's declared resume/load. Only this explicit action asks for the
+    /// history — a reconnect on its own never resends a write and never asks
+    /// the agent to guess what happened.
+    fn resume_after_reconnect(self: &Arc<Self>) -> Result<AcpSessionSnapshot, String> {
+        if self.endpoint.is_none() {
+            return Err("只有 HTTP/WebSocket 端点会话需要在新连接上恢复历史".into());
+        }
+        if matches!(*guard(&self.state), "running" | "stopping") {
+            return Err("会话正在运行，请先停止当前轮次再恢复历史".into());
+        }
+        let known = guard(&self.native_session_id).clone();
+        let Some(native) = known else {
+            return Err("该会话没有可恢复的协议会话编号，无法恢复历史".into());
+        };
+        match self.establish_with(Some(native)) {
+            Ok(true) => {
+                *guard(&self.state) = "ready";
+                self.notice("info", "transportResumed", "已在新连接上恢复原协议会话并重放历史");
+                self.diagnostic("连接世代恢复：session/resume（含历史重放）");
+                self.publish();
+                Ok(self.snapshot())
+            }
+            // `establish` only answers false when it opened a fresh session; that
+            // never happens on an explicit resume.
+            Ok(false) => Err("端点没有按原会话恢复，原记录已保留；请重新选择会话".into()),
+            Err(SetupError::AuthRequired(reason)) => {
+                self.require_auth(reason);
+                Ok(self.snapshot())
+            }
+            Err(SetupError::Failed(message)) => {
+                self.publish();
+                Err(message)
+            }
+        }
+    }
 }
 
 /// The turn outcome, as a closed set. A missing or unrecognized reason is its
@@ -2975,11 +3295,11 @@ pub fn list() -> Vec<AcpSessionSnapshot> {
 /// Route repository operations by live host identity without cloning a transcript.
 pub(crate) fn local_directory(id: &str) -> Result<Option<PathBuf>, String> {
     let session = lookup(id)?;
-    Ok((!session.remote()).then(|| session.directory.clone()))
+    Ok((session.target() == services::TargetKind::Local).then(|| session.directory.clone()))
 }
 
 pub(crate) fn running_local_directories() -> Vec<(String, PathBuf)> {
-    sessions().values().filter(|s| !s.remote() && !matches!(*guard(&s.state), "failed" | "closed"))
+    sessions().values().filter(|s| s.target() == services::TargetKind::Local && !matches!(*guard(&s.state), "failed" | "closed"))
         .map(|s| (s.id.clone(), s.directory.clone())).collect()
 }
 
@@ -3069,7 +3389,7 @@ pub fn respond_elicitation(id: &str, request_id: &str, action: &str, content: Op
 /// Files inside the session directory, as relative paths, for `@` references.
 pub fn list_files(id: &str, query: &str, limit: usize) -> Result<AcpFileList, String> {
     let session = lookup(id)?;
-    if session.remote() { return Err("远程 ACP 不索引本机文件".into()); }
+    if let Some(reason) = session.services().files_refusal() { return Err(reason); }
     session.list_files(query, limit)
 }
 
@@ -3172,6 +3492,138 @@ pub fn close(id: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Establish a new connection generation for an endpoint conversation. A
+/// local or SSH session answers that it has no generation to rebuild: its
+/// process is the connection, and a retry is a new launch.
+pub fn reconnect(id: &str) -> Result<AcpSessionSnapshot, String> {
+    lookup(id)?.reconnect()
+}
+
+/// Continue the conversation on the connection that replaced the disconnected
+/// one. This is the only call that asks the agent to replay: a reconnect alone
+/// never resends anything.
+pub fn resume_after_reconnect(id: &str) -> Result<AcpSessionSnapshot, String> {
+    lookup(id)?.resume_after_reconnect()
+}
+
+/// What a connection test found. `ok` is false with the reason when the
+/// endpoint could not be reached or refused this client; a certificate or host
+/// identity problem is named instead of being retried without verification.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointTest {
+    pub ok: bool,
+    pub transport: Option<TransportStatus>,
+    pub agent: Option<String>,
+    pub protocol_version: Option<u64>,
+    pub services: Option<AcpClientServices>,
+    /// The failure as the view shows it, already redacted.
+    pub error: Option<String>,
+    /// untrusted, hostname or handshake when a certificate or identity check
+    /// failed. Never "verified off".
+    pub certificate: Option<&'static str>,
+}
+
+/// Open a real conversation over one stored endpoint, report what it negotiated
+/// and close it again. Nothing is left running: a test must not leave a live
+/// session, a tab or an agent behind.
+/// The kernel start an endpoint conversation uses: no local program, no local
+/// directory and no client services. A connection test and a conversation start
+/// differ only in what happens after the handshake.
+fn endpoint_spec() -> AcpStart {
+    AcpStart {
+        tool_id: "endpoint".into(),
+        project_id: None,
+        directory: PathBuf::new(),
+        mode: LaunchMode::Normal,
+        command: AcpCommand {
+            program: PathBuf::new(),
+            args: Vec::new(),
+            environment: Vec::new(),
+            remove_environment: Vec::new(),
+            origin: "bridge",
+            yolo: None,
+            yolo_mode: None,
+        },
+        environment: Vec::new(),
+        remove_environment: Vec::new(),
+        credential: None,
+        session_markers: &[],
+        initial_prompt: None,
+        resume_native_id: None,
+        timeout: Duration::from_secs(30),
+        yolo_mode: None,
+        protocol: ProtocolPreference::Auto,
+        session_environment: SessionEnvironment::default(),
+        endpoint: None,
+        remote_target: None,
+    }
+}
+
+/// Start a real conversation over one stored endpoint. The transport is the same
+/// one a connection test uses; nothing here re-implements it. The credential is
+/// read from the shared store and travels with this connection only.
+pub fn start_stored_endpoint(settings: &transport::AcpEndpointSettings, credential: Option<String>) -> Result<AcpSessionSnapshot, String> {
+    let plan = transport::plan_endpoint(settings)?;
+    if plan.auth == EndpointAuthMode::Bearer && credential.is_none() {
+        return Err("端点需要凭据认证，但共享凭据库没有提供该引用".into());
+    }
+    let link = transport::EndpointLink::new(plan, credential.map(transport::EndpointCredential));
+    start_endpoint(endpoint_spec(), link, None)
+}
+
+pub fn test_endpoint(settings: &transport::AcpEndpointSettings, credential: Option<String>) -> EndpointTest {
+    let plan = match transport::plan_endpoint(settings) {
+        Ok(plan) => plan,
+        Err(error) => return EndpointTest { ok: false, transport: None, agent: None, protocol_version: None, services: None, error: Some(error), certificate: None },
+    };
+    if plan.auth == EndpointAuthMode::Bearer && credential.is_none() {
+        return EndpointTest {
+            ok: false,
+            transport: Some(TransportStatus::endpoint(&plan, 1)),
+            agent: None,
+            protocol_version: None,
+            services: None,
+            error: Some("端点需要凭据认证，但共享凭据库没有提供该引用".into()),
+            certificate: None,
+        };
+    }
+    let link = transport::EndpointLink::new(plan, credential.map(transport::EndpointCredential));
+    let spec = endpoint_spec();
+    match start_endpoint(spec, link, None) {
+        Ok(snapshot) => {
+            let name = snapshot
+                .agent
+                .agent_info
+                .as_ref()
+                .map(|info| info.title.clone().unwrap_or_else(|| info.name.clone()));
+            let result = EndpointTest {
+                ok: true,
+                transport: Some(snapshot.transport.clone()),
+                agent: name,
+                protocol_version: Some(snapshot.connection.version),
+                services: Some(snapshot.services.clone()),
+                error: None,
+                certificate: None,
+            };
+            let _ = close(&snapshot.id);
+            result
+        }
+        Err(error) => {
+            let certificate = transport::tls_failure(&error);
+            EndpointTest {
+                ok: false,
+                transport: None,
+                agent: None,
+                protocol_version: None,
+                services: None,
+                error: Some(redact(&error)),
+                certificate,
+            }
+        }
+    }
+}
+
 pub fn shutdown() {
     let all: Vec<Arc<Session>> = sessions().drain().map(|(_, session)| session).collect();
     for session in all {
@@ -3196,13 +3648,35 @@ enum OpenFailure {
 /// The streams one attempt talks to. A retry gets a brand-new pair, so no
 /// reader, writer, late response or event of the first attempt can reach the
 /// second connection.
-type Connector<'a> = dyn FnMut(u64) -> Result<(AcpIo, Option<crate::secrets::session::LocalSession>), String> + 'a;
+type Connector<'a> = dyn FnMut(u64) -> Result<Connected, String> + 'a;
 
 /// Start a real conversation: spawn the agent, then run the shared handshake.
 pub(crate) fn start(spec: AcpStart, credential: Option<(String, String)>, restored: Option<Option<crate::session_baseline::SessionBaseline>>) -> Result<AcpSessionSnapshot, String> {
     let mut spec = spec;
     spec.credential = credential;
-    let mut connect = |_generation: u64| spawn_io(&spec);
+    let mut connect = |generation: u64| spawn_connected(&spec, generation);
+    open_negotiating(&spec, &mut connect, restored)
+}
+
+/// Start a conversation over a configured HTTP or WebSocket endpoint. Nothing
+/// is spawned and no local secret-broker session is created: the endpoint gets
+/// its own credential (resolved from the shared store before this call) and
+/// nothing else.
+pub(crate) fn start_endpoint(
+    mut spec: AcpStart,
+    link: transport::EndpointLink,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+) -> Result<AcpSessionSnapshot, String> {
+    spec.endpoint = Some(link.plan.clone());
+    spec.credential = None;
+    let mut connect = |generation: u64| {
+        let attempt = transport::open_endpoint(&link, generation)?;
+        Ok(Connected {
+            io: attempt.io,
+            secret_session: None,
+            transport: SessionTransport { status: attempt.status, endpoint: Some(link.clone()), bind: Some(Arc::clone(&attempt.bind)), channel: None },
+        })
+    };
     open_negotiating(&spec, &mut connect, restored)
 }
 
@@ -3220,7 +3694,11 @@ pub(crate) fn open_negotiating_with(
     spec: AcpStart,
     mut connect: impl FnMut(u64) -> Result<AcpIo, String>,
 ) -> Result<AcpSessionSnapshot, String> {
-    let mut connect = |generation: u64| connect(generation).map(|io| (io, None));
+    let mut connect = |generation: u64| {
+        let io = connect(generation)?;
+        let remote = remote_project(spec.project_id.as_deref());
+        Ok(Connected { io, secret_session: None, transport: SessionTransport::for_local(remote, generation) })
+    };
     open_negotiating(&spec, &mut connect, None)
 }
 
@@ -3233,7 +3711,8 @@ fn open_with(
     secret_session: Option<crate::secrets::session::LocalSession>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
-    let mut slot = Some((io, secret_session));
+    let remote = remote_project(spec.project_id.as_deref());
+    let mut slot = Some(Connected { io, secret_session, transport: SessionTransport::for_local(remote, 1) });
     let mut connect = move |_generation: u64| slot.take().ok_or_else(|| "测试连接没有第二个 transport".to_string());
     open_negotiating(&spec, &mut connect, restored)
 }
@@ -3259,8 +3738,8 @@ fn open_negotiating(
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
     let requested = WireVersion::requested(spec.protocol);
-    let (io, secret_session) = connect(1)?;
-    match open_attempt(spec, io, secret_session, restored.clone(), requested, 1, None) {
+    let first = connect(1)?;
+    match open_attempt(spec, first, restored.clone(), requested, 1, None) {
         Ok(snapshot) => Ok(snapshot),
         Err(OpenFailure::Retry(rejection)) => {
             if spec.protocol != ProtocolPreference::Auto || requested != WireVersion::V2 || !may_retry_v1(&rejection) {
@@ -3268,8 +3747,8 @@ fn open_negotiating(
             }
             // A fresh transport and process: the failed attempt is gone and
             // nothing was created on it.
-            let (io, secret_session) = connect(2)?;
-            match open_attempt(spec, io, secret_session, restored, WireVersion::V1, 2, Some(rejection.reason())) {
+            let second = connect(2)?;
+            match open_attempt(spec, second, restored, WireVersion::V1, 2, Some(rejection.reason())) {
                 Ok(snapshot) => Ok(snapshot),
                 Err(OpenFailure::Retry(rejection)) => Err(no_common_version_message(&rejection)),
                 Err(OpenFailure::Failed(message)) => Err(message),
@@ -3304,18 +3783,33 @@ fn no_common_version_message(rejection: &protocol::VersionRejection) -> String {
 /// retry must not leave a failed tab from the attempt it replaced.
 fn open_attempt(
     spec: &AcpStart,
-    io: AcpIo,
-    secret_session: Option<crate::secrets::session::LocalSession>,
+    connected: Connected,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
     requested: WireVersion,
     generation: u64,
     downgrade: Option<AcpDowngradeReason>,
 ) -> Result<AcpSessionSnapshot, OpenFailure> {
-    if !remote_project(spec.project_id.as_deref()) && !spec.directory.is_dir() {
+    let Connected { io, secret_session, transport: mut session_transport } = connected;
+    let local = spec.target() == services::TargetKind::Local;
+    if local && !spec.directory.is_dir() {
         return Err(OpenFailure::Failed("工作目录不存在，无法在选定的目录创建 ACP 会话".into()));
     }
+    // An SSH conversation verifies its target channel before anything is
+    // published: the directories are resolved *there*, and a target that cannot
+    // answer leaves the file and terminal services unavailable with a reason —
+    // the conversation itself still starts, and nothing falls back to this
+    // machine.
+    if local {
+        // no channel: a local conversation serves the local file system
+    } else if let Some(target) = spec.remote_target.clone() {
+        let additional = spec.session_environment.additional_directories.clone();
+        session_transport.channel = Some(
+            target::TargetChannel::open(target, &spec.directory.display().to_string(), &additional)
+                .map(Arc::new),
+        );
+    }
     let id = uuid::Uuid::new_v4().to_string();
-    if !remote_project(spec.project_id.as_deref()) {
+    if local {
         match restored {
             Some(original) => crate::session_baseline::restore(&id, original),
             None => crate::session_baseline::capture(&id, &spec.directory),
@@ -3329,6 +3823,7 @@ fn open_attempt(
         writer,
         shutdown,
         secret_session,
+        session_transport,
     ));
     // A retried connection says what the first one answered, so the view can
     // explain the downgrade instead of silently showing version 1.
@@ -3338,9 +3833,23 @@ fn open_attempt(
             reason.requested, reason.message
         ));
     }
+    // What the target answered about this conversation's directories: the
+    // services the agent may use are decided from it, and the view can say why.
+    match session.channel() {
+        Some(channel) => session.diagnostic(&format!(
+            "SSH 目标通道已验证：{}@{}，会话目录 {}",
+            channel.target().user,
+            channel.target().host,
+            channel.root()
+        )),
+        None if spec.target() == services::TargetKind::Ssh => {
+            session.diagnostic("SSH 目标通道未能验证：文件与终端能力不发布，也不会回退到本机")
+        }
+        None => {}
+    }
 
     let reader_session = Arc::clone(&session);
-    std::thread::spawn(move || read_frames(reader_session, reader));
+    std::thread::spawn(move || read_frames(reader_session, reader, generation));
     if let Some(diagnostics) = diagnostics {
         let diagnostic_session = Arc::clone(&session);
         std::thread::spawn(move || read_diagnostics(diagnostic_session, diagnostics));
@@ -3348,7 +3857,7 @@ fn open_attempt(
 
     let handshake = (|| -> Result<VersionReply, OpenFailure> {
         let params = match requested {
-            WireVersion::V1 => protocol::v1::initialize(session.remote()),
+            WireVersion::V1 => protocol::v1::initialize(&session.services()),
             WireVersion::V2 => protocol::v2::initialize(),
         };
         let result = session.request_raw("initialize", params, session.timeout).map_err(|error| {
@@ -3424,6 +3933,13 @@ impl Session {
         *guard(&self.version)
     }
 
+    /// The connection descriptor for one negotiated version, keeping how this
+    /// connection is carried and which machine it runs on.
+    fn descriptor_for(&self, version: WireVersion) -> AcpConnectionDescriptor {
+        let held = guard(&self.connection);
+        AcpConnectionDescriptor::new(held.preference, version, held.generation, held.transport, held.target, held.downgrade.clone())
+    }
+
     /// Whether the agent is replaying history right now: a card or a notice that
     /// arrives meanwhile belongs to that history.
     pub(super) fn is_replaying(&self) -> bool {
@@ -3454,11 +3970,8 @@ impl Session {
         {
             let mut current = guard(&self.version);
             *current = version;
-            let preference = guard(&self.connection).preference;
-            let generation = guard(&self.connection).generation;
-            let downgrade = guard(&self.connection).downgrade.clone();
-            *guard(&self.connection) =
-                AcpConnectionDescriptor::new(preference, version, generation, self.remote(), downgrade);
+            let rebuilt = self.descriptor_for(version);
+            *guard(&self.connection) = rebuilt;
         }
         *guard(&self.agent) = declared;
         let limits = guard(&self.connection).limits.clone();
@@ -3490,10 +4003,10 @@ impl Session {
     /// The session/resume parameters of the negotiated version. v2 never sends
     /// `session/load`: a restore resumes and asks for the whole replay with
     /// `{ "type": "start" }`.
-    fn resume_session_params(&self, native: &str, cwd: &str, wire: &protocol::WireEnvironment) -> Value {
+    fn resume_session_params(&self, native: &str, cwd: &str, wire: &protocol::WireEnvironment, replay: bool) -> Value {
         match self.version() {
             WireVersion::V1 => protocol::v1::session_resume(native, cwd, wire),
-            WireVersion::V2 => protocol::v2::session_resume(native, cwd, wire, self.resume_target.is_some()),
+            WireVersion::V2 => protocol::v2::session_resume(native, cwd, wire, replay),
         }
     }
 
@@ -3516,6 +4029,12 @@ impl Session {
     /// the user, and the launch's first prompt is never resent into it.
     /// Returns whether the requested session was continued.
     fn establish(&self) -> Result<bool, SetupError> {
+        self.establish_with(self.resume_target.clone())
+    }
+
+    /// `establish` with the protocol session to continue named explicitly: a
+    /// reconnect resumes the one it already had, and nothing else is resent.
+    fn establish_with(&self, resume: Option<String>) -> Result<bool, SetupError> {
         let cwd = crate::launch::terminal_path(&self.directory).map_err(SetupError::Failed)?;
         // One plan per attempt: it decides what may be sent, what blocks the
         // launch and what the agent did not declare. An undeclared part is left
@@ -3531,7 +4050,7 @@ impl Session {
         if let Some(text) = plan.skipped_text() {
             self.notice("warning", "environment_not_applied", format!("部分会话环境未发送：{text}"));
         }
-        if let Some(native) = self.resume_target.clone() {
+        if let Some(native) = resume {
             let method = self.resume_method();
             let Some((method, outcome)) = method else {
                 *guard(&self.resume) = "unsupported";
@@ -3545,7 +4064,7 @@ impl Session {
             // The replay that answers a load or resume names this session: the
             // id is known before the first replayed update arrives, so another
             // session's frames are still told apart.
-            *guard(&self.native_session_id) = Some(native.clone());
+            self.set_native(Some(native.clone()));
             // v1 `session/load` replays inside its own answer; a v2 resume asks
             // for a replay that streams afterwards, so its replay state lasts
             // until `replay_complete`.
@@ -3553,7 +4072,7 @@ impl Session {
             self.replaying.store(asks_replay, Ordering::SeqCst);
             let params = match method {
                 "session/load" => protocol::v1::session_load(&native, &cwd, &plan.wire),
-                _ => self.resume_session_params(&native, &cwd, &plan.wire),
+                _ => self.resume_session_params(&native, &cwd, &plan.wire, true),
             };
             let result = self.request_raw(method, params, self.timeout);
             self.replaying.store(false, Ordering::SeqCst);
@@ -3569,7 +4088,7 @@ impl Session {
                     return Ok(true);
                 }
                 Err(error) => {
-                    *guard(&self.native_session_id) = None;
+                    self.set_native(None);
                     if self.needs_login(&error, false) {
                         return Err(SetupError::AuthRequired(error.message));
                     }
@@ -3594,7 +4113,7 @@ impl Session {
             .ok_or_else(|| SetupError::Failed("agent 未返回会话编号，无法继续对话".into()))?
             .to_owned();
         self.apply_session_setup(&result);
-        *guard(&self.native_session_id) = Some(native);
+        self.set_native(Some(native));
         Ok(false)
     }
 
@@ -3939,7 +4458,7 @@ pub fn outgoing_requests(id: &str) -> Result<Vec<AcpOutgoingRequest>, String> {
     Ok(lookup(id)?.outgoing())
 }
 
-fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
+fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generation: u64) {
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8 * 1024];
     loop {
@@ -3949,7 +4468,7 @@ fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
                 buffer.extend_from_slice(&chunk[..read]);
                 while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
                     let line: Vec<u8> = buffer.drain(..=position).collect();
-                    session.handle_line(&line[..line.len().saturating_sub(1)]);
+                    session.handle_frame(generation, &line[..line.len().saturating_sub(1)]);
                 }
                 if buffer.len() > MAX_FRAME_BYTES {
                     session.fail("协议帧超过大小上限，已断开");
@@ -3961,6 +4480,11 @@ fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
                 break;
             }
         }
+    }
+    // A retired generation's end says nothing about the connection that
+    // replaced it.
+    if generation != session.generation.current() {
+        return;
     }
     if *guard(&session.state) != "failed" {
         session.exited(None);
@@ -3994,6 +4518,7 @@ fn read_diagnostics(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
 /// the plan's, the selected account's and the stored connection key. The
 /// caller's own environment is never copied wholesale, and a removed name is
 /// never set again.
+#[derive(Clone, Default)]
 pub(crate) struct ChildEnvironment {
     pub set: Vec<(String, String)>,
     pub remove: Vec<String>,
@@ -4028,6 +4553,15 @@ pub(crate) fn child_environment(spec: &AcpStart) -> ChildEnvironment {
 /// guard is returned with the streams because dropping it revokes the session:
 /// the conversation keeps it for as long as the agent runs, exactly like the
 /// terminal launch, and a prompt body still only carries a reference.
+/// One stdio connection attempt: the child process, its broker session and the
+/// transport status the view reads. A local retry spawns a new child; nothing
+/// of the previous one survives.
+fn spawn_connected(spec: &AcpStart, generation: u64) -> Result<Connected, String> {
+    let (io, secret_session) = spawn_io(spec)?;
+    let remote = remote_project(spec.project_id.as_deref());
+    Ok(Connected { io, secret_session, transport: SessionTransport::for_local(remote, generation) })
+}
+
 fn spawn_io(spec: &AcpStart) -> Result<(AcpIo, Option<crate::secrets::session::LocalSession>), String> {
     let program = &spec.command.program;
     let remote = remote_project(spec.project_id.as_deref());
@@ -4166,6 +4700,14 @@ mod v2_event_tests;
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_interaction.rs"]
 mod interaction_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_transport.rs"]
+mod transport_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_services.rs"]
+mod services_tests;
 
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_live.rs"]

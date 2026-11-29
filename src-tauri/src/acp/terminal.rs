@@ -756,31 +756,6 @@ impl Session {
         if guard(&self.writer).is_none() {
             return Err("会话已结束".into());
         }
-        let cwd = match params.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
-            None => crate::safe_fs::canonical_root(&self.directory)?,
-            Some(requested) => {
-                let resolved = crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
-                let target = resolved.path().to_path_buf();
-                if !resolved.inside() {
-                    self.authorize_outside(
-                        AccessKind::Execute,
-                        subagent,
-                        &crate::safe_fs::display(&target),
-                        Some(label(&line)),
-                        rpc_id,
-                    )?;
-                    let again =
-                        crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
-                    if again.path() != target {
-                        return Err("审批期间工作目录指向发生变化，已拒绝".into());
-                    }
-                }
-                target
-            }
-        };
-        if !cwd.is_dir() {
-            return Err("工作目录不存在或不是目录".into());
-        }
         // Count before the start: a refused start leaves nothing behind.
         if guard(&self.terminals).live() >= MAX_TERMINALS {
             return Err(format!("每个会话最多同时保留 {MAX_TERMINALS} 个终端，请先释放不再需要的终端"));
@@ -788,15 +763,73 @@ impl Session {
         if guard(&self.writer).is_none() {
             return Err("会话已结束".into());
         }
-        // A whole line that is not itself a program (a path with spaces is)
-        // runs through the shell; anything else must name a program.
-        let process = match resolve_program(&command, &cwd) {
-            Ok(program) => program_command(&program, &args),
-            Err(_) if shell_line => shell_command(&command)?,
-            Err(error) => return Err(error),
+        // Where the command runs. A local session starts it here; an SSH target
+        // runs it through a fixed wrapper on the target, and the only thing this
+        // machine starts is the transport itself. The local environment and the
+        // broker token never cross to a target.
+        let (process, spawn_dir, cwd_text, token, environment) = match self.channel() {
+            Some(channel) => {
+                let cwd = match params.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
+                    None => channel.root().to_owned(),
+                    Some(requested) => {
+                        let resolved = channel.resolve(requested)?;
+                        if !resolved.inside {
+                            self.authorize_outside(
+                                AccessKind::Execute,
+                                subagent,
+                                &resolved.path,
+                                Some(label(&line)),
+                                rpc_id,
+                            )?;
+                            let again = channel.resolve(requested)?;
+                            if again.path != resolved.path {
+                                return Err("审批期间工作目录指向发生变化，已拒绝".into());
+                            }
+                        }
+                        resolved.path
+                    }
+                };
+                (channel.command(&cwd, &command, &args, shell_line), std::env::temp_dir(), cwd, None, super::ChildEnvironment::default())
+            }
+            None => {
+                let cwd = match params.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
+                    None => crate::safe_fs::canonical_root(&self.directory)?,
+                    Some(requested) => {
+                        let resolved = crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
+                        let target = resolved.path().to_path_buf();
+                        if !resolved.inside() {
+                            self.authorize_outside(
+                                AccessKind::Execute,
+                                subagent,
+                                &crate::safe_fs::display(&target),
+                                Some(label(&line)),
+                                rpc_id,
+                            )?;
+                            let again =
+                                crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
+                            if again.path() != target {
+                                return Err("审批期间工作目录指向发生变化，已拒绝".into());
+                            }
+                        }
+                        target
+                    }
+                };
+                if !cwd.is_dir() {
+                    return Err("工作目录不存在或不是目录".into());
+                }
+                // A whole line that is not itself a program (a path with spaces is)
+                // runs through the shell; anything else must name a program.
+                let process = match resolve_program(&command, &cwd) {
+                    Ok(program) => program_command(&program, &args),
+                    Err(_) if shell_line => shell_command(&command)?,
+                    Err(error) => return Err(error),
+                };
+                let token = guard(&self.secret_session).as_ref().map(|session| session.token().to_owned());
+                let cwd_text = crate::safe_fs::display(&cwd);
+                (process, cwd.clone(), cwd_text, token, self.terminal_environment.clone())
+            }
         };
-        let token = guard(&self.secret_session).as_ref().map(|session| session.token().to_owned());
-        let (mut child, tree) = spawn_tree(process, &cwd, &self.terminal_environment, token.as_deref(), &extra)?;
+        let (mut child, tree) = spawn_tree(process, &spawn_dir, &environment, token.as_deref(), &extra)?;
         let tree = Arc::new(tree);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -815,7 +848,7 @@ impl Session {
             let state = AcpTerminal {
                 terminal_id: terminals.next_id(),
                 command: label(&line),
-                cwd: label(&crate::safe_fs::display(&cwd)),
+                cwd: label(&cwd_text),
                 output: String::new(),
                 truncated: false,
                 exit_status: None,

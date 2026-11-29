@@ -3,8 +3,9 @@
 //!
 //! `initialize` carries `protocolVersion: 1`, `clientInfo` and
 //! `clientCapabilities`; the client offers `fs`, `terminal`, form elicitation
-//! and subagents locally, and only elicitation for a remote target. Sessions are
-//! created with `session/new`, continued with `session/resume` (no replay) or
+//! and subagents only on a target where it can serve them (see
+//! `capabilities::client_capabilities` and `services`). Sessions are created
+//! with `session/new`, continued with `session/resume` (no replay) or
 //! `session/load` (history replay). Configuration answers use `id`/`category`
 //! and the legacy `models` list. v1 has no standard system prompt channel, so
 //! one is never invented here: the environment plan leaves it out and reports
@@ -15,11 +16,11 @@ use serde_json::{json, Value};
 use super::{WireEnvironment, WireVersion};
 use crate::acp::capabilities::{self, AcpAvailableCommand, AcpConfigOption, AcpSessionConfig};
 
-pub fn initialize(remote: bool) -> Value {
+pub fn initialize(services: &crate::acp::AcpClientServices) -> Value {
     json!({
         "protocolVersion": WireVersion::V1.number(),
         "clientInfo": capabilities::client_info(),
-        "clientCapabilities": capabilities::client_capabilities(remote),
+        "clientCapabilities": capabilities::client_capabilities(services),
     })
 }
 

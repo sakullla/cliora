@@ -49,11 +49,13 @@ pub fn client_info() -> Value {
 /// `elicitationId`. Subagents are served: a child session is registered, its
 /// updates and requests are attributed to it, and nothing is ever sent for a
 /// child.
-pub fn client_capabilities(remote: bool) -> Value {
-    if remote { return json!({"elicitation": {"form": {}, "url": {}}, "subagents": {}}); }
+pub fn client_capabilities(services: &crate::acp::AcpClientServices) -> Value {
+    if !services.fs && !services.terminal {
+        return json!({"elicitation": {"form": {}, "url": {}}, "subagents": {}});
+    }
     json!({
-        "fs": { "readTextFile": true, "writeTextFile": true },
-        "terminal": true,
+        "fs": { "readTextFile": services.fs, "writeTextFile": services.fs },
+        "terminal": services.terminal,
         "elicitation": { "form": {}, "url": {} },
         "subagents": {},
     })

@@ -50,6 +50,7 @@ import { releaseAcpImages } from './acp/acpImageCache';
 import { clearAcpQueue } from './acp/acpQueue.ts';
 import type {
   AcpAttachment,
+  AcpEndpointSummary,
   AcpEvent,
   AcpMcpServer,
   AcpMcpTransport,
@@ -776,6 +777,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [acpServers, setAcpServers] = useState<AcpServerDraft[]>([]);
   const [launchingNew, setLaunchingNew] = useState(false);
   const newLaunchPending = useRef(false);
+  /** A saved endpoint is a launch source of its own: it has no local tool or
+   *  directory, and it is never replaced by one when it fails. */
+  const [endpointRows, setEndpointRows] = useState<AcpEndpointSummary[]>([]);
+  const [endpointId, setEndpointId] = useState('');
   const [dialogError, setDialogError] = useState('');
   const [customRemotePath, setCustomRemotePath] = useState('');
   // Saved folders the selected host reported as gone, keyed by host so a switch never borrows another host's answer.
@@ -2487,8 +2492,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return value;
   }
 
+  useEffect(() => {
+    if (!newDialogOpen || !nativeAvailable) return;
+    let live = true;
+    void acp.endpoints().then((rows) => {
+      if (live) setEndpointRows(Array.isArray(rows) ? rows : []);
+    }).catch(() => { if (live) setEndpointRows([]); });
+    return () => { live = false; };
+  }, [newDialogOpen]);
+
   function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree' }, targetOverride?: string) {
     setDialogError('');
+    setEndpointId('');
     const dialogTarget = targetOverride || activeTargetId;
     const inheritedValue = adoptWorkspaceTarget(dialogTarget);
     // A repository chosen last time keeps its project scope (prompts, worktree base).
@@ -2700,6 +2715,33 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** `fallback` retries the same launch as an explicit terminal start in the same
    *  directory, which is the documented recovery when a conversation cannot start. */
   async function launchFromDialog(fallback?: 'terminal') {
+    if (endpointId) {
+      if (newLaunchPending.current) return;
+      newLaunchPending.current = true;
+      setLaunchingNew(true);
+      setDialogError('');
+      setActionError('');
+      setNotice('');
+      try {
+        const snapshot = await acp.startEndpoint(endpointId, initialPrompt.trim() || null);
+        registerConversation(snapshot);
+        onFailure(null);
+        setNewDialogOpen(false);
+        setInitialPrompt('');
+        setEndpointId('');
+        // An endpoint conversation has no local project; it belongs to this
+        // machine's workbench list even while the rail is showing a host.
+        setActiveTargetId('local');
+        pendingSelectionId.current = snapshot.id;
+        setSelectedId(snapshot.id);
+      } catch (value) {
+        setDialogError(formatFailure(value, t('sessions.acpEndpointLaunchFailed'), t('sessions.failureHint')));
+      } finally {
+        newLaunchPending.current = false;
+        setLaunchingNew(false);
+      }
+      return;
+    }
     if (workspaceUnavailable) {
       // The inherited place is gone: ask for a fix instead of choosing another one.
       setDialogError(t('sessions.workspaceUnavailable', { path: workspaceValueLabel(workspaceValue) }));
@@ -4684,6 +4726,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     onOpenUrlElicitation={(elicitationId) => acp.openElicitationUrl(session.id, elicitationId)}
                     onListFiles={(query) => acp.listFiles(session.id, query, 50)} onReadImage={(path) => acp.readImage(session.id, path)} onNativeSessions={(cursor) => acp.nativeSessions(session.id, cursor)}
                     onDeleteNativeSession={(nativeId) => acp.deleteNativeSession(session.id, nativeId)} onResumeNative={(nativeId) => resumeNativeConversation(session, nativeId)} onNewConversation={() => launchInDirectory(session, 'acp')}
+                    onReconnect={() => acp.reconnect(session.id).then(() => undefined)}
+                    onResumeHistory={() => acp.resumeSession(session.id).then(() => undefined)}
                     onSearchRevision={scheduleFindRefresh} />;
                   return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} suspendInput={!!peekSession && session.id === selectedId} peeking={peeking} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
                     header={split && visible ? paneHeader(session) : null}
@@ -4933,11 +4977,24 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       <div className={styles.dialogForm} onKeyDown={(event) => {
         if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey || event.key !== 'Enter' || event.nativeEvent.isComposing || event.defaultPrevented) return;
         event.preventDefault();
-        if (!event.repeat && !launchingNew && effectiveLaunchToolId && !workspaceUnavailable && !acpUnavailable) void launchFromDialog();
+        if (!event.repeat && !launchingNew && (endpointId || (effectiveLaunchToolId && !workspaceUnavailable && !acpUnavailable))) void launchFromDialog();
       }}>
         {dialogError && <div className={styles.banner} role="alert"><div className={styles.bannerCopy}><p>{dialogError}</p></div></div>}
         {dialogError && savedInteraction === 'acp' && <div className={styles.dialogField}><Button size="sm" variant="secondary" disabled={launchingNew} onClick={() => void launchFromDialog('terminal')} icon={<Icon name="terminal" size={13} />}>{t('sessions.acpFallbackTerminal')}</Button></div>}
-        <div className={styles.dialogPrimaryGrid}>
+        <div className={styles.dialogField} data-endpoint-source="">
+          <span className={styles.fieldLabel}>{t('sessions.acpSourceLabel')}</span>
+          <select aria-label={t('sessions.acpSourceLabel')} value={endpointId} onChange={(event) => { setEndpointId(event.target.value); setDialogError(''); }}>
+            <option value="">{t('sessions.acpSourceLocal')}</option>
+            {endpointRows.map((endpoint) => <option key={endpoint.id} value={endpoint.id}>{endpoint.name} · {endpoint.kind === 'websocket' ? 'WS' : 'HTTP'} · {endpoint.host}</option>)}
+          </select>
+          <span className={styles.baseHint} data-endpoint-source-hint="">{endpointId
+            ? (() => {
+                const endpoint = endpointRows.find((item) => item.id === endpointId);
+                return endpoint ? `${endpoint.kind === 'websocket' ? t('sessions.acpTransportKind_websocket') : t('sessions.acpTransportKind_http')} · ${endpoint.host} · ${t(endpoint.secure ? 'settings.acpEndpoints.secure' : 'settings.acpEndpoints.loopbackOnly')}` : t('sessions.acpEndpointLaunchFailed');
+              })()
+            : t('sessions.acpSourceHint')}</span>
+        </div>
+        {!endpointId && <div className={styles.dialogPrimaryGrid}>
           <div className={styles.dialogField}><span className={styles.fieldLabel}>{t('sessions.pickToolLabel')}</span><FilterSelect label={t('sessions.pickToolLabel')} value={effectiveLaunchToolId} options={cliSelectOptions} placeholder={t('home.launcher.pickTool')} searchLabel={t('sessions.searchCliTool')} onChange={pickLaunchTool} />
             {/* One click for the CLIs used most; the list above still reaches every tool. */}
             {terminalTools.length > 1 && <div className={styles.toolPicks} role="radiogroup" aria-label={t('sessions.quickPickTools')}>{terminalTools.slice(0, DIALOG_QUICK_TOOLS).map((tool) => <button key={tool.id} type="button" role="radio" aria-checked={effectiveLaunchToolId === tool.id} aria-label={tool.name} title={tool.name} className={styles.toolPick} onClick={() => pickLaunchTool(tool.id)}><ToolIcon toolId={tool.id} size={16} /></button>)}</div>}
@@ -4963,8 +5020,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             <button type="button" className={styles.goneAction} disabled={pruningRemote} onClick={() => void pruneGoneRemoteFolders(goneRemovable)}>{pruningRemote ? t('sessions.remoteGonePruning') : t('sessions.remoteGonePrune')}</button>
           </p>}
           </div>
-        </div>
-        {workspaceUnavailable && <div className={styles.workspaceMissing} role="alert" data-workspace-unavailable="">
+        </div>}
+        {!endpointId && workspaceUnavailable && <div className={styles.workspaceMissing} role="alert" data-workspace-unavailable="">
           <Icon name="alert" size={14} />
           <span className={styles.workspaceMissingCopy}><strong>{t('sessions.workspaceUnavailable', { path: workspaceValueLabel(workspaceValue) })}</strong><small>{t('sessions.workspaceUnavailableFix')}</small></span>
           <span className={styles.workspaceMissingActions}>
@@ -4979,7 +5036,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           <PromptPicker active={active && newDialogOpen} className={styles.dialogPrompts} labelClassName={styles.dialogPromptLabel} context={dialogPromptContext} sourceKey={`new:${workspaceValue}:${activeTargetId}`} workspaces={businessWorkspaces} onPick={(prompt) => setInitialPrompt(previous => previous ? `${previous}\n${prompt.body}` : prompt.body)} />
         </div>
         {/* Where this launch runs belongs to the summary; only its details fold away. */}
-        {!activeRemoteTarget && !resumeLatest && <div className={styles.dialogField} data-place-field="">
+        {!endpointId && !activeRemoteTarget && !resumeLatest && <div className={styles.dialogField} data-place-field="">
           <div className={styles.placeRow}>
             <span className={styles.fieldLabel}>{t('sessions.worktreePlace')}</span>
             <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.worktreePlace')}>
@@ -4998,7 +5055,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             {baseStale && <span className={styles.baseHint} role="status">{t('sessions.worktreeBaseStale')}</span>}
           </div>}
         </div>}
-        {savedInteraction === 'acp' && <div className={styles.baseSummary} role={launchAcp.usable ? 'status' : 'alert'} data-acp-launch="" data-acp-state={launchAcp.state}>
+        {!endpointId && savedInteraction === 'acp' && <div className={styles.baseSummary} role={launchAcp.usable ? 'status' : 'alert'} data-acp-launch="" data-acp-state={launchAcp.state}>
           <span className={styles.baseLabel}>{t('sessions.launchInteractionLabel')}</span>
           <strong>{launchAcp.usable
             ? t('sessions.launchInteractionAcp', { tool: selectedLaunchTool?.name ?? '' })
@@ -5017,7 +5074,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         {/* The conversation's version and environment. Both stay out of a
             terminal launch; the host refuses them there by field. A tool that
             can hold no conversation shows only its reason above. */}
-        {savedInteraction === 'acp' && launchAcp.usable && <div className={styles.dialogField} data-acp-session-options="">
+        {!endpointId && savedInteraction === 'acp' && launchAcp.usable && <div className={styles.dialogField} data-acp-session-options="">
           <span className={styles.fieldLabel}>{t('sessions.acpProtocolLabel')}</span>
           <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.acpProtocolLabel')}>
             <button type="button" role="radio" aria-checked={acpProtocol === 'v1'} data-acp-protocol="v1" className={styles.placeOption} onClick={() => setAcpProtocol('v1')}><span>{t('sessions.acpProtocolV1')}</span></button>
@@ -5076,7 +5133,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             {server.transport === 'sse' && <span className={styles.baseHint}>{t('sessions.acpMcpSseHint')}</span>}
           </div>)}
         </div>}
-        <div className={styles.dialogField}><span className={styles.fieldLabel}>{t('sessions.launchModeLabel')}</span><div className={styles.modeCards} role="radiogroup" aria-label={t('sessions.launchModeLabel')}>
+        {!endpointId && <div className={styles.dialogField}><span className={styles.fieldLabel}>{t('sessions.launchModeLabel')}</span><div className={styles.modeCards} role="radiogroup" aria-label={t('sessions.launchModeLabel')}>
           <button type="button" role="radio" aria-checked={launchMode === 'normal'} className={styles.modeCard} onClick={() => { launchModeTouched.current = true; setLaunchMode('normal'); }}><span className={styles.modeCardGlyph} aria-hidden="true"><Icon name="shield" size={16} /></span><span className={styles.modeCardCopy}><strong>{t('sessions.modeNormal')}</strong><small>{t('sessions.modeNormalDesc')}</small></span><span className={styles.modeCardCheck}><Icon name="check" size={12} /></span></button>
           {(() => {
             const yolo = dialogYolo;
@@ -5084,12 +5141,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             const unavailable = yolo.reason === 'acp' ? t('sessions.yoloUnsupportedAcp') : t('sessions.yoloUnsupported');
             return <button type="button" role="radio" aria-checked={launchMode === 'yolo'} disabled={!yolo.available} title={yolo.available ? undefined : unavailable} data-yolo-route={conversation ? 'acp' : 'terminal'} className={styles.modeCard} onClick={() => { launchModeTouched.current = true; setLaunchMode('yolo'); }}><span className={styles.modeCardGlyph} aria-hidden="true"><Icon name="sparkle" size={16} /></span><span className={styles.modeCardCopy}><strong>{t('sessions.modeYolo')}</strong><small>{!yolo.available ? unavailable : conversation ? t('sessions.modeYoloAcpDesc') : t('sessions.modeYoloDesc')}</small></span><span className={styles.modeCardCheck}><Icon name="check" size={12} /></span></button>;
           })()}
-        </div></div>
+        </div></div>}
         {/* Advanced options fold away; every edited value stays in the dialog's own state. */}
         {/* Only offer the fold when it holds something for this launch. */}
         {(() => {
-          const worktreeOptions = !activeRemoteTarget && !resumeLatest && dialogPlace === 'worktree' && !!dialogPrepareDirectory();
-          const resumeOption = !!selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget;
+          const worktreeOptions = !endpointId && !activeRemoteTarget && !resumeLatest && dialogPlace === 'worktree' && !!dialogPrepareDirectory();
+          const resumeOption = !endpointId && !!selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget;
           if (!worktreeOptions && !resumeOption) return null;
           return <div className={styles.advancedRow}>
             <button type="button" className={styles.advancedToggle} aria-expanded={advancedOpen} aria-controls="new-session-advanced" onClick={() => setAdvancedOpen((value) => !value)}>
@@ -5158,7 +5215,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           })()}
           {selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget && <label className={styles.checkboxRow}><input type="checkbox" checked={resumeLatest} onChange={(event) => setResumeLatest(event.target.checked)} /><span>{t('sessions.resumeLatest')}</span></label>}
         </div>}
-        <div className={styles.dialogActions}><Button onClick={() => setNewDialogOpen(false)}>{t('common.dialog.cancel')}</Button><Button variant="primary" className={styles.dialogPrimary} data-dialog-save disabled={launchingNew || !effectiveLaunchToolId || workspaceUnavailable || acpUnavailable} title={acpUnavailable ? launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: selectedLaunchTool?.name ?? '' }) : `${t('sessions.startInWorkbench')} (${modLabel}+Enter)`} aria-keyshortcuts={`${modAria}+Enter`} onClick={() => void launchFromDialog()} icon={<Icon name="play" size={14} />}>{launchingNew ? t('sessions.startingSession') : <>{t('sessions.startInWorkbench')}<kbd className={styles.dialogPrimaryKbd} aria-hidden="true">{modLabel}↵</kbd></>}</Button></div>
+        <div className={styles.dialogActions}><Button onClick={() => setNewDialogOpen(false)}>{t('common.dialog.cancel')}</Button><Button variant="primary" className={styles.dialogPrimary} data-dialog-save disabled={launchingNew || (!endpointId && (!effectiveLaunchToolId || workspaceUnavailable || acpUnavailable))} title={endpointId ? t('sessions.acpSourceEndpointStart') : acpUnavailable ? launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: selectedLaunchTool?.name ?? '' }) : `${t('sessions.startInWorkbench')} (${modLabel}+Enter)`} aria-keyshortcuts={`${modAria}+Enter`} onClick={() => void launchFromDialog()} icon={<Icon name="play" size={14} />}>{launchingNew ? t('sessions.startingSession') : <>{t(endpointId ? 'sessions.acpSourceEndpointStart' : 'sessions.startInWorkbench')}<kbd className={styles.dialogPrimaryKbd} aria-hidden="true">{modLabel}↵</kbd></>}</Button></div>
       </div>
     </GuideDialog>}
     {worktreeSetupDialog()}

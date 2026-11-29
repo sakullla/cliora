@@ -126,6 +126,10 @@ type AcpConversationProps = {
   onResumeNative: (nativeId: string) => Promise<void>;
   /** Starts a new conversation in the same directory (the pane menu / ended banner action). */
   onNewConversation?: () => Promise<void>;
+  /** Opens a new connection generation for an endpoint conversation (HTTP/WS). */
+  onReconnect?: () => Promise<void>;
+  /** Continues the conversation on the new connection (agent replays history). */
+  onResumeHistory?: () => Promise<void>;
   /** Notifies the workbench when the conversation snapshot updates so find counts stay live. */
   onSearchRevision?: (sessionId: string) => void;
 };
@@ -184,6 +188,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onDeleteNativeSession,
   onResumeNative,
   onNewConversation,
+  onReconnect,
+  onResumeHistory,
   onSearchRevision,
 }, ref) {
   const { t } = useTranslation();
@@ -408,7 +414,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         </div>
       </div>}
     </div>
-    {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} />, document.body)}
+    {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
     {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} />, document.body)}
   </div></AcpSessionContext.Provider>;
 });

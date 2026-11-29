@@ -311,6 +311,8 @@ fn run_session(adapter: &dyn crate::adapters::CliAdapter, command: &AcpCommand, 
         yolo_mode,
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
+        endpoint: None,
+        remote_target: None,
     };
     let probe = Arc::new(Mutex::new(Probe::default()));
     let started = Instant::now();
