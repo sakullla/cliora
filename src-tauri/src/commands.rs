@@ -1018,6 +1018,9 @@ pub fn cancel_remote_operation(window: tauri::WebviewWindow, request_id: String,
     crate::remote::operations::cancel(window.label(), &request_id, &cancel_token)
 }
 
+/// The prefix launch.rs gives every refused ACP launch.
+const ACP_LAUNCH_REFUSED: &str = "无法以 ACP 对话启动：";
+
 pub(crate) fn native_error(message: String) -> ApiError {
     if let Some(encoded) = message.strip_prefix("cliora:remote:") {
         if let Ok(remote) = serde_json::from_str::<crate::remote::operations::Failure>(encoded) {
@@ -1025,10 +1028,17 @@ pub(crate) fn native_error(message: String) -> ApiError {
                 action: "请按远程操作建议处理。", data_directory: None, remote: Some(Box::new(remote)) };
         }
     }
+    // An ACP launch refusal already says what to install or fix; the generic
+    // advice about native files and configuration does not apply to it.
+    let action = if message.starts_with(ACP_LAUNCH_REFUSED) {
+        "按上述提示修复 ACP 入口后重试，或在设置中改用终端启动。"
+    } else {
+        "检查工具版本、原生文件和作用范围后重试；原配置不会自动清空。"
+    };
     ApiError {
         code: native_error_code(&message),
         message,
-        action: "检查工具版本、原生文件和作用范围后重试；原配置不会自动清空。",
+        action,
         data_directory: None,
         remote: None,
     }

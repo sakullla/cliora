@@ -278,6 +278,13 @@ pub struct AcpEntry {
 
 /// Whether `path` is a Windows system program. `cmd acp` must never be
 /// answered by `C:\Windows\System32\cmd.exe`, which is on PATH.
+/// Why `locate` passed over a candidate that has the entry's name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CandidateRejection {
+    SystemProgram,
+    ObsoletePackage(&'static str),
+}
+
 fn acp_is_system_program(path: &Path) -> bool {
     let text = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
     let roots = std::env::var_os("SystemRoot")
@@ -367,15 +374,28 @@ impl AcpEntry {
     /// Whether this candidate may answer the entry. A same-named system
     /// program is refused for entries that declare the collision.
     pub fn accepts_candidate(&self, path: &Path) -> bool {
-        if self.rejects_system_program && acp_is_system_program(path) { return false; }
+        self.candidate_rejection(path).is_none()
+    }
+
+    /// Why a candidate may not answer the entry, if it may not: a same-named
+    /// system program, or the program a superseded package installed under the
+    /// same name. The two need different fixes, so they are told apart.
+    fn candidate_rejection(&self, path: &Path) -> Option<CandidateRejection> {
+        if self.rejects_system_program && acp_is_system_program(path) {
+            return Some(CandidateRejection::SystemProgram);
+        }
         if let Some(package) = self.dependency.and_then(|d| d.obsolete_package) {
             let marker = format!("/{package}/");
             let contains = |s: &str| s.replace('\\', "/").contains(&marker);
-            if path.canonicalize().is_ok_and(|p| contains(&p.to_string_lossy())) { return false; }
+            if path.canonicalize().is_ok_and(|p| contains(&p.to_string_lossy())) {
+                return Some(CandidateRejection::ObsoletePackage(package));
+            }
             if acp_needs_command_interpreter(path) && path.metadata().is_ok_and(|m| m.len() <= 16 * 1024)
-                && std::fs::read_to_string(path).is_ok_and(|s| contains(&s)) { return false; }
+                && std::fs::read_to_string(path).is_ok_and(|s| contains(&s)) {
+                return Some(CandidateRejection::ObsoletePackage(package));
+            }
         }
-        true
+        None
     }
 
     /// Whether `path` names the same program as `executable`, ignoring the
@@ -391,18 +411,39 @@ impl AcpEntry {
     /// Search `directories` in order and return the first accepted program.
     pub fn locate(&self, directories: &[PathBuf]) -> Result<PathBuf, AcpIssue> {
         let mut rejected_system_program = false;
+        let mut obsolete: Option<(&'static str, PathBuf)> = None;
         for directory in directories {
             for suffix in acp_program_suffixes() {
                 let candidate = directory.join(format!("{}{suffix}", self.executable));
                 if !candidate.is_file() {
                     continue;
                 }
-                if !self.accepts_candidate(&candidate) {
-                    rejected_system_program = true;
-                    continue;
+                match self.candidate_rejection(&candidate) {
+                    None => return Ok(candidate),
+                    Some(CandidateRejection::SystemProgram) => rejected_system_program = true,
+                    Some(CandidateRejection::ObsoletePackage(package)) => {
+                        obsolete.get_or_insert((package, candidate));
+                    }
                 }
-                return Ok(candidate);
             }
+        }
+        // A superseded package is the more specific finding: it is what the
+        // user installed, and replacing it is the fix.
+        if let Some((package, found)) = obsolete {
+            let install = self.dependency.map(|item| item.install_hint).unwrap_or("");
+            let uninstall = match self.dependency.and_then(|item| item.installer) {
+                Some(AcpInstaller::Npm) => format!("npm uninstall -g {package}"),
+                _ => format!("卸载 {package}"),
+            };
+            return Err(AcpIssue {
+                code: "obsolete-package",
+                reason: format!(
+                    "找到的 {} 来自已停用的旧包 {package}（{}），不能作为该 CLI 的 ACP 入口；请先执行 {uninstall}，再执行 {install}",
+                    self.executable,
+                    found.display()
+                ),
+                help: self.dependency.map(|item| item.help_url).unwrap_or(""),
+            });
         }
         if rejected_system_program {
             return Err(AcpIssue {

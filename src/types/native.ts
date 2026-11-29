@@ -198,6 +198,7 @@ export type AcpFailureCode =
   | 'dependency-missing'
   | 'not-installed'
   | 'system-program'
+  | 'obsolete-package'
   | 'identity-unresolved';
 
 export type AcpFailure = { code: AcpFailureCode; reason: string; help: string };

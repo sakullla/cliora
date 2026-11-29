@@ -380,6 +380,42 @@ fn system_shell_is_never_accepted_as_the_acp_entry() {
     }
 }
 
+/// The superseded `@zed-industries/codex-acp` publishes the same `codex-acp`
+/// name. Cliora refuses it, and says so as a package to replace, never as a
+/// "same-named system program" (it is not one), with both commands to run.
+#[test]
+fn superseded_codex_bridge_is_reported_as_an_obsolete_package() {
+    let entry = Registry::builtins().get("codex").unwrap().acp().entry.unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let prefix = temp.path();
+    let package = prefix.join("lib/node_modules/@zed-industries/codex-acp/bin");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("codex-acp.js"), "#!/usr/bin/env node\n").unwrap();
+    let bin = prefix.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(package.join("codex-acp.js"), bin.join("codex-acp")).unwrap();
+    #[cfg(windows)]
+    std::fs::write(
+        bin.join("codex-acp.cmd"),
+        "@\"%~dp0\\..\\lib\\node_modules\\@zed-industries\\codex-acp\\bin\\codex-acp.js\" %*\r\n".replace('\\', "/"),
+    )
+    .unwrap();
+
+    let issue = entry.locate(std::slice::from_ref(&bin)).expect_err("旧包不得作为 ACP 入口");
+    assert_eq!(issue.code, "obsolete-package");
+    assert!(!issue.reason.contains("系统程序"), "{}", issue.reason);
+    assert!(issue.reason.contains("npm uninstall -g @zed-industries/codex-acp"), "{}", issue.reason);
+    assert!(issue.reason.contains("npm install -g @agentclientprotocol/codex-acp"), "{}", issue.reason);
+
+    // A current bridge earlier on the search path still wins.
+    let current = prefix.join("current");
+    std::fs::create_dir_all(&current).unwrap();
+    let program = current.join(if cfg!(windows) { "codex-acp.cmd" } else { "codex-acp" });
+    std::fs::write(&program, "").unwrap();
+    assert_eq!(entry.locate(&[current.clone(), bin]).unwrap(), program);
+}
+
 #[test]
 fn resolved_program_search_prefers_the_adapter_installation() {
     let temp = tempfile::tempdir().unwrap();
