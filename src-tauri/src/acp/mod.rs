@@ -2422,6 +2422,13 @@ impl Session {
         // That holds only while this same turn is still open: a turn that
         // already ended (or never sent its prompt and ended above) has
         // settled, and stopping would never be cleared.
+        //
+        // On v2 the confirmation is the agent's own `state_update` (cancelled,
+        // failed or idle). An agent that never sends one keeps this turn open
+        // for good: `stopping` is then the truth — the host asked, the agent
+        // never answered — and the session neither settles nor accepts another
+        // prompt. Closing the conversation (or losing the connection) is what
+        // ends it; the host does not invent the agent's confirmation.
         {
             let _order = self.order();
             let open = guard(&self.turn).as_ref().is_some_and(|turn| turn.id == turn_id);

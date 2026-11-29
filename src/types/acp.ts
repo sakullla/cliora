@@ -501,9 +501,11 @@ export type AcpInsertion = {
 };
 
 /** The v2 foreground lifecycle, as the agent reported it. In v1 it stays
- *  'unknown': v1 has no separate signal. */
+ *  'unknown': v1 has no separate signal. 'cancelled' and 'failed' are the
+ *  agent's own terminal states; every state this host does not define is
+ *  reported as 'unknown' and settles nothing. */
 export type AcpForeground = {
-  state: 'unknown' | 'running' | 'requires_action' | 'idle';
+  state: 'unknown' | 'running' | 'requires_action' | 'idle' | 'cancelled' | 'failed';
   stopReason: string | null;
   insertion: AcpInsertion;
 };

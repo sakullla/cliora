@@ -299,7 +299,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       {/* The stage bar shows the session's state; this node keeps it for assistive
           tech only, so the pane never shows two differently worded states. */}
       <span className={acpStyles.srOnly} data-acp-state={snapshot.state} role="status">{t(acpStateKey(snapshot.state))}</span>
-      <AcpPlan entries={snapshot.plan} />
+      {/* A plan with its own id shows where it happened, in the timeline. The
+          pinned panel is only for the id-less v1 plan, so one plan is never drawn
+          twice. */}
+      {(snapshot.plans ?? []).length === 0 && <AcpPlan entries={snapshot.plan} />}
       <AcpTimeline
         ref={timelineRef}
         snapshot={snapshot}

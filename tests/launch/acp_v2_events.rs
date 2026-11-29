@@ -756,6 +756,9 @@ fn a_child_session_patches_its_own_fields_and_never_moves() {
         update(&agent, "child-1", json!({ "sessionUpdate": "available_commands_update", "availableCommands": [{ "name": "child-only", "description": "x" }] }));
         // The same call id in the parent and in the child are two calls.
         update(&agent, "child-1", json!({ "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "子调用", "kind": "execute" }));
+        // The child's own foreground state and its stop reason stay on the
+        // child's record; they never settle this conversation's turn.
+        update(&agent, "child-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
         update(&agent, "v2-1", json!({ "sessionUpdate": "tool_call", "toolCallId": "call-1", "title": "父调用", "kind": "other" }));
         update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
         reply(&agent, &prompt, json!({ "messageId": "u-1" }));
@@ -777,12 +780,15 @@ fn a_child_session_patches_its_own_fields_and_never_moves() {
     assert_eq!(child.parent, None, "父会话登记的子会话没有更上层的父");
     assert_eq!(child.title.as_deref(), Some("改名"), "省略的字段保留，命名的字段替换");
     assert_eq!(child.description.as_deref(), Some("只读排查"));
-    assert_eq!(child.state.as_deref(), Some("running"));
     assert_eq!(child.cwd.as_deref(), Some("/work/tests"));
     assert_eq!(child.additional_directories, Some(Vec::new()), "null 清空附加目录：{child:?}");
     assert_eq!(child.capabilities, vec!["cancel".to_owned()]);
     assert_eq!(child.plan.len(), 1, "子会话的计划归子会话");
     assert_eq!(child.usage.as_ref().map(|usage| usage.used), Some(120));
+    assert_eq!(child.state.as_deref(), Some("idle"), "子会话自己的前台状态：{child:?}");
+    assert_eq!(child.stop_reason.as_deref(), Some("end_turn"), "子会话的 stopReason 不被丢弃：{child:?}");
+    assert_eq!(current.last_turn_reason, "end_turn", "父会话的轮次按自己的 idle 结算");
+    assert_eq!(current.foreground.stop_reason.as_deref(), Some("end_turn"));
     let grandchild = children
         .iter()
         .find(|child| child.session_id == "child-2")
@@ -1084,6 +1090,55 @@ fn fixture_update(agent: &Agent, session: &str, path: &[&str]) {
 }
 
 #[test]
+fn a_v2_stop_without_any_state_update_stays_stopping_until_the_session_ends() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (stopped_tx, stopped_rx) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-1");
+        let prompt = agent.next_line();
+        reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+        // The agent answers the stop request but never reports its own state: it
+        // is exactly the peer this host cannot settle for.
+        let cancel = agent.next_line();
+        assert_eq!(cancel["method"], "session/cancel");
+        let _ = stopped_tx.send(());
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt_with(&snapshot.id, "跑", &[], None).unwrap();
+    wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            (current.foreground.insertion.state == "confirmed").then_some(current)
+        },
+        "插入确认",
+    );
+    cancel(&snapshot.id).unwrap();
+    stopped_rx.recv_timeout(Duration::from_secs(10)).expect("agent 收到会话取消");
+
+    // A deliberate "nothing happens" window: the stop was asked for and the agent
+    // said nothing about its turn, so it must stay stopping — no invented reason,
+    // no ready, no second submission.
+    for sample in 0..4 {
+        std::thread::sleep(Duration::from_millis(250));
+        let current = snapshot_of(&snapshot.id);
+        assert_eq!(current.state, "stopping", "第 {sample} 次采样：停止等待确认");
+        assert_eq!(current.foreground.state, "unknown", "第 {sample} 次采样：前台仍未上报");
+        assert!(
+            current.timeline.iter().all(|item| !matches!(item, AcpTimelineItem::Turn(_))),
+            "第 {sample} 次采样：没有 agent 的确认就不生成轮次结束：{:?}",
+            kinds(&current)
+        );
+        assert!(prompt_with(&snapshot.id, "再来", &[], None).is_err(), "第 {sample} 次采样：不能重复提交");
+    }
+    // Only ending the conversation settles it; nothing claimed success, and the
+    // host never invented the agent's confirmation.
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn the_pinned_v2_event_fixture_is_what_the_host_accepts() {
     // Every section the fixture documents is used here, so none of it can drift
     // away from what the host reads.
@@ -1099,6 +1154,7 @@ fn the_pinned_v2_event_fixture_is_what_the_host_accepts() {
         "compaction",
         "terminal",
         "subagent",
+        "subagentStateUpdate",
         "sessionMessage",
         "replayComplete",
     ] {
@@ -1144,6 +1200,9 @@ fn the_pinned_v2_event_fixture_is_what_the_host_accepts() {
         // child; a child naming itself as a child is refused (see the subagent
         // test), so this is how a real parent reports one.
         fixture_update(&agent, "v2-1", &["subagent", "patch"]);
+        // The child reports its own foreground state, stop reason included: that
+        // reason belongs to the child's record, not to this conversation's turn.
+        fixture_update(&agent, "child-1", &["subagentStateUpdate", "idle"]);
         fixture_update(&agent, "v2-1", &["subagent", "usage"]);
         fixture_update(&agent, "v2-1", &["sessionMessage"]);
         fixture_update(&agent, "v2-1", &["state_update", "explicitlyEmptyBackground"]);
@@ -1202,7 +1261,8 @@ fn the_pinned_v2_event_fixture_is_what_the_host_accepts() {
     let terminal = current.terminals.iter().find(|terminal| terminal.terminal_id == "term-9").expect("展示终端");
     assert_eq!(terminal.output, "终");
     assert_eq!(terminal.exit_status.as_ref().and_then(|exit| exit.exit_code), Some(0));
-    // The child session patch kept its stop reason out of this conversation.
+    // The child session keeps its own state and the stop reason it reported, and
+    // neither leaks into this conversation's turn.
     let child = current
         .timeline
         .iter()
@@ -1213,6 +1273,9 @@ fn the_pinned_v2_event_fixture_is_what_the_host_accepts() {
         .expect("子会话");
     assert_eq!(child.additional_directories, Some(Vec::new()), "null 清空附加目录：{child:?}");
     assert_eq!(child.title.as_deref(), Some("排查失败用例"), "未被 patch 的标题保留");
+    assert_eq!(child.state.as_deref(), Some("idle"), "子会话自己的前台状态：{child:?}");
+    assert_eq!(child.stop_reason.as_deref(), Some("end_turn"), "子会话的 stopReason 归子会话：{child:?}");
+    assert_eq!(child.usage.as_ref().map(|usage| usage.used), Some(120));
     // The session message kept both ends.
     let relayed = messages(&current).into_iter().find(|message| message.role == "session").expect("会话间消息");
     assert_eq!(relayed.sender.as_deref(), Some("child-1"));

@@ -86,7 +86,11 @@
   "subagent": {
     "first": { "sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "排查失败用例", "cwd": "/work/tests", "capabilities": ["cancel"] },
     "patch": { "sessionUpdate": "subagent_update", "sessionId": "child-1", "state": "running", "additionalDirectories": null, "description": "只读排查" },
+    "idle": { "sessionUpdate": "subagent_update", "sessionId": "child-1", "state": "idle", "stopReason": "end_turn" },
     "usage": { "sessionUpdate": "subagent_update", "sessionId": "child-1", "usage": { "used": 120, "size": 2000 } }
+  },
+  "subagentStateUpdate": {
+    "idle": { "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }
   },
   "sessionMessage": {
     "sessionUpdate": "session_message",
