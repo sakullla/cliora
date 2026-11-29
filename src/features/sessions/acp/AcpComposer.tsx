@@ -201,7 +201,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const login = snapshot.state === 'auth_required';
 
   /** `@` needs a target-side read channel: the host publishes one for a local
-   *  session only, and says why not for a remote target or an endpoint. */
+   *  session and for an SSH target whose channel verified this attempt, and says
+   *  why not for an endpoint or a target that did not answer. */
   const localFiles = snapshot.services?.files ?? !snapshot.projectId?.startsWith('remote:');
   const imageAllowed = !!snapshot.agent?.promptCapabilities?.image;
   const commands = snapshot.commands ?? [];

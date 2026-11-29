@@ -1,12 +1,14 @@
 //! T5 client-service tests: which machine a conversation runs on, and what the
 //! host may therefore publish, offer and refuse.
 //!
-//! These are unit tests over the capability boundary. The SSH target-side file
-//! and terminal services are *not* published: the SSH channel carries the agent
-//! but has no verified per-request file and terminal service on the target, and
-//! a local `safe_fs` check would validate the wrong machine's paths. That stays
-//! an explicit unavailability with a reason, never a silent local substitute.
+//! These are unit tests over the capability boundary. An SSH target publishes
+//! its file and terminal services only when its channel verified for this
+//! attempt: then the target's own fixed scripts serve the request, and a local
+//! `safe_fs` check or a local terminal is never substituted. A target that did
+//! not verify publishes nothing and states that as the reason. Either way the
+//! decision is the published capability, never the target's name.
 
+use super::capabilities::client_capabilities;
 use super::services::{AcpClientServices, TargetKind, REASON_ENDPOINT, REASON_SSH_UNVERIFIED};
 
 #[test]
@@ -30,6 +32,23 @@ fn an_ssh_target_publishes_nothing_and_says_why() {
     assert!(refused.contains("目标侧"), "{refused}");
     let files = ssh.files_refusal().expect("远程目标没有 @ 列表");
     assert!(files.contains("目标侧"), "{files}");
+}
+
+#[test]
+fn an_ssh_target_whose_channel_verified_publishes_without_refusing() {
+    let ssh = AcpClientServices::for_ssh();
+    assert_eq!(ssh.kind, "remote");
+    assert!(ssh.fs && ssh.terminal && ssh.files);
+    assert_eq!(ssh.reason, None);
+    // The request is served by the target, so the gate must not answer it with
+    // "method not found" while initialize told the agent the capability exists.
+    assert!(ssh.refuse().is_none(), "已发布的 SSH 目标能力不得被拒绝");
+    assert!(ssh.files_refusal().is_none());
+    // What initialize tells the agent and what the gate then allows agree.
+    let published = client_capabilities(&ssh);
+    assert_eq!(published["fs"]["readTextFile"], true);
+    assert_eq!(published["fs"]["writeTextFile"], true);
+    assert_eq!(published["terminal"], true);
 }
 
 #[test]

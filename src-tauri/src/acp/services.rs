@@ -7,17 +7,22 @@
 //!
 //! - **local**: the session's own directory through the shared `safe_fs` rules
 //!   and the terminal module — the behaviour that already existed;
-//! - **ssh**: a POSIX target over the strict SSH channel. That channel carries
-//!   the agent process; it does not yet provide a verified per-request file and
-//!   terminal service *on the target*, so nothing is published and the reason
-//!   is stated. A local `safe_fs` check would validate the wrong machine's
-//!   paths, and a local terminal would run on the wrong side;
+//! - **ssh**: a POSIX target over the strict SSH channel. When that channel
+//!   answered for this attempt, the target's own fixed scripts serve the reads,
+//!   writes and commands, so v1 is offered them and `for_ssh` publishes them —
+//!   the answer a published request receives is the target's. A target that did
+//!   not verify publishes nothing and states the reason; a local `safe_fs`
+//!   check would validate the wrong machine's paths, and a local terminal would
+//!   run on the wrong side, so neither is ever used as a stand-in;
 //! - **endpoint**: an HTTP or WebSocket URL. It reaches an agent, not a host:
 //!   its address grants no local and no target file system, terminal or `@`
 //!   listing.
 //!
 //! The same boundary decides the `@` file list: it is offered only where the
 //! target-side read channel exists, and otherwise answers with the fact.
+//!
+//! `refuse` asks what was published, never which kind of target it is: a
+//! request is refused only when the capability in question was not offered.
 
 use serde::Serialize;
 
@@ -52,8 +57,8 @@ impl TargetKind {
     }
 }
 
-/// The SSH channel carries the agent but has no verified per-request file and
-/// terminal service on the target.
+/// The SSH channel did not verify for this attempt, so no per-request file and
+/// terminal service on the target was published.
 pub(crate) const REASON_SSH_UNVERIFIED: &str = "sshTargetChannelUnverified";
 /// An endpoint names an agent, not a host this client may read or run on.
 pub(crate) const REASON_ENDPOINT: &str = "endpointTransportNoTargetAccess";
@@ -95,8 +100,13 @@ impl AcpClientServices {
     }
 
     /// The refusal a file or terminal request is answered with, naming the
-    /// reason instead of pretending the request was never asked.
+    /// reason instead of pretending the request was never asked. A published
+    /// capability is never refused: on a verified SSH channel the request is
+    /// served by the target, so only an unpublished one receives the reason.
     pub(crate) fn refuse(&self) -> Option<String> {
+        if self.fs || self.terminal {
+            return None;
+        }
         match self.kind {
             "local" => None,
             "remote" => Some("远程 ACP 会话不提供本机文件和终端能力；该 SSH 目标尚无经目标侧验证的文件与执行通道".into()),

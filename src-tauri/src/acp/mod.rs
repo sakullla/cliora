@@ -485,8 +485,9 @@ pub struct AcpSessionSnapshot {    pub id: String,
     pub last_turn_reason: &'static str,
     pub seq: u64,
     /// What this host publishes and offers for this conversation's target: a
-    /// local session serves files and terminals, a remote target and an
-    /// endpoint publish neither and say why.
+    /// local session serves files and terminals, an SSH target serves them
+    /// through its verified channel, and an endpoint — or a target whose channel
+    /// did not verify — publishes neither and says why.
     pub services: AcpClientServices,
     /// How the connection is carried: stdio, sshStdio, http or websocket, with
     /// the host, the authentication mode, the generation and the one error that
