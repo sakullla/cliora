@@ -17,6 +17,8 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(all(unix, test))]
+use std::sync::atomic::AtomicUsize;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -224,13 +226,20 @@ pub fn agent_ssh_args(target: &RemoteTarget) -> Vec<String> {
     args
 }
 
+enum ChildState {
+    Running(Child),
+    Exited(Option<i32>),
+}
+
 /// Owned child process with platform-specific process-tree isolation (`process_group`
 /// on Unix, `JobObject` on Windows) so disconnecting a host reaps all descendants.
 pub struct ManagedProcess {
-    child: Mutex<Option<Child>>,
+    state: Mutex<ChildState>,
     pid: u32,
     #[cfg(windows)]
     job: Mutex<Option<crate::session_host::process_tree::Job>>,
+    #[cfg(all(unix, test))]
+    kill_pg_calls: AtomicUsize,
 }
 
 impl ManagedProcess {
@@ -278,10 +287,12 @@ impl ManagedProcess {
 
         Ok((
             Self {
-                child: Mutex::new(Some(child)),
+                state: Mutex::new(ChildState::Running(child)),
                 pid,
                 #[cfg(windows)]
                 job: Mutex::new(job),
+                #[cfg(all(unix, test))]
+                kill_pg_calls: AtomicUsize::new(0),
             },
             stdin,
             stdout,
@@ -293,51 +304,105 @@ impl ManagedProcess {
         self.pid
     }
 
+    #[cfg(windows)]
+    fn terminate_windows_job(&self) {
+        if let Some(job) = self.job.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = job.terminate_and_wait();
+        }
+    }
+
+    #[cfg(unix)]
+    fn signal_owned_group_while_unreaped(&self) {
+        #[cfg(test)]
+        self.kill_pg_calls.fetch_add(1, Ordering::SeqCst);
+        super::kill_owned_process_group(self.pid);
+    }
+
+    pub fn has_exited(&self) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &mut *guard {
+            ChildState::Running(child) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    let code = status.code();
+                    *guard = ChildState::Exited(code);
+                    #[cfg(windows)]
+                    self.terminate_windows_job();
+                    true
+                }
+                _ => false,
+            },
+            ChildState::Exited(_) => true,
+        }
+    }
+
     pub fn try_exit_code(&self) -> Option<i32> {
-        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        let child = guard.as_mut()?;
-        match child.try_wait() {
-            Ok(Some(status)) => status.code(),
-            _ => None,
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        match &mut *guard {
+            ChildState::Running(child) => match child.try_wait() {
+                Ok(Some(status)) => {
+                    let code = status.code();
+                    *guard = ChildState::Exited(code);
+                    #[cfg(windows)]
+                    self.terminate_windows_job();
+                    code
+                }
+                _ => None,
+            },
+            ChildState::Exited(code) => *code,
         }
     }
 
     /// Wait briefly for graceful EOF exit before terminating the entire process tree.
     pub fn shutdown_gracefully(&self, grace: Duration) -> Option<i32> {
         let deadline = std::time::Instant::now() + grace;
-        while std::time::Instant::now() < deadline {
+        loop {
             {
-                let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
-                let child = guard.as_mut()?;
-                if let Ok(Some(status)) = child.try_wait() {
-                    let code = status.code();
-                    *guard = None;
-                    self.terminate_tree_only();
-                    return code;
+                let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                match &mut *guard {
+                    ChildState::Running(child) => {
+                        if let Ok(Some(status)) = child.try_wait() {
+                            let code = status.code();
+                            *guard = ChildState::Exited(code);
+                            // On Windows the JobObject handle remains valid and PID-reuse-safe
+                            // after the leader exits. On Unix the leader PID has just been reaped,
+                            // so we must never signal `-self.pid` afterward.
+                            #[cfg(windows)]
+                            self.terminate_windows_job();
+                            return code;
+                        }
+                    }
+                    ChildState::Exited(code) => return *code,
                 }
+            }
+            if std::time::Instant::now() >= deadline {
+                break;
             }
             std::thread::sleep(Duration::from_millis(10));
         }
         self.terminate_and_reap()
     }
 
-    fn terminate_tree_only(&self) {
-        #[cfg(windows)]
-        if let Some(job) = self.job.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            let _ = job.terminate_and_wait();
-        }
-        #[cfg(unix)]
-        super::kill_owned_process_group(self.pid);
-    }
-
     pub fn terminate_and_reap(&self) -> Option<i32> {
-        self.terminate_tree_only();
-        let mut guard = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(mut child) = guard.take() {
-            let _ = child.kill();
-            return child.wait().ok().and_then(|status| status.code());
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let prev = std::mem::replace(&mut *guard, ChildState::Exited(None));
+        match prev {
+            ChildState::Running(mut child) => {
+                // Signal our owned process tree strictly BEFORE reaping `child` so the OS
+                // cannot recycle `self.pid` to an unrelated process group.
+                #[cfg(windows)]
+                self.terminate_windows_job();
+                #[cfg(unix)]
+                self.signal_owned_group_while_unreaped();
+                let _ = child.kill();
+                let code = child.wait().ok().and_then(|status| status.code());
+                *guard = ChildState::Exited(code);
+                code
+            }
+            ChildState::Exited(code) => {
+                *guard = ChildState::Exited(code);
+                code
+            }
         }
-        None
     }
 }
 
@@ -398,15 +463,31 @@ pub fn parse_agent_error_stderr(stderr: &str) -> Option<(&'static str, String)> 
     None
 }
 
-fn should_switch_to_windows(stderr: &str, exit_code: Option<i32>) -> bool {
-    if matches!(exit_code, Some(127 | 9009)) {
+fn should_switch_to_windows(stderr: &str, exit_code: Option<i32>, stdout_empty: bool) -> bool {
+    if parse_agent_error_stderr(stderr).is_some() {
+        return false;
+    }
+    // Only consider switching when SSH actually connected and ran a remote command
+    // (OpenSSH forwards 1..=254; Windows cmd.exe may also surface 9009).
+    if !matches!(exit_code, Some(1..=254 | 9009)) {
+        return false;
+    }
+    let stage = super::classify_ssh_failure(stderr, exit_code);
+    if matches!(stage, "authentication" | "host_key" | "client_arguments") {
+        return false;
+    }
+    if stdout_empty {
+        return true;
+    }
+    if exit_code == Some(9009) {
         return true;
     }
     let lower = stderr.to_ascii_lowercase();
-    lower.contains("'sh' is not recognized")
+    lower.contains("'exec' is not recognized")
+        || lower.contains("'sh' is not recognized")
         || lower.contains("not recognized as an internal or external command")
+        || lower.contains("the term 'exec' is not recognized")
         || lower.contains("the term 'sh' is not recognized")
-        || lower.contains("exec: not found")
 }
 
 /// Read one ASCII line byte-by-byte without over-reading past `\n`, keeping
@@ -628,7 +709,7 @@ fn attempt_bootstrap(
             context.check()?;
             if allow_windows_switch
                 && flavor == OsFlavor::Posix
-                && should_switch_to_windows(&err_text, code)
+                && should_switch_to_windows(&err_text, code, true)
             {
                 return Ok(AttemptOutcome::SwitchWindows);
             }
@@ -814,7 +895,7 @@ fn attempt_bootstrap(
         context.check()?;
         if allow_windows_switch
             && flavor == OsFlavor::Posix
-            && should_switch_to_windows(&err_text, code)
+            && should_switch_to_windows(&err_text, code, false)
         {
             return Ok(AttemptOutcome::SwitchWindows);
         }
@@ -980,7 +1061,8 @@ pub fn bootstrap_channel(
     )? {
         AttemptOutcome::Ready(channel) => Ok(*channel),
         AttemptOutcome::SwitchWindows => {
-            remember_target_hint(&identity, &target.id, OsFlavor::Windows, None);
+            // Do not remember `OsFlavor::Windows` until Windows bootstrap actually
+            // succeeds in producing a valid probe or completing handshake.
             match attempt_bootstrap(
                 target,
                 &identity,
@@ -1064,5 +1146,103 @@ mod tests {
             parse_agent_error_stderr("CLIORA_AGENT_ERR agent_digest_mismatch bad hash"),
             Some(("agent_verify_failed", "bad hash".into()))
         );
+    }
+
+    #[test]
+    fn windows_switch_handles_powershell_and_localized_cmd_without_false_positives() {
+        // Windows OpenSSH with PowerShell default shell (English & Chinese) exits 1 on `exec`.
+        assert!(should_switch_to_windows(
+            "exec : The term 'exec' is not recognized as the name of a cmdlet, function, script file, or operable program.",
+            Some(1),
+            true,
+        ));
+        assert!(should_switch_to_windows(
+            "exec : 无法将“exec”项识别为 cmdlet、函数、脚本文件或可运行程序的名称。",
+            Some(1),
+            true,
+        ));
+        // Non-English cmd.exe default shell (Chinese / German / Japanese) exits 1 or 9009 on `exec`.
+        assert!(should_switch_to_windows(
+            "'exec' 不是内部或外部命令，也不是可运行的程序或批处理文件。",
+            Some(1),
+            true,
+        ));
+        assert!(should_switch_to_windows(
+            "Der Befehl \"exec\" ist entweder falsch geschrieben oder konnte nicht gefunden werden.",
+            Some(9009),
+            true,
+        ));
+        assert!(should_switch_to_windows(
+            "'exec' は、内部コマンドまたは外部コマンド、操作可能なプログラムまたはバッチ ファイルとして認識されていません。",
+            Some(1),
+            true,
+        ));
+
+        // Must NOT switch when agent_bootstrap.sh already ran and emitted CLIORA_AGENT_ERR.
+        assert!(!should_switch_to_windows(
+            "CLIORA_AGENT_ERR agent_remote_permission symlink not allowed",
+            Some(2),
+            true,
+        ));
+        // Must NOT switch on SSH transport/auth/host_key/client_arguments failures or exit 0.
+        assert!(!should_switch_to_windows("Permission denied (publickey).", Some(255), true));
+        assert!(!should_switch_to_windows("Host key verification failed.", Some(255), true));
+        assert!(!should_switch_to_windows("Host key verification failed.", Some(1), true));
+        assert!(!should_switch_to_windows("usage: ssh [-46AaCfGgKkMNnqsTtVvXxYy]", Some(255), true));
+        assert!(!should_switch_to_windows("usage: ssh [-46AaCfGgKkMNnqsTtVvXxYy]", Some(1), true));
+        assert!(!should_switch_to_windows("Connection refused", None, true));
+        assert!(!should_switch_to_windows("", Some(0), true));
+        // Non-empty stdout noise with generic exit 1 should not blindly switch to Windows.
+        assert!(!should_switch_to_windows("some remote profile error", Some(1), false));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn managed_process_never_signals_process_group_after_reap_or_on_repeated_drop() {
+        // 1. Graceful exit: reaped by shutdown_gracefully -> zero SIGKILL to -pid.
+        let mut cmd = Command::new("sh");
+        cmd.args(["-c", "exit 0"]);
+        let (proc_graceful, stdin, _stdout, _stderr) = ManagedProcess::spawn(&mut cmd).unwrap();
+        drop(stdin);
+        assert_eq!(proc_graceful.shutdown_gracefully(Duration::from_secs(2)), Some(0));
+        assert!(proc_graceful.has_exited());
+        assert_eq!(proc_graceful.kill_pg_calls.load(Ordering::SeqCst), 0);
+        // Repeated terminate_and_reap and Drop must not signal the reaped PID.
+        assert_eq!(proc_graceful.terminate_and_reap(), Some(0));
+        assert_eq!(proc_graceful.kill_pg_calls.load(Ordering::SeqCst), 0);
+        drop(proc_graceful);
+
+        // 2. Exited child reaped via try_exit_code -> zero SIGKILL to -pid afterward.
+        let mut cmd2 = Command::new("sh");
+        cmd2.args(["-c", "exit 7"]);
+        let (proc_reaped, stdin2, _stdout2, _stderr2) = ManagedProcess::spawn(&mut cmd2).unwrap();
+        drop(stdin2);
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut observed = None;
+        while std::time::Instant::now() < deadline {
+            if let Some(code) = proc_reaped.try_exit_code() {
+                observed = Some(code);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(observed, Some(7));
+        assert!(proc_reaped.has_exited());
+        assert_eq!(proc_reaped.terminate_and_reap(), Some(7));
+        assert_eq!(proc_reaped.kill_pg_calls.load(Ordering::SeqCst), 0);
+        drop(proc_reaped);
+
+        // 3. Running child forcibly terminated -> signals process group strictly once before wait().
+        let mut cmd3 = Command::new("sh");
+        cmd3.args(["-c", "sleep 30"]);
+        let (proc_running, _stdin3, _stdout3, _stderr3) = ManagedProcess::spawn(&mut cmd3).unwrap();
+        assert!(!proc_running.has_exited());
+        let _ = proc_running.terminate_and_reap();
+        assert!(proc_running.has_exited());
+        assert_eq!(proc_running.kill_pg_calls.load(Ordering::SeqCst), 1);
+        // Repeated terminate_and_reap and Drop must not signal again.
+        let _ = proc_running.terminate_and_reap();
+        assert_eq!(proc_running.kill_pg_calls.load(Ordering::SeqCst), 1);
+        drop(proc_running);
     }
 }

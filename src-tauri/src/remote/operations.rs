@@ -199,6 +199,24 @@ impl Context {
         agent_gate().ready.notify_all();
     }
     pub fn bound_target_id(&self) -> Option<String> { self.target_id.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+    pub fn child(self: &Arc<Self>, budget: Duration) -> Arc<Self> {
+        let mut child = Self::local(self.kind, budget.min(self.remaining()));
+        if let Some(context) = Arc::get_mut(&mut child) {
+            context.priority = self.priority;
+            context.refresh_reads = self.refresh();
+            context.parent = Some(self.clone());
+        }
+        let token = self.add_observation(&child);
+        *child.parent_observation.lock().unwrap_or_else(|e| e.into_inner()) = Some(token);
+        let weak = Arc::downgrade(&child);
+        self.on_cancel(move || {
+            if let Some(child) = weak.upgrade() {
+                child.fire_cancel_hooks();
+            }
+        });
+        child
+    }
+
     pub fn read_child(self: &Arc<Self>, budget: Duration) -> Arc<Self> {
         let mut child = Self::local(Kind::Read, budget.min(self.remaining()));
         if let Some(context) = Arc::get_mut(&mut child) {

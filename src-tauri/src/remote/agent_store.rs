@@ -9,6 +9,7 @@
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
@@ -544,14 +545,36 @@ fn verify_archive_bytes(
     })
 }
 
+fn cache_write_lock() -> &'static Mutex<()> {
+    static LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+    &LOCK
+}
+
 fn store_verified_bundle(
     config: &AgentStoreConfig,
     bundle: &VerifiedBundle,
 ) -> Result<PathBuf, String> {
+    let _write_guard = cache_write_lock()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     let version_dir = config.cache_root.join(&bundle.manifest.version);
+    let target_dir = version_dir.join(bundle.target.triple());
+    let final_bin_path = target_dir.join(bundle.target.binary_name());
+
+    // Fast path if another concurrent caller just cached the exact same verified bundle.
+    if let Some(existing) = load_verified_cache_entry(config, bundle.target) {
+        if existing.sha256 == bundle.manifest.sha256 {
+            prune_old_versions(
+                &config.cache_root,
+                &bundle.manifest.version,
+                CACHE_RETENTION_VERSIONS,
+            );
+            return Ok(existing.binary_path);
+        }
+    }
+
     fs::create_dir_all(&version_dir)
         .map_err(|error| format!("无法创建本机 Agent 缓存目录：{error}"))?;
-    let target_dir = version_dir.join(bundle.target.triple());
     let staging = version_dir.join(format!(
         ".staging-{}-{}",
         bundle.target.triple(),
@@ -581,6 +604,21 @@ fn store_verified_bundle(
         return Err(error);
     }
 
+    let finish_or_recheck = |staging_dir: &Path, error: String| -> Result<PathBuf, String> {
+        let _ = fs::remove_dir_all(staging_dir);
+        if let Some(existing) = load_verified_cache_entry(config, bundle.target) {
+            if existing.sha256 == bundle.manifest.sha256 {
+                prune_old_versions(
+                    &config.cache_root,
+                    &bundle.manifest.version,
+                    CACHE_RETENTION_VERSIONS,
+                );
+                return Ok(existing.binary_path);
+            }
+        }
+        Err(error)
+    };
+
     if target_dir.exists() {
         let backup = version_dir.join(format!(
             ".old-{}-{}",
@@ -590,24 +628,34 @@ fn store_verified_bundle(
         if fs::rename(&target_dir, &backup).is_ok() {
             if let Err(error) = fs::rename(&staging, &target_dir) {
                 let _ = fs::rename(&backup, &target_dir);
-                let _ = fs::remove_dir_all(&staging);
-                return Err(format!("替换本机 Agent 缓存目录失败：{error}"));
+                return finish_or_recheck(
+                    &staging,
+                    format!("替换本机 Agent 缓存目录失败：{error}"),
+                );
             }
             let _ = fs::remove_dir_all(&backup);
         } else {
             let _ = fs::remove_dir_all(&target_dir);
             if let Err(error) = fs::rename(&staging, &target_dir) {
-                let _ = fs::remove_dir_all(&staging);
-                return Err(format!("更新本机 Agent 缓存目录失败：{error}"));
+                return finish_or_recheck(
+                    &staging,
+                    format!("更新本机 Agent 缓存目录失败：{error}"),
+                );
             }
         }
     } else if let Err(error) = fs::rename(&staging, &target_dir) {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(format!("落盘本机 Agent 缓存目录失败：{error}"));
+        return finish_or_recheck(
+            &staging,
+            format!("落盘本机 Agent 缓存目录失败：{error}"),
+        );
     }
 
-    prune_old_versions(&config.cache_root, &bundle.manifest.version, CACHE_RETENTION_VERSIONS);
-    Ok(target_dir.join(bundle.target.binary_name()))
+    prune_old_versions(
+        &config.cache_root,
+        &bundle.manifest.version,
+        CACHE_RETENTION_VERSIONS,
+    );
+    Ok(final_bin_path)
 }
 
 /// Retain at most `max_versions` version directories under `cache_root`,
@@ -762,26 +810,40 @@ fn load_dev_override(
     None
 }
 
-fn build_http_client(download_url: &str, timeout: Duration) -> Result<reqwest::blocking::Client, String> {
+fn format_proxy_url(endpoint: &proxy::Endpoint) -> String {
+    let scheme = match endpoint.kind {
+        proxy::Kind::Http => "http",
+        proxy::Kind::Socks5 => "socks5h",
+    };
+    let host = endpoint
+        .host
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.contains(':') {
+        format!("{scheme}://[{host}]:{}", endpoint.port)
+    } else {
+        format!("{scheme}://{host}:{}", endpoint.port)
+    }
+}
+
+fn build_http_client_with_proxy(
+    download_url: &str,
+    timeout: Duration,
+    settings: Option<&proxy::Settings>,
+) -> Result<reqwest::blocking::Client, String> {
     let mut builder = reqwest::blocking::Client::builder()
         .timeout(timeout)
         .connect_timeout(Duration::from_secs(15))
         .user_agent(format!("Cliora/{}", env!("CARGO_PKG_VERSION")));
-    if let Ok(parsed) = url::Url::parse(download_url) {
-        if let Some(host) = parsed.host_str() {
-            if let Some(settings) = proxy::detect() {
+    if let Some(settings) = settings {
+        if let Ok(parsed) = url::Url::parse(download_url) {
+            if let Some(host) = parsed.host_str() {
                 if !settings.bypassed(host) {
-                    let scheme = match settings.endpoint.kind {
-                        proxy::Kind::Http => "http",
-                        proxy::Kind::Socks5 => "socks5h",
-                    };
-                    let proxy_url = format!(
-                        "{scheme}://{}:{}",
-                        settings.endpoint.host, settings.endpoint.port
-                    );
-                    if let Ok(req_proxy) = reqwest::Proxy::all(&proxy_url) {
-                        builder = builder.proxy(req_proxy);
-                    }
+                    let proxy_url = format_proxy_url(&settings.endpoint);
+                    let req_proxy = reqwest::Proxy::all(&proxy_url)
+                        .map_err(|error| format!("无法应用系统代理（{proxy_url}）：{error}"))?;
+                    builder = builder.proxy(req_proxy);
                 }
             }
         }
@@ -789,6 +851,13 @@ fn build_http_client(download_url: &str, timeout: Duration) -> Result<reqwest::b
     builder
         .build()
         .map_err(|error| format!("无法初始化下载客户端：{error}"))
+}
+
+fn build_http_client(
+    download_url: &str,
+    timeout: Duration,
+) -> Result<reqwest::blocking::Client, String> {
+    build_http_client_with_proxy(download_url, timeout, proxy::detect().as_ref())
 }
 
 fn download_archive_bytes(url: &str, timeout: Duration) -> Result<Vec<u8>, String> {
@@ -817,15 +886,7 @@ fn download_archive_bytes(url: &str, timeout: Duration) -> Result<Vec<u8>, Strin
     Ok(bytes)
 }
 
-fn active_context(context: Option<&Context>) -> std::sync::Arc<Context> {
-    if let Some(ctx) = context {
-        // Re-use caller context via current() when available; fall back to local.
-        if let Some(current) = operations::current() {
-            if std::ptr::eq(ctx, current.as_ref()) {
-                return current;
-            }
-        }
-    }
+fn default_context() -> std::sync::Arc<Context> {
     operations::current().unwrap_or_else(|| Context::local(Kind::Read, DOWNLOAD_TIMEOUT))
 }
 
@@ -847,7 +908,14 @@ pub fn resolve_agent(
     target: AgentTarget,
     context: Option<&Context>,
 ) -> Result<ResolvedAgent, RemoteError> {
-    let ctx = active_context(context);
+    let fallback_ctx;
+    let ctx: &Context = match context {
+        Some(explicit) => explicit,
+        None => {
+            fallback_ctx = default_context();
+            fallback_ctx.as_ref()
+        }
+    };
     ctx.check()?;
 
     if let Some(dev) = load_dev_override(config, target) {
@@ -918,7 +986,7 @@ pub fn import_local_archive(
     config: &AgentStoreConfig,
     archive_path: &Path,
 ) -> Result<LocalRemoteAgentInfo, RemoteError> {
-    let ctx = active_context(None);
+    let ctx = default_context();
     let release_url = config.release_page_url();
     let metadata = fs::metadata(archive_path).map_err(|error| {
         ctx.failure_with_agent(
@@ -1294,5 +1362,254 @@ mod tests {
             Some(format!("http://{addr}/releases/tag/v{TEST_VERSION}").as_str())
         );
         assert!(failure.retryable);
+    }
+
+    #[test]
+    fn builds_http_socks5_and_ipv6_proxy_clients_and_routes_socks5_request() {
+        let http_v4 = proxy::Endpoint {
+            kind: proxy::Kind::Http,
+            host: "127.0.0.1".into(),
+            port: 8080,
+        };
+        let socks_v4 = proxy::Endpoint {
+            kind: proxy::Kind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 1080,
+        };
+        let http_v6 = proxy::Endpoint {
+            kind: proxy::Kind::Http,
+            host: "2001:db8::1".into(),
+            port: 8080,
+        };
+        let socks_v6 = proxy::Endpoint {
+            kind: proxy::Kind::Socks5,
+            host: "[::1]".into(),
+            port: 1080,
+        };
+
+        assert_eq!(format_proxy_url(&http_v4), "http://127.0.0.1:8080");
+        assert_eq!(format_proxy_url(&socks_v4), "socks5h://127.0.0.1:1080");
+        assert_eq!(format_proxy_url(&http_v6), "http://[2001:db8::1]:8080");
+        assert_eq!(format_proxy_url(&socks_v6), "socks5h://[::1]:1080");
+
+        for endpoint in [http_v4, socks_v4, http_v6, socks_v6] {
+            let settings = proxy::Settings {
+                endpoint,
+                bypass: Vec::new(),
+                bypass_simple: false,
+            };
+            let client = build_http_client_with_proxy(
+                "https://github.com/sakullla/cliora/releases",
+                Duration::from_secs(5),
+                Some(&settings),
+            );
+            assert!(client.is_ok(), "failed to build proxy client: {client:?}");
+        }
+
+        // End-to-end SOCKS5h verification: reqwest actually speaks SOCKS5 through socks5h://.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_addr = listener.local_addr().unwrap();
+        let socks_seen = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let socks_seen_srv = socks_seen.clone();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            // 1. Greeting: VER=5, NMETHODS, METHODS...
+            let mut hdr = [0u8; 2];
+            if stream.read_exact(&mut hdr).is_err() || hdr[0] != 5 {
+                return;
+            }
+            let mut methods = vec![0u8; hdr[1] as usize];
+            if stream.read_exact(&mut methods).is_err() {
+                return;
+            }
+            let _ = stream.write_all(&[5, 0]);
+            // 2. CONNECT request: VER=5, CMD=1, RSV=0, ATYP=3 (domain for socks5h)
+            let mut req = [0u8; 4];
+            if stream.read_exact(&mut req).is_err() || req[0] != 5 || req[1] != 1 {
+                return;
+            }
+            match req[3] {
+                1 => {
+                    let mut addr_port = [0u8; 6];
+                    if stream.read_exact(&mut addr_port).is_err() {
+                        return;
+                    }
+                }
+                3 => {
+                    let mut len = [0u8; 1];
+                    if stream.read_exact(&mut len).is_err() {
+                        return;
+                    }
+                    let mut domain_port = vec![0u8; len[0] as usize + 2];
+                    if stream.read_exact(&mut domain_port).is_err() {
+                        return;
+                    }
+                }
+                4 => {
+                    let mut addr_port = [0u8; 18];
+                    if stream.read_exact(&mut addr_port).is_err() {
+                        return;
+                    }
+                }
+                _ => return,
+            }
+            socks_seen_srv.store(true, std::sync::atomic::Ordering::SeqCst);
+            let _ = stream.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]);
+            let mut http_req = [0u8; 512];
+            let _ = stream.read(&mut http_req);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+            );
+            let _ = stream.flush();
+        });
+
+        let settings = proxy::Settings {
+            endpoint: proxy::Endpoint {
+                kind: proxy::Kind::Socks5,
+                host: proxy_addr.ip().to_string(),
+                port: proxy_addr.port(),
+            },
+            bypass: Vec::new(),
+            bypass_simple: false,
+        };
+        let client = build_http_client_with_proxy(
+            "http://example.invalid/agent.tar.gz",
+            Duration::from_secs(5),
+            Some(&settings),
+        )
+        .unwrap();
+        let body = client
+            .get("http://example.invalid/agent.tar.gz")
+            .send()
+            .unwrap()
+            .text()
+            .unwrap();
+        assert_eq!(body, "ok");
+        assert!(socks_seen.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn explicit_caller_context_propagates_cancellation_and_request_metadata() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = test_config(dir.path().join("cache"));
+
+        // 1. Explicitly passed cancelled context must take effect even without operations::scoped.
+        let cancelled = Context::local(Kind::Read, Duration::from_secs(10));
+        cancelled.cancel();
+        let err = resolve_agent(&config, AgentTarget::LinuxX86_64, Some(&cancelled)).unwrap_err();
+        assert!(
+            matches!(err, RemoteError::Operation(ref f) if f.reason == "cancelled"),
+            "expected cancelled error, got: {err:?}"
+        );
+
+        // 2. Explicit registered context preserves request_id / target_id / target_revision.
+        let req_id = uuid::Uuid::new_v4().to_string();
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let lease = operations::register(
+            "agent-store-test",
+            operations::Request {
+                request_id: req_id.clone(),
+                cancel_token: uuid::Uuid::new_v4().to_string(),
+                target_id: "host-meta".into(),
+                target_revision: Some(42),
+                kind: Kind::Read,
+                priority: operations::Priority::Interactive,
+                deadline_unix_ms: now_ms + 10_000,
+                refresh: false,
+                expected_files: std::collections::BTreeMap::new(),
+                deadline_ceiling_ms: None,
+            },
+            Kind::Read,
+        )
+        .unwrap();
+        let err =
+            resolve_agent(&config, AgentTarget::LinuxX86_64, Some(&lease.context)).unwrap_err();
+        let RemoteError::Operation(failure) = err else {
+            panic!("expected operation failure");
+        };
+        assert_eq!(failure.stage, "agent_download_failed");
+        assert_eq!(failure.request_id.as_deref(), Some(req_id.as_str()));
+        assert_eq!(failure.target_id.as_deref(), Some("host-meta"));
+        assert_eq!(failure.target_revision, Some(42));
+    }
+
+    #[test]
+    fn concurrent_first_time_stores_for_same_target_succeed_without_rename_race() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache_root = dir.path().join("cache");
+        let linux_manifest = AgentArchiveManifest {
+            version: TEST_VERSION.into(),
+            protocol: PROTOCOL_VERSION,
+            target: AgentTarget::LinuxX86_64.triple().into(),
+            sha256: LINUX_DIGEST.into(),
+        };
+        let tar_gz = build_tar_gz(
+            &linux_manifest,
+            &decode_sig(LINUX_SIG_B64),
+            "cliora-remote-agent",
+            LINUX_BINARY,
+        );
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let body = tar_gz.clone();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf);
+                let header = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+        });
+
+        let config = std::sync::Arc::new(AgentStoreConfig {
+            cache_root: cache_root.clone(),
+            expected_version: TEST_VERSION.into(),
+            pubkey_b64: TEST_PUBKEY.into(),
+            release_base_url: format!("http://{addr}/releases"),
+            allow_download: true,
+            dev_binary_override: None,
+        });
+
+        let workers = 8;
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(workers));
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let cfg = config.clone();
+            let b = barrier.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                resolve_agent(&cfg, AgentTarget::LinuxX86_64, None)
+            }));
+        }
+        for handle in handles {
+            let resolved = handle.join().unwrap().unwrap();
+            assert_eq!(resolved.sha256, LINUX_DIGEST);
+            assert_eq!(resolved.bytes, LINUX_BINARY);
+        }
+
+        // Verify cache is intact and no leftover staging/backup directories exist.
+        let version_dir = cache_root.join(TEST_VERSION);
+        let leftovers: Vec<_> = fs::read_dir(&version_dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.starts_with('.').then_some(name)
+            })
+            .collect();
+        assert!(leftovers.is_empty(), "leftover temp dirs: {leftovers:?}");
+        assert!(load_verified_cache_entry(&config, AgentTarget::LinuxX86_64).is_some());
     }
 }

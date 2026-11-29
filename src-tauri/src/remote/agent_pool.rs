@@ -329,7 +329,7 @@ impl AgentConnection {
     }
 
     pub fn is_alive(&self) -> bool {
-        !self.closed.load(Ordering::Acquire) && self.process.try_exit_code().is_none()
+        !self.closed.load(Ordering::Acquire) && !self.process.has_exited()
     }
 
     pub fn is_idle_for(&self, timeout: Duration) -> bool {
@@ -555,13 +555,20 @@ fn fail_all_pending(
     }
 }
 
+struct ConnectingSlot {
+    target_id: String,
+    epoch: u64,
+    connect_ctx: Arc<Context>,
+}
+
 enum SlotState {
-    Connecting,
+    Connecting(ConnectingSlot),
     Connected(Arc<AgentConnection>),
 }
 
 struct PoolState {
     slots: HashMap<String, SlotState>,
+    disconnect_epochs: HashMap<String, u64>,
     reaper_started: bool,
     stopped: bool,
 }
@@ -590,6 +597,7 @@ impl AgentPool {
             state: Arc::new((
                 Mutex::new(PoolState {
                     slots: HashMap::new(),
+                    disconnect_epochs: HashMap::new(),
                     reaper_started: false,
                     stopped: false,
                 }),
@@ -667,28 +675,41 @@ impl AgentPool {
     fn get_or_connect(
         &self,
         target: &RemoteTarget,
-        context: &Context,
+        context: &Arc<Context>,
     ) -> Result<Arc<AgentConnection>, RemoteError> {
         let identity = operations::target_identity(target);
         let (lock, cvar) = &*self.state;
 
+        let (start_epoch, connect_ctx);
         let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         loop {
             context.check()?;
+            if guard.stopped {
+                return Err(context.failure("cancelled", "远端连接池已关闭"));
+            }
             match guard.slots.get(&identity) {
                 Some(SlotState::Connected(conn)) if conn.is_alive() => {
                     return Ok(Arc::clone(conn));
                 }
                 Some(SlotState::Connected(_)) => {
                     let removed = guard.slots.remove(&identity);
-                    guard.slots.insert(identity.clone(), SlotState::Connecting);
+                    start_epoch = guard.disconnect_epochs.get(&target.id).copied().unwrap_or(0);
+                    connect_ctx = context.child(context.remaining());
+                    guard.slots.insert(
+                        identity.clone(),
+                        SlotState::Connecting(ConnectingSlot {
+                            target_id: target.id.clone(),
+                            epoch: start_epoch,
+                            connect_ctx: connect_ctx.clone(),
+                        }),
+                    );
                     drop(guard);
                     if let Some(SlotState::Connected(dead)) = removed {
                         dead.close(false);
                     }
                     break;
                 }
-                Some(SlotState::Connecting) => {
+                Some(SlotState::Connecting(_)) => {
                     let wait = Duration::from_millis(20).min(context.remaining());
                     guard = cvar
                         .wait_timeout(guard, wait)
@@ -696,17 +717,28 @@ impl AgentPool {
                         .0;
                 }
                 None => {
-                    guard.slots.insert(identity.clone(), SlotState::Connecting);
+                    start_epoch = guard.disconnect_epochs.get(&target.id).copied().unwrap_or(0);
+                    connect_ctx = context.child(context.remaining());
+                    guard.slots.insert(
+                        identity.clone(),
+                        SlotState::Connecting(ConnectingSlot {
+                            target_id: target.id.clone(),
+                            epoch: start_epoch,
+                            connect_ctx: connect_ctx.clone(),
+                        }),
+                    );
                     drop(guard);
                     break;
                 }
             }
         }
 
-        // Guard ensures the `Connecting` placeholder is cleared if bootstrap fails or panics.
+        // Guard ensures our `Connecting` placeholder is cleared if bootstrap fails or panics,
+        // without removing a newer slot started after a concurrent disconnect.
         struct ConnectingGuard<'a> {
             state: &'a Arc<(Mutex<PoolState>, Condvar)>,
             identity: String,
+            connect_ctx: Arc<Context>,
             armed: bool,
         }
         impl Drop for ConnectingGuard<'_> {
@@ -714,7 +746,12 @@ impl AgentPool {
                 if self.armed {
                     let (lock, cvar) = &**self.state;
                     let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    if matches!(guard.slots.get(&self.identity), Some(SlotState::Connecting)) {
+                    let is_ours = matches!(
+                        guard.slots.get(&self.identity),
+                        Some(SlotState::Connecting(slot))
+                            if Arc::ptr_eq(&slot.connect_ctx, &self.connect_ctx)
+                    );
+                    if is_ours {
                         guard.slots.remove(&self.identity);
                     }
                     cvar.notify_all();
@@ -724,27 +761,57 @@ impl AgentPool {
         let mut connecting = ConnectingGuard {
             state: &self.state,
             identity: identity.clone(),
+            connect_ctx: connect_ctx.clone(),
             armed: true,
         };
 
         let ssh_binary = self.ssh_binary();
-        let channel =
-            agent_bootstrap::bootstrap_channel(target, &self.store_config, context, &ssh_binary)?;
+        let channel = agent_bootstrap::bootstrap_channel(
+            target,
+            &self.store_config,
+            &connect_ctx,
+            &ssh_binary,
+        )?;
         let conn = AgentConnection::from_bootstrapped(target.id.clone(), identity.clone(), channel);
 
-        self.ensure_reaper_started();
-
-        {
+        let inserted = {
             let (lock, cvar) = &*self.state;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.stopped {
+            let current_epoch = guard.disconnect_epochs.get(&target.id).copied().unwrap_or(0);
+            let slot_is_ours = matches!(
+                guard.slots.get(&identity),
+                Some(SlotState::Connecting(slot))
+                    if slot.epoch == start_epoch && Arc::ptr_eq(&slot.connect_ctx, &connect_ctx)
+            );
+            if guard.stopped || current_epoch != start_epoch || !slot_is_ours {
+                if slot_is_ours {
+                    guard.slots.remove(&identity);
+                }
+                connecting.armed = false;
+                cvar.notify_all();
+                let stopped = guard.stopped;
+                let epoch_changed = current_epoch != start_epoch;
                 drop(guard);
+                if epoch_changed {
+                    agent_bootstrap::forget_target_hints(&target.id);
+                }
                 conn.close(false);
-                return Err(context.failure("cancelled", "远端连接池已关闭"));
+                let msg = if stopped {
+                    "远端连接池已关闭"
+                } else {
+                    "远端主机配置已变更或连接已断开"
+                };
+                return Err(context.failure("cancelled", msg));
             }
-            guard.slots.insert(identity, SlotState::Connected(Arc::clone(&conn)));
+            guard
+                .slots
+                .insert(identity, SlotState::Connected(Arc::clone(&conn)));
             connecting.armed = false;
             cvar.notify_all();
+            true
+        };
+        if inserted {
+            self.ensure_reaper_started();
         }
         Ok(conn)
     }
@@ -846,12 +913,18 @@ impl AgentPool {
         }
     }
 
-    /// Immediately close and reap all persistent channels belonging to `target_id`.
+    /// Immediately close and reap all active and in-flight channels belonging to `target_id`.
     pub fn disconnect_target(&self, target_id: &str) -> usize {
         agent_bootstrap::forget_target_hints(target_id);
-        let removed: Vec<Arc<AgentConnection>> = {
+        let (removed_conns, cancelled_connecting): (Vec<Arc<AgentConnection>>, Vec<Arc<Context>>) = {
             let (lock, cvar) = &*self.state;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let epoch = guard
+                .disconnect_epochs
+                .entry(target_id.to_owned())
+                .or_insert(0);
+            *epoch = epoch.saturating_add(1);
+
             let keys: Vec<String> = guard
                 .slots
                 .iter()
@@ -859,22 +932,31 @@ impl AgentPool {
                     SlotState::Connected(conn) if conn.target_id == target_id => {
                         Some(identity.clone())
                     }
+                    SlotState::Connecting(slot) if slot.target_id == target_id => {
+                        Some(identity.clone())
+                    }
                     _ => None,
                 })
                 .collect();
-            let mut conns = Vec::with_capacity(keys.len());
+            let mut conns = Vec::new();
+            let mut contexts = Vec::new();
             for key in keys {
-                if let Some(SlotState::Connected(conn)) = guard.slots.remove(&key) {
-                    conns.push(conn);
+                match guard.slots.remove(&key) {
+                    Some(SlotState::Connected(conn)) => conns.push(conn),
+                    Some(SlotState::Connecting(slot)) => contexts.push(slot.connect_ctx),
+                    None => {}
                 }
             }
-            if !conns.is_empty() {
+            if !conns.is_empty() || !contexts.is_empty() {
                 cvar.notify_all();
             }
-            conns
+            (conns, contexts)
         };
-        let count = removed.len();
-        for conn in removed {
+        let count = removed_conns.len() + cancelled_connecting.len();
+        for ctx in cancelled_connecting {
+            ctx.cancel();
+        }
+        for conn in removed_conns {
             conn.close(false);
         }
         count
@@ -895,7 +977,11 @@ impl AgentPool {
                 conn.close(false);
                 true
             }
-            _ => false,
+            Some(SlotState::Connecting(slot)) => {
+                slot.connect_ctx.cancel();
+                true
+            }
+            None => false,
         }
     }
 
@@ -904,21 +990,26 @@ impl AgentPool {
     }
 
     pub fn shutdown_all(&self) -> usize {
-        let removed: Vec<Arc<AgentConnection>> = {
+        let (removed_conns, cancelled_connecting): (Vec<Arc<AgentConnection>>, Vec<Arc<Context>>) = {
             let (lock, cvar) = &*self.state;
             let mut guard = lock.lock().unwrap_or_else(|e| e.into_inner());
             guard.stopped = true;
             let mut conns = Vec::new();
+            let mut contexts = Vec::new();
             for (_, slot) in guard.slots.drain() {
-                if let SlotState::Connected(conn) = slot {
-                    conns.push(conn);
+                match slot {
+                    SlotState::Connected(conn) => conns.push(conn),
+                    SlotState::Connecting(slot) => contexts.push(slot.connect_ctx),
                 }
             }
             cvar.notify_all();
-            conns
+            (conns, contexts)
         };
-        let count = removed.len();
-        for conn in removed {
+        let count = removed_conns.len() + cancelled_connecting.len();
+        for ctx in cancelled_connecting {
+            ctx.cancel();
+        }
+        for conn in removed_conns {
             conn.close(true);
         }
         count
@@ -1330,5 +1421,226 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&cmd_log).unwrap(), "sh\nps\nps\n");
 
         agent_bootstrap::forget_target_hints(&target.id);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn windows_powershell_and_localized_cmd_switch_and_failed_windows_is_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+
+        // 1. PowerShell default shell: `exec sh -c ...` fails with exit 1 + PowerShell stderr.
+        let ps_log = dir.path().join("ps-cmds.log");
+        let ps_ssh = dir.path().join("ssh-ps.sh");
+        write_executable(
+            &ps_ssh,
+            &format!(
+                "#!/bin/sh\nlast=''\nfor arg in \"$@\"; do last=\"$arg\"; done\ncase \"$last\" in\n  powershell.exe*)\n    printf 'ps\\n' >> {}\n    printf 'CLIORA_AGENT_NEED system=Windows arch=AMD64 installed=none\\n'\n    IFS= read -r _ || true\n    exit 0\n    ;;\n  *)\n    printf 'sh\\n' >> {}\n    printf \"exec : The term 'exec' is not recognized as the name of a cmdlet.\\n\" >&2\n    exit 1\n    ;;\nesac\n",
+                super::super::shell_quote(&ps_log.to_string_lossy()),
+                super::super::shell_quote(&ps_log.to_string_lossy()),
+            ),
+        );
+        let ps_target = test_target(&uuid::Uuid::new_v4().to_string());
+        let ps_identity = operations::target_identity(&ps_target);
+        let ps_pool = AgentPool::new(
+            AgentStoreConfig {
+                cache_root: dir.path().join("cache-ps"),
+                allow_download: false,
+                dev_binary_override: None,
+                ..AgentStoreConfig::default()
+            },
+            DEFAULT_IDLE_TIMEOUT,
+            Some(ps_ssh.to_string_lossy().into_owned()),
+        );
+        let err = ps_pool
+            .call(&ps_target, "sys.probe", &serde_json::json!({}), &[])
+            .unwrap_err();
+        let RemoteError::Operation(failure) = err else {
+            panic!("expected operation failure");
+        };
+        assert_eq!(failure.stage, "agent_download_failed");
+        assert_eq!(failure.agent_target.as_deref(), Some("x86_64-pc-windows-msvc"));
+        assert_eq!(agent_bootstrap::remembered_flavor(&ps_identity), Some(OsFlavor::Windows));
+        assert_eq!(std::fs::read_to_string(&ps_log).unwrap(), "sh\nps\n");
+        agent_bootstrap::forget_target_hints(&ps_target.id);
+
+        // 2. Non-English cmd.exe default shell: `exec sh -c ...` fails with exit 1 + Chinese stderr.
+        let zh_log = dir.path().join("zh-cmds.log");
+        let zh_ssh = dir.path().join("ssh-zh.sh");
+        write_executable(
+            &zh_ssh,
+            &format!(
+                "#!/bin/sh\nlast=''\nfor arg in \"$@\"; do last=\"$arg\"; done\ncase \"$last\" in\n  powershell.exe*)\n    printf 'ps\\n' >> {}\n    printf 'CLIORA_AGENT_NEED system=Windows arch=AMD64 installed=none\\n'\n    IFS= read -r _ || true\n    exit 0\n    ;;\n  *)\n    printf 'sh\\n' >> {}\n    printf \"'exec' 不是内部或外部命令，也不是可运行的程序或批处理文件。\\n\" >&2\n    exit 1\n    ;;\nesac\n",
+                super::super::shell_quote(&zh_log.to_string_lossy()),
+                super::super::shell_quote(&zh_log.to_string_lossy()),
+            ),
+        );
+        let zh_target = test_target(&uuid::Uuid::new_v4().to_string());
+        let zh_identity = operations::target_identity(&zh_target);
+        let zh_pool = AgentPool::new(
+            AgentStoreConfig {
+                cache_root: dir.path().join("cache-zh"),
+                allow_download: false,
+                dev_binary_override: None,
+                ..AgentStoreConfig::default()
+            },
+            DEFAULT_IDLE_TIMEOUT,
+            Some(zh_ssh.to_string_lossy().into_owned()),
+        );
+        let err = zh_pool
+            .call(&zh_target, "sys.probe", &serde_json::json!({}), &[])
+            .unwrap_err();
+        let RemoteError::Operation(failure) = err else {
+            panic!("expected operation failure");
+        };
+        assert_eq!(failure.stage, "agent_download_failed");
+        assert_eq!(failure.agent_target.as_deref(), Some("x86_64-pc-windows-msvc"));
+        assert_eq!(agent_bootstrap::remembered_flavor(&zh_identity), Some(OsFlavor::Windows));
+        assert_eq!(std::fs::read_to_string(&zh_log).unwrap(), "sh\nps\n");
+        agent_bootstrap::forget_target_hints(&zh_target.id);
+
+        // 3. When Windows bootstrap fails before probe/handshake, OsFlavor::Windows must NOT be cached.
+        let fail_ssh = dir.path().join("ssh-win-fail.sh");
+        write_executable(
+            &fail_ssh,
+            "#!/bin/sh\nlast=''\nfor arg in \"$@\"; do last=\"$arg\"; done\ncase \"$last\" in\n  powershell.exe*)\n    printf 'powershell.exe: command not found\\n' >&2\n    exit 127\n    ;;\n  *)\n    printf 'exec: failed\\n' >&2\n    exit 1\n    ;;\nesac\n",
+        );
+        let fail_target = test_target(&uuid::Uuid::new_v4().to_string());
+        let fail_identity = operations::target_identity(&fail_target);
+        let fail_pool = AgentPool::new(
+            AgentStoreConfig {
+                cache_root: dir.path().join("cache-fail"),
+                allow_download: false,
+                dev_binary_override: None,
+                ..AgentStoreConfig::default()
+            },
+            DEFAULT_IDLE_TIMEOUT,
+            Some(fail_ssh.to_string_lossy().into_owned()),
+        );
+        let err = fail_pool
+            .call(&fail_target, "sys.probe", &serde_json::json!({}), &[])
+            .unwrap_err();
+        assert!(
+            matches!(err, RemoteError::Operation(ref f) if f.stage == "agent_handshake_failed"),
+            "unexpected error: {err:?}"
+        );
+        assert_eq!(agent_bootstrap::remembered_flavor(&fail_identity), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn disconnect_target_cancels_inflight_connecting_slot_and_rejects_stale_connection() {
+        let dir = tempfile::tempdir().unwrap();
+        let started_marker = dir.path().join("connect-started");
+        let slow_ssh = dir.path().join("ssh-slow-connect.sh");
+        write_executable(
+            &slow_ssh,
+            &format!(
+                "#!/bin/sh\ntouch {}\nexec sleep 10\n",
+                super::super::shell_quote(&started_marker.to_string_lossy()),
+            ),
+        );
+
+        let pool = Arc::new(AgentPool::new(
+            AgentStoreConfig {
+                cache_root: dir.path().join("cache-conn"),
+                allow_download: false,
+                dev_binary_override: None,
+                ..AgentStoreConfig::default()
+            },
+            DEFAULT_IDLE_TIMEOUT,
+            Some(slow_ssh.to_string_lossy().into_owned()),
+        ));
+        let target = test_target(&uuid::Uuid::new_v4().to_string());
+
+        let pool_bg = pool.clone();
+        let target_bg = target.clone();
+        let start = Instant::now();
+        let handle = std::thread::spawn(move || {
+            pool_bg.call(&target_bg, "sys.probe", &serde_json::json!({}), &[])
+        });
+
+        let wait_deadline = Instant::now() + Duration::from_secs(3);
+        while !started_marker.exists() {
+            assert!(Instant::now() < wait_deadline, "connect did not start in time");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+
+        // Disconnect while slot is in `SlotState::Connecting`.
+        let disconnected = pool.disconnect_target(&target.id);
+        assert_eq!(disconnected, 1, "must account for and cancel in-flight Connecting slot");
+
+        let err = handle.join().unwrap().unwrap_err();
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "in-flight connect should abort immediately on disconnect_target, took {:?}",
+            start.elapsed()
+        );
+        assert!(
+            matches!(err, RemoteError::Operation(ref f) if f.reason == "cancelled"),
+            "expected cancelled error, got: {err:?}"
+        );
+        assert_eq!(pool.active_count(), 0);
+        assert!(!pool.has_connection(&target));
+
+        // Second scenario: if a real agent finishes bootstrapping while `disconnect_target`
+        // bumps the epoch, the completed connection must be rejected and closed, not pooled.
+        let Some(agent_bin) = real_agent_binary() else {
+            return;
+        };
+        let remote_home = dir.path().join("remote-home-race");
+        std::fs::create_dir_all(&remote_home).unwrap();
+        let race_started = dir.path().join("race-started");
+        let race_release = dir.path().join("race-release");
+        let race_ssh = dir.path().join("ssh-race.sh");
+        write_executable(
+            &race_ssh,
+            &format!(
+                "#!/bin/sh\nset -eu\nif [ ! -f {} ]; then\n  touch {}\n  i=0\n  while [ ! -f {} ] && [ $i -lt 300 ]; do\n    sleep 0.01\n    i=$((i + 1))\n  done\nfi\nlast=''\nfor arg in \"$@\"; do last=\"$arg\"; done\nexport HOME={}\nexec sh -c \"$last\"\n",
+                super::super::shell_quote(&race_release.to_string_lossy()),
+                super::super::shell_quote(&race_started.to_string_lossy()),
+                super::super::shell_quote(&race_release.to_string_lossy()),
+                super::super::shell_quote(&remote_home.to_string_lossy()),
+            ),
+        );
+
+        let race_pool = Arc::new(AgentPool::new(
+            AgentStoreConfig {
+                cache_root: dir.path().join("cache-race"),
+                allow_download: false,
+                dev_binary_override: Some(agent_bin),
+                ..AgentStoreConfig::default()
+            },
+            DEFAULT_IDLE_TIMEOUT,
+            Some(race_ssh.to_string_lossy().into_owned()),
+        ));
+        let race_target = test_target(&uuid::Uuid::new_v4().to_string());
+
+        let rp = race_pool.clone();
+        let rt = race_target.clone();
+        let h = std::thread::spawn(move || rp.call(&rt, "sys.probe", &serde_json::json!({}), &[]));
+
+        let wait_deadline = Instant::now() + Duration::from_secs(3);
+        while !race_started.exists() {
+            assert!(Instant::now() < wait_deadline, "race connect did not start in time");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Release the SSH script AND disconnect concurrently.
+        std::fs::write(&race_release, b"go").unwrap();
+        let _ = race_pool.disconnect_target(&race_target.id);
+        let race_err = h.join().unwrap().unwrap_err();
+        assert!(
+            matches!(race_err, RemoteError::Operation(ref f) if f.reason == "cancelled"),
+            "stale completed connect must be rejected as cancelled, got: {race_err:?}"
+        );
+        assert_eq!(race_pool.active_count(), 0);
+        assert!(!race_pool.has_connection(&race_target));
+
+        // A fresh call after disconnect_target succeeds cleanly.
+        let ok = race_pool
+            .call(&race_target, "sys.probe", &serde_json::json!({}), &[])
+            .unwrap();
+        assert_eq!(ok.meta["protocol"], 1);
+        assert_eq!(race_pool.active_count(), 1);
+        race_pool.shutdown_all();
     }
 }
