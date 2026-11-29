@@ -103,6 +103,18 @@ const chromeAgents = {
   macos: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
 };
 
+/** R21: the timeline items the five phase scenes publish, so the stage title, the line
+ *  under the timeline and the main button can be checked against one another. */
+const acpPhaseItems = {
+  user: { kind: 'message', id: 'ph-u1', role: 'user', text: '对照共享令牌，把工具栏间距改成令牌相加，并跑一次检查。', truncated: false, turnId: 'turn-1', subagent: null },
+  agent: { kind: 'message', id: 'ph-m1', role: 'agent', text: '我先读工具栏样式与令牌定义，再改间距。', truncated: false, turnId: 'turn-1', subagent: null },
+  form: { kind: 'elicitation', id: 'ph-el1', message: '发布前请补充版本信息。', toolCallId: null, decision: 'pending', requestId: 'ph-answer', turnId: 'turn-1', subagent: null,
+    requestedSchema: { type: 'object', required: ['version'], properties: { version: { type: 'string', title: '版本号' } } } },
+  approval: { kind: 'tool', id: 'tool:ph-1', callId: 'ph-1', title: '运行 npm run verify', toolKind: 'execute', status: 'pending', content: [], locations: [], rawInput: '{"command":"npm run verify"}', turnId: 'turn-1', subagent: null,
+    permission: { requestId: 'ph-approval', turnId: 'turn-1', options: [{ optionId: 'once', name: '允许一次', kind: 'allow_once' }] } },
+  end: { kind: 'turn', id: 'ph-end', turnId: 'turn-1', reason: 'end_turn' },
+};
+
 /** Window metadata makes the app detect a desktop window; macOS gets painted stand-ins for its lights. */
 async function installWindowChrome(page, chrome) {
   await page.addInitScript((platform) => {
@@ -202,7 +214,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
     const acpPerf = acpMode === 'large-perf' || acpMode === 'large-perf-2x' || acpMode === 'large-perf-ref';
     const acpLargeScene = acpLargeRounds > 0 || acpPerf;
     const acpState = acpMode === 'starting' ? 'starting' : acpMode === 'stopping' ? 'stopping' : acpMode === 'permission' || acpMode === 'form' || acpMode === 'access' ? 'waiting_permission' : acpMode === 'login' ? 'auth_required'
-      : acpMode === 'disconnected' ? 'closed' : acpMode === 'tools' || acpMode === 'process' || acpMode === 'queue' || acpLargeScene ? 'running' : 'ready';
+      : acpMode === 'disconnected' ? 'closed' : acpMode === 'tools' || acpMode === 'process' || acpMode === 'queue' || acpMode === 'waited' || acpLargeScene ? 'running' : 'ready';
     const acpNativeId = acpMode === 'login' ? null : 'native-acp-1';
     const acpAuthError = acpMode === 'login' ? 'agent 要求先登录：没有找到有效的凭据' : null;
     const acpEnd = (turnId, reason = 'end_turn') => ({ kind: 'turn', id: turnId + '-end', turnId, reason });
@@ -343,13 +355,51 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       acpTurnMessage('i1', 'agent', '截图里按钮之间的间距是 6px，和令牌不一致。我改成 `--space-1_5`。', 'turn-0'),
       acpEnd('turn-0'),
     ];
+    // R19: twenty models over four suppliers — enough that an open list carries group
+    // headings, a filter field, a scrolled body and one current value to mark. The same
+    // shape tests/ui/acpMock.ts gives the browser tests, so both read one list.
+    const acpModels = [
+      { value: 'opus-4-5', name: 'Claude Opus 4.5', description: '上一代旗舰', group: 'Anthropic' },
+      { value: 'opus-5-5', name: 'Claude Opus 5.5', description: '当前旗舰', group: 'Anthropic' },
+      { value: 'sonnet-4-5', name: 'Claude Sonnet 4.5', description: '速度与质量平衡', group: 'Anthropic' },
+      { value: 'haiku-4', name: 'Claude Haiku 4', description: '最便宜', group: 'Anthropic' },
+      { value: 'gpt-5', name: 'GPT-5', description: '通用', group: 'OpenAI' },
+      { value: 'gpt-5-mini', name: 'GPT-5 mini', description: '便宜', group: 'OpenAI' },
+      { value: 'gpt-5-codex', name: 'GPT-5 Codex', description: '写代码', group: 'OpenAI' },
+      { value: 'gpt-4-1', name: 'GPT-4.1', description: '上一代', group: 'OpenAI' },
+      { value: 'o3', name: 'o3', description: '推理', group: 'OpenAI' },
+      { value: 'o4-mini', name: 'o4-mini', description: '快速推理', group: 'OpenAI' },
+      { value: 'gemini-2-5-pro', name: 'Gemini 2.5 Pro', description: '长上下文', group: 'Google' },
+      { value: 'gemini-2-5-flash', name: 'Gemini 2.5 Flash', description: '低延迟', group: 'Google' },
+      { value: 'gemini-2-0-pro', name: 'Gemini 2.0 Pro', description: '稳定', group: 'Google' },
+      { value: 'gemini-1-5-pro', name: 'Gemini 1.5 Pro', description: '旧版', group: 'Google' },
+      { value: 'glm-4-6', name: 'GLM 4.6', description: '本地可用', group: 'Others' },
+      { value: 'qwen-3', name: 'Qwen 3', description: '开源', group: 'Others' },
+      { value: 'kimi-k2', name: 'Kimi K2', description: '长文', group: 'Others' },
+      { value: 'deepseek-v3', name: 'DeepSeek V3', description: '便宜推理', group: 'Others' },
+      { value: 'mistral-large', name: 'Mistral Large', description: '欧洲', group: 'Others' },
+      { value: 'llama-4', name: 'Llama 4', description: '自托管', group: 'Others' },
+    ];
+    const acpSettingsConfig = {
+      modes: null,
+      options: [
+        { id: 'model', name: 'Model', description: '这一轮使用的模型', category: 'model', type: 'select', currentValue: 'opus-5-5', options: acpModels },
+        { id: 'effort', name: '思考强度', description: null, category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'low', name: '低', description: null, group: null }, { value: 'medium', name: '中', description: null, group: null }, { value: 'high', name: '高', description: null, group: null }] },
+        { id: 'web', name: '联网搜索', description: null, category: null, type: 'boolean', currentValue: true, options: [] },
+      ],
+      models: null,
+    };
     const acpTimeline = acpMode === 'empty' || acpMode === 'starting' ? [] : acpLargeScene ? acpLarge(acpLargeRounds) : acpMode === 'long' ? acpLong() : acpMode === 'startup' ? acpStartup()
       : acpMode === 'process' || acpMode === 'process-done' || acpMode === 'queue' ? acpProcess(acpMode === 'process-done') : acpMode === 'tools' ? acpTools() : acpMode === 'yolo' ? acpYolo() : acpMode === 'disconnected' ? acpDisconnected() : acpMode === 'access' ? acpAccess()
-        : acpMode === 'images' ? acpImages() : null;
+        : acpMode === 'images' ? acpImages() : acpMode === 'waited' ? [acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'), acpMessage('m2', 'agent', '我先读工具栏样式和令牌定义，确认间距现在来自哪里。')]
+          : acpMode === 'resume' ? [acpMessage('m1', 'user', '继续上次的改动。'), acpMessage('m2', 'agent', '上次停在这里：工具栏间距已经改成令牌相加。'), acpEnd('turn-1')] : null;
+    // The ternary's other arms stay literal so the contract test can read the fixture's
+    // top-level keys; a bare identifier would be parsed as a key of the snapshot.
+    const acpConfig = () => acpMode === 'settings' ? acpSettingsConfig : { modes: null, options: [], models: null };
     const acpFixture = acpMode ? [{
       id: 'acp1', toolId: 'codex', projectId: 'cliora', directory: 'C:\\Projects\\cliora', mode: acpMode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp',
       state: acpState,
-      nativeSessionId: acpNativeId, resume: 'none', authError: acpAuthError,
+      nativeSessionId: acpNativeId, resume: acpMode === 'resume' ? 'loaded' : 'none', authError: acpAuthError,
       timeline: acpTimeline ?? [
         acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'),
         acpMessage('m2', 'thought', '先确认工具栏当前的间距来源，再改令牌，避免再写死像素值。'),
@@ -414,13 +464,13 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           { id: 'web', name: '联网搜索', description: null, category: null, type: 'boolean', currentValue: true, options: [] },
         ],
         models: { currentModelId: 'gpt-5-codex', availableModels: [{ modelId: 'gpt-5-codex', name: 'GPT-5 Codex', description: null }, { modelId: 'gpt-5-mini', name: 'GPT-5 mini', description: null }] },
-      } : { modes: null, options: [], models: null },
+      } : acpConfig(),
       info: acpMode === 'empty' ? { title: null, updatedAt: null, usage: null }
         : { title: '工具栏间距改用令牌', updatedAt: null, usage: acpMode === 'tools' || acpMode === 'long' ? { used: 48200, size: 200000, cost: acpMode === 'tools' ? { amount: 0.0412, currency: 'USD' } : null } : null },
       agent: {
         protocolVersion: 1, agentInfo: { name: 'codex-acp', title: 'Codex', version: '0.1.0' },
         promptCapabilities: { image: acpMode === 'composer' || acpMode === 'images', audio: false, embeddedContext: acpMode === 'composer' },
-        sessionCapabilities: { list: acpMode === 'composer', resume: acpMode === 'composer', delete: acpMode === 'composer', close: false }, loadSession: false,
+        sessionCapabilities: { list: acpMode === 'composer' || acpMode === 'history', resume: acpMode === 'composer' || acpMode === 'history', delete: acpMode === 'composer' || acpMode === 'history', close: false }, loadSession: false,
         authMethods: acpMode === 'login' ? [
           { id: 'chatgpt', name: 'ChatGPT 账号', description: '在浏览器里完成登录', type: 'agent' },
           { id: 'api-key', name: 'API 密钥', description: '设置 OPENAI_API_KEY 后重试', type: 'env_var' },
@@ -435,7 +485,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       background: { known: false, items: [] },
       media: [],
       diagnostics: acpMode === 'stopping' ? ['agent 标准错误：正在结束本轮（已脱敏）'] : acpMode === 'disconnected' ? ['agent 标准错误：unexpected EOF on stdin（已脱敏）'] : [],
-      lastTurnReason: acpLargeScene || acpMode === 'starting' || acpMode === 'stopping' || acpMode === 'empty' || acpMode === 'tools' || acpMode === 'permission' || acpMode === 'access' || acpMode === 'process' || acpMode === 'queue' ? '' : acpMode === 'disconnected' ? 'disconnected' : 'end_turn',
+      lastTurnReason: acpLargeScene || acpMode === 'starting' || acpMode === 'stopping' || acpMode === 'empty' || acpMode === 'tools' || acpMode === 'permission' || acpMode === 'access' || acpMode === 'process' || acpMode === 'queue' || acpMode === 'waited' ? '' : acpMode === 'disconnected' ? 'disconnected' : 'end_turn',
       endReason: acpMode === 'disconnected' ? 'exited' : '',
       seq: 24,
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
@@ -484,12 +534,38 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       localStorage.setItem('cliora:workbench-selected', acpPerf ? 'acp2' : 'acp1');
       localStorage.setItem('cliora:remote-target', 'local');
     }
+    // R20/R21 knobs for the capture scenes, under the same names and meanings the UI
+    // mock gives the browser tests (tests/ui/acpMock.ts): a read can be held, failed or
+    // answered later, and `__acpReleaseFiles`/`__acpReleaseHistory` publish the answer.
+    const acpFiles = { fail: null, truncated: false, hold: false, release: null };
+    const acpHistory = { hold: false, fail: null, release: null };
+    const acpLog = { prompts: [], cancels: [], fileQueries: [], historyReads: 0 };
+    const acpFilePaths = [
+      'src/main.ts', 'src/lib/native.ts', 'src/lib/other.ts', 'src/features/sessions/AcpConversation.tsx',
+      'src/features/sessions/SessionWorkbench.tsx', 'src/features/sessions/acp/AcpComposer.tsx',
+      'src/features/sessions/acp/AcpSettings.tsx', 'docs/guide.md', 'docs/verification/test-suite-performance.md', 'README.md',
+    ];
     Object.assign(window, {
       isTauri: true,
       __releaseRestore: null,
       __promptFixture: promptFixture,
       __directoryFixture: directoryFixture,
       __failRemotePrompts: () => { promptFixture.fail = true; clockOffset += 31000; },
+      /** R19–R21 scene knobs, named as in tests/ui/acpMock.ts. */
+      __acpFiles: acpFiles,
+      __acpHistory: acpHistory,
+      __acpLog: acpLog,
+      __acpReleaseFiles: () => { const done = acpFiles.release; acpFiles.release = null; acpFiles.hold = false; done?.(); },
+      __acpReleaseHistory: (reason) => { const done = acpHistory.release; acpHistory.release = null; acpHistory.hold = false; done?.(reason); },
+      /** Moves the fixture's clock, so a long wait can be shown without waiting it out. */
+      __acpAdvanceClock: (ms) => { clockOffset += Number(ms) || 0; },
+      /** Replaces fields of one conversation and publishes it (the tests' own hook name). */
+      __acpSessionState: (sessionId, patch = {}) => {
+        const conversation = acpFixture?.find((item) => item.id === sessionId) ?? null;
+        if (!conversation) return;
+        Object.assign(conversation, patch, { seq: conversation.seq + 1 });
+        bridge.handlers[bridge.listens['cliora:acp-event']]?.({ payload: { sessionId: conversation.id, seq: conversation.seq, kind: 'snapshot', snapshot: JSON.parse(JSON.stringify(conversation)) } });
+      },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
         transformCallback: (callback) => { bridge.handlers.push(callback); return bridge.handlers.length - 1; },
@@ -538,7 +614,11 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
             if (index >= 0) acpFixture.splice(index, 1);
             return null;
           }
-          if (command === 'acp_prompt' || command === 'acp_cancel' || command === 'acp_respond_permission' || command === 'acp_respond_access' || command === 'acp_revoke_grants' || command === 'acp_kill_terminal' || command === 'acp_set_mode' || command === 'acp_set_config' || command === 'acp_close'
+          // What the scenes sent or stopped, so a screenshot can be checked against the
+          // commands it claims to have produced (the queue's remaining entries, R20).
+          if (command === 'acp_prompt') { acpLog.prompts.push([args.sessionId, String(args.text ?? '')]); return null; }
+          if (command === 'acp_cancel') { acpLog.cancels.push(args.sessionId); return null; }
+          if (command === 'acp_respond_permission' || command === 'acp_respond_access' || command === 'acp_revoke_grants' || command === 'acp_kill_terminal' || command === 'acp_set_mode' || command === 'acp_set_config' || command === 'acp_close'
             || command === 'acp_authenticate' || command === 'acp_respond_elicitation' || command === 'acp_delete_native_session'
             || command === 'acp_respond_url_elicitation' || command === 'acp_open_elicitation_url' || command === 'acp_logout'
             || command === 'acp_cancel_work_item' || command === 'acp_cancel_request') return null;
@@ -548,7 +628,15 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'acp_read_image' && String(args.path).includes('reading')) return new Promise(() => {});
           if (command === 'acp_read_image') return { name: String(args.path).split(/[\\/]/).pop(), mimeType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', size: 70 };
           if (command === 'acp_media') return { mimeType: 'image/png', size: 70, dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
-          if (command === 'acp_list_files') return { files: ['src/features/sessions/SessionWorkbench.module.css', 'src/features/sessions/AcpConversation.tsx'], truncated: false, source: 'git' };
+          // The file list answers the whole directory; the input narrows it as it is typed.
+          // A read can be held, failed or cut short, so the list's own states are visible.
+          if (command === 'acp_list_files') {
+            acpLog.fileQueries.push([args.sessionId, args.query ?? '']);
+            const answer = { files: acpFilePaths, truncated: acpFiles.truncated, source: 'git' };
+            if (acpFiles.fail) throw { message: acpFiles.fail };
+            if (acpFiles.hold) return new Promise((resolve) => { acpFiles.release = () => resolve(answer); });
+            return answer;
+          }
           // A stored endpoint row: the settings screen shows host, transport and
           // the credential reference, never a credential value.
           if (command === 'acp_endpoints') return [{
@@ -580,11 +668,22 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           }
           if (command === 'acp_reconnect') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_resume_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
-          if (command === 'acp_native_sessions') return acpMode === 'composer' ? { sessions: [
-            { nativeId: 'native-acp-1', title: '工具栏间距改用令牌', updatedAt: '2026-11-27T08:00:00Z', cwd: 'C:\\Projects\\cliora', current: true },
-            { nativeId: 'native-acp-0', title: '修复登录后的恢复提示', updatedAt: '2026-11-26T09:30:00Z', cwd: 'C:\\Projects\\cliora', current: false },
-            { nativeId: 'native-acp-x', title: null, updatedAt: '2026-11-20T16:05:00Z', cwd: 'C:\\Projects\\cliora', current: false },
-          ], nextCursor: 'page-1' } : { sessions: [], nextCursor: null };
+          // A history read that can be held, failed and answered later: the dialog's own
+          // reading, cancelled and failed states (R21) come from this one answer.
+          if (command === 'acp_native_sessions') {
+            acpLog.historyReads++;
+            const listable = acpMode === 'composer' || acpMode === 'history';
+            const answer = () => ({ sessions: listable ? [
+              { nativeId: 'native-acp-1', title: '工具栏间距改用令牌', updatedAt: '2026-11-27T08:00:00Z', cwd: 'C:\\Projects\\cliora', current: true },
+              { nativeId: 'native-acp-0', title: '修复登录后的恢复提示', updatedAt: '2026-11-26T09:30:00Z', cwd: 'C:\\Projects\\cliora', current: false },
+              { nativeId: 'native-acp-x', title: null, updatedAt: '2026-11-20T16:05:00Z', cwd: 'C:\\Projects\\cliora', current: false },
+            ] : [], nextCursor: listable ? 'page-1' : null });
+            if (acpHistory.fail) throw { message: acpHistory.fail };
+            if (acpHistory.hold) return new Promise((resolve, reject) => {
+              acpHistory.release = (reason) => { if (reason) reject({ message: reason }); else resolve(answer()); };
+            });
+            return answer();
+          }
           if (command === 'get_tray_status') return { available: false, error: null };
           if (command === 'list_workbench_sessions') return sessions.map((item) => ({ ...item }));
           // Saved records for the per-record restore scenes; absent means "nothing to restore".
@@ -1229,8 +1328,17 @@ if (!widths.length || widths.some((width) => ![1360, 900, 720, 640].includes(wid
 const themes = themeOption === 'all' ? ['light', 'dark'] : [themeOption];
 // Routine desktop review: one example of each distinct primary surface. The
 // exhaustive platform/error/large-list variants remain opt-in via --full/--only.
+// R19–R21 (the conversation's controls) are part of that review: each named state they
+// were asked for is one scene, and the pairs (failed/retried, reading/loaded,
+// restored/faded, closed/open) are the reproduction-and-fix evidence R22 asks for.
 const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-tools', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
   'workbench-task-dialog', 'workbench-task-states', 'workbench-restore-mixed',
+  'workbench-acp-settings-closed', 'workbench-acp-settings-menu', 'workbench-acp-settings-open', 'workbench-acp-settings-filter',
+  'workbench-acp-files-match', 'workbench-acp-files-empty', 'workbench-acp-files-truncated', 'workbench-acp-files-failed', 'workbench-acp-files-retried', 'workbench-acp-reference',
+  'workbench-acp-queue-actions', 'workbench-acp-queue-remaining', 'workbench-acp-primary-size',
+  'workbench-acp-history-reading', 'workbench-acp-history-cancelled', 'workbench-acp-history-failed',
+  'workbench-acp-resume-note', 'workbench-acp-resume-faded',
+  'workbench-acp-phase-output', 'workbench-acp-phase-answer', 'workbench-acp-phase-approval', 'workbench-acp-phase-idle', 'workbench-acp-phase-disconnected', 'workbench-acp-waited',
   'workbench-remote-disconnected', 'workbench-empty'];
 const curated = !process.argv.includes('--full') && !process.argv.includes('--only');
 const onlyPatterns = option('--only', '*').split(',').map((pattern) => new RegExp('^' + pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$'));
@@ -1591,6 +1699,436 @@ for (const width of widths) {
     await openAcpHistory(page);
     await page.locator('[data-acp-history-unsupported]').waitFor();
   }, false, null, null, null, false, null, 'conversation');
+  /** The compact menu at 720px, then the model list from it; a wide pane opens the same
+   *  list straight from its own button. */
+  const openAcpSettingList = async (page) => {
+    const panel = acpPanel(page);
+    if (width <= 720) {
+      await panel.getByRole('button', { name: copy('会话设置', 'Session settings'), exact: true }).click();
+      await panel.getByRole('group', { name: copy('会话设置', 'Session settings'), exact: true }).waitFor();
+    }
+    await panel.getByRole('button', { name: copy('模型', 'Model'), exact: true }).click();
+    const picker = panel.locator('[data-acp-picker="config:model"]');
+    const list = panel.getByRole('listbox', { name: copy('模型', 'Model'), exact: true });
+    await picker.waitFor();
+    await list.getByRole('option').first().waitFor();
+    return { picker, list };
+  };
+  // R19, closed: the value buttons the pane shows at rest. What the old control was is the
+  // reproduction — a system <select>, whose highlight and popup the page cannot theme; the
+  // fixed state is the app's own buttons and list, so this scene counts the selects and
+  // reads the part of each name a narrow button keeps.
+  await shot('workbench-acp-settings-closed-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    await panel.locator('[data-acp-settings]').waitFor();
+    const observation = await panel.evaluate((node) => {
+      const root = node.querySelector('[data-acp-settings]');
+      const triggers = [...root.querySelectorAll('button[data-setting]')].map((button) => ({
+        setting: button.getAttribute('data-setting'),
+        value: button.getAttribute('data-value'),
+        shown: button.querySelector('span')?.textContent?.trim() ?? '',
+        full: button.getAttribute('title'),
+      }));
+      const summary = root.querySelector('[data-summary]');
+      return {
+        shape: root.getAttribute('data-acp-settings'),
+        systemSelects: node.querySelectorAll('select').length,
+        triggers,
+        summary: summary ? { label: summary.getAttribute('aria-label'), title: summary.getAttribute('title'), text: summary.textContent.trim() } : null,
+      };
+    });
+    if (observation.systemSelects) throw new Error('A selector fell back to a system select: ' + JSON.stringify(observation));
+    if (width > 720 && observation.triggers.length < 2) throw new Error('A wide pane shows its selectors inline: ' + JSON.stringify(observation));
+    if (width <= 720 && !observation.summary) throw new Error('A narrow pane folds the selectors into one named menu: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'settings');
+  // R19, the folded menu (720px): one named button, and the rows it opens.
+  if (width <= 720) await shot('workbench-acp-settings-menu-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const root = panel.locator('[data-acp-settings="menu"]');
+    await root.waitFor();
+    const more = panel.getByRole('button', { name: copy('会话设置', 'Session settings'), exact: true });
+    await more.click();
+    const menu = panel.getByRole('group', { name: copy('会话设置', 'Session settings'), exact: true });
+    await menu.waitFor();
+    const rows = [...new Set(await menu.locator('[data-setting]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-setting'))))];
+    if (rows.length < 3) throw new Error('The menu names every setting: ' + JSON.stringify(rows));
+    return { expanded: await more.getAttribute('aria-expanded'), shape: await root.getAttribute('data-acp-settings'), rows, summary: await more.getAttribute('aria-label') };
+  }, false, null, null, null, false, null, 'settings');
+  // R19, open: twenty models in four supplier groups, the current one marked, a filter, and
+  // a list that is placed inside the window and scrolls in its own room instead of leaving it.
+  await shot('workbench-acp-settings-open-' + theme + '-' + width, theme, width, async (page) => {
+    const { picker, list } = await openAcpSettingList(page);
+    await list.getByRole('option').nth(19).waitFor();
+    const observation = await picker.evaluate((node) => {
+      const list = node.querySelector('[role="listbox"]');
+      const box = node.getBoundingClientRect();
+      const options = [...node.querySelectorAll('[role="option"]')];
+      return {
+        placement: node.getAttribute('data-placement'),
+        options: options.length,
+        groups: [...node.querySelectorAll('p[role="presentation"]')].map((item) => item.textContent.trim()),
+        current: options.filter((option) => option.getAttribute('aria-selected') === 'true').map((option) => option.textContent.trim()),
+        filterable: !!node.querySelector('input[role="combobox"]'),
+        maxHeight: node.style.maxHeight,
+        insideWindow: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth + 1 && box.bottom <= window.innerHeight + 1,
+        box: { width: Math.round(box.width), height: Math.round(box.height) },
+        scrolls: list.scrollHeight > list.clientHeight + 1,
+        systemSelects: document.querySelectorAll('[data-acp="true"] select').length,
+      };
+    });
+    if (observation.options !== 20) throw new Error('The list holds every declared model: ' + JSON.stringify(observation));
+    if (observation.groups.length !== 4) throw new Error('The list groups by the declared supplier: ' + JSON.stringify(observation.groups));
+    if (observation.current.length !== 1) throw new Error('Exactly one option is marked current: ' + JSON.stringify(observation.current));
+    if (!observation.filterable) throw new Error('Twenty options come with a filter');
+    if (!observation.insideWindow) throw new Error('The list must stay inside the window: ' + JSON.stringify(observation));
+    if (!observation.scrolls) throw new Error('Twenty options must scroll inside their own room: ' + JSON.stringify(observation));
+    if (observation.systemSelects) throw new Error('The list is not a system select: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'settings');
+  // R19, filtered: typing narrows at once and marks what matched; a name that matches
+  // nothing says so, and the filter itself is where the text goes.
+  await shot('workbench-acp-settings-filter-' + theme + '-' + width, theme, width, async (page) => {
+    const { picker, list } = await openAcpSettingList(page);
+    const filter = picker.getByRole('combobox', { name: copy('筛选模型', 'Filter Model'), exact: true });
+    await filter.fill('son');
+    const sonnet = list.getByRole('option').filter({ hasText: 'Claude Sonnet 4.5' });
+    await sonnet.waitFor();
+    const observation = {
+      filtered: await list.getByRole('option').count(),
+      mark: await sonnet.locator('mark').textContent(),
+      empty: '',
+    };
+    await filter.fill('zzz');
+    const empty = picker.getByRole('status');
+    await empty.waitFor();
+    observation.empty = (await empty.textContent()).trim();
+    // Back to the match for the picture: the mark is the state worth reviewing.
+    await filter.fill('son');
+    await sonnet.waitFor();
+    if (observation.filtered !== 1 || observation.mark !== 'Son') throw new Error('The filter narrows to one marked row: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'settings');
+  // R20: the `@` list answers as it is typed — folders to walk and files to attach, with the
+  // typed characters marked. The list is the app's own, above the input and inside the pane.
+  const acpFileMenu = async (page, text) => {
+    const input = acpInput(page);
+    await acpPanel(page).locator('[data-acp-composer]').waitFor();
+    await input.click();
+    await input.fill(text);
+    const menu = acpPanel(page).locator('[data-acp-menu="files"]');
+    await menu.waitFor();
+    return menu;
+  };
+  const acpFileRows = (menu) => menu.evaluate((node) => ({
+    rows: [...node.querySelectorAll('[role="option"]')].map((row) => ({
+      label: row.textContent.trim(), kind: row.getAttribute('data-mention-kind'), path: row.getAttribute('title'),
+      mark: row.querySelector('mark')?.textContent ?? null,
+    })),
+    head: node.querySelector('p')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    systemSelects: document.querySelectorAll('[data-acp="true"] select').length,
+  }));
+  await shot('workbench-acp-files-match-' + theme + '-' + width, theme, width, async (page) => {
+    const menu = await acpFileMenu(page, '看看 @src/li');
+    await menu.getByRole('option').first().waitFor();
+    const observation = await acpFileRows(menu);
+    if (!observation.rows.some((row) => row.kind === 'directory') || !observation.rows.some((row) => row.kind === 'file')) {
+      throw new Error('Files and folders are told apart: ' + JSON.stringify(observation.rows));
+    }
+    if (!observation.rows.some((row) => row.mark)) throw new Error('The typed characters are marked: ' + JSON.stringify(observation.rows));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20: no match is a state with a way forward, and the draft it was typed into stays put.
+  await shot('workbench-acp-files-empty-' + theme + '-' + width, theme, width, async (page) => {
+    const menu = await acpFileMenu(page, '看看 @zzzz');
+    const empty = menu.locator('[data-acp-files-empty]');
+    await empty.waitFor();
+    const observation = { text: (await empty.textContent()).replace(/\s+/g, ' ').trim(), draft: await acpInput(page).inputValue() };
+    if (!observation.text) throw new Error('The empty list says why it is empty');
+    if (!observation.draft.includes('@zzzz')) throw new Error('A failed lookup keeps the draft: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20: a host that only listed part of a large directory says so, in the head and in the
+  // empty row, instead of pretending the directory holds nothing.
+  await shot('workbench-acp-files-truncated-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpFiles.truncated = true; });
+    const menu = await acpFileMenu(page, '看看 @src/zzzz');
+    const empty = menu.locator('[data-acp-files-empty]');
+    await empty.waitFor();
+    const observation = await acpFileRows(menu);
+    observation.empty = (await empty.textContent()).replace(/\s+/g, ' ').trim();
+    if (!observation.head.includes(copy('文件较多', 'Many files')) || !observation.empty.includes(copy('文件较多', 'Many files'))) {
+      throw new Error('A cut-short listing says it listed only part: ' + JSON.stringify(observation));
+    }
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20, reproduced then fixed: a read that fails (the case the report showed as a list that
+  // simply stayed empty) names the reason and offers a retry that keeps the query.
+  await shot('workbench-acp-files-failed-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpFiles.fail = '目录不可读：权限不足'; });
+    const menu = await acpFileMenu(page, '看看 @src/main');
+    const alert = menu.getByRole('alert');
+    await alert.waitFor();
+    const retry = menu.getByRole('button', { name: copy('重试', 'Retry'), exact: true });
+    await retry.waitFor();
+    const observation = { alert: (await alert.textContent()).replace(/\s+/g, ' ').trim(), retry: (await retry.textContent()).trim(), draft: await acpInput(page).inputValue(), rows: await menu.getByRole('option').count() };
+    if (observation.rows) throw new Error('A failed read lists nothing rather than stale rows: ' + JSON.stringify(observation));
+    if (!observation.draft.includes('@src/main')) throw new Error('The failed read keeps the query it was retrying: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  await shot('workbench-acp-files-retried-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpFiles.fail = '目录不可读：权限不足'; });
+    const menu = await acpFileMenu(page, '看看 @src/main');
+    const retry = menu.getByRole('button', { name: copy('重试', 'Retry'), exact: true });
+    await retry.waitFor();
+    // The host recovers, and the same retry button reads the list again.
+    await page.evaluate(() => { window.__acpFiles.fail = null; });
+    await retry.click();
+    await menu.getByRole('option').first().waitFor();
+    const observation = await acpFileRows(menu);
+    observation.draft = await acpInput(page).inputValue();
+    observation.reads = await page.evaluate(() => window.__acpLog.fileQueries.length);
+    if (!observation.rows.length) throw new Error('The retry lists what the read now returns: ' + JSON.stringify(observation));
+    if (!observation.draft.includes('@src/main')) throw new Error('The retry keeps the query: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20: a chosen file is a reference in the draft and an attachment on the prompt; taking the
+  // attachment back leaves a chip in the input that can be removed on its own.
+  await shot('workbench-acp-reference-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const menu = await acpFileMenu(page, '看看 @src/li');
+    await menu.getByRole('option', { name: 'src/lib/native.ts', exact: true }).click();
+    await panel.locator('[data-attachment="file"]').waitFor();
+    await panel.getByRole('button', { name: copy('移除附件 src/lib/native.ts', 'Remove attachment src/lib/native.ts'), exact: true }).click();
+    const chip = panel.locator('[data-acp-references] [data-reference]').first();
+    await chip.waitFor();
+    const observation = {
+      draft: await acpInput(page).inputValue(),
+      chips: await panel.locator('[data-acp-references] [data-reference]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-reference'))),
+      remove: await chip.getByRole('button').getAttribute('aria-label'),
+    };
+    if (observation.draft !== '看看 @src/lib/native.ts ') throw new Error('The reference is inserted with a trailing blank: ' + JSON.stringify(observation));
+    if (!observation.remove.includes('src/lib/native.ts')) throw new Error('The chip names the file it removes: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20: a prompt typed while the turn runs waits in one ordered list, and every entry can be
+  // moved, edited, deleted or sent now; the first and last entries say where they cannot go.
+  await shot('workbench-acp-queue-actions-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const input = acpInput(page);
+    await panel.locator('[data-acp-composer]').waitFor();
+    for (const text of ['第一件：把间距改成令牌。', '第二件：补一条样式检查。', '第三件：整理截图。']) {
+      await input.fill(text);
+      await input.press('Enter');
+    }
+    const queue = panel.locator('[data-acp-queue]');
+    await queue.locator('[data-acp-queue-item]').nth(2).waitFor();
+    const observation = await queue.evaluate((node) => ({
+      hint: node.querySelector('[data-acp-queue-hint]')?.textContent?.trim() ?? '',
+      items: [...node.querySelectorAll('[data-acp-queue-item]')].map((item) => ({
+        text: item.querySelector('[title]')?.getAttribute('title') ?? '',
+        actions: [...item.querySelectorAll('button')].map((button) => ({ name: button.getAttribute('aria-label') ?? '', disabled: button.disabled })),
+      })),
+    }));
+    if (observation.items.length !== 3) throw new Error('Every queued prompt keeps its own row: ' + JSON.stringify(observation));
+    for (const item of observation.items) {
+      const names = item.actions.map((action) => action.name).join(' | ');
+      for (const verb of [copy('前移：', 'Move up: '), copy('后移：', 'Move down: '), copy('编辑：', 'Edit: '), copy('删除：', 'Delete: '), copy('立即发送：', 'Send now: ')]) {
+        if (!names.includes(verb)) throw new Error('A queue row offers ' + verb + ': ' + names);
+      }
+    }
+    if (!observation.items[0].actions.find((action) => action.name.startsWith(copy('前移：', 'Move up: ')))?.disabled) throw new Error('The first row cannot move up');
+    if (!observation.items[2].actions.find((action) => action.name.startsWith(copy('后移：', 'Move down: ')))?.disabled) throw new Error('The last row cannot move down');
+    return observation;
+  }, false, null, null, null, false, null, 'queue');
+  // R20: "send now" stops the running turn and sends that one entry; the rest stay queued.
+  await shot('workbench-acp-queue-remaining-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const input = acpInput(page);
+    await panel.locator('[data-acp-composer]').waitFor();
+    for (const text of ['先补样式检查。', '这条要立刻发送。']) {
+      await input.fill(text);
+      await input.press('Enter');
+    }
+    const queue = panel.locator('[data-acp-queue]');
+    await queue.locator('[data-acp-queue-item]').nth(1).waitFor();
+    await queue.getByRole('button', { name: copy('立即发送：这条要立刻发送。', 'Send now: 这条要立刻发送。'), exact: true }).click();
+    await page.waitForFunction(() => (window.__acpLog?.cancels ?? []).length > 0);
+    // The stopped turn ends: exactly the marked entry goes out, once.
+    await page.evaluate(() => window.__acpPush({ state: 'ready', lastTurnReason: 'cancelled' }, [{ kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'cancelled' }]));
+    await page.waitForFunction(() => (window.__acpLog?.prompts ?? []).length > 0);
+    const observation = {
+      prompts: await page.evaluate(() => window.__acpLog.prompts.map(([, text]) => text)),
+      waiting: await queue.locator('[data-acp-queue-item]').evaluateAll((nodes) => nodes.map((node) => node.querySelector('[title]')?.getAttribute('title') ?? '')),
+      hint: await queue.locator('[data-acp-queue-hint]').textContent(),
+    };
+    if (observation.prompts.length !== 1 || observation.prompts[0] !== '这条要立刻发送。') throw new Error('Only the marked entry is sent: ' + JSON.stringify(observation));
+    if (observation.waiting.length !== 1 || observation.waiting[0] !== '先补样式检查。') throw new Error('The rest stay queued: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'queue');
+  // R20: Stop and Send are one target — the same width, height and place in the card — so the
+  // button does not have to be recognised by its icon. Both are measured on one page.
+  await shot('workbench-acp-primary-size-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const primary = panel.locator('[data-acp-primary]');
+    await primary.waitFor();
+    const stop = await primary.locator('button').first().boundingBox();
+    const stopPhase = await primary.getAttribute('data-phase');
+    await page.evaluate(() => window.__acpSessionState('acp1', { state: 'ready', pending: [], lastTurnReason: 'end_turn' }));
+    await expect(primary).toHaveAttribute('data-phase', 'idle');
+    const send = await primary.locator('button').first().boundingBox();
+    // Back to the working turn for the picture: the pair was measured, not posed.
+    await page.evaluate(() => window.__acpSessionState('acp1', { state: 'running', pending: [], lastTurnReason: '' }));
+    await expect(primary).toHaveAttribute('data-phase', 'output');
+    const same = Math.abs(stop.height - send.height) <= 1 && Math.abs(stop.width - send.width) <= 2;
+    if (!same || Math.abs(stop.x - send.x) > 2) throw new Error('Stop and Send must be one target: ' + JSON.stringify({ stop, send }));
+    return { stop: { w: Math.round(stop.width), h: Math.round(stop.height) }, send: { w: Math.round(send.width), h: Math.round(send.height) }, stopPhase, same };
+  }, false, null, null, null, false, null, 'queue');
+  // R21: a history read that is slow shows list-shaped placeholder rows, names the agent and
+  // the host it is reading from, and can be given up on. The reproduced problem was a dialog
+  // that only said "正在读取…" and jumped to a full list when the answer landed.
+  await shot('workbench-acp-history-reading-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpHistory.hold = true; });
+    await openAcpHistory(page);
+    const dialog = page.getByRole('dialog', { name: copy('Codex 的历史会话', 'Codex session history') });
+    const reading = dialog.locator('[data-acp-history-reading]');
+    await reading.waitFor();
+    const rows = dialog.locator('[data-acp-history-skeleton] li');
+    await rows.first().waitFor();
+    const observation = {
+      note: (await reading.textContent()).replace(/\s+/g, ' ').trim(),
+      rows: await rows.count(),
+      cancel: (await reading.getByRole('button', { name: copy('取消读取', 'Cancel reading'), exact: true }).textContent()).trim(),
+      listReady: await dialog.locator('[data-native-id]').count(),
+      conversationState: await acpPanel(page).locator('[data-acp-state]').getAttribute('data-acp-state'),
+    };
+    if (observation.rows < 3) throw new Error('Reading shows rows shaped like the list that is coming: ' + JSON.stringify(observation));
+    if (observation.listReady) throw new Error('A held read shows no rows yet: ' + JSON.stringify(observation));
+    if (!observation.note.includes('Codex') || !observation.note.includes(copy('本机', 'this machine'))) throw new Error('The read names the agent and the host: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'history');
+  // R21: giving up on a slow read leaves the conversation alone, and the late answer is dropped.
+  await shot('workbench-acp-history-cancelled-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpHistory.hold = true; });
+    await openAcpHistory(page);
+    const dialog = page.getByRole('dialog', { name: copy('Codex 的历史会话', 'Codex session history') });
+    const reading = dialog.locator('[data-acp-history-reading]');
+    await reading.waitFor();
+    await reading.getByRole('button', { name: copy('取消读取', 'Cancel reading'), exact: true }).click();
+    const cancelled = dialog.locator('[data-acp-history-cancelled]');
+    await cancelled.waitFor();
+    await page.evaluate(() => window.__acpReleaseHistory());
+    const observation = {
+      note: (await cancelled.textContent()).replace(/\s+/g, ' ').trim(),
+      rows: await dialog.locator('[data-native-id]').count(),
+      retry: (await cancelled.getByRole('button', { name: copy('重试', 'Retry'), exact: true }).textContent()).trim(),
+      conversationState: await acpPanel(page).locator('[data-acp-state]').getAttribute('data-acp-state'),
+    };
+    if (observation.rows) throw new Error('The late answer must not fill a cancelled dialog: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'history');
+  // R21: a read that fails names the reason and offers the same retry, without closing.
+  await shot('workbench-acp-history-failed-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpHistory.hold = true; });
+    await openAcpHistory(page);
+    const dialog = page.getByRole('dialog', { name: copy('Codex 的历史会话', 'Codex session history') });
+    await dialog.locator('[data-acp-history-reading]').waitFor();
+    await page.evaluate(() => window.__acpReleaseHistory('读取本机会话超时'));
+    const alert = dialog.getByRole('alert');
+    await alert.waitFor();
+    const observation = { alert: (await alert.textContent()).replace(/\s+/g, ' ').trim(), retry: (await alert.getByRole('button', { name: copy('重试', 'Retry'), exact: true }).textContent()).trim() };
+    if (!observation.alert.includes('读取本机会话超时')) throw new Error('The failure keeps the host\'s reason: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'history');
+  // R21: the one-shot restore note reads with the conversation, above the input card — and
+  // the next state shows it gone once the conversation moves on, so it is not a fixture of
+  // the composer.
+  await shot('workbench-acp-resume-note-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const note = panel.locator('[data-resume="loaded"]');
+    await note.waitFor();
+    const noteBox = await note.boundingBox();
+    const cardBox = await panel.locator('[data-acp-composer-card]').boundingBox();
+    const observation = {
+      text: (await note.textContent()).replace(/\s+/g, ' ').trim(),
+      aboveInput: noteBox.y + noteBox.height <= cardBox.y + 1,
+      dismiss: (await note.locator('[data-acp-resume-dismiss]').getAttribute('aria-label') ?? ''),
+    };
+    if (!observation.aboveInput) throw new Error('The restore note sits above the input card, not inside it: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'resume');
+  await shot('workbench-acp-resume-faded-' + theme + '-' + width, theme, width, async (page) => {
+    const note = acpPanel(page).locator('[data-resume="loaded"]');
+    await note.waitFor();
+    await page.evaluate(() => window.__acpPush({ state: 'running' }, [{ kind: 'message', id: 'm3', role: 'agent', text: '继续做：先把样式检查跑一遍。', truncated: false, turnId: 'turn-2', subagent: null }]));
+    await note.waitFor({ state: 'detached', timeout: 5000 });
+    return { faded: true, note: await acpPanel(page).locator('[data-resume]').count() };
+  }, false, null, null, null, false, null, 'resume');
+  // R21: one phase per moment, worded the same at the top, under the timeline and on the
+  // main button, so no surface can contradict another.
+  const acpPhaseCheck = async (page, expected) => {
+    const panel = acpPanel(page);
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    const primary = panel.locator('[data-acp-primary]');
+    const status = panel.locator('[data-acp-status]');
+    await expect(stage).toContainText(expected.stage);
+    const observation = {
+      stage: expected.stage,
+      phase: await primary.count() ? await primary.getAttribute('data-phase') : null,
+      line: await status.count() ? (await status.textContent()).replace(/\s+/g, ' ').trim() : null,
+      linePhase: await status.count() ? await status.getAttribute('data-acp-status') : null,
+      button: await primary.count() ? ((await primary.locator('button').first().textContent()) ?? '').trim() : null,
+    };
+    if (observation.phase !== expected.phase) throw new Error('The main button must act on ' + expected.phase + ': ' + JSON.stringify(observation));
+    if (expected.linePhase !== undefined && observation.linePhase !== expected.linePhase) throw new Error('The timeline line must read ' + expected.linePhase + ': ' + JSON.stringify(observation));
+    if (!observation.button.includes(expected.button)) throw new Error('The main button must read ' + expected.button + ': ' + JSON.stringify(observation));
+    return observation;
+  };
+  await shot('workbench-acp-phase-output-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'running', pending: [], lastTurnReason: '', timeline: [items.user, items.agent] }), acpPhaseItems);
+    return acpPhaseCheck(page, { stage: copy('正在输出', 'Output active'), phase: 'output', linePhase: 'output', button: copy('停止', 'Stop') });
+  }, false, null, null, null, false, null, 'phases');
+  await shot('workbench-acp-phase-answer-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'waiting_permission', pending: [items.form.requestId], lastTurnReason: '', timeline: [items.user, items.form] }), acpPhaseItems);
+    return acpPhaseCheck(page, { stage: copy('等待回答', 'Waiting for your answer'), phase: 'waiting_answer', linePhase: 'waiting_answer', button: copy('停止', 'Stop') });
+  }, false, null, null, null, false, null, 'phases');
+  await shot('workbench-acp-phase-approval-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'waiting_permission', pending: [items.approval.permission.requestId], lastTurnReason: '', timeline: [items.user, items.approval] }), acpPhaseItems);
+    return acpPhaseCheck(page, { stage: copy('等待批准', 'Waiting for approval'), phase: 'waiting_permission', linePhase: 'waiting_permission', button: copy('停止', 'Stop') });
+  }, false, null, null, null, false, null, 'phases');
+  await shot('workbench-acp-phase-idle-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'ready', pending: [], lastTurnReason: 'end_turn', timeline: [items.user, items.agent, items.end] }), acpPhaseItems);
+    return acpPhaseCheck(page, { stage: copy('等待输入', 'Idle'), phase: 'idle', linePhase: undefined, button: copy('发送', 'Send') });
+  }, false, null, null, null, false, null, 'phases');
+  await shot('workbench-acp-phase-disconnected-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'closed', endReason: 'exited', pending: [], lastTurnReason: 'disconnected', timeline: [items.user, items.agent] }), acpPhaseItems);
+    const panel = acpPanel(page);
+    await panel.locator('[data-acp-ended]').waitFor();
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    await expect(stage).toContainText(copy('已结束', 'Ended'));
+    const observation = {
+      stage: copy('已结束', 'Ended'),
+      phase: await panel.locator('[data-acp-primary]').count(),
+      line: await panel.locator('[data-acp-status]').count(),
+      ended: (await panel.locator('[data-acp-ended]').textContent()).replace(/\s+/g, ' ').trim().slice(0, 80),
+    };
+    if (observation.phase || observation.line) throw new Error('An ended conversation has no live controls to contradict it: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'phases');
+  // R21: a wait that lasts says how long it has waited (the fixture's clock moves so the
+  // figure is reachable without waiting a minute for the picture).
+  await shot('workbench-acp-waited-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const status = panel.locator('[data-acp-status]');
+    await status.waitFor();
+    await expect(status).toHaveAttribute('data-acp-status', 'output');
+    await page.evaluate(() => window.__acpAdvanceClock(62_000));
+    const waited = panel.locator('[data-acp-waited]');
+    await waited.waitFor({ timeout: 5000 });
+    const observation = { line: (await status.textContent()).replace(/\s+/g, ' ').trim(), waited: (await waited.textContent()).trim() };
+    if (!/(1\s*分|1m)/.test(observation.waited)) throw new Error('A long wait names the minutes it has waited: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'waited');
   // The task comes first; the context it will use is a compact summary under it, and the
   // worktree base, branch and setup command stay folded until they are needed.
   await shot('workbench-task-dialog-' + theme + '-' + width, theme, width, async (page) => {
@@ -2085,7 +2623,7 @@ fs.writeFileSync(out + '/README.md', [
   '',
   '[浏览图片画廊](index.html) · [机器可读清单](capture-workbench-manifest.json)',
   '',
-  '捕获工作台的长标题会话栏、Git 分支与工作树切换菜单、live/idle 活动图标对照、分屏与精简栏、终端画布与滚动条、显示偏好、快捷输入与查找、已结束提示、新建会话对话框、远程主机与远程文件夹选择器（长路径、权限失败、读取中、未决创建回执）和空状态。workbench-ended 场景同时记录标题截断宽度、工具条裁切、对比度与已结束会话的恢复入口。覆盖浅色与深色主题、1360 / 900 / 640 三档宽度，并以减少动效检查静态形状差异。',
+  '捕获工作台的长标题会话栏、Git 分支与工作树切换菜单、live/idle 活动图标对照、分屏与精简栏、终端画布与滚动条、显示偏好、快捷输入与查找、已结束提示、新建会话对话框、远程主机与远程文件夹选择器（长路径、权限失败、读取中、未决创建回执）和空状态。workbench-ended 场景同时记录标题截断宽度、工具条裁切、对比度与已结束会话的恢复入口。覆盖浅色与深色主题、1360 / 900 / 640 三档宽度，并以减少动效检查静态形状差异。ACP 会话设置（`workbench-acp-settings-*`）、`@` 文件引用与队列（`workbench-acp-files-*`、`workbench-acp-reference-*`、`workbench-acp-queue-*`、`workbench-acp-primary-size`）、历史读取与恢复提示及五态状态一致性（`workbench-acp-history-*`、`workbench-acp-resume-*`、`workbench-acp-phase-*`、`workbench-acp-waited`）的场景各自记录一份界面观察：系统 `<select>` 的数量、列表的放置与限高、过滤后的唯一匹配、失败与重试的往返、引用 chip 与队列剩余条目、占位行的形态、五态下顶部／时间线／按钮的同一取值，以及长等待的时长文案。',
   '',
   '执行：',
   '',

@@ -1,5 +1,6 @@
 import type { AcpEvent, AcpSessionSnapshot } from '../../types/acp';
 import { acpPendingCount, applyAcpEvents, type AcpConversation } from './acpSession.ts';
+import { acpRunPhase, type AcpRunPhase } from './acp/acpView.ts';
 import { clearAcpRenderCache } from './acp/acpRenderCache.ts';
 
 /** What the workbench frame (rail, titles, tones, menus) reads of a conversation.
@@ -9,6 +10,10 @@ export type AcpSummary = Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'projectId' 
   pendingCount: number;
   /** The title the agent reported, if any. */
   title: string | null;
+  /** The one phase every surface words the same way (R21), computed from the full
+   *  snapshot here so the rail and stage bar never judge a moment differently from
+   *  the timeline and the input. */
+  phase: Pick<AcpRunPhase, 'phase' | 'labelKey' | 'action'>;
 };
 
 /** Runs `flush` once, later; the returned function cancels it. */
@@ -85,6 +90,7 @@ export const FOLD_SLICE_EVENTS = 400;
 export const FOLD_SLICE_MS = 8;
 
 export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
+  const phase = acpRunPhase(snapshot);
   return {
     id: snapshot.id,
     toolId: snapshot.toolId,
@@ -94,13 +100,15 @@ export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
     state: snapshot.state,
     pendingCount: acpPendingCount(snapshot),
     title: snapshot.info?.title ?? null,
+    phase: { phase: phase.phase, labelKey: phase.labelKey, action: phase.action },
   };
 }
 
 function sameSummary(a: AcpSummary | undefined, b: AcpSummary): boolean {
   if (!a) return false;
   return a.id === b.id && a.toolId === b.toolId && a.projectId === b.projectId && a.directory === b.directory
-    && a.mode === b.mode && a.state === b.state && a.pendingCount === b.pendingCount && a.title === b.title;
+    && a.mode === b.mode && a.state === b.state && a.pendingCount === b.pendingCount && a.title === b.title
+    && a.phase.phase === b.phase.phase && a.phase.labelKey === b.phase.labelKey && a.phase.action === b.phase.action;
 }
 
 export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldError?: AcpFoldErrorReporter } = {}): AcpStore {

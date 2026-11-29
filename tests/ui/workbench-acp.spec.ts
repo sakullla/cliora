@@ -574,16 +574,17 @@ test('the pane opens straight onto the timeline: one row of icon actions, value-
   await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toHaveAttribute('placeholder', '输入消息；/ 使用命令，@ 引用文件，可粘贴图片');
 
   // Two settings, each showing only its value; the names are their labels.
-  await expect(composer.getByRole('combobox')).toHaveCount(2);
-  const model = composer.getByRole('combobox', { name: '模型', exact: true });
-  const thinking = composer.getByRole('combobox', { name: '思考强度', exact: true });
-  await expect(model).toHaveValue('claude-sonnet');
-  await expect(thinking).toHaveValue('high');
+  const model = composer.getByRole('button', { name: '模型', exact: true });
+  const thinking = composer.getByRole('button', { name: '思考强度', exact: true });
+  await expect(composer.locator('[data-acp-settings] [data-setting]')).toHaveCount(2);
+  await expect(model).toHaveAttribute('data-value', 'claude-sonnet');
+  await expect(thinking).toHaveAttribute('data-value', 'high');
   await expect(model).toHaveAttribute('title', /模型：claude-sonnet/);
   await expect(composer).not.toContainText('模式');
   await expect(composer).not.toContainText('Model');
   await expect(composer).not.toContainText('Thinking');
-  await model.selectOption('claude-opus');
+  await model.click();
+  await composer.getByRole('listbox', { name: '模型' }).getByRole('option', { name: 'claude-opus', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.configs)).toEqual([['a1', 'model', 'claude-opus']]);
   expect(await page.evaluate(() => (window as any).__acpTest.modes)).toEqual([]);
 
@@ -718,9 +719,9 @@ test('a mouse click on the timeline draws no ring and the keyboard gets a thin o
   await expect(timeline).toBeFocused();
   await expect.poll(outline).toEqual({ style: 'solid', width: 1 });
 
-  // A select clicked with the mouse gets no thick ring or halo either (the browser counts a
-  // select as keyboard-focused, so at most a thin line).
-  const thinking = panel.getByRole('combobox', { name: '思考强度', exact: true });
+  // A setting trigger clicked with the mouse gets no thick ring or halo either: it is
+  // the pane's own button, and only the keyboard's :focus-visible may ring it.
+  const thinking = panel.getByRole('button', { name: '思考强度', exact: true });
   await thinking.click();
   await expect(thinking).toBeFocused();
   const ring = () => thinking.evaluate((node) => { const style = getComputedStyle(node); return { thin: style.outlineStyle === 'none' || parseFloat(style.outlineWidth) <= 1, shadow: style.boxShadow }; });

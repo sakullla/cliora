@@ -1,0 +1,584 @@
+import { type Locator, type Page } from '@playwright/test';
+import { expect, freshPage, test } from './sharedPage';
+import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, snapshot, toolItem } from './acpMock';
+
+/**
+ * The conversation's controls after T8 (R19–R22): the app's own popup listbox for the
+ * session settings, the `@` file list with its references, the prompt queue's order and
+ * its remaining entries, a history read that can be cancelled or retried, the restoring
+ * note that fades, and the one phase every surface words the same way. Everything runs
+ * on the synthetic host in acpMock.ts: no CLI, no model, no network.
+ */
+
+const panelOf = (page: Page, id = 'a1') => page.locator(`[data-acp="true"][data-pane-session="${id}"]`);
+const stageOf = (page: Page) => page.getByRole('region', { name: '当前会话' });
+const inputOf = (panel: Locator) => panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true });
+const testState = (page: Page) => page.evaluate(() => (window as any).__acpTest);
+const userMessage = (id: string, text: string) => ({ kind: 'message' as const, id, role: 'user' as const, text, truncated: false, turnId: 'turn-0', subagent: null });
+const textAgent = { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [] };
+
+/** Twenty models over four suppliers: enough that the list carries a filter. */
+const MODELS = [
+  { value: 'opus-4-5', name: 'Claude Opus 4.5', description: '上一代旗舰', group: 'Anthropic' },
+  { value: 'opus-5-5', name: 'Claude Opus 5.5', description: '当前旗舰', group: 'Anthropic' },
+  { value: 'sonnet-4-5', name: 'Claude Sonnet 4.5', description: '速度与质量平衡', group: 'Anthropic' },
+  { value: 'haiku-4', name: 'Claude Haiku 4', description: '最便宜', group: 'Anthropic' },
+  { value: 'gpt-5', name: 'GPT-5', description: '通用', group: 'OpenAI' },
+  { value: 'gpt-5-mini', name: 'GPT-5 mini', description: '便宜', group: 'OpenAI' },
+  { value: 'gpt-5-codex', name: 'GPT-5 Codex', description: '写代码', group: 'OpenAI' },
+  { value: 'gpt-4-1', name: 'GPT-4.1', description: '上一代', group: 'OpenAI' },
+  { value: 'o3', name: 'o3', description: '推理', group: 'OpenAI' },
+  { value: 'o4-mini', name: 'o4-mini', description: '快速推理', group: 'OpenAI' },
+  { value: 'gemini-2-5-pro', name: 'Gemini 2.5 Pro', description: '长上下文', group: 'Google' },
+  { value: 'gemini-2-5-flash', name: 'Gemini 2.5 Flash', description: '低延迟', group: 'Google' },
+  { value: 'gemini-2-0-pro', name: 'Gemini 2.0 Pro', description: '稳定', group: 'Google' },
+  { value: 'gemini-1-5-pro', name: 'Gemini 1.5 Pro', description: '旧版', group: 'Google' },
+  { value: 'glm-4-6', name: 'GLM 4.6', description: '本地可用', group: 'Others' },
+  { value: 'qwen-3', name: 'Qwen 3', description: '开源', group: 'Others' },
+  { value: 'kimi-k2', name: 'Kimi K2', description: '长文', group: 'Others' },
+  { value: 'deepseek-v3', name: 'DeepSeek V3', description: '便宜推理', group: 'Others' },
+  { value: 'mistral-large', name: 'Mistral Large', description: '欧洲', group: 'Others' },
+  { value: 'llama-4', name: 'Llama 4', description: '自托管', group: 'Others' },
+];
+
+const modelConfig = (currentValue = 'opus-5-5') => ({
+  modes: null,
+  models: null,
+  options: [{ id: 'model', name: 'Model', description: null, category: 'model', type: 'select' as const, currentValue, options: MODELS }],
+});
+
+const FILES = ['src/main.ts', 'src/lib/native.ts', 'src/lib/other.ts', 'README.md', 'docs/guide.md'];
+
+async function openModelList(page: Page, theme: 'light' | 'dark', currentValue = 'opus-5-5', size = { width: 1360, height: 820 }) {
+  await page.setViewportSize(size);
+  await installAcpMock(page, { interaction: 'acp', theme, conversations: [snapshot({ id: 'a1', config: modelConfig(currentValue), timeline: [agentMessage('m1', '有设置项')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(panel.locator('[data-item-id="m1"]')).toBeVisible();
+  const trigger = panel.getByRole('button', { name: '模型', exact: true });
+  await trigger.click();
+  const picker = panel.locator('[data-acp-picker="config:model"]');
+  await expect(picker).toBeVisible();
+  return { panel, trigger, picker };
+}
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`the model list is the app's own popup in the ${theme} theme: filter, groups, current mark, keyboard, and a button that keeps the version`, async ({ page }) => {
+    const { panel, trigger, picker } = await openModelList(page, theme);
+    const list = panel.getByRole('listbox', { name: '模型', exact: true });
+
+    // Never a system select: the popup, its head and its colours are the app's own.
+    await expect(panel.locator('select')).toHaveCount(0);
+    await expect(picker.locator('[data-acp-picker]')).toHaveCount(0);
+    const paint = await picker.evaluate((node) => {
+      const own = getComputedStyle(node);
+      const option = getComputedStyle(node.querySelector('[role="option"]') as Element);
+      return { background: own.backgroundColor, border: own.borderTopColor, text: option.color };
+    });
+    expect(paint.background).not.toBe('rgba(0, 0, 0, 0)');
+    expect(paint.background).not.toBe(paint.text);
+    if (theme === 'dark') expect(paint.background).not.toBe('rgb(255, 255, 255)');
+    else expect(paint.background).not.toBe('rgb(0, 0, 0)');
+
+    // Every option, grouped by the supplier the agent declared, the current one marked.
+    await expect(list.getByRole('option')).toHaveCount(MODELS.length);
+    expect(await picker.locator('p[role="presentation"]').evaluateAll((nodes) => nodes.map((node) => node.textContent)))
+      .toEqual(['Anthropic', 'OpenAI', 'Google', 'Others']);
+    const current = list.getByRole('option', { name: 'Claude Opus 5.5 当前旗舰', exact: true });
+    await expect(current).toHaveAttribute('aria-selected', 'true');
+    await expect(list.getByRole('option', { name: /^Claude Opus 4\.5/ })).toHaveAttribute('aria-selected', 'false');
+    // The full name and the description are readable on hover, not cut away.
+    await expect(current.locator('[title="Claude Opus 5.5"]')).toBeVisible();
+    await expect(current.locator('[title="当前旗舰"]')).toBeVisible();
+
+    // Typing filters at once, marks what matched, and says so when nothing does.
+    const filter = picker.getByRole('combobox', { name: '筛选模型', exact: true });
+    await expect(filter).toBeFocused();
+    await filter.fill('son');
+    await expect(list.getByRole('option')).toHaveCount(1);
+    const sonnet = list.getByRole('option', { name: /^Claude Sonnet 4\.5/ });
+    await expect(sonnet.locator('mark')).toHaveText('Son');
+    await filter.fill('zzz');
+    await expect(list.getByRole('option')).toHaveCount(0);
+    await expect(picker.getByRole('status')).toHaveText('没有匹配的选项');
+    await filter.fill('');
+    await expect(list.getByRole('option')).toHaveCount(MODELS.length);
+
+    // Keyboard: the active row starts on the current value, the arrows move it, Enter
+    // chooses it, and the list closes on the value it chose.
+    await expect(picker.locator('[data-active="true"]')).toContainText('Claude Opus 5.5');
+    await page.keyboard.press('ArrowUp');
+    await expect(picker.locator('[data-active="true"]')).toContainText('Claude Opus 4.5');
+    await page.keyboard.press('Enter');
+    await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'opus-4-5']]);
+    await expect(list).toHaveCount(0);
+    await expect(trigger).toHaveAttribute('data-value', 'opus-4-5');
+    // The button keeps the part that tells two versions apart, and the full name is a hover away.
+    await expect(trigger.locator('span').first()).toHaveText('Opus 4.5');
+    await expect(trigger).toHaveAttribute('title', /^模型：Claude Opus 4\.5/);
+
+    // Escape closes without choosing and gives the keyboard back to the button.
+    await trigger.focus();
+    await page.keyboard.press('ArrowDown');
+    await expect(list).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(list).toHaveCount(0);
+    await expect(trigger).toBeFocused();
+    expect((await testState(page)).configs).toHaveLength(1);
+  });
+}
+
+test('a list with no room below opens upward at the window edge, inside the window and scrolling inside itself', async ({ page }) => {
+  const { panel, trigger, picker } = await openModelList(page, 'light', 'opus-5-5', { width: 1360, height: 600 });
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+  await expect(list).toBeVisible();
+  const box = (await picker.boundingBox())!;
+  const anchor = (await trigger.boundingBox())!;
+  expect(await picker.getAttribute('data-placement')).toBe('above');
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(anchor.y + 1);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(1360);
+  // Twenty options do not fit in 520px: the list keeps its room and scrolls inside it.
+  await expect(list).toHaveCSS('overflow-y', 'auto');
+  const scrolls = await list.evaluate((node) => node.scrollHeight > node.clientHeight);
+  expect(scrolls).toBe(true);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+});
+
+test('@ lists files and folders as it is typed, marks the match, inserts a reference that can be taken back, and keeps the text on Escape', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, { interaction: 'acp', files: FILES, conversations: [snapshot({ id: 'a1', timeline: [agentMessage('m1', '可以引用文件')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  const menu = panel.locator('[data-acp-menu="files"]');
+
+  await input.click();
+  await input.pressSequentially('看看 @');
+  await expect(menu).toBeVisible();
+  // Folders first, so a tree is walked a segment at a time; then the top-level files.
+  await expect(menu.getByRole('option').first()).toHaveAttribute('data-mention-kind', 'directory');
+  await expect(menu.getByRole('option', { name: 'src/', exact: true })).toBeVisible();
+  await expect(menu.getByRole('option', { name: 'docs/', exact: true })).toBeVisible();
+  await expect(menu.getByRole('option', { name: 'README.md', exact: true })).toBeVisible();
+  // A nested file is not listed before the reader opens its folder.
+  await expect(menu.getByText('src/lib/native.ts', { exact: true })).toHaveCount(0);
+
+  // Typing filters at once and marks the characters typed.
+  await input.pressSequentially('nat');
+  await expect(menu.getByRole('option')).toHaveCount(1);
+  const native = menu.getByRole('option', { name: 'src/lib/native.ts', exact: true });
+  await expect(native.locator('mark')).toHaveText('nat');
+  await expect(native).toHaveAttribute('data-mention-kind', 'file');
+
+  // Choosing a folder narrows the query instead of attaching anything.
+  await input.fill('看看 @');
+  await menu.getByRole('option', { name: 'src/', exact: true }).click();
+  await expect(input).toHaveValue('看看 @src/');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('option', { name: 'src/lib/', exact: true })).toHaveAttribute('data-mention-kind', 'directory');
+  await menu.getByRole('option', { name: 'src/lib/', exact: true }).click();
+  await expect(input).toHaveValue('看看 @src/lib/');
+  await input.pressSequentially('native');
+  await expect(menu.getByRole('option')).toHaveCount(1);
+  await menu.getByRole('option', { name: 'src/lib/native.ts', exact: true }).click();
+  await expect(input).toHaveValue('看看 @src/lib/native.ts ');
+  await expect(menu).toHaveCount(0);
+  // The chosen file is an attachment on the prompt, and the input says where it is.
+  const tray = panel.locator('[data-attachment="file"]');
+  await expect(tray).toHaveCount(1);
+  await expect(tray).toContainText('src/lib/native.ts');
+
+  // Taking the attachment back leaves the reference in the text; the reference itself
+  // can be removed too, and neither action touches the words around it.
+  await panel.getByRole('button', { name: '移除附件 src/lib/native.ts', exact: true }).click();
+  await expect(tray).toHaveCount(0);
+  const references = panel.locator('[data-acp-references] [data-reference]');
+  await expect(references).toHaveCount(1);
+  await expect(references.first()).toContainText('src/lib/native.ts');
+  await panel.getByRole('button', { name: '移除引用 src/lib/native.ts', exact: true }).click();
+  await expect(input).toHaveValue('看看');
+  await expect(references).toHaveCount(0);
+
+  // Escape closes the list and keeps every character typed; the keyboard inserts too.
+  await input.fill('看看 @rea');
+  await expect(menu.getByRole('option', { name: 'README.md', exact: true })).toBeVisible();
+  await input.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(input).toHaveValue('看看 @rea');
+  await input.fill('看看 @README');
+  await expect(menu.getByRole('option')).toHaveCount(1);
+  await input.press('Enter');
+  await expect(input).toHaveValue('看看 @README.md ');
+  expect((await testState(page)).prompts).toEqual([]);
+});
+
+test('the @ list says what it is doing: reading, no match with the way forward, a too-large directory, and a failed read that can be retried', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, { interaction: 'acp', files: ['src/main.ts'], filesTruncated: true, conversations: [snapshot({ id: 'a1', timeline: [agentMessage('m1', '本地会话')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  const menu = panel.locator('[data-acp-menu="files"]');
+
+  // While the read is on its way the list says it is reading, not that nothing matched.
+  await page.evaluate(() => { (window as any).__acpTest.holdFiles = true; });
+  await input.fill('@src');
+  await expect(menu.getByRole('status')).toHaveText('正在查找文件…');
+  await page.evaluate(() => (window as any).__acpReleaseFiles());
+  await expect(menu.getByRole('option', { name: 'src/main.ts', exact: true })).toBeVisible();
+
+  // No match: the row says so and says where to look next, without dropping the text.
+  await input.fill('@srczzz');
+  const empty = menu.locator('[data-acp-files-empty]');
+  await expect(empty).toBeVisible();
+  await expect(empty).toContainText('没有匹配的文件');
+  await expect(empty).toContainText('换个更具体的名字');
+  await expect(input).toHaveValue('@srczzz');
+
+  // A read that fails names the reason and offers a retry that works.
+  await page.evaluate(() => { (window as any).__acpTest.failFiles = '目录不可读'; });
+  await input.fill('@src/main');
+  await expect(menu.getByRole('alert')).toContainText('无法列出文件：目录不可读');
+  await page.evaluate(() => { (window as any).__acpTest.failFiles = null; });
+  await menu.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(menu.getByRole('option', { name: 'src/main.ts', exact: true })).toBeVisible();
+
+  // A host that returned only part of a large directory says so instead of pretending.
+  await input.fill('@src/zzz');
+  await expect(menu.locator('[data-acp-files-empty]')).toContainText('文件较多，只列出部分结果');
+});
+
+test('a target that cannot read its directory says why instead of a local list, and the draft still goes out', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    files: ['src/main.ts'],
+    conversations: [snapshot({
+      id: 'a1',
+      services: { kind: 'endpoint', fs: true, terminal: false, files: false, reason: 'endpointTransportNoTargetAccess' },
+      timeline: [agentMessage('m1', '端点会话')],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  // No file tool is offered for this target.
+  await expect(panel.locator('[data-acp-attach-file]')).toHaveCount(0);
+  await input.fill('@src');
+  const notice = panel.locator('[data-acp-files-unavailable]');
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('这个端点连接没有目标目录访问能力');
+  await expect(notice).toContainText('仍可以把文件拖进对话');
+  await expect(panel.locator('[data-acp-menu="files"]')).toHaveCount(0);
+  // Nothing was read anywhere, and the message is still sendable.
+  expect((await testState(page)).fileQueries).toEqual([]);
+  await expect(input).toHaveValue('@src');
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '@src']]);
+});
+
+test('a prompt queued while the turn runs lands in one ordered list: edit, delete, move, send now, and only the rest follow the turn', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', timeline: [userMessage('u1', '开始'), agentMessage('m1', '正在做')], state: 'running' })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  const queue = panel.locator('[data-acp-queue]');
+  const items = () => queue.locator('[data-acp-queue-item]');
+  const texts = () => items().evaluateAll((nodes) => nodes.map((node) => node.querySelector('[title]')?.getAttribute('title')));
+
+  // While the turn runs, the button and its hint both say the prompt waits for it.
+  await input.fill('第一件');
+  const enqueue = panel.locator('[data-acp-enqueue]');
+  await expect(enqueue).toHaveAccessibleName('加入队列');
+  await expect(enqueue).toHaveAttribute('title', /本轮结束后/);
+  await input.press('Enter');
+  await expect(queue.locator('[data-acp-queue-hint]')).toHaveText('本轮结束后按以下顺序发出');
+  await expect(items()).toHaveCount(1);
+  await expect(input).toHaveValue('');
+  for (const text of ['第二件', '第三件']) {
+    await input.fill(text);
+    await input.press('Enter');
+  }
+  expect(await texts()).toEqual(['第一件', '第二件', '第三件']);
+
+  // Moving one entry changes the order the queue sends in; the ends stay put.
+  await queue.getByRole('button', { name: '前移：第三件', exact: true }).click();
+  await queue.getByRole('button', { name: '前移：第三件', exact: true }).click();
+  expect(await texts()).toEqual(['第三件', '第一件', '第二件']);
+  await expect(queue.getByRole('button', { name: '前移：第三件', exact: true })).toBeDisabled();
+  await expect(queue.getByRole('button', { name: '后移：第二件', exact: true })).toBeDisabled();
+
+  // Editing puts one entry back into the input; the queue loses it and the input holds it.
+  await queue.getByRole('button', { name: '编辑：第一件', exact: true }).click();
+  await expect(input).toHaveValue('第一件');
+  await expect(items()).toHaveCount(2);
+  await input.fill('第一件改过');
+  await input.press('Enter');
+  expect(await texts()).toEqual(['第三件', '第二件', '第一件改过']);
+
+  // Deleting removes exactly one entry.
+  await queue.getByRole('button', { name: '删除：第一件改过', exact: true }).click();
+  await expect(items()).toHaveCount(2);
+  expect(await texts()).toEqual(['第三件', '第二件']);
+
+  // Stop is the same size and the same kind of target as Send (R20).
+  const stopBox = (await panel.getByRole('button', { name: '停止', exact: true }).boundingBox())!;
+
+  // Send now marks one entry as next and stops the running turn.
+  await queue.getByRole('button', { name: '立即发送：第二件', exact: true }).click();
+  await expect.poll(async () => (await testState(page)).cancels).toEqual(['a1']);
+  expect(await texts()).toEqual(['第二件', '第三件']);
+  await expect(items().first()).toContainText('停止后发送');
+  await expect(queue.getByRole('button', { name: '立即发送：第二件', exact: true })).toHaveCount(0);
+
+  // The stopped turn ends: exactly the marked entry goes out, once.
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', {
+    state: 'ready',
+    lastTurnReason: 'cancelled',
+    timeline,
+    seq: 9,
+  }), [userMessage('u1', '开始'), agentMessage('m1', '做了一半'), { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'cancelled' }]);
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '第二件']]);
+  expect(await texts()).toEqual(['第三件']);
+
+  // Send is the same size as the Stop that stood in its place.
+  const sendBox = (await panel.getByRole('button', { name: '发送', exact: true }).boundingBox())!;
+  expect(Math.abs(stopBox.height - sendBox.height)).toBeLessThanOrEqual(1);
+  expect(Math.abs(stopBox.width - sendBox.width)).toBeLessThanOrEqual(2);
+
+  // A turn that ended normally sends what is still queued, in the order shown, and
+  // nothing a second time.
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', {
+    state: 'ready',
+    lastTurnReason: 'end_turn',
+    timeline,
+    seq: 10,
+  }), [
+    userMessage('u1', '开始'), agentMessage('m1', '做完了'),
+    { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'cancelled' },
+    { kind: 'turn', id: 'turn-2-end', turnId: 'turn-2', reason: 'end_turn' },
+  ]);
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '第二件'], ['a1', '第三件']]);
+  await expect(panel.locator('[data-acp-queue]')).toHaveCount(0);
+  const prompts = (await testState(page)).prompts.map(([, text]: [string, string]) => text);
+  expect(prompts.filter((text: string) => text === '第三件')).toHaveLength(1);
+});
+
+test('the history dialog shows list-shaped rows while it reads, names the agent and host, cancels a slow read and retries a failed one without touching the conversation', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  const agent = { ...textAgent, sessionCapabilities: { list: true, resume: true, delete: true, close: true } };
+  await installAcpMock(page, {
+    interaction: 'acp',
+    nativeSessions: [[{ nativeId: 'n1', title: '上一次会话', updatedAt: null, cwd: '/srv/repo', current: false }]],
+    conversations: [snapshot({ id: 'a1', agent, timeline: [agentMessage('m1', '可以打开历史')] })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(panel.locator('[data-item-id="m1"]')).toBeVisible();
+
+  // Reading: rows shaped like the list that is coming, the agent and the host named, and
+  // a cancel that gives up on the read.
+  await page.evaluate(() => { (window as any).__acpTest.holdHistory = true; });
+  await openPaneMenuItem(page, '历史会话…');
+  const dialog = page.getByRole('dialog', { name: 'Codex 的历史会话' });
+  await expect(dialog).toBeVisible();
+  const reading = dialog.locator('[data-acp-history-reading]');
+  await expect(reading).toContainText('正在读取 Codex 在本机的历史会话');
+  await expect(dialog.locator('[data-acp-history-skeleton] li')).toHaveCount(3);
+  await reading.getByRole('button', { name: '取消读取', exact: true }).click();
+  await expect(dialog.locator('[data-acp-history-reading]')).toHaveCount(0);
+  await expect(dialog.locator('[data-acp-history-cancelled]')).toContainText('已取消读取');
+  // The late answer is ignored, and the conversation behind the dialog is untouched.
+  await page.evaluate(() => (window as any).__acpReleaseHistory());
+  await expect(dialog.locator('[data-native-id]')).toHaveCount(0);
+  expect((await testState(page)).prompts).toEqual([]);
+  expect((await testState(page)).cancels).toEqual([]);
+  await expect(panel.locator('[data-acp-state]')).toHaveAttribute('data-acp-state', 'ready');
+
+  // Retry reads again and lists the answer.
+  await dialog.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(dialog.locator('[data-native-id="n1"]')).toContainText('上一次会话');
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  // A failed read says why and can be retried there too.
+  await page.evaluate(() => { (window as any).__acpTest.holdHistory = true; });
+  await openPaneMenuItem(page, '历史会话…');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('[data-acp-history-reading]')).toBeVisible();
+  await page.evaluate(() => (window as any).__acpReleaseHistory('agent 不支持列出会话'));
+  await expect(dialog.getByRole('alert')).toContainText('读取失败：agent 不支持列出会话');
+  await dialog.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(dialog.locator('[data-native-id="n1"]')).toBeVisible();
+
+  // Closing mid-read cancels it and leaves the conversation usable.
+  await page.evaluate(() => { (window as any).__acpTest.holdHistory = true; });
+  await dialog.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(dialog.locator('[data-acp-history-reading]')).toBeVisible();
+  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await input.fill('继续');
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '继续']]);
+});
+
+test('the restoring note fades once the conversation moves on, and can be dismissed at once', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', resume: 'loaded', timeline: [agentMessage('m1', '接着上次')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const note = panel.locator('[data-resume="loaded"]');
+  await expect(note).toContainText('已恢复上次的原生会话');
+  // It reads with the conversation, above the input card rather than inside it.
+  const noteBox = (await note.boundingBox())!;
+  const cardBox = (await panel.locator('[data-acp-composer-card]').boundingBox())!;
+  expect(noteBox.y + noteBox.height).toBeLessThanOrEqual(cardBox.y + 1);
+
+  // New activity fades it out, so the note is not a permanent line.
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', {
+    state: 'running',
+    timeline,
+    seq: 2,
+  }), [agentMessage('m1', '接着上次'), agentMessage('m2', '继续做')]);
+  await expect(note).toHaveCount(0, { timeout: 3000 });
+
+  // A later restore note shows again, and can be dismissed at once.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { resume: 'resumed', state: 'ready', seq: 3 }));
+  const again = panel.locator('[data-resume="resumed"]');
+  await expect(again).toContainText('已续接上次的原生会话');
+  await again.getByRole('button', { name: '关闭提示', exact: true }).click();
+  await expect(again).toHaveCount(0);
+});
+
+test('the phase is one word everywhere: output, waiting for an answer, waiting for approval, idle and disconnected', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [userMessage('u1', '开始'), agentMessage('m1', '做点什么')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const status = panel.locator('[data-acp-status]');
+  const primary = panel.locator('[data-acp-primary]');
+  const state = () => panel.locator('[data-acp-state]').getAttribute('data-acp-state');
+
+  // Running: the line says what it waits for; the button stops.
+  await expect(status).toHaveAttribute('data-acp-status', 'output');
+  await expect(status).toContainText('正在输出');
+  await expect(status).toContainText('等待 Codex 回复');
+  await expect(primary).toHaveAttribute('data-phase', 'output');
+  await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
+  await expect(stageOf(page)).toContainText('正在输出');
+  expect(await state()).toBe('running');
+
+  // A form is a question, not an approval.
+  const form = { kind: 'elicitation', id: 'el1', message: '怎么继续？', requestedSchema: { type: 'object', properties: { note: { type: 'string', title: '备注' } } }, toolCallId: null, decision: 'pending', requestId: 'req-2', turnId: 'turn-1', subagent: null };
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { state: 'waiting_permission', pending: ['req-2'], timeline, seq: 6 }), [userMessage('u1', '开始'), form]);
+  await expect(status).toHaveAttribute('data-acp-status', 'waiting_answer');
+  await expect(status).toContainText('等待回答');
+  await expect(primary).toHaveAttribute('data-phase', 'waiting_answer');
+  await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
+  await expect(stageOf(page)).toContainText('等待回答');
+
+  // A card that authorizes something is an approval.
+  const card = toolItem('c1', { title: '写入 a.ts', permission: { requestId: 'req-1', options: [{ optionId: 'once', name: '允许一次', kind: 'allow_once' }] } });
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { state: 'waiting_permission', pending: ['req-1'], timeline, seq: 7 }), [userMessage('u1', '开始'), card]);
+  await expect(status).toHaveAttribute('data-acp-status', 'waiting_permission');
+  await expect(status).toContainText('等待批准');
+  await expect(primary).toHaveAttribute('data-phase', 'waiting_permission');
+  await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
+  await expect(stageOf(page)).toContainText('等待批准');
+
+  // Idle: the line has nothing to add, and the button sends.
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', {
+    state: 'ready', pending: [], lastTurnReason: 'end_turn', seq: 8,
+    timeline,
+  }), [userMessage('u1', '开始'), agentMessage('m1', '做完了'), { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'end_turn' }]);
+  await expect(status).toHaveCount(0);
+  await expect(primary).toHaveAttribute('data-phase', 'idle');
+  await expect(panel.getByRole('button', { name: '发送', exact: true })).toBeVisible();
+  await expect(stageOf(page)).toContainText('等待输入');
+
+  // Disconnected: the ended panel owns the state, and there is no button to press.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'closed', endReason: 'exited', seq: 9 }));
+  await expect(panel.locator('[data-acp-ended]')).toBeVisible();
+  await expect(status).toHaveCount(0);
+  await expect(primary).toHaveCount(0);
+  await expect(stageOf(page)).toContainText('已结束');
+  expect(await state()).toBe('closed');
+});
+
+test('a wait that lasts says how long it has waited, and stops saying so once output arrives', freshPage('page.clock'), async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', timeline: [userMessage('u1', '开始')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(inputOf(panel)).toBeVisible();
+  // The clock starts before the wait does, so the figure is the wait's own.
+  await page.clock.install();
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'running', seq: 3 }));
+  const status = panel.locator('[data-acp-status]');
+  await expect(status).toContainText('等待 Codex 回复');
+  // A short pause is not worth a figure.
+  await page.clock.runFor(5_000);
+  await expect(panel.locator('[data-acp-waited]')).toHaveCount(0);
+  // Past ten seconds the line counts, in seconds and then in minutes.
+  await page.clock.runFor(6_000);
+  await expect(panel.locator('[data-acp-waited]')).toHaveText('已等待 11 秒');
+  await page.clock.runFor(50_000);
+  await expect(panel.locator('[data-acp-waited]')).toHaveText('已等待 1 分 1 秒');
+  // Output arriving starts the count over.
+  await page.evaluate((item) => (window as any).__acpEvent({ sessionId: 'a1', seq: 4, kind: 'item', item }), agentMessage('m1', '继续'));
+  await expect(panel.locator('[data-acp-waited]')).toHaveCount(0);
+});
+
+test('every new control is reachable by keyboard at 720px, keeps a visible focus ring, and honours reduced motion', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.setViewportSize({ width: 720, height: 720 });
+  await installAcpMock(page, { interaction: 'acp', files: FILES, conversations: [snapshot({ id: 'a1', config: modelConfig('opus-4-5'), state: 'running', timeline: [userMessage('u1', '开始'), agentMessage('m1', '在做')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(panel.locator('[data-item-id="m1"]')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+
+  // The selectors fold into one named menu; its rows open the same list, and Escape
+  // gives the keyboard back to the menu's own button.
+  await expect(panel.locator('[data-acp-settings]')).toHaveAttribute('data-acp-settings', 'menu');
+  const more = panel.getByRole('button', { name: '会话设置', exact: true });
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  const trigger = panel.getByRole('button', { name: '模型', exact: true });
+  await trigger.focus();
+  const ring = await trigger.evaluate((node) => { const style = getComputedStyle(node); return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) }; });
+  expect(ring.style).not.toBe('none');
+  expect(ring.width).toBeGreaterThan(0);
+  await page.keyboard.press('ArrowDown');
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+  await expect(list).toBeVisible();
+  const box = (await panel.locator('[data-acp-picker="config:model"]').boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(720);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(720);
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(more).toBeFocused();
+
+  // The queue's own buttons are named, and moving the only entry is offered as a
+  // disabled control rather than a missing one.
+  const input = inputOf(panel);
+  await input.fill('排队一条');
+  await input.press('Enter');
+  const queue = panel.locator('[data-acp-queue]');
+  await expect(queue.getByRole('button', { name: '编辑：排队一条', exact: true })).toBeVisible();
+  await expect(queue.getByRole('button', { name: '删除：排队一条', exact: true })).toBeVisible();
+  await expect(queue.getByRole('button', { name: '立即发送：排队一条', exact: true })).toBeVisible();
+  await expect(queue.getByRole('button', { name: '前移：排队一条', exact: true })).toBeDisabled();
+
+  // Reduced motion: the waiting pulse holds still.
+  const animation = await panel.locator('[data-acp-status] span').first().evaluate((node) => getComputedStyle(node).animationName);
+  expect(animation).toBe('none');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+});

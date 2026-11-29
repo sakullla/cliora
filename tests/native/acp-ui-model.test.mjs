@@ -18,8 +18,12 @@ import {
   searchAcpTimeline,
   splitMatchRuns,
 } from '../../src/features/sessions/acp/acpSearch.ts';
-import { acpSettings, composerPlaceholder, settingLabel } from '../../src/features/sessions/acp/composerModel.ts';
-import { formatTokens, usageLevel } from '../../src/features/sessions/acp/acpView.ts';
+import {
+  acpSettings, composerPlaceholder, distinguishingLabels, draftReferences, filesUnavailableKey, fuzzyMatch,
+  listboxPlacement, mentionOptions, removeReference, selectableRows, settingLabel, settingRows, settingTriggerLabel,
+  typeaheadRow,
+} from '../../src/features/sessions/acp/composerModel.ts';
+import { ACP_WAITED_AFTER_MS, acpRunPhase, formatTokens, usageLevel, waitedSpan } from '../../src/features/sessions/acp/acpView.ts';
 import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
 
 // 显示设置 (R16): one preference, two kinds of session. These cases fix the numbers the
@@ -1046,4 +1050,214 @@ test('the reminder waits for a background session and never repeats for the one 
   assert.equal(acpNoticeAllowed({ ...base, soundEnabled: false }), false);
   assert.equal(acpNoticeAllowed({ ...base, lastAt: 10_000 - 100 }), false, '同一个会话按间隔节流');
   assert.equal(acpNoticeAllowed({ ...base, lastAt: 10_000 - ACP_NOTICE_MIN_GAP_MS }), true);
+});
+
+/* ---------- Selector listbox, `@` files, queue and phase models (R19–R21) ---------- */
+
+const setting = (options, extra = {}) => ({
+  key: 'model', target: { kind: 'config', configId: '_model' }, name: '模型',
+  description: null, category: 'model', type: 'select', value: 'opus-5.5', options, ...extra,
+});
+
+const MODELS = [
+  { value: 'opus-4.5', name: 'Claude Opus 4.5', description: '上一代', group: 'Anthropic' },
+  { value: 'opus-5.5', name: 'Claude Opus 5.5', description: '最新', group: 'Anthropic' },
+  { value: 'sonnet-4.5', name: 'Claude Sonnet 4.5', description: '更快', group: 'Anthropic' },
+  { value: 'gpt-5', name: 'GPT-5', description: '通用', group: 'OpenAI' },
+];
+
+const labels = (rows) => rows.map((row) => (row.kind === 'group' ? `[${row.label}]` : row.label));
+
+test('a filter matches characters in order, keeps the label whole and marks what it hit', () => {
+  const all = fuzzyMatch('Claude Opus 4.5', '');
+  assert.equal(all.score, 0);
+  assert.deepEqual(all.runs, [{ text: 'Claude Opus 4.5', hit: false }]);
+
+  const opus = fuzzyMatch('Claude Opus 4.5', 'OPUS');
+  assert.ok(opus);
+  assert.equal(opus.runs.map((run) => run.text).join(''), 'Claude Opus 4.5', '高亮只切分标签，不改字');
+  assert.deepEqual(opus.runs.filter((run) => run.hit).map((run) => run.text), ['Opus']);
+  // The version at the end of the name is what tells two models apart.
+  const version = fuzzyMatch('Claude Opus 4.5', '4.5');
+  assert.ok(version);
+  assert.deepEqual(version.runs.filter((run) => run.hit).map((run) => run.text), ['4.5']);
+  assert.ok(version.score > fuzzyMatch('Claude Opus 4.5', '45').score, '连着的字符比跳着的高');
+  // Out of order or missing: no match at all.
+  assert.equal(fuzzyMatch('Claude Opus 4.5', '5o'), null);
+  assert.equal(fuzzyMatch('Claude Opus 4.5', 'xyz'), null);
+  assert.equal(fuzzyMatch('GPT-5', 'g5').runs.filter((run) => run.hit).map((run) => run.text).join(''), 'G5');
+});
+
+test('a narrow selector still tells two versions apart', () => {
+  assert.deepEqual(distinguishingLabels(['Claude Opus 4.5', 'Claude Opus 5.5', 'Claude Sonnet 4.5']),
+    ['Opus 4.5', 'Opus 5.5', 'Sonnet 4.5']);
+  // At least two words are kept, so the family a tail belongs to stays readable.
+  assert.deepEqual(distinguishingLabels(['gpt-5 low', 'gpt-5 high']), ['gpt-5 low', 'gpt-5 high']);
+  assert.deepEqual(distinguishingLabels(['Model One', 'Model Two']), ['Model One', 'Model Two']);
+  assert.deepEqual(distinguishingLabels(['a 4.5', 'b 4.5']), ['a 4.5', 'b 4.5'], '相同的结尾要靠更多字区分');
+  assert.deepEqual(distinguishingLabels(['Only one']), ['Only one']);
+  assert.deepEqual(distinguishingLabels([]), []);
+  assert.equal(settingTriggerLabel(setting(MODELS), 'sonnet-4.5'), 'Sonnet 4.5');
+  assert.equal(settingTriggerLabel(setting(MODELS), 'gpt-5'), 'GPT-5');
+  assert.equal(settingTriggerLabel(setting(MODELS), 'gone'), 'gone', '未知值原样显示，不假装是某个选项');
+  assert.equal(settingTriggerLabel(setting([], { type: 'boolean', value: true }), true), 'true');
+});
+
+test('the open selector lists groups once, marks the current option and keeps a filter from leaving empty groups', () => {
+  const rows = settingRows(setting(MODELS), 'opus-5.5', '');
+  assert.deepEqual(labels(rows), ['[Anthropic]', 'Claude Opus 4.5', 'Claude Opus 5.5', 'Claude Sonnet 4.5', '[OpenAI]', 'GPT-5']);
+  assert.deepEqual(rows.filter((row) => row.current).map((row) => row.value), ['opus-5.5']);
+  assert.deepEqual(selectableRows(rows), [1, 2, 3, 5], '分组标题不能被键盘选中');
+
+  // A filter ranks inside each group and never repeats a heading.
+  const opus = settingRows(setting(MODELS), 'opus-5.5', 'opus');
+  assert.deepEqual(labels(opus), ['[Anthropic]', 'Claude Opus 4.5', 'Claude Opus 5.5']);
+  assert.deepEqual(opus.filter((row) => row.current).map((row) => row.value), ['opus-5.5']);
+  // A description matches too, unhighlighted: the name stays readable as one piece.
+  const latest = settingRows(setting(MODELS), 'opus-5.5', '最新');
+  assert.deepEqual(labels(latest), ['[Anthropic]', 'Claude Opus 5.5']);
+  assert.deepEqual(latest[1].runs, [{ text: 'Claude Opus 5.5', hit: false }]);
+  // Nothing matches: no rows at all, and no heading left behind.
+  assert.deepEqual(settingRows(setting(MODELS), 'opus-5.5', 'zzz'), []);
+  // An ungrouped option gets no heading.
+  assert.deepEqual(labels(settingRows(setting([{ value: 'a', name: 'A', description: null, group: null }]), 'a', '')), ['A']);
+});
+
+test('one letter jumps to the next matching option and wraps; no key lands on a heading', () => {
+  const rows = settingRows(setting(MODELS), 'opus-5.5', '');
+  assert.equal(typeaheadRow(rows, 1, 'g'), 5);
+  assert.equal(typeaheadRow(rows, 5, 'c'), 1, '结尾回到开头');
+  assert.equal(typeaheadRow(rows, 5, 'G'), 5, '再按同一个字母回到自己（唯一的 G）');
+  assert.equal(typeaheadRow(rows, 1, 's'), -1, '只按开头的字母跳，名字中间的字母不跳');
+  assert.equal(typeaheadRow(rows, 1, 'x'), -1);
+  assert.equal(typeaheadRow(rows, 1, ''), -1);
+  assert.equal(typeaheadRow([], 0, 'a'), -1);
+  // Landing on a heading position still finds the first option after it.
+  assert.equal(typeaheadRow(rows, 0, 'g'), 5);
+});
+
+test('the open list stays inside the window: it flips above near the bottom and takes the room it has', () => {
+  const viewport = { width: 1360, height: 800 };
+  const popup = { width: 260, height: 400 };
+  const mid = listboxPlacement({ anchor: { top: 200, bottom: 228, left: 100 }, popup, viewport });
+  assert.deepEqual(mid, { top: 232, left: 100, placement: 'below', maxHeight: 400, width: 260 });
+
+  const low = listboxPlacement({ anchor: { top: 700, bottom: 728, left: 100 }, popup, viewport });
+  assert.equal(low.placement, 'above');
+  assert.equal(low.top, 296, '翻转后仍从按钮上方贴住');
+  assert.equal(low.maxHeight, 400);
+
+  // Neither side has room for everything: the list flips and is cut to the room above.
+  const tight = listboxPlacement({ anchor: { top: 300, bottom: 328, left: 100 }, popup, viewport: { width: 1360, height: 700 } });
+  assert.equal(tight.placement, 'below');
+  assert.equal(tight.maxHeight, 360, '高度被限制在窗内可用空间');
+  assert.ok(tight.top + tight.maxHeight <= 700 - 8);
+
+  // Near the bottom with a short window above: it keeps a usable height rather than a sliver.
+  const sliver = listboxPlacement({ anchor: { top: 120, bottom: 148, left: 100 }, popup, viewport: { width: 1360, height: 200 } });
+  assert.equal(sliver.placement, 'below');
+  assert.equal(sliver.maxHeight, 120);
+
+  // A list wider than the window is cut and pushed to the margin, not off screen.
+  const wide = listboxPlacement({ anchor: { top: 200, bottom: 228, left: 1300 }, popup: { width: 1400, height: 200 }, viewport });
+  assert.equal(wide.width, 1344);
+  assert.equal(wide.left, 8);
+  const edge = listboxPlacement({ anchor: { top: 200, bottom: 228, left: 1300 }, popup, viewport });
+  assert.equal(edge.left, 1092);
+});
+
+const FILES = ['src/lib/native.ts', 'src/lib/other.ts', 'src/main.ts', 'README.md', 'docs/guide.md'];
+
+test('the @ list offers real folders to open, real files to attach, and marks the typed characters', () => {
+  assert.deepEqual(mentionOptions(FILES, '').map((row) => [row.kind, row.path]), [
+    ['directory', 'docs/'], ['directory', 'src/'], ['file', 'README.md'],
+  ], '目录在前，且只列真实存在的目录');
+  // A folder row reads as the path it opens, trailing slash included, so it never
+  // looks like a file to attach.
+  assert.deepEqual(mentionOptions(FILES, '').map((row) => row.runs.map((run) => run.text).join('')), ['docs/', 'src/', 'README.md']);
+
+  const native = mentionOptions(FILES, 'nat');
+  assert.deepEqual(native.map((row) => row.path), ['src/lib/native.ts']);
+  assert.deepEqual(native[0].runs.filter((run) => run.hit).map((run) => run.text).join(''), 'nat');
+  assert.equal(native[0].runs.map((run) => run.text).join(''), 'src/lib/native.ts');
+
+  // A directory narrows the query instead of attaching: its own name must match too.
+  assert.deepEqual(mentionOptions(FILES, 'src/').map((row) => [row.kind, row.path]), [
+    ['directory', 'src/lib/'], ['file', 'src/main.ts'],
+  ]);
+  assert.deepEqual(mentionOptions(FILES, 'src/').map((row) => row.runs.map((run) => run.text).join('')), ['src/lib/', 'src/main.ts']);
+  assert.deepEqual(mentionOptions(FILES, 'src/lib/n').map((row) => row.path), ['src/lib/native.ts']);
+  // A folder whose name does not match is never offered for that query.
+  assert.deepEqual(mentionOptions(FILES, 'guide').map((row) => [row.kind, row.path]), [['file', 'docs/guide.md']]);
+  assert.deepEqual(mentionOptions(FILES, 'zzz'), []);
+});
+
+test('files used earlier in the session come first, and a huge repository list is cut', () => {
+  const rows = mentionOptions(['b.ts', 'a.ts'], '', ['b.ts']);
+  assert.deepEqual(rows.map((row) => [row.path, row.recent]), [['b.ts', true], ['a.ts', false]]);
+  const many = Array.from({ length: 260 }, (_, index) => `file-${index}.ts`);
+  assert.equal(mentionOptions(many, '').length, 200);
+});
+
+test('a draft shows its @ references as removable chips, and only a real reference counts', () => {
+  const refs = draftReferences('看下 @src/main.ts 和 @README.md');
+  assert.deepEqual(refs.map((ref) => ref.path), ['src/main.ts', 'README.md']);
+  assert.equal('看下 @src/main.ts 和 @README.md'.slice(refs[0].start, refs[0].end), '@src/main.ts');
+  assert.deepEqual(draftReferences('@"docs/my file.md" 在这').map((ref) => ref.path), ['docs/my file.md']);
+  assert.deepEqual(draftReferences('a@b.com 不是引用'), []);
+  assert.deepEqual(draftReferences('没有引用'), []);
+
+  const removed = removeReference('看下 @src/main.ts 和 @README.md', refs[0]);
+  assert.equal(removed.text, '看下 和 @README.md');
+  const last = removeReference('看下 @src/main.ts', draftReferences('看下 @src/main.ts')[0]);
+  assert.deepEqual(last, { text: '看下', caret: 2 });
+  const only = removeReference('@src/main.ts', draftReferences('@src/main.ts')[0]);
+  assert.deepEqual(only, { text: '', caret: 0 });
+});
+
+test('an unavailable target says why instead of showing an empty local list', () => {
+  assert.equal(filesUnavailableKey('sshTargetChannelUnverified'), 'sessions.acpFilesTargetUnverified');
+  assert.equal(filesUnavailableKey('endpointTransportNoTargetAccess'), 'sessions.acpFilesTargetEndpoint');
+  assert.equal(filesUnavailableKey(null), 'sessions.acpFilesTargetLocal');
+  assert.equal(filesUnavailableKey(undefined), 'sessions.acpFilesTargetLocal');
+});
+
+const accessRequest = (id, requestId, decision = 'pending') => ({
+  kind: 'access', id, requestId, decision, category: 'read', path: '/etc/hosts', turnId: 't1', subagent: null, userPath: null,
+});
+const formRequest = (id, requestId, decision = 'pending') => ({
+  kind: 'elicitation', id, requestId, decision, message: '怎么继续？', schema: null, turnId: 't1', subagent: null,
+});
+const phaseOf = (state, pending = [], timeline = []) => acpRunPhase({ state, pending, timeline });
+
+test('the five states come from one snapshot: output, waiting for an answer, waiting for approval, idle, disconnected', () => {
+  assert.deepEqual(phaseOf('ready'), { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send', waitingFor: null, asksQuestion: false });
+  const output = phaseOf('running');
+  assert.deepEqual([output.phase, output.labelKey, output.action, output.waitingFor], ['output', 'sessions.stateStreaming', 'stop', 'agent']);
+  // A form is a question; a card that authorizes something is an approval.
+  const question = phaseOf('running', ['r1'], [formRequest('e1', 'r1')]);
+  assert.deepEqual([question.phase, question.labelKey, question.action, question.asksQuestion], ['waiting_answer', 'sessions.taskNeedsAnswer', 'stop', true]);
+  const approval = phaseOf('waiting_permission', ['r1'], [accessRequest('a1', 'r1')]);
+  assert.deepEqual([approval.phase, approval.labelKey, approval.action], ['waiting_permission', 'sessions.taskNeedsApproval', 'stop']);
+  // A state with nothing to answer still says the turn is stoppable.
+  const silent = phaseOf('waiting_permission');
+  assert.deepEqual([silent.phase, silent.labelKey, silent.action, silent.waitingFor], ['waiting_permission', 'sessions.acpStateWaiting', 'stop', 'approval']);
+  // Ended conversations own no action: the ended bar leads from there.
+  for (const state of ['closed', 'failed']) {
+    const ended = phaseOf(state, ['r1'], [accessRequest('a1', 'r1')]);
+    assert.deepEqual([ended.phase, ended.action, ended.waitingFor], ['disconnected', 'none', null], state);
+  }
+  assert.equal(phaseOf('failed').labelKey, 'sessions.acpStateFailed');
+  assert.equal(phaseOf('auth_required').phase, 'login');
+  assert.deepEqual([phaseOf('starting').action, phaseOf('stopping').action, phaseOf('stopping').waitingFor], ['stop', 'stop', 'agent']);
+});
+
+test('a long wait reads in seconds and then in minutes, and a short one says nothing', () => {
+  assert.equal(waitedSpan(0), null);
+  assert.equal(waitedSpan(ACP_WAITED_AFTER_MS - 1), null);
+  assert.deepEqual(waitedSpan(ACP_WAITED_AFTER_MS), { minutes: 0, seconds: 10 });
+  assert.deepEqual(waitedSpan(65_400), { minutes: 1, seconds: 5 });
+  assert.deepEqual(waitedSpan(600_000), { minutes: 10, seconds: 0 });
+  assert.equal(waitedSpan(Number.NaN), null);
+  assert.equal(waitedSpan(Number.POSITIVE_INFINITY), null);
 });

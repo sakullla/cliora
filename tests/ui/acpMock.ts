@@ -37,6 +37,10 @@ type Config = {
   outgoing?: Array<{ id: number; method: string }>;
   /** acp_list_files answers from these relative paths (substring match). */
   files?: string[];
+  /** acp_list_files reports more paths than it returned. */
+  filesTruncated?: boolean;
+  /** acp_list_files rejects with this reason while set. */
+  failFiles?: string | null;
   /** acp_read_image answers: a path maps to its image or to a refusal reason; any
    *  other path is refused. */
   images?: Record<string, { name?: string; mimeType: string; dataBase64: string; size?: number } | string>;
@@ -96,6 +100,10 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       /** preview_launch requests, so a test sees what the confirmation was built from. */
       previews: [] as Array<Record<string, unknown>>,
       fileQueries: [] as Array<[string, string, number]>,
+      /** acp_list_files refuses with this reason while set (tests set it at run time). */
+      failFiles: config.failFiles ?? null as string | null,
+      /** acp_native_sessions waits for window.__acpReleaseHistory() while set. */
+      holdHistory: false,
       imageReads: [] as Array<[string, string]>,
       /** acp_media answers from here: a media id maps to its base64 payload. */
       mediaReads: [] as Array<[string, string]>,
@@ -104,6 +112,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       holdImage: false,
       /** acp_list_files waits for window.__acpReleaseFiles() while set. */
       holdFiles: false,
+      /** The answer of the one request a hold is waiting for; released by the window
+       *  hooks below, which exist before any request does so a release that arrives
+       *  while the caller is still typing is not lost. */
+      releaseFiles: null as null | (() => void),
+      releaseImage: null as null | (() => void),
+      releaseHistory: null as null | ((reason?: string) => void),
       historyQueries: [] as Array<[string, string | null]>,
       deletions: [] as Array<[string, string]>,
       modes: [] as Array<[string, string]>,
@@ -164,6 +178,11 @@ export async function installAcpMock(page: Page, config: Config = {}) {
     Object.assign(window, {
       isTauri: true,
       __acpTest: state,
+      /** Let the one held answer through (or reject it). Defined from the start, so a
+       *  release typed before the request was made still ends the hold. */
+      __acpReleaseFiles: () => { const done = state.releaseFiles; state.releaseFiles = null; state.holdFiles = false; done?.(); },
+      __acpReleaseImage: () => { const done = state.releaseImage; state.releaseImage = null; state.holdImage = false; done?.(); },
+      __acpReleaseHistory: (reason?: string) => { const done = state.releaseHistory; state.releaseHistory = null; state.holdHistory = false; done?.(reason); },
       __acpEvent: (event: Record<string, unknown>) => {
         // The mock is the host side: what it publishes stays readable afterwards, so a
         // media record announced by an event answers a later acp_media read for it.
@@ -279,10 +298,11 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_list_files') {
             state.fileQueries.push([args.sessionId, args.query ?? '', args.limit ?? 50]);
+            if (state.failFiles) throw { message: state.failFiles };
             const query = String(args.query ?? '').toLowerCase();
             const files = (config.files ?? []).filter((path) => path.toLowerCase().includes(query)).slice(0, Number(args.limit ?? 50));
-            const answer = { files, truncated: false, source: 'git' };
-            if (state.holdFiles) return new Promise((resolve) => { (window as any).__acpReleaseFiles = () => { state.holdFiles = false; resolve(answer); }; });
+            const answer = { files, truncated: !!config.filesTruncated, source: 'git' };
+            if (state.holdFiles) return new Promise((resolve) => { state.releaseFiles = () => resolve(answer); });
             return answer;
           }
           if (command === 'acp_read_image') {
@@ -296,7 +316,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             };
             if (state.holdImage) {
               return new Promise((resolve, reject) => {
-                (window as any).__acpReleaseImage = () => { state.holdImage = false; try { resolve(answer()); } catch (error) { reject(error); } };
+                state.releaseImage = () => { try { resolve(answer()); } catch (error) { reject(error); } };
               });
             }
             return answer();
@@ -311,10 +331,22 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_native_sessions') {
             state.historyQueries.push([args.sessionId, args.cursor ?? null]);
-            if (config.nativeSessionsError) throw { message: config.nativeSessionsError };
-            const pages = config.nativeSessions ?? [[]];
-            const index = args.cursor ? Number(String(args.cursor).replace('page-', '')) : 0;
-            return { sessions: pages[index] ?? [], nextCursor: index + 1 < pages.length ? `page-${index + 1}` : null };
+            const answer = () => {
+              if (config.nativeSessionsError) throw { message: config.nativeSessionsError };
+              const pages = config.nativeSessions ?? [[]];
+              const index = args.cursor ? Number(String(args.cursor).replace('page-', '')) : 0;
+              return { sessions: pages[index] ?? [], nextCursor: index + 1 < pages.length ? `page-${index + 1}` : null };
+            };
+            // A slow read: the dialog must stay usable and cancellable meanwhile.
+            if (state.holdHistory) {
+              return new Promise((resolve, reject) => {
+                state.releaseHistory = (reason?: string) => {
+                  if (reason) { reject({ message: reason }); return; }
+                  resolve(answer());
+                };
+              });
+            }
+            return answer();
           }
           if (command === 'acp_delete_native_session') { state.deletions.push([args.sessionId, args.nativeId]); return null; }
           if (command === 'acp_cancel') { state.cancels.push(args.sessionId); return null; }

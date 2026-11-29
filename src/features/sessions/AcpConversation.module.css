@@ -13,8 +13,24 @@
   display: flex; flex: none; flex-direction: column; gap: var(--space-1);
   width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
 }
-.acpResume { margin: 0; color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere; }
+.acpResume {
+  display: flex; align-items: center; gap: var(--space-1_5); margin: 0; min-width: 0;
+  color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere;
+  transition: opacity 300ms ease, max-height 300ms ease;
+}
+/* A restore note that the conversation has moved past fades out of the way (R21). */
+.acpResume[data-faded] { opacity: 0; }
 .acpResume[data-resume='failed'] { color: var(--term-danger); }
+.acpResumeDismiss {
+  display: inline-grid; flex: none; place-items: center; width: 18px; height: 18px;
+  padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent;
+  color: var(--term-text-3); cursor: pointer;
+}
+.acpResumeDismiss:hover { background: var(--term-well); color: var(--term-fg); }
+.acpResumeDismiss:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  .acpResume { transition: none; }
+}
 
 .acpDiagnosticsWrap {
   display: flex; align-items: flex-start; gap: var(--space-1_5); min-width: 0;

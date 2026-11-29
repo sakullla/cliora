@@ -19,9 +19,11 @@ import {
   type AcpTurnEnd, type QueuedPrompt,
 } from './acpQueue.ts';
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, baseName, composerPlaceholder, insertMention, isImagePath, matchCommands, mentionQuery,
-  promptHistory, readBase64, slashQuery, type ComposerAttachment,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, baseName, composerPlaceholder, draftReferences, filesUnavailableKey,
+  insertMention, isImagePath, matchCommands, mentionOptions, mentionQuery, promptHistory, readBase64, removeReference, slashQuery,
+  type ComposerAttachment, type MentionOption,
 } from './composerModel';
+import { acpRunPhase } from './acpView';
 import styles from './acpComposer.module.css';
 
 /** The timeline's turn ends, in order, as the queue's scheduler reads them. */
@@ -184,6 +186,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [fileState, setFileState] = useState<FileState>({ query: '', files: [], truncated: false, loading: false, error: '' });
   const fileSeq = useRef(0);
+  /** A lookup the person asked to try again: a fresh request for the same query. */
+  const [fileRetry, setFileRetry] = useState(0);
+  /** Files referenced earlier in this session, so the `@` list offers them first. */
+  const recentRef = useRef<string[]>([]);
   const [sent, setSent] = useState<string[]>([]);
   const historyIndex = useRef<number | null>(null);
   const snapshotRef = useRef(snapshot);
@@ -204,8 +210,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
    *  session and for an SSH target whose channel verified this attempt, and says
    *  why not for an endpoint or a target that did not answer. */
   const localFiles = snapshot.services?.files ?? !snapshot.projectId?.startsWith('remote:');
+  /** Why this target cannot list files; said instead of a made-up local list. */
+  const fileTargetReason = snapshot.services?.reason ?? null;
   const imageAllowed = !!snapshot.agent?.promptCapabilities?.image;
   const commands = snapshot.commands ?? [];
+  /** The one phase the status line and the main button both read (R21). */
+  const phase = acpRunPhase(snapshot);
 
   // Auto-grow up to a bound, then scroll inside.
   useLayoutEffect(() => {
@@ -240,13 +250,22 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const slash = commands.length ? slashQuery(draft, caret) : null;
   const slashMatches = useMemo(() => (slash == null ? [] : matchCommands(commands, slash)), [commands, slash]);
   const mention = localFiles && slash == null && live ? mentionQuery(draft, caret) : null;
+  // A `@` typed where nothing can be listed says why, instead of opening an empty list.
+  const mentionBlocked = !localFiles && live && slash == null && mentionQuery(draft, caret) != null;
   const slashKey = slash != null ? `slash:${slash}` : null;
   const mentionKey = mention ? `mention:${mention.start}` : null;
   const slashOpen = slash != null && dismissed !== slashKey;
   const mentionOpen = !!mention && dismissed !== mentionKey;
-  const menuItems = slashOpen ? slashMatches.length : mentionOpen && fileState.query === mention?.query ? fileState.files.length : 0;
+  const mentionRows = useMemo(
+    () => (mention ? mentionOptions(fileState.files, mention.query, recentRef.current) : []),
+    [mention?.query, fileState.files],
+  );
+  const mentionReady = mention != null && fileState.query === mention.query;
+  const menuItems = slashOpen ? slashMatches.length : mentionOpen && mentionReady ? mentionRows.length : 0;
   const menuOpen = slashOpen || mentionOpen;
   const activeIndex = menuItems ? Math.min(menuIndex, menuItems - 1) : 0;
+  /** The draft's `@` references, shown as removable chips under the input. */
+  const references = useMemo(() => draftReferences(draft), [draft]);
 
   // Keep the keyboard-selected option visible as the reader moves through long lists.
   useEffect(() => {
@@ -267,9 +286,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         .catch((value) => { if (fileSeq.current === id) setFileState({ query: mentionText, files: [], truncated: false, loading: false, error: errorText(value) }); });
     }, 120);
     return () => window.clearTimeout(timer);
-    // onListFiles is a fresh closure on every render; the query alone decides a lookup.
+    // onListFiles is a fresh closure on every render; the query (or a retry) alone
+    // decides a lookup.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mentionText]);
+  }, [mentionText, fileRetry]);
 
   useEffect(() => { setMenuIndex(0); }, [slashKey, mentionKey, fileState.query]);
 
@@ -285,7 +305,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       const node = inputRef.current;
       if (!node) return;
       node.focus();
-      node.setSelectionRange(at, at);
+      // Only a draft that still reads what this call put there takes the caret: someone
+      // who typed meanwhile keeps the caret their own keys moved.
+      if (node.value === text) node.setSelectionRange(at, at);
     });
   }
 
@@ -452,6 +474,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   function attachFile(path: string) {
     if (attachmentsRef.current.some((item) => item.type === 'file' && item.path === path)) return;
     setAttachments((current) => [...current, { id: nextAttachmentId(), type: 'file', name: path, path }]);
+  }
+
+  /** A file this session already referenced comes first the next time `@` opens. */
+  function rememberReference(path: string) {
+    recentRef.current = [path, ...recentRef.current.filter((item) => item !== path)].slice(0, 20);
   }
 
   /** Hands one prompt to the host. Once accepted, its images wait for the message the
@@ -664,10 +691,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       return;
     }
     if (mentionOpen && mention) {
-      const path = fileState.files[index];
-      if (!path) return;
-      const next = insertMention(draft, mention.start, caret, path);
-      attachFile(path);
+      const option: MentionOption | undefined = mentionRows[index];
+      if (!option) return;
+      if (option.kind === 'directory') {
+        // A directory opens: the query narrows to it and the list stays open.
+        const next = insertMention(draft, mention.start, caret, option.path);
+        const text = next.text.replace(/\s+$/, '');
+        setDismissed(null);
+        setText(`${text}`, text.length);
+        return;
+      }
+      const next = insertMention(draft, mention.start, caret, option.path);
+      attachFile(option.path);
+      rememberReference(option.path);
       setText(next.text, next.caret);
     }
   }
@@ -744,6 +780,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const stopDisabled = busy || snapshot.state === 'stopping';
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
   const activeId = menuItems ? `${listId}-option-${activeIndex}` : undefined;
+  // References the draft holds that are not already a tray attachment: they read as
+  // removable chips under the input, and removing one deletes its text.
+  const trayPaths = new Set(attachments.flatMap((item) => (item.type === 'file' ? [item.path] : item.source ? [item.source] : [])));
+  const looseReferences = references.filter((reference) => !trayPaths.has(reference.path));
 
   return <div ref={rootRef} className={styles.composer} data-acp-composer="" data-drag={dragActive || undefined} hidden={hidden}>
     {menuOpen && <div className={styles.menu} data-acp-menu={slashOpen ? 'commands' : 'files'}>
@@ -761,13 +801,25 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         </div>)}
         {!slashMatches.length && <p className={styles.menuEmpty} role="status" data-acp-commands-empty="">{t('sessions.acpCommandsEmpty')}</p>}
       </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpFilesLabel')} aria-busy={fileState.loading || undefined} className={styles.menuList}>
-        {fileState.query === mention?.query && fileState.files.map((path, index) => <div key={path} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
+        {mentionReady && mentionRows.map((option, index) => <div key={`${option.kind}:${option.path}`} id={`${listId}-option-${index}`} role="option"
+          aria-selected={index === activeIndex} className={styles.menuOption} data-mention-kind={option.kind} title={option.path}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={() => setMenuIndex(index)} onClick={() => choose(index)}>
-          <span className={`${styles.menuLabel} ${styles.menuPath}`}>{highlightRuns(path, mention?.query ?? '').map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
+          <Icon name={option.kind === 'directory' ? 'folder' : 'file'} size={12} className={styles.menuGlyph} />
+          <span className={`${styles.menuLabel} ${styles.menuPath}`}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
+          {option.recent && <span className={styles.menuHint}>{t('sessions.acpFilesRecent')}</span>}
         </div>)}
-        {fileState.error ? <p className={styles.menuEmpty} role="alert">{t('sessions.acpFilesFailed', { reason: fileState.error })}</p>
-          : fileState.loading || fileState.query !== mention?.query ? <p className={styles.menuEmpty}>{t('sessions.acpFilesLoading')}</p>
-            : !fileState.files.length ? <p className={styles.menuEmpty}>{t('sessions.acpFilesEmpty')}</p> : null}
+        {fileState.error ? <div className={styles.menuStatus} role="alert">
+          <span>{t('sessions.acpFilesFailed', { reason: fileState.error })}</span>
+          {/* The retry keeps the caret in the input, so pressing it neither closes the
+              list nor drops the query it is retrying. */}
+          <button type="button" className={styles.menuAction} data-acp-files-retry="" onMouseDown={(event) => event.preventDefault()} onClick={() => setFileRetry((count) => count + 1)}>{t('sessions.acpFilesRetry')}</button>
+        </div>
+          : !mentionReady || fileState.loading ? <p className={styles.menuEmpty} role="status">{t('sessions.acpFilesLoading')}</p>
+            : !mentionRows.length ? <p className={styles.menuEmpty} data-acp-files-empty="">
+              <span>{t('sessions.acpFilesEmpty')}</span>
+              {fileState.truncated && <span>{t('sessions.acpFilesTruncated')}</span>}
+              <span className={styles.menuEmptyHint}>{t('sessions.acpFilesNarrow')}</span>
+            </p> : null}
       </div>}
     </div>}
     {notices.length > 0 && <div className={styles.notice} role="alert" data-acp-attach-notice="">
@@ -800,6 +852,23 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           </button>
         </li>)}
       </ul>}
+      {looseReferences.length > 0 && <ul className={styles.references} aria-label={t('sessions.acpReferences')} data-acp-references="">
+        {looseReferences.map((reference) => <li key={`${reference.start}:${reference.path}`} className={styles.referenceItem} data-reference={reference.path}>
+          <Icon name="file" size={11} />
+          <span className={styles.referencePath} title={reference.path}>{reference.path}</span>
+          <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpReferenceRemove', { path: reference.path })} title={t('sessions.acpReferenceRemove', { path: reference.path })}
+            onClick={() => {
+              const next = removeReference(draftRef.current, reference);
+              setText(next.text, next.caret);
+            }}>
+            <Icon name="close" size={10} />
+          </button>
+        </li>)}
+      </ul>}
+      {mentionBlocked && <p className={styles.busyFeedback} role="status" data-acp-files-unavailable="">
+        <Icon name="info" size={12} />
+        <span>{t(filesUnavailableKey(fileTargetReason))} {t('sessions.acpFilesTargetHint')}</span>
+      </p>}
       <textarea
         ref={inputRef}
         className={styles.input}
@@ -895,17 +964,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           <AcpUsageMeter usage={snapshot.info.usage} compact={compact} />
           <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
           {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
-          {/* The main control: Send when idle; Stop while a turn runs, or Queue with a
-              stop icon next to it once there is a draft. */}
-          <span className={styles.primary} data-acp-primary="">
-            {turnBusy && live
+          {/* The main control reads the one phase every surface words the same way (R21):
+              Send when the session takes a prompt, Stop (or Queue, with Stop beside it)
+              while it runs. Stop and Send are the same size and the same target, so
+              neither has to be recognized by a small icon (R20). */}
+          <span className={styles.primary} data-acp-primary="" data-phase={phase.phase}>
+            {phase.action === 'stop'
               ? hasDraft && canSend
                 ? <>
                     <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</button>
-                    <button type="button" className={`${styles.button} ${styles.stopIcon}`} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStop')} onClick={stopTurn}><Icon name="square" size={12} /></button>
+                    <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStop')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
                   </>
                 : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
-              : <button type="button" className={styles.button} data-variant="primary" disabled={!sendable} title={sendHint} onClick={() => submit()}><Icon name="arrowUp" size={13} />{sending ? t('sessions.acpSending') : t('sessions.acpSend')}</button>}
+              : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} title={sendHint} onClick={() => submit()}><Icon name="arrowUp" size={13} />{sending ? t('sessions.acpSending') : t('sessions.acpSend')}</button>}
           </span>
         </div>
       </div>

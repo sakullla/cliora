@@ -44,7 +44,7 @@ import { placeParts, railPlace, railTaskTitle } from './railTitle';
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
 import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationHandle, type AcpFindMatch } from './AcpConversation';
-import { acpIsLive, acpRow, acpStateKey, acpTurnActive } from './acpSession';
+import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpImages } from './acp/acpImageCache';
 import { releaseAcpMedia } from './acp/acpMediaCache';
@@ -2280,14 +2280,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
   function taskLabelOf(session: WorkbenchSession): string {
     const conversation = conversationOf(session.id);
-    if (conversation) {
-      if (conversation.state === 'starting' || conversation.state === 'stopping' || conversation.state === 'auth_required' || conversation.state === 'failed') {
-        return t(acpStateKey(conversation.state));
-      }
-      if (conversation.state === 'waiting_permission' && conversation.pendingCount === 0) {
-        return t(acpStateKey(conversation.state));
-      }
-    }
+    // A conversation's own phase words it here, in the timeline's status line and on
+    // the input's main button: one source, so the three never contradict each other.
+    if (conversation) return t(conversation.phase.labelKey);
     const evidence = taskEvidenceOf(session);
     return t(taskStateLabelKey(taskStateFor(evidence), evidence));
   }

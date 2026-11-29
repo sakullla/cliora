@@ -22,6 +22,7 @@ import { AcpHistoryDialog } from './acp/AcpHistoryDialog';
 import { AcpPendingBar } from './acp/AcpPendingBar';
 import { AcpPlan } from './acp/AcpPlan';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
+import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext } from './acp/acpImageCache';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
@@ -152,6 +153,42 @@ type AcpConversationProps = {
   /** Notifies the workbench when the conversation snapshot updates so find counts stay live. */
   onSearchRevision?: (sessionId: string) => void;
 };
+
+/**
+ * The one-shot note about a restored conversation (R21). It sits under the timeline
+ * only until the conversation moves on: a new item arriving or a turn starting fades
+ * it out, and the reader can dismiss it at once. It never keeps a finished restore
+ * pinned above the input for the rest of the session.
+ */
+function AcpResumeHint({ resume, resumeKey, mark, busy }: { resume: string; resumeKey: string; mark: number; busy: boolean }) {
+  const { t } = useTranslation();
+  const anchor = useRef(mark);
+  const [gone, setGone] = useState(false);
+  const [fading, setFading] = useState(false);
+  const moved = busy || mark > anchor.current;
+  useEffect(() => {
+    if (!moved) return undefined;
+    setFading(true);
+    // The fade is a transition, but the removal is timed so a reduced-motion reader
+    // (whose transition is off) still loses the line.
+    const timer = setTimeout(() => setGone(true), 320);
+    return () => clearTimeout(timer);
+  }, [moved]);
+  if (gone) return null;
+  return <p className={styles.acpResume} data-resume={resume} data-faded={fading || undefined} role="status">
+    <span>{t(resumeKey)}</span>
+    <button
+      type="button"
+      className={styles.acpResumeDismiss}
+      data-acp-resume-dismiss=""
+      aria-label={t('sessions.acpResumeDismiss')}
+      title={t('sessions.acpResumeDismiss')}
+      onClick={() => setGone(true)}
+    >
+      <Icon name="close" size={11} />
+    </button>
+  </p>;
+}
 
 /**
  * The mounted conversation of one session. It subscribes to that session alone in the
@@ -394,8 +431,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         activeFindGroupId={searchState.active?.groupId ?? null}
         activeFindOccurrence={searchState.active?.occurrence ?? 0}
       />
+      <AcpRunStatus snapshot={snapshot} toolName={toolName} />
       {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
-        {resumeKey && <p className={styles.acpResume} data-resume={snapshot.resume} role="status">{t(resumeKey)}</p>}
+        {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
         {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
           <details className={styles.acpDiagnostics}>
             <summary className={styles.acpDiagnosticsSummary}>

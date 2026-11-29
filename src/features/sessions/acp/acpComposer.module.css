@@ -47,8 +47,9 @@
 .tools { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-0_5); min-width: 0; }
 .actionsRight { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); margin-left: auto; min-width: 0; }
 .primary { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); }
+/* Stop and Send are the same size and the same target: the stop action is a word,
+   never only a small square (R20). */
 .primary .button { min-height: 28px; padding: 0 var(--space-2_5); }
-.primary .stopIcon { width: 28px; padding: 0; }
 .actionsError { order: 9; flex-basis: 100%; margin: 0; color: var(--term-danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 
 .busyFeedback {
@@ -107,10 +108,10 @@
 .iconButton[aria-expanded='true'] { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); }
 
 .button:focus-visible, .iconButton:focus-visible, .toolButton:focus-visible, .settingsTrigger:focus-visible,
-.trayRemove:focus-visible, .settingSelect:focus-visible, .settingSwitch:focus-visible, .grant:focus-visible, .usage:focus-visible,
+.settingTrigger:focus-visible, .pickerClose:focus-visible, .pickerFilter:focus-visible, .pickerOption:focus-visible,
+.trayRemove:focus-visible, .settingSwitch:focus-visible, .grant:focus-visible, .usage:focus-visible,
 .fieldInput:focus-visible, .form input:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
-/* A click never draws a ring; only the keyboard does (the app's select rule would). A
-   browser counts a clicked select as keyboard-focused, so a select gets a thin line only. */
+/* A click never draws a ring; only the keyboard does (the app's select rule would). */
 .settingSelect:focus:not(:focus-visible), .usage:focus:not(:focus-visible) { outline: none; box-shadow: none; }
 .settingSelect:focus-visible { outline: 1px solid var(--term-accent); outline-offset: -1px; box-shadow: none; }
 
@@ -169,7 +170,33 @@
 .menuPath { flex: 1 1 auto; }
 .menuDetail { flex: 1 1 12em; min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .menuHint { color: var(--term-text-3); font-size: var(--fs-micro); font-style: italic; overflow-wrap: anywhere; }
-.menuEmpty { margin: 0; padding: var(--space-1_5) var(--space-2); color: var(--term-text-3); font-size: var(--fs-micro); }
+.menuGlyph { flex: none; margin-top: 2px; color: var(--term-text-3); }
+.menuOption[data-mention-kind='directory'] .menuLabel { color: var(--term-text-2); font-weight: var(--fw-medium); }
+.menuStatus { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin: 0; padding: var(--space-1_5) var(--space-2); color: var(--term-danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
+.menuAction {
+  display: inline-flex; flex: none; align-items: center; min-height: 22px; padding: 0 var(--space-2);
+  border: 1px solid var(--term-line); border-radius: var(--radius-xs); background: var(--term-bg); color: var(--term-fg); font: inherit; font-size: var(--fs-micro); cursor: pointer;
+}
+.menuAction:hover:not(:disabled) { border-color: var(--term-frame); background: var(--term-hover); box-shadow: none; }
+.menuAction:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+.menuEmpty {
+  display: flex; flex-direction: column; gap: var(--space-0_5);
+  margin: 0; padding: var(--space-1_5) var(--space-2); color: var(--term-text-3);
+  font-size: var(--fs-micro); overflow-wrap: anywhere;
+}
+.menuEmptyHint { color: var(--term-text-3); opacity: .85; }
+
+/* `@` references the draft holds but no tray attachment covers: removable chips, so a
+   reference is deleted where it is written (R20). */
+.references { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: var(--space-1_5) var(--space-2_5) 0; list-style: none; min-width: 0; }
+.referenceItem {
+  display: inline-flex; align-items: center; gap: var(--space-1); max-width: 100%; min-width: 0;
+  padding: var(--space-0_5) var(--space-0_5) var(--space-0_5) var(--space-1);
+  border: 1px solid var(--term-line); border-radius: var(--radius-sm); background: var(--term-bg);
+  color: var(--term-text-2); font-size: var(--fs-micro);
+}
+.referenceItem > svg { flex: none; }
+.referencePath { min-width: 0; max-width: 32ch; overflow: hidden; font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 
 /* Attachment tray and its notices. */
 .tray { display: flex; flex-wrap: wrap; gap: var(--space-1); margin: 0; padding: var(--space-2) var(--space-2_5) 0; list-style: none; min-width: 0; }
@@ -195,12 +222,56 @@
 .settings[data-acp-settings='menu'] { position: static; }
 .settingsInline { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); min-width: 0; }
 .settingsInline .setting { flex: 0 1 auto; }
-.settingsInline .selectWrap { color: var(--term-text-3); }
-.settingsInline .settingSelect {
-  max-width: 14em; height: 24px; padding: 0 var(--space-4) 0 var(--space-1_5);
-  border-color: transparent; background: transparent; color: var(--term-text-2);
+/* A selector is a button that shows its value: it takes the width its text needs
+   (the chevron sits right after the value, never at the far end of a wide box) and
+   shrinks to the distinguishing tail when the row is short (R19). */
+.settingTrigger {
+  display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-0_5);
+  min-width: 0; max-width: 15em; height: 24px; padding: 0 var(--space-1);
+  border: 1px solid transparent; border-radius: var(--radius-xs);
+  background: transparent; color: var(--term-text-2); cursor: pointer;
+  font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.settingsInline .settingSelect:hover:not(:disabled) { border-color: transparent; background: var(--term-hover); color: var(--term-fg); }
+.settingTrigger:hover:not(:disabled), .settingTrigger[aria-expanded='true'] { border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
+.settingTrigger:active:not(:disabled) { transform: none; box-shadow: none; }
+.settingTrigger:disabled { opacity: .55; cursor: not-allowed; }
+.settingValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.settingChevron { flex: none; color: var(--term-text-3); }
+.settingRow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-width: 0; }
+/* In the narrow pane's menu each setting shows its own bordered button. */
+.settingRow .settingTrigger { border-color: var(--term-line); background: var(--term-bg); max-width: 16em; }
+.srOnly { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+
+/* The open list (R19): the app's own listbox, placed inside the window. */
+.picker {
+  position: fixed; z-index: 24; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  border: 1px solid var(--term-float-line); border-radius: var(--radius-sm);
+  background: var(--term-float); color: var(--term-fg); box-shadow: 0 10px 28px -12px var(--term-shadow);
+}
+.pickerHead { display: flex; align-items: center; gap: var(--space-1); min-width: 0; padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2); border-bottom: 1px solid var(--term-line); }
+.pickerTitle { flex: 1 1 auto; min-width: 0; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.pickerClose { display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--term-text-3); cursor: pointer; }
+.pickerClose:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
+.pickerFilterWrap { position: relative; display: flex; align-items: center; padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--term-line); }
+.pickerFilterGlyph { flex: none; margin-right: var(--space-1); color: var(--term-text-3); }
+.pickerFilter,
+.pickerFilter:focus {
+  width: 100%; min-width: 0; min-height: 24px; padding: 0 var(--space-1);
+  border: 1px solid var(--term-line); border-radius: var(--radius-xs);
+  background: var(--term-well); color: var(--term-fg); font: inherit; font-size: var(--fs-micro); box-shadow: none;
+}
+.pickerList { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-0_5); outline: none; }
+.pickerGroup { margin: var(--space-1) 0 0; padding: var(--space-0_5) var(--space-2) 0; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
+.pickerOption { display: flex; align-items: flex-start; gap: var(--space-1); min-width: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-xs); cursor: pointer; }
+.pickerOption[data-active] { background: var(--term-hover); }
+.pickerOption[aria-selected='true'] .pickerLabel { color: var(--term-fg); font-weight: var(--fw-semibold); }
+.pickerCheck { display: inline-grid; flex: none; place-items: center; width: 12px; height: 16px; color: var(--term-accent); }
+.pickerCopy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 1px; min-width: 0; }
+.pickerLabel { min-width: 0; color: var(--term-fg); font-size: var(--fs-caption); line-height: 1.35; overflow-wrap: anywhere; }
+.pickerLabel mark { background: none; color: var(--term-accent); font-weight: var(--fw-semibold); }
+.pickerDetail { min-width: 0; color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.4; overflow-wrap: anywhere; }
+.pickerEmpty { margin: 0; padding: var(--space-1_5) var(--space-2); color: var(--term-text-3); font-size: var(--fs-micro); }
 .settingsTrigger {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
   max-width: 100%; min-height: 26px; padding: 0 var(--space-2);
@@ -220,8 +291,6 @@
 }
 .settingsMenu .setting { display: flex; width: 100%; justify-content: space-between; }
 .settingsMenu .setting[data-type='boolean'] { justify-content: flex-start; }
-.settingsMenu .selectWrap { flex: 1 1 auto; max-width: 16em; }
-.settingsMenu .settingSelect { width: 100%; min-width: 9em; max-width: none; }
 .settingsError { flex-basis: 100%; margin: 0; color: var(--term-danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .setting { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--term-text-3); font-size: var(--fs-micro); }
 .settingName { flex: none; white-space: nowrap; }
@@ -308,6 +377,8 @@
   border: 1px solid var(--term-line); border-radius: var(--radius-sm); background: var(--term-raise);
 }
 .queue[data-paused] { border-color: color-mix(in srgb, var(--term-warning) 42%, var(--term-line)); }
+.queueHint { margin: 0; color: var(--term-text-3); font-size: var(--fs-micro); }
+.queueActions .trayRemove:disabled { opacity: .35; cursor: not-allowed; }
 .queuePaused { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); }
 .queuePaused > svg { flex: none; color: var(--term-warning); }
 .queuePausedText { display: flex; flex: 1 1 12em; flex-wrap: wrap; gap: 0 var(--space-1_5); min-width: 0; overflow-wrap: anywhere; }
@@ -317,7 +388,7 @@
 /* A long queue or unsent list scrolls inside its own bounded area: its heading, the
    paused line and "copy all" stay in view, and the timeline above keeps its room
    (at 720px a full list still leaves most of the pane to the conversation). */
-.queue > .queueList { max-height: min(132px, 18vh); overflow-y: auto; overscroll-behavior: contain; }
+.queue > .queueList { max-height: min(132px, max(72px, 100vh - 640px)); overflow-y: auto; overscroll-behavior: contain; }
 /* An ended conversation's unsent list grows with the window: a tall one shows up to
    260px of it, while at 720px it stops where the timeline would drop below 160px. */
 .unsent > .queueList { max-height: min(260px, max(16vh, 100vh - 590px)); overflow-y: auto; overscroll-behavior: contain; padding-right: var(--space-0_5); }
@@ -385,6 +456,13 @@
 .historyAsk { color: var(--danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .historyActions { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-1); }
 .historyMore { display: flex; justify-content: center; }
+/* Loading rows keep the shape of the list that is coming (R21): a title bar and a
+   meta bar beside the two action buttons, no motion of their own. */
+.skeletonBar { display: block; height: 10px; border-radius: var(--radius-xs); background: var(--surface-2); }
+.skeletonTitle { width: min(22em, 60%); }
+.skeletonMeta { width: min(14em, 40%); height: 8px; margin-top: 2px; }
+.skeletonActions { display: flex; flex: none; gap: var(--space-1); }
+.skeletonButton { display: block; width: 56px; height: 22px; border-radius: var(--radius-sm); background: var(--surface-2); }
 
 @container acp-body (max-width: 900px) {
   .composer, .auth, .endedBar, .unsent { max-width: none; }
@@ -409,6 +487,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .button, .toolButton, .iconButton, .settingsTrigger, .settingSelect, .grant, .usageTip { transition: none; }
+  .composerCard, .button, .toolButton, .iconButton, .settingsTrigger, .settingTrigger, .settingSelect, .grant, .usageTip { transition: none; }
   .trayReading::after { animation: none; }
 }

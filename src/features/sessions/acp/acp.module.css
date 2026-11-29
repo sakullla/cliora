@@ -637,6 +637,26 @@ details[open] > summary > .disclosure,
 }
 
 /* Narrow panes: a 720px window or one half of a split. */
+/* The phase line under the timeline (R21): the same words as the stage bar and the
+   input button, plus what the wait is for and, past a while, how long. It is one
+   quiet row that never widens the pane (the waiting words wrap first). */
+.runStatus {
+  display: flex; flex: none; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-1_5);
+  width: 100%; max-width: 860px; margin: 0 auto; padding: var(--space-1) var(--space-2);
+  min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.runStatusPulse {
+  flex: none; align-self: center; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--term-accent); animation: acpPulse 1.4s ease-in-out infinite;
+}
+.runStatus[data-acp-status='waiting_permission'] .runStatusPulse,
+.runStatus[data-acp-status='waiting_answer'] .runStatusPulse { background: var(--term-warning); }
+.runStatusLabel { color: var(--term-fg); font-weight: var(--fw-medium); }
+.runStatusFor, .runStatusWaited { color: var(--term-text-3); min-width: 0; }
+.runStatusWaited { font-variant-numeric: tabular-nums; }
+.runStatus[data-acp-status='disconnected'] .runStatusPulse { background: var(--term-danger); }
+
 @container acp-body (max-width: 560px) {
   .timeline { padding-right: var(--space-1); padding-left: 0; }
   .toolBody { padding-left: 0; }
@@ -648,6 +668,6 @@ details[open] > summary > .disclosure,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cursor, .thoughtPulse, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner, [data-located] { animation: none; }
+  .cursor, .thoughtPulse, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner, [data-located], .runStatusPulse { animation: none; }
   .disclosure, .action, .codeToggle, .pendingLocate, .emptyAction, .messageCopy, .messageAction, .messageTools .iconAction { transition: none; }
 }

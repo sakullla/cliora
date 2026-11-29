@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import i18next from 'i18next';
 import {
-  acpQueueSending, beginAcpSend, clearAcpQueue, dispatchAcpHead, endAcpSend, enqueueAcpPrompt, failAcpEntry, nextQueueAction, pauseAcpQueue,
+  acpQueueSending, beginAcpSend, clearAcpQueue, dispatchAcpHead, endAcpSend, enqueueAcpPrompt, failAcpEntry, moveAcpEntry, nextQueueAction, pauseAcpQueue,
   queueCopyText, queuePreview, readAcpQueue, readAcpQueueSchedule, resumeAcpQueue, sendAcpEntryNext, stepAcpQueue, subscribeAcpQueue,
   takeAcpEntry, trackAcpQueue, turnEndsAfter,
 } from '../../src/features/sessions/acp/acpQueue.ts';
@@ -114,9 +114,52 @@ test('the queue store is per session: order, send now, edit, failure, pause, res
   stop();
 });
 
+test('the queue is ordered by hand: one entry moves one place, the ends stay put, and the head is what goes next', () => {
+  const id = 'queue-order';
+  const a = enqueueAcpPrompt(id, { text: 'A', attachments: [] });
+  const b = enqueueAcpPrompt(id, { text: 'B', attachments: [] });
+  const c = enqueueAcpPrompt(id, { text: 'C', attachments: [] });
+  const order = () => readAcpQueue(id).items.map((item) => item.text);
+  assert.deepEqual(order(), ['A', 'B', 'C']);
+
+  // Down one, then up one: back where it was. Neither end moves anywhere.
+  moveAcpEntry(id, a.id, 1);
+  assert.deepEqual(order(), ['B', 'A', 'C']);
+  moveAcpEntry(id, a.id, -1);
+  assert.deepEqual(order(), ['A', 'B', 'C']);
+  moveAcpEntry(id, a.id, -1);
+  moveAcpEntry(id, c.id, 1);
+  moveAcpEntry(id, 'no-such-entry', 1);
+  assert.deepEqual(order(), ['A', 'B', 'C']);
+
+  // Moving a later entry to the head changes what the next turn sends.
+  moveAcpEntry(id, c.id, -1);
+  moveAcpEntry(id, c.id, -1);
+  assert.deepEqual(order(), ['C', 'A', 'B']);
+  assert.deepEqual(nextQueueAction({ ...base, items: readAcpQueue(id).items, turnEnd: 'end_turn' }), { kind: 'send' });
+  assert.deepEqual(readAcpQueue(id).items.map((item) => item.text), ['C', 'A', 'B']);
+  assert.equal(takeAcpEntry(id, c.id)?.text, 'C');
+  assert.deepEqual(order(), ['A', 'B']);
+
+  // Reordering never marks a prompt "now": only "send now" does, and it keeps its own entry.
+  moveAcpEntry(id, b.id, -1);
+  assert.deepEqual(order(), ['B', 'A']);
+  assert.equal(readAcpQueue(id).items.some((item) => item.immediate), false);
+  sendAcpEntryNext(id, a.id);
+  assert.deepEqual(readAcpQueue(id).items.map((item) => [item.text, !!item.immediate]), [['A', true], ['B', false]]);
+  // The marked prompt keeps its mark whichever way the entries around it move; a
+  // normal turn end still sends the head, and the mark does not jump to another entry.
+  moveAcpEntry(id, b.id, 1);
+  moveAcpEntry(id, a.id, 1);
+  assert.deepEqual(readAcpQueue(id).items.map((item) => [item.text, !!item.immediate]), [['B', false], ['A', true]]);
+  assert.deepEqual(nextQueueAction({ ...base, items: readAcpQueue(id).items, turnEnd: 'end_turn' }), { kind: 'send' });
+  assert.deepEqual(readAcpQueue(id).items.filter((item) => item.immediate).map((item) => item.text), ['A']);
+  clearAcpQueue(id);
+  assert.equal(b.text, 'B');
+});
+
 /* The scheduler (stepAcpQueue) keeps what it handled and what is in flight in the store:
    a view only reports what the session shows, so one mounted later judges by the record. */
-
 const end = (turn, reason) => ({ id: `${turn}-end`, reason });
 const ready = (turns) => ({ turns, turnBusy: false, canSend: true, login: false, live: true });
 const running = (turns) => ({ turns, turnBusy: true, canSend: true, login: false, live: true });
