@@ -1,4 +1,4 @@
-import { type Page } from '@playwright/test';
+import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolCall } from './acpMock';
 
@@ -720,12 +720,16 @@ test('a mouse click on the timeline draws no ring and the keyboard gets a thin o
   await expect.poll(outline).toEqual({ style: 'solid', width: 1 });
 
   // A setting trigger clicked with the mouse gets no thick ring or halo either: it is
-  // the pane's own button, and only the keyboard's :focus-visible may ring it.
+  // the pane's own button, and only the keyboard's :focus-visible may ring it. The list
+  // it opens takes the keyboard (R19), and a mouse's own open rings neither of them.
   const thinking = panel.getByRole('button', { name: '思考强度', exact: true });
   await thinking.click();
-  await expect(thinking).toBeFocused();
-  const ring = () => thinking.evaluate((node) => { const style = getComputedStyle(node); return { thin: style.outlineStyle === 'none' || parseFloat(style.outlineWidth) <= 1, shadow: style.boxShadow }; });
-  await expect.poll(ring).toEqual({ thin: true, shadow: 'none' });
+  const choices = panel.getByRole('listbox', { name: '思考强度', exact: true });
+  await expect(choices).toBeVisible();
+  await expect(choices).toBeFocused();
+  const ring = (node: Locator) => node.evaluate((element) => { const style = getComputedStyle(element); return { thin: style.outlineStyle === 'none' || parseFloat(style.outlineWidth) <= 1, shadow: style.boxShadow }; });
+  await expect.poll(() => ring(thinking)).toEqual({ thin: true, shadow: 'none' });
+  await expect.poll(() => ring(choices)).toEqual({ thin: true, shadow: 'none' });
 });
 
 test('two conversations side by side stay apart without a strip and fit a split', async ({ page }) => {

@@ -70,14 +70,22 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open?.key, settings.map((setting) => setting.key).join('|')]);
 
+  // A press outside closes whatever this control has open. The menu and the list are
+  // watched together: in a narrow pane opening a list also closes the menu its button
+  // lived in, so a listener that only watched the menu would leave a list open forever.
+  // A list dismissed this way leaves the keyboard where the press put it.
+  const listOpen = !!open;
   useEffect(() => {
-    if (!menuOpen) return;
+    if (!menuOpen && !listOpen) return;
     const close = (event: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setMenuOpen(false);
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
+        setMenuOpen(false);
+        setOpen(null);
+      }
     };
     document.addEventListener('pointerdown', close, true);
     return () => document.removeEventListener('pointerdown', close, true);
-  }, [menuOpen]);
+  }, [menuOpen, listOpen]);
 
   if (!settings.length) return null;
 
@@ -110,6 +118,8 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
 
   function openSettingList(setting: AcpSetting) {
     if (disabled || busy) return;
+    // The anchor is read before the menu closes: in the compact pane the button this list
+    // belongs to unmounts with the menu, and a detached node has no place to point at.
     const node = triggers.current.get(setting.key) ?? null;
     const rect = node?.getBoundingClientRect();
     setMenuOpen(false);
@@ -121,14 +131,24 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
     });
   }
 
-  function closeList() {
-    const key = open?.key;
-    setOpen(null);
-    // The keyboard goes back where it came from: the button, or the menu's own trigger
-    // when this list was opened from the compact menu that closes with it.
+  /** The keyboard goes back where it came from: the button, or the menu's own trigger
+   *  when this list was opened from the compact menu that closes with it. */
+  function restoreTriggerFocus(key: string | undefined) {
     const node = key ? triggers.current.get(key) : null;
     if (node) node.focus();
     else if (compact) summaryRef.current?.focus();
+  }
+
+  function closeList() {
+    const key = open?.key;
+    setOpen(null);
+    restoreTriggerFocus(key);
+  }
+
+  function choose(setting: AcpSetting, value: string) {
+    setOpen(null);
+    restoreTriggerFocus(setting.key);
+    void change(setting, value);
   }
 
   function trigger(setting: AcpSetting) {
@@ -149,7 +169,12 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
       className={styles.settingTrigger}
       data-setting={setting.key}
       data-value={String(value)}
-      disabled={off}
+      // Only an unavailable session disables the button. A change that is on its way
+      // makes it unavailable to press (both actions below and change refuse while busy)
+      // but keeps it focusable: a disabled button drops the keyboard the list has just
+      // returned to it, and the person would have to find the control again.
+      disabled={disabled}
+      aria-disabled={busy ? true : undefined}
       aria-label={setting.name}
       aria-haspopup="listbox"
       aria-expanded={open?.key === setting.key}
@@ -183,7 +208,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
         aria-haspopup="true"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}
-        onClick={() => setMenuOpen((value) => !value)}
+        onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
         onKeyDown={(event) => { if (event.key === 'Escape' && menuOpen) { event.preventDefault(); setMenuOpen(false); } }}
       >
         <Icon name="sliders" size={13} />
@@ -194,9 +219,12 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
           <span className={styles.settingName}>{setting.name}</span>
           {trigger(setting)}
         </div>)}
-        {error && <p className={styles.settingsError} role="alert">{error}</p>}
       </div>}
     </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>{settings.map(trigger)}</div>}
+    {/* A refusal is said here, outside the menu and the list, so it is read the moment
+        the choice comes back — in a narrow pane the menu that held the button is already
+        closed, and an error inside it would wait for a second visit to be seen (R19). */}
+    {error && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{error}</p>}
     {open && openSetting && <SettingListbox
       setting={openSetting}
       value={valueOf(openSetting)}
@@ -204,10 +232,9 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
       anchor={open.anchor}
       onFilter={(filter) => setOpen((current) => (current ? { ...current, filter, active: -1 } : current))}
       onActive={(active) => setOpen((current) => (current ? { ...current, active } : current))}
-      onChoose={(value) => { setOpen(null); void change(openSetting, value); }}
+      onChoose={(value) => choose(openSetting, value)}
       onClose={closeList}
     />}
-    {!compact && error && <p className={styles.settingsError} role="alert">{error}</p>}
   </div>;
 }
 
@@ -257,7 +284,14 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
     // A new filter changes the list's height, so its room is measured again.
   }, [anchor, rows.length, filterable]);
 
-  useEffect(() => { fieldRef.current?.focus(); }, []);
+  // The keyboard enters the list itself: the filter field when there is one (it is the
+  // list's own text, so it holds the keys), otherwise the listbox, which carries the
+  // active option as its active descendant. A short list has no field, and a list nobody
+  // can focus leaves the arrows, Enter, first letters and Escape reaching nothing.
+  useEffect(() => {
+    if (filterable) fieldRef.current?.focus();
+    else listRef.current?.focus();
+  }, [filterable]);
 
   useEffect(() => {
     const option = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
@@ -291,9 +325,10 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
       if (active >= 0 && rows[active]?.kind === 'option') onChoose(rows[active].value);
       return;
     }
-    // A letter jumps to the next option that starts with it, in either mode: the
-    // filter field already receives everything else.
-    if (!filterable && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
+    // A letter jumps to the next option that starts with it, in either mode: in a list
+    // with a filter the field already takes the letters as its query, so only the keys
+    // that arrive at the list itself come here.
+    if (event.target !== fieldRef.current && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const next = typeaheadRow(rows, active, event.key);
       if (next >= 0) {
         event.preventDefault();
@@ -346,7 +381,6 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
         aria-label={setting.name}
         aria-activedescendant={!filterable && active >= 0 ? optionIds(active) : undefined}
         tabIndex={filterable ? -1 : 0}
-        onKeyDown={filterable ? undefined : key}
       >
         {rows.map((row: SettingRow, index) => row.kind === 'group'
           ? <p key={`${row.value}-${index}`} className={styles.pickerGroup} role="presentation">{row.label}</p>

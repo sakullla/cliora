@@ -123,6 +123,9 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       modes: [] as Array<[string, string]>,
       configs: [] as Array<[string, string, unknown]>,
       failSetting: null as string | null,
+      /** acp_set_mode/acp_set_config wait for window.__acpReleaseSetting() while set. */
+      holdSetting: false,
+      releaseSetting: null as null | (() => void),
       /** acp_prompt rejects with this reason while set (tests set it at run time). */
       failPrompt: null as string | null,
       /** acp_prompt waits for window.__acpReleasePrompt(reason?) while set. */
@@ -183,6 +186,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       __acpReleaseFiles: () => { const done = state.releaseFiles; state.releaseFiles = null; state.holdFiles = false; done?.(); },
       __acpReleaseImage: () => { const done = state.releaseImage; state.releaseImage = null; state.holdImage = false; done?.(); },
       __acpReleaseHistory: (reason?: string) => { const done = state.releaseHistory; state.releaseHistory = null; state.holdHistory = false; done?.(reason); },
+      __acpReleaseSetting: () => { const done = state.releaseSetting; state.releaseSetting = null; state.holdSetting = false; done?.(); },
       __acpEvent: (event: Record<string, unknown>) => {
         // The mock is the host side: what it publishes stays readable afterwards, so a
         // media record announced by an event answers a later acp_media read for it.
@@ -362,11 +366,14 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'acp_set_mode') {
             state.modes.push([args.sessionId, args.modeId]);
             if (state.failSetting) throw { message: state.failSetting };
+            // A change on its way: the selector must keep the keyboard meanwhile.
+            if (state.holdSetting) return new Promise((resolve) => { state.releaseSetting = () => resolve(null); });
             return null;
           }
           if (command === 'acp_set_config') {
             state.configs.push([args.sessionId, args.configId, args.value]);
             if (state.failSetting) throw { message: state.failSetting };
+            if (state.holdSetting) return new Promise((resolve) => { state.releaseSetting = () => resolve(null); });
             return null;
           }
           if (command === 'acp_close') {

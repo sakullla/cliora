@@ -109,6 +109,7 @@
 
 .button:focus-visible, .iconButton:focus-visible, .toolButton:focus-visible, .settingsTrigger:focus-visible,
 .settingTrigger:focus-visible, .pickerClose:focus-visible, .pickerFilter:focus-visible, .pickerOption:focus-visible,
+.pickerList:focus-visible,
 .trayRemove:focus-visible, .settingSwitch:focus-visible, .grant:focus-visible, .usage:focus-visible,
 .fieldInput:focus-visible, .form input:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 /* A click never draws a ring; only the keyboard does (the app's select rule would). */
@@ -235,7 +236,7 @@
 }
 .settingTrigger:hover:not(:disabled), .settingTrigger[aria-expanded='true'] { border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .settingTrigger:active:not(:disabled) { transform: none; box-shadow: none; }
-.settingTrigger:disabled { opacity: .55; cursor: not-allowed; }
+.settingTrigger:disabled, .settingTrigger[aria-disabled='true'] { opacity: .55; cursor: not-allowed; }
 .settingValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settingChevron { flex: none; color: var(--term-text-3); }
 .settingRow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-width: 0; }

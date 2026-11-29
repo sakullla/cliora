@@ -6,8 +6,10 @@ import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, snapshot
  * The conversation's controls after T8 (R19–R22): the app's own popup listbox for the
  * session settings, the `@` file list with its references, the prompt queue's order and
  * its remaining entries, a history read that can be cancelled or retried, the restoring
- * note that fades, and the one phase every surface words the same way. Everything runs
- * on the synthetic host in acpMock.ts: no CLI, no model, no network.
+ * note that fades, and the one phase every surface words the same way. The selectors are
+ * driven from the keyboard at both widths, in a long list with a filter and in the short
+ * list a real agent usually declares. Everything runs on the synthetic host in
+ * acpMock.ts: no CLI, no model, no network.
  */
 
 const panelOf = (page: Page, id = 'a1') => page.locator(`[data-acp="true"][data-pane-session="${id}"]`);
@@ -48,6 +50,30 @@ const modelConfig = (currentValue = 'opus-5-5') => ({
 });
 
 const FILES = ['src/main.ts', 'src/lib/native.ts', 'src/lib/other.ts', 'README.md', 'docs/guide.md'];
+
+/** Three models: what an agent usually declares, and fewer than the eight the filter
+ *  starts at, so the list has no field of its own to hold the keyboard. */
+const SHORT_MODELS = [
+  { value: 'fast', name: 'Fast', description: '最快', group: null },
+  { value: 'balanced', name: 'Balanced', description: '默认', group: null },
+  { value: 'deep', name: 'Deep', description: '最慢', group: null },
+];
+
+const shortConfig = (currentValue = 'balanced') => ({
+  modes: null,
+  models: null,
+  options: [{ id: 'model', name: 'Model', description: null, category: 'model', type: 'select' as const, currentValue, options: SHORT_MODELS }],
+});
+
+/** A conversation whose only selector declares three options. */
+async function openShortList(page: Page, size: { width: number; height: number }) {
+  await page.setViewportSize(size);
+  await installAcpMock(page, { interaction: 'acp', theme: 'light', conversations: [snapshot({ id: 'a1', config: shortConfig(), timeline: [agentMessage('m1', '有三个模型')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(panel.locator('[data-item-id="m1"]')).toBeVisible();
+  return panel;
+}
 
 async function openModelList(page: Page, theme: 'light' | 'dark', currentValue = 'opus-5-5', size = { width: 1360, height: 820 }) {
   await page.setViewportSize(size);
@@ -112,6 +138,8 @@ for (const theme of ['light', 'dark'] as const) {
     await page.keyboard.press('Enter');
     await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'opus-4-5']]);
     await expect(list).toHaveCount(0);
+    // The keyboard comes back to the button the list belonged to, not to the page body.
+    await expect(trigger).toBeFocused();
     await expect(trigger).toHaveAttribute('data-value', 'opus-4-5');
     // The button keeps the part that tells two versions apart, and the full name is a hover away.
     await expect(trigger.locator('span').first()).toHaveText('Opus 4.5');
@@ -146,8 +174,183 @@ test('a list with no room below opens upward at the window edge, inside the wind
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
 });
 
-test('@ lists files and folders as it is typed, marks the match, inserts a reference that can be taken back, and keeps the text on Escape', async ({ page }) => {
-  await page.setViewportSize({ width: 1360, height: 820 });
+test('a three-option list with no filter is driven from the keyboard: focus enters it, arrows, Home and End move, a letter jumps, Enter chooses and Escape gives the button back', async ({ page }) => {
+  const panel = await openShortList(page, { width: 1360, height: 820 });
+  const trigger = panel.getByRole('button', { name: '模型', exact: true });
+  const picker = panel.locator('[data-acp-picker="config:model"]');
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+
+  await trigger.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  // Fewer than eight options: no filter field. The keyboard is in the list itself, so
+  // the arrows, Home and End, Enter and Escape reach it instead of the button.
+  await expect(picker.getByRole('combobox')).toHaveCount(0);
+  await expect(list).toBeFocused();
+  // A list the keyboard opened is itself visibly focused.
+  const ring = await list.evaluate((node) => { const style = getComputedStyle(node); return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) }; });
+  expect(ring.style).toBe('solid');
+  expect(ring.width).toBeGreaterThan(1);
+  await expect(picker.getByRole('option')).toHaveCount(3);
+  await expect(picker.locator('[data-active="true"]')).toContainText('Balanced');
+
+  await page.keyboard.press('ArrowDown');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Deep');
+  await page.keyboard.press('ArrowDown');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Fast');
+  await page.keyboard.press('End');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Deep');
+  await page.keyboard.press('Home');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Fast');
+  // A first letter jumps to the next option that starts with it.
+  await page.keyboard.press('d');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Deep');
+  await page.keyboard.press('b');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Balanced');
+
+  // Enter chooses the active option; the list closes and the keyboard is back on the button.
+  await page.keyboard.press('ArrowDown');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Deep');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'deep']]);
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute('data-value', 'deep');
+  await expect(trigger.locator('span').first()).toHaveText('Deep');
+
+  // Escape closes without choosing and gives the keyboard back.
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  await expect(list).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  // A press outside closes it too, even though no menu was ever open in this width.
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  await panel.locator('[data-item-id="m1"]').click();
+  await expect(list).toHaveCount(0);
+  expect((await testState(page)).configs).toHaveLength(1);
+});
+
+test('at 720px a short list opened from the 会话设置 menu takes the keyboard, and Escape returns it to the menu button', async ({ page }) => {
+  const panel = await openShortList(page, { width: 720, height: 720 });
+  const more = panel.getByRole('button', { name: '会话设置', exact: true });
+  await expect(panel.locator('[data-acp-settings]')).toHaveAttribute('data-acp-settings', 'menu');
+  await more.focus();
+  await page.keyboard.press('Enter');
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+
+  const trigger = panel.getByRole('button', { name: '模型', exact: true });
+  const picker = panel.locator('[data-acp-picker="config:model"]');
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+  await trigger.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(picker).toBeVisible();
+  // The menu closed with the list, but the keyboard went into the list, not to the page body.
+  await expect(list).toBeFocused();
+  await expect(picker.locator('[data-active="true"]')).toContainText('Balanced');
+  // It stays inside the window even though the button it belongs to left with the menu.
+  const box = (await picker.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(720);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(720);
+
+  // A first letter jumps and Enter chooses; the keyboard lands on the menu's own button.
+  await page.keyboard.press('f');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Fast');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'fast']]);
+  await expect(list).toHaveCount(0);
+  await expect(more).toBeFocused();
+  await expect(more).toHaveAttribute('data-summary', 'Fast');
+
+  // Opening it again and pressing Escape closes only the list, and the keyboard goes back
+  // to the menu's button, not to the top of the page.
+  await page.keyboard.press('Enter');
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  await panel.getByRole('button', { name: '模型', exact: true }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  await expect(list).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(list).toHaveCount(0);
+  await expect(more).toBeFocused();
+  expect((await testState(page)).configs).toHaveLength(1);
+
+  // A press elsewhere closes an open list as well.
+  await page.keyboard.press('Enter');
+  await panel.getByRole('button', { name: '模型', exact: true }).focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  await panel.locator('[data-item-id="m1"]').click();
+  await expect(list).toHaveCount(0);
+  await expect(more).not.toHaveAttribute('aria-expanded', 'true');
+});
+
+test('at 720px a refused change says why at once, outside the menu that already closed, and keeps the value it had', async ({ page }) => {
+  const panel = await openShortList(page, { width: 720, height: 720 });
+  const more = panel.getByRole('button', { name: '会话设置', exact: true });
+  await more.click();
+  await panel.getByRole('button', { name: '模型', exact: true }).click();
+  const picker = panel.locator('[data-acp-picker="config:model"]');
+  await expect(picker).toBeVisible();
+  await page.evaluate(() => { (window as any).__acpTest.failSetting = 'agent 拒绝切换模型'; });
+
+  await picker.getByRole('option', { name: /^Deep/ }).click();
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'deep']]);
+  // The menu closed with the button that opened the list; the reason is still read at
+  // once, without visiting the menu again, and it is an alert for a screen reader.
+  await expect(more).not.toHaveAttribute('aria-expanded', 'true');
+  const alert = panel.locator('[data-acp-setting-error]');
+  await expect(alert).toBeVisible();
+  await expect(alert).toHaveRole('alert');
+  await expect(alert).toHaveText('模型 没有切换，已恢复原值：agent 拒绝切换模型');
+  const box = (await alert.boundingBox())!;
+  expect(box.width).toBeGreaterThan(0);
+  expect(box.height).toBeGreaterThan(0);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(720);
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(720);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
+  // The value is the one it had, where the selectors fold into one menu.
+  await expect(more).toHaveAttribute('data-summary', 'Balanced');
+
+  // Opening the menu again shows the value it kept, not the one it tried.
+  await more.click();
+  await expect(panel.getByRole('button', { name: '模型', exact: true })).toHaveAttribute('data-value', 'balanced');
+  await page.evaluate(() => { (window as any).__acpTest.failSetting = null; });
+});
+
+test('a change still on its way keeps the keyboard on the button the list gave it back to', async ({ page }) => {
+  const panel = await openShortList(page, { width: 1360, height: 820 });
+  const trigger = panel.getByRole('button', { name: '模型', exact: true });
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+
+  await page.evaluate(() => { (window as any).__acpTest.holdSetting = true; });
+  await trigger.focus();
+  await page.keyboard.press('ArrowDown');
+  await expect(list).toBeVisible();
+  await page.keyboard.press('End');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'deep']]);
+  // The answer is not back yet: the button says it is working and keeps the keyboard, so
+  // the person is still on the control instead of at the top of the page.
+  await expect(trigger).toHaveAttribute('aria-busy', 'true');
+  await expect(trigger).toHaveAttribute('aria-disabled', 'true');
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute('data-value', 'deep');
+
+  await page.evaluate(() => (window as any).__acpReleaseSetting());
+  await expect(trigger).not.toHaveAttribute('aria-busy', 'true');
+  await expect(trigger).not.toHaveAttribute('aria-disabled', 'true');
+  await expect(trigger).toBeFocused();
+});
+
+test('@ lists files and folders as it is typed, marks the match, inserts a reference that can be taken back, and keeps the text on Escape', async ({ page }) => {  await page.setViewportSize({ width: 1360, height: 820 });
   await installAcpMock(page, { interaction: 'acp', files: FILES, conversations: [snapshot({ id: 'a1', timeline: [agentMessage('m1', '可以引用文件')] })] });
   await openWorkbench(page);
   const panel = panelOf(page);
