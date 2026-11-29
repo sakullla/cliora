@@ -22,6 +22,27 @@ import { acpSettings, composerPlaceholder, settingLabel } from '../../src/featur
 import { formatTokens, usageLevel } from '../../src/features/sessions/acp/acpView.ts';
 import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
 
+// 显示设置 (R16): one preference, two kinds of session. These cases fix the numbers the
+// pane reads and the reminders it may sound, without a browser or a native host.
+import {
+  ACP_NOTICE_MIN_GAP_MS,
+  ACP_READING_LINE_HEIGHT,
+  acpDisplayVars,
+  acpFontTokens,
+  acpNoticeAllowed,
+  acpNoticeChime,
+  acpNoticeEdge,
+  acpScrollFactor,
+  acpWheelOffset,
+  acpZoomAction,
+  appearanceKeys,
+} from '../../src/features/sessions/acp/acpDisplay.ts';
+import {
+  TERMINAL_FONT_SIZE_DEFAULT,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+} from '../../src/lib/terminalPreferences.ts';
+
 function toolItem(id, overrides = {}) {
   return {
     kind: 'tool',
@@ -884,4 +905,105 @@ test('toolBodySnapshotEqual ignores output streaming into another call and sees 
   assert.equal(toolBodyPropsEqual(props, { ...props, snapshot: otherOutput }), true);
   assert.equal(toolBodyPropsEqual(props, { ...props, searchQuery: 'a' }), false);
   assert.equal(toolBodyPropsEqual(props, { ...props, call: { ...edit } }), false);
+});
+
+test('ACP font tokens keep code and meta below the body at every size the panel offers', () => {
+  for (let size = TERMINAL_FONT_SIZE_MIN; size <= TERMINAL_FONT_SIZE_MAX; size += 1) {
+    const tokens = acpFontTokens(size);
+    assert.equal(tokens.base, size);
+    assert.ok(tokens.code < tokens.base, `${size}px: code ${tokens.code} must stay below the body`);
+    assert.ok(tokens.meta < tokens.code, `${size}px: meta ${tokens.meta} must stay below code`);
+    assert.ok(tokens.meta >= 10);
+  }
+  // Out-of-range and missing values fall back instead of shrinking the hierarchy.
+  assert.deepEqual(acpFontTokens(4), { base: TERMINAL_FONT_SIZE_MIN, code: 11, meta: 10 });
+  assert.deepEqual(acpFontTokens(64), { base: TERMINAL_FONT_SIZE_MAX, code: 19, meta: 18 });
+  assert.equal(acpFontTokens(Number.NaN).base, TERMINAL_FONT_SIZE_DEFAULT);
+});
+
+test('acpDisplayVars publishes the size, the reading line height and a column scale', () => {
+  const standard = acpDisplayVars(TERMINAL_FONT_SIZE_DEFAULT, 'standard');
+  assert.equal(standard['--acp-fs-base'], '14px');
+  assert.equal(standard['--acp-fs-code'], '13px');
+  assert.equal(standard['--acp-fs-meta'], '12px');
+  assert.equal(standard['--acp-font-scale'], '1');
+  assert.equal(standard['--acp-line-height'], String(ACP_READING_LINE_HEIGHT.standard));
+  // A larger size widens the reading column so the characters per line stay put.
+  assert.equal(acpDisplayVars(20, 'standard')['--acp-font-scale'], '1.429');
+  assert.ok(ACP_READING_LINE_HEIGHT.compact < ACP_READING_LINE_HEIGHT.standard);
+  assert.ok(ACP_READING_LINE_HEIGHT.standard < ACP_READING_LINE_HEIGHT.relaxed);
+  assert.equal(acpDisplayVars(14, 'compact')['--acp-line-height'], String(ACP_READING_LINE_HEIGHT.compact));
+});
+
+test('the scroll speed reads as a factor of 标准 and only overrides when it differs', () => {
+  assert.equal(acpScrollFactor('standard'), 1);
+  assert.ok(acpScrollFactor('slow') < 1);
+  assert.ok(acpScrollFactor('fast') > 1);
+  const event = { deltaY: 120, deltaMode: 0 };
+  assert.equal(acpWheelOffset(event, { speed: 'standard', lineHeight: 20, pageHeight: 600 }), null);
+  assert.equal(acpWheelOffset({ deltaY: 0, deltaMode: 0 }, { speed: 'fast', lineHeight: 20, pageHeight: 600 }), null);
+  assert.equal(acpWheelOffset(event, { speed: 'fast', lineHeight: 20, pageHeight: 600 }), 120 * acpScrollFactor('fast'));
+  // Line and page deltas are measured in the surface's own units.
+  assert.equal(acpWheelOffset({ deltaY: 3, deltaMode: 1 }, { speed: 'slow', lineHeight: 22, pageHeight: 600 }), 3 * 22 * acpScrollFactor('slow'));
+  assert.equal(acpWheelOffset({ deltaY: 1, deltaMode: 2 }, { speed: 'fast', lineHeight: 22, pageHeight: 600 }), 600 * acpScrollFactor('fast'));
+});
+
+test('the terminal zoom keys also reach a conversation, with the same modifier', () => {
+  const key = (value, extra = {}) => ({ key: value, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...extra });
+  assert.equal(acpZoomAction(key('=', { metaKey: true }), { mac: true }), 'in');
+  assert.equal(acpZoomAction(key('+', { metaKey: true, shiftKey: true }), { mac: true }), 'in');
+  assert.equal(acpZoomAction(key('-', { metaKey: true }), { mac: true }), 'out');
+  assert.equal(acpZoomAction(key('0', { metaKey: true }), { mac: true }), 'reset');
+  assert.equal(acpZoomAction(key('=', { ctrlKey: true }), { mac: false }), 'in');
+  assert.equal(acpZoomAction(key('0', { ctrlKey: true }), { mac: false }), 'reset');
+  // The other platform's modifier, Alt, Shift and a plain key stay with the composer.
+  assert.equal(acpZoomAction(key('=', { ctrlKey: true }), { mac: true }), null);
+  assert.equal(acpZoomAction(key('=', { metaKey: true }), { mac: false }), null);
+  assert.equal(acpZoomAction(key('=', { metaKey: true, altKey: true }), { mac: true }), null);
+  assert.equal(acpZoomAction(key('=', {}), { mac: true }), null);
+  assert.equal(acpZoomAction(key('a', { metaKey: true }), { mac: true }), null);
+});
+
+test('the appearance panel words itself for the session kind and only offers a cursor where one exists', () => {
+  const pty = appearanceKeys('terminal');
+  const acp = appearanceKeys('acp');
+  assert.notEqual(pty.title, acp.title);
+  assert.notEqual(pty.fontSize, acp.fontSize);
+  assert.notEqual(pty.colors, acp.colors);
+  assert.equal(acp.cursorBlink, false, '对话没有终端光标');
+  assert.equal(pty.cursorBlink, true);
+  assert.equal(pty.note, null);
+  assert.equal(acp.note, 'sessions.acpDisplayNote');
+  // The shared controls (行距, 滚动速度, 提示音) keep one wording for both kinds.
+  assert.equal(acp.title, 'sessions.displaySettingsAcp');
+});
+
+const noticeState = (state, pendingCount = 0, lastTurnReason = '') => ({ state, pendingCount, lastTurnReason });
+
+test('a reminder is an edge: a finished turn, a new request or an unexpected disconnect', () => {
+  assert.equal(acpNoticeEdge(null, noticeState('ready')), null, '首次登记只是基线');
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('ready')), null);
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('running')), null, '输出流不是提醒');
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('ready', 0, 'end_turn')), 'turn');
+  assert.equal(acpNoticeEdge(noticeState('stopping'), noticeState('ready', 0, 'cancelled')), 'turn');
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('waiting_permission', 1)), 'waiting');
+  assert.equal(acpNoticeEdge(noticeState('waiting_permission', 1), noticeState('waiting_permission', 1)), null);
+  assert.equal(acpNoticeEdge(noticeState('waiting_permission', 1), noticeState('waiting_permission', 2)), 'waiting', '第二个请求也要提醒');
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('closed', 0, 'disconnected')), 'disconnected');
+  assert.equal(acpNoticeEdge(noticeState('closed', 0, 'disconnected'), noticeState('closed', 0, 'disconnected')), null, '断线只说一次');
+  assert.equal(acpNoticeEdge(noticeState('starting'), noticeState('failed', 0, 'failed')), null);
+  assert.equal(acpNoticeChime('disconnected'), 'exit');
+  assert.equal(acpNoticeChime('turn'), 'bell');
+  assert.equal(acpNoticeChime('waiting'), 'bell');
+});
+
+test('the reminder waits for a background session and never repeats for the one being read', () => {
+  const base = { soundEnabled: true, viewing: false, windowFocused: false, now: 10_000, lastAt: 0 };
+  assert.equal(acpNoticeAllowed(base), true, '后台会话在任意标签页都要提醒');
+  assert.equal(acpNoticeAllowed({ ...base, viewing: true, windowFocused: false }), true, '窗口失焦时仍提醒');
+  assert.equal(acpNoticeAllowed({ ...base, viewing: true, windowFocused: true }), false, '正在看着这个会话就不重复提醒');
+  assert.equal(acpNoticeAllowed({ ...base, viewing: false, windowFocused: true }), true);
+  assert.equal(acpNoticeAllowed({ ...base, soundEnabled: false }), false);
+  assert.equal(acpNoticeAllowed({ ...base, lastAt: 10_000 - 100 }), false, '同一个会话按间隔节流');
+  assert.equal(acpNoticeAllowed({ ...base, lastAt: 10_000 - ACP_NOTICE_MIN_GAP_MS }), true);
 });

@@ -1169,6 +1169,14 @@ for (const width of widths) {
       await acpPanel(page).getByRole('combobox', { name: copy('模式', 'Mode'), exact: true }).waitFor();
     }
   }, false, null, null, null, false, null, 'composer');
+  // 显示设置 for a conversation (R16): the panel names the kind of session it describes,
+  // states that 光标闪烁 belongs to terminals, and offers the size the reply and the
+  // draft share — one preference, applied live without reopening the session.
+  await shot('workbench-acp-display-' + theme + '-' + width, theme, width, async (page) => {
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    await stage.locator('footer').getByRole('button', { name: copy('会话显示', 'Conversation appearance'), exact: true }).click();
+    await page.getByRole('dialog', { name: copy('会话显示', 'Conversation appearance') }).waitFor();
+  }, false, null, null, null, false, null, 'conversation');
   await shot('workbench-acp-slash-' + theme + '-' + width, theme, width, async (page) => {
     await acpInput(page).click();
     await acpInput(page).pressSequentially('/');

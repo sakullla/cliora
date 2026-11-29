@@ -29,7 +29,8 @@
   padding: var(--space-2) var(--space-3) var(--space-1);
   border: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   background: transparent; color: var(--term-fg); caret-color: var(--term-accent);
-  font: inherit; font-size: var(--fs-control); line-height: 1.55;
+  /* The draft reads at the same base size as the reply it answers (R16). */
+  font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.55);
   box-shadow: none; outline: none;
 }
 .input::placeholder { color: var(--term-text-3); }

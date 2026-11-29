@@ -48,6 +48,7 @@ import { acpIsLive, acpRow, acpStateKey } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpImages } from './acp/acpImageCache';
 import { clearAcpQueue } from './acp/acpQueue.ts';
+import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import type {
   AcpAttachment,
   AcpEndpointSummary,
@@ -1283,6 +1284,40 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   findOpenRef.current = findOpen;
   const findQueryRef = useRef(findQuery);
   findQueryRef.current = findQuery;
+
+  /**
+   * 提示音 for conversations (R16), with the terminal's own rules: a finished turn, a
+   * request waiting for this person, and an unexpected disconnect sound once; the
+   * person already reading the session in a focused window is not reminded again, a
+   * background conversation sounds whatever is on screen, and the gap keeps a burst
+   * of turns from becoming a flood. Streamed output never reminds.
+   */
+  const acpNoticeRef = useRef(new Map<string, { previous: AcpNoticeState; at: number }>());
+  useEffect(() => {
+    for (const [id, summary] of conversations) {
+      const snapshot = acpStore.get(id)?.snapshot;
+      const next: AcpNoticeState = {
+        state: snapshot?.state ?? summary.state,
+        pendingCount: summary.pendingCount,
+        lastTurnReason: snapshot?.lastTurnReason ?? '',
+      };
+      const entry = acpNoticeRef.current.get(id) ?? null;
+      const kind = entry ? acpNoticeEdge(entry.previous, next) : null;
+      // The first sight of a conversation only records where it already stands.
+      const now = Date.now();
+      const allowed = kind != null && acpNoticeAllowed({
+        soundEnabled: soundEnabledRef.current,
+        viewing: id === selectedIdRef.current,
+        windowFocused: documentVisible() && document.hasFocus(),
+        now,
+        lastAt: entry?.at ?? 0,
+      });
+      acpNoticeRef.current.set(id, { previous: next, at: allowed ? now : entry?.at ?? 0 });
+      if (allowed && kind) playWorkbenchChime(acpNoticeChime(kind));
+    }
+    // A closed conversation starts over if it ever comes back: nothing is remembered for it.
+    for (const id of [...acpNoticeRef.current.keys()]) if (!conversations.has(id)) acpNoticeRef.current.delete(id);
+  }, [conversations, acpStore]);
 
   // WebView2 can resolve a stale container query width; observe the actual workbench instead.
   useEffect(() => {
@@ -4143,6 +4178,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         stepSession(event.shiftKey ? -1 : 1);
         return;
       }
+      // 字号 belongs to the conversation too, but a conversation has no xterm to read the
+      // keys, so the same shortcuts run here (and only here) while one is on screen (R16).
+      if (selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+        const zoom = acpZoomAction(event, { mac: MAC });
+        if (zoom) {
+          event.preventDefault();
+          const current = getTerminalPreferences().fontSize;
+          updateFontSize(zoom === 'in' ? current + 1 : zoom === 'out' ? current - 1 : TERMINAL_FONT_SIZE_DEFAULT);
+          return;
+        }
+      }
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
@@ -4414,8 +4460,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     <div className={styles.layout} data-strip={(!railDocked && showRail) || undefined}>
       {!railDocked && showRail && rail}
 
-      {/* The composer textarea follows the terminal font preference via this inherited custom property. */}
-      <section ref={stageRef} className={styles.stage} style={{ '--term-font-size': `${fontSize}px` } as CSSProperties} aria-label={t('sessions.stageLabel')}>
+      {/* One display preference feeds both the terminal and the conversation: the stage
+          publishes the size, the reading line height and the wheel speed as inherited
+          custom properties, so a change reaches the ACP pane without a re-open (R16). */}
+      <section ref={stageRef} className={styles.stage} style={{ '--term-font-size': `${fontSize}px`, ...acpDisplayVars(fontSize, density) } as CSSProperties} aria-label={t('sessions.stageLabel')}>
         {writeRecoveryNeeded && !stageSession && <div className={styles.banner} role="alert"><div className={styles.bannerCopy}><p>{t('common.remoteWrite.unknown')}</p></div><div className={styles.bannerActions}><Button size="sm" onClick={() => requestWriteRecovery(remoteTargetId)}>{t('common.remoteWrite.open')}</Button></div></div>}
         {failure && <div className={styles.banner} role="alert"><div className={styles.bannerCopy}><strong>{t('sessions.launchFailed')}</strong><p>{failure.detail}</p><p>{t('sessions.failureHint')}</p></div><div className={styles.bannerActions}><Button variant="primary" size="sm" icon={<Icon name="refresh" size={14} />} onClick={() => void retry()} disabled={retrying}>{retrying ? t('sessions.loading') : t('sessions.retry')}</Button><Button size="sm" onClick={() => onFailure(null)}>{t('sessions.dismissBanner')}</Button></div></div>}
         {actionError && <div className={styles.banner} role="alert"><div className={styles.bannerCopy}><p>{actionError}</p></div><IconButton size="sm" icon={<Icon name="close" size={14} />} onClick={() => setActionError('')} aria-label={t('common.dismissError')} /></div>}
@@ -4862,7 +4910,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 {scrolledIds.has(current.id) && <Badge className={styles.statusBadge} tone="warning"><Icon name="arrowUp" size={12} />{t('sessions.scrolledBack')}</Badge>}
                 {split && <span className={styles.statusItem} data-tone="accent"><Icon name="columns" size={12} />{t('sessions.splitView')}</span>}
                 <span className={styles.statusTools}>
-                  <TerminalAppearance open={appearanceOpen} theme={themePreference} fontSize={fontSize} defaultFontSize={TERMINAL_FONT_SIZE_DEFAULT} minFontSize={TERMINAL_FONT_SIZE_MIN} maxFontSize={TERMINAL_FONT_SIZE_MAX} density={density} scrollSpeed={scrollSpeed} cursorBlink={cursorBlink} soundEnabled={soundEnabled} onToggle={() => { setMenu(null); setShortcutsOpen(false); setAppearanceOpen((value) => !value); }} onClose={closeAppearance} onTheme={setTerminalTheme} onFontSize={updateFontSize} onDensity={updateDensity} onScrollSpeed={updateScrollSpeed} onCursorBlink={toggleCursorBlink} onSound={toggleSound} />
+                  <TerminalAppearance kind={currentIsAcp ? 'acp' : 'terminal'} open={appearanceOpen} theme={themePreference} fontSize={fontSize} defaultFontSize={TERMINAL_FONT_SIZE_DEFAULT} minFontSize={TERMINAL_FONT_SIZE_MIN} maxFontSize={TERMINAL_FONT_SIZE_MAX} density={density} scrollSpeed={scrollSpeed} cursorBlink={cursorBlink} soundEnabled={soundEnabled} onToggle={() => { setMenu(null); setShortcutsOpen(false); setAppearanceOpen((value) => !value); }} onClose={closeAppearance} onTheme={setTerminalTheme} onFontSize={updateFontSize} onDensity={updateDensity} onScrollSpeed={updateScrollSpeed} onCursorBlink={toggleCursorBlink} onSound={toggleSound} />
                   <WorkbenchShortcuts open={shortcutsOpen} onToggle={() => { setAppearanceOpen(false); setShortcutsOpen((value) => !value); }} onClose={closeShortcuts} />
                 </span>
               </footer>}

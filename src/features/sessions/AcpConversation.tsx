@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { getTerminalPreferences } from '../../lib/terminalPreferences';
 import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
 import type { PromptContext } from '../../types/prompts';
 import type { LaunchPreview } from '../../types/launch';
@@ -9,6 +10,7 @@ import type { BusinessWorkspace } from '../../types/workspaces';
 import type { AcpConversation as Conversation } from './acpSession';
 import { acpIsLive, acpNeedsLogin, acpResumeKey, acpStateKey, acpTurnActive } from './acpSession';
 import type { AcpStore } from './acpStore';
+import { acpWheelOffset } from './acp/acpDisplay';
 import type { AccessAnswer } from './acp/AcpAccessCard';
 import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
@@ -43,6 +45,23 @@ function turnWaiting(snapshot: AcpSessionSnapshot): boolean {
     if (item.kind === 'access' && item.userPath != null) return false;
     return 'turnId' in item && !!item.turnId;
   });
+}
+
+/**
+ * The wheel's own scroll surface: the nearest ancestor inside this pane that scrolls
+ * vertically, so a long code block, diff or tool output scrolls itself while the
+ * timeline scrolls the conversation. Null when nothing there can scroll.
+ */
+function acpWheelScroller(target: EventTarget | null, root: HTMLElement): HTMLElement | null {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== root) {
+    if (node.scrollHeight - node.clientHeight >= 1) {
+      const overflow = getComputedStyle(node).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
 }
 
 /** What the workbench may ask of a mounted conversation: native drops route paths
@@ -235,6 +254,29 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (previous.id !== snapshot.id || previous.seq === snapshot.seq) return;
     onSearchRevisionRef.current?.(snapshot.id);
   }, [snapshot.seq, snapshot.id]);
+
+  // 滚动速度 (R16) reaches the conversation through the same preference the terminal
+  // wheel uses. 标准 leaves the browser's own scrolling alone.
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) return undefined;
+    const onWheel = (event: WheelEvent) => {
+      const scroller = acpWheelScroller(event.target, root);
+      if (!scroller) return;
+      const measured = Number.parseFloat(getComputedStyle(scroller).lineHeight);
+      const offset = acpWheelOffset(event, {
+        speed: getTerminalPreferences().scrollSpeed,
+        lineHeight: Number.isFinite(measured) ? measured : 20,
+        pageHeight: scroller.clientHeight,
+      });
+      if (offset == null) return;
+      // Take over only when the configured speed differs, so the default stays native.
+      event.preventDefault();
+      scroller.scrollTop += offset;
+    };
+    root.addEventListener('wheel', onWheel, { passive: false });
+    return () => root.removeEventListener('wheel', onWheel);
+  }, []);
 
   useImperativeHandle(ref, () => ({
     addFiles: (files) => composerRef.current?.addFiles(files),
