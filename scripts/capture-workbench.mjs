@@ -436,6 +436,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       media: [],
       diagnostics: acpMode === 'stopping' ? ['agent 标准错误：正在结束本轮（已脱敏）'] : acpMode === 'disconnected' ? ['agent 标准错误：unexpected EOF on stdin（已脱敏）'] : [],
       lastTurnReason: acpLargeScene || acpMode === 'starting' || acpMode === 'stopping' || acpMode === 'empty' || acpMode === 'tools' || acpMode === 'permission' || acpMode === 'access' || acpMode === 'process' || acpMode === 'queue' ? '' : acpMode === 'disconnected' ? 'disconnected' : 'end_turn',
+      endReason: acpMode === 'disconnected' ? 'exited' : '',
       seq: 24,
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
@@ -455,7 +456,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: null, idempotencyKey: null } },
       background: { known: false, items: [] },
       media: [],
-      diagnostics: [], lastTurnReason: 'end_turn', seq: 12,
+      diagnostics: [], lastTurnReason: 'end_turn', endReason: '', seq: 12,
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     }] : []), ...(acpPerf ? ['acp2', 'acp3'].map((id, index) => ({
@@ -475,7 +476,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       foreground: { state: 'running', stopReason: null, insertion: { state: 'sent', messageId: null, idempotencyKey: null } },
       background: { known: false, items: [] },
       media: [],
-      diagnostics: [], lastTurnReason: '', seq: 2,
+      diagnostics: [], lastTurnReason: '', endReason: '', seq: 2,
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     })) : [])] : null;
@@ -1231,7 +1232,7 @@ for (const width of widths) {
   }, false, null, null, null, false, null, 'queue');
   await shot('workbench-acp-queue-unsent-' + theme + '-' + width, theme, width, async (page) => {
     await queuePrompts(page, [copy('构建通过后，把 R13 的验收也补进测试计划。', 'Once the build passes, add the R13 acceptance to the test plan.'), copy('顺便检查一下 720px 下的输入卡。', 'Also check the input card at 720px.')]);
-    await page.evaluate(() => window.__acpPush({ state: 'closed', lastTurnReason: 'disconnected' }));
+    await page.evaluate(() => window.__acpPush({ state: 'closed', endReason: 'exited' }));
     await acpPanel(page).locator('[data-acp-unsent]').waitFor();
     await acpPanel(page).locator('[data-acp-ended]').waitFor();
   }, false, null, null, null, false, null, 'queue');

@@ -59,6 +59,11 @@ test('the panel describes a conversation, hides the terminal cursor, and resizes
   // The wording follows the session kind: colours and size are the conversation's own.
   await expect(dialog.getByRole('group', { name: '会话配色', exact: true })).toBeVisible();
   await expect(dialog.getByRole('group', { name: '终端配色', exact: true })).toHaveCount(0);
+  // The colour choices name a palette, not a terminal the conversation does not have.
+  await expect(dialog.getByRole('button', { name: '深色', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '浅色', exact: true })).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '深色终端', exact: true })).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: '浅色终端', exact: true })).toHaveCount(0);
 
   await dialog.getByRole('button', { name: '增大会话字号', exact: true }).click();
   await dialog.getByRole('button', { name: '增大会话字号', exact: true }).click();
@@ -287,7 +292,59 @@ test('a finished turn in the background sounds once, never for the session on sc
   await expect(soundSwitch).toHaveAttribute('aria-checked', 'false');
   await page.keyboard.press('Escape');
   await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'running', seq: 26 }));
-  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'closed', lastTurnReason: 'disconnected', seq: 27 }));
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'closed', endReason: 'exited', seq: 27 }));
+  await page.waitForTimeout(500);
+  expect(await chimes()).toBe(1);
+});
+
+test('a conversation that already finished a turn still reminds about a lost connection', async ({ page }) => {
+  // The reminder itself is Web Audio; the test records the tones instead of playing them.
+  await page.addInitScript(() => {
+    const state = window as unknown as { __chimes: string[] };
+    state.__chimes = [];
+    class SilentContext {
+      state = 'running';
+      currentTime = 0;
+      resume() { return Promise.resolve(); }
+      createOscillator() {
+        return { type: '', frequency: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {}, start() { state.__chimes.push('tone'); }, stop() {} };
+      }
+      createGain() { return { gain: { setValueAtTime() {}, exponentialRampToValueAtTime() {} }, connect() {} }; }
+    }
+    Object.defineProperty(window, 'AudioContext', { configurable: true, value: SilentContext });
+  });
+  // a1 is on screen; a2 has finished a turn and a3 is idle, both in the background later.
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({ id: 'a1', timeline: [agentMessage('m1', 'the conversation on screen')] as never }),
+      snapshot({ id: 'a2', timeline: [agentMessage('m2', 'a reply that already finished')] as never }),
+      snapshot({ id: 'a3', timeline: [agentMessage('m3', 'an idle conversation')] as never }),
+    ],
+  });
+  await openWorkbench(page);
+  await expect(panelOf(page)).toBeVisible();
+  expect(await page.evaluate(() => document.hasFocus())).toBe(true);
+  const chimes = () => page.evaluate(() => (window as unknown as { __chimes: string[] }).__chimes.length);
+
+  // a2 finishes its turn while the person is reading it: nothing sounds, but the turn
+  // is over, so the conversation is idle from here on.
+  await page.locator('[role="tab"][data-session-id="a2"]').click();
+  await page.evaluate(() => (window as any).__acpSessionState('a2', { state: 'running', seq: 20 }));
+  await page.evaluate(() => (window as any).__acpSessionState('a2', { state: 'ready', lastTurnReason: 'end_turn', seq: 21 }));
+  // A deliberate window in which nothing else may happen: the silence is not a delay.
+  await page.waitForTimeout(500);
+  expect(await chimes()).toBe(0);
+
+  // It leaves the screen and its connection then ends on its own. The finished turn must
+  // not hide that (R16): an idle conversation that loses its transport is the reminder.
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  await expect(panelOf(page)).toBeVisible();
+  await page.evaluate(() => (window as any).__acpSessionState('a2', { state: 'closed', endReason: 'exited', seq: 22 }));
+  await expect.poll(chimes).toBe(1);
+
+  // A close the person asked for is not an unexpected end: a3 is in the background, so
+  // only its endReason can keep it silent.
+  await page.evaluate(() => (window as any).__acpSessionState('a3', { state: 'closed', endReason: 'closed', seq: 23 }));
   await page.waitForTimeout(500);
   expect(await chimes()).toBe(1);
 });

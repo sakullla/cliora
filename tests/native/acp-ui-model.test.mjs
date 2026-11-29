@@ -104,6 +104,7 @@ function makeSnapshot(timeline, extra = {}) {
     },
     diagnostics: [],
     lastTurnReason: '',
+    endReason: '',
     seq: 1,
     ...extra,
   };
@@ -974,24 +975,42 @@ test('the appearance panel words itself for the session kind and only offers a c
   assert.equal(pty.cursorBlink, true);
   assert.equal(pty.note, null);
   assert.equal(acp.note, 'sessions.acpDisplayNote');
+  // The colour choices name what the panel describes: a conversation has no terminal
+  // in it, so it does not offer "深色终端 / 浅色终端".
+  assert.equal(pty.themeDark, 'sessions.termThemeDark');
+  assert.equal(pty.themeLight, 'sessions.termThemeLight');
+  assert.equal(acp.themeDark, 'sessions.acpThemeDark');
+  assert.equal(acp.themeLight, 'sessions.acpThemeLight');
   // The shared controls (行距, 滚动速度, 提示音) keep one wording for both kinds.
   assert.equal(acp.title, 'sessions.displaySettingsAcp');
 });
 
-const noticeState = (state, pendingCount = 0, lastTurnReason = '') => ({ state, pendingCount, lastTurnReason });
+const noticeState = (state, pendingCount = 0, endReason = '') => ({ state, pendingCount, endReason });
 
 test('a reminder is an edge: a finished turn, a new request or an unexpected disconnect', () => {
   assert.equal(acpNoticeEdge(null, noticeState('ready')), null, '首次登记只是基线');
   assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('ready')), null);
   assert.equal(acpNoticeEdge(noticeState('running'), noticeState('running')), null, '输出流不是提醒');
-  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('ready', 0, 'end_turn')), 'turn');
-  assert.equal(acpNoticeEdge(noticeState('stopping'), noticeState('ready', 0, 'cancelled')), 'turn');
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('ready')), 'turn');
+  assert.equal(acpNoticeEdge(noticeState('stopping'), noticeState('ready')), 'turn');
   assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('waiting_permission', 1)), 'waiting');
   assert.equal(acpNoticeEdge(noticeState('waiting_permission', 1), noticeState('waiting_permission', 1)), null);
   assert.equal(acpNoticeEdge(noticeState('waiting_permission', 1), noticeState('waiting_permission', 2)), 'waiting', '第二个请求也要提醒');
-  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('closed', 0, 'disconnected')), 'disconnected');
-  assert.equal(acpNoticeEdge(noticeState('closed', 0, 'disconnected'), noticeState('closed', 0, 'disconnected')), null, '断线只说一次');
-  assert.equal(acpNoticeEdge(noticeState('starting'), noticeState('failed', 0, 'failed')), null);
+  // 回合进行中被断开仍是断开，而不是“回合结束”。
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('closed', 0, 'exited')), 'disconnected');
+  assert.equal(acpNoticeEdge(noticeState('closed', 0, 'exited'), noticeState('closed', 0, 'exited')), null, '断线只说一次');
+  assert.equal(acpNoticeEdge(noticeState('starting'), noticeState('failed', 0, 'failed')), 'disconnected');
+  // 已完成回合后的空闲断开：这一条曾因以“上一回合原因”为判据而永久静音。
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('closed', 0, 'exited')), 'disconnected');
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('failed', 0, 'failed')), 'disconnected', 'fail() 结束也要提醒');
+  // 用户主动关闭或退出应用不是意外，保持静音。
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('closed', 0, 'closed')), null);
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('closed', 0, 'closed')), null);
+  // 首次登记即使已经是结束状态也只是基线。
+  assert.equal(acpNoticeEdge(null, noticeState('closed', 0, 'exited')), null);
+  // 结束原因只写一次：再次发布同一结束原因不再提醒。
+  assert.equal(acpNoticeEdge(noticeState('ready', 0, ''), noticeState('closed', 0, 'exited')), 'disconnected');
+  assert.equal(acpNoticeEdge(noticeState('closed', 0, 'exited'), noticeState('failed', 0, 'failed')), null);
   assert.equal(acpNoticeChime('disconnected'), 'exit');
   assert.equal(acpNoticeChime('turn'), 'bell');
   assert.equal(acpNoticeChime('waiting'), 'bell');

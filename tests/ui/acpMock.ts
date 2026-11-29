@@ -413,7 +413,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: 'turn-0-user', idempotencyKey: null } },
               background: { known: false, items: [] },
               media: [],
-              diagnostics: [], lastTurnReason: '', seq: 1,
+              diagnostics: [], lastTurnReason: '', endReason: '', seq: 1,
               services: String(request.projectId ?? '').startsWith('remote:')
                 ? { kind: 'remote', fs: false, terminal: false, files: false, reason: 'sshTargetChannelUnverified' }
                 : { kind: 'local', fs: true, terminal: true, files: true, reason: null },
@@ -443,7 +443,7 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     foreground: { state: 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } },
     background: { known: false, items: [] },
     media: [],
-    diagnostics: [], lastTurnReason: '', seq: 1,
+    diagnostics: [], lastTurnReason: '', endReason: '', seq: 1,
     services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
     transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     ...overrides,

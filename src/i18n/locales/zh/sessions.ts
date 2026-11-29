@@ -312,6 +312,8 @@ export default {
   terminalColors: '终端配色',
   displaySettingsAcp: '会话显示',
   acpColors: '会话配色',
+  acpThemeDark: '深色',
+  acpThemeLight: '浅色',
   acpFontSize: '会话字号',
   acpFontSizeDown: '减小会话字号',
   acpFontSizeUp: '增大会话字号',

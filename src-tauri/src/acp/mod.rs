@@ -483,6 +483,11 @@ pub struct AcpSessionSnapshot {    pub id: String,
     /// has ended yet; "unknown" means the agent ended the turn without a reason
     /// this host recognizes.
     pub last_turn_reason: &'static str,
+    /// Why the conversation is no longer live: "" while it is; otherwise one of
+    /// closed (the user closed it or the app shut down), exited (the agent process
+    /// or connection ended on its own) or failed (the host could not finish or
+    /// rebuild a connection). Only exited/failed are unexpected.
+    pub end_reason: &'static str,
     pub seq: u64,
     /// What this host publishes and offers for this conversation's target: a
     /// local session serves files and terminals, an SSH target serves them
@@ -691,6 +696,10 @@ pub(crate) struct Session {
     children: Mutex<HashMap<String, Option<String>>>,
     diagnostics: Mutex<Vec<String>>,
     last_turn_reason: Mutex<&'static str>,
+    /// Why the conversation stopped being live (see the snapshot field). Written
+    /// once, by the end that happened first: a deliberate close and a process
+    /// that died at almost the same moment must not turn into each other.
+    end_reason: Mutex<&'static str>,
     seq: AtomicU64,
     /// An attempt that will be retried on a fresh transport stays silent: its
     /// failure is not a conversation the view ever shows.
@@ -892,6 +901,7 @@ impl Session {
             children: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(Vec::new()),
             last_turn_reason: Mutex::new(""),
+            end_reason: Mutex::new(""),
             seq: AtomicU64::new(0),
             silent: AtomicBool::new(false),
             order: Order::default(),
@@ -1038,6 +1048,7 @@ impl Session {
             media: guard(&self.media).states(),
             diagnostics: guard(&self.diagnostics).clone(),
             last_turn_reason: *guard(&self.last_turn_reason),
+            end_reason: *guard(&self.end_reason),
             seq: self.seq.load(Ordering::SeqCst),
             // What this host may do for the agent here, and how the session is
             // carried: two statements the view shows before the user acts.
@@ -2958,8 +2969,10 @@ impl Session {
     }
 
     /// Final cleanup. Content stays for the view; the connection, its waiting
-    /// requests and its authorization cards do not.
-    fn exited(&self, exit_code: Option<i32>) {
+    /// requests and its authorization cards do not. `end_reason` says who ended
+    /// the conversation (see the snapshot field); the first end keeps it, so a
+    /// process that also dies while the user closes it stays a close.
+    fn exited(&self, exit_code: Option<i32>, end_reason: &'static str) {
         // An open form is answered with a cancel while the connection may
         // still carry it; after this nothing can answer it.
         self.withdraw_elicitations(|_| true);
@@ -2992,6 +3005,15 @@ impl Session {
         if *guard(&self.state) != "failed" {
             *guard(&self.state) = "closed";
         }
+        {
+            // The first end is the one that happened: a read that ends while the
+            // user closes the session must not make a deliberate close look
+            // unexpected, nor the reverse.
+            let mut reason = guard(&self.end_reason);
+            if reason.is_empty() {
+                *reason = end_reason;
+            }
+        }
         if (*guard(&self.last_turn_reason)).is_empty() {
             *guard(&self.last_turn_reason) = "disconnected";
         }
@@ -3005,6 +3027,9 @@ impl Session {
     fn fail(&self, message: &str) {
         *guard(&self.state) = "failed";
         *guard(&self.last_turn_reason) = "failed";
+        // A failure is the host's own end: it stays one even when the process
+        // that failed is wound down afterwards.
+        *guard(&self.end_reason) = "failed";
         self.diagnostic(message);
         self.notice("error", "", message.to_owned());
         self.publish();
@@ -3120,6 +3145,10 @@ impl Session {
         // session: the agent knows nothing about the conversation until the
         // user resumes it.
         *guard(&self.state) = "ready";
+        // Live again, so the snapshot's own rule holds: end_reason stays "" while
+        // the conversation is. The end that led here was already published, and
+        // the next unexpected one must remind like the first.
+        *guard(&self.end_reason) = "";
         self.notice(
             "info",
             "transportReconnected",
@@ -3488,7 +3517,7 @@ pub fn close(id: &str) -> Result<(), String> {
     if let Some(session) = session {
         session.close_protocol();
         crate::session_baseline::forget(id);
-        session.exited(None);
+        session.exited(None, "closed");
     }
     Ok(())
 }
@@ -3630,7 +3659,8 @@ pub fn shutdown() {
     for session in all {
         session.close_protocol();
         crate::session_baseline::forget(&session.id);
-        session.exited(None);
+        // The app is going away: nobody is left to be reminded.
+        session.exited(None, "closed");
     }
 }
 
@@ -3885,15 +3915,17 @@ fn open_attempt(
     let reply = match handshake {
         Ok(reply) => reply,
         Err(failure) => {
-            if let OpenFailure::Failed(message) = &failure {
+            let end_reason = if let OpenFailure::Failed(message) = &failure {
                 session.fail(message);
+                "failed"
             } else {
                 // This attempt is replaced by a retried connection, so it never
                 // becomes a conversation the view could show.
                 session.silence();
-            }
+                "exited"
+            };
             crate::session_baseline::forget(&id);
-            session.exited(None);
+            session.exited(None, end_reason);
             return Err(failure);
         }
     };
@@ -3903,7 +3935,7 @@ fn open_attempt(
             if let Err(error) = session.become_ready(resumed) {
                 session.fail(&error);
                 crate::session_baseline::forget(&id);
-                session.exited(None);
+                session.exited(None, "failed");
                 return Err(OpenFailure::Failed(error));
             }
         }
@@ -3913,7 +3945,7 @@ fn open_attempt(
         Err(SetupError::Failed(error)) => {
             session.fail(&error);
             crate::session_baseline::forget(&id);
-            session.exited(None);
+            session.exited(None, "failed");
             return Err(OpenFailure::Failed(error));
         }
     }
@@ -4488,7 +4520,8 @@ fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generati
         return;
     }
     if *guard(&session.state) != "failed" {
-        session.exited(None);
+        // The agent's own connection ended: nobody asked it to.
+        session.exited(None, "exited");
     }
 }
 

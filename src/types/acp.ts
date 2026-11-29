@@ -194,6 +194,10 @@ export type AcpNotice = {
 
 export type AcpTurnReason = 'end_turn' | 'limit' | 'refusal' | 'cancelled' | 'disconnected' | 'failed' | 'unknown';
 
+/** Why a conversation is no longer live. 'closed' is deliberate (the user closed
+ *  it or the app shut down); only 'exited' and 'failed' are unexpected. */
+export type AcpSessionEndReason = 'closed' | 'exited' | 'failed';
+
 /** The end of one turn and why it ended. */
 export type AcpTurnEnd = {
   id: string;
@@ -700,6 +704,11 @@ export type AcpSessionSnapshot = {
   /** The reason the last turn ended. Empty means no turn has ended yet; 'unknown'
    *  means the agent ended the turn without a reason this host recognizes. */
   lastTurnReason: '' | AcpTurnReason;
+  /** Why the conversation is no longer live: empty while it is; otherwise 'closed'
+   *  (the user closed it or the app shut down), 'exited' (the agent process or
+   *  connection ended on its own) or 'failed' (the host could not finish or rebuild
+   *  a connection). Only the last two are unexpected. */
+  endReason: '' | AcpSessionEndReason;
   seq: number;
   /** What this host publishes and offers for this conversation's target. */
   services: AcpClientServices;

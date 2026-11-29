@@ -105,6 +105,10 @@ export function acpZoomAction(
 export type AppearanceKeys = {
   title: string;
   colors: string;
+  /** The dark and light choices of the colour group: a terminal says "terminal",
+   *  a conversation names only the palette it is choosing. */
+  themeDark: string;
+  themeLight: string;
   fontSize: string;
   fontSizeDown: string;
   fontSizeUp: string;
@@ -120,6 +124,8 @@ export function appearanceKeys(kind: SessionViewKind): AppearanceKeys {
     return {
       title: 'sessions.displaySettingsAcp',
       colors: 'sessions.acpColors',
+      themeDark: 'sessions.acpThemeDark',
+      themeLight: 'sessions.acpThemeLight',
       fontSize: 'sessions.acpFontSize',
       fontSizeDown: 'sessions.acpFontSizeDown',
       fontSizeUp: 'sessions.acpFontSizeUp',
@@ -131,6 +137,8 @@ export function appearanceKeys(kind: SessionViewKind): AppearanceKeys {
   return {
     title: 'sessions.displaySettings',
     colors: 'sessions.terminalColors',
+    themeDark: 'sessions.termThemeDark',
+    themeLight: 'sessions.termThemeLight',
     fontSize: 'sessions.fontSize',
     fontSizeDown: 'sessions.fontSizeDown',
     fontSizeUp: 'sessions.fontSizeUp',
@@ -145,11 +153,11 @@ export function appearanceKeys(kind: SessionViewKind): AppearanceKeys {
 export type AcpNoticeKind = 'turn' | 'waiting' | 'disconnected';
 
 /** The only fields a reminder is decided on: the state, how many requests wait, and
- *  why the last turn ended. */
+ *  why the conversation is no longer live. */
 export type AcpNoticeState = {
   state: string;
   pendingCount: number;
-  lastTurnReason: string;
+  endReason: string;
 };
 
 /**
@@ -159,7 +167,12 @@ export type AcpNoticeState = {
  */
 export function acpNoticeEdge(previous: AcpNoticeState | null, next: AcpNoticeState): AcpNoticeKind | null {
   if (!previous) return null;
-  if (next.lastTurnReason === 'disconnected' && previous.lastTurnReason !== 'disconnected') return 'disconnected';
+  // The host publishes why a conversation ended, so an unexpected end is its own
+  // signal: a turn that already finished, a failed start and a lost transport all
+  // look the same here. A deliberate close stays silent, and the reason is written
+  // once, so repeats never remind again.
+  const unexpected = next.endReason === 'exited' || next.endReason === 'failed';
+  if (unexpected && !previous.endReason) return 'disconnected';
   const waiting = next.state === 'waiting_permission';
   if (waiting && (previous.state !== 'waiting_permission' || next.pendingCount > previous.pendingCount)) return 'waiting';
   const running = previous.state === 'running' || previous.state === 'stopping';

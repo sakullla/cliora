@@ -1299,7 +1299,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const next: AcpNoticeState = {
         state: snapshot?.state ?? summary.state,
         pendingCount: summary.pendingCount,
-        lastTurnReason: snapshot?.lastTurnReason ?? '',
+        endReason: snapshot?.endReason ?? '',
       };
       const entry = acpNoticeRef.current.get(id) ?? null;
       const kind = entry ? acpNoticeEdge(entry.previous, next) : null;

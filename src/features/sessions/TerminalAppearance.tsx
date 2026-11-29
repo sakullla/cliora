@@ -54,8 +54,8 @@ export function TerminalAppearance({ kind, open, theme, fontSize, defaultFontSiz
 
   const themes: { value: TerminalThemePreference; label: string }[] = [
     { value: 'auto', label: t('sessions.termThemeAuto') },
-    { value: 'dark', label: t('sessions.termThemeDark') },
-    { value: 'light', label: t('sessions.termThemeLight') },
+    { value: 'dark', label: t(keys.themeDark) },
+    { value: 'light', label: t(keys.themeLight) },
   ];
   const densities: { value: TerminalDensity; label: string }[] = [
     { value: 'compact', label: t('sessions.lineCompact') },

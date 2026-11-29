@@ -312,6 +312,8 @@ export default {
   terminalColors: 'Terminal colors',
   displaySettingsAcp: 'Conversation appearance',
   acpColors: 'Conversation colors',
+  acpThemeDark: 'Dark',
+  acpThemeLight: 'Light',
   acpFontSize: 'Conversation font size',
   acpFontSizeDown: 'Decrease conversation font size',
   acpFontSizeUp: 'Increase conversation font size',

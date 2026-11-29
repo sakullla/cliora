@@ -28,7 +28,7 @@ function snapshot(overrides = {}) {
       protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false },
       sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [],
     },
-    diagnostics: [], lastTurnReason: '', seq: 1, ...overrides,
+    diagnostics: [], lastTurnReason: '', endReason: '', seq: 1, ...overrides,
   };
 }
 
