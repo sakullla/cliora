@@ -195,6 +195,42 @@ test('in a filtered list the close button is one Shift+Tab from the filter field
   await expect(trigger).toHaveAttribute('data-value', 'opus-5-5');
 });
 
+test('while the filter composes, Enter belongs to the input method: the list stays, nothing is chosen, and the next Enter after the composition chooses once', async ({ page }) => {
+  const { panel, trigger, picker } = await openModelList(page, 'light');
+  const list = panel.getByRole('listbox', { name: '模型', exact: true });
+  const filter = picker.getByRole('combobox', { name: '筛选模型', exact: true });
+
+  // The highlighted row is one the composition must not choose: Opus 4.5, not the current 5.5.
+  await filter.fill('opus');
+  await expect(list.getByRole('option')).toHaveCount(2);
+  await expect(picker.locator('[data-active="true"]')).toContainText('Claude Opus 5.5');
+  await filter.press('ArrowDown');
+  await expect(picker.locator('[data-active="true"]')).toContainText('Claude Opus 4.5');
+
+  // Typing "opus" through an input method: the Enter that confirms the candidate is the
+  // composition's, not the list's. The list stays open, the row stays highlighted, and
+  // no request goes out for the value it would have chosen.
+  await filter.evaluate((node) => node.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' })));
+  await filter.fill('opus');
+  await filter.evaluate((node) => node.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 229, bubbles: true, cancelable: true, isComposing: true })));
+  await expect(list).toBeVisible();
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('[data-active="true"]')).toContainText('Claude Opus 4.5');
+  expect((await testState(page)).configs).toEqual([]);
+  expect((await testState(page)).modes).toEqual([]);
+  await expect(trigger).toHaveAttribute('data-value', 'opus-5-5');
+
+  // The composition ends; the very next Enter is the list's and chooses exactly once.
+  await filter.evaluate((node) => node.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'opus' })));
+  await expect(filter).toBeFocused();
+  await filter.press('Enter');
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'opus-4-5']]);
+  await expect(list).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveAttribute('data-value', 'opus-4-5');
+  expect((await testState(page)).modes).toEqual([]);
+});
+
 test('a list with no room below opens upward at the window edge, inside the window and scrolling inside itself', async ({ page }) => {
   const { panel, trigger, picker } = await openModelList(page, 'light', 'opus-5-5', { width: 1360, height: 600 });
   const list = panel.getByRole('listbox', { name: '模型', exact: true });

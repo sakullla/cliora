@@ -319,6 +319,14 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
   }, [active, state.filter]);
 
   function key(event: ReactKeyboardEvent<HTMLElement>) {
+    // A key pressed while an input method composes belongs to that composition, not to
+    // the list: in the filter field Enter confirms the candidate a person is spelling,
+    // and must neither choose the highlighted option nor close the list. The
+    // composition's own Escape puts the candidate away instead of the list, and its
+    // arrows walk the candidates rather than the options. The same check the input
+    // field makes (see AcpComposer); `keyCode` 229 is the older way the same press
+    // reports itself.
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     // Escape gives the list up from anywhere inside it, its own close button included.
     if (event.key === 'Escape') {
       event.preventDefault();
