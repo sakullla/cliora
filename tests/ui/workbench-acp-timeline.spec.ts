@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import { agentMessage, installAcpMock, openWorkbench, snapshot, toolCall, toolItem } from './acpMock';
+import { agentMessage, installAcpMock, openWorkbench, planItem, snapshot, toolCall, toolItem } from './acpMock';
 
 /**
  * The conversation body (T4): rich replies, tool cards, plan and session bar,
@@ -877,4 +877,43 @@ test('finding a command inside a folded process opens it and highlights the step
   await search.press('Escape');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('a plan with its own id shows once, in the timeline, not twice', async ({ page }) => {
+  const entries = [
+    { content: '读代码', priority: 'high' as const, status: 'completed' as const },
+    { content: '改代码', priority: 'medium' as const, status: 'in_progress' as const },
+  ];
+  const plan = planItem('p1', entries);
+  // v2 keys plans by id: the plan is a timeline entry, and the pinned panel stays
+  // out of the way so the same plan is never drawn twice.
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1',
+    timeline: [userMessage('u1', '按计划改'), plan, agentMessage('m1', '已完成第一步。')] as any,
+    plans: [plan] as any,
+    plan: entries,
+  })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
+  const item = panel.locator('[data-plan-id="p1"]');
+  await expect(item).toHaveCount(1);
+  await expect(item.locator('[data-acp-plan]')).toHaveCount(1);
+  // The pinned panel, a direct child of the body outside the timeline, is gone.
+  await expect(panel.locator('[data-acp-body] > [data-acp-plan]')).toHaveCount(0);
+});
+
+test('a v1 plan keeps the pinned panel and adds no timeline entry', async ({ page }) => {
+  const entries = [{ content: '读代码', priority: 'high' as const, status: 'in_progress' as const }];
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1',
+    timeline: [userMessage('u1', '按计划改'), agentMessage('m1', '第一步。')] as any,
+    plans: [],
+    plan: entries,
+  })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
+  await expect(panel.locator('[data-acp-body] > [data-acp-plan]')).toHaveCount(1);
+  await expect(panel.locator('[data-plan-id]')).toHaveCount(0);
 });

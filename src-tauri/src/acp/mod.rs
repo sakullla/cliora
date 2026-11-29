@@ -124,12 +124,6 @@ pub const AUTH_REQUIRED_CODE: i64 = -32000;
 /// An `authenticate` request may wait for the user to finish a login the agent
 /// opened (a browser, a device code), so it waits at least this long.
 const AUTH_TIMEOUT_FLOOR: Duration = Duration::from_secs(300);
-/// How long a v2 turn waits for the agent's own `state_update` when the
-/// connection has never reported one. v2 settles a turn through that state, not
-/// through the prompt's answer; an agent that never reports one would otherwise
-/// leave the turn open forever, so after this grace the prompt's own result is
-/// used and a diagnostic says so.
-const V2_SETTLE_GRACE: Duration = Duration::from_millis(1_200);
 
 /// A failed protocol request: the agent's error code when it sent one (none
 /// for a timeout or an exit) and a redacted message.
@@ -664,9 +658,6 @@ pub(crate) struct Session {
     /// A session/load is replaying history: chunks without a message id are
     /// distinct history messages, not increments of the latest one.
     replaying: AtomicBool,
-    /// The agent reported at least one foreground state on this connection: a
-    /// v2 agent that does settles its turns through those states alone.
-    state_reported: AtomicBool,
     /// What the agent last said about its foreground turn and the prompt it
     /// belongs to.
     foreground: Mutex<AcpForeground>,
@@ -758,7 +749,6 @@ impl Session {
             initial_prompt: Mutex::new(spec.initial_prompt.clone()),
             yolo_mode: spec.yolo_mode.clone(),
             replaying: AtomicBool::new(false),
-            state_reported: AtomicBool::new(false),
             foreground: Mutex::new(AcpForeground::default()),
             background: Mutex::new(AcpBackground::default()),
             media: Mutex::new(media::Media::default()),
@@ -1582,9 +1572,14 @@ impl Session {
     fn upsert_tool(&self, update: &Value, subagent: Option<&str>) {
         let turn_id = self.current_turn_id();
         let call_id = update.get("toolCallId").and_then(Value::as_str);
-        // Images and audio a tool returns keep their bytes in this conversation's
-        // media records; the call only names them.
-        let mut media = self.record_tool_media(update, call_id);
+        // v2 tool results can address their images and audio by media id, so those
+        // bytes are kept. A v1 result has no such address in the timeline: keeping
+        // its bytes would spend the bounded media budget on something nothing can
+        // ever show again, so v1 keeps the type only, as before.
+        let mut media = match self.version() {
+            WireVersion::V2 => self.record_tool_media(update, call_id),
+            WireVersion::V1 => ToolMedia::default(),
+        };
         let call = match self.version() {
             // v2 tool updates are upserts with three cases: omitted keeps,
             // `null` clears, a value replaces.
@@ -1612,7 +1607,12 @@ impl Session {
     fn append_tool_content(&self, update: &Value, subagent: Option<&str>) {
         let turn_id = self.current_turn_id();
         let call_id = update.get("toolCallId").and_then(Value::as_str);
-        let mut media = self.record_tool_media(update, call_id);
+        // The variant is v2's; a v1 peer that sends it gets the same handling but
+        // no media budget, since a v1 tool result cannot address a record.
+        let mut media = match self.version() {
+            WireVersion::V2 => self.record_tool_media(update, call_id),
+            WireVersion::V1 => ToolMedia::default(),
+        };
         let call = {
             let mut timeline = guard(&self.timeline);
             timeline.append_tool_content(subagent, &turn_id, update, &mut |kind, mime| media.take(kind, mime))
@@ -1681,24 +1681,33 @@ impl Session {
             self.diagnostic("前台状态更新缺少状态，已忽略");
             return;
         };
+        // The closed set of states the host acts on. Anything else is reported as
+        // unknown and settles nothing: a state this host does not understand is
+        // not evidence that the turn ended.
         let state = match state {
             "running" => "running",
             "requires_action" | "requiresAction" => "requires_action",
             "idle" => "idle",
+            "cancelled" | "canceled" => "cancelled",
+            "error" | "failed" => "failed",
             _ => "unknown",
         };
         if let Some(child) = subagent {
             let owner = guard(&self.children).get(child).cloned().flatten();
             let turn_id = self.current_turn_id();
+            // The child's own stop reason belongs to the child's record.
+            let mut patch = json!({ "state": state });
+            if let Some(stop) = stop {
+                patch["stopReason"] = Value::String(timeline::cap(stop, 100).0);
+            }
             let item = {
                 let mut timeline = guard(&self.timeline);
-                let entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &json!({ "state": state }));
+                let entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &patch);
                 AcpTimelineItem::Subagent(entry)
             };
             self.emit_update(AcpUpdate::Item { item });
             return;
         }
-        self.state_reported.store(true, Ordering::SeqCst);
         {
             let mut foreground = guard(&self.foreground);
             foreground.state = state;
@@ -1710,33 +1719,30 @@ impl Session {
         }
         self.apply_background(update);
         self.publish();
-        // A turn that has not been sent (attachments still resolving) is not the
-        // agent's to end: only a prompt on the wire can be settled here.
-        let settled = match state {
-            "idle" | "unknown" => {
-                let reason = if state == "unknown" {
-                    "unknown"
-                } else {
-                    stop_reason(guard(&self.foreground).stop_reason.as_deref())
-                };
-                let open = {
-                    let turn = guard(&self.turn);
-                    turn.as_ref().filter(|turn| turn.phase == TurnPhase::Sent).map(|turn| turn.id.clone())
-                };
-                if let Some(turn_id) = open {
-                    self.finish_turn(&turn_id, reason);
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => false,
+        // Only an explicit terminal state of the agent ends a v2 turn: idle with
+        // its own reason, cancelled, or error. `running`, `requires_action` and
+        // every unknown state leave the turn open, its cards answerable and the
+        // session unable to accept a second prompt — which is the truth: the
+        // agent has not said it is done.
+        let reason = match state {
+            "idle" => Some(stop_reason(guard(&self.foreground).stop_reason.as_deref())),
+            "cancelled" => Some("cancelled"),
+            "failed" => Some("failed"),
+            _ => None,
         };
-        if !settled && state == "idle" {
-            // Nothing to settle: the session's own state may still change (a
-            // card answered meanwhile).
-            self.settle_state();
+        if let Some(reason) = reason {
+            let open = {
+                let turn = guard(&self.turn);
+                turn.as_ref().filter(|turn| turn.phase == TurnPhase::Sent).map(|turn| turn.id.clone())
+            };
+            if let Some(turn_id) = open {
+                self.finish_turn(&turn_id, reason);
+                return;
+            }
         }
+        // Nothing was settled: the session's own state may still change (a card
+        // answered meanwhile, or a stop that is still waiting for its result).
+        self.settle_state();
     }
 
     /// The agent's background list, when it published one. An update that omits
@@ -1791,14 +1797,26 @@ impl Session {
         let turn_id = self.current_turn_id();
         let plan_id = update.get("planId").and_then(Value::as_str).unwrap_or_default();
         match kind {
-            "plan_update" | "plan" => {
+            // A v1 plan has no id: it replaces the one plan of its session, and
+            // the pinned panel is where it shows. It gets no timeline entry, so
+            // the same plan is never drawn twice.
+            "plan" => {
                 let entries = capabilities::parse_plan(update);
-                let markdown = update.get("markdown").and_then(Value::as_str).map(|text| timeline::cap(text, timeline::MAX_MESSAGE_CHARS).0);
-                let item = guard(&self.timeline).upsert_plan(subagent, &turn_id, plan_id, entries.clone(), markdown);
                 if subagent.is_none() {
-                    // The legacy one-plan view reads the newest plan's entries.
                     *guard(&self.plan) = entries.clone();
                     self.emit_update(AcpUpdate::Plan { entries });
+                }
+            }
+            "plan_update" => {
+                let entries = capabilities::parse_plan(update);
+                // An update that omits `markdown` keeps what the plan had; `null`
+                // clears it; a string replaces it.
+                let markdown = patch_text(update, "markdown");
+                let item = guard(&self.timeline).upsert_plan(subagent, &turn_id, plan_id, entries.clone(), markdown);
+                if subagent.is_none() {
+                    // The legacy one-plan field follows the newest plan; the
+                    // event that carries the change is the plan item itself.
+                    *guard(&self.plan) = entries;
                 }
                 self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Plan(item) });
             }
@@ -2270,12 +2288,16 @@ impl Session {
                 }
                 Err(_) => "disconnected",
             };
-            // v2: the prompt's answer confirms insertion only. The turn itself
-            // is settled by the agent's own state_update, so nothing here ends
-            // it. v1 has no such signal, so its prompt result is the settlement.
+            // v2: the prompt's answer confirms insertion only. The turn itself is
+            // settled by the agent's own `state_update` — never by this answer and
+            // never by a timer. Only an explicit terminal signal ends it here: the
+            // agent's own error answer, or the loss of the connection. v1 has no
+            // separate signal, so its prompt result is the settlement.
             if session.version() == WireVersion::V2 {
                 session.finish_insertion(&message_id, &reply);
-                session.await_v2_settlement(&turn_id, reason);
+                if matches!(reason, "failed" | "disconnected") {
+                    session.finish_turn(&turn_id, reason);
+                }
                 return;
             }
             session.finish_turn(&turn_id, reason);
@@ -2318,35 +2340,6 @@ impl Session {
             }
         }
         self.publish();
-    }
-
-    /// Settle a v2 turn from the agent's own foreground states. A connection
-    /// that never reports one keeps the compatibility route: the prompt answer
-    /// is the only settlement there is, so it is used after a short grace
-    /// period instead of leaving the turn open forever.
-    fn await_v2_settlement(&self, turn_id: &str, prompt_reason: &'static str) {
-        if self.state_reported.load(Ordering::SeqCst) {
-            // The agent reports its own states: the turn ends with an idle (or
-            // unknown) state, or with the connection.
-            if matches!(prompt_reason, "disconnected" | "failed") {
-                self.finish_turn(turn_id, prompt_reason);
-            }
-            return;
-        }
-        let deadline = std::time::Instant::now() + V2_SETTLE_GRACE;
-        while std::time::Instant::now() < deadline {
-            if self.state_reported.load(Ordering::SeqCst) {
-                return;
-            }
-            if guard(&self.turn).as_ref().is_none_or(|turn| turn.id != turn_id) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(25));
-        }
-        if guard(&self.turn).as_ref().is_some_and(|turn| turn.id == turn_id) {
-            self.diagnostic("agent 未上报前台状态，轮次按提示词结果结算");
-            self.finish_turn(turn_id, prompt_reason);
-        }
     }
 
     fn finish_turn(&self, turn_id: &str, reason: &'static str) {
@@ -2691,6 +2684,16 @@ impl Session {
 /// own outcome: the turn did end, but claiming it ended normally would tell the
 /// user the agent finished the work when it may have stopped for a reason this
 /// host does not know.
+/// One field of a patch: absent keeps the value, `null` clears it, a string
+/// replaces it. The outer `None` is "not named by this update".
+fn patch_text(update: &Value, key: &str) -> Option<Option<String>> {
+    match update.get(key) {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => Some(value.as_str().map(|text| timeline::cap(text, timeline::MAX_MESSAGE_CHARS).0)),
+    }
+}
+
 fn stop_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("end_turn") => "end_turn",

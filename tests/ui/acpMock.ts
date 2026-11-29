@@ -335,3 +335,8 @@ export async function openWorkbench(page: Page) {
 export function toolItem(callId: string, extra: Record<string, unknown> = {}) {
   return { kind: 'tool' as const, ...toolCall(callId, extra) };
 }
+
+/** One plan as its own timeline entry (v2 keys plans by id). */
+export function planItem(planId: string, entries: Array<{ content: string; priority: 'high' | 'medium' | 'low'; status: 'pending' | 'in_progress' | 'completed' }>, extra: Record<string, unknown> = {}) {
+  return { kind: 'plan' as const, id: `plan:${planId}`, planId, entries, markdown: null, turnId: 'turn-1', subagent: null, ...extra };
+}

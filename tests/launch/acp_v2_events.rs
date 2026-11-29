@@ -93,7 +93,86 @@ fn kinds(snapshot: &AcpSessionSnapshot) -> Vec<String> {
 }
 
 #[test]
-fn a_v2_prompt_only_confirms_insertion_and_the_foreground_settles_apart() {
+fn a_v2_prompt_answer_alone_never_settles_the_turn() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (replied_tx, replied_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let (answer_tx, answer_rx) = std::sync::mpsc::channel::<Value>();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-1");
+        let prompt = agent.next_line();
+        assert_eq!(prompt["method"], "session/prompt");
+        // A card of this turn is open while the prompt is answered: it stays
+        // answerable until the agent says the turn ended.
+        agent.send(json!({
+            "jsonrpc": "2.0", "id": 51, "method": "session/request_permission",
+            "params": {
+                "sessionId": "v2-1",
+                "toolCall": { "toolCallId": "c1", "title": "运行测试", "kind": "execute" },
+                "options": [{ "optionId": "allow-once", "name": "允许一次", "kind": "allow_once" }],
+            },
+        }));
+        // The answer confirms insertion only: nothing about the turn.
+        reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+        let _ = replied_tx.send(());
+        // The card's answer comes whenever the person gives it.
+        let answer = agent.next_line();
+        let _ = answer_tx.send(answer["result"].clone());
+        let _ = go_rx.recv_timeout(Duration::from_secs(30));
+        // The agent's own states, long after the answer: running, then idle.
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "running" }));
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt_with(&snapshot.id, "跑测试", &[], None).unwrap();
+    replied_rx.recv_timeout(Duration::from_secs(10)).expect("agent 已确认插入");
+
+    // The prompt answer settles nothing. Six samples over more than the old
+    // 1.2 s window — a deliberate "nothing happens" wait, because the failure this
+    // guards against was a timer that settled the turn — must all find the same
+    // open turn: no turn end, the card answerable, no second submission allowed.
+    for sample in 0..6 {
+        std::thread::sleep(Duration::from_millis(300));
+        let current = snapshot_of(&snapshot.id);
+        assert_eq!(current.foreground.insertion.state, "confirmed", "第 {sample} 次采样：插入已确认");
+        assert_eq!(current.foreground.insertion.message_id.as_deref(), Some("u-1"));
+        assert!(
+            current.timeline.iter().all(|item| !matches!(item, AcpTimelineItem::Turn(_))),
+            "第 {sample} 次采样：没有 state_update 就不能生成轮次结束：{:?}",
+            kinds(&current)
+        );
+        assert_ne!(current.state, "ready", "第 {sample} 次采样：不能回到可再提交");
+        assert_eq!(current.pending.len(), 1, "第 {sample} 次采样：挂起卡仍可答");
+        assert_eq!(current.foreground.state, "unknown", "没有前台状态时前台仍是未知");
+        let refused = prompt_with(&snapshot.id, "再发一次", &[], None).unwrap_err();
+        assert!(refused.contains("轮次"), "第 {sample} 次采样：不能重复提交（{refused}）");
+    }
+
+    // The card that was open all along is still answerable.
+    let request = snapshot_of(&snapshot.id).pending[0].clone();
+    respond_permission(&snapshot.id, &request, Some("allow-once")).expect("挂起卡仍可作答");
+    let answer = answer_rx.recv_timeout(Duration::from_secs(10)).expect("卡已应答");
+    // The original option id travels back to the agent, in whichever outcome
+    // envelope this version uses (the v2 envelope itself is T3's subject).
+    let sent = answer.to_string();
+    assert!(sent.contains("selected") && sent.contains("allow-once"), "按原选项编号回传：{sent}");
+
+    // Only the agent's own idle settles the turn.
+    go_tx.send(()).unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let idle = snapshot_of(&snapshot.id);
+    assert_eq!(idle.foreground.state, "idle");
+    assert_eq!(idle.last_turn_reason, "end_turn");
+    assert!(idle.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Turn(turn) if turn.reason == "end_turn")));
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn the_first_state_update_after_the_answer_keeps_the_turn_open_until_idle() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
@@ -106,6 +185,8 @@ fn a_v2_prompt_only_confirms_insertion_and_the_foreground_settles_apart() {
         // The agent confirms the insertion under its own message id and says
         // nothing about the turn.
         reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+        // The first state arrives right after the answer, as a real v2 agent
+        // does: it says "running", which settles nothing.
         update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "running" }));
         chunk(&agent, "v2-1", "agent_message_chunk", "a-1", "先跑测试");
         // A background job the agent started, listed while the foreground runs.
@@ -271,6 +352,57 @@ fn a_v2_turn_ends_on_the_agents_idle_state_not_on_the_prompt_answer() {
 }
 
 #[test]
+fn an_unknown_state_settles_nothing() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-1");
+        let prompt = agent.next_line();
+        reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+        // States this host does not define: they are reported as unknown and end
+        // nothing — the turn stays open until the agent says something the host
+        // understands.
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "paused" }));
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "waiting_for_human" }));
+        let _ = held_tx.send(());
+        let _ = go_rx.recv_timeout(Duration::from_secs(10));
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt_with(&snapshot.id, "跑", &[], None).unwrap();
+    held_rx.recv_timeout(Duration::from_secs(10)).expect("agent 已报告两个未知状态");
+
+    // Give the reader time to apply both, then check they settled nothing.
+    let unknown = wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            (current.foreground.state == "unknown" && current.foreground.insertion.state == "confirmed")
+                .then_some(current)
+        },
+        "未知状态的前台",
+    );
+    assert_eq!(unknown.foreground.state, "unknown");
+    assert!(
+        unknown.timeline.iter().all(|item| !matches!(item, AcpTimelineItem::Turn(_))),
+        "未知状态不能结束轮次：{:?}",
+        kinds(&unknown)
+    );
+    assert_ne!(unknown.state, "ready", "未知状态不能回到可再提交");
+    assert!(prompt_with(&snapshot.id, "再来", &[], None).is_err(), "未知状态不能重复提交");
+
+    go_tx.send(()).unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let idle = snapshot_of(&snapshot.id);
+    assert_eq!(idle.foreground.state, "idle");
+    assert_eq!(idle.last_turn_reason, "end_turn");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn a_disconnect_before_the_confirmation_leaves_the_result_unknown() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
@@ -285,7 +417,16 @@ fn a_disconnect_before_the_confirmation_leaves_the_result_unknown() {
     let current = snapshot_of(&snapshot.id);
     assert_eq!(current.foreground.insertion.state, "unknown", "断线不能标成已插入");
     assert_eq!(current.last_turn_reason, "disconnected");
-    assert!(current.foreground.state != "idle");
+    assert_ne!(current.foreground.state, "idle", "断线不是空闲");
+    let ends: Vec<&str> = current
+        .timeline
+        .iter()
+        .filter_map(|item| match item {
+            AcpTimelineItem::Turn(turn) => Some(turn.reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ends, vec!["disconnected"], "只有断线带来的结束，且理由明确：{:?}", kinds(&current));
     // Nothing was sent twice: the turn is over and no prompt was re-issued.
     assert!(prompt_with(&snapshot.id, "再看一次", &[], None).is_err(), "连接已断，不能自动重发");
     worker.join().unwrap();
@@ -638,7 +779,7 @@ fn a_child_session_patches_its_own_fields_and_never_moves() {
     assert_eq!(child.description.as_deref(), Some("只读排查"));
     assert_eq!(child.state.as_deref(), Some("running"));
     assert_eq!(child.cwd.as_deref(), Some("/work/tests"));
-    assert_eq!(child.additional_directories, Some(Vec::new()), "null 清空附加目录");
+    assert_eq!(child.additional_directories, Some(Vec::new()), "null 清空附加目录：{child:?}");
     assert_eq!(child.capabilities, vec!["cancel".to_owned()]);
     assert_eq!(child.plan.len(), 1, "子会话的计划归子会话");
     assert_eq!(child.usage.as_ref().map(|usage| usage.used), Some(120));
@@ -919,6 +1060,165 @@ fn a_replayed_session_keeps_the_restore_notice_once() {
         .count();
     assert_eq!(restored, 1, "恢复提示只出现一次：{:?}", kinds(&current));
     assert_eq!(current.resume, "resumed");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+/// The pinned v2 event fixture, read at compile time: the frames the tests below
+/// drive the host with are the frames the fixture documents, so a wire change is
+/// a deliberate fixture change and a test change.
+const V2_EVENTS: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../tests/fixtures/acp/v2-events.json"));
+
+fn fixture() -> Value {
+    serde_json::from_str(V2_EVENTS).expect("v2-events.json 是合法 JSON")
+}
+
+/// One `sessionUpdate` from the fixture, addressed to the given session.
+fn fixture_update(agent: &Agent, session: &str, path: &[&str]) {
+    let mut value = fixture();
+    for key in path {
+        value = value.get(*key).cloned().unwrap_or(Value::Null);
+    }
+    assert!(value.is_object(), "夹具缺少 {}", path.join("."));
+    update(agent, session, value);
+}
+
+#[test]
+fn the_pinned_v2_event_fixture_is_what_the_host_accepts() {
+    // Every section the fixture documents is used here, so none of it can drift
+    // away from what the host reads.
+    let document = fixture();
+    for section in [
+        "state_update",
+        "promptResult",
+        "toolCallUpdate",
+        "toolCallContentChunk",
+        "diffChanges",
+        "plans",
+        "notice",
+        "compaction",
+        "terminal",
+        "subagent",
+        "sessionMessage",
+        "replayComplete",
+    ] {
+        assert!(document.get(section).is_some(), "夹具缺少 {section}");
+    }
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-1");
+        let prompt = agent.next_line();
+        let mut result = fixture();
+        result = std::mem::take(&mut result["promptResult"]["inserted"]);
+        reply(&agent, &prompt, result);
+        fixture_update(&agent, "v2-1", &["state_update", "withBackground"]);
+        // A tool created by an update, patched, extended by a chunk, then cleared.
+        fixture_update(&agent, "v2-1", &["toolCallUpdate", "creates"]);
+        fixture_update(&agent, "v2-1", &["toolCallUpdate", "patches"]);
+        fixture_update(&agent, "v2-1", &["toolCallContentChunk"]);
+        fixture_update(&agent, "v2-1", &["toolCallUpdate", "clears"]);
+        // Every diff kind the fixture documents.
+        let mut diffs = fixture();
+        let list = std::mem::take(&mut diffs["diffChanges"]);
+        update(
+            &agent,
+            "v2-1",
+            json!({ "sessionUpdate": "tool_call_update", "toolCallId": "c9", "title": "改文件", "kind": "edit",
+                "content": list.as_object().map(|map| map.values().cloned().collect::<Vec<_>>()).unwrap_or_default() }),
+        );
+        // The plan is first written with Markdown, then updated without it: the
+        // Markdown is kept (an omitted field is unchanged), the entries replaced.
+        fixture_update(&agent, "v2-1", &["plans", "updateWithMarkdown"]);
+        fixture_update(&agent, "v2-1", &["plans", "update"]);
+        fixture_update(&agent, "v2-1", &["plans", "removed"]);
+        fixture_update(&agent, "v2-1", &["notice"]);
+        fixture_update(&agent, "v2-1", &["compaction", "update"]);
+        fixture_update(&agent, "v2-1", &["compaction", "summaryChunk"]);
+        fixture_update(&agent, "v2-1", &["compaction", "failed"]);
+        fixture_update(&agent, "v2-1", &["terminal", "update"]);
+        fixture_update(&agent, "v2-1", &["terminal", "outputChunkBytes"]);
+        fixture_update(&agent, "v2-1", &["terminal", "exit"]);
+        fixture_update(&agent, "v2-1", &["subagent", "first"]);
+        // A patch and a usage report arrive through the conversation that owns the
+        // child; a child naming itself as a child is refused (see the subagent
+        // test), so this is how a real parent reports one.
+        fixture_update(&agent, "v2-1", &["subagent", "patch"]);
+        fixture_update(&agent, "v2-1", &["subagent", "usage"]);
+        fixture_update(&agent, "v2-1", &["sessionMessage"]);
+        fixture_update(&agent, "v2-1", &["state_update", "explicitlyEmptyBackground"]);
+        fixture_update(&agent, "v2-1", &["state_update", "foregroundWithReason"]);
+        fixture_update(&agent, "v2-1", &["replayComplete"]);
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt_with(&snapshot.id, "按夹具走一遍", &[], None).unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let current = snapshot_of(&snapshot.id);
+
+    // The prompt answer confirmed insertion, and the idle state settled it.
+    assert_eq!(current.foreground.insertion.state, "confirmed");
+    assert_eq!(current.foreground.state, "idle");
+    assert_eq!(current.last_turn_reason, "end_turn");
+    assert!(current.background.known && current.background.items.is_empty(), "夹具的显式空列表");
+    // The tool call from the fixture: created by an update, patched, chunked, then
+    // cleared by `null`.
+    let call = tools(&current).into_iter().find(|call| call.call_id == "call-1").unwrap();
+    assert_eq!(call.title, "运行集成测试");
+    assert!(call.content.is_empty(), "null 清空内容");
+    assert!(call.locations.is_empty(), "null 清空位置");
+    // Every documented diff kind is told apart.
+    let kinds_seen: Vec<&str> = tools(&current)
+        .into_iter()
+        .find(|call| call.call_id == "c9")
+        .unwrap()
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            AcpToolContent::Diff { change, .. } => Some(*change),
+            _ => None,
+        })
+        .collect();
+    assert!(kinds_seen.contains(&"add") && kinds_seen.contains(&"delete") && kinds_seen.contains(&"binary"), "{kinds_seen:?}");
+    // One plan stays (p2 was removed) and keeps its first place.
+    assert_eq!(current.plans.len(), 1);
+    assert_eq!(current.plans[0].plan_id, "p1");
+    assert_eq!(current.plans[0].entries.len(), 1, "后一条更新替换条目");
+    assert_eq!(current.plans[0].entries[0].content, "读代码");
+    assert_eq!(current.plans[0].markdown.as_deref(), Some("- [x] 读代码"), "省略 markdown 的更新保留它");
+    // The compaction merged its chunks and ended failed; the notice keeps its source.
+    let compaction = current
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            AcpTimelineItem::Compaction(compaction) => Some(compaction),
+            _ => None,
+        })
+        .expect("压缩条目");
+    assert_eq!(compaction.status, "failed");
+    assert_eq!(compaction.summary, "要点一");
+    assert!(current.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Notice(notice) if notice.source == "agent" && notice.code == "rate_limited")));
+    // The display terminal decoded its byte chunk and its exit.
+    let terminal = current.terminals.iter().find(|terminal| terminal.terminal_id == "term-9").expect("展示终端");
+    assert_eq!(terminal.output, "终");
+    assert_eq!(terminal.exit_status.as_ref().and_then(|exit| exit.exit_code), Some(0));
+    // The child session patch kept its stop reason out of this conversation.
+    let child = current
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            AcpTimelineItem::Subagent(child) if child.session_id == "child-1" => Some(child),
+            _ => None,
+        })
+        .expect("子会话");
+    assert_eq!(child.additional_directories, Some(Vec::new()), "null 清空附加目录：{child:?}");
+    assert_eq!(child.title.as_deref(), Some("排查失败用例"), "未被 patch 的标题保留");
+    // The session message kept both ends.
+    let relayed = messages(&current).into_iter().find(|message| message.role == "session").expect("会话间消息");
+    assert_eq!(relayed.sender.as_deref(), Some("child-1"));
+    assert_eq!(relayed.recipient.as_deref(), Some("session-1"));
+    // A replay end that arrives outside a replay changes nothing.
+    assert_eq!(current.foreground.state, "idle");
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }

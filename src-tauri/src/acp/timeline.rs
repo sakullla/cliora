@@ -1121,22 +1121,28 @@ impl Timeline {
     /// `planId` inside its session; the first appearance fixes its place, and a
     /// later update replaces its entries there. An empty entry list keeps the
     /// item (an empty plan is a plan that says nothing), a removal takes it away.
+    /// `markdown` is a patch: not named keeps what the plan had, `Some(None)`
+    /// clears it, `Some(Some(text))` replaces it.
     pub fn upsert_plan(
         &mut self,
         subagent: Option<&str>,
         turn_id: &str,
         plan_id: &str,
         entries: Vec<AcpPlanEntry>,
-        markdown: Option<String>,
+        markdown: Option<Option<String>>,
     ) -> AcpPlanItem {
         let id = plan_item_id(subagent, plan_id);
         let item = match self.get(&id) {
-            Some(AcpTimelineItem::Plan(existing)) => AcpPlanItem { entries, markdown, ..existing.clone() },
+            Some(AcpTimelineItem::Plan(existing)) => AcpPlanItem {
+                entries,
+                markdown: markdown.unwrap_or_else(|| existing.markdown.clone()),
+                ..existing.clone()
+            },
             _ => AcpPlanItem {
                 id,
                 plan_id: cap(plan_id, 200).0,
                 entries,
-                markdown,
+                markdown: markdown.flatten(),
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
             },
@@ -1256,17 +1262,20 @@ impl Timeline {
                 entry.stop_reason = None;
             }
             Patch::Value(value) => {
-                // v1 and the newest v2 both write a string; an object keeps the
+                // v1 and the newest v2 both write a string; a state_update may
+                // also carry the stop reason beside it, and an object keeps the
                 // older shape working.
                 let (state, stop) = match value {
-                    Value::String(text) => (Some(text.as_str()), None),
+                    Value::String(text) => (Some(text.as_str()), update.get("stopReason").and_then(Value::as_str)),
                     other => (
                         other.get("state").and_then(Value::as_str),
                         other.get("stopReason").and_then(Value::as_str),
                     ),
                 };
                 entry.state = state.map(|state| cap(state, 100).0);
-                entry.stop_reason = stop.map(|stop| cap(stop, 100).0);
+                if stop.is_some() || value.is_string() {
+                    entry.stop_reason = stop.map(|stop| cap(stop, 100).0);
+                }
             }
         }
         match patch(update, "cwd") {

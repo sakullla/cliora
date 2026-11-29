@@ -20,6 +20,15 @@ fn refuse(agent: &Agent, frame: &Value, code: i64, message: &str, data: Value) {
     agent.send(json!({ "jsonrpc": "2.0", "id": frame["id"], "error": { "code": code, "message": message, "data": data } }));
 }
 
+/// One `session/update` notification for the given session.
+fn update(agent: &Agent, session: &str, update: Value) {
+    agent.send(json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": { "sessionId": session, "update": update },
+    }));
+}
+
 /// Every v2 capability the session environment can be gated on.
 fn full_v2_capabilities() -> Value {
     json!({
@@ -131,12 +140,16 @@ fn an_auto_launch_speaks_v2_and_sends_only_declared_environment_parts() {
         );
         let prompt = agent.next_line();
         assert_eq!(prompt["method"], "session/prompt");
-        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        // v2: the answer confirms insertion; the turn ends with the agent's own
+        // idle state (R4).
+        reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
         let prompt = agent.next_line();
         assert_eq!(prompt["method"], "session/prompt");
         let cancel = agent.next_line();
         assert_eq!(cancel["method"], "session/cancel");
-        reply(&agent, &prompt, json!({ "stopReason": "cancelled" }));
+        reply(&agent, &prompt, json!({ "messageId": "u-2" }));
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "cancelled", "stopReason": "cancelled" }));
         let close = agent.next_line();
         assert_eq!(close["method"], "session/close");
         agent.stay_connected();
@@ -564,7 +577,9 @@ fn an_unknown_extension_keeps_the_connection_and_an_unknown_capability_stays_una
                 "content": { "type": "text", "text": "继续" },
             } },
         }));
-        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+        // The agent's own idle state settles the turn (R4): the answer alone does not.
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
         let _close = agent.next_line();
         agent.stay_connected();
     });
