@@ -1,0 +1,681 @@
+//! End-to-end tests driving the real `cliora-remote-agent --stdio` server and
+//! full-duplex multiplexed binary frame protocol over live pipes.
+
+use std::collections::HashMap;
+use std::fs;
+use std::io::{BufReader, BufWriter, Read, Write};
+use std::net::{Shutdown, TcpListener, TcpStream};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use flate2::read::GzDecoder;
+use rusqlite::Connection;
+
+use crate::cli_ops::ExecOwnedResult;
+use crate::fs_ops::{BundleReadResult, ListDirsResult, ReadFileResult};
+use crate::history::{HistoryExportResult, HistoryPresenceResult};
+use crate::paths::HostEnv;
+use crate::protocol::{
+    decode_rpc_payload, read_frame, write_frame, Frame, FrameKind, HelloMessage, RpcError,
+    WelcomeMessage, PROTOCOL_VERSION,
+};
+use crate::server::{run_stream, ServerConfig};
+use crate::sys::SysProbeResult;
+use crate::tx::{digest_hex, TxCommitResult, TxInspectResult, TxListResult};
+use crate::upload::{RecycleResult, UploadBatchResult};
+
+struct AgentClient {
+    server_thread: JoinHandle<std::io::Result<()>>,
+    writer: Option<BufWriter<TcpStream>>,
+    reader: BufReader<TcpStream>,
+    next_id: u64,
+}
+
+impl AgentClient {
+    fn spawn(home: &std::path::Path) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().unwrap();
+        let env = HostEnv::with_home(home.to_path_buf());
+        let server_thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept()?;
+            let reader_side = stream.try_clone()?;
+            run_stream(env, ServerConfig::default(), reader_side, stream)
+        });
+        let client_stream = TcpStream::connect(addr).expect("connect loopback");
+        let client_read = client_stream.try_clone().unwrap();
+        Self {
+            server_thread,
+            writer: Some(BufWriter::new(client_stream)),
+            reader: BufReader::new(client_read),
+            next_id: 1,
+        }
+    }
+
+    fn send(&mut self, frame: &Frame) {
+        let writer = self.writer.as_mut().expect("writer still open");
+        write_frame(writer, frame).unwrap();
+        writer.flush().unwrap();
+    }
+
+    fn recv(&mut self) -> Option<Frame> {
+        read_frame(&mut self.reader).unwrap()
+    }
+
+    fn handshake(&mut self) -> WelcomeMessage {
+        let hello = Frame::json(
+            FrameKind::Hello,
+            0,
+            &HelloMessage {
+                protocol: PROTOCOL_VERSION,
+                client_version: Some("test-client".into()),
+            },
+        )
+        .unwrap();
+        self.send(&hello);
+        let frame = self.recv().expect("WELCOME frame");
+        assert_eq!(frame.kind, FrameKind::Welcome);
+        serde_json::from_slice(&frame.payload).unwrap()
+    }
+
+    fn send_req(&mut self, method: &str, params: serde_json::Value, binary: &[u8]) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let frame = Frame::rpc_req(id, method, &params, binary).unwrap();
+        self.send(&frame);
+        id
+    }
+
+    fn call(
+        &mut self,
+        method: &str,
+        params: serde_json::Value,
+        binary: &[u8],
+    ) -> Result<(serde_json::Value, Vec<u8>), RpcError> {
+        let id = self.send_req(method, params, binary);
+        let frame = self.recv().expect("response frame");
+        assert_eq!(frame.req_id, id);
+        match frame.kind {
+            FrameKind::Res => {
+                let (meta_bytes, bin) = decode_rpc_payload(&frame.payload).unwrap();
+                let meta = serde_json::from_slice(meta_bytes).unwrap();
+                Ok((meta, bin.to_vec()))
+            }
+            FrameKind::Err => Err(serde_json::from_slice(&frame.payload).unwrap()),
+            other => panic!("unexpected frame kind: {other:?}"),
+        }
+    }
+
+    fn close_and_wait(mut self) -> bool {
+        if let Some(mut writer) = self.writer.take() {
+            let _ = writer.flush();
+            if let Ok(stream) = writer.into_inner() {
+                let _ = stream.shutdown(Shutdown::Write);
+            }
+        }
+        self.server_thread.join().unwrap().is_ok()
+    }
+}
+
+#[test]
+fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
+    let home = tempfile::tempdir().unwrap();
+    let mut client = AgentClient::spawn(home.path());
+    let welcome = client.handshake();
+    assert_eq!(welcome.protocol, PROTOCOL_VERSION);
+    assert_eq!(welcome.home, home.path().to_string_lossy());
+
+    // Heartbeat PING/PONG
+    client.send(&Frame::new(FrameKind::Ping, 999, b"hb-1".to_vec()));
+    let pong = client.recv().unwrap();
+    assert_eq!(pong.kind, FrameKind::Pong);
+    assert_eq!(pong.req_id, 999);
+    assert_eq!(pong.payload, b"hb-1");
+
+    // Launch a long-running read (sleep 10) AND a medium read (sleep 0.25) AND a fast read concurrently.
+    let cancel_id = client.send_req(
+        "cli.exec_owned",
+        serde_json::json!({ "shellCommand": "sleep 10", "timeoutMs": 15000 }),
+        &[],
+    );
+    let survive_id = client.send_req(
+        "cli.exec_owned",
+        serde_json::json!({ "shellCommand": "sleep 0.2 && printf survived", "timeoutMs": 5000 }),
+        &[],
+    );
+    let fast_id = client.send_req("sys.probe", serde_json::json!({}), &[]);
+
+    // Immediately cancel only `cancel_id`
+    client.send(&Frame::new(FrameKind::Cancel, cancel_id, Vec::new()));
+
+    let start = Instant::now();
+    let mut responses: HashMap<u64, Frame> = HashMap::new();
+    let mut order = Vec::new();
+    while responses.len() < 3 {
+        let frame = client.recv().expect("frame");
+        order.push(frame.req_id);
+        responses.insert(frame.req_id, frame);
+    }
+    let elapsed = start.elapsed();
+
+    // Must complete far sooner than 10s (cancellation worked!)
+    assert!(elapsed < Duration::from_secs(3), "elapsed={elapsed:?}");
+    // Fast request must beat the 200ms sleep request (out-of-order multiplexing!)
+    assert_eq!(order[0], fast_id, "order={order:?}");
+
+    let cancelled_frame = &responses[&cancel_id];
+    assert_eq!(cancelled_frame.kind, FrameKind::Err);
+    let err: RpcError = serde_json::from_slice(&cancelled_frame.payload).unwrap();
+    assert_eq!(err.code, "cancelled");
+
+    let survived_frame = &responses[&survive_id];
+    assert_eq!(survived_frame.kind, FrameKind::Res);
+    let (meta_bytes, _) = decode_rpc_payload(&survived_frame.payload).unwrap();
+    let exec_res: ExecOwnedResult = serde_json::from_slice(meta_bytes).unwrap();
+    assert_eq!(exec_res.exit_code, 0);
+    assert_eq!(exec_res.stdout, "survived");
+
+    let probe_frame = &responses[&fast_id];
+    assert_eq!(probe_frame.kind, FrameKind::Res);
+    let (probe_bytes, _) = decode_rpc_payload(&probe_frame.payload).unwrap();
+    let probe: SysProbeResult = serde_json::from_slice(probe_bytes).unwrap();
+    assert_eq!(probe.protocol, PROTOCOL_VERSION);
+
+    // Graceful EOF shutdown
+    assert!(client.close_and_wait(), "agent server did not exit cleanly");
+}
+
+#[test]
+fn stdio_protocol_mismatch_returns_err_and_exits_cleanly() {
+    let home = tempfile::tempdir().unwrap();
+    let mut client = AgentClient::spawn(home.path());
+    let bad_hello = Frame::json(
+        FrameKind::Hello,
+        0,
+        &HelloMessage {
+            protocol: 99,
+            client_version: None,
+        },
+    )
+    .unwrap();
+    client.send(&bad_hello);
+    let resp = client.recv().unwrap();
+    assert_eq!(resp.kind, FrameKind::Err);
+    let err: RpcError = serde_json::from_slice(&resp.payload).unwrap();
+    assert_eq!(err.code, "protocol_mismatch");
+    assert!(client.close_and_wait());
+}
+
+#[test]
+fn stdio_fs_tx_bundle_and_consistent_barrier() {
+    let home = tempfile::tempdir().unwrap();
+    fs::create_dir_all(home.path().join("workspace/alpha")).unwrap();
+    fs::create_dir_all(home.path().join("workspace/beta")).unwrap();
+    fs::create_dir_all(home.path().join(".codex/skills/my-skill")).unwrap();
+    fs::write(
+        home.path().join(".codex/skills/my-skill/SKILL.md"),
+        "---\nname: my-skill\n---\nHello skill\n",
+    )
+    .unwrap();
+    fs::create_dir_all(home.path().join(".claude/agents")).unwrap();
+    fs::write(home.path().join(".claude/agents/reviewer.md"), "# Reviewer\n").unwrap();
+
+    let mut client = AgentClient::spawn(home.path());
+    client.handshake();
+
+    // fs.list_dirs with truncation
+    let (meta, _) = client
+        .call(
+            "fs.list_dirs",
+            serde_json::json!({ "parent": "$HOME/workspace", "limit": 1 }),
+            &[],
+        )
+        .unwrap();
+    let listed: ListDirsResult = serde_json::from_value(meta).unwrap();
+    assert_eq!(listed.items.len(), 1);
+    assert!(listed.truncated);
+
+    // fs.create_dir direct child succeeds; missing parent fails with directory_missing
+    client
+        .call(
+            "fs.create_dir",
+            serde_json::json!({ "path": "$HOME/workspace/gamma" }),
+            &[],
+        )
+        .unwrap();
+    assert!(home.path().join("workspace/gamma").is_dir());
+    let missing_parent = client
+        .call(
+            "fs.create_dir",
+            serde_json::json!({ "path": "$HOME/workspace/nope/child" }),
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(missing_parent.code, "directory_missing");
+
+    // tx.commit with raw binary payload (including non-UTF8 bytes, zero Base64!)
+    let raw_bin: Vec<u8> = (0u8..=255u8).collect();
+    let json_doc = br#"{"hello":"world"}"#;
+    let mut tx_body = Vec::new();
+    tx_body.extend_from_slice(&raw_bin);
+    tx_body.extend_from_slice(json_doc);
+    let (commit_meta, _) = client
+        .call(
+            "tx.commit",
+            serde_json::json!({
+                "targetId": "t-1",
+                "targetRevision": 3,
+                "identity": "u@h:22",
+                "items": [
+                    {
+                        "path": "$HOME/.cliora/bin.dat",
+                        "expectedBefore": "missing",
+                        "remove": false,
+                        "byteOffset": 0,
+                        "byteLen": raw_bin.len()
+                    },
+                    {
+                        "path": "$HOME/.cliora/library.json",
+                        "expectedBefore": "missing",
+                        "remove": false,
+                        "byteOffset": raw_bin.len(),
+                        "byteLen": json_doc.len()
+                    }
+                ]
+            }),
+            &tx_body,
+        )
+        .unwrap();
+    let committed: TxCommitResult = serde_json::from_value(commit_meta).unwrap();
+    assert_eq!(committed.receipt.outcome, "committed");
+
+    // fs.read_file returns exact raw binary payload without Base64
+    let (read_meta, read_bin) = client
+        .call(
+            "fs.read_file",
+            serde_json::json!({ "path": "$HOME/.cliora/bin.dat" }),
+            &[],
+        )
+        .unwrap();
+    let read_res: ReadFileResult = serde_json::from_value(read_meta).unwrap();
+    assert!(!read_res.missing);
+    assert_eq!(read_res.size, 256);
+    assert_eq!(read_res.sha256, digest_hex(&raw_bin));
+    assert_eq!(read_bin, raw_bin);
+
+    // fs.bundle_read reads files + skill_md scan + glob_ext scan in ONE RPC
+    let (bundle_meta, bundle_bin) = client
+        .call(
+            "fs.bundle_read",
+            serde_json::json!({
+                "consistent": true,
+                "files": [
+                    { "key": "lib", "path": "$HOME/.cliora/library.json", "rejectSymlink": true, "checkAncestors": true },
+                    { "key": "absent", "path": "$HOME/.cliora/missing.json" }
+                ],
+                "scans": [
+                    { "key": "skills", "root": "$HOME/.codex/skills", "mode": "skill_md" },
+                    { "key": "agents", "root": "$HOME/.claude/agents", "mode": "glob_ext", "extension": "md" }
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+    let bundle: BundleReadResult = serde_json::from_value(bundle_meta).unwrap();
+    assert_eq!(bundle.files[0].status, "ok");
+    assert_eq!(
+        &bundle_bin[bundle.files[0].byte_offset..bundle.files[0].byte_offset + bundle.files[0].byte_len],
+        json_doc
+    );
+    assert_eq!(bundle.files[1].status, "missing");
+    assert_eq!(bundle.scans[0].entries.len(), 1);
+    assert_eq!(bundle.scans[0].entries[0].path, "$HOME/.codex/skills/my-skill/SKILL.md");
+    assert_eq!(bundle.scans[1].entries.len(), 1);
+
+    // tx.list_receipts and tx.inspect rollback restores both files back to missing
+    let (list_meta, _) = client
+        .call("tx.list_receipts", serde_json::json!({ "targetId": "t-1" }), &[])
+        .unwrap();
+    let listed_tx: TxListResult = serde_json::from_value(list_meta).unwrap();
+    assert_eq!(listed_tx.receipts.len(), 1);
+
+    let (inspect_meta, _) = client
+        .call(
+            "tx.inspect",
+            serde_json::json!({
+                "id": committed.receipt.id,
+                "targetId": "t-1",
+                "targetRevision": 3,
+                "identity": "u@h:22",
+                "rollback": true
+            }),
+            &[],
+        )
+        .unwrap();
+    let inspected: TxInspectResult = serde_json::from_value(inspect_meta).unwrap();
+    assert_eq!(inspected.receipt.outcome, "rolled_back");
+    assert!(!home.path().join(".cliora/bin.dat").exists());
+    assert!(!home.path().join(".cliora/library.json").exists());
+
+    assert!(client.close_and_wait());
+}
+
+#[test]
+fn stdio_upload_non_overwriting_claim_exhaustion_and_recycle() {
+    let home = tempfile::tempdir().unwrap();
+    let project = home.path().join("proj");
+    fs::create_dir_all(&project).unwrap();
+    let project_str = project.to_string_lossy().into_owned();
+
+    let mut client = AgentClient::spawn(home.path());
+    client.handshake();
+
+    // Put two colliding files with the same name -> claim produces `doc.txt` and `doc-1.txt`
+    let mut body = Vec::new();
+    body.extend_from_slice(b"first");
+    body.extend_from_slice(b"second");
+    let (meta, _) = client
+        .call(
+            "upload.put_batch",
+            serde_json::json!({
+                "projectPath": project_str,
+                "files": [
+                    { "fileName": "doc.txt", "byteOffset": 0, "byteLen": 5 },
+                    { "fileName": "doc.txt", "byteOffset": 5, "byteLen": 6 }
+                ]
+            }),
+            &body,
+        )
+        .unwrap();
+    let batch: UploadBatchResult = serde_json::from_value(meta).unwrap();
+    assert_eq!(batch.landed.len(), 2);
+    assert!(batch.landed[0].remote_path.ends_with("/.cliora/uploads/doc.txt"));
+    assert!(batch.landed[1].remote_path.ends_with("/.cliora/uploads/doc-1.txt"));
+    assert_eq!(fs::read(&batch.landed[0].remote_path).unwrap(), b"first");
+    assert_eq!(fs::read(&batch.landed[1].remote_path).unwrap(), b"second");
+
+    // Streaming write_chunk + claim_batch works for large/chunked uploads
+    client
+        .call(
+            "upload.write_chunk",
+            serde_json::json!({
+                "projectPath": project_str,
+                "tempName": ".cliora-upload-chunktest01",
+                "offset": 0,
+                "truncate": true
+            }),
+            b"hello ",
+        )
+        .unwrap();
+    client
+        .call(
+            "upload.write_chunk",
+            serde_json::json!({
+                "projectPath": project_str,
+                "tempName": ".cliora-upload-chunktest01",
+                "offset": 6,
+                "truncate": false
+            }),
+            b"stream",
+        )
+        .unwrap();
+    let (claimed_meta, _) = client
+        .call(
+            "upload.claim_batch",
+            serde_json::json!({
+                "projectPath": project_str,
+                "entries": [{ "tempName": ".cliora-upload-chunktest01", "fileName": "doc.txt" }]
+            }),
+            &[],
+        )
+        .unwrap();
+    let claimed: UploadBatchResult = serde_json::from_value(claimed_meta).unwrap();
+    assert!(claimed.landed[0].remote_path.ends_with("/.cliora/uploads/doc-2.txt"));
+    assert_eq!(fs::read(&claimed.landed[0].remote_path).unwrap(), b"hello stream");
+
+    // Pre-fill all 64 candidates for `full.txt` -> exhaustion returns error with landed temp path!
+    let uploads_dir = project.join(".cliora/uploads");
+    fs::write(uploads_dir.join("full.txt"), b"x").unwrap();
+    for i in 1..64 {
+        fs::write(uploads_dir.join(format!("full-{i}.txt")), b"x").unwrap();
+    }
+    let taken_err = client
+        .call(
+            "upload.put_batch",
+            serde_json::json!({
+                "projectPath": project_str,
+                "files": [{ "fileName": "full.txt", "byteOffset": 0, "byteLen": 3 }]
+            }),
+            b"abc",
+        )
+        .unwrap_err();
+    assert_eq!(taken_err.code, "upload_name_taken");
+    let residue = taken_err
+        .data
+        .as_ref()
+        .and_then(|d| d.get("landed"))
+        .and_then(|v| v.as_array())
+        .unwrap();
+    assert_eq!(residue.len(), 1);
+    let temp_residue = residue[0].get("remotePath").unwrap().as_str().unwrap();
+    assert!(std::path::Path::new(temp_residue).exists());
+
+    // Recycle only the recorded files; unrecorded `full*.txt` stays intact and dir stays non-empty
+    let recycle_paths = vec![
+        batch.landed[0].remote_path.clone(),
+        batch.landed[1].remote_path.clone(),
+        claimed.landed[0].remote_path.clone(),
+        temp_residue.to_owned(),
+    ];
+    let (rec_meta, _) = client
+        .call(
+            "upload.recycle",
+            serde_json::json!({ "paths": recycle_paths }),
+            &[],
+        )
+        .unwrap();
+    let rec: RecycleResult = serde_json::from_value(rec_meta).unwrap();
+    assert_eq!(rec.removed, 4);
+    assert!(uploads_dir.join("full.txt").exists());
+
+    assert!(client.close_and_wait());
+}
+
+#[test]
+fn stdio_history_presence_and_export_e2e() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(".local/share/opencode");
+    fs::create_dir_all(&root).unwrap();
+    let db = Connection::open(root.join("opencode.db")).unwrap();
+    db.execute_batch(
+        "PRAGMA journal_mode=WAL;
+         CREATE TABLE session_v2 (id TEXT PRIMARY KEY, title TEXT, time_updated INTEGER);
+         CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, body TEXT);
+         INSERT INTO session_v2 VALUES ('s1', 'First Session', 100);
+         INSERT INTO session_message VALUES ('m1', 's1', 'hello world');",
+    )
+    .unwrap();
+
+    let mut client = AgentClient::spawn(home.path());
+    client.handshake();
+
+    let (pres_meta, _) = client
+        .call(
+            "history.presence",
+            serde_json::json!({
+                "sources": [
+                    { "id": "opencode", "alternatives": [".local/share/opencode"] },
+                    { "id": "missing", "alternatives": [".missing/history"] }
+                ]
+            }),
+            &[],
+        )
+        .unwrap();
+    let pres: HistoryPresenceResult = serde_json::from_value(pres_meta).unwrap();
+    assert_eq!(pres.present.get("opencode"), Some(&true));
+    assert_eq!(pres.present.get("missing"), Some(&false));
+
+    let layout = serde_json::json!({
+        "relative": ".local/share/opencode",
+        "fallbacks": [],
+        "pinned": [],
+        "sessions": ["opencode.db"],
+        "companion": null,
+        "order": "mtime_desc",
+        "sqlite": {
+            "index": "opencode.db",
+            "tables": [
+                {
+                    "name": "session_v2",
+                    "query": "SELECT id, title, time_updated FROM session_v2 ORDER BY time_updated DESC LIMIT :limit",
+                    "required_columns": ["id", "title"],
+                    "id": "id",
+                    "link": null
+                },
+                {
+                    "name": "session_message",
+                    "query": "",
+                    "required_columns": ["session_id"],
+                    "id": null,
+                    "link": "session_id"
+                }
+            ],
+            "files": [],
+            "file_tables": []
+        },
+        "catalogs": []
+    });
+
+    let (exp_meta, exp_bin) = client
+        .call(
+            "history.export",
+            serde_json::json!({ "layout": layout, "previous": "" }),
+            &[],
+        )
+        .unwrap();
+    let exp: HistoryExportResult = serde_json::from_value(exp_meta).unwrap();
+    assert_eq!(exp.status, "exported");
+    let mut raw = Vec::new();
+    GzDecoder::new(exp_bin.as_slice()).read_to_end(&mut raw).unwrap();
+    assert!(raw.starts_with(b"F\n.local/share/opencode/opencode.db\n"));
+    assert!(raw.ends_with(b"Z\n"));
+
+    // Unchanged fast-path returns zero binary bytes
+    let (hot_meta, hot_bin) = client
+        .call(
+            "history.export",
+            serde_json::json!({ "layout": layout, "previous": exp.fingerprint }),
+            &[],
+        )
+        .unwrap();
+    let hot: HistoryExportResult = serde_json::from_value(hot_meta).unwrap();
+    assert_eq!(hot.status, "unchanged");
+    assert!(hot_bin.is_empty());
+
+    assert!(client.close_and_wait());
+}
+
+#[test]
+fn cancel_token_protects_commit_phase_from_cancellation() {
+    let token = crate::server::CancelToken::new();
+    token.enter_commit_phase();
+    token.cancel();
+    assert!(!token.is_cancelled());
+    assert!(token.check().is_ok());
+}
+
+#[test]
+fn stdio_consistent_bundle_read_blocks_on_unsettled_tx_and_rejects_symlink_skill_root() {
+    let home = tempfile::tempdir().unwrap();
+    let tx_id = uuid::Uuid::new_v4().to_string();
+    let active_dir = home.path().join(".cliora/transactions/active").join(&tx_id);
+    fs::create_dir_all(&active_dir).unwrap();
+    fs::write(
+        active_dir.join("receipt"),
+        format!("cliora-tx-v1\n{tx_id}\nu@h:22\n1\ncommitting\n"),
+    )
+    .unwrap();
+
+    let mut client = AgentClient::spawn(home.path());
+    client.handshake();
+
+    let err = client
+        .call(
+            "fs.bundle_read",
+            serde_json::json!({
+                "consistent": true,
+                "files": [{ "key": "lib", "path": "$HOME/.cliora/library.json" }]
+            }),
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(err.code, "unsettled_transaction");
+
+    // Remove active dir, verify symlink skill root is rejected with directory_access
+    fs::remove_dir_all(&active_dir).unwrap();
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir_all(home.path().join(".codex")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), home.path().join(".codex/skills")).unwrap();
+        let sym_err = client
+            .call(
+                "fs.bundle_read",
+                serde_json::json!({
+                    "consistent": true,
+                    "scans": [{ "key": "skills", "root": "$HOME/.codex/skills", "mode": "skill_md" }]
+                }),
+                &[],
+            )
+            .unwrap_err();
+        assert_eq!(sym_err.code, "directory_access");
+    }
+
+    assert!(client.close_and_wait());
+}
+
+#[test]
+fn stdio_history_file_layout_enforces_session_cap_and_copies_companion() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join(".claude/projects/demo");
+    fs::create_dir_all(&root).unwrap();
+    for i in 0..65 {
+        let name = format!("2026-11-{i:03}.jsonl");
+        fs::write(root.join(&name), format!("{{\"id\":{i}}}\n")).unwrap();
+    }
+    // Companion directory next to the newest transcript (`2026-11-064`)
+    let comp = root.join("2026-11-064/subagents");
+    fs::create_dir_all(&comp).unwrap();
+    fs::write(comp.join("agent-1.jsonl"), "{\"sub\":true}\n").unwrap();
+
+    let mut client = AgentClient::spawn(home.path());
+    client.handshake();
+
+    let layout = serde_json::json!({
+        "relative": ".claude/projects",
+        "fallbacks": [],
+        "pinned": [],
+        "sessions": ["*.jsonl"],
+        "companion": "subagents",
+        "order": "path_desc",
+        "sqlite": null,
+        "catalogs": []
+    });
+    let (meta, bin) = client
+        .call(
+            "history.export",
+            serde_json::json!({ "layout": layout, "previous": "" }),
+            &[],
+        )
+        .unwrap();
+    let exp: HistoryExportResult = serde_json::from_value(meta).unwrap();
+    assert_eq!(exp.status, "exported");
+    let mut raw = Vec::new();
+    GzDecoder::new(bin.as_slice()).read_to_end(&mut raw).unwrap();
+    let text = String::from_utf8_lossy(&raw);
+    // 60 newest sessions (005..064) + 1 companion = 61 entries; oldest (000..004) excluded
+    assert!(text.contains(".claude/projects/demo/2026-11-064.jsonl"));
+    assert!(text.contains(".claude/projects/demo/2026-11-064/subagents/agent-1.jsonl"));
+    assert!(!text.contains(".claude/projects/demo/2026-11-000.jsonl"));
+
+    assert!(client.close_and_wait());
+}
