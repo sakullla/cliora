@@ -2,7 +2,7 @@ import { forwardRef, memo, useCallback, useContext, useEffect, useImperativeHand
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpCompaction, AcpElicitation, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem } from '../../../types/acp';
+import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
@@ -13,6 +13,7 @@ import { AcpStartupGroup } from './AcpStartupGroup';
 import { AcpToolCard } from './AcpToolCard';
 import { AcpToolGroup } from './AcpToolGroup';
 import { AcpSessionContext } from './acpImageCache';
+import { carriesInboundImage } from './acpMediaModel';
 import { readTimelineAnchor, useViewMemory, writeTimelineAnchor, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { agentHeadIds, createSegmentBuilder, groupIdByItem, segmentKey, segmentOptions, type TimelineSegment } from './timelineModel';
@@ -215,13 +216,20 @@ type SegmentRowProps = {
 };
 
 /**
+ * A message is handed the media records when it can show a picture: the person's own
+ * when it carried attachments, and an agent reply when the host bound an inbound
+ * picture to it (R12/R25).
+ */
+const showsImages = (item: AcpTimelineItem, media: readonly AcpMediaRecord[]) => item.kind === 'message'
+  && (item.role === 'user'
+    ? !!item.attachments?.some((attachment) => attachment.type === 'image')
+    : carriesInboundImage(media, item.id));
+
+/**
  * One segment of the timeline, with the agent's name above it when it opens a round
  * (an agent reply carries the name itself). Memoized: it renders again only when its
  * segment object, its own find/locate/stream state or a shared setting changes.
  */
-const showsImages = (item: AcpTimelineItem) => item.kind === 'message' && item.role === 'user'
-  && !!item.attachments?.some((attachment) => attachment.type === 'image');
-
 const SegmentRow = memo(function SegmentRow({
   segment,
   head,
@@ -260,9 +268,10 @@ const SegmentRow = memo(function SegmentRow({
           searchCase={searchCase}
           findActive={isFindActive}
           located={isLocated}
-          // Only the person's own message can hold a picture, so only it is handed the
-          // records (R25): a record update never re-renders an agent reply's Markdown.
-          media={showsImages(item) ? snapshot.media : undefined}
+          // The records are handed to the message that can show a picture and to no
+          // other (R25): a record update redraws that message, never every reply's
+          // Markdown.
+          media={showsImages(item, snapshot.media) ? snapshot.media : undefined}
         />;
       case 'tool': {
         const request = item.permission?.requestId;
@@ -418,6 +427,7 @@ const SegmentRow = memo(function SegmentRow({
         return <AcpStartupGroup
           id={segment.id}
           items={segment.items}
+          media={snapshot.media}
           toolName={toolName}
           renderMarkdown={renderMarkdown}
           forceOpen={forced}

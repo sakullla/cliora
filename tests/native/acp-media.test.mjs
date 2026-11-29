@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  carriesInboundImage,
   createAcpMediaStore,
   decodeMedia,
+  inboundMediaOf,
   mediaFailure,
   mediaFailureMessage,
 } from '../../src/features/sessions/acp/acpMediaModel.ts';
@@ -189,6 +191,60 @@ test('a picture the browser then refused is given back and its reason kept', asy
   store.fail('a1', 'm1', { code: 'undecodable' });
   assert.deepEqual(host.revoked, ['blob:fixture/1']);
   assert.deepEqual(store.read('a1', 'm1'), { status: 'failed', failure: { code: 'undecodable' } });
+});
+
+test('an inbound picture is bound to the reply it arrived with, by message id alone', () => {
+  const media = (id, overrides = {}) => ({
+    id, kind: 'image', mimeType: 'image/png', size: 68, messageId: null, toolCallId: null,
+    source: 'inbound', available: true, reason: null, ...overrides,
+  });
+  const records = [
+    media('m-reply-1', { messageId: 'reply-1' }),
+    media('m-reply-2', { messageId: 'reply-2' }),
+    // Bound to the same message, but sent by the person or returned by a tool: not inbound.
+    media('m-user', { source: 'user', messageId: 'reply-1' }),
+    media('m-tool', { source: 'tool', messageId: 'reply-1', toolCallId: 't1' }),
+    // No message: a record that cannot be placed is never guessed onto a reply.
+    media('m-unbound', { messageId: null }),
+  ];
+  assert.deepEqual(inboundMediaOf(records, 'reply-1').map((record) => record.id), ['m-reply-1']);
+  assert.deepEqual(inboundMediaOf(records, 'reply-2').map((record) => record.id), ['m-reply-2']);
+  assert.deepEqual(inboundMediaOf(records, 'reply-3'), []);
+  assert.deepEqual(inboundMediaOf(null, 'reply-1'), []);
+  assert.deepEqual(inboundMediaOf(undefined, 'reply-1'), []);
+  assert.deepEqual(inboundMediaOf(records, ''), []);
+  assert.equal(carriesInboundImage(records, 'reply-1'), true);
+  assert.equal(carriesInboundImage([records[2]], 'reply-1'), false, '用户自己的图片不算入站');
+  assert.equal(carriesInboundImage([records[3]], 'reply-1'), false, '工具返回的图片不算入站');
+  assert.equal(carriesInboundImage(records, 'reply-9'), false);
+  assert.equal(carriesInboundImage([], 'reply-1'), false);
+  // An inbound recording is named in the reply's text, not drawn as a picture cell, and
+  // nothing in the view plays it by itself.
+  const audio = media('m-audio', { kind: 'audio', mimeType: 'audio/wav', messageId: 'reply-1' });
+  assert.deepEqual(inboundMediaOf([audio], 'reply-1').map((record) => record.kind), ['audio']);
+  assert.equal(carriesInboundImage([audio], 'reply-1'), false);
+});
+
+test('a picture the agent sent back is read by its id, explained when it cannot be, and given back on close', async () => {
+  const host = urlHost();
+  const source = reader({});
+  const store = createAcpMediaStore(source.read, host);
+  const records = [{ id: 'm-reply', kind: 'image', mimeType: 'image/png', size: 68, messageId: 'reply-1', toolCallId: null, source: 'inbound', available: true, reason: null }];
+  const [held] = inboundMediaOf(records, 'reply-1');
+  assert.equal(mediaFailure(held), null, '字节可用的入站图片是要读的记录，不是失败');
+  const view = await settled(store, 'a1', held.id);
+  assert.equal(view.status, 'ready');
+  assert.deepEqual(source.reads, [['a1', 'm-reply']]);
+  // A record the host could not keep says why, in the same words; the view states the
+  // reason it already knows instead of asking for bytes that are not there.
+  const [gone] = inboundMediaOf([{ ...records[0], id: 'm-gone', messageId: 'reply-2', available: false, reason: 'oversize' }], 'reply-2');
+  assert.equal(mediaFailure(gone).code, 'oversize');
+  assert.equal(mediaFailureMessage(mediaFailure(gone)).key, 'sessions.acpImageReasonOversize');
+  assert.deepEqual(source.reads, [['a1', 'm-reply']]);
+  // Closing the conversation gives back exactly the URL it bound.
+  store.release('a1');
+  assert.deepEqual(host.revoked, ['blob:fixture/1']);
+  assert.equal(store.held('a1'), 0);
 });
 
 test('closing the session while its bytes are in flight gives the late URL back', async () => {

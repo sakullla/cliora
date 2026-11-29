@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import { installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
+import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 
 /**
  * The pictures a conversation shows (R25): the person's own, when the host hands them
@@ -251,6 +251,75 @@ test('sessions keep their own pictures: switching never revokes one, closing rel
   await hostState(page, 'a1', { state: 'closed', seq: 3 });
   await first.locator('[data-acp-ended]').getByRole('button', { name: '关闭对话', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__revoked)).toEqual([firstUrl]);
+});
+
+/** Pictures the agent sent back with a reply (R12/R25): bound to that reply by the
+ *  message id the host recorded, shown as the real thumbnail or as a stated reason,
+ *  never as an empty frame — and the conversation's audio is never played by itself. */
+test('a picture the agent sends back draws under its own reply, and says why when it cannot', async ({ page }) => {
+  await page.addInitScript(() => {
+    const revoked: string[] = [];
+    Object.assign(window, { __revoked: revoked });
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.revokeObjectURL = (url: string) => { revoked.push(url); revoke(url); };
+  });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    mediaData: { 'm-reply': PIXELS.png, 'm-late': PIXELS.gif },
+    conversations: [snapshot({ id: 'a1', timeline: [
+      userTurn('turn-1-user', '看一下', []),
+      agentMessage('reply-1', '图在这里。'),
+      agentMessage('reply-2', '这张只留下记录。'),
+      agentMessage('reply-3', '这张稍后才到。'),
+    ] as any, media: [
+      record('m-reply', { messageId: 'reply-1', source: 'inbound' }),
+      record('m-gone', { messageId: 'reply-2', source: 'inbound', available: false, reason: 'not-reported' }),
+    ] })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+
+  // The reply that arrived with a picture shows the picture itself, at its own size.
+  const first = panel.locator('[data-item-id="reply-1"] [data-acp-image-thumb]');
+  await expect(first).toHaveCount(1);
+  await expect.poll(() => first.locator('img').evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBe(4);
+  // It is bound to that message alone: no other reply draws it.
+  await expect(panel.locator('[data-item-id="reply-2"] [data-acp-image-thumb]')).toHaveCount(0);
+  await expect(panel.locator('[data-item-id="reply-3"] [data-acp-inbound-media]')).toHaveCount(0);
+
+  // A record the host could not keep is a stated reason, not a blank box.
+  const missing = panel.locator('[data-item-id="reply-2"] [data-acp-image-placeholder]');
+  await expect(missing).toHaveCount(1);
+  await expect(missing).toHaveAttribute('data-acp-image-reason', 'not-reported');
+  await expect(missing).toContainText('原图未随历史提供');
+  // Every inbound cell is one or the other: a picture, or the reason it is not there.
+  const cells = await panel.locator('[data-acp-inbound-media] li').evaluateAll((nodes) => nodes.map((node) => ({
+    thumb: !!node.querySelector('[data-acp-image-thumb]'),
+    placeholder: !!node.querySelector('[data-acp-image-placeholder]'),
+  })));
+  expect(cells).toHaveLength(2);
+  expect(cells.every((cell) => cell.thumb !== cell.placeholder)).toBe(true);
+  // The reply's own text stays whole (R24), and nothing here starts playing by itself.
+  await expect(panel.locator('[data-item-id="reply-1"]')).toContainText('图在这里。');
+  await expect(panel.locator('audio')).toHaveCount(0);
+  expect(await page.evaluate(() => document.querySelectorAll('audio[autoplay], [autoplay]').length)).toBe(0);
+  expect((await testState(page)).mediaReads).toEqual([['a1', 'm-reply']]);
+
+  // A picture the host publishes after its reply is already on screen appears in place:
+  // the reply is handed the new record and nothing is read for the pictures that have none.
+  await send(page, { sessionId: 'a1', seq: 2, kind: 'media', record: record('m-late', { messageId: 'reply-3', source: 'inbound', mimeType: 'image/gif' }) });
+  const late = panel.locator('[data-item-id="reply-3"] [data-acp-image-thumb]');
+  await expect(late).toHaveCount(1);
+  await expect.poll(() => late.locator('img').evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBe(4);
+  await expect(late.locator('img')).toHaveAttribute('alt', '图片');
+  expect((await testState(page)).mediaReads).toEqual([['a1', 'm-reply'], ['a1', 'm-late']]);
+
+  // A snapshot or an increment asks the host nothing and revokes nothing (R25).
+  await hostState(page, 'a1', { seq: 3 });
+  await expect(first).toHaveCount(1);
+  await expect(late).toHaveCount(1);
+  expect((await testState(page)).mediaReads).toHaveLength(2);
+  expect(await page.evaluate(() => (window as any).__revoked)).toEqual([]);
 });
 
 /** Pictures fit the narrowest supported window in one theme (R22/R25). */

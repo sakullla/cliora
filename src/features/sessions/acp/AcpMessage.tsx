@@ -4,7 +4,7 @@ import { Icon } from '../../../components/Icon';
 import type { AcpMediaRecord, AcpMessage as Message } from '../../../types/acp';
 import { AcpCodeBlock } from './AcpCodeBlock';
 import { AcpCopyButton } from './AcpCopyButton';
-import { AcpUserImages } from './AcpImagePreview';
+import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { imageFileName } from './acpImageCache';
 import { useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
@@ -39,11 +39,13 @@ function containsQuery(text: string, query: string, caseSensitive: boolean): boo
 
 /**
  * One message of the timeline. An agent reply reads as Markdown in the pane's
- * terminal tone (HTML and escape sequences stay literal text); the person's own
- * message is plain text with its pictures (thumbnails, or named placeholders once
- * their data is gone), file labels and an optional refill-to-input action; a thought folds by default with a single-line preview and expands to
- * calm secondary text. Every message can be copied whole, exactly as it arrived.
- * An agent reply carries the agent's name only when it opens its round (`head`);
+ * terminal tone (HTML and escape sequences stay literal text) and carries the pictures
+ * the agent sent back with it (real thumbnails, or named placeholders once their data
+ * is gone); the person's own message is plain text with its pictures (thumbnails, or
+ * named placeholders once their data is gone), file labels and an optional
+ * refill-to-input action; a thought folds by default with a single-line preview and
+ * expands to calm secondary text. Every message can be copied whole, exactly as it
+ * arrived. An agent reply carries the agent's name only when it opens its round (`head`);
  * otherwise its copy action floats over its corner on hover or focus. It re-renders
  * only when its own message or props change, and a thought keeps the reader's open or
  * folded choice in the view memory, so scrolling it out of the rendered range and back
@@ -80,7 +82,8 @@ export const AcpMessage = memo(function AcpMessage({
   findActive?: boolean;
   located?: boolean;
   /** The conversation's media records, so a picture this window did not send (a
-   *  restore or a replay) still shows with the message it arrived with (R25). */
+   *  restore or a replay) still shows with the message it arrived with, and a picture
+   *  the agent sent back shows under the reply it belongs to (R25). */
   media?: readonly AcpMediaRecord[];
 }) {
   const { t } = useTranslation();
@@ -205,6 +208,7 @@ export const AcpMessage = memo(function AcpMessage({
       {renderMarkdown && message.text ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
       {truncated}
       {cursor}
+      <AcpInboundImages messageId={message.id} media={media} />
     </div>
   </div>;
 });

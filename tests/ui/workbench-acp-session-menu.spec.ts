@@ -57,6 +57,23 @@ test('a right-click on another row acts on that row and leaves the selection alo
   expect((await testState(page)).prompts).toEqual([]);
 });
 
+test('ending the turn from another row’s menu stops that row and never moves the selection', async ({ page }) => {
+  await twoConversations(page);
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await expect(page.locator('[data-acp-menu-end-turn]')).toBeVisible();
+  await item(page, '结束本轮').click();
+  await expect(menu(page)).toBeHidden();
+
+  // The stop acts on the row the menu was opened for, and the pane on screen stays where
+  // it was: selecting the other row would fit its PTY and clear its unread mark.
+  await expect.poll(async () => (await testState(page)).cancels).toEqual(['a2']);
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+  await expect(rowOf(page, 'a2')).toHaveAttribute('aria-selected', 'false');
+  await expect(panelOf(page)).toBeVisible();
+});
+
 test('collapsing a conversation moves its row and never stops the task behind it', async ({ page }) => {
   await twoConversations(page);
   await rowOf(page, 'a2').click({ button: 'right' });

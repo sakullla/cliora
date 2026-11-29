@@ -67,6 +67,24 @@ export function mediaFailure(record: AcpMediaRecord | null | undefined): MediaFa
   }
 }
 
+/**
+ * The media the agent sent back with one message (R12/R25). A record says which
+ * message it arrived with, so a picture is bound to that message by id and never by
+ * arrival order: a snapshot, an increment or a replay can never land it on another one.
+ */
+export function inboundMediaOf(media: readonly AcpMediaRecord[] | null | undefined, messageId: string): AcpMediaRecord[] {
+  if (!media || !messageId) return [];
+  return media.filter((record) => record.source === 'inbound' && record.messageId === messageId);
+}
+
+/** Does this message carry a picture the agent sent back? A row is handed the records
+ *  only when it does, so a media update redraws the reply that holds the picture and
+ *  not every other reply's Markdown. */
+export function carriesInboundImage(media: readonly AcpMediaRecord[] | null | undefined, messageId: string): boolean {
+  if (!media || !messageId) return false;
+  return media.some((record) => record.source === 'inbound' && record.kind === 'image' && record.messageId === messageId);
+}
+
 /** The words a failure is said in: a translation key and its arguments, so the store
  *  needs no translator and every surface says the same thing (R25). */
 export function mediaFailureMessage(failure: MediaFailure): { key: string; options?: Record<string, unknown> } {

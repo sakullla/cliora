@@ -974,6 +974,7 @@ export default {
   acpImageReasonLoadDetail: 'Could not read the original: {{reason}}',
   acpImageLoading: 'Reading the original…',
   acpToolImages: 'Images returned by tools',
+  acpInboundImages: 'Pictures in the reply',
   acpStartingComposerHint: 'Connecting; draft now and send once ready',
   acpStartingEnterHint: 'The conversation is still connecting. Wait until it is ready to send.',
   acpDropHintDetail: 'Files attach as path references; supported images preview inline',

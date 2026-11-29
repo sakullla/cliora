@@ -5,6 +5,7 @@ import { GuideDialog } from '../../../components/GuideDialog';
 import type { AcpMediaRecord } from '../../../types/acp';
 import { AcpSessionContext, readAcpImages, subscribeAcpImages, type CachedImage } from './acpImageCache';
 import { failAcpMedia, mediaFailure, mediaFailureMessage, useAcpMedia, type MediaFailure } from './acpMediaCache';
+import { inboundMediaOf } from './acpMediaModel';
 import styles from './acp.module.css';
 
 /** A picture glyph for an image whose data this run does not hold. */
@@ -133,6 +134,29 @@ export function AcpUserImages({ messageId, count, media = [], names = [] }: {
     </ul>
     {shown && createPortal(<AcpImagePreview image={shown} name={label(shown)} onClose={() => setOpen(null)} />, document.body)}
   </>;
+}
+
+/**
+ * The pictures the agent sent back with one message (R12/R25): the same real previews,
+ * the same stated reasons and the same lifetime as the person's own, bound to the reply
+ * the host recorded them with. A picture whose bytes this run no longer holds says why
+ * instead of leaving an empty frame. Nothing here ever plays audio: an inbound recording
+ * stays named in the reply's text and its bytes stay in the host.
+ */
+export function AcpInboundImages({ messageId, media = [] }: {
+  messageId: string;
+  media?: readonly AcpMediaRecord[];
+}) {
+  const { t } = useTranslation();
+  const records = inboundMediaOf(media, messageId).filter((record) => record.kind === 'image');
+  if (!records.length) return null;
+  return <div className={styles.replyMedia} data-acp-inbound-media="">
+    <ul className={styles.imageGrid} aria-label={t('sessions.acpInboundImages')} data-acp-inbound-images="">
+      {records.map((record) => <li key={record.id} className={styles.imageCell}>
+        <AcpMediaThumb mediaId={record.id} record={record} />
+      </li>)}
+    </ul>
+  </div>;
 }
 
 /** The pictures one tool call returned (R25): the same real previews and stated

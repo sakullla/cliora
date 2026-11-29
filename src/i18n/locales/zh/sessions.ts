@@ -974,6 +974,7 @@ export default {
   acpImageReasonLoadDetail: '读取原图失败：{{reason}}',
   acpImageLoading: '正在读取原图…',
   acpToolImages: '工具返回的图片',
+  acpInboundImages: '回复中的图片',
   acpStartingComposerHint: '正在连接，就绪后即可发送；可先编辑草稿',
   acpStartingEnterHint: '会话正在连接初始化，就绪后再发送。',
   acpDropHintDetail: '文件作为路径引用附加；支持图片时自动预览',

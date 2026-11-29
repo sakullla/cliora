@@ -2,6 +2,8 @@ import { memo, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
+import { AcpInboundImages } from './AcpImagePreview';
+import { rememberStep, stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
@@ -27,42 +29,6 @@ function statusIcon(status: StepStatus): IconName {
 const LONG_NOTE = 360;
 const LONG_NOTE_LINES = 4;
 
-/**
- * When each call first showed as running, and how long settled ones took (R18). The
- * protocol carries no timestamps, so the view times what it sees. The map lives outside
- * React, like the other view memory, so a folded or unrendered step keeps its number.
- */
-const stepStarts = new Map<string, number>();
-const stepTakes = new Map<string, number>();
-const STEP_MEMORY = 800;
-
-function isRunningStatus(status: AcpToolCall['status']): boolean {
-  return status === 'pending' || status === 'in_progress' || status === 'paused';
-}
-
-function rememberStep(key: string, status: AcpToolCall['status'], now: number): number | null {
-  if (isRunningStatus(status)) {
-    let started = stepStarts.get(key);
-    if (started === undefined) {
-      if (stepStarts.size >= STEP_MEMORY) {
-        const oldest = stepStarts.keys().next().value;
-        if (oldest !== undefined) stepStarts.delete(oldest);
-      }
-      started = now;
-      stepStarts.set(key, started);
-    }
-    return now - started;
-  }
-  const known = stepTakes.get(key);
-  if (known !== undefined) return known;
-  const started = stepStarts.get(key);
-  if (started === undefined) return null;
-  const took = Math.max(0, now - started);
-  stepStarts.delete(key);
-  stepTakes.set(key, took);
-  return took;
-}
-
 /** A quiet duration: seconds below a minute, then minutes, then hours. */
 function stepTime(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
@@ -77,7 +43,7 @@ function stepTime(ms: number): string {
 
 /** How long this call has been running, or how long it took. A running one counts up. */
 function useStepTook(sessionId: string, callId: string, status: AcpToolCall['status']): number | null {
-  const running = isRunningStatus(status);
+  const running = stepRunning(status);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!running) return;
@@ -177,6 +143,9 @@ export const AcpStep = memo(function AcpStep({
         {renderRuns(item.text, searchQuery, searchCase)}
         {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
       </p>
+      {/* A picture the agent sent back inside its interim text shows here too instead
+          of vanishing into the fold (R12/R25). */}
+      <AcpInboundImages messageId={item.id} media={snapshot.media} />
       {long && <button type="button" className={styles.linkAction} aria-expanded={all} aria-controls={bodyId} onClick={() => setOverride(!all)}>
         {all ? t('sessions.acpShowLess') : t('sessions.acpShowAll')}
       </button>}
@@ -207,6 +176,7 @@ export const AcpStep = memo(function AcpStep({
         {renderRuns(item.text, searchQuery, searchCase)}
         {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
       </p>}
+      {open && <AcpInboundImages messageId={item.id} media={snapshot.media} />}
     </div>;
   }
 
