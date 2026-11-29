@@ -863,14 +863,14 @@ test('acpSettings falls back to modes and the legacy models without config optio
 });
 
 test('composerPlaceholder names only what the agent and the session offer', () => {
-  const labels = { base: '输入消息', command: '/ 使用命令', file: '@ 引用文件', image: '可粘贴图片', lead: '；', separator: '，' };
+  const labels = { base: '输入消息', command: '/ 使用命令', file: '@ 引用文件', image: '可粘贴图片', lead: '，', separator: '、' };
   assert.equal(composerPlaceholder({ commands: false, files: false, image: false }, labels), '输入消息');
   const plain = composerPlaceholder({ commands: false, files: true, image: false }, labels);
-  assert.equal(plain, '输入消息；@ 引用文件');
+  assert.equal(plain, '输入消息，@ 引用文件');
   assert.ok(!plain.includes('/'));
   assert.ok(!plain.includes('图片'));
-  assert.equal(composerPlaceholder({ commands: true, files: true, image: true }, labels), '输入消息；/ 使用命令，@ 引用文件，可粘贴图片');
-  assert.equal(composerPlaceholder({ commands: true, files: false, image: false }, labels), '输入消息；/ 使用命令');
+  assert.equal(composerPlaceholder({ commands: true, files: true, image: true }, labels), '输入消息，/ 使用命令、@ 引用文件、可粘贴图片');
+  assert.equal(composerPlaceholder({ commands: true, files: false, image: false }, labels), '输入消息，/ 使用命令');
 });
 
 test('formatTokens uses K/M/B in every language and usageLevel marks 80% and above', () => {

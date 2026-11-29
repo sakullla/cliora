@@ -56,7 +56,7 @@ export function AcpEndedBar({
   const detail = failureReason
     ? visibleControls(failureReason)
     : disconnected
-      ? t('sessions.acpTurnDisconnected')
+      ? t('sessions.acpEndedDisconnected')
       : t('sessions.acpEndedHint');
   const disabled = busy || !!action;
 

@@ -162,7 +162,7 @@ test('/ opens the declared commands with keyboard completion, plain / stays text
   await expect(input).toBeVisible();
 
   // No declared commands: `/` is an ordinary character, and the placeholder does not offer it.
-  await expect(input).toHaveAttribute('placeholder', '输入消息；@ 引用文件');
+  await expect(input).toHaveAttribute('placeholder', '输入消息，@ 引用文件');
   await input.pressSequentially('/tmp');
   await expect(panel.getByRole('listbox')).toHaveCount(0);
   await expect(input).toHaveValue('/tmp');
@@ -172,7 +172,7 @@ test('/ opens the declared commands with keyboard completion, plain / stays text
     { name: 'review', description: '审查当前改动', hint: null },
     { name: 'init', description: '生成 AGENTS.md', hint: '目录' },
   ] }));
-  await expect(input).toHaveAttribute('placeholder', '输入消息；/ 使用命令，@ 引用文件');
+  await expect(input).toHaveAttribute('placeholder', '输入消息，/ 使用命令、@ 引用文件');
   await input.pressSequentially('/');
   const commands = panel.getByRole('listbox', { name: '命令', exact: true });
   await expect(commands).toBeVisible();

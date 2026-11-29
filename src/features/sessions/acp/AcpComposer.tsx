@@ -964,6 +964,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           <AcpUsageMeter usage={snapshot.info.usage} compact={compact} />
           <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
           {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
+          {/* Said once, beside the button, while there is something to send. */}
+          {!compact && live && hasDraft && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="" aria-hidden="true">
+            <kbd>Enter</kbd> {t('sessions.acpKeySend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}
+          </span>}
           {/* The main control reads the one phase every surface words the same way (R21):
               Send when the session takes a prompt, Stop (or Queue, with Stop beside it)
               while it runs. Stop and Send are the same size and the same target, so

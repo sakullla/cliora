@@ -431,7 +431,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         activeFindGroupId={searchState.active?.groupId ?? null}
         activeFindOccurrence={searchState.active?.occurrence ?? 0}
       />
-      <AcpRunStatus snapshot={snapshot} toolName={toolName} />
       {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
         {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
         {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
@@ -445,7 +444,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
         </div>}
       </div>}
-      <AcpPendingBar count={waiting.length} onLocate={locatePending} />
+      {/* What the turn is doing and what waits for the person share one row above the
+          input, so the bottom of the pane never stacks two status bars. */}
+      <div className={acpStyles.statusDock} data-acp-dock="">
+        <AcpRunStatus snapshot={snapshot} toolName={toolName} />
+        <AcpPendingBar count={waiting.length} onLocate={locatePending} />
+      </div>
       {error && <p className={styles.acpError} role="alert">{error}</p>}
       {live ? <>
         {login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}

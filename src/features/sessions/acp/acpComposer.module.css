@@ -11,22 +11,27 @@
   width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
 }
 .composer[hidden] { display: none; }
+/* The input is the one raised surface of the pane: it lifts off the conversation with
+   a soft shadow, and focus shows as an accent border with a quiet halo. */
 .composerCard {
+  position: relative; z-index: 1;
   display: flex; flex-direction: column; min-width: 0;
   border: 1px solid var(--term-frame); border-radius: var(--radius-lg);
-  background: var(--term-well);
+  background: var(--term-raise);
+  box-shadow: 0 1px 2px var(--term-shadow), 0 10px 28px -18px var(--term-shadow);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
+.composerCard:hover { border-color: color-mix(in srgb, var(--term-accent) 30%, var(--term-frame)); }
 .composerCard:focus-within {
-  border-color: var(--term-accent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--term-accent) 45%, transparent);
+  border-color: color-mix(in srgb, var(--term-accent) 70%, var(--term-frame));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 14%, transparent), 0 10px 28px -18px var(--term-shadow);
 }
 .composer[data-drag] .composerCard { border-color: var(--term-accent); border-style: dashed; }
 
 .input,
 .input:focus {
   display: block; width: 100%; min-height: 0; resize: none;
-  padding: var(--space-2) var(--space-3) var(--space-1);
+  padding: var(--space-2_5) var(--space-3) var(--space-1_5);
   border: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   background: transparent; color: var(--term-fg); caret-color: var(--term-accent);
   /* The draft reads at the same base size as the reply it answers (R16). */
@@ -49,7 +54,17 @@
 .primary { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); }
 /* Stop and Send are the same size and the same target: the stop action is a word,
    never only a small square (R20). */
-.primary .button { min-height: 28px; padding: 0 var(--space-2_5); }
+.primary .button { min-height: 30px; padding: 0 var(--space-3); border-radius: var(--radius); }
+/* An empty draft: the send button rests as a neutral control instead of a washed-out
+   accent, so "nothing to send yet" reads at a glance. */
+.primary .button[data-variant='primary']:disabled { border-color: var(--term-line); background: var(--term-hover); color: var(--term-text-3); opacity: 1; }
+/* The keys, said once next to the button while there is something to send. */
+.keyHint { flex: none; color: var(--term-text-3); font-size: var(--fs-micro); white-space: nowrap; }
+.keyHint kbd {
+  display: inline-block; min-width: 1.6em; margin: 0 1px; padding: 0 var(--space-1);
+  border: 1px solid var(--term-line); border-bottom-width: 2px; border-radius: var(--radius-xs);
+  background: var(--term-bg); color: var(--term-text-2); font: inherit; font-family: var(--font-mono); font-size: .92em; line-height: 1.5; text-align: center;
+}
 .actionsError { order: 9; flex-basis: 100%; margin: 0; color: var(--term-danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 
 .busyFeedback {
@@ -84,7 +99,7 @@
 
 .toolButton {
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1);
-  width: 26px; height: 26px; min-height: 0; padding: 0;
+  width: 28px; height: 28px; min-height: 0; padding: 0;
   border: 1px solid transparent; border-radius: var(--radius-sm);
   background: transparent; color: var(--term-text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2; white-space: nowrap; cursor: pointer;
@@ -94,8 +109,13 @@
 .toolButton:hover:not(:disabled) { border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .toolButton:active:not(:disabled) { transform: none; background: var(--term-press); box-shadow: none; }
 .toolButton:disabled { cursor: not-allowed; opacity: .42; }
-/* Icon-only tools: the name is the accessible label and the hover text. */
+/* Icon-only tools: the name is the accessible label and the hover text. A wide pane
+   has room to say it too, so the tools read without hovering each one. */
 .toolLabel { display: none; }
+@container acp-body (min-width: 760px) {
+  .toolButton:has(> .toolLabel) { width: auto; padding: 0 var(--space-2) 0 var(--space-1_5); }
+  .toolButton > .toolLabel { display: inline; }
+}
 
 .iconButton {
   display: inline-grid; flex: none; place-items: center;
@@ -221,6 +241,8 @@
 /* Selectors: value-only pills in the action row, a summary trigger in narrow panes. */
 .settings { position: relative; display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; margin-left: var(--space-1); }
 .settings[data-acp-settings='menu'] { position: static; }
+/* The session's selectors sit apart from the insert tools by a quiet rule. */
+.tools > .settings:not(:empty) { margin-left: var(--space-1); padding-left: var(--space-1_5); border-left: 1px solid var(--term-line); }
 .settingsInline { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); min-width: 0; }
 .settingsInline .setting { flex: 0 1 auto; }
 /* A selector is a button that shows its value: it takes the width its text needs
@@ -372,13 +394,17 @@
 
 /* The queue above the input card (R11): one row per waiting prompt, a paused line
    with "continue sending" when nothing goes out on its own. */
+/* Tucked under the input card's top edge like a tray, so it reads as "what this
+   input will send next" rather than another floating panel. */
 .queue {
   display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
-  padding: var(--space-1) var(--space-1_5);
-  border: 1px solid var(--term-line); border-radius: var(--radius-sm); background: var(--term-raise);
+  margin: 0 var(--space-3) calc(var(--space-1_5) * -1);
+  padding: var(--space-1_5) var(--space-2) var(--space-2);
+  border: 1px solid var(--term-line); border-bottom: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0;
+  background: var(--term-well);
 }
 .queue[data-paused] { border-color: color-mix(in srgb, var(--term-warning) 42%, var(--term-line)); }
-.queueHint { margin: 0; color: var(--term-text-3); font-size: var(--fs-micro); }
+.queueHint { margin: 0; padding: 0 var(--space-1); color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .queueActions .trayRemove:disabled { opacity: .35; cursor: not-allowed; }
 .queuePaused { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); }
 .queuePaused > svg { flex: none; color: var(--term-warning); }
@@ -393,13 +419,17 @@
 /* An ended conversation's unsent list grows with the window: a tall one shows up to
    260px of it, while at 720px it stops where the timeline would drop below 160px. */
 .unsent > .queueList { max-height: min(260px, max(16vh, 100vh - 590px)); overflow-y: auto; overscroll-behavior: contain; padding-right: var(--space-0_5); }
-.queueItem { display: flex; align-items: center; gap: var(--space-1); min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); }
+.queueItem { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 26px; padding: 0 var(--space-0_5) 0 var(--space-1); border-radius: var(--radius-sm); color: var(--term-text-2); font-size: var(--fs-caption); }
+.queueItem:hover, .queueItem:focus-within { background: var(--term-hover); color: var(--term-fg); }
 .queueItem[data-immediate] { color: var(--term-fg); }
 .queueGlyph { flex: none; color: var(--term-text-3); }
 .queueItem[data-immediate] .queueGlyph { color: var(--term-accent); }
 .queueText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queueMeta { flex: none; color: var(--term-text-3); white-space: nowrap; }
-.queueActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
+.queueActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); opacity: .55; transition: opacity var(--fast) var(--ease); }
+.queueItem:hover .queueActions, .queueItem:focus-within .queueActions { opacity: 1; }
+@media (hover: none) { .queueActions { opacity: 1; } }
+.queueActions .trayRemove { width: 22px; height: 22px; }
 .queueActions .trayRemove:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 /* The queue an ended conversation still held: read in full and copied, never sent. */
 .unsent {
@@ -467,6 +497,10 @@
 
 @container acp-body (max-width: 900px) {
   .composer, .auth, .endedBar, .unsent { max-width: none; }
+}
+
+@container acp-body (max-width: 759px) {
+  .keyHint { display: none; }
 }
 
 @container acp-body (max-width: 560px) {

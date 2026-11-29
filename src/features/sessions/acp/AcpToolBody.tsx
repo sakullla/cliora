@@ -44,6 +44,7 @@ function RawInput({ text, searchQuery = '', searchCase = false, forceExpand = fa
   }, [forceExpand, searchQuery, searchCase, text]);
   return <div className={styles.toolText} data-acp-raw-input="">
     <button type="button" className={styles.linkAction} aria-expanded={all} aria-controls={bodyId} onClick={() => setAll((value) => !value)}>
+      <Icon name="chevronRight" size={11} className={styles.disclosure} />
       {t('sessions.acpToolInput')}
     </button>
     {all && <div className={styles.inlineActions}>
