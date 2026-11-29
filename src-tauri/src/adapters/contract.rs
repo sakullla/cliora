@@ -1670,6 +1670,14 @@ pub trait CliAdapter: Sync {
     fn acp(&self) -> AcpCapability {
         AcpCapability::unsupported(ACP_UNSUPPORTED_REASON)
     }
+    /// Why this ACP route cannot run against a remote target, when it cannot.
+    ///
+    /// A bridge that Cliora patches and verifies locally has no verified
+    /// counterpart on the remote host: running the remote installation would
+    /// bypass exactly the code the local entry is built on. The shared remote
+    /// planner refuses the conversation with this reason instead of silently
+    /// starting something the adapter never checked.
+    fn acp_remote_refusal(&self) -> Option<&'static str> { None }
     /// The same declaration after checking the installed version against the
     /// adapter's own line. An unverified version never satisfies a range, so a
     /// version-shaped entry stays unavailable until the version is known.

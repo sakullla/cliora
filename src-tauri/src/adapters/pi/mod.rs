@@ -31,6 +31,39 @@ pub(crate) fn version_policy() -> super::version::VersionPolicy {
     super::version::VersionPolicy { requirements: vec![">=0.99.2, <2.0.0".into()], excluded: &[] }
 }
 
+/// The `pi` program the bridge should run, or the reason Cliora cannot hand it
+/// over.
+///
+/// Upstream `pi-acp` starts a `.cmd`/`.bat` Pi with `shell: true` and no
+/// quoting, so on Windows a path with a space or a shell metacharacter would be
+/// split before Pi ever runs. Cliora refuses that launch with a reason instead
+/// of letting a mangled command look like a bridge failure. This branch has not
+/// been exercised on a real Windows host; the POSIX path is started without a
+/// shell and needs no such check.
+pub(crate) fn pi_program_for_bridge(program: Option<std::path::PathBuf>) -> Result<Option<std::path::PathBuf>, super::AcpIssue> {
+    let Some(program) = program.filter(|pi| pi.is_file()) else { return Ok(None) };
+    #[cfg(windows)]
+    {
+        let batch = program
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat"));
+        if batch {
+            let text = program.to_string_lossy();
+            if text.chars().any(|character| character.is_whitespace() || "\"&^%!()|<>".contains(character)) {
+                return Err(super::AcpIssue {
+                    code: "identity-unresolved",
+                    reason: format!(
+                        "Windows 上 Pi 是批处理入口（{text}），上游桥用不带引用的 shell 启动它；该路径含空格或 shell 特殊字符会被拆分。请把 Pi 安装到不含空格与特殊字符的路径，或改用终端启动（此情形未在 Windows 实机验证）"
+                    ),
+                    help: "https://github.com/svkozak/pi-acp",
+                });
+            }
+        }
+    }
+    Ok(Some(program))
+}
+
 fn apply_model_record_edits(models: &mut [Value], records: &[ModelRecord]) {
     if records.is_empty() {
         return;
@@ -110,10 +143,12 @@ impl CliAdapter for Pi {
     /// Cliora 只启动自己校验并打过补丁的私有副本：上游 0.0.35 会取消
     /// `input`/`editor` 自由文本请求，客户端无法从 ACP 侧补救。版本、源文件
     /// 摘要或补丁后摘要不符时入口保持 unverified 并给出升级/改用终端的理由。
+    /// 上游没有子会话事件，子代理仍为上游缺失；远端不部署该副本，因此本地
+    /// 与远端都只声明未验证。
     fn acp(&self) -> super::AcpCapability {
         super::AcpCapability::unverified(
             "documented",
-            "已核对 pi-acp@0.0.35 并用 Cliora 私有补丁副本运行（自由文本转标准表单、嵌套工具按 parentToolCallId 归入子范围）；真实 Pi 对话待验证",
+            "已核对 pi-acp@0.0.35 并用 Cliora 私有补丁副本运行（只把 input/editor 自由文本转标准表单）；Pi 未提供子代理事件，子代理上游缺失，远端不运行该私有副本故仅支持终端；真实 Pi 对话待验证",
             super::AcpEntry {
                 executable: "pi-acp",
                 args: &[],
@@ -134,6 +169,15 @@ impl CliAdapter for Pi {
                 yolo: Some(super::AcpYolo::Client),
             },
         )
+    }
+
+    /// Cliora's Pi conversation runs a locally verified private copy of the
+    /// bridge, so a remote host has no counterpart to run: the remote global
+    /// `pi-acp` would cancel `input`/`editor` exactly like the unpatched
+    /// upstream. Remote deployment of the patch is not implemented, so the
+    /// remote planner refuses the conversation and points at the terminal.
+    fn acp_remote_refusal(&self) -> Option<&'static str> {
+        Some("Pi 的 ACP 对话需要 Cliora 在本地校验并打过补丁的 pi-acp@0.0.35 私有副本，远端主机没有该副本，本版本也不部署远端补丁：远端会退回未修补的桥并取消自由文本。请改用终端启动")
     }
 
     /// Start Cliora's verified private bridge instead of the installed program.
@@ -210,7 +254,7 @@ impl CliAdapter for Pi {
             .iter()
             .map(|(key, value)| ((*key).to_string(), (*value).to_string()))
             .collect();
-        if let Some(pi) = installation.map(std::path::Path::to_path_buf).filter(|pi| pi.is_file()) {
+        if let Some(pi) = pi_program_for_bridge(installation.map(std::path::Path::to_path_buf))? {
             environment.push(("PI_ACP_PI_COMMAND".into(), pi.to_string_lossy().into_owned()));
         }
         Ok(super::AcpCommand {

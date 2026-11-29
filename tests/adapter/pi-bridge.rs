@@ -66,12 +66,18 @@ fn the_recorded_patch_matches_the_recorded_fixture() {
     assert_eq!(bridge::sha256_hex(&upstream), manifest.upstream.sha256, "上游夹具摘要必须与清单一致");
     let patched = bridge::apply(&String::from_utf8_lossy(&upstream), &manifest.patches).unwrap();
     assert_eq!(bridge::sha256_hex(patched.as_bytes()), manifest.patched.sha256, "补丁后摘要必须与清单一致");
-    // The patched bundle still carries the bridge's own ACP plumbing; the patch
-    // only replaces the cancel branch and adds the two mappings.
+    // The patch replaces the cancel branch and adds the text method, nothing
+    // else. It must not invent subagent routing: 0.0.35 has no sub-session
+    // event, so a nested tool call stays a parent tool call and a fabricated
+    // one cannot create a child scope.
     assert!(patched.contains("handleExtensionText"));
-    assert!(patched.contains("routeNestedEvent"));
     assert!(!patched.contains("UI request is not supported in ACP yet"));
-    assert_eq!(patched.matches("routeNestedEvent(ev, type)").count(), 2);
+    for invented in ["parentToolCallId", "pi-nested", "nestedChildren", "subagent_update", "routeNestedEvent"] {
+        assert!(!patched.contains(invented), "补丁不得包含 {invented}");
+    }
+    // The bridge's own permission marker is the only `pi-ui-` caller: the form
+    // no longer carries a synthesised tool call id.
+    assert_eq!(patched.matches("pi-ui-").count(), 1);
 }
 
 #[test]
@@ -162,4 +168,31 @@ fn a_missing_pi_acp_package_locates_no_copy() {
     let error = bridge::verify(&program).expect_err("没有包目录必须拒绝");
     assert_refused(&error, "identity-unresolved", &["pi-acp", "终端"]);
     assert!(bridge::package_dir(&program).is_none());
+}
+
+#[test]
+fn the_remote_route_is_refused_because_the_private_copy_is_local_only() {
+    let pi = Registry::builtins().get("pi").unwrap();
+    let refusal = pi.acp_remote_refusal().expect("远端必须被拒绝，不能静默运行未打补丁的桥");
+    assert!(refusal.contains("私有副本"), "{refusal}");
+    assert!(refusal.contains("pi-acp@0.0.35"), "{refusal}");
+    assert!(refusal.contains("终端"), "{refusal}");
+    // The local entry still exists; only the remote copy is missing.
+    assert!(pi.acp().is_launchable());
+    // A native entry that does not patch a bridge stays silent, so the refusal
+    // is a declared property and not a rule about bridges in general.
+    assert!(Registry::builtins().get("codex").unwrap().acp_remote_refusal().is_none());
+}
+
+#[test]
+fn a_batch_pi_program_is_checked_before_the_bridge_ever_sees_it() {
+    // The helper is a no-op where Pi is started without a shell, and the
+    // Windows batch check is only compiled there. What is checked here is that
+    // an absent program is not handed over silently.
+    let home = tempfile::tempdir().unwrap();
+    assert!(crate::adapters::pi::pi_program_for_bridge(None).unwrap().is_none());
+    assert!(crate::adapters::pi::pi_program_for_bridge(Some(home.path().join("missing"))).unwrap().is_none());
+    let real = home.path().join("pi");
+    std::fs::write(&real, b"fixture").unwrap();
+    assert_eq!(crate::adapters::pi::pi_program_for_bridge(Some(real.clone())).unwrap(), Some(real));
 }

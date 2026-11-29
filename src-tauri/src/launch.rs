@@ -1017,6 +1017,12 @@ fn remote_acp_plan(
     }
     let capability = adapter.acp();
     let entry = capability.entry.filter(|_| capability.state != "unsupported").ok_or_else(|| issue(capability.reason.into()))?;
+    // An adapter whose ACP route is a locally patched bridge has nothing
+    // verified on the remote host. Refuse instead of starting the remote
+    // installation, which would silently drop the fix this entry is built on.
+    if let Some(refusal) = adapter.acp_remote_refusal() {
+        return Err(issue(refusal.into()));
+    }
     if entry.version_range.is_some() {
         let result = adapter.remote_probe(target).map_err(issue)?;
         let version = crate::native::adapter::version_from_output(adapter, Path::new(adapter.command()), &result.stdout);

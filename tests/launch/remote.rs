@@ -845,3 +845,18 @@ fn restoring_exact_session_preserves_its_original_directory_and_mode_after_proje
     assert_eq!(restored.directory, PathBuf::from("/srv/shared"));
     assert_eq!(restored.mode, LaunchMode::Normal);
 }
+
+#[test]
+fn a_locally_patched_acp_bridge_refuses_the_remote_route_instead_of_running_the_remote_install() {
+    let (directory, db, project) = independent_fixture();
+    let mut request = independent_request(&project);
+    request.tool_id = "pi".into();
+    request.interaction = Some(InteractionMode::Acp);
+    // Pi's ACP route is a private copy of locally verified `pi-acp@0.0.35`; the
+    // remote host has no such copy, so the plan must name the reason and point
+    // at the terminal rather than silently starting the unpatched bridge.
+    let error = plan(&db, &Registry::builtins(), directory.path(), request).unwrap_err();
+    assert!(error.contains("私有副本"), "{error}");
+    assert!(error.contains("pi-acp@0.0.35"), "{error}");
+    assert!(error.contains("终端"), "{error}");
+}

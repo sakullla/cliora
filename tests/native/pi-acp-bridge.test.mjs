@@ -200,6 +200,12 @@ before(() => {
   assert.equal(sha256(upstream), manifest.upstream.sha256, '记录的 0.0.35 摘要必须与夹具一致');
   const patched = patch(upstream.toString('utf8'));
   assert.equal(sha256(patched), manifest.patched.sha256, '补丁后摘要必须与清单一致');
+  // 0.0.35 exposes no sub-session event, so the patch must not carry any
+  // subagent routing or a synthesised tool call id.
+  for (const invented of ['parentToolCallId', 'pi-nested', 'nestedChildren', 'routeNestedEvent', 'subagent_update']) {
+    assert.equal(patched.includes(invented), false, `补丁不得包含 ${invented}`);
+  }
+  assert.equal(patched.split('pi-ui-').length - 1, 1, '只有上游自己的权限标记使用 pi-ui-');
   workspaceRoot = mkdtempSync(join(tmpdir(), 'pi-bridge-'));
   workspace = { patched: materialize(patched, 'patched'), original: materialize(upstream.toString('utf8'), 'original') };
   emptyPath = mkdtempSync(join(tmpdir(), 'pi-bridge-path-'));
@@ -224,7 +230,9 @@ describe('Pi 私有桥的自由文本与选择', () => {
     assert.ok(form, `客户端应收到表单：${JSON.stringify(result.requests)}`);
     assert.equal(form.params.mode, 'form');
     assert.equal(form.params.sessionId, result.sessionId);
-    assert.equal(form.params.toolCallId, 'pi-ui-in-1');
+    // The form must not hang off a tool call it did not create: there is no
+    // real tool call for `pi-ui-<id>` in this conversation.
+    assert.equal('toolCallId' in form.params, false, '表单不得编造 toolCallId');
     assert.deepEqual(form.params.requestedSchema.required, ['value']);
     assert.equal(form.params.requestedSchema.properties.value.type, 'string');
     assert.equal(form.params.requestedSchema.properties.value.description, 'type here');
@@ -243,6 +251,10 @@ describe('Pi 私有桥的自由文本与选择', () => {
     });
     const form = result.requests.find((item) => item.method === 'elicitation/create');
     assert.equal(form.params.requestedSchema.properties.value.default, 'line one\nline two');
+    // The prefill travels only as the field default. It is not echoed into the
+    // message, where a long draft would be truncated or flattened.
+    assert.equal(form.params.message.includes('prefill'), false);
+    assert.equal(form.params.message.includes('line one'), false);
     assert.deepEqual(result.responses[0], { type: 'extension_ui_response', id: 'ed-1', value: 'line one\nline two\nline three' });
   });
 
@@ -313,8 +325,12 @@ describe('Pi 私有桥的自由文本与选择', () => {
   });
 });
 
-describe('Pi 私有桥的子范围', () => {
-  it('只按显式 parentToolCallId 把嵌套工具归入子范围', async () => {
+describe('Pi 上游没有子代理事件', () => {
+  it('parentToolCallId 不创建子代理，工具帧留在父会话', async () => {
+    // `parentToolCallId` is not part of 0.0.35. Even if a Pi build ever sends
+    // it, the bridge must keep the tool call where Pi reported it: a nested
+    // tool is not a subagent, and inventing one would move frames out of the
+    // parent's observable timeline.
     const result = await run(workspace.patched, {
       events: [
         { emit: { type: 'tool_execution_start', toolCallId: 'outer-1', toolName: 'bash', args: { command: 'ls' } } },
@@ -325,22 +341,31 @@ describe('Pi 私有桥的子范围', () => {
       ],
       answer: () => assert.fail('没有 UI 请求'),
     });
-    const child = result.updates.filter((item) => item.sessionId === 'pi-nested-outer-1');
-    assert.ok(child.length >= 3, `子范围应收到工具更新：${JSON.stringify(result.updates)}`);
-    const announced = result.updates.filter((item) => item.sessionId === result.sessionId && item.update.sessionUpdate === 'subagent_update');
-    assert.equal(announced[0].update.sessionId, 'pi-nested-outer-1');
-    assert.equal(announced[0].update.state, 'running');
-    assert.match(announced[0].update.description, /parentToolCallId=outer-1/);
-    // The child's own tool never appears as the parent's tool.
-    const parentTools = result.updates.filter((item) => item.sessionId === result.sessionId && item.update.sessionUpdate === 'tool_call').map((item) => item.update.toolCallId);
-    assert.deepEqual(parentTools, ['outer-1']);
-    const done = announced.at(-1);
-    assert.equal(done.update.state, 'completed');
-    assert.equal(done.update.stopReason, 'end_turn');
-    assert.ok(result.updates.some((item) => item.sessionId === 'pi-nested-outer-1' && item.update.status === 'completed'));
+    assert.equal(result.updates.some((item) => item.update.sessionUpdate === 'subagent_update'), false, '不得创建子代理');
+    assert.equal(result.updates.some((item) => item.sessionId !== result.sessionId), false, '不得把帧移出父会话');
+    const tools = result.updates.filter((item) => item.update.sessionUpdate.startsWith('tool_call'));
+    assert.deepEqual(tools.map((item) => item.update.toolCallId), ['outer-1', 'inner-1', 'inner-1', 'inner-1', 'outer-1']);
+    assert.ok(tools.every((item) => item.sessionId === result.sessionId));
   });
 
-  it('没有 parentToolCallId 的事件不产生子范围', async () => {
+  it('伪造的子会话事件不会被转发成 subagent', async () => {
+    // There is no sub-session event upstream; an unknown event type must be
+    // ignored rather than turned into a child scope from its payload text.
+    const result = await run(workspace.patched, {
+      events: [
+        { emit: { type: 'subagent_update', sessionId: 'pi-nested-outer-1', title: 'fake child', state: 'running' } },
+        { emit: { type: 'session_message', sessionId: 'pi-nested-outer-1', text: 'hello from a made-up child' } },
+        { emit: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'parent only' } } },
+      ],
+      answer: () => assert.fail('没有 UI 请求'),
+    });
+    assert.equal(result.updates.some((item) => item.update.sessionUpdate === 'subagent_update'), false);
+    assert.equal(result.updates.some((item) => item.update.sessionUpdate === 'session_message'), false);
+    assert.ok(result.updates.every((item) => item.sessionId === result.sessionId));
+    assert.ok(result.updates.some((item) => item.update.sessionUpdate === 'agent_message_chunk' && item.update.content.text === 'parent only'));
+  });
+
+  it('普通工具调用仍原样出现在父会话', async () => {
     const result = await run(workspace.patched, {
       events: [
         { emit: { type: 'tool_execution_start', toolCallId: 'plain-1', toolName: 'read', args: { path: 'a' } } },
@@ -351,6 +376,7 @@ describe('Pi 私有桥的子范围', () => {
     assert.equal(result.updates.some((item) => item.update.sessionUpdate === 'subagent_update'), false);
     const tools = result.updates.filter((item) => item.update.sessionUpdate.startsWith('tool_call'));
     assert.deepEqual(tools.map((item) => item.sessionId), [result.sessionId, result.sessionId]);
+    assert.deepEqual(tools.map((item) => item.update.status), ['in_progress', 'completed']);
   });
 });
 
