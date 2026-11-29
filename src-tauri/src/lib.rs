@@ -418,6 +418,8 @@ pub fn run() {
             commands::acp_open_elicitation_url,
             commands::acp_logout,
             commands::acp_cancel_work_item,
+            commands::acp_cancel_request,
+            commands::acp_outgoing_requests,
             commands::preview_launch,
             commands::acp_list_files,
             commands::acp_read_image,

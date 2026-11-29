@@ -41,7 +41,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   onAnswer: (requestId: string, optionId: string | null) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops this one call; present only where the object published `cancel`. */
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   /** Automatically opens a folded card when targeted by find or locate. */
   forceOpen?: boolean;
@@ -109,7 +109,7 @@ export const AcpToolCard = memo(function AcpToolCard({
         onClick={() => {
           setStopping(true);
           setStopError('');
-          void onCancelWorkItem('tool', call.callId)
+          void onCancelWorkItem('tool', call.callId, call.subagent)
             .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
             .finally(() => setStopping(false));
         }}>{t('sessions.acpCancelItem')}</button>

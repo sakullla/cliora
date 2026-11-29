@@ -33,6 +33,8 @@ type Config = {
   failUrlOpen?: string | null;
   /** Fields the interactive-login preview reports instead of the defaults. */
   loginPreview?: Partial<{ program: string; args: string[]; directory: string; host: string; account: string | null }>;
+  /** acp_outgoing_requests answers these; a cancelled one must be listed here. */
+  outgoing?: Array<{ id: number; method: string }>;
   /** acp_list_files answers from these relative paths (substring match). */
   files?: string[];
   /** acp_read_image answers: a path maps to its image or to a refusal reason; any
@@ -78,8 +80,13 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       failUrlOpen: config.failUrlOpen ?? null,
       /** acp_logout: the method id, or null for whatever the agent holds. */
       logouts: [] as Array<[string, string | null]>,
-      /** acp_cancel_work_item: session, kind (tool/terminal/session) and target. */
-      workItemCancels: [] as Array<[string, string, string]>,
+      /** acp_cancel_work_item: session, kind (tool/terminal/session), target and the
+       *  child the tool call belongs to (null for the conversation's own). */
+      workItemCancels: [] as Array<[string, string, string, string | null]>,
+      /** acp_cancel_request: the request id the client withdrew. */
+      requestCancels: [] as Array<[string, number | string]>,
+      /** acp_outgoing_requests: the requests still waiting for the agent. */
+      outgoing: (config.outgoing ?? []) as Array<{ id: number; method: string }>,
       /** preview_launch requests, so a test sees what the confirmation was built from. */
       previews: [] as Array<Record<string, unknown>>,
       fileQueries: [] as Array<[string, string, number]>,
@@ -221,7 +228,9 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             return null;
           }
           if (command === 'acp_logout') { state.logouts.push([args.sessionId, args.methodId ?? null]); return null; }
-          if (command === 'acp_cancel_work_item') { state.workItemCancels.push([args.sessionId, args.kind, args.target]); return null; }
+          if (command === 'acp_cancel_work_item') { state.workItemCancels.push([args.sessionId, args.kind, args.target, args.subagent ?? null]); return null; }
+          if (command === 'acp_cancel_request') { state.requestCancels.push([args.sessionId, args.requestId]); return null; }
+          if (command === 'acp_outgoing_requests') return state.outgoing;
           if (command === 'preview_launch') {
             const request = (args.request ?? {}) as Record<string, unknown>;
             state.previews.push(request);

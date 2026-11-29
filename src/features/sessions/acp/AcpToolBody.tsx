@@ -98,7 +98,7 @@ export function AcpToolBody({
   snapshot: AcpSessionSnapshot;
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops an agent-owned terminal the agent published `cancel` for. */
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   /** Find or locate opened the call: long text and diffs open to the match too. */
   forceOpen?: boolean;
@@ -142,7 +142,7 @@ export function AcpToolBody({
           active={call.status === 'pending' || call.status === 'in_progress'}
           omitted={(snapshot.omittedTerminalIds ?? []).includes(content.terminalId)}
           onKill={onKillTerminal}
-          onCancel={onCancelWorkItem ? (terminalId) => onCancelWorkItem('terminal', terminalId) : undefined}
+          onCancel={onCancelWorkItem ? (terminalId) => onCancelWorkItem('terminal', terminalId, null) : undefined}
           searchQuery={searchQuery}
           searchCase={searchCase}
         />;

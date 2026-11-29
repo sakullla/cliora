@@ -63,7 +63,7 @@ export const AcpStep = memo(function AcpStep({
   ended?: boolean;
   streaming?: boolean;
   onKillTerminal: (terminalId: string) => Promise<void>;
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   forceOpen?: boolean;
   searchQuery?: string;
@@ -199,7 +199,7 @@ export const AcpStep = memo(function AcpStep({
         onClick={() => {
           setStopping(true);
           setStopError('');
-          void onCancelWorkItem('tool', call.callId)
+          void onCancelWorkItem('tool', call.callId, call.subagent)
             .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
             .finally(() => setStopping(false));
         }}>{t('sessions.acpCancelItem')}</button>

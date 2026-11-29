@@ -94,7 +94,7 @@ type AcpConversationProps = {
   /** Ends one terminal's process tree. */
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops one work item the object itself published `cancel` for (v2). */
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   /** Opens a path inside the session directory; absent where nothing can be opened. */
   onOpenPath?: (target: string) => Promise<void>;
   onClose: () => Promise<void>;
@@ -112,6 +112,9 @@ type AcpConversationProps = {
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
   /** Signs out with the agent's declared method; absent where it published none. */
   onLogout?: (methodId: string | null) => Promise<void>;
+  /** Withdraws the request a closed history dialog no longer needs; absent where
+   *  the surface cannot ask the agent. */
+  onCancelHistory?: () => Promise<void>;
   /** What the terminal login will run, for its confirmation. */
   onPreviewTerminalLogin?: () => Promise<LaunchPreview>;
   onListFiles: (query: string) => Promise<AcpFileList>;
@@ -173,6 +176,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onRespondUrlElicitation,
   onOpenUrlElicitation,
   onLogout,
+  onCancelHistory,
   onPreviewTerminalLogin,
   onListFiles,
   onReadImage,
@@ -405,6 +409,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       </div>}
     </div>
     {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} />, document.body)}
-    {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => setHistoryOpen(false)} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} />, document.body)}
+    {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} />, document.body)}
   </div></AcpSessionContext.Provider>;
 });

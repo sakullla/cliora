@@ -51,7 +51,7 @@ export const AcpProcess = memo(function AcpProcess({
   /** The item the agent is streaming into, if any. */
   streamingId?: string | null;
   onKillTerminal: (terminalId: string) => Promise<void>;
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   forceOpen?: boolean;
   activeFindItemId?: string | null;

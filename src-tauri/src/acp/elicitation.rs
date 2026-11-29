@@ -59,6 +59,16 @@ pub(crate) struct PendingUrl {
     pub url: String,
 }
 
+/// An accepted page the browser refused to open. It stays reopenable until it
+/// really opens, is completed, or the user answers the request again; the
+/// address (with its query) lives here only, never in the timeline.
+#[derive(Clone)]
+pub(crate) struct Reopenable {
+    pub item_id: String,
+    pub elicitation_id: String,
+    pub url: String,
+}
+
 /// The most a requested address may hold, and the most an elicitation id may.
 const MAX_URL_CHARS: usize = 4_096;
 const MAX_ELICITATION_ID_CHARS: usize = 200;
@@ -126,10 +136,28 @@ fn safe_url(raw: &str) -> Result<SafeUrl, String> {
 /// Open one address in the desktop browser. Failure is reported to the caller,
 /// which keeps it apart from "the page is open and the agent has not finished".
 fn open_in_browser(url: &str) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        // The test process has no desktop; a test states whether an opening
+        // would have succeeded instead of starting a real browser.
+        if let Some(outcome) = *guard(&TEST_OPENER) {
+            return if outcome { Ok(()) } else { Err("测试中按设置拒绝打开浏览器".into()) };
+        }
+    }
     match super::APP.get() {
         Some(app) => crate::external::open(app, url),
         None => Err("当前环境没有可用的桌面浏览器".into()),
     }
+}
+
+/// Test-only: None keeps the real browser path; Some(true) pretends the page
+/// opened, Some(false) pretends the browser refused it.
+#[cfg(test)]
+static TEST_OPENER: std::sync::Mutex<Option<bool>> = std::sync::Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_test_opener(outcome: Option<bool>) {
+    *guard(&TEST_OPENER) = outcome;
 }
 
 
@@ -505,7 +533,7 @@ impl Session {
             message,
             requested_schema: Value::Null,
             tool_call_id: None,
-            elicitation_id: Some(elicitation_id),
+            elicitation_id: Some(elicitation_id.clone()),
             url: Some(safe.display),
             site: Some(safe.site),
             detail: None,
@@ -514,13 +542,16 @@ impl Session {
             turn_id,
             subagent,
         });
+        // A reused id belongs to this request now: an earlier page that failed to
+        // open must not be reopened through it.
+        self.forget_reopen(&elicitation_id);
         self.emit_pending();
         self.settle_state();
     }
 
     /// Answer one url request: accept (open the page), decline or cancel. The
-    /// agent always receives exactly one answer; opening happens once and its
-    /// failure is kept as its own state instead of pretending it is pending.
+    /// agent always receives exactly one answer. A page the browser refused stays
+    /// reopenable — that state is kept apart from "open, waiting for the agent".
     pub(super) fn respond_url_elicitation(&self, request_id: &str, action: &str) -> Result<(), String> {
         let action = Action::parse(action).ok_or("未知的链接提问答复")?;
         let pending = {
@@ -546,6 +577,16 @@ impl Session {
             Some(Err(reason)) => ("open_failed", Some(cap(&reason, 300).0)),
             None => (action.decision(), None),
         };
+        // Only a page that failed to open stays reopenable; every other answer
+        // ends the request for good.
+        self.forget_reopen(&pending.elicitation_id);
+        if decision == "open_failed" {
+            self.remember_reopen(Reopenable {
+                item_id: pending.item_id.clone(),
+                elicitation_id: pending.elicitation_id.clone(),
+                url: pending.url.clone(),
+            });
+        }
         self.settle_url(&pending.item_id, decision, detail.clone());
         if let Some(reason) = detail {
             self.notice("warning", "url_open_failed", format!("浏览器没有打开该链接：{reason}"));
@@ -555,22 +596,51 @@ impl Session {
         written
     }
 
-    /// Try to open an accepted page again. The item only changes when the
-    /// browser really opened it; the agent is not told anything new.
+    /// Try to open a page the browser refused. Only the same `elicitationId`
+    /// whose request is still waiting for that second attempt can be reopened:
+    /// once it opened, was declined, cancelled or completed, there is nothing to
+    /// reopen, and a new request that reuses the id starts on its own record.
     pub(super) fn open_elicitation_url(&self, elicitation_id: &str) -> Result<(), String> {
-        let Some(index) = guard(&self.url_elicitations).iter().position(|item| item.elicitation_id == elicitation_id) else {
-            return Err("该链接提问已失效或已回答".into());
+        let record = {
+            let reopen = guard(&self.url_reopen);
+            reopen.iter().position(|item| item.elicitation_id == elicitation_id).map(|index| reopen[index].clone())
         };
-        let url = guard(&self.url_elicitations)[index].url.clone();
-        open_in_browser(&url)?;
-        let item_id = {
-            let mut urls = guard(&self.url_elicitations);
-            urls.remove(index).item_id
+        let Some(record) = record else {
+            return Err("该链接提问没有可以重新打开的页面".into());
         };
-        self.settle_url(&item_id, "accepted", None);
+        // The item must still be the failed-open one: a later answer on the same
+        // item settles it, and the record is dropped with it.
+        let still_failed = match self.form_entry(&record.item_id) {
+            Some(entry) => entry.decision == "open_failed" && entry.elicitation_id.as_deref() == Some(elicitation_id),
+            None => false,
+        };
+        if !still_failed {
+            self.forget_reopen(elicitation_id);
+            return Err("该链接提问已结束，不能重新打开".into());
+        }
+        open_in_browser(&record.url)?;
+        self.forget_reopen(elicitation_id);
+        self.settle_url(&record.item_id, "accepted", None);
         self.emit_pending();
         self.settle_state();
         Ok(())
+    }
+
+    /// Keep one reopenable record per elicitation id; a newer record replaces the
+    /// older one so a late press never opens an address that request no longer
+    /// owns.
+    fn remember_reopen(&self, record: Reopenable) {
+        let mut reopen = guard(&self.url_reopen);
+        reopen.retain(|item| item.elicitation_id != record.elicitation_id);
+        reopen.push(record);
+    }
+
+    fn forget_reopen(&self, elicitation_id: &str) {
+        guard(&self.url_reopen).retain(|item| item.elicitation_id != elicitation_id);
+    }
+
+    fn forget_reopen_item(&self, item_id: &str) {
+        guard(&self.url_reopen).retain(|item| item.item_id != item_id);
     }
 
     /// `elicitation/complete`: only the entry of this connection with this
@@ -593,26 +663,50 @@ impl Session {
         };
         if let Some(pending) = early {
             let _ = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": { "action": "cancel" } }));
+            self.forget_reopen(&pending.elicitation_id);
             self.settle_url(&pending.item_id, "withdrawn", Some("完成回调早于用户答复".into()));
             self.notice("warning", "url_completed_before_answer", "该链接提问在答复前已被标记完成，已取消");
             self.emit_pending();
             self.settle_state();
             return;
         }
-        let current = self.url_entry(elicitation_id);
-        match current {
-            Some((item_id, entry)) if entry.decision == "completed" => {
+        // The newest entry that is still waiting for completion is the one this
+        // callback names: an id reused after an earlier request completed must
+        // not leave the new one waiting.
+        match self.unfinished_url_entry(elicitation_id) {
+            Some(item_id) => {
+                self.forget_reopen(elicitation_id);
+                self.settle_url(&item_id, "completed", None);
+            }
+            None if self.url_entry(elicitation_id).is_some() => {
                 // Idempotent: the same completion twice changes nothing.
                 self.diagnostic("收到重复的链接完成回调，已忽略");
-                let _ = item_id;
             }
-            Some((item_id, _)) => self.settle_url(&item_id, "completed", None),
             None => self.diagnostic("收到未知 elicitationId 的链接完成回调，已忽略"),
         }
     }
 
+    /// The newest url entry of this elicitation id that has not finished yet
+    /// (`accepted` or `open_failed`).
+    fn unfinished_url_entry(&self, elicitation_id: &str) -> Option<String> {
+        guard(&self.timeline)
+            .items()
+            .iter()
+            .rev()
+            .find_map(|item| match item {
+                AcpTimelineItem::Elicitation(entry)
+                    if entry.mode == "url"
+                        && entry.elicitation_id.as_deref() == Some(elicitation_id)
+                        && matches!(entry.decision, "accepted" | "open_failed") =>
+                {
+                    Some(entry.id.clone())
+                }
+                _ => None,
+            })
+    }
+
     fn url_entry(&self, elicitation_id: &str) -> Option<(String, AcpElicitation)> {
-        guard(&self.timeline).items().iter().find_map(|item| match item {
+        guard(&self.timeline).items().iter().rev().find_map(|item| match item {
             AcpTimelineItem::Elicitation(entry) if entry.mode == "url" && entry.elicitation_id.as_deref() == Some(elicitation_id) => {
                 Some((entry.id.clone(), entry.clone()))
             }
@@ -621,6 +715,11 @@ impl Session {
     }
 
     fn settle_url(&self, item_id: &str, decision: &'static str, detail: Option<String>) {
+        // Anything but a failed opening ends the request for good: a page that
+        // was opened, declined, cancelled or completed cannot be reopened.
+        if decision != "open_failed" {
+            self.forget_reopen_item(item_id);
+        }
         let _order = self.order();
         if let Some(mut entry) = self.form_entry(item_id) {
             entry.decision = decision;
@@ -647,6 +746,7 @@ impl Session {
         let withdrew = !dropped.is_empty();
         for pending in dropped {
             let _ = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": { "action": "cancel" } }));
+            self.forget_reopen_item(&pending.item_id);
             self.settle_url(&pending.item_id, "withdrawn", None);
         }
         withdrew
@@ -657,10 +757,11 @@ impl Session {
     pub(super) fn cancel_url_request(&self, rpc_id: &Value) -> bool {
         let pending = {
             let mut urls = guard(&self.url_elicitations);
-            urls.iter().position(|item| item.id == *rpc_id).map(|index| urls.remove(index))
+            urls.iter().position(|item| super::same_request_id(&item.id, rpc_id)).map(|index| urls.remove(index))
         };
         let Some(pending) = pending else { return false };
         let _ = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": { "action": "cancel" } }));
+        self.forget_reopen_item(&pending.item_id);
         self.settle_url(&pending.item_id, "withdrawn", Some("agent 撤回了该请求".into()));
         true
     }

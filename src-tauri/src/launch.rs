@@ -428,6 +428,16 @@ impl LaunchPlan {
     }
 }
 
+/// The preview a plan may be shown as. A preview only reads what the launch would
+/// run: an intent that would create or prepare a worktree is refused, because
+/// opening a confirmation dialog must not change the disk.
+pub fn preview_only(plan: &LaunchPlan, login: bool, intent: WorktreeIntent) -> Result<LaunchPreview, String> {
+    if intent != WorktreeIntent::Given {
+        return Err("预览不会创建或改动 worktree，请先确认目录".into());
+    }
+    Ok(plan.preview(login))
+}
+
 #[derive(Clone, Debug)]
 pub struct LaunchPlan {
     /// Native conversation this launch resumes, or the id assigned to a new

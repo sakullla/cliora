@@ -12,7 +12,7 @@ import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequ
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpSessionSnapshot } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
 import type { McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
@@ -689,10 +689,18 @@ export const acp = {
   logout: (sessionId: string, methodId: string | null = null) =>
     command<void>('acp_logout', { sessionId, methodId }),
   /** Ask the agent to stop one work item it published `cancel` for: a tool call,
-   *  an agent-owned terminal or a child conversation. v2 only; an object without
-   *  the capability is refused by the host. */
-  cancelWorkItem: (sessionId: string, kind: 'tool' | 'terminal' | 'session', target: string) =>
-    command<void>('acp_cancel_work_item', { sessionId, kind, target }),
+   *  an agent-owned terminal or a child conversation. A tool call that is not
+   *  unique without its `subagent` is refused by the host, never guessed. */
+  cancelWorkItem: (sessionId: string, kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null = null) =>
+    command<void>('acp_cancel_work_item', { sessionId, kind, target, subagent }),
+  /** Withdraw one request this client sent: the agent receives `$/cancel_request`
+   *  with that id and the caller waiting on it resolves as cancelled. */
+  cancelRequest: (sessionId: string, requestId: number | string) =>
+    command<void>('acp_cancel_request', { sessionId, requestId }),
+  /** The requests this conversation is still waiting on, so a caller can name the
+   *  one it withdraws (a history list the user closed). */
+  outgoingRequests: (sessionId: string) =>
+    command<AcpOutgoingRequest[]>('acp_outgoing_requests', { sessionId }),
   /** Files inside the session directory for `@` references (relative paths only). */
   listFiles: (sessionId: string, query = '', limit = 50) => command<AcpFileList>('acp_list_files', { sessionId, query, limit }),
   /** Read an image file dropped on the composer (a desktop drop delivers paths):

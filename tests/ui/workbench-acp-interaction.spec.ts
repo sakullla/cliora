@@ -151,7 +151,8 @@ test('a per-item stop appears only for objects that published cancel and asks fo
   // Only the call that published `cancel` offers a stop of its own.
   await expect(panel.locator('[data-work-cancel="tool"]')).toHaveCount(1);
   await panel.locator('[data-work-cancel="tool"]').click();
-  await expect.poll(async () => (await testState(page)).workItemCancels).toEqual([['a1', 'tool', 't1']]);
+  // The call belongs to the conversation itself, so no child scope is sent.
+  await expect.poll(async () => (await testState(page)).workItemCancels).toEqual([['a1', 'tool', 't1', null]]);
   // The same rule holds for an agent-owned terminal.
   await expect(panel.locator('[data-work-cancel="terminal"]')).toHaveCount(1);
 });
@@ -170,7 +171,9 @@ test('the terminal-login confirmation names the program, arguments, target and d
   await expect(dialog).toBeVisible();
   const message = dialog.locator('#confirmation-message');
   await expect(message).toContainText('/usr/local/bin/kimi');
-  await expect(message).toContainText('acp --login');
+  // The arguments read as the array they are: a value with a space stays one
+  // argument instead of looking like two.
+  await expect(message).toContainText('["acp","--login"]');
   await expect(message).toContainText('/work/kimi-demo');
   // The preview is what the launch would send, and cancelling launches nothing.
   const previews = (await testState(page)).previews;

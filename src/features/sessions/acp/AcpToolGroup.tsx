@@ -39,7 +39,7 @@ export const AcpToolGroup = memo(function AcpToolGroup({
   busyKey: string;
   onAnswer: (requestId: string, optionId: string | null) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   forceOpen?: boolean;
   activeFindItemId?: string | null;

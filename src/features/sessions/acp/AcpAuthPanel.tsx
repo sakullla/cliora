@@ -62,9 +62,11 @@ export function AcpAuthPanel({ snapshot, toolName, onAuthenticate, onLoginTermin
       // confirms the program, target, directory and way before anything opens.
       if (onPreviewTerminalLogin) {
         const preview = await onPreviewTerminalLogin();
+        // The arguments are shown as the array they are, so a value that holds
+        // spaces stays one argument instead of reading as two.
         const facts = [
           t('sessions.acpLoginPreviewProgram', { program: preview.program }),
-          t('sessions.acpLoginPreviewArgs', { args: preview.args.length ? preview.args.join(' ') : t('sessions.acpLoginPreviewNoArgs') }),
+          t('sessions.acpLoginPreviewArgs', { args: JSON.stringify(preview.args) }),
           t('sessions.acpLoginPreviewHost', { host: preview.host === 'local' ? t('sessions.acpLoginPreviewLocal') : preview.host }),
           t('sessions.acpLoginPreviewDirectory', { directory: preview.directory }),
           t('sessions.acpLoginPreviewMethod', { tool: toolName }),

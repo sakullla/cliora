@@ -177,7 +177,7 @@ type RowHandlers = {
   onAnswerAccess: (accessId: string, decision: AccessAnswer) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops one work item the object itself published `cancel` for (v2). */
-  onCancelWorkItem: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
+  onCancelWorkItem: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath: (target: string) => Promise<void>;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   /** Answers one url request: accept (open the page), decline or cancel. */
@@ -317,7 +317,7 @@ const SegmentRow = memo(function SegmentRow({
       case 'subagent':
         return <SubagentItem
           item={item}
-          onCancel={(sessionId) => handlers.onCancelWorkItem('session', sessionId)}
+          onCancel={(sessionId) => handlers.onCancelWorkItem('session', sessionId, null)}
           forceOpen={isFindActive || isLocated}
           searchQuery={searchQuery}
           searchCase={searchCase}
@@ -469,7 +469,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops one work item the object itself published `cancel` for; absent where
    *  the surface cannot ask the agent. */
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   /** Answers one elicitation form; rejects with the host's reason. */
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
@@ -569,7 +569,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onAnswer: (requestId, optionId) => handlersRef.current.onAnswer(requestId, optionId),
     onAnswerAccess: (accessId, decision) => handlersRef.current.onAnswerAccess(accessId, decision),
     onKillTerminal: (terminalId) => handlersRef.current.onKillTerminal(terminalId),
-    onCancelWorkItem: (kind, target) => handlersRef.current.onCancelWorkItem?.(kind, target) ?? Promise.reject(new Error('该视图不能取消工作项')),
+    onCancelWorkItem: (kind, target, subagent) => handlersRef.current.onCancelWorkItem?.(kind, target, subagent) ?? Promise.reject(new Error('该视图不能取消工作项')),
     onOpenPath: (target) => handlersRef.current.onOpenPath?.(target) ?? Promise.resolve(),
     onRespondElicitation: (requestId, action, content) => handlersRef.current.onRespondElicitation(requestId, action, content),
     onRespondUrlElicitation: (requestId, action) => handlersRef.current.onRespondUrlElicitation?.(requestId, action) ?? Promise.reject(new Error('该视图不能回答链接提问')),

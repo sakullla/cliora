@@ -398,7 +398,7 @@ impl Session {
             let mut accesses = guard(&self.accesses);
             let (dropped, kept) = std::mem::take(&mut *accesses)
                 .into_iter()
-                .partition(|item| item.rpc_id.as_ref() == Some(rpc_id));
+                .partition(|item| item.rpc_id.as_ref().is_some_and(|id| super::same_request_id(id, rpc_id)));
             *accesses = kept;
             dropped
         };

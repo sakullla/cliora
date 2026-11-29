@@ -9,6 +9,14 @@ use super::*;
 use std::path::Path;
 use std::time::Duration;
 
+/// The browser is a process-wide switch in a test build, so the tests that set
+/// it run one at a time and always hand it back.
+static OPENER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn opener(outcome: Option<bool>) {
+    super::elicitation::set_test_opener(outcome);
+}
+
 fn reply(agent: &Agent, frame: &Value, result: Value) {
     agent.send(json!({ "jsonrpc": "2.0", "id": frame["id"], "result": result }));
 }
@@ -567,11 +575,11 @@ fn a_v2_tool_terminal_or_child_stop_needs_the_objects_own_cancel_capability() {
         "工作项与子会话",
     );
     // An object without the capability cannot be stopped.
-    let refused = cancel_work_item(&snapshot.id, "tool", "t-2").unwrap_err();
+    let refused = cancel_work_item(&snapshot.id, "tool", "t-2", None).unwrap_err();
     assert!(refused.contains("没有声明可以取消"), "{refused}");
-    cancel_work_item(&snapshot.id, "tool", "t-1").unwrap();
-    cancel_work_item(&snapshot.id, "terminal", "term-a").unwrap();
-    cancel_work_item(&snapshot.id, "session", "child-1").unwrap();
+    cancel_work_item(&snapshot.id, "tool", "t-1", None).unwrap();
+    cancel_work_item(&snapshot.id, "terminal", "term-a", None).unwrap();
+    cancel_work_item(&snapshot.id, "session", "child-1", None).unwrap();
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }
@@ -622,16 +630,508 @@ fn closing_a_conversation_answers_its_waiting_requests_before_the_close() {
 }
 
 #[test]
-fn a_v1_conversation_offers_no_single_item_stop() {
+fn a_v1_conversation_stops_a_child_session_but_not_a_single_tool() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
         agent.handshake(false);
+        let prompt = agent.next_line();
+        // A v1 child that publishes its own cancel capability; a child is
+        // announced inside the conversation's own update stream.
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "session-1", "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "子代理", "capabilities": ["cancel"] } },
+        }));
+        // The child is stopped through session/cancel, which v1 defines.
+        let child = agent.next_line();
+        assert_eq!(child["method"], "session/cancel");
+        assert_eq!(child["params"], json!({ "sessionId": "child-1" }));
+        // A second child without the capability is refused locally: no frame.
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "session-1", "update": { "sessionUpdate": "subagent_update", "sessionId": "child-2", "title": "只读" } },
+        }));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
         agent.stay_connected();
     });
     let snapshot = open(spec(directory.path()), io).unwrap();
-    let refused = cancel_work_item(&snapshot.id, "tool", "anything").unwrap_err();
-    assert!(refused.contains("该协议版本不提供按工作项取消"), "{refused}");
+    prompt(&snapshot.id, "跑两个子任务").unwrap();
+    wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            (current.timeline.iter().filter(|item| matches!(item, AcpTimelineItem::Subagent(_))).count() == 1).then_some(())
+        },
+        "子会话登记",
+    );
+    // v1 has no per-tool cancel: that stays a clear refusal.
+    let refused = cancel_work_item(&snapshot.id, "tool", "anything", None).unwrap_err();
+    assert!(refused.contains("该协议版本不提供按工具取消"), "{refused}");
+    let refused = cancel_work_item(&snapshot.id, "terminal", "anything", None).unwrap_err();
+    assert!(refused.contains("该协议版本不提供按终端取消"), "{refused}");
+    // The child session itself can be stopped.
+    cancel_work_item(&snapshot.id, "session", "child-1", None).unwrap();
+    wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            current.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Subagent(child) if child.session_id == "child-2")).then_some(())
+        },
+        "第二个子会话",
+    );
+    // A child that published nothing offers no stop at all.
+    let refused = cancel_work_item(&snapshot.id, "session", "child-2", None).unwrap_err();
+    assert!(refused.contains("没有声明可以取消"), "{refused}");
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn the_same_tool_call_id_in_a_parent_and_a_child_is_stopped_in_the_right_session() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        v2_handshake(&mut agent, json!({ "session": {} }));
+        let prompt = agent.next_line();
+        let update = |session: &str, update: Value| {
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": { "sessionId": session, "update": update },
+            }));
+        };
+        update("session-1", json!({ "sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "子代理", "capabilities": ["cancel"] }));
+        // Both the conversation and its child report a call named "shared".
+        update("session-1", json!({ "sessionUpdate": "tool_call", "toolCallId": "shared", "kind": "execute",
+            "status": "in_progress", "title": "父会话命令", "capabilities": ["cancel"] }));
+        update("child-1", json!({ "sessionUpdate": "tool_call", "toolCallId": "shared", "kind": "execute",
+            "status": "in_progress", "title": "子会话命令", "capabilities": ["cancel"] }));
+        // Only the child's call is cancelled, and in the child's own session.
+        let cancel = agent.next_line();
+        assert_eq!(cancel["method"], "tool_call/cancel");
+        assert_eq!(cancel["params"], json!({ "sessionId": "child-1", "toolCallId": "shared" }));
+        reply(&agent, &cancel, json!({}));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt(&snapshot.id, "父子同名").unwrap();
+    wait_for(|| (tools(&snapshot_of(&snapshot.id)).len() == 2).then_some(()), "父子两条工具调用");
+    // Without a scope the id is ambiguous: nothing is stopped and nothing is sent.
+    let refused = cancel_work_item(&snapshot.id, "tool", "shared", None).unwrap_err();
+    assert!(refused.contains("多个会话"), "{refused}");
+    // A scope that does not hold that call is refused too.
+    let refused = cancel_work_item(&snapshot.id, "tool", "shared", Some("child-9")).unwrap_err();
+    assert!(refused.contains("不属于指定的会话"), "{refused}");
+    cancel_work_item(&snapshot.id, "tool", "shared", Some("child-1")).unwrap();
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_child_tool_call_is_cancelled_in_the_child_session() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        v2_handshake(&mut agent, json!({ "session": {} }));
+        let prompt = agent.next_line();
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "session-1", "update": {
+                "sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "子代理" } },
+        }));
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "child-1", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "only-child", "kind": "execute",
+                "status": "in_progress", "title": "子会话命令", "capabilities": ["cancel"] } },
+        }));
+        // A unique id in a child still names the child's session on the wire.
+        let cancel = agent.next_line();
+        assert_eq!(cancel["method"], "tool_call/cancel");
+        assert_eq!(cancel["params"]["sessionId"], "child-1");
+        reply(&agent, &cancel, json!({}));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt(&snapshot.id, "只跑子任务").unwrap();
+    wait_for(|| (tools(&snapshot_of(&snapshot.id)).len() == 1).then_some(()), "子会话工具调用");
+    cancel_work_item(&snapshot.id, "tool", "only-child", None).unwrap();
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn the_client_can_withdraw_one_of_its_own_requests() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (id_tx, id_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let initialize = agent.next_line();
+        reply(&agent, &initialize, json!({
+            "protocolVersion": 1,
+            "agentCapabilities": { "sessionCapabilities": { "list": {} } },
+            "authMethods": [],
+        }));
+        let created = agent.next_line();
+        reply(&agent, &created, json!({ "sessionId": "session-1" }));
+        // A history list the host sends and this test never answers.
+        let list = agent.next_line();
+        assert_eq!(list["method"], "session/list");
+        let id = list["id"].clone();
+        let _ = id_tx.send(id.clone());
+        let cancel = agent.next_line();
+        assert_eq!(cancel["method"], "$/cancel_request");
+        assert_eq!(cancel["params"]["requestId"], id);
+        agent.stay_connected();
+    });
+    let snapshot = open(spec(directory.path()), io).unwrap();
+    let (result_tx, result_rx) = std::sync::mpsc::channel();
+    let id = snapshot.id.clone();
+    let list_worker = std::thread::spawn(move || {
+        let _ = result_tx.send(native_sessions(&id, None));
+    });
+    let request_id = id_rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    cancel_request(&snapshot.id, &request_id).unwrap();
+    let outcome = result_rx.recv_timeout(Duration::from_secs(8)).unwrap();
+    assert!(outcome.is_err_and(|reason| reason.contains("取消")), "取消让等待方以取消结束");
+    list_worker.join().unwrap();
+    // A second press cancels nothing: the request is already settled.
+    let refused = cancel_request(&snapshot.id, &request_id).unwrap_err();
+    assert!(refused.contains("已结束"), "{refused}");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_request_id_reads_the_same_as_a_number_or_a_string() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        ask_permission(&agent, 70, "c1", json!({}));
+        // A deliberate window so the card is registered before the callback.
+        std::thread::sleep(Duration::from_millis(300));
+        // The agent echoes the id as a string: it still names the numeric request.
+        agent.send(json!({ "jsonrpc": "2.0", "method": "$/cancel_request", "params": { "requestId": "70" } }));
+        let cancelled = agent.next_line();
+        assert_eq!(cancelled, json!({ "jsonrpc": "2.0", "id": 70, "result": { "outcome": { "outcome": "cancelled" } } }));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(spec(directory.path()), io).unwrap();
+    prompt(&snapshot.id, "改文件").unwrap();
+    wait_for(|| pending(&snapshot_of(&snapshot.id), "70").then_some(()), "授权卡");
+    wait_for(|| (!pending(&snapshot_of(&snapshot.id), "70")).then_some(()), "按字符串 id 撤回");
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_page_the_browser_refused_can_be_opened_again_by_its_own_id() {
+    let _held = OPENER_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    opener(Some(false));
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        ask_url(&agent, 200, "retry-1", "https://auth.example.test/cb?state=1");
+        // One answer for the request, whatever happens in the browser afterwards.
+        let accepted = agent.next_line();
+        assert_eq!(accepted["result"], json!({ "action": "accept" }), "{accepted}");
+        // The completion still names this request.
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "elicitation/complete",
+            "params": { "sessionId": "session-1", "elicitationId": "retry-1" },
+        }));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(spec(directory.path()), io).unwrap();
+    prompt(&snapshot.id, "登录").unwrap();
+    let waiting = wait_for(|| pending_elicitation(&snapshot_of(&snapshot.id), "url"), "链接卡");
+    respond_url_elicitation(&snapshot.id, &waiting.request_id.unwrap(), "accept").unwrap();
+    let failed = wait_for(
+        || {
+            elicitations(&snapshot_of(&snapshot.id))
+                .into_iter()
+                .find(|entry| entry.decision == "open_failed")
+        },
+        "打开失败",
+    );
+    assert_eq!(failed.elicitation_id.as_deref(), Some("retry-1"));
+    assert!(failed.detail.is_some(), "失败要有原因");
+    // Opening again while the browser still refuses keeps the same state.
+    let refused = open_elicitation_url(&snapshot.id, "retry-1").unwrap_err();
+    assert!(refused.contains("测试中"), "{refused}");
+    let still = elicitations(&snapshot_of(&snapshot.id))
+        .into_iter()
+        .find(|entry| entry.elicitation_id.as_deref() == Some("retry-1"))
+        .unwrap();
+    assert_eq!(still.decision, "open_failed", "失败不升级为已打开");
+    // The browser works this time: the same id turns the card into "open, waiting".
+    opener(Some(true));
+    open_elicitation_url(&snapshot.id, "retry-1").unwrap();
+    let opened = wait_for(
+        || {
+            elicitations(&snapshot_of(&snapshot.id))
+                .into_iter()
+                .find(|entry| entry.decision == "accepted")
+        },
+        "重新打开成功",
+    );
+    assert_eq!(opened.request_id, None);
+    // A page that is open is not reopenable, and neither is a finished request.
+    let refused = open_elicitation_url(&snapshot.id, "retry-1").unwrap_err();
+    assert!(refused.contains("没有可以重新打开"), "{refused}");
+    let completed = wait_for(
+        || {
+            elicitations(&snapshot_of(&snapshot.id))
+                .into_iter()
+                .find(|entry| entry.decision == "completed")
+        },
+        "完成",
+    );
+    assert_eq!(completed.elicitation_id.as_deref(), Some("retry-1"));
+    let refused = open_elicitation_url(&snapshot.id, "retry-1").unwrap_err();
+    assert!(refused.contains("没有可以重新打开"), "{refused}");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+    opener(None);
+}
+
+#[test]
+fn a_page_that_was_declined_or_cancelled_is_never_reopened() {
+    let _held = OPENER_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    opener(Some(false));
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        ask_url(&agent, 300, "declined-1", "https://auth.example.test/cb");
+        let declined = agent.next_line();
+        assert_eq!(declined["result"], json!({ "action": "decline" }), "{declined}");
+        ask_url(&agent, 301, "cancelled-1", "https://auth.example.test/cb2");
+        let cancelled = agent.next_line();
+        assert_eq!(cancelled["result"], json!({ "action": "cancel" }), "{cancelled}");
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(spec(directory.path()), io).unwrap();
+    prompt(&snapshot.id, "登录").unwrap();
+    let first = wait_for(|| pending_elicitation(&snapshot_of(&snapshot.id), "url"), "第一张链接卡");
+    respond_url_elicitation(&snapshot.id, &first.request_id.unwrap(), "decline").unwrap();
+    let second = wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            elicitations(&current).into_iter().find(|entry| entry.decision == "pending" && entry.request_id.is_some())
+        },
+        "第二张链接卡",
+    );
+    respond_url_elicitation(&snapshot.id, &second.request_id.unwrap(), "cancel").unwrap();
+    wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            elicitations(&current).iter().all(|entry| entry.decision != "pending").then_some(())
+        },
+        "两张卡都已答复",
+    );
+    // Neither answer leaves anything to reopen, whatever the browser would do.
+    opener(Some(true));
+    for id in ["declined-1", "cancelled-1"] {
+        let refused = open_elicitation_url(&snapshot.id, id).unwrap_err();
+        assert!(refused.contains("没有可以重新打开"), "{id}: {refused}");
+    }
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+    opener(None);
+}
+
+#[test]
+fn a_completion_names_the_newest_unfinished_page_of_its_id() {
+    let _held = OPENER_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    opener(Some(true));
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        // The same elicitationId is used twice: the first request completes, then
+        // a new request reuses the id.
+        ask_url(&agent, 400, "dup-1", "https://auth.example.test/first");
+        let first = agent.next_line();
+        assert_eq!(first["result"], json!({ "action": "accept" }), "{first}");
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "elicitation/complete",
+            "params": { "sessionId": "session-1", "elicitationId": "dup-1" },
+        }));
+        ask_url(&agent, 401, "dup-1", "https://auth.example.test/second");
+        let second = agent.next_line();
+        assert_eq!(second["result"], json!({ "action": "accept" }), "{second}");
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "elicitation/complete",
+            "params": { "sessionId": "session-1", "elicitationId": "dup-1" },
+        }));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(spec(directory.path()), io).unwrap();
+    prompt(&snapshot.id, "两次登录").unwrap();
+    let first = wait_for(|| pending_elicitation(&snapshot_of(&snapshot.id), "url"), "第一次链接卡");
+    respond_url_elicitation(&snapshot.id, &first.request_id.unwrap(), "accept").unwrap();
+    wait_for(
+        || {
+            elicitations(&snapshot_of(&snapshot.id))
+                .iter()
+                .any(|entry| entry.decision == "completed")
+                .then_some(())
+        },
+        "第一次完成",
+    );
+    let second = wait_for(|| pending_elicitation(&snapshot_of(&snapshot.id), "url"), "第二次链接卡");
+    respond_url_elicitation(&snapshot.id, &second.request_id.unwrap(), "accept").unwrap();
+    let done = wait_for(
+        || {
+            let entries: Vec<AcpElicitation> = elicitations(&snapshot_of(&snapshot.id));
+            (entries.len() == 2 && entries.iter().all(|entry| entry.decision == "completed")).then_some(entries)
+        },
+        "两次都完成",
+    );
+    // Both entries finished: the late callback did not hit the first one twice.
+    assert_eq!(done[0].url.as_deref(), Some("https://auth.example.test/first"));
+    assert_eq!(done[1].url.as_deref(), Some("https://auth.example.test/second"));
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+    opener(None);
+}
+
+#[test]
+fn two_conversations_keep_their_own_pages_even_with_the_same_elicitation_id() {
+    let _held = OPENER_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+    opener(Some(false));
+    let directory = temp_dir();
+    let (io_a, mut agent_a) = pair();
+    let (io_b, mut agent_b) = pair();
+    let worker_a = std::thread::spawn(move || {
+        agent_a.handshake(false);
+        let _prompt = agent_a.next_line();
+        ask_url(&agent_a, 500, "shared", "https://one.example.test/cb");
+        let accepted = agent_a.next_line();
+        assert_eq!(accepted["result"], json!({ "action": "accept" }), "{accepted}");
+        agent_a.stay_connected();
+    });
+    let worker_b = std::thread::spawn(move || {
+        agent_b.handshake(false);
+        let _prompt = agent_b.next_line();
+        ask_url(&agent_b, 500, "shared", "https://two.example.test/cb");
+        let accepted = agent_b.next_line();
+        assert_eq!(accepted["result"], json!({ "action": "accept" }), "{accepted}");
+        agent_b.stay_connected();
+    });
+    let first = open(spec(directory.path()), io_a).unwrap();
+    let second = open(spec(directory.path()), io_b).unwrap();
+    prompt(&first.id, "登录一").unwrap();
+    prompt(&second.id, "登录二").unwrap();
+    let waiting_a = wait_for(|| pending_elicitation(&snapshot_of(&first.id), "url"), "会话一链接卡");
+    let waiting_b = wait_for(|| pending_elicitation(&snapshot_of(&second.id), "url"), "会话二链接卡");
+    respond_url_elicitation(&first.id, &waiting_a.request_id.unwrap(), "accept").unwrap();
+    respond_url_elicitation(&second.id, &waiting_b.request_id.unwrap(), "accept").unwrap();
+    wait_for(
+        || {
+            elicitations(&snapshot_of(&first.id)).iter().any(|entry| entry.decision == "open_failed").then_some(())
+        },
+        "会话一打开失败",
+    );
+    wait_for(
+        || {
+            elicitations(&snapshot_of(&second.id)).iter().any(|entry| entry.decision == "open_failed").then_some(())
+        },
+        "会话二打开失败",
+    );
+    // One conversation opens its page again; the other keeps its own state.
+    opener(Some(true));
+    open_elicitation_url(&first.id, "shared").unwrap();
+    wait_for(
+        || {
+            elicitations(&snapshot_of(&first.id)).iter().any(|entry| entry.decision == "accepted").then_some(())
+        },
+        "会话一已打开",
+    );
+    let other = elicitations(&snapshot_of(&second.id));
+    assert_eq!(other[0].decision, "open_failed", "另一个会话不受影响");
+    assert_eq!(other[0].site.as_deref(), Some("two.example.test"));
+    // The other session's page is still reopenable on its own.
+    open_elicitation_url(&second.id, "shared").unwrap();
+    wait_for(
+        || {
+            elicitations(&snapshot_of(&second.id)).iter().any(|entry| entry.decision == "accepted").then_some(())
+        },
+        "会话二已打开",
+    );
+    close(&first.id).unwrap();
+    close(&second.id).unwrap();
+    worker_a.join().unwrap();
+    worker_b.join().unwrap();
+    opener(None);
+}
+
+#[test]
+fn a_permission_description_inside_the_subject_reaches_the_card() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        v2_handshake(&mut agent, json!({ "session": {} }));
+        let prompt = agent.next_line();
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": "session-1", "update": {
+                "sessionUpdate": "tool_call", "toolCallId": "call-9", "kind": "edit",
+                "status": "pending", "title": "旧标题" } },
+        }));
+        // v2 may put the explanation inside the subject instead of beside it.
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "id": 210,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "session-1",
+                "title": "写入 src/main.rs",
+                "subject": { "kind": "tool_call", "toolCallId": "call-9", "description": "会改动 3 行" },
+                "options": [{ "optionId": "ok", "kind": "allow_once", "name": "允许一次" }],
+            },
+        }));
+        let answer = agent.next_line();
+        assert_eq!(answer["result"], json!({ "outcome": { "outcome": "selected", "optionId": "ok" } }));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt(&snapshot.id, "改文件").unwrap();
+    let call = wait_for(
+        || {
+            tools(&snapshot_of(&snapshot.id))
+                .into_iter()
+                .find(|call| call.call_id == "call-9" && call.permission.is_some())
+        },
+        "授权卡",
+    );
+    let permission = call.permission.unwrap();
+    assert_eq!(permission.description.as_deref(), Some("会改动 3 行"));
+    assert_eq!(permission.subject.as_deref(), Some("call-9"));
+    respond_permission(&snapshot.id, "210", Some("ok")).unwrap();
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }

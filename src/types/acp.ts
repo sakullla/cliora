@@ -524,6 +524,13 @@ export type AcpConnectionDescriptor = {
 /** 'auth_required' waits for the user to log in with one of agent.authMethods. */
 export type AcpSessionState = 'starting' | 'auth_required' | 'ready' | 'running' | 'stopping' | 'waiting_permission' | 'closed' | 'failed';
 
+/** One request this client sent that the agent has not answered yet. Its `id` is
+ *  the one the agent received; `acp_cancel_request` withdraws exactly that one. */
+export type AcpOutgoingRequest = {
+  id: number;
+  method: string;
+};
+
 /** How far a submitted prompt got, and what the agent confirmed about it.
  *  'sent' was written but never confirmed; 'unknown' means the connection was
  *  lost first — never a success. */

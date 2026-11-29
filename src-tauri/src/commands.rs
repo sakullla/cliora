@@ -3902,11 +3902,28 @@ pub async fn acp_logout(session_id: String, method_id: Option<String>) -> Result
     blocking(move || crate::acp::logout(&session_id, method_id.as_deref()).map_err(native_error)).await
 }
 
-/// Ask the agent to stop one work item it published `cancel` for: `tool`,
-/// `terminal` or `session` (a child conversation). v2 only.
+/// Ask the agent to stop one work item it published `cancel` for: `tool` or
+/// `terminal` (v2 requests), or `session` (a child conversation, both versions).
+/// `subagent` names the child a tool call was reported under, because the same
+/// tool call id may exist in the conversation and in a child.
 #[tauri::command]
-pub async fn acp_cancel_work_item(session_id: String, kind: String, target: String) -> Result<(), ApiError> {
-    blocking(move || crate::acp::cancel_work_item(&session_id, &kind, &target).map_err(native_error)).await
+pub async fn acp_cancel_work_item(session_id: String, kind: String, target: String, subagent: Option<String>) -> Result<(), ApiError> {
+    blocking(move || crate::acp::cancel_work_item(&session_id, &kind, &target, subagent.as_deref()).map_err(native_error)).await
+}
+
+/// Withdraw one request this client sent (`$/cancel_request`). `requestId` is the
+/// id the agent received; a cancelled request resolves to a cancellation.
+#[tauri::command]
+pub async fn acp_cancel_request(session_id: String, request_id: serde_json::Value) -> Result<(), ApiError> {
+    blocking(move || crate::acp::cancel_request(&session_id, &request_id).map_err(native_error)).await
+}
+
+/// The requests this conversation is still waiting on: a caller that wants to
+/// stop waiting (a history list the user closed) reads the id here and withdraws
+/// it with `acp_cancel_request`.
+#[tauri::command]
+pub fn acp_outgoing_requests(session_id: String) -> Result<Vec<crate::acp::AcpOutgoingRequest>, ApiError> {
+    crate::acp::outgoing_requests(&session_id).map_err(native_error)
 }
 
 /// What a launch will run, without starting it: the confirmation dialog reads
@@ -3920,12 +3937,18 @@ pub async fn preview_launch(
     request: launch::LaunchEnvelope,
 ) -> Result<launch::LaunchPreview, ApiError> {
     remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || {
+        // A preview only reads what this launch would run: it never creates or
+        // prepares a worktree, so any intent that would is refused here.
+        if request.worktree_intent != launch::WorktreeIntent::Given {
+            return Err(native_error("预览不会创建或改动 worktree，请先确认目录".into()));
+        }
         let home = home()?;
         let login = request.acp_terminal_login;
+        let intent = request.worktree_intent;
         app.state::<AppState>().with_database(&app, |db| {
             let plan = launch::plan_envelope(db, &adapters::Registry::builtins(), &home, request)
                 .map_err(|error| native_error(error.message))?;
-            Ok(plan.preview(login))
+            launch::preview_only(&plan, login, intent).map_err(native_error)
         })
     })
     .await

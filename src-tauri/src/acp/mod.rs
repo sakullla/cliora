@@ -121,6 +121,8 @@ const MAX_DIAGNOSTIC_CHARS: usize = 500;
 pub const UNKNOWN_PERMISSION_KIND: &str = "unknown";
 /// The protocol's "authentication required" error code.
 pub const AUTH_REQUIRED_CODE: i64 = -32000;
+/// The code a request this client withdrew is settled with.
+const REQUEST_CANCELLED_CODE: i64 = -32800;
 /// An `authenticate` request may wait for the user to finish a login the agent
 /// opened (a browser, a device code), so it waits at least this long.
 const AUTH_TIMEOUT_FLOOR: Duration = Duration::from_secs(300);
@@ -572,6 +574,21 @@ struct PendingPermission {
     options: Vec<AcpPermissionOption>,
 }
 
+/// One request this client sent and the agent has not answered yet.
+struct Waiting {
+    /// The method it asked for, so a caller can name the request it cancels.
+    method: String,
+    sender: Sender<Result<Value, RpcError>>,
+}
+
+/// A request of this client still waiting for the agent.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpOutgoingRequest {
+    pub id: u64,
+    pub method: String,
+}
+
 struct Turn {
     id: String,
     cancel_requested: bool,
@@ -643,7 +660,7 @@ pub(crate) struct Session {
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     #[allow(clippy::type_complexity)]
     shutdown: Mutex<Option<Box<dyn FnMut() + Send>>>,
-    requests: Mutex<HashMap<u64, Sender<Result<Value, RpcError>>>>,
+    requests: Mutex<HashMap<u64, Waiting>>,
     next_request: AtomicU64,
     /// Why the session still needs a login (see the snapshot field).
     auth_error: Mutex<Option<String>>,
@@ -675,6 +692,9 @@ pub(crate) struct Session {
     /// Url elicitations still waiting for an answer, keyed by the connection's
     /// own `elicitationId` as well as by their JSON-RPC id.
     url_elicitations: Mutex<Vec<elicitation::PendingUrl>>,
+    /// Pages the browser refused to open, kept reopenable by `elicitationId`.
+    /// The address lives here only, never in the timeline.
+    url_reopen: Mutex<Vec<elicitation::Reopenable>>,
     /// The project files offered to `@` references, briefly cached.
     files: Mutex<Option<files::FileIndex>>,
     turn: Mutex<Option<Turn>>,
@@ -759,6 +779,7 @@ impl Session {
             next_idempotency_key: Mutex::new(None),
             elicitations: Mutex::new(Vec::new()),
             url_elicitations: Mutex::new(Vec::new()),
+            url_reopen: Mutex::new(Vec::new()),
             files: Mutex::new(None),
             turn: Mutex::new(None),
             timeout: spec.timeout,
@@ -1017,7 +1038,7 @@ impl Session {
     ) -> Result<(u64, std::sync::mpsc::Receiver<Result<Value, RpcError>>), String> {
         let id = self.next_request.fetch_add(1, Ordering::SeqCst) + 1;
         let (sender, receiver) = std::sync::mpsc::channel();
-        guard(&self.requests).insert(id, sender);
+        guard(&self.requests).insert(id, Waiting { method: method.to_owned(), sender });
         let frame = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if let Err(error) = self.write_value(&frame) {
             guard(&self.requests).remove(&id);
@@ -1058,9 +1079,43 @@ impl Session {
     }
 
     fn resolve_response(&self, id: u64, result: Result<Value, RpcError>) {
-        if let Some(sender) = guard(&self.requests).remove(&id) {
-            let _ = sender.send(result);
+        if let Some(waiting) = guard(&self.requests).remove(&id) {
+            let _ = waiting.sender.send(result);
         }
+    }
+
+    /// Withdraw one request this client sent (`$/cancel_request`). The agent is
+    /// told the numeric id it received, and the waiting caller is unblocked with
+    /// a cancellation instead of waiting for the deadline. A request that
+    /// already finished — or never existed — is refused, so a late press cannot
+    /// cancel somebody else's work.
+    fn cancel_outgoing(&self, request_id: &Value) -> Result<(), String> {
+        let number = normalize_request_id(request_id).ok_or("请求编号无效")?;
+        if !guard(&self.requests).contains_key(&number) {
+            return Err("该请求已结束或不存在".into());
+        }
+        self.write_value(&json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancel_request",
+            "params": { "requestId": number },
+        }))?;
+        self.resolve_response(
+            number,
+            Err(RpcError { code: Some(REQUEST_CANCELLED_CODE), message: "请求已取消".into(), reply: false, data: None }),
+        );
+        Ok(())
+    }
+
+    /// The requests this client is still waiting on, oldest first. A caller that
+    /// wants to withdraw one (a history list, a long read) reads its id here and
+    /// passes it back to `cancel_outgoing`.
+    fn outgoing(&self) -> Vec<AcpOutgoingRequest> {
+        let mut list: Vec<AcpOutgoingRequest> = guard(&self.requests)
+            .iter()
+            .map(|(id, waiting)| AcpOutgoingRequest { id: *id, method: waiting.method.clone() })
+            .collect();
+        list.sort_by_key(|request| request.id);
+        list
     }
 
     fn handle_line(self: &Arc<Self>, line: &[u8]) {
@@ -1320,6 +1375,7 @@ impl Session {
         let description = params
             .get("description")
             .and_then(Value::as_str)
+            .or_else(|| params.get("subject").and_then(|subject| subject.get("description")).and_then(Value::as_str))
             .map(|text| timeline::cap(text, timeline::MAX_MESSAGE_CHARS).0);
         let subject = permission_subject(&params);
         let call = {
@@ -1392,7 +1448,7 @@ impl Session {
         // Permission cards: the JSON-RPC id is the card's id.
         let permission = {
             let mut permissions = guard(&self.permissions);
-            permissions.iter().position(|pending| pending.id == *requested).map(|index| permissions.remove(index))
+            permissions.iter().position(|pending| same_request_id(&pending.id, requested)).map(|index| permissions.remove(index))
         };
         if let Some(pending) = permission {
             self.withdraw(pending);
@@ -1401,7 +1457,7 @@ impl Session {
         // Forms: the JSON-RPC id is kept with the pending form.
         let form = {
             let mut forms = guard(&self.elicitations);
-            forms.iter().position(|form| form.id == *requested).map(|index| forms.remove(index))
+            forms.iter().position(|form| same_request_id(&form.id, requested)).map(|index| forms.remove(index))
         };
         if let Some(pending) = form {
             let _ = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": { "action": "cancel" } }));
@@ -2745,6 +2801,7 @@ impl Session {
         // still carry it; after this nothing can answer it.
         self.withdraw_elicitations(|_| true);
         self.withdraw_urls(|_| true);
+        guard(&self.url_reopen).clear();
         guard(&self.writer).take();
         if let Some(mut shutdown) = guard(&self.shutdown).take() {
             shutdown();
@@ -2996,9 +3053,11 @@ pub fn open_elicitation_url(id: &str, elicitation_id: &str) -> Result<(), String
 }
 
 /// Ask the agent to stop one work item it published a `cancel` capability for:
-/// a tool call, a terminal, or a child session (`tool`, `terminal`, `session`).
-pub fn cancel_work_item(id: &str, kind: &str, target: &str) -> Result<(), String> {
-    lookup(id)?.cancel_work_item(kind, target)
+/// a tool call or terminal (v2 requests), or a child session (`session/cancel`,
+/// both versions). `scope` is the child a tool call belongs to; a call whose id
+/// is not unique without it is refused rather than guessed.
+pub fn cancel_work_item(id: &str, kind: &str, target: &str, scope: Option<&str>) -> Result<(), String> {
+    lookup(id)?.cancel_work_item(kind, target, scope)
 }
 
 /// Answer an open elicitation form once: accept (with content), decline or
@@ -3748,28 +3807,39 @@ impl Session {
     /// Ask the agent to stop one of its own work items (v2 only). The object
     /// itself must publish `cancel`: this host never offers a stop the agent
     /// did not say it accepts, and a withdrawn capability removes it at once.
-    fn cancel_work_item(&self, kind: &str, target: &str) -> Result<(), String> {
-        if self.version() != WireVersion::V2 {
-            return Err("该协议版本不提供按工作项取消，请停止整个轮次".into());
-        }
+    /// Stop one work item. `scope` is the child session a tool call was reported
+    /// under, when the view knows it: the same `toolCallId` can exist in the
+    /// conversation and in several children, so a call that cannot be resolved
+    /// to exactly one session is refused rather than stopping the wrong one.
+    ///
+    /// A tool call and a terminal are stopped through the v2 requests
+    /// `tool_call/cancel` / `terminal/cancel`; a child session is stopped through
+    /// `session/cancel`, which both versions define, so a v1 child can be
+    /// stopped on its own. Every path needs the object's own `cancel`
+    /// capability: a withdrawal removes the action.
+    fn cancel_work_item(&self, kind: &str, target: &str, scope: Option<&str>) -> Result<(), String> {
+        let version = self.version();
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
         match kind {
             "tool" => {
-                let call = match guard(&self.timeline).get(&timeline::tool_item_id(None, target)) {
-                    Some(AcpTimelineItem::Tool(call)) => call.clone(),
-                    _ => match self.find_tool(None, target) {
-                        Some(call) => call,
-                        None => return Err("该工具调用不在本会话中".into()),
-                    },
-                };
+                if version != WireVersion::V2 {
+                    return Err("该协议版本不提供按工具取消，请停止整个轮次".into());
+                }
+                let call = self.resolve_tool(target, scope)?;
                 if !call.capabilities.iter().any(|name| name == "cancel") {
                     return Err("该工具调用没有声明可以取消".into());
                 }
-                self.request_raw("tool_call/cancel", protocol::v2::tool_cancel(&native, target), self.timeout)
+                // A child's tool call is cancelled in that child's session, so a
+                // parent and a child that report the same id never interfere.
+                let session = call.subagent.clone().unwrap_or_else(|| native.clone());
+                self.request_raw("tool_call/cancel", protocol::v2::tool_cancel(&session, target), self.timeout)
                     .map(|_| ())
                     .map_err(|error| format!("取消该工具调用失败：{}", error.message))
             }
             "terminal" => {
+                if version != WireVersion::V2 {
+                    return Err("该协议版本不提供按终端取消，请停止整个轮次".into());
+                }
                 if !guard(&self.terminals).may_cancel(target) {
                     return Err("该终端没有声明可以取消".into());
                 }
@@ -3778,8 +3848,9 @@ impl Session {
                     .map_err(|error| format!("取消该终端失败：{}", error.message))
             }
             "session" => {
-                // A child session is stopped through session/cancel, and only
-                // when that child published the capability itself.
+                // A child session is stopped through session/cancel, which v1 and
+                // v2 both define, and only when that child published the
+                // capability itself.
                 let child = match guard(&self.timeline).items().iter().find_map(|item| match item {
                     AcpTimelineItem::Subagent(child) if child.session_id == target => Some(child.clone()),
                     _ => None,
@@ -3790,8 +3861,7 @@ impl Session {
                 if !child.capabilities.iter().any(|name| name == "cancel") {
                     return Err("该子会话没有声明可以取消".into());
                 }
-                let cancelled = matches!(*guard(&self.state), "closed" | "failed");
-                if cancelled {
+                if matches!(*guard(&self.state), "closed" | "failed") {
                     return Err("会话已结束".into());
                 }
                 self.write_value(&json!({
@@ -3806,12 +3876,67 @@ impl Session {
         }
     }
 
-    fn find_tool(&self, subagent: Option<&str>, call_id: &str) -> Option<AcpToolCall> {
-        guard(&self.timeline).items().iter().find_map(|item| match item {
-            AcpTimelineItem::Tool(call) if call.call_id == call_id && call.subagent.as_deref() == subagent => Some(call.clone()),
-            _ => None,
-        })
+    /// The one tool call `call_id` names. With a scope it must be that child's
+    /// call; without one the id must be unique across the conversation and every
+    /// child, or nothing is stopped.
+    fn resolve_tool(&self, call_id: &str, scope: Option<&str>) -> Result<AcpToolCall, String> {
+        let matches: Vec<AcpToolCall> = guard(&self.timeline)
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Tool(call) if call.call_id == call_id => Some(call.clone()),
+                _ => None,
+            })
+            .collect();
+        if let Some(scope) = scope {
+            let wanted = if scope.is_empty() { None } else { Some(scope) };
+            let mut scoped = matches.into_iter().filter(|call| call.subagent.as_deref() == wanted);
+            let first = scoped.next().ok_or("该工具调用不属于指定的会话")?;
+            if scoped.next().is_some() {
+                return Err("该工具调用在指定会话中出现多次，无法唯一确定".into());
+            }
+            return Ok(first);
+        }
+        match matches.len() {
+            0 => Err("该工具调用不在本会话中".into()),
+            1 => Ok(matches.into_iter().next().unwrap()),
+            // A parent and a child may report the same toolCallId: stopping
+            // "the" call would be a guess, so nothing is stopped.
+            _ => Err("同一 toolCallId 同时出现在多个会话中，请从所属子会话取消".into()),
+        }
     }
+}
+
+/// A JSON-RPC id as a number. The wire allows a number or a string, and an agent
+/// may echo one form for the other, so both are read the same way.
+pub(crate) fn normalize_request_id(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64().or_else(|| number.as_i64().and_then(|value| u64::try_from(value).ok())),
+        Value::String(text) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
+}
+
+/// Whether two request ids name the same request. A number and the same digits
+/// as a string are one id; anything else is compared exactly.
+pub(crate) fn same_request_id(left: &Value, right: &Value) -> bool {
+    match (normalize_request_id(left), normalize_request_id(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+/// Ask the agent to withdraw one of the requests this client sent (the history
+/// list, a long read). The id is the one the agent received; the caller waiting
+/// on it is unblocked with a cancellation.
+pub fn cancel_request(id: &str, request_id: &Value) -> Result<(), String> {
+    lookup(id)?.cancel_outgoing(request_id)
+}
+
+/// The requests this client is still waiting on: a caller can withdraw one by
+/// its id instead of waiting for the deadline.
+pub fn outgoing_requests(id: &str) -> Result<Vec<AcpOutgoingRequest>, String> {
+    Ok(lookup(id)?.outgoing())
 }
 
 fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {

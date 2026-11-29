@@ -81,6 +81,30 @@ fn the_terminal_login_preview_names_the_program_arguments_directory_and_target()
     assert_eq!(preview.terminal, TerminalId::Workbench);
 }
 
+/// A preview reads what would run; it never creates a worktree, so the one
+/// intent that would is refused before anything is planned or written.
+#[test]
+fn a_preview_refuses_the_intent_that_would_create_a_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("app.db")).unwrap();
+    let registry = Registry::builtins().with_fixture_installation("kimi_code", "2.7.2");
+    let mut login = LaunchEnvelope::from(request("kimi_code"));
+    login.request.interaction = Some(InteractionMode::Terminal);
+    login.request.directory = Some(temp.path().display().to_string());
+    login.acp_terminal_login = true;
+    let plan = plan_envelope(&db, &registry, temp.path(), login).unwrap();
+    assert!(preview_only(&plan, true, WorktreeIntent::Given).is_ok());
+    for intent in [WorktreeIntent::Explicit, WorktreeIntent::Preference, WorktreeIntent::PrepareRetry] {
+        let refused = preview_only(&plan, true, intent).unwrap_err();
+        assert!(refused.contains("worktree"), "{refused}");
+    }
+    // The arguments the confirmation shows stay one array, so a value with a
+    // space is not read as two arguments.
+    let preview = preview_only(&plan, true, WorktreeIntent::Given).unwrap();
+    assert!(preview.args.iter().all(|argument| !argument.is_empty()));
+    assert_eq!(serde_json::to_string(&preview.args).unwrap(), r#"["acp","--login"]"#);
+}
+
 #[test]
 fn a_stored_interaction_reads_as_terminal_until_it_is_changed() {
     let temp = tempfile::tempdir().unwrap();
