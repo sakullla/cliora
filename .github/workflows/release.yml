@@ -219,24 +219,28 @@ jobs:
           set -euo pipefail
           node -e "import('./scripts/pack-remote-agent.mjs').then((m) => m.assertDesktopConfigExcludesRemoteAgent())"
           bundle_root="src-tauri/target/$TARGET/release/bundle"
-          if find "$bundle_root" -iname '*remote-agent*' | grep -q .; then
+          bundle_matches="$(find "$bundle_root" -iname '*remote-agent*')"
+          if [ -n "$bundle_matches" ]; then
             echo "::error::Desktop bundle must not embed cliora-remote-agent binaries"
-            find "$bundle_root" -iname '*remote-agent*'
+            printf '%s\n' "$bundle_matches"
             exit 1
           fi
           if [ "$PLATFORM" = "linux" ]; then
             for deb in "$bundle_root"/deb/*.deb; do
               test -f "$deb"
-              if dpkg-deb -c "$deb" | grep -iq 'remote-agent'; then
+              deb_contents="$(dpkg-deb -c "$deb")"
+              deb_matches="$(grep -i 'remote-agent' <<< "$deb_contents" || true)"
+              if [ -n "$deb_matches" ]; then
                 echo "::error::Linux .deb package must not embed cliora-remote-agent"
-                dpkg-deb -c "$deb" | grep -i 'remote-agent'
+                printf '%s\n' "$deb_matches"
                 exit 1
               fi
             done
           elif [ "$PLATFORM" = "windows" ]; then
-            if find "src-tauri/target/$TARGET/release" -maxdepth 2 -iname '*remote-agent*' | grep -q .; then
+            win_matches="$(find "src-tauri/target/$TARGET/release" -maxdepth 2 -iname '*remote-agent*')"
+            if [ -n "$win_matches" ]; then
               echo "::error::Windows release directory must not embed cliora-remote-agent"
-              find "src-tauri/target/$TARGET/release" -maxdepth 2 -iname '*remote-agent*'
+              printf '%s\n' "$win_matches"
               exit 1
             fi
           fi
@@ -332,9 +336,10 @@ jobs:
           grep -F -x -q "Authority=${APPLE_SIGNING_IDENTITY}" <<< "$signature"
           codesign --verify --deep --strict --verbose=2 "$app"
           node -e "import('./scripts/pack-remote-agent.mjs').then((m) => m.assertDesktopConfigExcludesRemoteAgent())"
-          if find "$app" -iname '*remote-agent*' | grep -q .; then
+          app_matches="$(find "$app" -iname '*remote-agent*')"
+          if [ -n "$app_matches" ]; then
             echo "::error::macOS Cliora.app must not embed cliora-remote-agent binaries"
-            find "$app" -iname '*remote-agent*'
+            printf '%s\n' "$app_matches"
             exit 1
           fi
           hdiutil detach "$mount"
@@ -433,11 +438,17 @@ jobs:
           bash .github/scripts/install-linux-deps.sh --configure-only
           sudo apt-get install -y --no-install-recommends musl-tools
 
-      - name: Install zig and cargo-zigbuild (Linux aarch64)
+      - name: Setup Zig (Linux aarch64)
+        if: matrix.builder == 'zigbuild'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.14.1'
+
+      - name: Install cargo-zigbuild (Linux aarch64)
         if: matrix.builder == 'zigbuild'
         uses: taiki-e/install-action@v2
         with:
-          tool: zig,cargo-zigbuild
+          tool: cargo-zigbuild
 
       - name: Install Node dependencies for Tauri signer
         run: npm ci --prefer-offline --no-audit --no-fund
@@ -471,9 +482,11 @@ jobs:
           file_info="$(file -b "$bin")"
           echo "$file_info"
           grep -Eq 'ELF 64-bit.*x86-64' <<< "$file_info"
-          if readelf -d "$bin" 2>/dev/null | grep -q '(NEEDED)'; then
+          dynamic_section="$(readelf -d "$bin")"
+          needed_entries="$(grep '(NEEDED)' <<< "$dynamic_section" || true)"
+          if [ -n "$needed_entries" ]; then
             echo "::error::Linux x86_64 remote agent must be statically linked without dynamic dependencies"
-            readelf -d "$bin"
+            printf '%s\n' "$dynamic_section"
             exit 1
           fi
 
@@ -492,9 +505,11 @@ jobs:
           file_info="$(file -b "$bin")"
           echo "$file_info"
           grep -Eq 'ELF 64-bit.*ARM aarch64' <<< "$file_info"
-          if readelf -d "$bin" 2>/dev/null | grep -q '(NEEDED)'; then
+          dynamic_section="$(readelf -d "$bin")"
+          needed_entries="$(grep '(NEEDED)' <<< "$dynamic_section" || true)"
+          if [ -n "$needed_entries" ]; then
             echo "::error::Linux aarch64 remote agent must be statically linked without dynamic dependencies"
-            readelf -d "$bin"
+            printf '%s\n' "$dynamic_section"
             exit 1
           fi
 
@@ -514,7 +529,8 @@ jobs:
           cargo build --manifest-path remote-agent/Cargo.toml --release --locked --target "$TARGET"
           bin="remote-agent/target/$TARGET/release/$BINARY"
           test -f "$bin"
-          lipo -archs "$bin" | grep -F -x -q "$ARCH"
+          lipo_archs="$(lipo -archs "$bin")"
+          grep -F -x -q "$ARCH" <<< "$lipo_archs"
           keychain="$RUNNER_TEMP/cliora-agent.keychain-db"
           cleanup() {
             rm -f "$RUNNER_TEMP/cliora-agent.p12"
@@ -651,12 +667,18 @@ jobs:
             --pattern "Cliora_${version}_amd64.deb" \
             --pattern "Cliora_${version}_aarch64.app.tar.gz" \
             --dir "$work" --clobber
-          if dpkg-deb -c "$work/Cliora_${version}_amd64.deb" | grep -iq 'remote-agent'; then
+          deb_contents="$(dpkg-deb -c "$work/Cliora_${version}_amd64.deb")"
+          deb_matches="$(grep -i 'remote-agent' <<< "$deb_contents" || true)"
+          if [ -n "$deb_matches" ]; then
             echo "::error::Uploaded Linux .deb embeds remote agent"
+            printf '%s\n' "$deb_matches"
             exit 1
           fi
-          if tar -tzf "$work/Cliora_${version}_aarch64.app.tar.gz" | grep -iq 'remote-agent'; then
+          mac_contents="$(tar -tzf "$work/Cliora_${version}_aarch64.app.tar.gz")"
+          mac_matches="$(grep -i 'remote-agent' <<< "$mac_contents" || true)"
+          if [ -n "$mac_matches" ]; then
             echo "::error::Uploaded macOS .app.tar.gz embeds remote agent"
+            printf '%s\n' "$mac_matches"
             exit 1
           fi
 
@@ -701,9 +723,10 @@ jobs:
           mkdir -p "$work"
           # 远端 Agent 清单使用 .minisig 后缀，确保此处 *.sig 仅收集桌面更新器签名。
           gh release download "$GITHUB_REF_NAME" "${repo[@]}" --pattern "*.sig" --dir "$work" --clobber
-          if find "$work" -iname '*remote-agent*' | grep -q .; then
+          leaked_sigs="$(find "$work" -iname '*remote-agent*')"
+          if [ -n "$leaked_sigs" ]; then
             echo "::error::Remote agent signature leaked into desktop updater *.sig glob"
-            find "$work" -iname '*remote-agent*'
+            printf '%s\n' "$leaked_sigs"
             exit 1
           fi
 

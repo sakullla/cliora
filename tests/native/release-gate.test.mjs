@@ -435,6 +435,18 @@ test('release.yml, ci.yml, tauri.conf.json, Cargo.toml, and .gitignore enforce r
   }
   assert.ok(releaseYml.includes('musl-gcc'));
   assert.ok(releaseYml.includes('cargo zigbuild'));
+  assert.match(releaseYml, /uses:\s*mlugg\/setup-zig@v2\r?\n\s+with:\r?\n\s+version:\s*'0\.14\.1'/);
+  assert.match(releaseYml, /uses:\s*taiki-e\/install-action@v2\r?\n\s+with:\r?\n\s+tool:\s*cargo-zigbuild\b/);
+  assert.doesNotMatch(
+    releaseYml,
+    /uses:\s*taiki-e\/install-action@v2[\s\S]{0,120}tool:[^\r\n]*\bzig\b/,
+    'taiki-e/install-action@v2 has no zig manifest; Zig must be installed via mlugg/setup-zig',
+  );
+  assert.doesNotMatch(
+    releaseYml,
+    /if\s+[^\r\n]*(remote-agent|\(NEEDED\))[^\r\n]*\|\s*grep\s+-[a-zA-Z]*q/,
+    'negative validation checks under set -o pipefail must not pipe into grep -q',
+  );
   assert.ok(releaseYml.includes('target-feature=+crt-static'));
   assert.ok(releaseYml.includes('codesign --force --options runtime'));
   assert.ok(releaseYml.includes('cliora-remote-agent-manifest.json.minisig'));
