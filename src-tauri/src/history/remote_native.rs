@@ -1,13 +1,12 @@
 //! Remote records use the same native history parsers as the local machine.
 //! Each adapter names the files under its remote anchor (`RemotePathAnchor`).
 //! This module calls the persistent remote agent's native Rust + rusqlite
-//! `history.presence` and `history.export` RPCs (zero `python3` or shell
+//! `history.export` RPC (zero `python3` or shell
 //! fallback), copies a bounded slice into a temporary home, and parses it
 //! in memory without writing into the local index.
 
-use std::collections::BTreeMap;
 use std::fs;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Component, Path};
 use std::sync::Arc;
 
@@ -56,12 +55,6 @@ impl From<Vec<HistoryDetail>> for SourceSnapshot {
             warning: None,
         }
     }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct HistoryPresenceResponse {
-    present: BTreeMap<String, bool>,
 }
 
 #[derive(Deserialize)]
@@ -154,68 +147,13 @@ fn snapshot_for_os(
     os: RemoteOs,
     refresh: bool,
 ) -> Result<(Vec<HistorySession>, Vec<SourceFailure>), String> {
-    let present = source_presence(registry, target, os, refresh)?;
     snapshot_with_loader_for_os(
         registry,
         target,
         os,
         refresh,
-        Arc::new(move |adapter, target| {
-            if present.get(adapter.id()) == Some(&false) {
-                Ok(Vec::new().into())
-            } else {
-                fetch_source_for_os(adapter, target, os)
-            }
-        }),
+        Arc::new(move |adapter, target| fetch_source_for_os(adapter, target, os)),
     )
-}
-
-fn source_presence(
-    registry: &Registry,
-    target: &RemoteTarget,
-    os: RemoteOs,
-    refresh: bool,
-) -> Result<BTreeMap<String, bool>, String> {
-    let mut sources = Vec::new();
-    for adapter in registry.iter().filter(|adapter| adapter.history_supported()) {
-        let Some(layout) = adapter.remote_history_layout_for(os) else {
-            continue;
-        };
-        let anchor = adapter.remote_history_anchor_for(os);
-        let alternatives: Vec<&str> = std::iter::once(layout.relative)
-            .chain(layout.fallbacks.iter().copied())
-            .collect();
-        if alternatives.iter().any(|relative| !valid_relative(relative)) {
-            return Err("远程历史来源无效".into());
-        }
-        sources.push(serde_json::json!({
-            "id": adapter.id(),
-            "anchor": anchor,
-            "alternatives": alternatives,
-        }));
-    }
-    if sources.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    let owned = target.clone();
-    crate::remote::read_cache::read_in_domain(
-        target,
-        CacheDomain::History,
-        "history:source-presence",
-        refresh,
-        move || {
-            let response = crate::remote::agent_call(
-                &owned,
-                "history.presence",
-                &serde_json::json!({ "sources": sources }),
-                &[],
-            )?;
-            let parsed: HistoryPresenceResponse = serde_json::from_value(response.meta)
-                .map_err(|_| crate::remote::RemoteError::Storage("远程历史目录响应无效".into()))?;
-            Ok(parsed.present)
-        },
-    )
-    .map_err(|error| error.to_string())
 }
 
 type SourceLoader =
@@ -253,9 +191,9 @@ fn snapshot_with_loader_for_os(
         .collect();
     let mut details = Vec::new();
     let mut failures = Vec::new();
-    // Persistent multiplexed agent supports up to 8 concurrent RPCs per host;
-    // running 4 sources concurrently keeps refresh fast while leaving foreground slots free.
-    for batch in adapters.chunks(4) {
+    // The six native sources can start in one network round trip, with room
+    // for foreground operations on the persistent connection.
+    for batch in adapters.chunks(6) {
         let results = std::thread::scope(|scope| {
             let jobs: Vec<_> = batch
                 .iter()
@@ -448,23 +386,17 @@ fn decode_rpc_source(
     if meta.fingerprint.len() != 64 || !meta.fingerprint.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("远程历史版本无效".into());
     }
-    let mut archive = Vec::new();
-    if !binary.is_empty() {
-        let limit = ARCHIVE_CAP + 1024 * 1024;
-        flate2::read::GzDecoder::new(binary)
-            .take(limit as u64 + 1)
-            .read_to_end(&mut archive)
-            .map_err(|error| format!("远程历史解压失败：{error}"))?;
-        if archive.len() > limit {
-            return Err("远程历史解压超出上限".into());
-        }
+    if binary.is_empty() && meta.partial.is_empty() && meta.unread.is_empty() {
+        return Ok(SourceSnapshot { fingerprint: meta.fingerprint, details: Arc::new(Vec::new()), warning: None });
     }
     let home = tempfile::Builder::new()
         .prefix("cliora-remote-history-")
         .tempdir()
         .map_err(|error| error.to_string())?;
-    let files = decode_archive(&archive, layout.relative)?;
-    write_tree(home.path(), &files)?;
+    if !binary.is_empty() {
+        let archive = BufReader::new(flate2::read::GzDecoder::new(binary));
+        extract_archive(archive, home.path(), layout.relative)?;
+    }
     let (mut details, errors) = sessions_from_home_report(
         adapter,
         home.path(),
@@ -521,61 +453,64 @@ fn valid_relative(value: &str) -> bool {
         })
 }
 
-pub(crate) fn decode_archive<'a>(
-    bytes: &'a [u8],
+fn extract_archive(
+    mut reader: impl BufRead,
+    home: &Path,
     relative: &str,
-) -> Result<Vec<(String, &'a [u8])>, String> {
+) -> Result<(), String> {
     if !valid_relative(relative) {
         return Err("远程历史目录无效".into());
     }
-    if bytes.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut files = Vec::new();
-    let mut rest = bytes;
     let mut total = 0usize;
-    loop {
-        if rest.is_empty() || rest.starts_with(b"Z\n") {
-            break;
+    let mut header_bytes = 0;
+    let mut line = String::new();
+    let mut read_header = |reader: &mut dyn BufRead, line: &mut String| {
+        line.clear();
+        let length = reader.take(4098).read_line(line)
+            .map_err(|error| format!("远程历史解压失败：{error}"))?;
+        header_bytes += length;
+        if !line.ends_with('\n') || header_bytes > 1024 * 1024 {
+            return Err("远程历史归档头无效或被截断".to_owned());
         }
-        if !rest.starts_with(b"F\n") {
+        line.pop();
+        Ok::<_, String>(())
+    };
+    loop {
+        read_header(&mut reader, &mut line)?;
+        if line == "Z" {
+            // Reading through EOF also checks the gzip footer and checksum.
+            if reader.fill_buf().map_err(|error| format!("远程历史解压失败：{error}"))?.is_empty() {
+                return Ok(());
+            }
+            return Err("远程历史归档含多余数据".into());
+        }
+        if line != "F" {
             return Err("远程历史归档格式无效".into());
         }
-        rest = &rest[2..];
-        let path_end = rest
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .ok_or("远程历史归档被截断")?;
-        let path =
-            std::str::from_utf8(&rest[..path_end]).map_err(|_| "远程历史路径无效".to_owned())?;
-        if !archive_path_allowed(path, relative) {
-            return Err("远程历史路径无效".into());
-        }
-        rest = &rest[path_end + 1..];
-        let size_end = rest
-            .iter()
-            .position(|byte| *byte == b'\n')
-            .ok_or("远程历史归档被截断")?;
-        let size_text = std::str::from_utf8(&rest[..size_end])
-            .map_err(|_| "远程历史归档格式无效".to_owned())?;
-        let size: usize = size_text
+        read_header(&mut reader, &mut line)?;
+        let destination = archive_destination(home, &line, relative)?;
+        read_header(&mut reader, &mut line)?;
+        let size: usize = line
             .parse()
             .map_err(|_| "远程历史归档格式无效".to_owned())?;
         if size > FILE_CAP {
             return Err("远程历史文件超出读取上限".into());
         }
-        rest = &rest[size_end + 1..];
-        if rest.len() < size {
-            return Err("远程历史归档被截断".into());
-        }
         total = total.saturating_add(size);
         if total > ARCHIVE_CAP {
             return Err("远程历史超出读取上限".into());
         }
-        files.push((path.to_owned(), &rest[..size]));
-        rest = &rest[size..];
+        if let Some(parent) = destination.parent() {
+            fs::create_dir_all(parent).map_err(|error| format!("无法写入远程历史：{error}"))?;
+        }
+        let mut file = fs::File::create_new(&destination)
+            .map_err(|error| format!("无法写入远程历史：{error}"))?;
+        let written = std::io::copy(&mut (&mut reader).take(size as u64), &mut file)
+            .map_err(|error| format!("远程历史解压或写入失败：{error}"))?;
+        if written != size as u64 {
+            return Err("远程历史归档被截断".into());
+        }
     }
-    Ok(files)
 }
 
 fn archive_path_allowed(path: &str, relative: &str) -> bool {
@@ -591,26 +526,13 @@ fn archive_path_allowed(path: &str, relative: &str) -> bool {
     path == relative || path.starts_with(&format!("{relative}/"))
 }
 
-fn write_tree(home: &Path, files: &[(String, &[u8])]) -> Result<(), String> {
-    for (path, bytes) in files {
-        let relative = Path::new(path);
-        if relative.is_absolute()
-            || relative.components().any(|component| {
-                matches!(
-                    component,
-                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
-                )
-            })
-        {
-            return Err("远程历史路径无效".into());
-        }
-        let destination = home.join(relative);
-        if let Some(parent) = destination.parent() {
-            fs::create_dir_all(parent).map_err(|error| format!("无法写入远程历史：{error}"))?;
-        }
-        fs::write(&destination, bytes).map_err(|error| format!("无法写入远程历史：{error}"))?;
+fn archive_destination(home: &Path, path: &str, relative: &str) -> Result<std::path::PathBuf, String> {
+    if !archive_path_allowed(path, relative) || Path::new(path).components().any(|component| {
+        matches!(component, Component::ParentDir | Component::RootDir | Component::Prefix(_))
+    }) {
+        return Err("远程历史路径无效".into());
     }
-    Ok(())
+    Ok(home.join(path))
 }
 
 #[cfg(test)]
@@ -1127,12 +1049,9 @@ mod tests {
                 }),
             };
             let resp = export_via_agent(&target, layout, "");
-            let mut raw = Vec::new();
-            flate2::read::GzDecoder::new(&resp.binary[..])
-                .read_to_end(&mut raw)
-                .unwrap();
             let mirror = tempfile::tempdir().unwrap();
-            write_tree(mirror.path(), &decode_archive(&raw, layout.relative).unwrap()).unwrap();
+            let archive = BufReader::new(flate2::read::GzDecoder::new(&resp.binary[..]));
+            extract_archive(archive, mirror.path(), layout.relative).unwrap();
             let copied =
                 rusqlite::Connection::open(mirror.path().join(".extension/history/catalog.db"))
                     .unwrap();
@@ -1158,7 +1077,7 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
-    fn list_snapshot_uses_single_persistent_channel_for_presence_and_all_sources() {
+    fn list_snapshot_uses_single_persistent_channel_for_all_sources() {
         let target = fixture_target();
         crate::remote::tests::with_local_transport_and_spawns(&target, |home_str, spawns| {
             let codex_dir = Path::new(home_str).join(".codex/sessions");
@@ -1171,7 +1090,7 @@ mod tests {
             let snap = list_snapshot(&Registry::builtins(), &target, true).unwrap();
             assert_eq!(snap.sessions.len(), 1);
             assert!(snap.source_failures.is_empty());
-            assert_eq!(spawns(), 1, "presence + exports must reuse the single persistent channel");
+            assert_eq!(spawns(), 1, "exports must reuse the single persistent channel");
         });
     }
 
@@ -1328,20 +1247,13 @@ mod tests {
         bytes.push(b'\n');
         bytes.extend_from_slice(&payload);
         bytes.extend_from_slice(b"Z\n");
-        let files = decode_archive(&bytes, ".codex").unwrap();
-        assert_eq!(files.len(), 1);
-        assert_eq!(files[0].1, payload);
-        let start = files[0].1.as_ptr() as usize;
-        assert!(
-            (bytes.as_ptr() as usize..bytes.as_ptr() as usize + bytes.len()).contains(&start),
-            "archive payload must borrow the input buffer"
-        );
-
-        let mut escaped = b"F\n.codex/../secrets\n1\nxZ\n".to_vec();
-        assert!(decode_archive(&escaped, ".codex").is_err());
-        escaped = b"F\n/root/.codex/sessions/rollout-one.jsonl\n1\nxZ\n".to_vec();
-        assert!(decode_archive(&escaped, ".codex").is_err());
-        assert!(decode_archive(b"", ".codex").unwrap().is_empty());
+        let home = tempfile::tempdir().unwrap();
+        extract_archive(bytes.as_slice(), home.path(), ".codex").unwrap();
+        assert_eq!(fs::read(home.path().join(".codex/sessions/rollout-one.jsonl")).unwrap(), payload);
+        assert!(extract_archive(&b"F\n.codex/../secrets\n1\nxZ\n"[..], home.path(), ".codex").is_err());
+        assert!(extract_archive(&b"F\n/root/.codex/log.jsonl\n1\nxZ\n"[..], home.path(), ".codex").is_err());
+        assert!(extract_archive(&b"F\n.codex/truncated.jsonl\n4\nx"[..], home.path(), ".codex").is_err());
+        assert!(extract_archive(&b"Z\nextra"[..], home.path(), ".codex").is_err());
     }
 
     #[test]

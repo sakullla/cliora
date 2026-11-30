@@ -57,6 +57,14 @@ digest_file() {
     fi
 }
 
+activate_staged_agent() {
+    [ "$(digest_file "$temporary")" = "$arg1" ] || fail agent_digest_mismatch "uploaded digest mismatch"
+    chmod 700 "$temporary" 2>/dev/null || fail agent_remote_permission "cannot chmod agent"
+    mv -f "$temporary" "$agent" 2>/dev/null || fail agent_remote_permission "cannot replace agent"
+    printf 'CLIORA_AGENT_READY\n'
+    exec "$agent" --stdio
+}
+
 directory="$HOME/.cliora/agent"
 agent="$directory/cliora-remote-agent"
 installed=none
@@ -76,7 +84,37 @@ if [ -n "${expected:-}" ] && [ "$installed" = "$expected" ]; then
 fi
 
 printf 'CLIORA_AGENT_NEED system=%s arch=%s installed=%s\n' "$sys" "$arch" "$installed"
-IFS=' ' read -r cmd arg1 arg2 || exit 0
+IFS=' ' read -r cmd arg1 arg2 arg3 || exit 0
+
+# The desktop has already verified the release signature and supplies the exact
+# binary digest. Downloading on the host avoids shipping the binary over a
+# fragile SSH route. The validated client upload remains available.
+if [ "$cmd" = FETCH ]; then
+    case "${arg2:-}" in ''|*[!0-9]*) fail agent_bootstrap_failed "invalid payload size" ;; esac
+    case "${arg3:-}" in
+        https://github.com/sakullla/cliora/releases/download/v*/cliora-remote-agent_*.tar.gz) ;;
+        *) fail agent_bootstrap_failed "invalid release archive URL" ;;
+    esac
+    if command -v curl >/dev/null 2>&1 && command -v tar >/dev/null 2>&1; then
+        ensure_dir 1 || fail agent_remote_permission "cannot prepare agent directory"
+        umask 077
+        archive=$(mktemp "$directory/.archive.XXXXXXXX") || fail agent_remote_permission "cannot create archive file"
+        temporary=
+        trap 'rm -f "$archive"; [ -z "$temporary" ] || rm -f "$temporary"' 0
+        temporary=$(mktemp "$directory/.incoming.XXXXXXXX") || fail agent_remote_permission "cannot create temp file"
+        if curl -q --fail --silent --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 5 --max-time 12 --max-filesize 67108864 --output "$archive" -- "$arg3" \
+            && tar -xOzf "$archive" cliora-remote-agent 2>/dev/null | head -c "$arg2" > "$temporary" \
+            && [ "$(digest_file "$temporary")" = "$arg1" ]; then
+            rm -f "$archive"
+            activate_staged_agent
+        fi
+        rm -f "$archive" "$temporary"
+        trap - 0
+    fi
+    printf 'CLIORA_AGENT_UPLOAD\n'
+    IFS=' ' read -r cmd arg1 arg2 arg3 || exit 0
+fi
 
 case "$cmd" in
     EXEC)
@@ -98,12 +136,7 @@ case "$cmd" in
         temporary=$(mktemp "$directory/.incoming.XXXXXXXX" 2>/dev/null) || fail agent_remote_permission "cannot create temp file"
         trap 'rm -f "$temporary"' 0
         head -c "$arg2" > "$temporary" || fail agent_bootstrap_failed "upload stream failed"
-        [ "$(digest_file "$temporary")" = "$arg1" ] || fail agent_digest_mismatch "uploaded digest mismatch"
-        chmod 700 "$temporary" 2>/dev/null || fail agent_remote_permission "cannot chmod agent"
-        mv -f "$temporary" "$agent" 2>/dev/null || fail agent_remote_permission "cannot replace agent"
-        trap - 0
-        printf 'CLIORA_AGENT_READY\n'
-        exec "$agent" --stdio
+        activate_staged_agent
         ;;
     ABORT|'')
         exit 0

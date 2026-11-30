@@ -368,6 +368,14 @@ pub fn export_history(
             unread: Vec::new(),
         });
     }
+    if files.is_empty() && partial.is_empty() && unread.is_empty() {
+        return RpcResponse::json(HistoryExportResult {
+            status: "exported".to_owned(),
+            fingerprint,
+            partial: Vec::new(),
+            unread: Vec::new(),
+        });
+    }
 
     // Only this private temporary directory is written. Source databases remain strictly read-only.
     let temporary = tempfile::Builder::new()

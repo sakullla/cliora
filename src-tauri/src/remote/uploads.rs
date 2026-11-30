@@ -1,10 +1,10 @@
 //! Upload local regular files into a remote project's `.cliora/uploads/`
-//! over the persistent remote agent (`upload.put_batch`, `upload.write_chunk`,
+//! over the persistent remote agent (`upload.write_chunk`,
 //! `upload.claim_batch`, `upload.recycle`).
 //!
-//! Small batches travel in a single streaming `upload.put_batch` RPC without
-//! Base64 expansion. Batches exceeding the single-frame budget stream chunks
-//! via `upload.write_chunk` and finalize in one `upload.claim_batch` RPC.
+//! Chunks stage bytes at known offsets before one `upload.claim_batch` RPC
+//! publishes their final names. A dropped staging frame can be rewritten at
+//! the same offsets without publishing duplicate files.
 //! An existing remote file is never overwritten, colliding names grow `-1`,
 //! `-2`, ... up to 64 attempts, and failures report every remote path already
 //! landed so callers record them for session-end cleanup.
@@ -17,6 +17,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use super::agent_bootstrap;
 use super::agent_pool::{self, AgentRpcFailure};
 use super::{
     agent_call, agent_call_rpc, is_windows_drive_path, join_remote_path, operations,
@@ -28,11 +29,9 @@ use super::{
 /// deadline and a write is never replayed automatically.
 const UPLOAD_DEADLINE: Duration = Duration::from_secs(600);
 const TEMP_PREFIX: &str = ".cliora-upload-";
-/// Maximum total payload packed into a single `upload.put_batch` frame
-/// (comfortably below the 32 MiB frame payload limit).
-const INLINE_BATCH_LIMIT: u64 = 24 * 1024 * 1024;
 /// Chunk size used by `upload.write_chunk` when streaming large files.
 const CHUNK_BYTES: usize = 8 * 1024 * 1024;
+const SMALL_CHUNK_BYTES: usize = 16 * 1024;
 const MAX_BATCH_FILES: usize = 512;
 
 /// One remote name this application landed in the uploads directory: a claimed
@@ -57,32 +56,17 @@ pub struct UploadFailure {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PutBatchParams {
-    project_path: String,
-    files: Vec<PutBatchFileSpec>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PutBatchFileSpec {
-    file_name: String,
-    byte_offset: usize,
-    byte_len: usize,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct WriteChunkParams {
     project_path: String,
     temp_name: String,
     offset: u64,
-    truncate: bool,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WriteChunkResult {
     remote_temp_path: String,
+    written: usize,
 }
 
 #[derive(Serialize)]
@@ -157,18 +141,11 @@ fn upload_files_tracked_inner(
     let _directory = upload_directory(project_path).map_err(none_landed)?;
 
     let mut checked = Vec::with_capacity(local_paths.len());
-    let mut total_size: u64 = 0;
     for local_path in local_paths {
         let (file_name, size) = precheck_local_file(local_path).map_err(none_landed)?;
-        total_size = total_size.saturating_add(size);
         checked.push((local_path.clone(), file_name, size));
     }
-
-    if total_size <= INLINE_BATCH_LIMIT {
-        upload_put_batch(target, project_path, &checked, total_size as usize)
-    } else {
-        upload_chunked_batch(target, project_path, &checked)
-    }
+    upload_chunked_batch(target, project_path, &checked)
 }
 
 fn extract_rpc_landed(rpc: &super::agent_protocol::RpcError) -> Vec<LandedUpload> {
@@ -214,46 +191,64 @@ fn map_upload_failure(
     }
 }
 
-fn upload_put_batch(
+fn staging_connection_lost(failure: &AgentRpcFailure) -> bool {
+    matches!(failure, AgentRpcFailure::Remote(RemoteError::Operation(failure)) if failure.reason == "connect")
+}
+
+fn write_staging_chunk(
     target: &RemoteTarget,
-    project_path: &str,
-    entries: &[(String, String, u64)],
-    expected_bytes: usize,
-) -> Result<Vec<LandedUpload>, UploadFailure> {
-    let none_landed = |error: RemoteError| UploadFailure {
-        error,
-        landed: Vec::new(),
-    };
-    let mut binary = Vec::with_capacity(expected_bytes + 1);
-    let mut specs = Vec::with_capacity(entries.len());
-    for (local_path, file_name, _) in entries {
-        let offset = binary.len();
-        // A file may grow after metadata was checked. Read only enough to
-        // choose streaming, and append directly to the batch buffer.
-        let remaining = INLINE_BATCH_LIMIT + 1 - offset as u64;
-        let len = std::fs::File::open(local_path)
-            .and_then(|file| file.take(remaining).read_to_end(&mut binary))
-            .map_err(|_| none_landed(RemoteError::Storage(format!("本地文件不可读：{local_path}"))))?;
-        if binary.len() as u64 > INLINE_BATCH_LIMIT {
-            drop(binary);
-            return upload_chunked_batch(target, project_path, entries);
-        }
-        specs.push(PutBatchFileSpec {
-            file_name: file_name.clone(),
-            byte_offset: offset,
-            byte_len: len,
-        });
-    }
-    let params = PutBatchParams {
-        project_path: project_path.to_owned(),
-        files: specs,
-    };
-    let response = agent_call_rpc(target, "upload.put_batch", &params, &binary)
-        .map_err(|err| map_upload_failure(err, Vec::new()))?;
-    let result: UploadBatchResult = serde_json::from_value(response.meta).map_err(|_| {
-        none_landed(RemoteError::Storage("远程上传响应无法解析".into()))
+    params: &WriteChunkParams,
+    bytes: &[u8],
+) -> Result<WriteChunkResult, AgentRpcFailure> {
+    let response = agent_call_rpc(target, "upload.write_chunk", params, bytes)?;
+    let result: WriteChunkResult = serde_json::from_value(response.meta).map_err(|_| {
+        AgentRpcFailure::Remote(RemoteError::Storage("无法确认远程文件分段写入结果".into()))
     })?;
-    Ok(result.landed)
+    if result.written != bytes.len() {
+        return Err(AgentRpcFailure::Remote(RemoteError::Storage("远程文件分段写入不完整".into())));
+    }
+    Ok(result)
+}
+
+fn retry_staging_chunk(
+    target: &RemoteTarget,
+    params: &WriteChunkParams,
+    bytes: &[u8],
+) -> Result<WriteChunkResult, AgentRpcFailure> {
+    match write_staging_chunk(target, params, bytes) {
+        Err(error) if staging_connection_lost(&error) => write_staging_chunk(target, params, bytes),
+        result => result,
+    }
+}
+
+fn stage_bytes(
+    target: &RemoteTarget,
+    params: &WriteChunkParams,
+    bytes: &[u8],
+    chunk_size: &mut usize,
+) -> Result<WriteChunkResult, AgentRpcFailure> {
+    if bytes.len() <= SMALL_CHUNK_BYTES {
+        return retry_staging_chunk(target, params, bytes);
+    }
+    match write_staging_chunk(target, params, bytes) {
+        Err(error) if staging_connection_lost(&error) => {
+            // This UUID belongs to the attempt. Rewriting exactly the same
+            // ranges is safe whether or not the first write reached the host.
+            *chunk_size = SMALL_CHUNK_BYTES;
+            let mut resumed = WriteChunkParams {
+                offset: params.offset,
+                project_path: params.project_path.clone(),
+                temp_name: params.temp_name.clone(),
+            };
+            let mut result = retry_staging_chunk(target, &resumed, &bytes[..SMALL_CHUNK_BYTES])?;
+            for part in bytes[SMALL_CHUNK_BYTES..].chunks(SMALL_CHUNK_BYTES) {
+                resumed.offset += result.written as u64;
+                result = retry_staging_chunk(target, &resumed, part)?;
+            }
+            Ok(result)
+        }
+        result => result,
+    }
 }
 
 fn upload_chunked_batch(
@@ -269,7 +264,8 @@ fn upload_chunked_batch(
         landed: Vec::new(),
     })?;
 
-    for (local_path, file_name, _) in entries {
+    let mut chunk_size = if agent_bootstrap::prefers_small_upload_chunks(target) { SMALL_CHUNK_BYTES } else { CHUNK_BYTES };
+    for (local_path, file_name, size) in entries {
         let temp_name = loop {
             let candidate = format!("{TEMP_PREFIX}{}", Uuid::new_v4().simple());
             if temp_names.insert(candidate.clone()) {
@@ -282,11 +278,12 @@ fn upload_chunked_batch(
         })?;
 
         let mut offset = 0u64;
-        let mut buf = vec![0u8; CHUNK_BYTES];
+        let mut buf = vec![0u8; usize::try_from(*size).unwrap_or(usize::MAX).clamp(1, chunk_size)];
         let mut remote_temp_path = join_remote_path(&directory, &temp_name);
         let mut first_chunk = true;
         loop {
-            let read = file.read(&mut buf).map_err(|_| UploadFailure {
+            let limit = buf.len().min(chunk_size);
+            let read = file.read(&mut buf[..limit]).map_err(|_| UploadFailure {
                 error: RemoteError::Storage(format!("读取本地文件失败：{local_path}")),
                 landed: staged.clone(),
             })?;
@@ -297,18 +294,15 @@ fn upload_chunked_batch(
                 project_path: project_path.to_owned(),
                 temp_name: temp_name.clone(),
                 offset,
-                truncate: first_chunk,
             };
             let mut conservative = staged.clone();
             conservative.push(LandedUpload {
                 remote_path: remote_temp_path.clone(),
                 local_name: file_name.clone(),
             });
-            let response = agent_call_rpc(target, "upload.write_chunk", &params, &buf[..read])
+            let written = stage_bytes(target, &params, &buf[..read], &mut chunk_size)
                 .map_err(|err| map_upload_failure(err, conservative))?;
-            if let Ok(written) = serde_json::from_value::<WriteChunkResult>(response.meta) {
-                remote_temp_path = written.remote_temp_path;
-            }
+            remote_temp_path = written.remote_temp_path;
             if first_chunk {
                 staged.push(LandedUpload {
                     remote_path: remote_temp_path.clone(),

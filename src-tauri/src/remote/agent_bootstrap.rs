@@ -106,6 +106,12 @@ pub(super) fn note_bulk_disconnect(identity: &str) {
     }
 }
 
+pub(super) fn prefers_small_upload_chunks(target: &RemoteTarget) -> bool {
+    let identity = operations::target_identity(target);
+    target_hints().lock().unwrap_or_else(|e| e.into_inner()).get(&identity)
+        .is_some_and(|hint| hint.pace_bulk_writes)
+}
+
 // A dropped bulk transfer on some WAN routes succeeds when writes are spaced.
 // Use this for the occasional install on a slow cold connection, and for RPCs
 // only after observing a bulk disconnect from this target.
@@ -848,48 +854,8 @@ fn attempt_bootstrap(
         remember_target_hint(identity, &target.id, flavor, Some(agent_target));
 
         let cached_sha = agent_store::cached_digest(store_config, agent_target);
-        if let (Some(installed), Some(expected)) = (probe.installed.as_deref(), cached_sha.as_deref()) {
-            if installed == expected {
-                if let Err(error) = stdin
-                    .write_all(format!("EXEC {expected}\n").as_bytes())
-                    .and_then(|_| stdin.flush())
-                {
-                    let (code, err_text) =
-                        cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
-                    let _ = watchdog.join();
-                    return Err(classify_bootstrap_failure(
-                        context,
-                        target,
-                        &err_text,
-                        code,
-                        &format!("发送远端 Agent 启动指令失败：{error}"),
-                        true,
-                    ));
-                }
-            } else {
-                let resolved = match agent_store::resolve_agent(store_config, agent_target, Some(context)) {
-                    Ok(item) => item,
-                    Err(error) => {
-                        let _ = stdin.write_all(b"ABORT\n").and_then(|_| stdin.flush());
-                        let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
-                        let _ = watchdog.join();
-                        return Err(error);
-                    }
-                };
-                if let Err(error) = write_install_or_exec(&mut stdin, probe.installed.as_deref(), &resolved, pace_install) {
-                    let (code, err_text) =
-                        cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
-                    let _ = watchdog.join();
-                    return Err(classify_bootstrap_failure(
-                        context,
-                        target,
-                        &err_text,
-                        code,
-                        &error,
-                        true,
-                    ));
-                }
-            }
+        let install = if let Some(expected) = cached_sha.as_deref().filter(|&expected| probe.installed.as_deref() == Some(expected)) {
+            write_exec(&mut stdin, expected).map(|()| false)
         } else {
             let resolved = match agent_store::resolve_agent(store_config, agent_target, Some(context)) {
                 Ok(item) => item,
@@ -900,23 +866,23 @@ fn attempt_bootstrap(
                     return Err(error);
                 }
             };
-            if let Err(error) = write_install_or_exec(&mut stdin, probe.installed.as_deref(), &resolved, pace_install) {
-                let (code, err_text) =
-                    cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
-                let _ = watchdog.join();
-                return Err(classify_bootstrap_failure(
-                    context,
-                    target,
-                    &err_text,
-                    code,
-                    &error,
-                    true,
-                ));
-            }
-        }
+            let release_url = (flavor == OsFlavor::Posix
+                && store_config.allow_download
+                && store_config.release_base_url.trim_end_matches('/') == agent_store::DEFAULT_RELEASE_BASE_URL)
+                .then(|| store_config.download_url(agent_target));
+            write_install_or_exec(
+                &mut stdin, &mut stdout, probe.installed.as_deref(), &resolved,
+                release_url.as_deref(), pace_install,
+            )
+        };
 
-        // Wait for CLIORA_AGENT_READY after EXEC / INSTALL.
-        match read_bootstrap_line(&mut stdout) {
+        // FETCH reads the READY marker itself, because the host can instead
+        // request the already verified bytes over the original SSH stream.
+        let ready = install.and_then(|ready| {
+            if ready { Ok(Some("CLIORA_AGENT_READY".to_owned())) }
+            else { read_bootstrap_line(&mut stdout).map_err(|error| error.to_string()) }
+        });
+        match ready {
             Ok(Some(line)) if line == "CLIORA_AGENT_READY" => {}
             Ok(Some(other)) => {
                 let (code, err_text) =
@@ -1087,27 +1053,43 @@ fn attempt_bootstrap(
     })))
 }
 
+fn write_exec(stdin: &mut ChildStdin, digest: &str) -> Result<(), String> {
+    stdin.write_all(format!("EXEC {digest}\n").as_bytes())
+        .and_then(|_| stdin.flush())
+        .map_err(|error| format!("发送远端 Agent 启动指令失败：{error}"))
+}
+
 fn write_install_or_exec(
     stdin: &mut ChildStdin,
+    stdout: &mut ChildStdout,
     installed: Option<&str>,
     resolved: &agent_store::ResolvedAgent,
+    release_url: Option<&str>,
     pace_install: bool,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     if installed == Some(resolved.sha256.as_str()) {
-        stdin
-            .write_all(format!("EXEC {}\n", resolved.sha256).as_bytes())
-            .and_then(|_| stdin.flush())
-            .map_err(|error| format!("发送远端 Agent 启动指令失败：{error}"))
-    } else {
-        stdin
-            .write_all(format!("INSTALL {} {}\n", resolved.sha256, resolved.bytes.len()).as_bytes())
-            .and_then(|_| SshWriter {
-                inner: &mut *stdin,
-                pause: pace_install.then_some(SLOW_INSTALL_PAUSE),
-            }.write_all(&resolved.bytes))
-            .and_then(|_| stdin.flush())
-            .map_err(|error| format!("流式上传远端 Agent 二进制失败：{error}"))
+        write_exec(stdin, &resolved.sha256)?;
+        return Ok(false);
     }
+    if let Some(url) = release_url {
+        stdin.write_all(format!("FETCH {} {} {url}\n", resolved.sha256, resolved.bytes.len()).as_bytes())
+            .and_then(|_| stdin.flush())
+            .map_err(|error| format!("无法请求远端下载 Agent：{error}"))?;
+        match read_bootstrap_line(stdout).map_err(|error| error.to_string())?.as_deref() {
+            Some("CLIORA_AGENT_READY") => return Ok(true),
+            Some("CLIORA_AGENT_UPLOAD") => {}
+            Some(other) => return Err(format!("下载远端 Agent 后返回非预期输出：{other}")),
+            None => return Err("远端 Agent 下载期间连接已关闭".into()),
+        }
+    }
+    stdin.write_all(format!("INSTALL {} {}\n", resolved.sha256, resolved.bytes.len()).as_bytes())
+        .and_then(|_| SshWriter {
+            inner: &mut *stdin,
+            pause: pace_install.then_some(SLOW_INSTALL_PAUSE),
+        }.write_all(&resolved.bytes))
+        .and_then(|_| stdin.flush())
+        .map_err(|error| format!("流式上传远端 Agent 二进制失败：{error}"))?;
+    Ok(false)
 }
 
 fn retryable_bootstrap_disconnect(reason: &str, message: &str) -> bool {
@@ -1118,7 +1100,7 @@ fn retryable_bootstrap_disconnect(reason: &str, message: &str) -> bool {
     [
         "timed out during banner exchange",
         "closed by remote host",
-        "connection reset by peer",
+        "connection reset",
         "client_loop: send disconnect",
     ].into_iter().any(|marker| message.contains(marker))
 }
