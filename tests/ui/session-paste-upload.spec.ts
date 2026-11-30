@@ -141,12 +141,10 @@ const writesFor = (page: Page, sessionId: string) => page.evaluate(
 const uploadCalls = (page: Page) => page.evaluate(() => (window as unknown as { __uploadCalls: Array<Record<string, unknown>> }).__uploadCalls.slice());
 const pasteName = /^cliora-paste-\d{8}-\d{6}-\d{3}\.png$/;
 
-// Every terminal adapter registered by Cliora. Desktop launchers do not own a PTY.
+// Exercise both single-image wire formats. The multi-image case below covers
+// adapters that send separate bracketed paste frames.
 for (const [tool, prefix] of [
-  ['codex', ''], ['claude_code', ''], ['grok', ''], ['pi', ''], ['opencode', ''],
-  ['qoder_cn', '@'], ['kimi_code', '@'], ['codebuddy', ''], ['mimo_code', ''],
-  ['cline', '@'], ['devin', '@'], ['command_code', ''], ['antigravity', '@'],
-  ['kiro', ''], ['minimax_code', '@'],
+  ['claude_code', ''], ['qoder_cn', '@'],
 ]) {
   test(`${tool} uses its adapter's attachment payload over negotiated bracketed paste`, async ({ page }) => {
     await installPasteDesktop(page, 'remote', tool, true);

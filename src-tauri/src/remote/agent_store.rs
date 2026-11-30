@@ -1,5 +1,5 @@
 //! On-demand remote agent artifact store:
-//! - 5 supported remote target triples
+//! - supported remote target triples
 //! - Cliora minisign verification + SHA-256 integrity check
 //! - Self-contained `.tar.gz` / `.zip` archive parsing (for both GitHub Release
 //!   downloads and manual offline import)
@@ -38,16 +38,14 @@ pub enum AgentTarget {
     LinuxX86_64,
     LinuxAarch64,
     MacosAarch64,
-    MacosX86_64,
     WindowsX86_64,
 }
 
 impl AgentTarget {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 4] = [
         Self::LinuxX86_64,
         Self::LinuxAarch64,
         Self::MacosAarch64,
-        Self::MacosX86_64,
         Self::WindowsX86_64,
     ];
 
@@ -56,7 +54,6 @@ impl AgentTarget {
             Self::LinuxX86_64 => "x86_64-unknown-linux-musl",
             Self::LinuxAarch64 => "aarch64-unknown-linux-musl",
             Self::MacosAarch64 => "aarch64-apple-darwin",
-            Self::MacosX86_64 => "x86_64-apple-darwin",
             Self::WindowsX86_64 => "x86_64-pc-windows-msvc",
         }
     }
@@ -66,13 +63,12 @@ impl AgentTarget {
             "x86_64-unknown-linux-musl" => Some(Self::LinuxX86_64),
             "aarch64-unknown-linux-musl" => Some(Self::LinuxAarch64),
             "aarch64-apple-darwin" => Some(Self::MacosAarch64),
-            "x86_64-apple-darwin" => Some(Self::MacosX86_64),
             "x86_64-pc-windows-msvc" => Some(Self::WindowsX86_64),
             _ => None,
         }
     }
 
-    /// Map remote bootstrap `(system, arch)` probe tokens onto one of the 5 supported targets.
+    /// Map remote bootstrap `(system, arch)` probe tokens onto one of the supported targets.
     pub fn from_probe(system: &str, arch: &str) -> Option<Self> {
         let sys = system.trim().to_ascii_lowercase();
         let cpu = arch.trim().to_ascii_lowercase();
@@ -80,7 +76,6 @@ impl AgentTarget {
             ("linux", "x86_64" | "amd64") => Some(Self::LinuxX86_64),
             ("linux", "aarch64" | "arm64") => Some(Self::LinuxAarch64),
             ("darwin" | "macos", "arm64" | "aarch64") => Some(Self::MacosAarch64),
-            ("darwin" | "macos", "x86_64" | "amd64") => Some(Self::MacosX86_64),
             ("windows", "amd64" | "x86_64" | "x64") => Some(Self::WindowsX86_64),
             _ => None,
         }
@@ -1143,11 +1138,11 @@ mod tests {
     }
 
     #[test]
-    fn maps_supported_five_platforms_and_rejects_unsupported() {
+    fn maps_supported_platforms_and_rejects_unsupported() {
         assert_eq!(AgentTarget::from_probe("Linux", "x86_64"), Some(AgentTarget::LinuxX86_64));
         assert_eq!(AgentTarget::from_probe("Linux", "aarch64"), Some(AgentTarget::LinuxAarch64));
         assert_eq!(AgentTarget::from_probe("Darwin", "arm64"), Some(AgentTarget::MacosAarch64));
-        assert_eq!(AgentTarget::from_probe("Darwin", "x86_64"), Some(AgentTarget::MacosX86_64));
+        assert_eq!(AgentTarget::from_probe("Darwin", "x86_64"), None);
         assert_eq!(AgentTarget::from_probe("Windows", "AMD64"), Some(AgentTarget::WindowsX86_64));
         assert_eq!(AgentTarget::from_probe("Linux", "riscv64"), None);
         assert_eq!(AgentTarget::from_probe("FreeBSD", "amd64"), None);

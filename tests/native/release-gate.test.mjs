@@ -133,7 +133,7 @@ test("default gate allows a full 60 minutes before the final check", async () =>
   assert.equal(elapsed, 60 * 60 * 1000);
 });
 
-test('packs, signs, verifies all 5 remote agent targets and generates signed release manifest', () => {
+test('packs, signs, verifies all supported remote agent targets and generates signed release manifest', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cliora-pack-agent-test-'));
   try {
     const version = readDefaultVersion(REPO_ROOT);
@@ -181,7 +181,7 @@ test('packs, signs, verifies all 5 remote agent targets and generates signed rel
         sha256: packed.binarySha256,
       });
 
-      // Re-pack the encrypted target with plainKey as well so all 5 share one release authority for manifest generation.
+      // Re-pack the encrypted target with plainKey as well so all targets share one release authority for manifest generation.
       if (useEncrypted) {
         packRemoteAgent({
           repoRoot: REPO_ROOT,
@@ -342,7 +342,7 @@ test('rejects tampered archives, wrong keys, extra entries, and missing targets'
       /SHA-256 mismatch/,
     );
 
-    // Aggregate manifest generation fails when any of the 5 platforms is missing.
+    // Aggregate manifest generation fails when any supported platform is missing.
     assert.throws(
       () => generateReleaseManifest({
         repoRoot: REPO_ROOT,
@@ -376,7 +376,7 @@ test('verifies Rust agent_store.rs minisign test vectors for cross-implementatio
   assert.ok(agentStoreSource.includes(`CLIORA_AGENT_PUBKEY: &str = "${keyLine}"`));
 });
 
-test('release asset gate enforces 5 remote agents and isolates .minisig from desktop updater *.sig', () => {
+test('release asset gate enforces the supported remote agents and isolates .minisig from desktop updater *.sig', () => {
   const version = readDefaultVersion(REPO_ROOT);
   const fullAssets = [
     `Cliora_${version}_x64-setup.exe`,
@@ -433,6 +433,8 @@ test('release.yml, ci.yml, tauri.conf.json, Cargo.toml, and .gitignore enforce r
   for (const spec of REMOTE_AGENT_TARGETS) {
     assert.ok(releaseYml.includes(spec.triple), `release.yml missing target ${spec.triple}`);
   }
+  assert.doesNotMatch(releaseYml, /target: x86_64-apple-darwin/);
+  assert.ok(!REMOTE_AGENT_TARGETS.some(spec => spec.triple === 'x86_64-apple-darwin'));
   assert.ok(releaseYml.includes('musl-gcc'));
   assert.ok(releaseYml.includes('cargo zigbuild'));
   assert.match(releaseYml, /uses:\s*mlugg\/setup-zig@v2\r?\n\s+with:\r?\n\s+version:\s*'0\.14\.1'/);

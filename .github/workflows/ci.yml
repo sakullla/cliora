@@ -81,6 +81,9 @@ jobs:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
     runs-on: ${{ matrix.os }}
+    env:
+      PREBUILD_MACOS: >-
+        ${{ matrix.target == 'aarch64-apple-darwin' && startsWith(github.event.head_commit.message, 'chore: 发布 ') }}
     timeout-minutes: 45
     steps:
       - name: Checkout
@@ -112,12 +115,22 @@ jobs:
         run: bash .github/scripts/install-linux-deps.sh
 
       - name: Install frontend dependencies
-        if: steps.release-cache.outputs.cache-hit != 'true'
+        if: steps.release-cache.outputs.cache-hit != 'true' || env.PREBUILD_MACOS == 'true'
         run: npm ci --prefer-offline --no-audit --no-fund
 
       - name: Compile release dependencies without packaging or signing
-        if: steps.release-cache.outputs.cache-hit != 'true'
+        if: steps.release-cache.outputs.cache-hit != 'true' || env.PREBUILD_MACOS == 'true'
         run: npm run tauri -- build --target ${{ matrix.target }} --no-bundle --no-sign -- --locked
+
+      - name: Save unsigned binary for the validated release commit
+        if: env.PREBUILD_MACOS == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cliora-macos-${{ github.sha }}
+          path: src-tauri/target/aarch64-apple-darwin/release/cliora
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
 
   rust:
     name: Rust tests and clippy

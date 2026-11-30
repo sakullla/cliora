@@ -26,6 +26,7 @@ jobs:
       actions: read
     outputs:
       sha: ${{ steps.commit.outputs.sha }}
+      ci-run: ${{ steps.ci.outputs.result }}
     steps:
       - name: Checkout tag
         uses: actions/checkout@v7
@@ -37,13 +38,15 @@ jobs:
         run: echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       - name: Wait for main CI
+        id: ci
         uses: actions/github-script@v9
         env:
           RELEASE_SHA: ${{ steps.commit.outputs.sha }}
         with:
           script: |
             const { waitForMainCi } = require('./.github/scripts/wait-for-main-ci.cjs');
-            await waitForMainCi({ github, repo: context.repo, sha: process.env.RELEASE_SHA, log: core.info });
+            const run = await waitForMainCi({ github, repo: context.repo, sha: process.env.RELEASE_SHA, log: core.info });
+            return run.id;
 
   prepare:
     name: Prepare draft release
@@ -121,6 +124,9 @@ jobs:
 
   release:
     needs: [gate, prepare]
+    permissions:
+      contents: write
+      actions: read
     strategy:
       fail-fast: false
       matrix:
@@ -167,7 +173,28 @@ jobs:
         with:
           targets: ${{ matrix.rust-targets }}
 
+      - name: Restore macOS binary from the successful main CI run
+        id: prebuilt
+        if: matrix.platform == 'macos'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ needs.gate.outputs.ci-run }}
+          SHA: ${{ needs.gate.outputs.sha }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          name="cliora-macos-$SHA"
+          count=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?name=$name" \
+            --jq '[.artifacts[] | select(.expired == false)] | length')
+          if [[ "$count" == 1 ]]; then
+            gh run download "$RUN_ID" --name "$name" --dir "$RUNNER_TEMP/unsigned"
+            mkdir -p "src-tauri/target/$TARGET/release"
+            install -m 755 "$RUNNER_TEMP/unsigned/cliora" "src-tauri/target/$TARGET/release/cliora"
+            echo 'available=true' >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Rust cache
+        if: steps.prebuilt.outputs.available != 'true'
         uses: swatinem/rust-cache@v2
         with:
           # main CI seeds this release-profile cache before the gate opens.
@@ -253,12 +280,18 @@ jobs:
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TARGET: ${{ matrix.target }}
+          PREBUILT: ${{ steps.prebuilt.outputs.available }}
         run: |
           set -euo pipefail
           # CI=true makes Tauri add --skip-jenkins and drop the DMG window layout.
           export TAURI_BUNDLER_DMG_IGNORE_CI=true
+          if [[ "$PREBUILT" == true ]]; then
+            command=(bundle --target "$TARGET" --bundles dmg --no-sign)
+          else
+            command=(build --target "$TARGET" --bundles dmg --no-sign -- --locked)
+          fi
           env -u APPLE_CERTIFICATE -u APPLE_CERTIFICATE_PASSWORD -u APPLE_SIGNING_IDENTITY \
-            npm run tauri -- build --target "$TARGET" --bundles dmg --no-sign -- --locked
+            npm run tauri -- "${command[@]}"
           version="$(node -p "require('./src-tauri/tauri.conf.json').version")"
           arch="${TARGET%%-*}"
           dmg="src-tauri/target/$TARGET/release/bundle/dmg/Cliora_${version}_${arch}.dmg"
@@ -383,13 +416,6 @@ jobs:
             platform: macos
             target: aarch64-apple-darwin
             arch: arm64
-            builder: cargo
-            binary: cliora-remote-agent
-            archive-ext: tar.gz
-          - os: macos-latest
-            platform: macos
-            target: x86_64-apple-darwin
-            arch: x86_64
             builder: cargo
             binary: cliora-remote-agent
             archive-ext: tar.gz

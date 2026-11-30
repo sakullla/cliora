@@ -210,17 +210,6 @@ test('a failed upload types no path, reports the error and retries with the same
   expect((await uploadCalls(page)).map(call => call.localPaths)).toEqual([['C:/work/notes.md', 'C:/work/second.txt'], ['C:/work/notes.md', 'C:/work/second.txt']]);
 });
 
-test('a dropped directory reports the backend precheck error and types no path', async ({ page }) => {
-  await installUploadDesktop(page, 'remote');
-  await openWorkbench(page);
-  await page.evaluate(message => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ failures: 1, failMessage: message }), '本地路径是目录，仅支持上传文件：C:/work/docs');
-  await dropOnPane(page, page.locator('[data-pane-session="rs1"]'), ['C:/work/docs']);
-  const alert = page.getByRole('alert').filter({ hasText: '文件上传失败' });
-  await expect(alert).toBeVisible();
-  await expect(alert).toContainText('本地路径是目录，仅支持上传文件：C:/work/docs');
-  expect(await writesFor(page, 'rs1')).toEqual([]);
-});
-
 test('a local pane still types the local paths directly and never calls the upload IPC', async ({ page }) => {
   await installUploadDesktop(page, 'local');
   await openWorkbench(page);

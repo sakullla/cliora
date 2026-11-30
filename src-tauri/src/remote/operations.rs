@@ -320,7 +320,7 @@ impl Context {
             "dependency" => "检查远端所需命令和会话依赖。",
             "cancelled" => "需要时重新发起读取。",
             "identity" => "刷新主机配置并重新发起操作。",
-            "agent_unsupported_platform" => "当前远端主机操作系统或架构不在受支持列表（支持 Linux x86_64/arm64、macOS arm64/x86_64、Windows x86_64）。",
+            "agent_unsupported_platform" => "当前远端主机操作系统或架构不在受支持列表（支持 Linux x86_64/arm64、macOS arm64、Windows x86_64）。",
             "agent_download_failed" => "可重试下载远端 Agent，或在离线/受限网络环境中手动导入本地已签名 Agent 归档包。",
             "agent_verify_failed" => "远端 Agent 归档包签名、版本或校验和不匹配，请重新下载官方发布包或核对手动导入文件。",
             "agent_remote_permission" => "检查远端主机用户目录（~/.cliora/agent 或 %LOCALAPPDATA%\\Cliora\\agent）的写权限、属主与执行权限，且不能为符号链接。",

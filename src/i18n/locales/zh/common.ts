@@ -26,7 +26,7 @@ export default {
       },
       agent_unsupported_platform: {
         title: '远端平台暂不支持常驻 Agent',
-        guide: '当前支持 Linux x86_64/arm64、macOS arm64/x86_64 与 Windows x86_64。非终端管理能力不会降级到旧 SSH；交互式终端会话仍可正常使用。',
+        guide: '当前支持 Linux x86_64/arm64、macOS arm64 与 Windows x86_64。非终端管理能力不会降级到旧 SSH；交互式终端会话仍可正常使用。',
       },
       agent_verify_failed: {
         title: '远端 Agent 签名或完整性校验失败',

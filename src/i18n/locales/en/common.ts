@@ -26,7 +26,7 @@ export default {
       },
       agent_unsupported_platform: {
         title: 'Remote platform is not supported by Agent',
-        guide: 'Supported targets are Linux x86_64/arm64, macOS arm64/x86_64, and Windows x86_64. Non-terminal management will not fall back to legacy SSH; interactive terminal sessions still work.',
+        guide: 'Supported targets are Linux x86_64/arm64, macOS arm64, and Windows x86_64. Non-terminal management will not fall back to legacy SSH; interactive terminal sessions still work.',
       },
       agent_verify_failed: {
         title: 'Remote Agent verification failed',

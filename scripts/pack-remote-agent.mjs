@@ -42,13 +42,6 @@ export const REMOTE_AGENT_TARGETS = Object.freeze([
     arch: 'aarch64',
   }),
   Object.freeze({
-    triple: 'x86_64-apple-darwin',
-    binaryName: 'cliora-remote-agent',
-    archiveExt: 'tar.gz',
-    platform: 'macos',
-    arch: 'x86_64',
-  }),
-  Object.freeze({
     triple: 'x86_64-pc-windows-msvc',
     binaryName: 'cliora-remote-agent.exe',
     archiveExt: 'zip',
