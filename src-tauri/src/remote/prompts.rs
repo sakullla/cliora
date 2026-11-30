@@ -277,12 +277,11 @@ pub fn namespace(target: &RemoteTarget) -> String {
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
     use base64::Engine;
 
-    #[cfg(unix)]
     fn read_target() -> RemoteTarget {
         RemoteTarget {
             id: Uuid::new_v4().to_string(),
@@ -300,7 +299,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
     fn interrupted_pair(home: &str) -> (std::path::PathBuf, RemotePromptState) {
         let root = std::path::Path::new(home).join(".cliora");
         let tx_id = Uuid::new_v4().to_string();
@@ -350,7 +348,6 @@ mod tests {
         (receipt, state)
     }
 
-    #[cfg(unix)]
     #[test]
     fn active_pair_write_never_exposes_project_prompt_as_global() {
         let target = read_target();
@@ -397,7 +394,6 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn interrupted_pair_write_is_rejected_after_lock_release_and_not_cached() {
         let target = read_target();
@@ -432,7 +428,6 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn corrupt_or_non_file_prompt_state_is_rejected_without_defaulting() {
         let target = read_target();
@@ -452,7 +447,6 @@ mod tests {
         });
     }
 
-    #[cfg(unix)]
     #[test]
     fn batch_create_and_delete_preserve_cas_and_local_domain_invalidation() {
         let target = read_target();

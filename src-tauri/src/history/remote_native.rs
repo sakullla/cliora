@@ -763,6 +763,7 @@ fn totals_of(usage: &[super::UsageEvent]) -> UsageTotals {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use crate::adapters::RemoteHistoryOrder;
 
     fn fixture_target() -> RemoteTarget {
