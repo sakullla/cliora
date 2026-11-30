@@ -199,7 +199,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
         setAgentError(extractRemoteAgentFailure(value) ? value : null);
         setError(message(value));
       },
-    }).then(parseRemote);
+    }, target.projectPath).then(parseRemote);
     if (!remoteTargetId && !cached) void native.previewNativePlugins(target).then(value => { if (value && !completed && live && id === generation.current) setSnapshot(value); }).catch(() => { /* The authoritative scan reports errors; preview is optional. */ });
     void (remoteTargetId ? readRemote() : scanOnce(target))
       .then(value => { if (live && id === generation.current) { remember(cacheKey, value); setSnapshot(value); setStale(false); setAgentError(null); } })
@@ -293,7 +293,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
             setAgentError(extractRemoteAgentFailure(failure) ? failure : null);
             setError(message(failure));
           },
-        }))
+        }, target.projectPath))
         : await native.scanNativePlugins(target);
       if (id === generation.current) { remember(cacheKey, value); setSnapshot(value); setStale(false); setAgentError(null); setContents({}); }
     } catch (value) {

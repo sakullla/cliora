@@ -375,20 +375,7 @@ pub(crate) fn scan_directory_versioned(
     let mut files = Vec::new();
     walk(dir, extension, &mut files, 0, adapter.recursive())?;
     for path in files {
-        let fallback = adapter.definition_fallback(&path).unwrap_or_else(|| {
-            if adapter.namespaced_names() {
-            path.strip_prefix(dir)
-                .unwrap_or(&path)
-                .with_extension("")
-                .to_string_lossy()
-                .replace('\\', "/")
-            } else {
-                path.file_stem()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            }
-        });
+        let fallback = definition_fallback(adapter, dir, &path);
         entries.push(entry_versioned(
             tool,
             &path,
@@ -405,6 +392,24 @@ pub(crate) fn scan_directory_versioned(
         ));
     }
     Ok(())
+}
+
+pub(crate) fn definition_fallback(
+    adapter: &dyn contract::AgentAdapter,
+    root: &Path,
+    path: &Path,
+) -> String {
+    adapter.definition_fallback(path).unwrap_or_else(|| {
+        if adapter.namespaced_names() {
+            path.strip_prefix(root)
+                .unwrap_or(path)
+                .with_extension("")
+                .to_string_lossy()
+                .replace('\\', "/")
+        } else {
+            path.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+        }
+    })
 }
 pub(crate) fn push_file(
     tool: &str,

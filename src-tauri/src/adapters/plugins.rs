@@ -6,6 +6,15 @@ use crate::{
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+
+/// Paths and parsing for native plugin inventories that can be read over SSH
+/// without starting a CLI. Files after the global files are project-relative.
+pub struct RemotePluginInventory {
+    pub global_files: &'static [&'static str],
+    pub project_files: &'static [&'static str],
+    pub directory: Option<&'static str>,
+    pub manifest: Option<&'static str>,
+}
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PluginCapability {
@@ -35,6 +44,20 @@ pub(crate) fn npm_metadata(root: Option<&Path>) -> PluginPackage {
     }
 }
 pub trait PluginAdapter: Sync {
+    fn remote_inventory(&self) -> Option<RemotePluginInventory> { None }
+    fn parse_remote_inventory(
+        &self,
+        _target: &PluginTarget,
+        _os: super::RemoteOs,
+        _documents: &[String],
+        _directories: &[String],
+    ) -> Result<Vec<PluginEntry>, String> {
+        Err("此适配器没有远端插件索引".into())
+    }
+    fn apply_remote_manifest(&self, _entry: &mut PluginEntry, _text: Result<&str, String>) {}
+    fn bundled_directories(&self) -> &'static [(&'static str, &'static str)] {
+        &[("agents", "agents"), ("skills", "skills")]
+    }
     /// Optional fast, partial inventory. Shared services make it non-operable
     /// until the authoritative native scan and package baseline finish.
     fn preview(&self, _home: &Path, _target: &PluginTarget) -> Result<Option<Vec<PluginEntry>>, String> { Ok(None) }
@@ -344,8 +367,14 @@ fn parse_native_list(
     let rows = adapter
         .list_rows(value)
         .ok_or("原生插件列表结构不兼容；未解释为无插件")?;
-    rows.iter()
-        .filter(|row| adapter.includes_row(row, target))
+    parse_native_list_rows(adapter, rows.iter().filter(|row| adapter.includes_row(row, target)))
+}
+
+pub(crate) fn parse_native_list_rows<'a>(
+    adapter: &(impl PluginAdapter + ?Sized),
+    rows: impl Iterator<Item = &'a Value>,
+) -> Result<Vec<PluginEntry>, String> {
+    rows
         .map(|row| {
             let id = text(row, &["pluginId", "id", "name"])
                 .ok_or("插件条目缺少身份；请使用原生 CLI 检查")?;
@@ -420,24 +449,22 @@ pub(crate) fn owned_resources(entry: &mut PluginEntry) {
     let Some(root) = entry.root.as_deref().map(Path::new) else {
         return;
     };
-    for (kind, paths) in [
-        ("agents", vec!["agents"]),
-        ("skills", vec!["skills"]),
-        ("hooks", vec!["hooks"]),
-        ("mcp", vec![".mcp.json"]),
-        ("extensions", vec!["extensions"]),
-        ("prompts", vec!["prompts"]),
-        ("themes", vec!["themes"]),
+    for (kind, path) in [
+        ("agents", "agents"),
+        ("skills", "skills"),
+        ("hooks", "hooks"),
+        ("mcp", ".mcp.json"),
+        ("extensions", "extensions"),
+        ("prompts", "prompts"),
+        ("themes", "themes"),
     ] {
-        for path in paths {
-            let path = root.join(path);
-            if path.exists() {
-                entry.resources.push(PluginResource {
-                    kind: kind.into(),
-                    path: path.display().to_string(),
-                    owner_id: entry.id.clone(),
-                });
-            }
+        let path = root.join(path);
+        if path.exists() {
+            entry.resources.push(PluginResource {
+                kind: kind.into(),
+                path: path.display().to_string(),
+                owner_id: entry.id.clone(),
+            });
         }
     }
 }

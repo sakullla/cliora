@@ -46,7 +46,8 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::Antigravity;
-use crate::adapters::plugins::{text, PluginAdapter, PluginCapability};
+use crate::adapters::plugins::{text, PluginAdapter, PluginCapability, RemotePluginInventory};
+use crate::adapters::RemoteOs;
 use crate::adapters::version::VersionPolicy;
 use crate::native::adapter::Scope;
 use crate::native::format::{self, FileKind};
@@ -99,7 +100,65 @@ fn read_manifest(root: &Path) -> Result<Value, String> {
         return Err("plugin.json 超过 256 KiB 读取上限".into());
     }
     let body = std::fs::read_to_string(&path).map_err(|_| "无法读取 plugin.json".to_owned())?;
-    format::parse(FileKind::Jsonc, &body).map_err(|_| "plugin.json 不是有效 JSON/JSONC".into())
+    parse_manifest(&body)
+}
+
+fn parse_manifest(body: &str) -> Result<Value, String> {
+    format::parse(FileKind::Jsonc, body).map_err(|_| "plugin.json 不是有效 JSON/JSONC".into())
+}
+
+fn apply_manifest(entry: &mut PluginEntry, manifest: Result<Value, String>) {
+    match manifest.and_then(|manifest| Ok((manifest_name(&manifest)?, text(&manifest, &["version"])))) {
+        Ok((name, version)) => {
+            entry.name = name;
+            entry.version = version;
+        }
+        Err(error) => {
+            entry.read_only = true;
+            entry.policy.push_str(&format!(" · {error}"));
+        }
+    }
+}
+
+fn inventory(
+    ledger_text: &str,
+    mut installed: std::collections::BTreeMap<String, String>,
+) -> Result<Vec<PluginEntry>, String> {
+    let ledger = format::parse(FileKind::Json, ledger_text)
+        .map_err(|_| "config.json 不是有效 JSON；启停分类账无法读取，请用 agy plugin 复核")?;
+    let empty = serde_json::Map::new();
+    let records = match ledger.get("plugins") {
+        None | Some(Value::Null) => &empty,
+        Some(value) => value.as_object().ok_or("config.json 的 plugins 字段不是对象")?,
+    };
+    let names: std::collections::BTreeSet<_> = records.keys().chain(installed.keys()).cloned().collect();
+    if names.len() > MAX_PLUGINS {
+        return Err("插件目录/分类账条目超过 128 条上限；请在原生 CLI 管理".into());
+    }
+    Ok(names.into_iter().map(|name| {
+        let (enabled, note) = match records.get(&name).and_then(|value| value.get("enabled")) {
+            None => (Some(true), None),
+            Some(Value::Bool(value)) => (Some(*value), None),
+            Some(_) => (None, Some("分类账 enabled 字段不是布尔值")),
+        };
+        let valid = valid_plugin_name(&name);
+        let root = valid.then(|| installed.remove(&name)).flatten();
+        let mut policy = if !valid {
+            "名称不是有效的原生插件目录名，只读呈现；请在原生 CLI 复核"
+        } else if root.is_none() {
+            "config.json 分类账条目没有对应安装目录（内置插件或已删除的安装），只读呈现；内置插件不可卸载"
+        } else {
+            "原生启停分类账 config.json plugins.<目录名>.enabled（目录名即原生身份）"
+        }.to_owned();
+        if let Some(note) = note {
+            policy.push_str(&format!(" · {note}"));
+        }
+        PluginEntry {
+            id: name.clone(), name, source: "antigravity".into(), version: None,
+            scope: "user".into(), enabled, state: "installed_load_unknown".into(),
+            policy, read_only: root.is_none(), root, resources: Vec::new(),
+        }
+    }).collect())
 }
 
 /// The manifest `name` install copies the tree under. Invalid or unsafe
@@ -132,6 +191,33 @@ fn install_source_root(source: &str) -> Option<PathBuf> {
 }
 
 impl PluginAdapter for Antigravity {
+    fn remote_inventory(&self) -> Option<RemotePluginInventory> {
+        Some(RemotePluginInventory {
+            global_files: &[".gemini/config/config.json"],
+            project_files: &[],
+            directory: Some(".gemini/config/plugins"),
+            manifest: Some("plugin.json"),
+        })
+    }
+
+    fn parse_remote_inventory(
+        &self,
+        _target: &PluginTarget,
+        _os: RemoteOs,
+        documents: &[String],
+        directories: &[String],
+    ) -> Result<Vec<PluginEntry>, String> {
+        let installed = directories.iter().filter_map(|path| {
+            let name = path.rsplit(['/', '\\']).next()?;
+            Some((name.to_owned(), path.clone()))
+        }).collect();
+        inventory(documents.first().map_or("", String::as_str), installed)
+    }
+
+    fn apply_remote_manifest(&self, entry: &mut PluginEntry, text: Result<&str, String>) {
+        apply_manifest(entry, text.and_then(parse_manifest));
+    }
+
     /// Listing is directory- and ledger-backed; a snapshot never starts a CLI
     /// process (the same file-only basis drives the agents plugin scan).
     fn discovery_only(&self) -> bool {
@@ -269,21 +355,8 @@ impl PluginAdapter for Antigravity {
             return Err("Antigravity 插件只有用户级安装（~/.gemini/config/plugins），没有项目级插件面".into());
         }
         let ledger_text = read_native(&ledger_path(home))?;
-        let ledger = if ledger_text.trim().is_empty() {
-            Value::Object(serde_json::Map::new())
-        } else {
-            format::parse(FileKind::Json, &ledger_text)
-                .map_err(|_| "config.json 不是有效 JSON；启停分类账无法读取，请用 agy plugin 复核（形态以 1.5.9 实证为准）")?
-        };
-        let empty = serde_json::Map::new();
-        let records = match ledger.get("plugins") {
-            None | Some(Value::Null) => &empty,
-            Some(value) => value.as_object().ok_or(
-                "config.json 的 plugins 字段不是对象；启停分类账无法读取，请用 agy plugin 复核",
-            )?,
-        };
         let installed = plugins_root(home);
-        let mut names: Vec<String> = records.keys().cloned().collect();
+        let mut directories = std::collections::BTreeMap::new();
         if installed.is_dir() {
             let rows = std::fs::read_dir(&installed)
                 .map_err(|_| "无法读取 ~/.gemini/config/plugins 目录")?
@@ -297,117 +370,29 @@ impl PluginAdapter for Antigravity {
                 // Only directories are installs; hidden entries are not
                 // plugin surfaces.
                 if !name.starts_with('.') && row.path().is_dir() {
-                    names.push(name.to_owned());
+                    directories.insert(name.to_owned(), row.path().display().to_string());
                 }
             }
         }
-        names.sort();
-        names.dedup();
-        if names.len() > MAX_PLUGINS {
-            return Err("插件目录/分类账条目超过 128 条上限；请在原生 CLI 管理".into());
-        }
-        let mut entries = Vec::new();
-        for name in names {
-            let root = installed.join(&name);
-            let record = records.get(&name);
-            let (enabled, ledger_note) = match record.and_then(|value| value.get("enabled")) {
-                // No ledger row: the native list default is enabled (the
-                // fresh install listed enabled:true before any toggle).
-                None => (Some(true), None),
-                Some(Value::Bool(value)) => (Some(*value), None),
-                Some(_) => (None, Some("分类账 enabled 字段不是布尔值")),
-            };
-            if !valid_plugin_name(&name) {
-                let mut policy = "名称不是有效的原生插件目录名，只读呈现；请在原生 CLI 复核".to_owned();
-                if let Some(note) = ledger_note {
-                    policy.push_str(&format!(" · {note}"));
-                }
-                entries.push(PluginEntry {
-                    id: name.clone(),
-                    name,
-                    source: "antigravity".into(),
-                    version: None,
-                    scope: "user".into(),
-                    enabled,
-                    state: "installed_load_unknown".into(),
-                    policy,
-                    read_only: true,
-                    root: None,
-                    resources: Vec::new(),
-                });
-                continue;
+        let mut entries = inventory(&ledger_text, directories)?;
+        for entry in &mut entries {
+            if let Some(root) = entry.root.as_deref() {
+                apply_manifest(entry, read_manifest(Path::new(root)));
+                self.resources(entry, None)?;
             }
-            let mut entry = PluginEntry {
-                id: name.clone(),
-                name: name.clone(),
-                // The native list reports the install origin with this label.
-                source: "antigravity".into(),
-                version: None,
-                scope: "user".into(),
-                enabled,
-                state: "installed_load_unknown".into(),
-                policy: "原生启停分类账 config.json plugins.<目录名>.enabled（目录名即原生身份）".into(),
-                read_only: false,
-                root: root.is_dir().then(|| root.display().to_string()),
-                resources: Vec::new(),
-            };
-            if !root.is_dir() {
-                // A ledger key without an install directory: the real
-                // machine's builtin entry (swarm) or a row left after the
-                // tree was removed. Both stay read-only; builtin uninstall
-                // protection is native (embedded changelog).
-                entry.read_only = true;
-                entry.policy = "config.json 分类账条目没有对应安装目录（内置插件或已删除的安装），只读呈现；内置插件不可卸载".into();
-                if let Some(note) = ledger_note {
-                    entry.policy.push_str(&format!(" · {note}"));
-                }
-                entries.push(entry);
-                continue;
-            }
-            match read_manifest(&root).and_then(|manifest| {
-                manifest_name(&manifest).map(|name| (name, text(&manifest, &["version"])))
-            }) {
-                Ok((display, version)) => {
-                    entry.name = display;
-                    entry.version = version;
-                }
-                // A broken manifest never fails the whole listing: the row
-                // stays visible with its diagnosable reason, read-only, and
-                // every other plugin is unaffected.
-                Err(error) => {
-                    entry.read_only = true;
-                    entry.policy.push_str(&format!(" · {error}"));
-                }
-            }
-            if let Some(note) = ledger_note {
-                entry.enabled = None;
-                entry.policy.push_str(&format!(" · {note}"));
-            }
-            self.resources(&mut entry, None)?;
-            entries.push(entry);
         }
         Ok(entries)
     }
 
-    /// The five verified resource locations. The shared `owned_resources`
-    /// probe does not fit this layout: agy hooks live in the root
-    /// `hooks.json` (not a `hooks/` directory) and the plugin MCP document
-    /// is the root `mcp_config.json` (not `.mcp.json`), so the mapping is
-    /// declared here from actual files only — nothing is listed for kinds a
-    /// package does not carry, and an unreadable package tree is degraded by
-    /// the shared digest (read-only with a policy note), never presented as
-    /// a complete managed plugin.
     fn resources(&self, entry: &mut PluginEntry, _manifest: Option<&Value>) -> Result<(), String> {
         let Some(root) = entry.root.as_deref().map(Path::new) else {
             return Ok(());
         };
-        for (kind, relative) in [
-            ("agents", "agents"),
-            ("skills", "skills"),
+        for &(kind, relative) in self.bundled_directories().iter().chain([
             ("rules", "rules"),
             ("hooks", "hooks.json"),
             ("mcp", "mcp_config.json"),
-        ] {
+        ].iter()) {
             let path = root.join(relative);
             if path.exists() {
                 entry.resources.push(PluginResource {
@@ -419,7 +404,6 @@ impl PluginAdapter for Antigravity {
         }
         Ok(())
     }
-
     /// The plugin-root hooks document is the agy named-hooks schema (1.5.9
     /// evidence): one row per hook with its events and enable state. The
     /// generic `{"hooks": {...}}` wrapper never applies here; a document

@@ -104,7 +104,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
           setError(message(value));
           setAgentError(extractRemoteAgentFailure(value) ? value : null);
         },
-      }).then(applyRemote)
+      }, target.projectPath).then(applyRemote)
         .catch(value => { if (live && generation.current === id) { setError(message(value)); setAgentError(extractRemoteAgentFailure(value) ? value : null); } })
         .finally(() => { if (live && generation.current === id) setBusy(false); });
       return () => { live = false; };
@@ -137,7 +137,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     try {
       let value: AgentSnapshot;
       if (remoteTargetId) {
-        const store = (await native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', { fresh: true }) ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown };
+        const store = (await native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', { fresh: true }, target.projectPath) ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown };
         remoteStoreRef.current = { key: storeKey, store };
         value = store.snapshot ?? snapshot ?? { target, capability: { version: 'remote', supported: false, format: 'text' as const, detail: i18n.t('tools.agents.remoteSourceLabel'), template: '' }, entries: [], baseline: 'remote', detail: '' };
       } else {
@@ -209,7 +209,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         const storeKey = JSON.stringify([remoteReads.identity, toolId]);
         const store = remoteStoreRef.current?.key === storeKey
           ? remoteStoreRef.current.store
-          : ((await native.getRemoteResourceStore(remoteTargetId, toolId, 'agents') ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown });
+          : ((await native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', undefined, target.projectPath) ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown });
         const current = store.snapshot ?? snapshot;
         if (!current) throw new Error(t('tools.config.loadFailed'));
         const selectedId = action === 'restore' ? null : entry?.id ?? selected?.id ?? null;
@@ -224,7 +224,9 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         else if ((action === 'save' || action === 'enable' || action === 'disable') && selectedId) entries = entries.map(item => item.id === selectedId ? { ...item, content: action === 'save' ? content : item.content, enabled: action === 'enable' ? true : action === 'disable' ? false : item.enabled } : item);
         const next = { ...current, entries, baseline: 'remote' };
         const nextStore = { ...store, snapshot: next };
-        await native.saveRemoteResourceStore(remoteTargetId, toolId, 'agents', nextStore);
+        await native.saveRemoteResourceStore(remoteTargetId, toolId, 'agents', { ...nextStore, snapshot: {
+          ...next, entries: entries.filter(item => !item.id.startsWith('plugin:')),
+        } });
         remoteStoreRef.current = { key: storeKey, store: nextStore };
         if (id !== generation.current) return;
         setSnapshot(next); setLast(null); setMode('read'); setCreating(false); setAgentError(null);

@@ -6530,6 +6530,7 @@ pub async fn get_remote_resource_store(
     target_id: String,
     tool_id: String,
     kind: String,
+    project_path: Option<String>,
 ) -> Result<serde_json::Value, ApiError> {
     remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || {
         app.state::<AppState>().with_database(&app, |db| {
@@ -6540,8 +6541,12 @@ pub async fn get_remote_resource_store(
                 .find(|item| item.id == target_id && item.enabled)
                 .ok_or_else(|| native_error("远程主机不可用".into()))?;
         bind_remote_target(&target)?;
-            crate::remote::load_resource_store(&target, &tool_id, &kind)
-                .map_err(|error| native_error(error.to_string()))
+            let result = if project_path.is_some() {
+                crate::remote::load_scoped_resource_store(&target, &tool_id, &kind, project_path.as_deref())
+            } else {
+                crate::remote::load_resource_store(&target, &tool_id, &kind)
+            };
+            result.map_err(|error| native_error(error.to_string()))
         })
     }).await
 }

@@ -1,9 +1,13 @@
 use super::Claude;
-use crate::adapters::plugins::{PluginAdapter, PluginCapability};
+use crate::adapters::plugins::{PluginAdapter, PluginCapability, RemotePluginInventory};
+use crate::adapters::RemoteOs;
 use crate::{native::adapter::Scope, resources::plugins::PluginTarget};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use crate::adapters::CliAdapter;
+
+const INVENTORY_FILES: &[&str] = &["plugins/installed_plugins.json", "settings.json"];
+const PROJECT_FILES: &[&str] = &[".claude/settings.json", ".claude/settings.local.json"];
 
 fn root(home: &Path) -> PathBuf {
     PathBuf::from(Claude.native_files(Scope::Global, home, None, false)[0].path.clone()).parent().unwrap().to_path_buf()
@@ -12,25 +16,48 @@ fn root(home: &Path) -> PathBuf {
 impl PluginAdapter for Claude {
     fn discovery_only(&self) -> bool { true }
     fn snapshot_files(&self, home: &Path, target: &PluginTarget) -> Vec<PathBuf> {
-        let mut paths = vec![root(home).join("plugins/installed_plugins.json"), root(home).join("settings.json")];
+        let root = root(home);
+        let mut paths: Vec<_> = INVENTORY_FILES.iter().map(|path| root.join(path)).collect();
         if target.scope == Scope::Project {
             if let Some(project) = target.project_path.as_deref() {
-                paths.extend([Path::new(project).join(".claude/settings.json"), Path::new(project).join(".claude/settings.local.json")]);
+                paths.extend(PROJECT_FILES.iter().map(|path| Path::new(project).join(path)));
             }
         }
         paths
     }
     fn discover(&self, home: &Path, target: &PluginTarget, _path: &Path) -> Result<Vec<crate::resources::plugins::PluginEntry>, String> {
-        let paths = self.snapshot_files(home, target);
-        let contents = crate::native::transaction::read_native(&paths[0])?;
-        if contents.trim().is_empty() { return Ok(vec![]); }
-        let ledger: Value = serde_json::from_str(&contents).map_err(|_| "Claude Code 插件索引不是有效 JSON")?;
+        let mut documents = Vec::new();
+        for path in self.snapshot_files(home, target) {
+            documents.push(crate::native::transaction::read_native(&path)?);
+            if documents.len() == 1 && documents[0].trim().is_empty() {
+                return Ok(Vec::new());
+            }
+        }
+        self.parse_remote_inventory(target, RemoteOs::current(), &documents, &[])
+    }
+    fn remote_inventory(&self) -> Option<RemotePluginInventory> {
+        Some(RemotePluginInventory {
+            global_files: &[".claude/plugins/installed_plugins.json", ".claude/settings.json"],
+            project_files: PROJECT_FILES,
+            directory: None,
+            manifest: None,
+        })
+    }
+    fn parse_remote_inventory(
+        &self,
+        target: &PluginTarget,
+        os: RemoteOs,
+        documents: &[String],
+        _directories: &[String],
+    ) -> Result<Vec<crate::resources::plugins::PluginEntry>, String> {
+        let Some((contents, settings)) = documents.split_first() else { return Ok(Vec::new()); };
+        if contents.trim().is_empty() { return Ok(Vec::new()); }
+        let ledger: Value = serde_json::from_str(contents).map_err(|_| "Claude Code 插件索引不是有效 JSON")?;
         if ledger.get("version").and_then(Value::as_u64) != Some(2) { return Err("Claude Code 插件索引版本无法识别，请更新适配器".into()); }
         let records = ledger.get("plugins").and_then(Value::as_object).ok_or("Claude Code 插件索引缺少 plugins")?;
         let mut enabled = serde_json::Map::new();
-        for path in &paths[1..] {
-            let text = crate::native::transaction::read_native(path)?;
-            let parsed = crate::native::format::parse(crate::native::format::FileKind::Json, &text)?;
+        for text in settings {
+            let parsed = crate::native::format::parse(crate::native::format::FileKind::Json, text)?;
             if let Some(value) = parsed.get("enabledPlugins") {
                 enabled.extend(value.as_object().ok_or("Claude Code enabledPlugins 不是对象")?.clone());
             }
@@ -43,10 +70,13 @@ impl PluginAdapter for Claude {
                 let state = enabled.get(id).cloned().unwrap_or(Value::Bool(true));
                 if !state.is_boolean() { return Err("Claude Code 插件启停值不是布尔值".into()); }
                 row.insert("enabled".into(), state);
-                rows.push(Value::Object(row));
+                let row = Value::Object(row);
+                if includes_row_for(&row, target, os) {
+                    rows.push(row);
+                }
             }
         }
-        self.parse_list(&Value::Array(rows), target)
+        super::super::plugins::parse_native_list_rows(self, rows.iter())
     }
     fn capability(&self) -> PluginCapability {
         let (version, sources, actions, project, detail) = (
@@ -81,7 +111,12 @@ impl PluginAdapter for Claude {
         Ok(args.into_iter().map(str::to_owned).collect())
     }
     fn includes_row(&self, row: &Value, target: &PluginTarget) -> bool {
-        let scope = row
+        includes_row_for(row, target, RemoteOs::current())
+    }
+}
+
+fn includes_row_for(row: &Value, target: &PluginTarget, os: RemoteOs) -> bool {
+    let scope = row
             .get("scope")
             .and_then(Value::as_str)
             .unwrap_or("unknown");
@@ -96,7 +131,7 @@ impl PluginAdapter for Claude {
                     .is_some_and(|(actual, expected)| {
                         let normalize = |p: &str| {
                             let p = p.replace('\\', "/").trim_end_matches('/').to_owned();
-                            if cfg!(windows) {
+                            if os == RemoteOs::Windows {
                                 p.to_lowercase()
                             } else {
                                 p
@@ -105,5 +140,4 @@ impl PluginAdapter for Claude {
                         normalize(actual) == normalize(expected)
                     })
         }
-    }
 }

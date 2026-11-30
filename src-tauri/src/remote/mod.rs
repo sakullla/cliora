@@ -42,6 +42,7 @@ pub mod transactions;
 pub mod directory_receipts;
 pub mod upload_records;
 pub mod uploads;
+mod plugin_resources;
 
 use read_cache::CacheDomain;
 
@@ -92,6 +93,8 @@ pub(crate) struct BundleScanResult {
     #[allow(dead_code)]
     pub resolved_root: String,
     pub entries: Vec<BundleScannedFile>,
+    #[serde(default)]
+    pub directories: Vec<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -417,16 +420,91 @@ pub fn load_resource_store(
     tool_id: &str,
     kind: &str,
 ) -> Result<serde_json::Value, RemoteError> {
-    let key = format!("load_resource_store:{:?}", (tool_id, kind));
+    load_scoped_resource_store(target, tool_id, kind, None)
+}
+
+pub fn load_scoped_resource_store(
+    target: &RemoteTarget,
+    tool_id: &str,
+    kind: &str,
+    project: Option<&str>,
+) -> Result<serde_json::Value, RemoteError> {
+    if project.is_some_and(|path| !valid_remote_project_path(path)) {
+        return Err(RemoteError::InvalidPath);
+    }
+    let plugin_cli = crate::adapters::Registry::builtins().get(tool_id)
+        .filter(|cli| cli.plugins().is_some_and(|adapter| adapter.remote_inventory().is_some()));
+    let Some(cli) = plugin_cli.filter(|_| matches!(kind, "skills" | "agents" | "plugins")) else {
+        return load_raw_resource_store(target, tool_id, kind, project);
+    };
+    let os = target_os(target)?;
+    if kind == "plugins" {
+        let inventory = plugin_resources::load(target, cli, os, project)?;
+        let mut capability = cli.plugins().expect("plugin inventory port").capability();
+        capability.actions.clear();
+        return Ok(serde_json::json!({
+            "snapshot": {
+                "target": resource_target(tool_id, project),
+                "capability": capability,
+                "entries": inventory.plugins,
+                "baseline": "remote",
+                "detail": "来自当前主机的原生插件索引",
+            },
+        }));
+    }
+    let context = operations::current()
+        .unwrap_or_else(|| operations::Context::local(operations::Kind::Read, SSH_COMMAND_DEADLINE));
+    let (mut store, inventory) = std::thread::scope(|threads| {
+        let scan = threads.spawn(|| operations::scoped(context.clone(), || {
+            plugin_resources::load(target, cli, os, project)
+        }));
+        let store = load_raw_resource_store(target, tool_id, kind, project);
+        let inventory = scan.join().map_err(|_| RemoteError::Storage("远程插件扫描意外中断".into()))?;
+        Ok::<_, RemoteError>((store?, inventory?))
+    })?;
+    merge_plugin_resources(&mut store, kind, &inventory);
+    Ok(store)
+}
+
+fn resource_target(tool_id: &str, project: Option<&str>) -> crate::resources::plugins::PluginTarget {
+    crate::resources::plugins::PluginTarget {
+        tool_id: tool_id.to_owned(),
+        scope: if project.is_some() { crate::native::adapter::Scope::Project } else { crate::native::adapter::Scope::Global },
+        project_path: project.map(str::to_owned),
+        context_id: None,
+    }
+}
+
+fn merge_plugin_resources(store: &mut serde_json::Value, kind: &str, inventory: &plugin_resources::Inventory) {
+    if kind == "skills" {
+        if let Some(entries) = store.get_mut("entries").and_then(serde_json::Value::as_array_mut) {
+            entries.extend(inventory.skills.iter().cloned());
+            if !inventory.skill_documents.is_empty() {
+                store["pluginDocuments"] = serde_json::json!(inventory.skill_documents);
+            }
+        }
+    } else if let Some(entries) = store.pointer_mut("/snapshot/entries").and_then(serde_json::Value::as_array_mut) {
+        entries.extend(inventory.agents.iter().map(|entry| serde_json::json!(entry)));
+    }
+}
+
+fn load_raw_resource_store(
+    target: &RemoteTarget,
+    tool_id: &str,
+    kind: &str,
+    project: Option<&str>,
+) -> Result<serde_json::Value, RemoteError> {
+    let key = format!("load_resource_store:{:?}", (tool_id, kind, project));
     let owned = target.clone();
     let tool_id_owned = tool_id.to_owned();
     let kind_owned = kind.to_owned();
+    let project = project.map(str::to_owned);
     read_cache::read_in_domain(
         target,
         CacheDomain::resources(tool_id, kind),
         &key,
         false,
-        move || load_resource_store_uncached(&owned, &tool_id_owned, &kind_owned),
+        move || load_resource_store_uncached(&owned, &tool_id_owned, &kind_owned, project.as_deref()),
     )
 }
 
@@ -434,9 +512,15 @@ fn load_resource_store_uncached(
     target: &RemoteTarget,
     tool_id: &str,
     kind: &str,
+    project: Option<&str>,
 ) -> Result<serde_json::Value, RemoteError> {
     if !valid_resource_token(tool_id, 120) || !valid_resource_token(kind, 80) {
         return Err(RemoteError::InvalidPath);
+    }
+    if kind == "skills" {
+        if let Some(project) = project {
+            return read_project_skills(target, tool_id, project);
+        }
     }
     if matches!(kind, "mcp" | "skills") {
         let bundle = load_resource_stores_uncached(target, &[tool_id.to_owned()], kind)?;
@@ -447,10 +531,10 @@ fn load_resource_store_uncached(
             .ok_or_else(|| RemoteError::Storage("远程资源读取结果无效".into()));
     }
     if kind == "agents" {
-        return seed_remote_agents(target, tool_id);
+        return seed_remote_agents(target, tool_id, project);
     }
     if kind == "plugins" {
-        return seed_remote_plugins(target, tool_id);
+        return seed_remote_plugins(target, tool_id, project);
     }
     let path = format!("$HOME/.cliora/resources/{tool_id}/{kind}.json");
     let response = agent_call(
@@ -880,9 +964,40 @@ fn assemble_adapter_skill_store_for(
     serde_json::json!({ "entries": entries, "documents": documents })
 }
 
+fn read_project_skills(target: &RemoteTarget, tool_id: &str, project: &str) -> Result<serde_json::Value, RemoteError> {
+    let adapter = skill_adapter(tool_id)?;
+    let probe = Path::new("/cliora-project");
+    let Some(relative) = adapter.skill_root(crate::native::adapter::Scope::Project, probe, Some(probe))
+        .and_then(|path| path.strip_prefix(probe).ok().map(|path| path.to_string_lossy().replace('\\', "/")))
+        .filter(|path| valid_remote_relative(path))
+    else { return Ok(empty_resource_store("skills")); };
+    let response = agent_call(target, "fs.bundle_read", &serde_json::json!({
+        "scans": [{"key": "skills", "root": join_remote_path(project, &relative),
+            "mode": "skill_md", "maxEntries": 128, "maxFileBytes": 256 * 1024}],
+    }), &[])?;
+    let bundle: BundleReadResponse = serde_json::from_value(response.meta)
+        .map_err(|_| RemoteError::Storage("远程 Skills 读取响应无法解析".into()))?;
+    let mut entries = Vec::new();
+    let mut documents = serde_json::Map::new();
+    for item in bundle.scans.into_iter().flat_map(|scan| scan.entries) {
+        let content = std::str::from_utf8(scanned_slice(&item, &response.binary)?)
+            .map_err(|_| RemoteError::Storage("远程 Skill 不是有效 UTF-8".into()))?;
+        let name = item.resolved_path.rsplit(['/', '\\']).nth(1).unwrap_or_default();
+        let manifest = crate::resources::skill_manifest::analyze(content, name);
+        entries.push(serde_json::json!({
+            "name": name, "path": item.resolved_path, "digest": null, "state": "read_only",
+            "source": "read_only", "packageId": null, "detail": manifest.description,
+            "issues": manifest.issue_codes(),
+        }));
+        documents.insert(item.resolved_path, serde_json::json!(content));
+    }
+    Ok(serde_json::json!({ "entries": entries, "documents": documents }))
+}
+
 fn seed_remote_agents(
     target: &RemoteTarget,
     tool_id: &str,
+    project: Option<&str>,
 ) -> Result<serde_json::Value, RemoteError> {
     let mut capability = match crate::adapters::agents::capability(tool_id) {
         Ok(capability) => capability,
@@ -899,7 +1014,8 @@ fn seed_remote_agents(
     let store_path = format!("$HOME/.cliora/resources/{tool_id}/agents.json");
 
     let mut scans = Vec::new();
-    if let Some(enabled) = remote_agent_root_for(tool_id, os, "global", None) {
+    let scope = if project.is_some() { "project" } else { "global" };
+    if let Some(enabled) = remote_agent_root_for(tool_id, os, scope, project) {
         let disabled = remote_disabled_agent_root(&enabled);
         for (key, root) in [("enabled", enabled), ("disabled", disabled)] {
             scans.push(serde_json::json!({
@@ -971,6 +1087,7 @@ fn seed_remote_agents(
     Ok(assemble_remote_agents_for(
         tool_id,
         os,
+        project,
         &files_with_contents,
         capability,
         detail,
@@ -999,6 +1116,7 @@ fn is_agent_lifecycle_error(error: &RemoteError) -> bool {
 fn assemble_remote_agents_for(
     tool_id: &str,
     os: RemoteOs,
+    project: Option<&str>,
     files: &[(String, String, String)],
     capability: crate::adapters::agents::AgentCapability,
     detail: String,
@@ -1011,6 +1129,7 @@ fn assemble_remote_agents_for(
         .and_then(|adapter| adapter.agents());
     let dir_named = agent_adapter.is_some_and(|adapter| adapter.directory_name_matches_definition());
     let mut entries = Vec::new();
+    let scope = if project.is_some() { "project" } else { "global" };
     for (canonical_hint, display_path, content) in files {
         let normalized_display = display_path.replace('\\', "/");
         let path_for_meta = Path::new(&normalized_display);
@@ -1030,7 +1149,7 @@ fn assemble_remote_agents_for(
                         .to_owned()
                 })
         };
-        if let Some(root) = remote_agent_root_for(tool_id, os, "global", None) {
+        if let Some(root) = remote_agent_root_for(tool_id, os, scope, project) {
             let disabled = remote_disabled_agent_root(&root);
             if let Some(canonical) = canonical_agent_path(canonical_hint, &root)
                 .or_else(|| canonical_agent_path(canonical_hint, &disabled))
@@ -1055,12 +1174,7 @@ fn assemble_remote_agents_for(
         ));
     }
     let snapshot = crate::resources::agents::AgentSnapshot {
-        target: crate::resources::plugins::PluginTarget {
-            tool_id: tool_id.to_owned(),
-            scope: crate::native::adapter::Scope::Global,
-            project_path: None,
-            context_id: None,
-        },
+        target: resource_target(tool_id, project),
         capability,
         entries,
         baseline: "remote".into(),
@@ -1072,6 +1186,7 @@ fn assemble_remote_agents_for(
 fn seed_remote_plugins(
     target: &RemoteTarget,
     tool_id: &str,
+    project: Option<&str>,
 ) -> Result<serde_json::Value, RemoteError> {
     let registry = crate::adapters::Registry::builtins();
     let Some(cli) = registry.get(tool_id) else {
@@ -1094,7 +1209,7 @@ fn seed_remote_plugins(
             .all(|arg| valid_text(arg, 80) && !arg.contains(' '));
     let mut detail = "来自当前主机的原生插件列表".to_owned();
     let mut entries = Vec::new();
-    if command_ok {
+    if command_ok && project.is_none() {
         let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
         match exec_owned_program_raw(target, program, &arg_refs) {
             Ok(result) => {
@@ -1103,12 +1218,7 @@ fn seed_remote_plugins(
                         Ok(value) => {
                             let listed = plugins.parse_list(
                                 &value,
-                                &crate::resources::plugins::PluginTarget {
-                                    tool_id: tool_id.to_owned(),
-                                    scope: crate::native::adapter::Scope::Global,
-                                    project_path: None,
-                                    context_id: None,
-                                },
+                                &resource_target(tool_id, project),
                             );
                             match listed {
                                 Ok(parsed) => entries = parsed,
@@ -1146,7 +1256,7 @@ fn seed_remote_plugins(
         .map_err(|error| RemoteError::Storage(error.to_string()))?;
     Ok(serde_json::json!({
         "snapshot": {
-            "target": { "toolId": tool_id, "scope": "global", "projectPath": null, "contextId": null },
+            "target": resource_target(tool_id, project),
             "capability": capability,
             "entries": entries,
             "baseline": "remote",
@@ -1231,11 +1341,31 @@ pub fn save_resource_store(
         return Err(RemoteError::InvalidPath);
     }
     let os = target_os(target)?;
+    let project = (kind == "agents").then(|| value.pointer("/snapshot/target/projectPath")
+        .or_else(|| value.pointer("/target/projectPath")).and_then(serde_json::Value::as_str)).flatten();
+    if project.is_some_and(|path| !valid_remote_project_path(path)) {
+        return Err(RemoteError::InvalidPath);
+    }
     let previous = if matches!(kind, "agents" | "skills") {
-        Some(load_resource_store(target, tool_id, kind)?)
+        Some(load_raw_resource_store(target, tool_id, kind, project)?)
     } else {
         None
     };
+    let mut value = value.clone();
+    if kind == "skills" {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("pluginDocuments");
+        }
+        if let Some(entries) = value.get_mut("entries").and_then(serde_json::Value::as_array_mut) {
+            entries.retain(|entry| entry.get("source").and_then(serde_json::Value::as_str) != Some("plugin"));
+        }
+    } else if kind == "agents" {
+        let entries = if value.get("snapshot").is_some() { value.pointer_mut("/snapshot/entries") } else { value.get_mut("entries") };
+        if let Some(entries) = entries.and_then(serde_json::Value::as_array_mut) {
+            entries.retain(|entry| !entry.get("id").and_then(serde_json::Value::as_str).is_some_and(|id| id.starts_with("plugin:")));
+        }
+    }
+    let value = &value;
     let json = serde_json::to_vec_pretty(value)
         .map_err(|error| RemoteError::Storage(error.to_string()))?;
     if json.len() > 8_000_000 {
@@ -1271,7 +1401,7 @@ pub fn import_skill_directory(
     let (name, description, documents) =
         crate::resources::skills::local_documents(source).map_err(RemoteError::Storage)?;
     let os = target_os(target)?;
-    let mut value = load_resource_store(target, tool_id, "skills")?;
+    let mut value = load_raw_resource_store(target, tool_id, "skills", None)?;
     let mut entries = value
         .get("entries")
         .and_then(serde_json::Value::as_array)

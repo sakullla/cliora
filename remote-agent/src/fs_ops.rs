@@ -113,6 +113,12 @@ pub struct BundleScanRequest {
     pub reject_root_symlink: bool,
     #[serde(default = "default_true")]
     pub check_ancestors: bool,
+    #[serde(default)]
+    pub include_root_skill: bool,
+    #[serde(default = "default_true")]
+    pub recursive: bool,
+    #[serde(default)]
+    pub contain_within: Option<String>,
 }
 
 fn default_true() -> bool {
@@ -124,6 +130,7 @@ fn default_true() -> bool {
 pub enum ScanMode {
     SkillMd,
     GlobExt,
+    Directories,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -155,6 +162,8 @@ pub struct BundleScanResult {
     pub root: String,
     pub resolved_root: String,
     pub entries: Vec<BundleScannedFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directories: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -435,7 +444,7 @@ pub fn handle_bundle_read(
     let mut scan_results = Vec::with_capacity(params.scans.len());
     for scan in params.scans {
         cancel.check()?;
-        let resolved_root = env.resolve_path(&scan.root)?;
+        let mut resolved_root = env.resolve_path(&scan.root)?;
         let resolved_root_str = env.format_path(&resolved_root);
         let max_entries = scan
             .max_entries
@@ -450,13 +459,36 @@ pub fn handle_bundle_read(
             check_anchor_ancestors(env, &scan.root)?;
         }
 
+        let mut directories = Vec::new();
+        let contained = if let Some(package) = scan.contain_within.as_deref() {
+            let package = env.resolve_path(package)?;
+            match (package.canonicalize(), resolved_root.canonicalize()) {
+                (Ok(package), Ok(root)) if root.starts_with(&package) => {
+                    resolved_root = root;
+                    Some(package)
+                }
+                _ => {
+                    scan_results.push(BundleScanResult {
+                        key: scan.key, root: scan.root, resolved_root: resolved_root_str,
+                        entries: Vec::new(), directories,
+                    });
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+
         let scanned_paths = match scan.mode {
-            ScanMode::SkillMd => scan_skill_md_root(
-                &resolved_root,
-                scan.reject_root_symlink,
-                max_entries,
-                cancel,
-            )?,
+            ScanMode::SkillMd if scan.include_root_skill => {
+                let manifest = resolved_root.join("SKILL.md");
+                if manifest.is_file() {
+                    vec![manifest]
+                } else {
+                    scan_skill_md_root(&resolved_root, scan.reject_root_symlink, max_entries, contained.as_deref(), cancel)?
+                }
+            }
+            ScanMode::SkillMd => scan_skill_md_root(&resolved_root, scan.reject_root_symlink, max_entries, None, cancel)?,
             ScanMode::GlobExt => {
                 let ext = scan.extension.as_deref().unwrap_or("md");
                 if ext.is_empty() || !ext.chars().all(|c| c.is_ascii_alphanumeric()) {
@@ -468,8 +500,14 @@ pub fn handle_bundle_read(
                     scan.reject_root_symlink,
                     max_entries,
                     env.os.is_windows(),
+                    scan.recursive,
                     cancel,
                 )?
+            }
+            ScanMode::Directories => {
+                let paths = list_scan_directories(&resolved_root, max_entries, cancel)?;
+                directories = paths.into_iter().map(|path| env.format_path(&path)).collect();
+                Vec::new()
             }
         };
 
@@ -514,8 +552,9 @@ pub fn handle_bundle_read(
         scan_results.push(BundleScanResult {
             key: scan.key,
             root: scan.root,
-            resolved_root: resolved_root_str,
+            resolved_root: env.format_path(&resolved_root),
             entries,
+            directories,
         });
     }
 
@@ -622,6 +661,7 @@ fn scan_skill_md_root(
     root: &Path,
     reject_root_symlink: bool,
     max_entries: usize,
+    contained: Option<&Path>,
     cancel: &CancelToken,
 ) -> Result<Vec<PathBuf>, RpcError> {
     let meta = match fs::symlink_metadata(root) {
@@ -658,8 +698,18 @@ fn scan_skill_md_root(
             )
         })?;
         let path = entry.path();
-        if let Ok(child_meta) = fs::symlink_metadata(&path) {
-            if !is_symlink_or_reparse(&child_meta) && child_meta.is_dir() {
+        if let Some(package) = contained {
+            if entry.file_name().to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let Ok(canonical) = path.canonicalize() else { continue; };
+            if !canonical.starts_with(package) {
+                continue;
+            }
+        }
+        let metadata = if contained.is_some() { fs::metadata(&path) } else { fs::symlink_metadata(&path) };
+        if let Ok(child_meta) = metadata {
+            if child_meta.is_dir() && !is_symlink_or_reparse(&child_meta) {
                 subdirs.push(path);
             }
         }
@@ -688,6 +738,7 @@ fn scan_glob_ext_root(
     reject_root_symlink: bool,
     max_entries: usize,
     case_insensitive: bool,
+    recursive: bool,
     cancel: &CancelToken,
 ) -> Result<Vec<PathBuf>, RpcError> {
     let meta = match fs::symlink_metadata(root) {
@@ -736,7 +787,7 @@ fn scan_glob_ext_root(
             if is_symlink_or_reparse(&child_meta) {
                 continue;
             }
-            if child_meta.is_dir() {
+            if child_meta.is_dir() && recursive {
                 subdirs.push(child);
             } else if child_meta.is_file() {
                 let matches_ext = child
@@ -762,6 +813,27 @@ fn scan_glob_ext_root(
         }
     }
     Ok(found)
+}
+
+fn list_scan_directories(root: &Path, limit: usize, cancel: &CancelToken) -> Result<Vec<PathBuf>, RpcError> {
+    let entries = match fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(classify_dir_io_error(&error)),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        cancel.check()?;
+        let entry = entry.map_err(|error| classify_dir_io_error(&error))?;
+        if !entry.file_name().to_string_lossy().starts_with('.') && entry.path().is_dir() {
+            paths.push(entry.path());
+            if paths.len() > limit {
+                return Err(RpcError::new("limit_exceeded", "Directory inventory exceeds entry limit"));
+            }
+        }
+    }
+    paths.sort();
+    Ok(paths)
 }
 
 enum FileReadOutcome {
