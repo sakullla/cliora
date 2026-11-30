@@ -37,6 +37,10 @@ const WINDOWS_SCRIPT: &str = include_str!("agent_bootstrap.ps1");
 const MAX_WINDOWS_COMMAND_LEN: usize = 7800;
 const MAX_STDERR_BYTES: usize = 16 * 1024;
 const MAX_BOOTSTRAP_LINE_BYTES: usize = 2048;
+// Installs send the whole binary. On slow connections use a lower rate than
+// an ordinary RPC so the SSH path can deliver a sustained upload.
+const SLOW_INSTALL_PAUSE: Duration = Duration::from_millis(40);
+pub(super) const RPC_BULK_PAUSE: Duration = Duration::from_millis(10);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OsFlavor {
@@ -107,14 +111,14 @@ pub(super) fn note_bulk_disconnect(identity: &str) {
 // only after observing a bulk disconnect from this target.
 pub(super) struct SshWriter<W> {
     pub inner: W,
-    pub paced: bool,
+    pub pause: Option<Duration>,
 }
 
 impl<W: Write> Write for SshWriter<W> {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if self.paced && bytes.len() >= 4096 {
+        if let Some(pause) = self.pause.filter(|_| bytes.len() >= 4096) {
             let written = self.inner.write(&bytes[..4096])?;
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(pause);
             Ok(written)
         } else {
             self.inner.write(bytes)
@@ -1097,10 +1101,26 @@ fn write_install_or_exec(
     } else {
         stdin
             .write_all(format!("INSTALL {} {}\n", resolved.sha256, resolved.bytes.len()).as_bytes())
-            .and_then(|_| SshWriter { inner: &mut *stdin, paced: pace_install }.write_all(&resolved.bytes))
+            .and_then(|_| SshWriter {
+                inner: &mut *stdin,
+                pause: pace_install.then_some(SLOW_INSTALL_PAUSE),
+            }.write_all(&resolved.bytes))
             .and_then(|_| stdin.flush())
             .map_err(|error| format!("流式上传远端 Agent 二进制失败：{error}"))
     }
+}
+
+fn retryable_bootstrap_disconnect(reason: &str, message: &str) -> bool {
+    if !matches!(reason, "connect" | "agent_handshake_failed") {
+        return false;
+    }
+    let message = message.to_ascii_lowercase();
+    [
+        "timed out during banner exchange",
+        "closed by remote host",
+        "connection reset by peer",
+        "client_loop: send disconnect",
+    ].into_iter().any(|marker| message.contains(marker))
 }
 
 /// Establish and bootstrap a persistent remote agent SSH channel for `target`.
@@ -1124,9 +1144,11 @@ pub fn bootstrap_channel(
         attempt_bootstrap(target, &identity, initial_flavor, store_config, context, ssh_binary, args)
     };
     let result = match attempt(&ssh_args) {
-        Err(RemoteError::Operation(failure)) if failure.reason == "connect"
-            && failure.message.to_ascii_lowercase().contains("timed out during banner exchange") => {
-            // OpenSSH timed out before authentication or any remote command.
+        Err(RemoteError::Operation(failure))
+            if retryable_bootstrap_disconnect(&failure.reason, &failure.message) =>
+        {
+            // No application request has been dispatched. If the previous
+            // attempt installed the right digest, the next bootstrap reuses it.
             // Drop only our automatic proxy. Explicit SSH config routes still apply.
             context.check()?;
             ssh_args = agent_ssh_args(target, None);
@@ -1222,13 +1244,23 @@ mod tests {
     #[test]
     fn paced_install_and_rpc_writes_deliver_complete_payloads() {
         let bytes = vec![0x5a; 8193];
-        let mut writer = SshWriter { inner: Vec::new(), paced: true };
+        let mut writer = SshWriter { inner: Vec::new(), pause: Some(Duration::ZERO) };
         let first = writer.write(&bytes).unwrap();
         assert_eq!(first, 4096);
         writer.write_all(&bytes[first..]).unwrap();
         assert_eq!(writer.inner, bytes);
-        writer.paced = false;
+        writer.pause = None;
         assert_eq!(writer.write(&bytes).unwrap(), bytes.len());
+    }
+
+    #[test]
+    fn retries_bootstrap_transport_loss_without_retrying_trust_or_install_errors() {
+        assert!(retryable_bootstrap_disconnect("connect", "Connection timed out during banner exchange"));
+        assert!(retryable_bootstrap_disconnect("agent_handshake_failed", "Connection to host closed by remote host."));
+        assert!(retryable_bootstrap_disconnect("agent_handshake_failed", "client_loop: send disconnect: Unknown error"));
+        assert!(!retryable_bootstrap_disconnect("host_key", "Connection closed by remote host."));
+        assert!(!retryable_bootstrap_disconnect("agent_verify_failed", "Connection closed by remote host."));
+        assert!(!retryable_bootstrap_disconnect("agent_handshake_failed", "Agent 协议版本不兼容"));
     }
 
     #[test]

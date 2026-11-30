@@ -142,7 +142,10 @@ impl AgentConnection {
         let inflight = Arc::new(AtomicUsize::new(0));
         let last_used = Arc::new(Mutex::new(Instant::now()));
 
-        let stdin = agent_bootstrap::SshWriter { inner: channel.stdin, paced: channel.pace_bulk_writes };
+        let stdin = agent_bootstrap::SshWriter {
+            inner: channel.stdin,
+            pause: channel.pace_bulk_writes.then_some(agent_bootstrap::RPC_BULK_PAUSE),
+        };
         let stdout = channel.stdout;
         let stderr_tail = channel.stderr_tail;
         let process = channel.process;
