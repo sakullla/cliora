@@ -165,7 +165,7 @@ fn upload_files_tracked_inner(
     }
 
     if total_size <= INLINE_BATCH_LIMIT {
-        upload_put_batch(target, project_path, &checked)
+        upload_put_batch(target, project_path, &checked, total_size as usize)
     } else {
         upload_chunked_batch(target, project_path, &checked)
     }
@@ -218,25 +218,26 @@ fn upload_put_batch(
     target: &RemoteTarget,
     project_path: &str,
     entries: &[(String, String, u64)],
+    expected_bytes: usize,
 ) -> Result<Vec<LandedUpload>, UploadFailure> {
     let none_landed = |error: RemoteError| UploadFailure {
         error,
         landed: Vec::new(),
     };
-    let mut binary = Vec::new();
+    let mut binary = Vec::with_capacity(expected_bytes + 1);
     let mut specs = Vec::with_capacity(entries.len());
     for (local_path, file_name, _) in entries {
-        let bytes = std::fs::read(local_path).map_err(|_| {
-            none_landed(RemoteError::Storage(format!(
-                "本地文件不可读：{local_path}"
-            )))
-        })?;
         let offset = binary.len();
-        let len = bytes.len();
-        if (offset as u64).saturating_add(len as u64) > INLINE_BATCH_LIMIT {
+        // A file may grow after metadata was checked. Read only enough to
+        // choose streaming, and append directly to the batch buffer.
+        let remaining = INLINE_BATCH_LIMIT + 1 - offset as u64;
+        let len = std::fs::File::open(local_path)
+            .and_then(|file| file.take(remaining).read_to_end(&mut binary))
+            .map_err(|_| none_landed(RemoteError::Storage(format!("本地文件不可读：{local_path}"))))?;
+        if binary.len() as u64 > INLINE_BATCH_LIMIT {
+            drop(binary);
             return upload_chunked_batch(target, project_path, entries);
         }
-        binary.extend_from_slice(&bytes);
         specs.push(PutBatchFileSpec {
             file_name: file_name.clone(),
             byte_offset: offset,

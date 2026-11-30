@@ -142,7 +142,7 @@ impl AgentConnection {
         let inflight = Arc::new(AtomicUsize::new(0));
         let last_used = Arc::new(Mutex::new(Instant::now()));
 
-        let stdin = channel.stdin;
+        let stdin = agent_bootstrap::SshWriter { inner: channel.stdin, paced: channel.pace_bulk_writes };
         let stdout = channel.stdout;
         let stderr_tail = channel.stderr_tail;
         let process = channel.process;
@@ -868,6 +868,9 @@ impl AgentPool {
                     return Err(AgentRpcFailure::Remote(context.failure("connect", &reason)));
                 }
                 Err(RawCallError::TransportAfterDispatch(reason)) => {
+                    if binary.len() >= 32 * 1024 {
+                        agent_bootstrap::note_bulk_disconnect(&identity);
+                    }
                     self.evict_connection_if_same(&identity, &conn);
                     return Err(AgentRpcFailure::Remote(context.failure("connect", &reason)));
                 }

@@ -15,6 +15,8 @@ use crate::protocol::{
 use crate::{cli_ops, fs_ops, history, sys, tx, upload};
 
 pub const DEFAULT_WORKER_THREADS: usize = 12;
+const MAX_QUEUED_REQUESTS: usize = 64;
+const MAX_QUEUED_BYTES: usize = 2 * crate::protocol::MAX_FRAME_PAYLOAD;
 
 #[derive(Clone, Debug)]
 pub struct CancelToken {
@@ -82,9 +84,28 @@ struct WorkItem {
     cancel: CancelToken,
 }
 
+#[derive(Default)]
 struct QueueState {
     items: VecDeque<WorkItem>,
+    bytes: usize,
     closed: bool,
+}
+
+impl QueueState {
+    fn enqueue(&mut self, item: WorkItem) -> bool {
+        if self.items.len() >= MAX_QUEUED_REQUESTS || item.payload.len() > MAX_QUEUED_BYTES - self.bytes {
+            return false;
+        }
+        self.bytes += item.payload.len();
+        self.items.push_back(item);
+        true
+    }
+
+    fn pop(&mut self) -> Option<WorkItem> {
+        let work = self.items.pop_front()?;
+        self.bytes -= work.payload.len();
+        Some(work)
+    }
 }
 
 pub fn run_stdio(env: HostEnv, config: ServerConfig) -> io::Result<()> {
@@ -153,7 +174,8 @@ where
     writer.flush()?;
 
     // 2. Spawn dedicated single writer thread so concurrent workers never interleave frames.
-    let (tx_out, rx_out) = mpsc::channel::<Frame>();
+    // A slow SSH reader applies backpressure to workers producing large replies.
+    let (tx_out, rx_out) = mpsc::sync_channel::<Frame>(1);
     let writer_handle = thread::spawn(move || -> io::Result<()> {
         while let Ok(frame) = rx_out.recv() {
             if write_frame(&mut writer, &frame).is_err() {
@@ -177,10 +199,7 @@ where
     let env = Arc::new(env);
     let inflight: Arc<Mutex<HashMap<u64, CancelToken>>> = Arc::new(Mutex::new(HashMap::new()));
     let queue = Arc::new((
-        Mutex::new(QueueState {
-            items: VecDeque::new(),
-            closed: false,
-        }),
+        Mutex::new(QueueState::default()),
         Condvar::new(),
     ));
 
@@ -233,13 +252,18 @@ where
                         continue;
                     }
                     let (lock, cvar) = &*queue;
-                    let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
-                    state.items.push_back(WorkItem {
+                    let queued = lock.lock().unwrap_or_else(|e| e.into_inner()).enqueue(WorkItem {
                         req_id: frame.req_id,
                         payload: frame.payload,
                         cancel: token,
                     });
-                    cvar.notify_one();
+                    if queued {
+                        cvar.notify_one();
+                    } else {
+                        inflight.lock().unwrap_or_else(|e| e.into_inner()).remove(&frame.req_id);
+                        let error = RpcError::new("busy", "Remote agent request queue is full");
+                        let _ = tx_out.send(encode_error_frame(frame.req_id, &error));
+                    }
                 }
                 FrameKind::Hello => {
                     if let Ok(err) = Frame::rpc_err(
@@ -287,14 +311,14 @@ fn worker_loop(
     env: Arc<HostEnv>,
     inflight: Arc<Mutex<HashMap<u64, CancelToken>>>,
     queue: Arc<(Mutex<QueueState>, Condvar)>,
-    tx_out: mpsc::Sender<Frame>,
+    tx_out: mpsc::SyncSender<Frame>,
 ) {
     loop {
         let item = {
             let (lock, cvar) = &*queue;
             let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
             loop {
-                if let Some(work) = state.items.pop_front() {
+                if let Some(work) = state.pop() {
                     break Some(work);
                 }
                 if state.closed {
@@ -312,6 +336,7 @@ fn worker_loop(
             let mut guard = inflight.lock().unwrap_or_else(|e| e.into_inner());
             guard.remove(&work.req_id);
         }
+        drop(work);
         let _ = tx_out.send(response_frame);
     }
 }
@@ -413,6 +438,25 @@ pub fn dispatch_rpc(
 mod tests {
     use super::*;
     use crate::protocol::{MAX_FRAME_PAYLOAD, MAX_RPC_JSON_LEN};
+
+    #[test]
+    fn queue_releases_byte_and_request_capacity_on_dequeue() {
+        let item = || WorkItem { req_id: 1, payload: vec![0; 4], cancel: CancelToken::new() };
+        let mut queue = QueueState::default();
+        for _ in 0..MAX_QUEUED_REQUESTS {
+            assert!(queue.enqueue(item()));
+        }
+        assert!(!queue.enqueue(item()));
+        assert!(queue.pop().is_some());
+        assert!(queue.enqueue(item()));
+        assert_eq!(queue.bytes, 4 * MAX_QUEUED_REQUESTS);
+
+        let mut queue = QueueState { bytes: MAX_QUEUED_BYTES - 4, ..QueueState::default() };
+        assert!(queue.enqueue(item()));
+        assert!(!queue.enqueue(item()));
+        assert!(queue.pop().is_some());
+        assert!(queue.enqueue(item()));
+    }
 
     #[test]
     fn encode_response_frame_maps_oversized_meta_and_binary_to_limit_exceeded_err() {

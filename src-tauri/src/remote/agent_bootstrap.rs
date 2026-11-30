@@ -49,6 +49,7 @@ struct TargetHint {
     target_id: String,
     flavor: OsFlavor,
     agent_target: Option<AgentTarget>,
+    pace_bulk_writes: bool,
 }
 
 fn target_hints() -> &'static Mutex<HashMap<String, TargetHint>> {
@@ -80,6 +81,7 @@ pub fn remember_target_hint(
     agent_target: Option<AgentTarget>,
 ) {
     let mut hints = target_hints().lock().unwrap_or_else(|e| e.into_inner());
+    let pace_bulk_writes = hints.get(identity).is_some_and(|hint| hint.pace_bulk_writes);
     if hints.len() >= 256 {
         hints.clear();
     }
@@ -89,8 +91,39 @@ pub fn remember_target_hint(
             target_id: target_id.to_owned(),
             flavor,
             agent_target,
+            pace_bulk_writes,
         },
     );
+}
+
+pub(super) fn note_bulk_disconnect(identity: &str) {
+    if let Some(hint) = target_hints().lock().unwrap_or_else(|e| e.into_inner()).get_mut(identity) {
+        hint.pace_bulk_writes = true;
+    }
+}
+
+// A dropped bulk transfer on some WAN routes succeeds when writes are spaced.
+// Use this for the occasional install on a slow cold connection, and for RPCs
+// only after observing a bulk disconnect from this target.
+pub(super) struct SshWriter<W> {
+    pub inner: W,
+    pub paced: bool,
+}
+
+impl<W: Write> Write for SshWriter<W> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if self.paced && bytes.len() >= 4096 {
+            let written = self.inner.write(&bytes[..4096])?;
+            std::thread::sleep(Duration::from_millis(10));
+            Ok(written)
+        } else {
+            self.inner.write(bytes)
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
 }
 
 pub fn forget_target_hints(target_id: &str) {
@@ -161,7 +194,7 @@ pub fn windows_bootstrap_command(expected_sha256: Option<&str>) -> Result<String
 /// OpenSSH arguments for the persistent `-T` multiplexed agent channel.
 /// Explicitly disables OpenSSH `ControlMaster`/`ControlPath` so all platforms
 /// share identical application-layer frame multiplexing.
-pub fn agent_ssh_args(target: &RemoteTarget) -> Vec<String> {
+fn agent_ssh_args(target: &RemoteTarget, proxy_option: Option<&str>) -> Vec<String> {
     let mut args = vec![
         "-T".into(),
         "-o".into(),
@@ -169,13 +202,17 @@ pub fn agent_ssh_args(target: &RemoteTarget) -> Vec<String> {
         "-o".into(),
         "ConnectionAttempts=1".into(),
         "-o".into(),
-        "ConnectTimeout=12".into(),
+        // Includes the local proxy negotiation and OpenSSH key exchange.
+        // The operation watchdog still enforces shorter caller deadlines.
+        "ConnectTimeout=30".into(),
         "-o".into(),
         "ServerAliveInterval=15".into(),
         "-o".into(),
         "ServerAliveCountMax=4".into(),
         "-o".into(),
         "IPQoS=none".into(),
+        "-o".into(),
+        "Compression=yes".into(),
         "-o".into(),
         format!("Port={}", target.port),
         "-o".into(),
@@ -219,8 +256,8 @@ pub fn agent_ssh_args(target: &RemoteTarget) -> Vec<String> {
     if let Some(config) = target.ssh_config.as_deref() {
         args.extend(["-F".into(), config.into()]);
     }
-    if let Some(option) = proxy::ssh_option(target) {
-        args.extend(["-o".into(), option]);
+    if let Some(option) = proxy_option {
+        args.extend(["-o".into(), option.to_owned()]);
     }
     args.push(format!("{}@{}", target.user, target.host));
     args
@@ -525,6 +562,7 @@ fn read_bootstrap_line(stdout: &mut ChildStdout) -> std::io::Result<Option<Strin
 }
 
 pub struct BootstrappedChannel {
+    pub(super) pace_bulk_writes: bool,
     pub process: Arc<ManagedProcess>,
     pub stdin: ChildStdin,
     pub stdout: ChildStdout,
@@ -686,7 +724,7 @@ fn attempt_bootstrap(
     store_config: &AgentStoreConfig,
     context: &Context,
     ssh_binary: &str,
-    allow_windows_switch: bool,
+    ssh_args: &[String],
 ) -> Result<AttemptOutcome, RemoteError> {
     context.check()?;
 
@@ -702,10 +740,11 @@ fn attempt_bootstrap(
     };
 
     let mut command = Command::new(ssh_binary);
-    command.args(agent_ssh_args(target));
+    command.args(ssh_args);
     password::apply(target, &mut command);
     command.arg(&remote_cmd);
 
+    let started = std::time::Instant::now();
     let (process, mut stdin, mut stdout, stderr) = ManagedProcess::spawn(&mut command)
         .map_err(|detail| context.failure("launch", &detail))?;
     let process = Arc::new(process);
@@ -735,8 +774,7 @@ fn attempt_bootstrap(
             let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
             let _ = watchdog.join();
             context.check()?;
-            if allow_windows_switch
-                && flavor == OsFlavor::Posix
+            if flavor == OsFlavor::Posix
                 && should_switch_to_windows(&err_text, code, true)
             {
                 return Ok(AttemptOutcome::SwitchWindows);
@@ -766,11 +804,12 @@ fn attempt_bootstrap(
     };
 
     let mut resolved_agent_target = hinted_agent_target;
+    let pace_install = started.elapsed() >= Duration::from_secs(2);
 
     if first_line == "CLIORA_AGENT_SWITCH_WINDOWS" {
         let _ = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
         let _ = watchdog.join();
-        if allow_windows_switch && flavor == OsFlavor::Posix {
+        if flavor == OsFlavor::Posix {
             return Ok(AttemptOutcome::SwitchWindows);
         }
         return Err(context.failure("agent_handshake_failed", "远端要求切换至 Windows 引导但当前不可切换"));
@@ -794,7 +833,7 @@ fn attempt_bootstrap(
             return Err(context.failure_with_agent(
                 "agent_unsupported_platform",
                 &format!(
-                    "不支持的远端主机平台：{} / {}（当前仅支持 Linux x86_64/arm64、macOS arm64/x86_64、Windows x86_64）",
+                    "不支持的远端主机平台：{} / {}（当前仅支持 Linux x86_64/arm64、macOS arm64、Windows x86_64）",
                     probe.system, probe.arch
                 ),
                 Some(format!("{}-{}", probe.system, probe.arch)),
@@ -833,7 +872,7 @@ fn attempt_bootstrap(
                         return Err(error);
                     }
                 };
-                if let Err(error) = write_install_or_exec(&mut stdin, probe.installed.as_deref(), &resolved) {
+                if let Err(error) = write_install_or_exec(&mut stdin, probe.installed.as_deref(), &resolved, pace_install) {
                     let (code, err_text) =
                         cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
                     let _ = watchdog.join();
@@ -857,7 +896,7 @@ fn attempt_bootstrap(
                     return Err(error);
                 }
             };
-            if let Err(error) = write_install_or_exec(&mut stdin, probe.installed.as_deref(), &resolved) {
+            if let Err(error) = write_install_or_exec(&mut stdin, probe.installed.as_deref(), &resolved, pace_install) {
                 let (code, err_text) =
                     cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
                 let _ = watchdog.join();
@@ -921,8 +960,7 @@ fn attempt_bootstrap(
         let (code, err_text) = cleanup_on_err(&process, &done, Some(stdin), &mut stderr_thread);
         let _ = watchdog.join();
         context.check()?;
-        if allow_windows_switch
-            && flavor == OsFlavor::Posix
+        if flavor == OsFlavor::Posix
             && should_switch_to_windows(&err_text, code, false)
         {
             return Ok(AttemptOutcome::SwitchWindows);
@@ -1032,6 +1070,8 @@ fn attempt_bootstrap(
     remember_target_hint(identity, &target.id, flavor, resolved_agent_target);
 
     Ok(AttemptOutcome::Ready(Box::new(BootstrappedChannel {
+        pace_bulk_writes: target_hints().lock().unwrap_or_else(|e| e.into_inner()).get(identity)
+            .is_some_and(|hint| hint.pace_bulk_writes),
         process,
         stdin,
         stdout,
@@ -1047,6 +1087,7 @@ fn write_install_or_exec(
     stdin: &mut ChildStdin,
     installed: Option<&str>,
     resolved: &agent_store::ResolvedAgent,
+    pace_install: bool,
 ) -> Result<(), String> {
     if installed == Some(resolved.sha256.as_str()) {
         stdin
@@ -1056,7 +1097,7 @@ fn write_install_or_exec(
     } else {
         stdin
             .write_all(format!("INSTALL {} {}\n", resolved.sha256, resolved.bytes.len()).as_bytes())
-            .and_then(|_| stdin.write_all(&resolved.bytes))
+            .and_then(|_| SshWriter { inner: &mut *stdin, paced: pace_install }.write_all(&resolved.bytes))
             .and_then(|_| stdin.flush())
             .map_err(|error| format!("流式上传远端 Agent 二进制失败：{error}"))
     }
@@ -1076,17 +1117,24 @@ pub fn bootstrap_channel(
 
     let identity = operations::target_identity(target);
     let initial_flavor = remembered_flavor(&identity).unwrap_or(OsFlavor::Posix);
-    let allow_switch = initial_flavor == OsFlavor::Posix;
 
-    match attempt_bootstrap(
-        target,
-        &identity,
-        initial_flavor,
-        store_config,
-        context,
-        ssh_binary,
-        allow_switch,
-    )? {
+    let proxy = proxy::ssh_option(target);
+    let mut ssh_args = agent_ssh_args(target, proxy.as_deref());
+    let attempt = |args: &[String]| {
+        attempt_bootstrap(target, &identity, initial_flavor, store_config, context, ssh_binary, args)
+    };
+    let result = match attempt(&ssh_args) {
+        Err(RemoteError::Operation(failure)) if failure.reason == "connect"
+            && failure.message.to_ascii_lowercase().contains("timed out during banner exchange") => {
+            // OpenSSH timed out before authentication or any remote command.
+            // Drop only our automatic proxy. Explicit SSH config routes still apply.
+            context.check()?;
+            ssh_args = agent_ssh_args(target, None);
+            attempt(&ssh_args)?
+        }
+        other => other?,
+    };
+    match result {
         AttemptOutcome::Ready(channel) => Ok(*channel),
         AttemptOutcome::SwitchWindows => {
             // Do not remember `OsFlavor::Windows` until Windows bootstrap actually
@@ -1098,7 +1146,7 @@ pub fn bootstrap_channel(
                 store_config,
                 context,
                 ssh_binary,
-                false,
+                &ssh_args,
             )? {
                 AttemptOutcome::Ready(channel) => Ok(*channel),
                 AttemptOutcome::SwitchWindows => {
@@ -1155,7 +1203,12 @@ mod tests {
             created_at: 1,
             updated_at: 1,
         };
-        let args = agent_ssh_args(&target);
+        let args = agent_ssh_args(&target, None);
+        assert!(args.iter().any(|a| a == "ConnectTimeout=30"));
+        assert!(args.iter().any(|a| a == "Compression=yes"));
+        let proxied = agent_ssh_args(&target, Some("ProxyCommand=fixture"));
+        assert!(proxied.iter().any(|a| a == "ProxyCommand=fixture"));
+        assert!(args.iter().all(|a| !a.starts_with("ProxyCommand=")));
         assert!(args.iter().any(|a| a == "-T"));
         assert!(args.iter().any(|a| a == "ControlMaster=no"));
         assert!(args.iter().any(|a| a == "ControlPath=none"));
@@ -1164,6 +1217,18 @@ mod tests {
         assert!(args.iter().any(|a| a == "Port=2222"));
         assert!(args.iter().any(|a| a == "IdentitiesOnly=yes"));
         assert_eq!(args.last().map(String::as_str), Some("alice@example.invalid"));
+    }
+
+    #[test]
+    fn paced_install_and_rpc_writes_deliver_complete_payloads() {
+        let bytes = vec![0x5a; 8193];
+        let mut writer = SshWriter { inner: Vec::new(), paced: true };
+        let first = writer.write(&bytes).unwrap();
+        assert_eq!(first, 4096);
+        writer.write_all(&bytes[first..]).unwrap();
+        assert_eq!(writer.inner, bytes);
+        writer.paced = false;
+        assert_eq!(writer.write(&bytes).unwrap(), bytes.len());
     }
 
     #[test]
