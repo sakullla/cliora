@@ -659,6 +659,7 @@ export function verifyRemoteAgentArchive(archivePath, options = {}) {
   if (actualSha256 !== manifest.sha256) {
     throw new Error(`Binary SHA-256 mismatch: manifest=${manifest.sha256}, actual=${actualSha256}`);
   }
+  assertStaticLinuxAgent(spec, binaryEntry.data);
 
   const sigText = signatureBytes.toString('utf8');
   const pubkey = options.pubkey ?? readDefaultPubkey(options.repoRoot ?? REPO_ROOT);
@@ -678,6 +679,38 @@ export function verifyRemoteAgentArchive(archivePath, options = {}) {
     binarySizeBytes: binaryEntry.data.length,
     signature: canonicalSignature,
   };
+}
+
+/**
+ * The program interpreter (PT_INTERP) an ELF binary asks the kernel for, or null for a
+ * fully static binary (and for anything that is not a 64-bit little-endian ELF file).
+ * A Linux agent must have none: a glibc host has no /lib/ld-musl-*.so.1, and exec then
+ * fails with a bare "not found" although the file is there.
+ */
+export function elfInterpreter(bytes) {
+  const buffer = Buffer.from(bytes);
+  if (buffer.length < 64 || buffer.readUInt32BE(0) !== 0x7f454c46 || buffer[4] !== 2 || buffer[5] !== 1) return null;
+  const phoff = Number(buffer.readBigUInt64LE(32));
+  const phentsize = buffer.readUInt16LE(54);
+  const phnum = buffer.readUInt16LE(56);
+  for (let index = 0; index < phnum; index += 1) {
+    const offset = phoff + index * phentsize;
+    if (offset + 40 > buffer.length) break;
+    if (buffer.readUInt32LE(offset) !== 3) continue;
+    const start = Number(buffer.readBigUInt64LE(offset + 8));
+    const size = Number(buffer.readBigUInt64LE(offset + 32));
+    return buffer.subarray(start, Math.min(buffer.length, start + size)).toString('utf8').replace(/\0+$/, '') || '(empty)';
+  }
+  return null;
+}
+
+/** Linux agents run on any distribution only when nothing is loaded at exec time. */
+export function assertStaticLinuxAgent(spec, bytes) {
+  if (spec.platform !== 'linux') return;
+  const interpreter = elfInterpreter(bytes);
+  if (interpreter) {
+    throw new Error(`Linux remote agent for ${spec.triple} requests program interpreter ${interpreter}; it must be fully static (build with -C target-feature=+crt-static -C relocation-model=static)`);
+  }
 }
 
 export function packRemoteAgent(options) {
@@ -710,6 +743,7 @@ export function packRemoteAgent(options) {
     throw new Error(`Invalid remote agent binary at ${binaryPath}`);
   }
   const binaryBytes = fs.readFileSync(binaryPath);
+  assertStaticLinuxAgent(spec, binaryBytes);
   const binarySha256 = sha256Hex(binaryBytes);
 
   const manifest = {

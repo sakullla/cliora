@@ -581,6 +581,31 @@ fn read_stderr_text(tail: &Arc<Mutex<Vec<u8>>>) -> String {
     String::from_utf8_lossy(&guard).trim().to_owned()
 }
 
+/// The shell could not run an installed agent whose digest it had just verified. Two
+/// causes read alike to a person and need different fixes: a binary that asks for a
+/// program loader the host lacks (dash: "exec: …: not found", bash: "No such file or
+/// directory" for a file that exists), and a binary for another CPU ("Exec format
+/// error"). Returns a message that names the cause and the remedy.
+pub fn agent_exec_failure(stderr: &str) -> Option<String> {
+    let line = stderr
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.contains("cliora-remote-agent") && !line.starts_with("CLIORA_AGENT_"))?;
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("exec format error") || lower.contains("cannot execute binary file") {
+        return Some(format!(
+            "远端无法执行 Agent：可执行文件与主机 CPU 架构不匹配（{line}）。请确认远端架构属于 Linux x86_64/arm64，并删除 ~/.cliora/agent/cliora-remote-agent 后重试。"
+        ));
+    }
+    if lower.contains("not found") || lower.contains("no such file or directory") {
+        return Some(format!(
+            "远端无法执行 Agent：文件已安装，但它请求的程序加载器在主机上不存在（{line}）。该版本的 Linux Agent 未完全静态链接；可在远端安装 musl 加载器（Debian/Ubuntu：apt install musl；RHEL 系：dnf install musl-libc）后重试，或升级到修复后的 Cliora 版本。"
+        ));
+    }
+    None
+}
+
 fn classify_bootstrap_failure(
     context: &Context,
     target: &RemoteTarget,
@@ -589,6 +614,9 @@ fn classify_bootstrap_failure(
     fallback_message: &str,
     stdout_received: bool,
 ) -> RemoteError {
+    if let Some(detail) = agent_exec_failure(stderr) {
+        return context.failure_with_exit("agent_handshake_failed", &detail, exit_code);
+    }
     if let Some((stage, detail)) = parse_agent_error_stderr(stderr) {
         let msg = if detail.is_empty() {
             fallback_message.to_owned()
@@ -1084,6 +1112,20 @@ pub fn bootstrap_channel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_agent_the_shell_cannot_exec_names_the_missing_loader_or_the_wrong_cpu() {
+        let dash = agent_exec_failure("sh: 76: exec: /root/.cliora/agent/cliora-remote-agent: not found").unwrap();
+        assert!(dash.contains("加载器"), "{dash}");
+        assert!(dash.contains("apt install musl"), "{dash}");
+        let bash = agent_exec_failure("bash: line 76: /home/a/.cliora/agent/cliora-remote-agent: cannot execute: required file not found").unwrap();
+        assert!(bash.contains("加载器"), "{bash}");
+        let cpu = agent_exec_failure("sh: 76: /root/.cliora/agent/cliora-remote-agent: Exec format error").unwrap();
+        assert!(cpu.contains("架构"), "{cpu}");
+        // The bootstrap's own structured errors and unrelated failures keep their paths.
+        assert!(agent_exec_failure("CLIORA_AGENT_ERR agent_bootstrap_failed agent missing").is_none());
+        assert!(agent_exec_failure("ssh: connect to host example.invalid port 22: Connection refused").is_none());
+    }
 
     #[test]
     fn windows_encoded_bootstrap_command_stays_within_openssh_limit() {

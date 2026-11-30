@@ -475,7 +475,7 @@ jobs:
           set -euo pipefail
           export CC_x86_64_unknown_linux_musl=musl-gcc
           export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
-          export RUSTFLAGS="-D warnings -C target-feature=+crt-static"
+          export RUSTFLAGS="-D warnings -C target-feature=+crt-static -C relocation-model=static"
           cargo build --manifest-path remote-agent/Cargo.toml --release --locked --target "$TARGET"
           bin="remote-agent/target/$TARGET/release/$BINARY"
           test -f "$bin"
@@ -489,6 +489,15 @@ jobs:
             printf '%s\n' "$dynamic_section"
             exit 1
           fi
+          # No NEEDED entry is not enough: a static-pie linked through musl-gcc can still
+          # request /lib/ld-musl-*.so.1, which glibc hosts lack ("exec: ... not found").
+          program_headers="$(readelf -l "$bin")"
+          interpreter="$(grep 'Requesting program interpreter' <<< "$program_headers" || true)"
+          if [ -n "$interpreter" ]; then
+            echo "::error::Linux x86_64 remote agent must not request a program interpreter"
+            printf '%s\n' "$program_headers"
+            exit 1
+          fi
 
       - name: Build remote agent (Linux aarch64 static musl)
         if: matrix.builder == 'zigbuild'
@@ -498,7 +507,7 @@ jobs:
           BINARY: ${{ matrix.binary }}
         run: |
           set -euo pipefail
-          export RUSTFLAGS="-D warnings -C target-feature=+crt-static"
+          export RUSTFLAGS="-D warnings -C target-feature=+crt-static -C relocation-model=static"
           cargo zigbuild --manifest-path remote-agent/Cargo.toml --release --locked --target "$TARGET"
           bin="remote-agent/target/$TARGET/release/$BINARY"
           test -f "$bin"
@@ -510,6 +519,15 @@ jobs:
           if [ -n "$needed_entries" ]; then
             echo "::error::Linux aarch64 remote agent must be statically linked without dynamic dependencies"
             printf '%s\n' "$dynamic_section"
+            exit 1
+          fi
+          # No NEEDED entry is not enough: a static-pie linked through musl-gcc can still
+          # request /lib/ld-musl-*.so.1, which glibc hosts lack ("exec: ... not found").
+          program_headers="$(readelf -l "$bin")"
+          interpreter="$(grep 'Requesting program interpreter' <<< "$program_headers" || true)"
+          if [ -n "$interpreter" ]; then
+            echo "::error::Linux aarch64 remote agent must not request a program interpreter"
+            printf '%s\n' "$program_headers"
             exit 1
           fi
 
