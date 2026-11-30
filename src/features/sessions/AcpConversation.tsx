@@ -431,6 +431,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onRespondUrlElicitation={onRespondUrlElicitation}
         onOpenUrlElicitation={onOpenUrlElicitation}
         onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
+        onQuoteMessage={canSend ? (text) => composerRef.current?.quoteIntoDraft(text) : undefined}
         onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
         onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}
         searchQuery={searchState.query}

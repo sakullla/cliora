@@ -23,7 +23,7 @@ import {
   listboxPlacement, mentionOptions, removeReference, selectableRows, settingLabel, settingRows, settingTriggerLabel,
   typeaheadRow,
 } from '../../src/features/sessions/acp/composerModel.ts';
-import { ACP_WAITED_AFTER_MS, acpRunPhase, displayPath, formatTokens, usageLevel, waitedSpan } from '../../src/features/sessions/acp/acpView.ts';
+import { ACP_WAITED_AFTER_MS, acpRunPhase, displayPath, formatTokens, inlineRuns, previewText, usageLevel, waitedSpan } from '../../src/features/sessions/acp/acpView.ts';
 import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
 
 // 显示设置 (R16): one preference, two kinds of session. These cases fix the numbers the
@@ -1274,4 +1274,21 @@ test('displayPath shortens a path inside the session directory and keeps any oth
   assert.equal(displayPath('/home/me/app', '/home/me/app/../other/x.ts'), '/home/me/app/../other/x.ts');
   assert.equal(displayPath('', '/home/me/app/a.ts'), '/home/me/app/a.ts');
   assert.equal(displayPath(null, '/home/me/app/a.ts'), '/home/me/app/a.ts');
+});
+
+test('inlineRuns parses inline code and bold headings cleanly and previewText strips both', () => {
+  assert.deepEqual(inlineRuns('还剩 `AcpConversation.module.css` 里一处 `margin: 3px`，**继续处理**。'), [
+    { text: '还剩 ', kind: 'text' },
+    { text: 'AcpConversation.module.css', kind: 'code' },
+    { text: ' 里一处 ', kind: 'text' },
+    { text: 'margin: 3px', kind: 'code' },
+    { text: '，', kind: 'text' },
+    { text: '继续处理', kind: 'strong' },
+    { text: '。', kind: 'text' },
+  ]);
+  assert.equal(
+    previewText('**Inspecting** `AcpStep.tsx` **Next**\ncheck `acp.module.css`'),
+    'Inspecting AcpStep.tsx Next check acp.module.css',
+  );
+  assert.equal(previewText('**Step A****Step B**'), 'Step A · Step B');
 });

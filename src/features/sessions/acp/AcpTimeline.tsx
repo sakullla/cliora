@@ -2,6 +2,8 @@ import { forwardRef, memo, useCallback, useContext, useEffect, useImperativeHand
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { ToolIcon } from '../../../components/ToolIcon';
+import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
@@ -12,7 +14,7 @@ import { AcpProcess } from './AcpProcess';
 import { AcpStartupGroup } from './AcpStartupGroup';
 import { AcpToolCard } from './AcpToolCard';
 import { AcpToolGroup } from './AcpToolGroup';
-import { AcpSessionContext } from './acpImageCache';
+import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
 import { readTimelineAnchor, useViewMemory, writeTimelineAnchor, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
@@ -190,6 +192,7 @@ type RowHandlers = {
   /** Tries opening an accepted url request again after the browser refused it. */
   onOpenUrlElicitation: (elicitationId: string) => Promise<void>;
   onReuseMessage: (text: string) => void;
+  onQuoteMessage: (text: string) => void;
   /** Brings one item into view and highlights it: a work-process summary jump (R18). */
   onLocateItem: (id: string) => void;
 };
@@ -265,6 +268,7 @@ const SegmentRow = memo(function SegmentRow({
           streaming={streamingId === item.id && item.role !== 'user'}
           canReuse={canReuse}
           onReuse={canReuse ? handlers.onReuseMessage : undefined}
+          onQuote={canReuse ? handlers.onQuoteMessage : undefined}
           forceOpen={isFindActive || isLocated}
           searchQuery={searchQuery}
           searchCase={searchCase}
@@ -502,6 +506,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
   /** Reuses a previous user message in the composer draft (live sessions only). */
   onReuseMessage?: (text: string) => void;
+  /** Quotes an agent reply directly into the composer draft (live sessions only). */
+  onQuoteMessage?: (text: string) => void;
   /** Inserts a '/' or '@' trigger into the composer from the ready empty state. */
   onQuickTrigger?: (prefix: '/' | '@') => void;
   /** Opens the prompt library picker from the ready empty state. */
@@ -528,6 +534,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onRespondUrlElicitation,
   onOpenUrlElicitation,
   onReuseMessage,
+  onQuoteMessage,
   onQuickTrigger,
   onOpenPromptPicker,
   searchQuery = '',
@@ -539,6 +546,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
 }, ref) {
   const { t } = useTranslation();
   const sessionId = useContext(AcpSessionContext) || snapshot.id;
+  const toolId = useContext(AcpToolContext) || snapshot.toolId;
+  const [dirCopied, setDirCopied] = useState(false);
+  const dirCopyTimerRef = useRef<number | undefined>(undefined);
   const logRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
   /** Where this session's reader was, from an earlier mount of this view. */
@@ -620,8 +630,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [snapshot.id, snapshot.state, snapshot.pending, snapshot.terminals, snapshot.omittedTerminalIds, snapshot.directory, snapshot.media],
   );
-  const handlersRef = useRef({ onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation, onReuseMessage });
-  handlersRef.current = { onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation, onReuseMessage };
+  const handlersRef = useRef({ onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation, onReuseMessage, onQuoteMessage });
+  handlersRef.current = { onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation, onReuseMessage, onQuoteMessage };
   const locateItemRef = useRef<(id: string) => void>(() => {});
   const [handlers] = useState<RowHandlers>(() => ({
     onAnswer: (requestId, optionId) => handlersRef.current.onAnswer(requestId, optionId),
@@ -633,6 +643,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onRespondUrlElicitation: (requestId, action) => handlersRef.current.onRespondUrlElicitation?.(requestId, action) ?? Promise.reject(new Error('该视图不能回答链接提问')),
     onOpenUrlElicitation: (elicitationId) => handlersRef.current.onOpenUrlElicitation?.(elicitationId) ?? Promise.reject(new Error('该视图不能打开链接')),
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
+    onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
     onLocateItem: (id) => locateItemRef.current(id),
   }));
 
@@ -722,6 +733,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   useEffect(() => () => {
     window.cancelAnimationFrame(pinFrameRef.current);
     window.clearTimeout(locateTimerRef.current);
+    window.clearTimeout(dirCopyTimerRef.current);
     if (revealRef.current) window.cancelAnimationFrame(revealRef.current.frame);
   }, []);
 
@@ -926,6 +938,27 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const anchorIndex = anchor ? timeline.findIndex((item) => item.id === anchor) : -1;
   const unread = following ? 0 : anchor == null ? 0 : anchorIndex >= 0 ? timeline.length - 1 - anchorIndex : timeline.length;
 
+  function renderDirectoryChip() {
+    if (!snapshot.directory) return null;
+    return <button
+      type="button"
+      className={styles.emptyDir}
+      data-copied={dirCopied || undefined}
+      title={dirCopied ? t('sessions.acpCopied') : snapshot.directory}
+      onClick={() => {
+        void writeClipboard(snapshot.directory).then((ok) => {
+          if (!ok) return;
+          setDirCopied(true);
+          window.clearTimeout(dirCopyTimerRef.current);
+          dirCopyTimerRef.current = window.setTimeout(() => setDirCopied(false), 1600);
+        });
+      }}
+    >
+      <Icon name={dirCopied ? 'check' : 'folder'} size={12} />
+      <span>{snapshot.directory}</span>
+    </button>;
+  }
+
   function renderEmptyState() {
     if (snapshot.state === 'starting') {
       return <div className={styles.emptyCard} data-acp-empty="starting" role="status">
@@ -934,7 +967,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
           <strong className={styles.emptyTitle}>{t('sessions.acpStartingTitle', { tool: toolName })}</strong>
         </div>
         <p className={styles.emptyHint}>{t('sessions.acpStartingHint')}</p>
-        {snapshot.directory && <p className={styles.emptyDir} title={snapshot.directory}><Icon name="folder" size={12} /><span>{snapshot.directory}</span></p>}
+        {renderDirectoryChip()}
       </div>;
     }
     if (login) {
@@ -944,7 +977,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
           <strong className={styles.emptyTitle}>{t('sessions.acpLoginTitle', { tool: toolName })}</strong>
         </div>
         <p className={styles.emptyHint}>{t('sessions.acpLoginHint')}</p>
-        {snapshot.directory && <p className={styles.emptyDir} title={snapshot.directory}><Icon name="folder" size={12} /><span>{snapshot.directory}</span></p>}
+        {renderDirectoryChip()}
       </div>;
     }
     if (live) {
@@ -953,11 +986,13 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       const hasQuickActions = (hasCommands && onQuickTrigger) || mentionAvailable || onOpenPromptPicker;
       return <div className={styles.emptyCard} data-acp-empty="ready">
         <div className={styles.emptyHead}>
-          <span className={styles.emptyReadyDot} aria-hidden="true"><Icon name="sparkle" size={14} /></span>
+          <span className={styles.emptyReadyDot} data-has-tool={toolId ? 'true' : undefined} aria-hidden="true">
+            {toolId ? <ToolIcon toolId={toolId} size={24} /> : <Icon name="sparkle" size={18} />}
+          </span>
           <strong className={styles.emptyTitle}>{t('sessions.acpReadyTitle', { tool: toolName })}</strong>
         </div>
         <p className={styles.emptyHint}>{t('sessions.acpReadyHint')}</p>
-        {snapshot.directory && <p className={styles.emptyDir} title={snapshot.directory}><Icon name="folder" size={12} /><span>{snapshot.directory}</span></p>}
+        {renderDirectoryChip()}
         {hasQuickActions && <div className={styles.emptyActions}>
           {hasCommands && onQuickTrigger && <button type="button" className={styles.emptyAction} onClick={() => onQuickTrigger('/')}>
             <Icon name="command" size={12} />{t('sessions.acpQuickCommand')}
@@ -980,7 +1015,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         <strong className={styles.emptyTitle}>{t(failed ? 'sessions.acpFailedTitle' : 'sessions.acpEndedTitle')}</strong>
       </div>
       <p className={styles.emptyHint}>{t('sessions.acpEndedHint')}</p>
-      {snapshot.directory && <p className={styles.emptyDir} title={snapshot.directory}><Icon name="folder" size={12} /><span>{snapshot.directory}</span></p>}
+      {renderDirectoryChip()}
     </div>;
   }
 

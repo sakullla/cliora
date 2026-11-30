@@ -1348,3 +1348,55 @@ test('a v1 plan keeps the pinned panel and adds no timeline entry', async ({ pag
   await expect(panel.locator('[data-acp-body] > [data-acp-plan]')).toHaveCount(1);
   await expect(panel.locator('[data-plan-id]')).toHaveCount(0);
 });
+
+test('interim steps render inline code chips, agent replies offer one-click quote, and empty directory copies on click', async ({ page }) => {
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.assign(window, { __copied: copied });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { copied.push(value); } } });
+  });
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({ id: 'a1', directory: '/repo/demo', state: 'ready', timeline: [] }),
+    ],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const emptyDir = panel.locator('[data-acp-empty="ready"] button', { hasText: '/repo/demo' });
+  await expect(emptyDir).toBeVisible();
+  await emptyDir.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe('/repo/demo');
+
+  // Switch to a conversation with an interim note containing backticks and a settled agent reply.
+  await send(page, {
+    sessionId: 'a1',
+    seq: 2,
+    kind: 'snapshot',
+    snapshot: snapshot({
+      id: 'a1',
+      seq: 2,
+      directory: '/repo/demo',
+      state: 'ready',
+      timeline: [
+        userMessage('u1', '检查样式'),
+        toolItem('t1', { title: 'npm run lint', toolKind: 'execute', status: 'completed' }),
+        agentMessage('m-interim', '还剩 `AcpStep.tsx` 里一处 `gap` 待调。'),
+        toolItem('t2', { title: 'npm run build', toolKind: 'execute', status: 'completed' }),
+        agentMessage('m-final', '全部样式已收口。'),
+        { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'end_turn' },
+      ] as any,
+    }),
+  });
+  // Expand the folded process and verify inline code renders as <code> chips without raw backticks.
+  const processToggle = panel.locator('[data-acp-process] > button');
+  await processToggle.click();
+  const interim = panel.locator('[data-item-id="m-interim"]');
+  await expect(interim.locator('code')).toHaveText(['AcpStep.tsx', 'gap']);
+  await expect(interim).not.toContainText('`');
+
+  // Hover the final agent reply and click its quote action to populate the composer draft.
+  const reply = panel.locator('[data-item-id="m-final"]');
+  await reply.hover();
+  await reply.locator('[data-acp-quote]').click();
+  await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toHaveValue('> 全部样式已收口。\n\n');
+});

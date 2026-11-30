@@ -157,18 +157,42 @@ function segments(path: string): string[] | null {
 }
 
 const STRONG = /\*\*([^*\n]+?)\*\*|__([^_\n]+?)__/g;
+const INLINE_TOKEN = /`([^`\n]+?)`|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__/g;
 
 /**
  * A thought or interim note on one line, as a reader scans it: agents write their
- * reasoning headings as Markdown bold (`**Inspecting branches**`), which reads as
- * noise when shown as plain text. Consecutive headings join with a middle dot.
+ * reasoning headings as Markdown bold (`**Inspecting branches**`) and code names in
+ * backticks, both of which read as noise when shown as raw punctuation. Consecutive
+ * headings join with a middle dot.
  */
 export function previewText(text: string): string {
   return visibleControls(text)
     .replace(/\*\*([^*\n]+?)\*\*\s*(?=\*\*)/g, '$1 · ')
-    .replace(STRONG, (_, bold: string | undefined, under: string | undefined) => bold ?? under ?? '')
+    .replace(INLINE_TOKEN, (_, code: string | undefined, bold: string | undefined, under: string | undefined) => code ?? bold ?? under ?? '')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export type InlineRun = { text: string; kind: 'text' | 'strong' | 'code' };
+
+/**
+ * Lightweight inline formatting for thoughts and interim process notes: turns
+ * `**heading**` into strong runs and `` `symbol` `` into inline code chips without
+ * parsing HTML or full block Markdown, so control characters stay visible text and
+ * search highlights keep matching every character.
+ */
+export function inlineRuns(text: string): InlineRun[] {
+  const runs: InlineRun[] = [];
+  let last = 0;
+  for (const match of text.matchAll(INLINE_TOKEN)) {
+    const at = match.index ?? 0;
+    if (at > last) runs.push({ text: text.slice(last, at), kind: 'text' });
+    if (match[1] !== undefined) runs.push({ text: match[1], kind: 'code' });
+    else runs.push({ text: match[2] ?? match[3] ?? '', kind: 'strong' });
+    last = at + match[0].length;
+  }
+  if (last < text.length) runs.push({ text: text.slice(last), kind: 'text' });
+  return runs;
 }
 
 /** A thought's text as runs, its `**heading**` marks turned into strong runs. */

@@ -9,7 +9,7 @@ import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { AcpToolContext, imageFileName } from './acpImageCache';
 import { useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { emphasisRuns, previewText, visibleControls } from './acpView';
+import { inlineRuns, previewText, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 // Memoized: a reply re-renders its Markdown only when its text, the find query or the
@@ -22,6 +22,16 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
   return splitMatchRuns(safe, query, caseSensitive).map((run, index) => run.hit
     ? <mark key={index} className={styles.findMark}>{run.text}</mark>
     : run.text);
+}
+
+function renderInline(text: string, query: string, caseSensitive: boolean) {
+  // Keep raw punctuation intact only if the user is literally searching for markdown delimiters.
+  if (/[`*_]/.test(query)) return renderRuns(text, query, caseSensitive);
+  return inlineRuns(text).map((run, index) => run.kind === 'strong'
+    ? <strong key={index}>{renderRuns(run.text, query, caseSensitive)}</strong>
+    : run.kind === 'code'
+      ? <code key={index} className={styles.inlineCode}>{renderRuns(run.text, query, caseSensitive)}</code>
+      : <span key={index}>{renderRuns(run.text, query, caseSensitive)}</span>);
 }
 
 /** The agent's icon in front of its name, so a reply reads as that CLI's at a glance
@@ -69,6 +79,7 @@ export const AcpMessage = memo(function AcpMessage({
   renderMarkdown,
   canReuse = false,
   onReuse,
+  onQuote,
   forceOpen = false,
   searchQuery = '',
   searchCase = false,
@@ -85,6 +96,8 @@ export const AcpMessage = memo(function AcpMessage({
   /** Whether the conversation is live and accepts refilling user messages into the composer. */
   canReuse?: boolean;
   onReuse?: (text: string) => void;
+  /** Quote an agent reply directly into the composer draft. */
+  onQuote?: (text: string) => void;
   /** Automatically opens folded thought messages when targeted by find or locate. */
   forceOpen?: boolean;
   searchQuery?: string;
@@ -141,9 +154,7 @@ export const AcpMessage = memo(function AcpMessage({
           {renderRuns(preview, searchQuery, searchCase)}
         </span>}
       </summary>
-      <p className={styles.thoughtBody}>{emphasisRuns(message.text).map((run, index) => run.strong
-        ? <strong key={index}>{renderRuns(run.text, searchQuery, searchCase)}</strong>
-        : <span key={index}>{renderRuns(run.text, searchQuery, searchCase)}</span>)}{truncated}</p>
+      <p className={styles.thoughtBody}>{renderInline(message.text, searchQuery, searchCase)}{truncated}</p>
     </details>;
   }
 
@@ -199,6 +210,19 @@ export const AcpMessage = memo(function AcpMessage({
     [searchQuery, searchCase],
   );
 
+  const showQuote = role === 'agent' && canReuse && !!onQuote && !streaming && message.text.trim().length > 0;
+  const quote = showQuote ? <button
+    type="button"
+    className={`${styles.iconAction} ${styles.messageAction}`}
+    data-acp-quote=""
+    aria-label={t('sessions.acpQuoteSelection')}
+    title={t('sessions.acpQuoteSelection')}
+    onClick={() => onQuote(message.text)}
+  >
+    <Icon name="arrowLeft" size={12} />
+  </button> : null;
+  const replyTools = (copy || quote) ? <>{quote}{copy}</> : null;
+
   const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
   return <div
     className={styles.message}
@@ -213,9 +237,9 @@ export const AcpMessage = memo(function AcpMessage({
     {head
       ? <div className={styles.messageHead}>
           <span className={styles.roleLabel} data-acp-agent-head={role === 'agent' ? '' : undefined}>{role === 'agent' && <AcpAgentMark />}{roleLabel}</span>
-          {copy}
+          {replyTools && <span className={styles.messageHeadTools}>{replyTools}</span>}
         </div>
-      : copy && <div className={styles.messageFloat}>{copy}</div>}
+      : replyTools && <div className={styles.messageFloat}>{replyTools}</div>}
     <div className={styles.agentBody}>
       {renderMarkdown && message.text ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
       {truncated}

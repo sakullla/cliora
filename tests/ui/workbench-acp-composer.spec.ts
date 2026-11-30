@@ -1469,3 +1469,32 @@ test('sent pictures show as thumbnails that open full size; without data a named
   await expect.poll(async () => (await testState(page)).closes).toEqual(['a1']);
   await expect.poll(() => page.evaluate(() => (window as any).__revoked)).toEqual(expect.arrayContaining(urls));
 });
+
+test('composer tray image opens full-size preview and double-clicking a queued prompt returns it to the draft', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'running', agent: imageAgent, timeline: [userTurn('turn-1', '先跑检查')] as any })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+
+  // Paste an image into the composer tray and click its thumbnail to open the preview dialog.
+  await pasteImages(input, ['shot.png']);
+  const thumbBtn = panel.locator('[data-attachment="image"] button[aria-label="查看大图：shot.png"]');
+  await expect(thumbBtn).toBeVisible();
+  await thumbBtn.click();
+  const dialog = page.getByRole('dialog', { name: 'shot.png' });
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+
+  // Enqueue a prompt while the turn runs, then double-click its text to pull it back into the input.
+  await input.fill('稍后检查深色主题');
+  await input.press('Enter');
+  const queued = panel.locator('[data-acp-queue-item]').first();
+  await expect(queued).toContainText('稍后检查深色主题');
+  await queued.getByText('稍后检查深色主题').dblclick();
+  await expect(panel.locator('[data-acp-queue-item]')).toHaveCount(0);
+  await expect(input).toHaveValue('稍后检查深色主题');
+});

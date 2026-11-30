@@ -1,4 +1,5 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { highlightRuns } from '../../../components/CommandPalette';
 import { Icon } from '../../../components/Icon';
@@ -8,6 +9,7 @@ import type { PromptContext } from '../../../types/prompts';
 import type { BusinessWorkspace } from '../../../types/workspaces';
 import { PromptPicker, type PromptPickerHandle } from '../PromptPicker';
 import { AcpGrantBadges } from './AcpGrantBadges';
+import { AcpImagePreview } from './AcpImagePreview';
 // acpQueue.ts and AcpQueue.tsx differ only in case: their extensions keep a
 // case-insensitive file system from resolving one for the other.
 import { AcpQueue, useAcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
@@ -182,6 +184,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
    *  spend another removed reading on it. */
   const withdrawnRef = useRef(new Set<string>());
   const [notices, setNotices] = useState<string[]>([]);
+  const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
   const [error, setError] = useState('');
   const [blocked, setBlocked] = useState<Blocked>(null);
   const [menuIndex, setMenuIndex] = useState(0);
@@ -220,12 +223,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The one phase the status line and the main button both read (R21). */
   const phase = acpRunPhase(snapshot);
 
-  // Auto-grow up to a bound, then scroll inside.
+  // Auto-grow up to a comfortable bound, then scroll inside.
   useLayoutEffect(() => {
     const node = inputRef.current;
     if (!node) return;
     node.style.height = 'auto';
-    const height = Math.min(200, Math.max(40, node.scrollHeight + 2));
+    const height = Math.min(240, Math.max(40, node.scrollHeight + 2));
     node.style.height = `${height}px`;
     node.style.overflowY = node.scrollHeight + 2 > height ? 'auto' : 'hidden';
   }, [draft]);
@@ -760,6 +763,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         return;
       }
     }
+    if (event.key === 'Escape' && notices.length) {
+      event.preventDefault();
+      setNotices([]);
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       if (starting && live) {
@@ -855,7 +863,15 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       {(attachments.length > 0 || reading.length > 0) && <ul className={styles.tray} aria-label={t('sessions.acpAttachments')} aria-busy={reading.length > 0 || undefined}>
         {attachments.map((item) => <li key={item.id} className={styles.trayItem} data-attachment={item.type}>
           {item.type === 'image'
-            ? <img className={styles.trayPreview} src={`data:${item.mimeType};base64,${item.dataBase64}`} alt={t('sessions.acpAttachmentImage', { name: item.name })} />
+            ? <button
+              type="button"
+              className={styles.trayPreviewButton}
+              aria-label={t('sessions.acpImageOpen', { name: item.name })}
+              title={t('sessions.acpImageOpen', { name: item.name })}
+              onClick={() => setPreviewImage({ url: `data:${item.mimeType};base64,${item.dataBase64}`, name: item.name })}
+            >
+              <img className={styles.trayPreview} src={`data:${item.mimeType};base64,${item.dataBase64}`} alt={t('sessions.acpAttachmentImage', { name: item.name })} />
+            </button>
             : <Icon name="file" size={12} />}
           <span className={styles.trayName} title={item.type === 'file' ? item.path : item.name}>{item.name}</span>
           <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => setAttachments((current) => current.filter((entry) => entry.id !== item.id))}>
@@ -1015,5 +1031,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         </div>
       </div>
     </div>
+    {previewImage && createPortal(<AcpImagePreview image={previewImage} name={previewImage.name} onClose={() => setPreviewImage(null)} />, document.body)}
   </div>;
 });

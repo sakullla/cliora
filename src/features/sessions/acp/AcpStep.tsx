@@ -7,7 +7,7 @@ import { rememberStep, stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
-import { acpInputStreaming, emphasisRuns, previewText, toolKindOf, toolKindView, toolStatusKey } from './acpView';
+import { acpInputStreaming, inlineRuns, previewText, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
@@ -23,6 +23,15 @@ function statusIcon(status: StepStatus): IconName {
     case 'interrupted': return 'ban';
     default: return 'clock';
   }
+}
+
+function renderInline(text: string, query: string, caseSensitive: boolean) {
+  if (/[`*_]/.test(query)) return renderRuns(text, query, caseSensitive);
+  return inlineRuns(text).map((run, index) => run.kind === 'strong'
+    ? <strong key={index}>{renderRuns(run.text, query, caseSensitive)}</strong>
+    : run.kind === 'code'
+      ? <code key={index} className={styles.inlineCode}>{renderRuns(run.text, query, caseSensitive)}</code>
+      : <span key={index}>{renderRuns(run.text, query, caseSensitive)}</span>);
 }
 
 /** Interim text longer than this folds to a few lines, with "show all". */
@@ -156,7 +165,7 @@ export const AcpStep = memo(function AcpStep({
       data-located={located || undefined}
     >
       <p id={bodyId} className={styles.stepNote} data-folded={(long && !all) || undefined}>
-        {renderRuns(item.text, searchQuery, searchCase)}
+        {renderInline(item.text, searchQuery, searchCase)}
         {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
       </p>
       {/* A picture the agent sent back inside its interim text shows here too instead
@@ -189,9 +198,7 @@ export const AcpStep = memo(function AcpStep({
         <span className={styles.stepPreview}>{open ? t('sessions.acpRoleThought') : preview ? renderRuns(preview, searchQuery, searchCase) : ' '}</span>
       </button>
       {open && <p id={bodyId} className={styles.stepThought}>
-        {emphasisRuns(item.text).map((run, index) => run.strong
-          ? <strong key={index}>{renderRuns(run.text, searchQuery, searchCase)}</strong>
-          : <span key={index}>{renderRuns(run.text, searchQuery, searchCase)}</span>)}
+        {renderInline(item.text, searchQuery, searchCase)}
         {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
       </p>}
       {open && <AcpInboundImages messageId={item.id} media={snapshot.media} />}

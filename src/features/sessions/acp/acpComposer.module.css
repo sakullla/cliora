@@ -12,19 +12,19 @@
 }
 .composer[hidden] { display: none; }
 /* The input is the one raised surface of the pane: it lifts off the conversation with
-   a crisp shadow, and focus shows as an accent border with a calm halo. */
+   a gentle shadow, and focus shows as a crisp accent hairline with a whisper halo. */
 .composerCard {
   position: relative; z-index: 1;
   display: flex; flex-direction: column; min-width: 0;
-  border: 1px solid var(--term-frame); border-radius: var(--radius-xl);
+  border: 1px solid color-mix(in srgb, var(--term-frame) 82%, var(--term-line)); border-radius: var(--radius-xl);
   background: var(--term-raise);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 40%, transparent), 0 10px 28px -20px var(--term-shadow);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 32%, transparent), 0 10px 26px -20px var(--term-shadow);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-.composerCard:hover { border-color: color-mix(in srgb, var(--term-fg) 18%, var(--term-frame)); }
+.composerCard:hover { border-color: color-mix(in srgb, var(--term-fg) 16%, var(--term-frame)); }
 .composerCard:focus-within {
-  border-color: color-mix(in srgb, var(--term-accent) 55%, var(--term-frame));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 10%, transparent), 0 10px 28px -20px var(--term-shadow);
+  border-color: color-mix(in srgb, var(--term-accent) 48%, var(--term-frame));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--term-accent) 11%, transparent), 0 10px 26px -20px var(--term-shadow);
 }
 .composer[data-drag] .composerCard { border-color: var(--term-accent); border-style: dashed; }
 
@@ -60,11 +60,11 @@
    accent, so "nothing to send yet" reads at a glance. */
 .primary .button[data-variant='primary']:disabled { border-color: var(--term-line); background: var(--term-well); color: var(--term-text-3); opacity: 1; }
 /* The keys, whispered once next to the button while there is something to send. */
-.keyHint { flex: none; color: var(--term-text-3); font-size: var(--fs-micro); white-space: nowrap; opacity: .85; }
+.keyHint { flex: none; color: var(--term-text-3); font-size: var(--fs-micro); white-space: nowrap; opacity: .78; }
 .keyHint kbd {
   display: inline-block; margin: 0 1px; padding: 0 var(--space-1);
   border: 1px solid var(--term-line); border-radius: var(--radius-xs);
-  background: var(--term-well); color: var(--term-text-2); font: inherit; font-family: var(--font-mono); font-size: .92em; line-height: 1.45; text-align: center;
+  background: color-mix(in srgb, var(--term-well) 65%, transparent); color: var(--term-text-2); font: inherit; font-family: var(--font-mono); font-size: .92em; line-height: 1.45; text-align: center;
 }
 .actionsError { order: 9; flex-basis: 100%; margin: 0; color: var(--term-danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 
@@ -79,7 +79,7 @@
 .busyFeedback > svg { flex: none; color: var(--term-accent); }
 .busyFeedback > span { min-width: 0; overflow-wrap: anywhere; }
 
-.button, .iconButton, .toolButton, .settingsTrigger, .trayRemove { appearance: none; box-shadow: none; }
+.button, .iconButton, .toolButton, .settingsTrigger, .trayRemove, .trayPreviewButton { appearance: none; box-shadow: none; }
 .button {
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1);
   min-height: var(--control-h-sm); max-width: 100%; padding: 0 var(--space-3);
@@ -126,10 +126,12 @@
 .iconButton[aria-expanded='true'] { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); }
 
 .button:focus-visible, .iconButton:focus-visible, .toolButton:focus-visible, .settingsTrigger:focus-visible,
-.settingTrigger:focus-visible, .pickerClose:focus-visible, .pickerFilter:focus-visible, .pickerOption:focus-visible,
+.settingTrigger:focus-visible, .pickerClose:focus-visible, .pickerOption:focus-visible,
 .pickerList:focus-visible,
-.trayRemove:focus-visible, .settingSwitch:focus-visible, .grant:focus-visible, .usage:focus-visible,
+.trayRemove:focus-visible, .trayPreviewButton:focus-visible, .settingSwitch:focus-visible, .grant:focus-visible, .usage:focus-visible,
 .fieldInput:focus-visible, .form input:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+/* The filter input draws one crisp inset accent ring instead of stacking an outline over its border. */
+.pickerFilter:focus-visible { border-color: transparent; background: var(--term-bg); outline: 1.5px solid color-mix(in srgb, var(--term-accent) 72%, transparent); outline-offset: -1px; }
 /* A click never draws a ring; only the keyboard does (the app's select rule would). */
 .settingSelect:focus:not(:focus-visible), .usage:focus:not(:focus-visible) { outline: none; box-shadow: none; }
 .settingSelect:focus-visible { outline: 1px solid var(--term-accent); outline-offset: -1px; box-shadow: none; }
@@ -180,12 +182,12 @@
   background: var(--term-float); color: var(--term-fg);
   box-shadow: 0 14px 36px -14px var(--term-shadow), 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 40%, transparent);
 }
-.menuHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin: 0; padding: var(--space-1_5) var(--space-3); border-bottom: 1px solid var(--term-line); background: var(--term-well); color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
+.menuHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin: 0; padding: var(--space-1_5) var(--space-3); border-bottom: 1px solid var(--term-line); background: color-mix(in srgb, var(--term-well) 60%, var(--term-float)); color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .menuNote { font-weight: var(--fw-medium); color: var(--term-text-3); }
 .menuKeys { margin-left: auto; color: var(--term-text-3); font-weight: var(--fw-regular); white-space: nowrap; }
 .menuList { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-1); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .menuOption { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; padding: var(--space-1_5) var(--space-2_5); border-radius: var(--radius-sm); cursor: pointer; transition: background-color var(--fast) var(--ease); }
-.menuOption[aria-selected='true'] { background: color-mix(in srgb, var(--term-accent) 11%, var(--term-hover)); }
+.menuOption[aria-selected='true'] { background: color-mix(in srgb, var(--term-accent) 9%, var(--term-hover)); }
 .menuLabel { min-width: 0; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
 .menuLabel mark { background: none; color: var(--term-accent); font-weight: var(--fw-semibold); }
 .menuPath { flex: 1 1 auto; }
@@ -224,7 +226,13 @@
 /* Attachment tray and its notices. */
 .tray { display: flex; flex-wrap: wrap; gap: var(--space-1_5); margin: 0; padding: var(--space-2_5) var(--space-3) var(--space-2); border-bottom: 1px solid var(--term-line); list-style: none; min-width: 0; }
 .trayItem { display: inline-flex; align-items: center; gap: var(--space-1_5); max-width: 100%; min-width: 0; padding: var(--space-0_75) var(--space-1) var(--space-0_75) var(--space-1_5); border: 1px solid var(--term-line); border-radius: var(--radius-sm); background: var(--term-bg); color: var(--term-text-2); font-size: var(--fs-micro); }
-.trayPreview { flex: none; width: 36px; height: 36px; object-fit: cover; border-radius: var(--radius-xs); background: var(--term-hover); }
+.trayPreviewButton {
+  display: block; flex: none; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-xs);
+  background: transparent; cursor: zoom-in; line-height: 0;
+}
+.trayPreviewButton:hover:not(:disabled) { box-shadow: none; }
+.trayPreviewButton:active:not(:disabled) { transform: none; box-shadow: none; }
+.trayPreview { display: block; flex: none; width: 36px; height: 36px; object-fit: cover; border-radius: var(--radius-xs); background: var(--term-hover); }
 /* A dropped image the host is still reading: a preview-sized placeholder. */
 .trayItem[data-attachment='reading'] { color: var(--term-text-3); }
 .trayReading { position: relative; flex: none; width: 36px; height: 36px; border-radius: var(--radius-xs); background: var(--term-hover); }
@@ -282,22 +290,23 @@
   background: var(--term-float); color: var(--term-fg);
   box-shadow: 0 14px 36px -14px var(--term-shadow), 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 40%, transparent);
 }
-.pickerHead { display: flex; align-items: center; gap: var(--space-1); min-width: 0; padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-3); border-bottom: 1px solid var(--term-line); background: var(--term-well); }
+.pickerHead { display: flex; align-items: center; gap: var(--space-1); min-width: 0; padding: var(--space-2) var(--space-2) var(--space-1_5) var(--space-3); background: transparent; }
 .pickerTitle { flex: 1 1 auto; min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 .pickerClose { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--term-text-3); cursor: pointer; }
 .pickerClose:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
-.pickerFilterWrap { position: relative; display: flex; align-items: center; padding: var(--space-1_5) var(--space-2_5); border-bottom: 1px solid var(--term-line); }
+.pickerFilterWrap { position: relative; display: flex; align-items: center; padding: 0 var(--space-2_5) var(--space-2); border-bottom: 1px solid var(--term-line); }
 .pickerFilterGlyph { flex: none; margin-right: var(--space-1_5); color: var(--term-text-3); }
 .pickerFilter,
 .pickerFilter:focus {
-  width: 100%; min-width: 0; min-height: 26px; padding: 0 var(--space-2);
+  width: 100%; min-width: 0; min-height: 28px; padding: 0 var(--space-2);
   border: 1px solid var(--term-line); border-radius: var(--radius-sm);
-  background: var(--term-bg); color: var(--term-fg); font: inherit; font-size: var(--fs-micro); box-shadow: none;
+  background: var(--term-well); color: var(--term-fg); font: inherit; font-size: var(--fs-micro); box-shadow: none;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
 .pickerList { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-1); outline: none; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
-.pickerGroup { margin: var(--space-1_5) 0 var(--space-0_5); padding: var(--space-0_5) var(--space-2) 0; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
+.pickerGroup { margin: var(--space-1_5) 0 var(--space-0_5); padding: var(--space-0_5) var(--space-2) 0; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .01em; }
 .pickerOption { display: flex; align-items: flex-start; gap: var(--space-1_5); min-width: 0; padding: var(--space-1_5) var(--space-2); border-radius: var(--radius-sm); cursor: pointer; transition: background-color var(--fast) var(--ease); }
-.pickerOption[data-active] { background: color-mix(in srgb, var(--term-accent) 11%, var(--term-hover)); }
+.pickerOption[data-active] { background: color-mix(in srgb, var(--term-accent) 9%, var(--term-hover)); }
 .pickerOption[aria-selected='true'] .pickerLabel { color: var(--term-fg); font-weight: var(--fw-semibold); }
 .pickerCheck { display: inline-grid; flex: none; place-items: center; width: 14px; height: 18px; color: var(--term-accent); }
 .pickerCopy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 1px; min-width: 0; }
@@ -434,7 +443,7 @@
   margin: 0 var(--space-3_5) calc(var(--space-1_5) * -1);
   padding: var(--space-1_5) var(--space-2_5) var(--space-2_5);
   border: 1px solid var(--term-line); border-bottom: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0;
-  background: color-mix(in srgb, var(--term-raise) 55%, var(--term-well));
+  background: color-mix(in srgb, var(--term-well) 72%, var(--term-bg));
 }
 .queue[data-paused] { border-color: color-mix(in srgb, var(--term-warning) 38%, var(--term-line)); }
 .queueHead { display: flex; align-items: center; gap: var(--space-1_5); padding: 0 var(--space-1); }
@@ -463,10 +472,10 @@
 .queueItem[data-immediate] { background: color-mix(in srgb, var(--term-accent) 7%, transparent); color: var(--term-fg); }
 .queueGlyph { flex: none; color: var(--term-text-3); }
 .queueItem[data-immediate] .queueGlyph { color: var(--term-accent); }
-.queueText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queueText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .queueMeta { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--term-well); color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.5; white-space: nowrap; }
 .queueItem[data-immediate] .queueMeta { background: color-mix(in srgb, var(--term-accent) 14%, transparent); color: var(--term-accent); font-weight: var(--fw-medium); }
-.queueActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); opacity: .72; transition: opacity var(--fast) var(--ease); }
+.queueActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); opacity: .38; transition: opacity var(--fast) var(--ease); }
 .queueItem:hover .queueActions, .queueItem:focus-within .queueActions { opacity: 1; }
 @media (hover: none) { .queueActions { opacity: 1; } }
 .queueActions .trayRemove { width: 22px; height: 22px; color: var(--term-text-2); }
@@ -565,6 +574,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .button, .toolButton, .iconButton, .settingsTrigger, .settingTrigger, .settingSelect, .grant, .usageTip { transition: none; }
+  .composerCard, .button, .toolButton, .iconButton, .settingsTrigger, .settingTrigger, .settingSelect, .pickerFilter, .grant, .usageTip { transition: none; }
   .trayReading::after { animation: none; }
 }
