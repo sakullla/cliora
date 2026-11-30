@@ -4698,6 +4698,7 @@ test('quick input prepares a reference using only local authorization metadata',
       if (command.includes('secret')) app.__secretCalls.push(command);
       if (command === 'secret_access_options') return Promise.resolve({
         cli: { executable: '/fixture/cliora', entry: '--cliora-internal-secret-cli-v1' },
+        confirmWith: 'codex',
         installations: [{ id: 'local-fixture', kind: 'cli', revoked: false, targetId: null },
           { id: 'direct-fixture', kind: 'cli', revoked: false, directReadOnly: true, targetId: 'cliora-direct' }],
         directReads: [{ installationId: 'direct-fixture', secretId: '1f1f1f1f-aaaa-4bbb-8ccc-dddddddddddd', alias: '部署口令' }],
@@ -4718,6 +4719,8 @@ test('quick input prepares a reference using only local authorization metadata',
   const outgoing = await page.evaluate(() => (window as unknown as { __writeLog: Array<{ text: string }> }).__writeLog[0].text);
   expect(outgoing).toContain('use --secret 1f1f1f1f-aaaa-4bbb-8ccc-dddddddddddd --executor fixture-action');
   expect(outgoing).toContain('--installation direct-fixture read --secret 1f1f1f1f-aaaa-4bbb-8ccc-dddddddddddd');
+  expect(outgoing).toContain('--confirm-with codex');
+  expect(outgoing).toContain('read_secret({ "handoffId":');
   expect(outgoing).not.toContain('--installation local-fixture read');
   expect(await page.evaluate(() => (window as unknown as { __secretCalls: string[] }).__secretCalls)).toEqual(['secret_access_options']);
   await expect(composer.getByRole('textbox')).toHaveValue('');

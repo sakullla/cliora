@@ -619,6 +619,15 @@ impl CliAdapter for Codex {
         }
         Ok(args)
     }
+    fn secret_shell_identity_environment(&self) -> Option<&'static str> {
+        Some("CODEX_THREAD_ID")
+    }
+    fn secret_mcp_identity(&self, metadata: &Value) -> Option<uuid::Uuid> {
+        let thread = metadata.get("threadId").or_else(|| {
+            metadata.get("x-codex-turn-metadata")?.get("thread_id")
+        })?;
+        uuid::Uuid::parse_str(thread.as_str()?).ok()
+    }
     fn history_sources(
         &self,
         home: &std::path::Path,

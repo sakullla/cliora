@@ -157,7 +157,8 @@ secret id. Prefer this tool over reading a value.";
 const READ_SECRET_DESCRIPTION: &str = "Read one raw value with secretId, or request several together with secretIds. \
 Cliora asks for approval of the requested references. The person can allow one read or allow those references for \
 this MCP connection. A batch returns secrets in request order with id, alias and value. A failed batch returns no values. \
-Returned values enter the model context and the CLI session history. Prefer use_secret unless the task needs the text.";
+Returned values enter the model context and the CLI session history. Prefer use_secret unless the task needs the text. \
+With handoffId alone, confirm the identity of a waiting local CLI read instead. The values go directly to that CLI process after approval.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -175,6 +176,8 @@ pub struct ReadSecretArgs {
     pub secret_id: Option<String>,
     /// A nonempty list of ids or prompt references to read together.
     pub secret_ids: Option<Vec<String>>,
+    /// One-time ID printed as cliora_handoff by a waiting CLI command. Use alone.
+    pub handoff_id: Option<String>,
 }
 
 impl ReadSecretArgs {
@@ -264,9 +267,18 @@ impl SecretMcp {
     }
 
     #[tool(name = "read_secret", description = READ_SECRET_DESCRIPTION)]
-    async fn read_secret(&self, args: Parameters<ReadSecretArgs>) -> Result<Json<Value>, String> {
-        let (ids, batch) = args.0.into_ids()
-            .map_err(|message| failure_document(super::audit::code::INVALID_REQUEST, &message))?;
+    async fn read_secret(
+        &self, args: Parameters<ReadSecretArgs>, metadata: rmcp::model::RequestMetaObject,
+    ) -> Result<Json<Value>, String> {
+        let handoff = args.0.handoff_id.as_ref().map(|id| {
+            if args.0.secret_id.is_some() || args.0.secret_ids.is_some() {
+                return Err("handoffId 不能与秘密引用同时提交");
+            }
+            uuid::Uuid::parse_str(id).map_err(|_| "读取确认标识无效")
+        }).transpose().map_err(|message| failure_document(super::audit::code::INVALID_REQUEST, message))?;
+        let read = if handoff.is_none() {
+            Some(args.0.into_ids().map_err(|message| failure_document(super::audit::code::INVALID_REQUEST, &message))?)
+        } else { None };
         let installation = self.installation.clone();
         let sessions = Arc::downgrade(&self.session);
         Self::broker_result(tokio::task::spawn_blocking(move || {
@@ -278,7 +290,13 @@ impl SecretMcp {
                 }
                 session.as_ref().ok_or("MCP 会话不可用")?.token().to_owned()
             };
-            let response = ipc::read(&installation, &ids, batch, Some(&token))?;
+            let response = if let Some((ids, batch)) = read {
+                ipc::read(&installation, &ids, batch, Some(&token))?
+            } else if let Some(id) = handoff {
+                ipc::confirm_mcp_read(id, &token, serde_json::to_value(metadata).map_err(|_| "MCP 身份元数据无效")?)?
+            } else {
+                return Err("读取请求无效".into());
+            };
             // After a broker restart the old connection no longer owns a
             // session. A subsequent call can establish a new one and ask again.
             if response.code == ipc::CODE_SESSION_ENDED {

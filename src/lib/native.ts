@@ -25,8 +25,8 @@ import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDire
 import i18n, { bindLanguagePersist } from '../i18n';
 import { prepareLocalSecretPrompt } from './secretCommands';
 
-export function localSessionPrompt(body: string) {
-  return prepareLocalSecretPrompt(body, references => command<ScriptAccessOptions>('secret_access_options', { references }), i18n.language.startsWith('en'));
+export function localSessionPrompt(body: string, toolId: string) {
+  return prepareLocalSecretPrompt(body, references => command<ScriptAccessOptions>('secret_access_options', { references, toolId }), i18n.language.startsWith('en'));
 }
 
 export const nativeAvailable = isTauri();
@@ -681,7 +681,7 @@ export const native = {
       // submit a first prompt resolve the interaction explicitly ('acp' or 'terminal');
       // an absent value keeps the historical terminal preparation.
       if (request.initialPrompt && !request.remoteIntent && request.interaction !== 'acp' && !request.resumeNativeId) {
-        request = { ...request, initialPrompt: await localSessionPrompt(request.initialPrompt) };
+        request = { ...request, initialPrompt: await localSessionPrompt(request.initialPrompt, request.toolId) };
       }
       result = request.workspaceId && request.repositoryId
         ? await command<LaunchResult>('launch_workspace_cli', { workspaceId: request.workspaceId, repositoryId: request.repositoryId, request })

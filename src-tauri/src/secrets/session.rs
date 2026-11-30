@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
-use super::{broker::Kind, ipc::McpPeer};
+use super::{broker::Kind, ipc::{McpPeer, ReadConfirmation}};
 
 #[cfg(target_os = "macos")]
 #[path = "session_macos.rs"]
@@ -11,7 +11,7 @@ mod macos;
 
 pub const ENV: &str = "CLIORA_SECRET_SESSION";
 
-type Binding = (String, String);
+type Binding = (String, String, Option<uuid::Uuid>);
 
 struct Entry {
     installation: Option<String>,
@@ -47,6 +47,13 @@ fn sessions() -> MutexGuard<'static, HashMap<String, Entry>> {
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(|e| e.into_inner())
+}
+
+pub(super) fn mcp_owner(token: &str) -> Option<String> {
+    let mut sessions = sessions();
+    let entry = sessions.get_mut(token)?;
+    if !entry.live() { return None; }
+    entry.installation.clone()
 }
 
 /// Keeping this non-clonable guard alive owns the session. Only its opaque
@@ -118,6 +125,16 @@ impl ReadScope {
         kind: Kind,
         ids: &[String],
     ) -> Option<Self> {
+        Self::open_scoped(token, installation, kind, ids, None)
+    }
+
+    pub fn open_confirmed(confirmation: &ReadConfirmation, installation: &str, ids: &[String]) -> Option<Self> {
+        Self::open_scoped(Some(&confirmation.session), installation, Kind::Cli, ids, Some(confirmation))
+    }
+
+    fn open_scoped(
+        token: Option<&str>, installation: &str, kind: Kind, ids: &[String], confirmation: Option<&ReadConfirmation>,
+    ) -> Option<Self> {
         let single = token.is_none().then(LocalSession::new);
         let key = token.or_else(|| single.as_ref().map(LocalSession::token))?;
         let mut sessions = sessions();
@@ -125,16 +142,17 @@ impl ReadScope {
         if !entry.live() {
             return None;
         }
-        if let Some(owner) = &entry.installation {
-            if owner != installation || kind != Kind::Mcp {
-                return None;
-            }
+        match (&entry.installation, confirmation) {
+            (Some(owner), Some(proof)) if owner == &proof.installation => {}
+            (Some(owner), None) if owner == installation && kind == Kind::Mcp => {}
+            (None, None) => {}
+            _ => return None,
         }
         let display = token.map(|_| entry.display.clone());
         let mut pending = Vec::new();
         let mut entries = Vec::with_capacity(ids.len());
         for (index, id) in ids.iter().enumerate() {
-            let pair = (installation.to_owned(), id.clone());
+            let pair = (installation.to_owned(), id.clone(), confirmation.map(|proof| proof.thread));
             let permission = entry.permissions.entry(pair.clone()).or_default().clone();
             if !permission.load(Ordering::Relaxed) {
                 pending.push(index);
@@ -183,7 +201,10 @@ impl ReadScope {
 
 pub(super) fn invalidate(installation: Option<&str>, secret: Option<&str>) {
     for entry in sessions().values_mut() {
-        entry.permissions.retain(|(owner, id), _| {
+        if installation.is_some_and(|value| entry.installation.as_deref() == Some(value)) && secret.is_none() {
+            entry.permissions.clear();
+        }
+        entry.permissions.retain(|(owner, id, _), _| {
             !installation.is_none_or(|value| owner == value)
                 || !secret.is_none_or(|value| id == value)
         });

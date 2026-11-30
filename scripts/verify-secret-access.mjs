@@ -226,7 +226,7 @@ function checkToolContract(metadata) {
   }
   const byName = name => tools.find(tool => tool.name === name);
   expect(JSON.stringify(byName('use_secret').properties.slice().sort()) === JSON.stringify(['executorId', 'secretId']), 'use_secret 的输入结构不对');
-  expect(JSON.stringify(byName('read_secret').properties.slice().sort()) === JSON.stringify(['secretId', 'secretIds']), 'read_secret 应接受单项或一组秘密标识');
+  expect(JSON.stringify(byName('read_secret').properties.slice().sort()) === JSON.stringify(['handoffId', 'secretId', 'secretIds']), 'read_secret 应接受秘密标识或一次性确认标识');
   // A model can build both calls from the prompt reference plus the schema.
   const use = metadata.expected.useCall;
   const read = metadata.expected.readCall;

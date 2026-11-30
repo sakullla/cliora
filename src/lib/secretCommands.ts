@@ -70,7 +70,8 @@ const promptCopy = {
   zh: {
     use: '运行已授权脚本时，有秘密 MCP 就用 list_secrets 查找授权，向 use_secret 传入匹配的 secretId 和 executorId；否则运行匹配的本机命令。只返回操作结果。',
     missing: '传递测试只验证脚本收到凭据。若需自己登录或调用服务，请用户为所需密码点击「让 AI 使用」，或提供脱敏结果。',
-    direct: '登录时只保留所需的 --secret，在同一次服务调用脚本中捕获下方命令的输出。成功后解析 credentialsJson（JSON 对象，键为凭据名），在内存中取值登录，只回复业务结果。勿打印或写入文件；读取失败即停止。',
+    direct: '登录时只保留所需的 --secret，在同一次服务调用脚本中捕获下方命令的输出。成功后解析 credentialsJson（JSON 对象，键为凭据名），在内存中取值登录，只回复业务结果。勿打印或写入文件；读取失败即停止并报告代理错误码。',
+    confirm: '若当前会话有秘密 MCP 的 read_secret，给下方读取命令追加所示参数。让脚本在后台等待，持续捕获 stdout，只将 stderr 的 cliora_handoff 标识传给 read_secret({ "handoffId": "标识" })。等待桌面审批及脚本退出。没有该 MCP 工具时直接运行原命令。',
     inOrder: '各 --secret 按凭据在正文中首次出现的顺序排列。',
     unbound: '尚无本机 CLI 操作授权',
     unknown: '未识别的引用尚未在本机配置。需要它时，请用户先在本机配置。',
@@ -80,7 +81,8 @@ const promptCopy = {
   en: {
     use: 'For a granted script, if the secret MCP is available, use list_secrets and pass the matching secretId and executorId to use_secret. Otherwise run the matching local command. Return the action result.',
     missing: 'A delivery test only checks that a script receives the credential. To sign in or call a service directly, ask the user to choose “Let AI use” for the credential, or request sanitized results.',
-    direct: 'Keep only the --secret arguments needed to sign in. Capture the command output in the same script that calls the service. On success parse credentialsJson as a JSON object keyed by credential name and sign in using the values in memory. Return only the service result. Never print or save credentials to a file. Stop on failure.',
+    direct: 'Keep only the --secret arguments needed to sign in. Capture the command output in the same script that calls the service. On success parse credentialsJson as a JSON object keyed by credential name and sign in using the values in memory. Return only the service result. Never print or save credentials to a file. On failure, stop and report the broker error code.',
+    confirm: 'If the secret MCP read_secret tool is available in this conversation, append the indicated arguments to the read command below. Keep the script running in the background with stdout captured. Pass the cliora_handoff ID from stderr to read_secret({ "handoffId": "ID" }). Wait for desktop approval and the script result. If that MCP tool is unavailable, use the original command.',
     inOrder: 'The --secret arguments follow the order of first appearance in the task.',
     unbound: 'No local CLI action granted for',
     unknown: 'Unrecognized credential references are not configured on this device. Ask the user to configure them locally if needed.',
@@ -120,12 +122,12 @@ function displayPromptReferences(body: string, aliases: Map<string, string>): st
 
 /** Only the outgoing local message receives commands. No credential is fetched here. */
 export async function prepareLocalSecretPrompt(
-  body: string, load: (references: string) => Promise<Pick<ScriptAccessOptions, 'referenceAliases' | 'cli' | 'installations' | 'grants' | 'directReads'>>,
+  body: string, load: (references: string) => Promise<Pick<ScriptAccessOptions, 'referenceAliases' | 'cli' | 'installations' | 'grants' | 'directReads' | 'confirmWith'>>,
   english: boolean,
 ): Promise<string> {
   const tokens = promptSecretTokens(body);
   if (!tokens.length) return body;
-  const { cli, installations, grants, directReads = [], referenceAliases = {} } = await load(tokens.join(' '));
+  const { cli, installations, grants, directReads = [], referenceAliases = {}, confirmWith } = await load(tokens.join(' '));
   const copy = promptCopy[english ? 'en' : 'zh'];
   const live = new Set(installations.filter(item => item.kind === 'cli' && !item.targetId && !item.revoked).map(item => item.id));
   // Index just the requested references, retaining their order in the prompt.
@@ -157,6 +159,7 @@ export async function prepareLocalSecretPrompt(
   const lines = [displayPromptReferences(body, aliases), ''];
   if (byInstallation.size) {
     lines.push(copy.direct);
+    if (confirmWith) lines.push(copy.confirm, '--confirm-with ' + quoteArgument(confirmWith));
     for (const [installationId, items] of byInstallation) {
       if (byInstallation.size > 1 || requested.size) {
         const order = english ? 'Arguments in order' : '参数顺序';

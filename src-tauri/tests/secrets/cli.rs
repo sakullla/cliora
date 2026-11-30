@@ -125,6 +125,9 @@ fn values_format_is_an_opt_in_for_reads_only() {
     };
     assert!(!request("read", &["--secret", &id]).unwrap().values_only);
     assert!(request("read", &["--secret", &id, "--format", "values"]).unwrap().values_only);
+    assert_eq!(request("read", &["--secret", &id, "--format", "values", "--confirm-with", "codex"])
+        .unwrap().confirm_with.as_deref(), Some("codex"));
+    assert!(request("read", &["--secret", &id, "--confirm-with", "codex"]).is_err());
     assert!(request("read", &["--secret", &id, "--format", "raw"]).is_err());
     assert!(request("list", &["--format", "values"]).is_err());
     assert!(request("use", &["--secret", &id, "--executor", &id, "--format", "values"]).is_err());

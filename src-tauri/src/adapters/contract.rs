@@ -2066,6 +2066,18 @@ pub trait CliAdapter: Sync {
         })
     }
     fn launch_args(&self, session: Option<&str>, mode: LaunchMode) -> Result<Vec<String>, String>;
+    /// Correlates a local tool subprocess with host-supplied MCP call metadata.
+    /// The subprocess claim alone cannot authorize a read.
+    fn secret_shell_identity_environment(&self) -> Option<&'static str> {
+        None
+    }
+    fn secret_shell_identity(&self) -> Option<uuid::Uuid> {
+        let value = std::env::var(self.secret_shell_identity_environment()?).ok()?;
+        uuid::Uuid::parse_str(&value).ok()
+    }
+    fn secret_mcp_identity(&self, _metadata: &serde_json::Value) -> Option<uuid::Uuid> {
+        None
+    }
     /// A signed terminal report can supply a native identity. The adapter
     /// recognizes a resume command it can reconstruct through its launch port.
     fn program_resume_parser(&self) -> Option<ProgramResumeParser> {

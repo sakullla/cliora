@@ -601,12 +601,29 @@ pub fn read_secret(
     db: &Database, store: &dyn CredentialStore, host: &dyn approval::Host, installation: &str, secret: &str,
 ) -> ipc::Response {
     read_secrets(db, store, host, ReadSelection {
-        installation_id: installation, requested: &[secret.to_owned()], batch: false, token: None,
+        installation_id: installation, requested: &[secret.to_owned()], batch: false, token: None, confirmation: None,
     }, &AtomicBool::new(false))
 }
 
 pub fn read_request(
     db: &Database, store: &dyn CredentialStore, host: &dyn approval::Host, request: &ipc::Request, cancel: &AtomicBool,
+) -> ipc::Response {
+    read_request_with_identity(db, store, host, request, None, cancel)
+}
+
+pub fn confirm_read_identity(
+    db: &Database, installation: &str, adapter: &str, thread: uuid::Uuid, metadata: &serde_json::Value,
+) -> bool {
+    live_installation(db, installation).is_ok_and(|source| {
+        source.kind == Kind::Mcp && source.target_id.as_deref() == Some(adapter)
+            && crate::adapters::Registry::builtins().get(adapter)
+                .and_then(|adapter| adapter.secret_mcp_identity(metadata)) == Some(thread)
+    })
+}
+
+pub fn read_request_with_identity(
+    db: &Database, store: &dyn CredentialStore, host: &dyn approval::Host, request: &ipc::Request,
+    confirmation: Option<&ipc::ReadConfirmation>, cancel: &AtomicBool,
 ) -> ipc::Response {
     let (ids, batch) = match (&request.secret_id, &request.secret_ids, &request.executor_id) {
         (Some(id), None, None) => (std::slice::from_ref(id), false),
@@ -614,7 +631,7 @@ pub fn read_request(
         _ => return denied(audit::code::INVALID_REQUEST, "read 需要 secretId 或 secretIds"),
     };
     read_secrets(db, store, host, ReadSelection {
-        installation_id: &request.installation, requested: ids, batch, token: request.session.as_deref(),
+        installation_id: &request.installation, requested: ids, batch, token: request.session.as_deref(), confirmation,
     }, cancel)
 }
 
@@ -653,13 +670,14 @@ struct ReadSelection<'a> {
     requested: &'a [String],
     batch: bool,
     token: Option<&'a str>,
+    confirmation: Option<&'a ipc::ReadConfirmation>,
 }
 
 fn read_secrets(
     db: &Database, store: &dyn CredentialStore, host: &dyn approval::Host,
     selection: ReadSelection<'_>, cancel: &AtomicBool,
 ) -> ipc::Response {
-    let ReadSelection { installation_id, requested, batch, token } = selection;
+    let ReadSelection { installation_id, requested, batch, token, confirmation } = selection;
     if requested.is_empty() || requested.len() > 256 {
         return denied(audit::code::INVALID_REQUEST, "每次可请求 1 至 256 个秘密引用");
     }
@@ -675,14 +693,29 @@ fn read_secrets(
         let aliases = read_aliases(db, installation_id, &ids)?;
         let ended = (ipc::CODE_SESSION_ENDED, "工具会话已结束，请重新请求");
         let changed = (audit::code::EXPIRED, "会话、引用或绑定已变更，请重新请求");
-        let scope = session::ReadScope::open(token, installation_id, installation.kind, &ids).ok_or(ended)?;
+        let (source_installation, scope) = match confirmation {
+            Some(proof) => {
+                if !installation.direct_read_only {
+                    return Err((audit::code::INVALID_REQUEST, "读取确认只用于 Local AI 连接"));
+                }
+                let source = live_installation(db, &proof.installation)?;
+                let scope = session::ReadScope::open_confirmed(proof, installation_id, &ids);
+                (source, scope)
+            }
+            None => {
+                let scope = session::ReadScope::open(token, installation_id, installation.kind, &ids);
+                (installation, scope)
+            }
+        };
+        let scope = scope.ok_or(ended)?;
         let cancelled = (audit::code::CANCELLED, "读取请求已取消");
         if cancel.load(std::sync::atomic::Ordering::SeqCst) { return Err(cancelled); }
 
         let mut remember = false;
         if !scope.pending.is_empty() {
-            let mut source = source_label(&installation, scope.source);
+            let mut source = source_label(&source_installation, scope.source);
             if let Some(display) = &scope.display { source.push_str(&format!(" · #{display}")); }
+            if let Some(proof) = confirmation { source.push_str(&format!(" · {}", proof.thread)); }
             let pending = scope.pending.iter().map(|&index| aliases[index].clone()).collect();
             match approval::request_batch(host, pending, &source, scope.display.is_some(), approval::APPROVAL_TIMEOUT) {
                 approval::Verdict::Accepted => {}
@@ -693,6 +726,7 @@ fn read_secrets(
             }
         }
         live_installation(db, installation_id)?;
+        if let Some(proof) = confirmation { live_installation(db, &proof.installation)?; }
         let current_aliases = read_aliases(db, installation_id, &ids)?;
         if current_aliases != aliases || !scope.finish(false) { return Err(changed); }
         if cancel.load(std::sync::atomic::Ordering::SeqCst) { return Err(cancelled); }

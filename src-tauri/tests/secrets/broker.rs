@@ -455,7 +455,7 @@ fn direct_use_needs_no_script_and_revoking_it_ends_session_consent() {
     let host = FakeHost::new(Answer::Remember);
     let session = session::LocalSession::new();
     let read = |ids: &[String]| read_secrets(&database, &credentials, &host, ReadSelection {
-        installation_id: id, requested: ids, batch: true, token: Some(session.token()),
+        installation_id: id, requested: ids, batch: true, token: Some(session.token()), confirmation: None,
     }, &AtomicBool::new(false));
     let ids = std::slice::from_ref(&secret.id);
     assert!(body(&read(ids)).contains(CANARY));
@@ -493,7 +493,7 @@ fn batch_reads_remember_only_approved_references_in_one_live_session() {
     let host = FakeHost::new(Answer::Remember);
     let read = |ids: &[String], token: &str, owner: &str| {
         read_secrets(&database, &credentials, &host, ReadSelection {
-            installation_id: owner, requested: ids, batch: true, token: Some(token),
+            installation_id: owner, requested: ids, batch: true, token: Some(token), confirmation: None,
         }, &AtomicBool::new(false))
     };
     let group = [a.reference.clone(), b.id.clone(), a.id.clone()];
@@ -539,7 +539,7 @@ fn one_time_approval_inside_a_session_does_not_grant_future_reads() {
     grant(&database, &connection.id, &a.id, &executor.id).unwrap();
     let session = session::LocalSession::new();
     let read = |host: &FakeHost| read_secrets(&database, &credentials, host, ReadSelection {
-        installation_id: &connection.id, requested: std::slice::from_ref(&a.id), batch: false, token: Some(session.token()),
+        installation_id: &connection.id, requested: std::slice::from_ref(&a.id), batch: false, token: Some(session.token()), confirmation: None,
     }, &AtomicBool::new(false));
 
     let once = FakeHost::new(Answer::Accept);
@@ -575,7 +575,7 @@ fn a_failed_batch_returns_no_partial_values_and_remembers_nothing() {
     let host = FakeHost::new(Answer::Remember);
     let read = |host: &FakeHost, token| {
         read_secrets(&database, &credentials, host, ReadSelection {
-            installation_id: &connection.id, requested: &group, batch: true, token,
+            installation_id: &connection.id, requested: &group, batch: true, token, confirmation: None,
         }, &AtomicBool::new(false))
     };
     credentials.delete(&reference::credential_id(&b.id).unwrap()).unwrap();
@@ -615,7 +615,7 @@ fn revoking_and_regranting_during_confirmation_invalidates_the_pending_answer() 
     let session = session::LocalSession::new();
     let host = RotatingHost(&db, &connection.id, &a.id, &executor.id);
     let response = read_secrets(&db, &credentials, &host, ReadSelection {
-        installation_id: &connection.id, requested: std::slice::from_ref(&a.id), batch: false, token: Some(session.token()),
+        installation_id: &connection.id, requested: std::slice::from_ref(&a.id), batch: false, token: Some(session.token()), confirmation: None,
     }, &AtomicBool::new(false));
     assert_eq!(response.code, audit::code::EXPIRED);
     assert!(response.data.is_none());
@@ -1041,6 +1041,70 @@ fn local_cli_recovery_and_deletion_leave_managed_connections_alone() {
         assert!(delete_cli_installation(&database, &item.id).is_err());
         assert!(load_installation(&database, &item.id).unwrap().unwrap().revoked);
     }
+}
+
+#[test]
+fn a_confirmed_shell_read_shares_approval_only_with_its_native_thread_and_live_mcp() {
+    struct Relay(Database, MemoryCredentials, FakeHost);
+    impl ipc::Handler for Relay {
+        fn handle(&self, request: ipc::Request, cancel: &AtomicBool) -> ipc::Response {
+            read_request(&self.0, &self.1, &self.2, &request, cancel)
+        }
+
+        fn confirm_read_identity(&self, installation: &str, adapter: &str, thread: uuid::Uuid, metadata: &serde_json::Value) -> bool {
+            confirm_read_identity(&self.0, installation, adapter, thread, metadata)
+        }
+
+        fn handle_confirmed_read(&self, request: ipc::Request, confirmation: ipc::ReadConfirmation, cancel: &AtomicBool) -> ipc::Response {
+            read_request_with_identity(&self.0, &self.1, &self.2, &request, Some(&confirmation), cancel)
+        }
+    }
+
+    let _guard = ipc::test_lock();
+    let directory = tempfile::tempdir().unwrap();
+    ipc::set_test_root(Some(directory.path().to_path_buf()));
+    let handler = Arc::new(Relay(db(), MemoryCredentials::default(), FakeHost::new(Answer::Remember)));
+    let secret = create_secret(&handler.0, &handler.1, "synthetic service", CANARY);
+    set_direct_read(&handler.0, &secret.id, true).unwrap();
+    let local = list_installations(&handler.0).unwrap().remove(0);
+    let mcp = create_installation(&handler.0, "Codex fixture", Kind::Mcp, Some("codex")).unwrap();
+    let other = create_installation(&handler.0, "Other fixture", Kind::Mcp, Some("claude_code")).unwrap();
+    let broker = ipc::serve(handler.clone()).unwrap();
+    let session = ipc::open_mcp_session(&mcp.id).unwrap();
+    let wrong_installation = ipc::open_mcp_session(&other.id).unwrap();
+    let original_thread = uuid::Uuid::new_v4();
+    let another_thread = uuid::Uuid::new_v4();
+
+    let read = |thread, lease: &ipc::McpSession| std::thread::scope(|scope| {
+        let (notify, waiting) = std::sync::mpsc::channel();
+        let child = scope.spawn(|| ipc::read_with_mcp(&local.id, std::slice::from_ref(&secret.id), "codex", thread,
+            move |id| { notify.send(id).unwrap(); }).unwrap());
+        let id = waiting.recv_timeout(Duration::from_secs(5)).unwrap();
+        let confirm = |lease: &ipc::McpSession, metadata| ipc::confirm_mcp_read(id, lease.token(), metadata).unwrap();
+        assert!(!confirm(lease, serde_json::json!({ "threadId": uuid::Uuid::new_v4() })).ok);
+        assert!(!confirm(&wrong_installation, serde_json::json!({ "threadId": thread })).ok);
+        let accepted = confirm(lease, serde_json::json!({ "threadId": thread }));
+        assert!(accepted.ok);
+        assert!(!body(&accepted).contains(CANARY));
+        assert!(!confirm(lease, serde_json::json!({ "threadId": thread })).ok);
+        let result = child.join().unwrap();
+        assert!(body(&result).contains(CANARY));
+    });
+
+    read(original_thread, &session);
+    read(original_thread, &session);
+    assert_eq!(handler.2.asked().len(), 1);
+    read(another_thread, &session);
+    assert_eq!(handler.2.asked().len(), 2);
+    drop(session);
+    let reconnected = ipc::open_mcp_session(&mcp.id).unwrap();
+    read(original_thread, &reconnected);
+    let requests = handler.2.asked();
+    assert_eq!(requests.len(), 3);
+    assert!(requests.iter().all(|prompt| prompt.session_available));
+    assert!(requests[0].source.contains(&original_thread.to_string()));
+    drop(broker);
+    ipc::set_test_root(None);
 }
 
 #[cfg(target_os = "macos")]

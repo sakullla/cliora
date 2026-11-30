@@ -10,21 +10,26 @@
 //! This is a per-user permission boundary, not a sandbox against every process of
 //! the same user (R9).
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::Duration;
 use std::{thread, time::Instant};
+use uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const CODE_PROTOCOL: &str = "protocol_invalid";
 pub const CODE_BUSY: &str = "proxy_busy";
 pub const CODE_OFFLINE: &str = "proxy_offline";
 pub const CODE_SESSION_ENDED: &str = "session_ended";
+const CODE_HANDOFF_UNVERIFIED: &str = "handoff_unverified";
 const MAX_MCP_SESSIONS: usize = 64;
 const MAX_REQUEST_BYTES: usize = 16 * 1024;
 const MAX_RESPONSE_BYTES: usize = 1024 * 1024;
 const MAX_CONNECTIONS: usize = 8;
+const MAX_WAITING_READS: usize = 4;
+const HANDOFF_TIMEOUT: Duration = Duration::from_secs(45);
 const ACCEPT_POLL: Duration = Duration::from_millis(50);
 /// How long a shutdown waits for the accept loop before it stops waiting.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -79,6 +84,14 @@ impl Response {
 /// before the answer, so a controlled use stops instead of finishing unnoticed.
 pub trait Handler: Send + Sync {
     fn handle(&self, request: Request, cancel: &AtomicBool) -> Response;
+
+    fn confirm_read_identity(&self, _mcp_installation: &str, _adapter: &str, _thread: Uuid, _metadata: &serde_json::Value) -> bool {
+        false
+    }
+
+    fn handle_confirmed_read(&self, _request: Request, _confirmation: ReadConfirmation, _cancel: &AtomicBool) -> Response {
+        Response::failure(CODE_PROTOCOL, "秘密代理不支持确认转接")
+    }
 }
 
 /// Reads up to one complete newline-delimited message.
@@ -126,11 +139,44 @@ struct LeaseRequest {
     open_mcp_session: String,
 }
 
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct WaitingRead {
+    wait_for_mcp: Request,
+    adapter: String,
+    thread: Uuid,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ConfirmWaitingRead {
+    version: u32,
+    confirm_read: Uuid,
+    session: String,
+    metadata: serde_json::Value,
+}
+
+pub struct ReadConfirmation {
+    pub installation: String,
+    pub thread: Uuid,
+    pub session: String,
+}
+
+struct WaitingEntry {
+    adapter: String,
+    thread: Uuid,
+    sender: mpsc::Sender<ReadConfirmation>,
+}
+
+type WaitingReads = Mutex<HashMap<Uuid, WaitingEntry>>;
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum Frame {
     Call(Request),
     Lease(LeaseRequest),
+    Wait(WaitingRead),
+    Confirm(ConfirmWaitingRead),
 }
 
 /// A request checks the control connection itself, even if the thread watching
@@ -159,7 +205,7 @@ impl Drop for Slot {
     fn drop(&mut self) { self.0.fetch_sub(1, Ordering::SeqCst); }
 }
 
-fn handle_connection(handler: Arc<dyn Handler>, mut stream: platform::Stream, request_slot: Slot, leases: Arc<AtomicUsize>, broker_stopped: Arc<AtomicBool>) {
+fn handle_connection(handler: Arc<dyn Handler>, mut stream: platform::Stream, request_slot: Slot, leases: Arc<AtomicUsize>, broker_stopped: Arc<AtomicBool>, waiting: Arc<WaitingReads>) {
     let frame = match read_frame(&mut stream, MAX_REQUEST_BYTES)
         .and_then(|bytes| serde_json::from_slice::<Frame>(&bytes).map_err(|_| "请求格式无效".to_string()))
     {
@@ -169,8 +215,36 @@ fn handle_connection(handler: Arc<dyn Handler>, mut stream: platform::Stream, re
             return;
         }
     };
-    let request = match frame {
-        Frame::Call(request) => request,
+    let (request, confirmation) = match frame {
+        Frame::Call(request) => (request, None),
+        Frame::Confirm(claim) => {
+            if claim.version != PROTOCOL_VERSION {
+                let _ = write_frame(&mut stream, &Response::failure(CODE_PROTOCOL, "协议版本不受支持"));
+                return;
+            }
+            let Some(installation) = super::session::mcp_owner(&claim.session) else {
+                let _ = write_frame(&mut stream, &Response::failure(CODE_SESSION_ENDED, "MCP 连接已结束"));
+                return;
+            };
+            let identity = waiting.lock().unwrap_or_else(|e| e.into_inner()).get(&claim.confirm_read)
+                .map(|entry| (entry.adapter.clone(), entry.thread));
+            let attached = identity.is_some_and(|(adapter, thread)| {
+                if !handler.confirm_read_identity(&installation, &adapter, thread, &claim.metadata) {
+                    return false;
+                }
+                let proof = ReadConfirmation { installation, thread, session: claim.session };
+                waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&claim.confirm_read)
+                    .is_some_and(|entry| entry.sender.send(proof).is_ok())
+            });
+            let response = if attached { Response::success("ok", serde_json::json!({ "attached": true })) }
+                else { Response::failure(CODE_HANDOFF_UNVERIFIED, "读取请求已结束或工具会话身份不匹配") };
+            let _ = write_frame(&mut stream, &response);
+            return;
+        }
+        Frame::Wait(wait) => {
+            let Some(confirmation) = wait_for_confirmation(&mut stream, &waiting, &broker_stopped, &wait) else { return };
+            (wait.wait_for_mcp, Some(confirmation))
+        }
         Frame::Lease(lease) => {
             if lease.version != PROTOCOL_VERSION || uuid::Uuid::parse_str(&lease.open_mcp_session).is_err() {
                 let _ = write_frame(&mut stream, &Response::failure(CODE_PROTOCOL, "会话请求无效"));
@@ -206,7 +280,7 @@ fn handle_connection(handler: Arc<dyn Handler>, mut stream: platform::Stream, re
         let mut request = request;
         // A CLI can strip environment variables from its tool subprocesses. Only
         // supplement an absent session; an expired/invalid token must stay invalid.
-        if request.operation == Operation::Read && request.session.is_none() {
+        if request.operation == Operation::Read && request.session.is_none() && confirmation.is_none() {
             request.session = stream.workbench_session();
         }
         request
@@ -229,7 +303,10 @@ fn handle_connection(handler: Arc<dyn Handler>, mut stream: platform::Stream, re
             }
         })
     });
-    let response = handler.handle(request, &cancel);
+    let response = match confirmation {
+        Some(confirmation) => handler.handle_confirmed_read(request, confirmation, &cancel),
+        None => handler.handle(request, &cancel),
+    };
     stopped.store(true, Ordering::SeqCst);
     let _ = write_frame(&mut stream, &response);
     if let Some(monitor) = monitor {
@@ -240,6 +317,45 @@ fn handle_connection(handler: Arc<dyn Handler>, mut stream: platform::Stream, re
             thread::sleep(Duration::from_millis(10));
         }
     }
+}
+
+fn wait_for_confirmation(
+    stream: &mut platform::Stream, waiting: &WaitingReads, stopped: &AtomicBool, wait: &WaitingRead,
+) -> Option<ReadConfirmation> {
+    let request = &wait.wait_for_mcp;
+    if request.version != PROTOCOL_VERSION || request.operation != Operation::Read || request.session.is_some() {
+        let _ = write_frame(stream, &Response::failure(CODE_PROTOCOL, "读取确认请求无效"));
+        return None;
+    }
+    let id = Uuid::new_v4();
+    let (sender, receiver) = mpsc::channel();
+    let registered = {
+        let mut entries = waiting.lock().unwrap_or_else(|e| e.into_inner());
+        let available = entries.len() < MAX_WAITING_READS;
+        if available { entries.insert(id, WaitingEntry { adapter: wait.adapter.clone(), thread: wait.thread, sender }); }
+        available
+    };
+    if !registered {
+        let _ = write_frame(stream, &Response::failure(CODE_BUSY, "等待确认的读取请求过多"));
+        return None;
+    }
+    let waiting_reply = Response::success("waiting", serde_json::json!({ "handoffId": id }));
+    let mut claim = None;
+    if write_frame(stream, &waiting_reply).is_ok() {
+        let deadline = Instant::now() + HANDOFF_TIMEOUT;
+        while Instant::now() < deadline && !stopped.load(Ordering::SeqCst) && !stream.closed_now() {
+            match receiver.recv_timeout(ACCEPT_POLL) {
+                Ok(received) => { claim = Some(received); break; }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
+    waiting.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    if claim.is_none() {
+        let _ = write_frame(stream, &Response::failure(CODE_SESSION_ENDED, "等待 MCP 身份确认已结束"));
+    }
+    claim
 }
 
 /// A running broker endpoint. Dropping it stops accepting new work.
@@ -285,6 +401,7 @@ pub fn serve(handler: Arc<dyn Handler>) -> Result<Broker, String> {
     let stopped = Arc::new(AtomicBool::new(false));
     let active = Arc::new(AtomicUsize::new(0));
     let leases = Arc::new(AtomicUsize::new(0));
+    let waiting = Arc::new(WaitingReads::default());
     let loop_stop = stopped.clone();
     let thread = thread::spawn(move || {
         while !loop_stop.load(Ordering::SeqCst) {
@@ -301,7 +418,8 @@ pub fn serve(handler: Arc<dyn Handler>) -> Result<Broker, String> {
             let handler = handler.clone();
             let leases = leases.clone();
             let broker_stopped = loop_stop.clone();
-            thread::spawn(move || handle_connection(handler, stream, slot, leases, broker_stopped));
+            let waiting = waiting.clone();
+            thread::spawn(move || handle_connection(handler, stream, slot, leases, broker_stopped, waiting));
         }
     });
     Ok(Broker { address, stopped, listener: Some(thread) })
@@ -323,10 +441,15 @@ pub fn call(installation: &str, operation: Operation, secret_id: Option<&str>, e
 }
 
 pub fn read(installation: &str, ids: &[String], batch: bool, session: Option<&str>) -> Result<Response, String> {
+    let request = read_parameters(installation, ids, batch, session)?;
+    exchange(&request).map(|(_, response)| response)
+}
+
+fn read_parameters(installation: &str, ids: &[String], batch: bool, session: Option<&str>) -> Result<Request, String> {
     if ids.is_empty() || (!batch && ids.len() != 1) {
         return Err("读取请求缺少有效秘密标识".into());
     }
-    let request = Request {
+    Ok(Request {
         version: PROTOCOL_VERSION,
         installation: installation.to_owned(),
         operation: Operation::Read,
@@ -334,8 +457,28 @@ pub fn read(installation: &str, ids: &[String], batch: bool, session: Option<&st
         secret_ids: batch.then(|| ids.to_vec()),
         executor_id: None,
         session: session.map(str::to_owned),
+    })
+}
+
+pub fn read_with_mcp(
+    installation: &str, ids: &[String], adapter: &str, thread: Uuid, on_wait: impl FnOnce(Uuid),
+) -> Result<Response, String> {
+    let wait = WaitingRead {
+        wait_for_mcp: read_parameters(installation, ids, true, None)?,
+        adapter: adapter.to_owned(),
+        thread,
     };
-    exchange(&request).map(|(_, response)| response)
+    let (mut stream, response) = exchange(&wait)?;
+    if !response.ok { return Ok(response); }
+    let id = response.data.as_ref().and_then(|value| value["handoffId"].as_str())
+        .and_then(|id| Uuid::parse_str(id).ok()).ok_or("读取确认标识无效")?;
+    on_wait(id);
+    receive_response(&mut stream)
+}
+
+pub fn confirm_mcp_read(id: Uuid, session: &str, metadata: serde_json::Value) -> Result<Response, String> {
+    exchange(&ConfirmWaitingRead { version: PROTOCOL_VERSION, confirm_read: id, session: session.to_owned(), metadata })
+        .map(|(_, response)| response)
 }
 
 pub struct McpSession {
@@ -366,9 +509,13 @@ fn exchange(request: &impl Serialize) -> Result<(platform::Stream, Response), St
         .write_all(&bytes)
         .and_then(|_| stream.flush())
         .map_err(|_| "无法连接本机秘密代理".to_string())?;
-    let response = read_frame(&mut stream, MAX_RESPONSE_BYTES)?;
-    let response = serde_json::from_slice(&response).map_err(|_| "本机秘密代理返回了无法识别的结果".to_string())?;
+    let response = receive_response(&mut stream)?;
     Ok((stream, response))
+}
+
+fn receive_response(stream: &mut platform::Stream) -> Result<Response, String> {
+    let bytes = read_frame(stream, MAX_RESPONSE_BYTES)?;
+    serde_json::from_slice(&bytes).map_err(|_| "本机秘密代理返回了无法识别的结果".to_string())
 }
 
 /// Which rendezvous the running build uses. The UI shows it so a user can tell a

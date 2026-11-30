@@ -150,7 +150,9 @@ fn the_server_publishes_the_four_tools_without_a_value_in_their_metadata() {
     assert!(read_text.contains("use_secret"), "{read_text}");
     // Both read shapes are documented, with the original single-secret form intact.
     let read_properties = read.input_schema.get("properties").unwrap().as_object().unwrap();
-    assert_eq!(read_properties.keys().map(String::as_str).collect::<Vec<_>>(), vec!["secretId", "secretIds"]);
+    let mut keys: Vec<_> = read_properties.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, vec!["handoffId", "secretId", "secretIds"]);
 
     let use_secret = by_name("use_secret");
     let use_properties = use_secret.input_schema.get("properties").unwrap().as_object().unwrap();

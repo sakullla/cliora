@@ -8441,6 +8441,23 @@ pub struct SecretBrokerHandler {
 }
 
 impl crate::secrets::ipc::Handler for SecretBrokerHandler {
+    fn confirm_read_identity(&self, installation: &str, adapter: &str, thread: uuid::Uuid, metadata: &serde_json::Value) -> bool {
+        self.app.state::<AppState>().with_database(&self.app, |db| {
+            Ok(crate::secrets::broker::confirm_read_identity(db, installation, adapter, thread, metadata))
+        }).unwrap_or(false)
+    }
+
+    fn handle_confirmed_read(
+        &self, request: crate::secrets::ipc::Request, confirmation: crate::secrets::ipc::ReadConfirmation,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> crate::secrets::ipc::Response {
+        use crate::secrets::{audit, broker, ipc};
+        let approvals = TauriApprovals { app: self.app.clone() };
+        self.app.state::<AppState>().with_database(&self.app, |db| {
+            Ok(broker::read_request_with_identity(db, &AppCredentialStore, &approvals, &request, Some(&confirmation), cancel))
+        }).unwrap_or_else(|_| ipc::Response::failure(audit::code::STORAGE_FAILED, "本机秘密数据暂时不可用"))
+    }
+
     fn handle(
         &self,
         request: crate::secrets::ipc::Request,
@@ -8684,21 +8701,32 @@ pub struct ScriptAccessOptions {
     executors: Vec<crate::secrets::executor::SecretExecutor>,
     grants: Vec<crate::secrets::broker::Grant>,
     available_programs: Vec<&'static str>,
+    confirm_with: Option<String>,
 }
 
 #[tauri::command]
-pub async fn secret_access_options(app: AppHandle, secret_id: Option<String>, references: Option<String>) -> Result<ScriptAccessOptions, ApiError> {
+pub async fn secret_access_options(app: AppHandle, secret_id: Option<String>, references: Option<String>, tool_id: Option<String>) -> Result<ScriptAccessOptions, ApiError> {
     let cli = secret_cli_context().await?;
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
+        let installations = crate::secrets::broker::list_installations(&db).map_err(native_error)?;
+        let registry = crate::adapters::Registry::builtins();
+        let confirm_with = tool_id.filter(|id| {
+            registry.get(id).and_then(|adapter| adapter.secret_shell_identity_environment()).is_some()
+                && installations.iter().any(|connection| {
+                    connection.kind == crate::secrets::broker::Kind::Mcp && !connection.revoked
+                        && connection.target_id.as_deref() == Some(id.as_str())
+                })
+        });
         Ok(ScriptAccessOptions {
             reference_aliases: crate::secrets::store::reference_aliases(&db, references.as_deref().unwrap_or_default()).map_err(native_error)?,
             direct_reads: crate::secrets::broker::direct_reads(&db, secret_id.as_deref()).map_err(native_error)?,
             cli,
-            installations: crate::secrets::broker::list_installations(&db).map_err(native_error)?,
+            installations,
             executors: crate::secrets::executor::list(&db).map_err(native_error)?,
             grants: crate::secrets::broker::grants_for_secret(&db, secret_id.as_deref()).map_err(native_error)?,
             available_programs: ["node", "gh"].into_iter().filter(|name| crate::secrets::executor::preset_available(name)).collect(),
+            confirm_with,
         })
     }).await
 }

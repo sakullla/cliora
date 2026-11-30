@@ -5,6 +5,7 @@
 //! opens the database or the credential store, so a helper without a running
 //! Cliora fails closed instead of reading a value on its own.
 use crate::secrets::ipc::{self, Operation, Response};
+use crate::adapters::Registry;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
@@ -23,6 +24,7 @@ const USAGE: &str = "\
   read --secret <uuid或引用> [--secret ...]    一次确认读取多个原值。工作台 CLI 可允许本次会话
 
 read 可加 --format values：成功时 stdout 为按凭据名索引的 JSON 对象，失败时返回非零状态。
+read --format values --confirm-with <适配器>：等待同一会话的秘密 MCP 确认身份，stderr 输出一次性确认标识。
 read 会把原值写入本次 stdout，原值可能进入模型上下文与 CLI 会话记录。";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,6 +34,7 @@ pub struct Invocation {
     pub secret_ids: Vec<String>,
     pub executor_id: Option<String>,
     pub values_only: bool,
+    pub confirm_with: Option<String>,
 }
 
 /// Validate every requested reference before opening an IPC connection.
@@ -44,12 +47,14 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     let mut executor_id: Option<String> = None;
     let mut operation: Option<String> = None;
     let mut values_only = false;
+    let mut confirm_with = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
         match arg.as_str() {
             "--installation" => installation = Some(take(&mut rest, "--installation")?),
             "--secret" => secret_ids.push(super::reference::argument_id(&take(&mut rest, "--secret")?)?),
             "--executor" => executor_id = Some(take(&mut rest, "--executor")?),
+            "--confirm-with" => confirm_with = Some(take(&mut rest, "--confirm-with")?),
             "--format" => {
                 if take(&mut rest, "--format")? != "values" {
                     return Err("--format 仅支持 values".into());
@@ -77,6 +82,9 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
     if values_only && operation != Operation::Read {
         return Err("只有 read 支持 --format values".into());
     }
+    if confirm_with.is_some() && !values_only {
+        return Err("--confirm-with 需要 read --format values".into());
+    }
     match operation {
         Operation::List if !secret_ids.is_empty() || executor_id.is_some() => {
             return Err("list 不接受 --secret 或 --executor".into())
@@ -88,7 +96,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
         Operation::Read if executor_id.is_some() => return Err("read 不接受 --executor".into()),
         _ => {}
     }
-    Ok(Invocation { installation, operation, secret_ids, executor_id, values_only })
+    Ok(Invocation { installation, operation, secret_ids, executor_id, values_only, confirm_with })
 }
 
 fn take<'a>(rest: &mut std::slice::Iter<'a, String>, flag: &str) -> Result<String, String> {
@@ -132,7 +140,12 @@ fn read_values(response: Response, requested: &[String]) -> Result<Value, String
 }
 
 fn execute(invocation: &Invocation) -> i32 {
-    let session = std::env::var(super::session::ENV).ok();
+    // A shared backend may have inherited the marker from an unrelated
+    // terminal. The broker can still identify a local macOS workbench by
+    // its peer process, or present a one-time approval.
+    let session = std::env::var(super::session::ENV).ok().filter(|_| {
+        !Registry::builtins().iter().any(|adapter| adapter.secret_shell_identity().is_some())
+    });
     let response = dispatch(invocation, session.as_deref())
         .unwrap_or_else(|message| Response::failure(ipc::CODE_OFFLINE, message));
     if invocation.values_only {
@@ -149,7 +162,15 @@ fn execute(invocation: &Invocation) -> i32 {
 
 fn dispatch(invocation: &Invocation, session: Option<&str>) -> Result<Response, String> {
     if invocation.operation == Operation::Read {
-        return ipc::read(&invocation.installation, &invocation.secret_ids, invocation.values_only || invocation.secret_ids.len() > 1, session);
+        if let Some(target) = &invocation.confirm_with {
+            let Some(thread) = Registry::builtins().get(target).and_then(|adapter| adapter.secret_shell_identity()) else {
+                return Ok(Response::failure(ipc::CODE_SESSION_ENDED, "无法确认当前工具会话身份"));
+            };
+            return ipc::read_with_mcp(&invocation.installation, &invocation.secret_ids, target, thread,
+                |id| eprintln!("cliora_handoff: {id}"));
+        }
+        let batch = invocation.values_only || invocation.secret_ids.len() > 1;
+        return ipc::read(&invocation.installation, &invocation.secret_ids, batch, session);
     }
     ipc::call(
         &invocation.installation,

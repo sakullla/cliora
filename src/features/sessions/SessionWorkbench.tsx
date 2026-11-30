@@ -3444,7 +3444,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // references for and no bracketed paste to wrap.
       const conversation = !!conversationOf(selected.id);
       const local = !conversation && !selected.remoteSessionId && !selected.projectId?.startsWith('remote:');
-      const outgoing = local ? await localSessionPrompt(text) : text;
+      const outgoing = local ? await localSessionPrompt(text, selected.toolId) : text;
       if (selectedIdRef.current !== selected.id || peekSessionIdRef.current) return;
       const input = !conversation && outgoing.includes('\n') && handles.current.get(selected.id)?.bracketedPaste
         ? `\x1b[200~${outgoing.replace(/\x1b/g, '')}\x1b[201~` : outgoing;
