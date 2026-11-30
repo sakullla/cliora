@@ -23,7 +23,7 @@ import {
   listboxPlacement, mentionOptions, removeReference, selectableRows, settingLabel, settingRows, settingTriggerLabel,
   typeaheadRow,
 } from '../../src/features/sessions/acp/composerModel.ts';
-import { ACP_WAITED_AFTER_MS, acpRunPhase, formatTokens, usageLevel, waitedSpan } from '../../src/features/sessions/acp/acpView.ts';
+import { ACP_WAITED_AFTER_MS, acpRunPhase, displayPath, formatTokens, usageLevel, waitedSpan } from '../../src/features/sessions/acp/acpView.ts';
 import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
 
 // 显示设置 (R16): one preference, two kinds of session. These cases fix the numbers the
@@ -1260,4 +1260,18 @@ test('a long wait reads in seconds and then in minutes, and a short one says not
   assert.deepEqual(waitedSpan(600_000), { minutes: 10, seconds: 0 });
   assert.equal(waitedSpan(Number.NaN), null);
   assert.equal(waitedSpan(Number.POSITIVE_INFINITY), null);
+});
+
+test('displayPath shortens a path inside the session directory and keeps any other whole', () => {
+  // Windows: the root compares without case, and the relative tail reads with `/`.
+  assert.equal(displayPath('C:\\Projects\\cliora', 'C:\\Projects\\Cliora\\src\\a.css'), 'src/a.css');
+  assert.equal(displayPath('/home/me/app', '/home/me/app/src/main.ts'), 'src/main.ts');
+  assert.equal(displayPath('/home/me/app', 'file:///home/me/app/docs/a.md'), 'docs/a.md');
+  // Outside, already relative, the directory itself, climbing out, or no directory: unchanged.
+  assert.equal(displayPath('C:\\Projects\\cliora', 'D:\\shared\\tokens.css'), 'D:\\shared\\tokens.css');
+  assert.equal(displayPath('/home/me/app', 'src/a.ts'), 'src/a.ts');
+  assert.equal(displayPath('/home/me/app', '/home/me/app'), '/home/me/app');
+  assert.equal(displayPath('/home/me/app', '/home/me/app/../other/x.ts'), '/home/me/app/../other/x.ts');
+  assert.equal(displayPath('', '/home/me/app/a.ts'), '/home/me/app/a.ts');
+  assert.equal(displayPath(null, '/home/me/app/a.ts'), '/home/me/app/a.ts');
 });

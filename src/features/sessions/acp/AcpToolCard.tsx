@@ -68,7 +68,8 @@ export const AcpToolCard = memo(function AcpToolCard({
   const answerable = !!request && acpCardAnswerable(snapshot, request.requestId);
   const open = override ?? (call.status !== 'completed' || answerable);
   const title = call.title || call.callId;
-  const summary = toolSummaryOf(call);
+  const summary = toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory);
+  const fullSummary = toolSummaryOf(call);
   const arriving = acpInputStreaming(call);
   // The capability list is the object's own: a report that no longer lists
   // `cancel` takes the action away, and a settled call offers nothing to stop.
@@ -90,7 +91,7 @@ export const AcpToolCard = memo(function AcpToolCard({
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <span className={styles.toolKind} title={t(view.key)}><Icon name={view.icon} size={13} /><span className={styles.srOnly}>{t(view.key)}</span></span>
         <strong className={styles.toolTitle}>{renderRuns(title, searchQuery, searchCase)}</strong>
-        {!open && summary && <span className={styles.toolSummary}>{renderRuns(summary, searchQuery, searchCase)}</span>}
+        {!open && summary && <span className={styles.toolSummary} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
         {/* The write parameter is still arriving: say how much has, instead of drawing
             the half-written JSON over and over (R24). */}
         {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}

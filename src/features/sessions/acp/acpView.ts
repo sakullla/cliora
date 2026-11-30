@@ -229,6 +229,21 @@ function decodeFileUrl(value: string): string | null {
   } catch { return null; }
 }
 
+/** A path as the reader needs it on a one-line summary: relative to the session
+ *  directory (with `/` separators) when it lies inside, unchanged otherwise. The
+ *  full path stays in the opened details and in the hover text. */
+export function displayPath(directory: string | null | undefined, path: string): string {
+  if (!directory || !path) return path;
+  const value = path.startsWith('file://') ? decodeFileUrl(path) : path;
+  if (value === null) return path;
+  const absolute = /^[\\/]/.test(value) || /^[a-z]:/i.test(value);
+  if (!absolute || !insideDirectory(directory, value)) return path;
+  const root = segments(directory.replace(/^[\\/]+(?=[a-z]:)/i, ''));
+  const target = segments(value.replace(/^[\\/]+(?=[a-z]:)/i, ''));
+  if (!root || !target || target.length <= root.length) return path;
+  return target.slice(root.length).join('/');
+}
+
 /** `path:line` as the host's path opener reads it. */
 export function locationTarget(path: string, line: number | null): string {
   return line != null ? `${path}:${line}` : path;

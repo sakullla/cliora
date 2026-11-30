@@ -4,7 +4,7 @@ import { Icon } from '../../../components/Icon';
 import { diffLines, diffRows, splitLines, type DiffOp, type DiffPiece } from '../../../lib/textDiff';
 import { AcpCopyButton } from './AcpCopyButton';
 import { splitMatchRuns } from './acpSearch';
-import { insideDirectory, visibleControls } from './acpView';
+import { displayPath, insideDirectory, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 /** Line budget for an exact line diff; beyond it only the totals are shown. */
@@ -162,6 +162,19 @@ export function AcpDiff({
   const hidden = diff.rows.length - shown.length;
   const heading = label ?? (oldText == null ? t('sessions.acpDiffNew', { path }) : t('sessions.acpDiffEdit', { path }));
   const canOpenPath = !!onOpenPath && !!directory && insideDirectory(directory, path);
+  // The heading reads in words with only the path in mono; a path inside the session
+  // directory is shown relative to it (the hover text keeps it whole). While finding,
+  // the whole path stays so every hit the count includes is visible.
+  const pathAt = heading.lastIndexOf(path);
+  const shownPath = searchQuery.trim() ? path : displayPath(directory, path);
+  const headingSuffix = pathAt < 0 ? '' : heading.slice(pathAt + path.length);
+  const headingView = !path || pathAt < 0
+    ? renderHighlighted(heading, searchQuery, searchCase)
+    : <>
+      {pathAt > 0 && renderHighlighted(heading.slice(0, pathAt), searchQuery, searchCase)}
+      <span className={styles.diffPathName}>{renderHighlighted(shownPath, searchQuery, searchCase)}</span>
+      {headingSuffix && renderHighlighted(headingSuffix, searchQuery, searchCase)}
+    </>;
 
   return <div className={styles.diff} data-content="diff" data-open={expanded || undefined}>
     <div className={styles.diffHead}>
@@ -175,7 +188,7 @@ export function AcpDiff({
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <Icon name="file" size={12} className={styles.diffGlyph} />
         <span className={styles.diffPath} title={path}>
-          {renderHighlighted(heading, searchQuery, searchCase)}
+          {headingView}
         </span>
       </button>
       <span className={styles.diffHeadTools}>

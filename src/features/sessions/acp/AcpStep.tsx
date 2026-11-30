@@ -204,7 +204,9 @@ export const AcpStep = memo(function AcpStep({
   const status: StepStatus = ended && (call.status === 'pending' || call.status === 'in_progress') ? 'interrupted' : call.status;
   const open = override ?? status === 'failed';
   const title = call.title || call.callId;
-  const summary = stepSummaryShown(call, toolSummaryOf(call));
+  // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
+  const summary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
+  const fullSummary = toolSummaryOf(call);
   const arriving = acpInputStreaming(call);
   // The object's own capability list decides: a report without `cancel` removes
   // the action, and a settled step offers nothing to stop.
@@ -227,7 +229,7 @@ export const AcpStep = memo(function AcpStep({
     <button type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} title={title} onClick={() => setOverride(!open)}>
       <span className={styles.stepIcon} role="img" aria-label={t(view.key)}><Icon name={view.icon} size={12} /></span>
       <span ref={titleRef} className={styles.stepTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
-      {!open && summary && <span className={styles.stepSummary}>{renderRuns(summary, searchQuery, searchCase)}</span>}
+      {!open && summary && <span className={styles.stepSummary} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
       {/* The write parameter is still arriving: say how much has (R24). */}
       {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
     </button>

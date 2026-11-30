@@ -389,6 +389,38 @@ test('a step shows its structured result first, names a path once and keeps the 
   await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe(raw);
 });
 
+test('a path inside the session directory reads relative on the step, the link and the diff; the whole path stays in reach', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', directory: 'C:\\work', timeline: [
+    userMessage('u1', '看一下样式'),
+    toolItem('r1', { title: 'read_file', toolKind: 'read', status: 'completed', locations: [{ path: 'C:\\work\\src\\a.css', line: 86 }] }),
+    toolItem('r2', { title: 'read_shared', toolKind: 'read', status: 'completed', locations: [{ path: 'D:\\shared\\tokens.css', line: null }] }),
+    toolItem('e1', { title: 'edit_file', toolKind: 'edit', status: 'in_progress', content: [{ type: 'diff', path: 'C:\\work\\src\\b.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const read = panel.locator('[data-item-id="tool:r1"]');
+  // The folded line names the place relative to the session; the hover text keeps it whole.
+  const summary = read.getByText('src/a.css:86', { exact: true });
+  await expect(summary).toBeVisible();
+  await expect(summary).toHaveAttribute('title', 'C:\\work\\src\\a.css:86');
+  // A place outside the session directory is never shortened.
+  await expect(panel.locator('[data-item-id="tool:r2"]')).toContainText('D:\\shared\\tokens.css');
+
+  // Opened, the link reads relative too, while opening it still targets the whole path.
+  await read.getByRole('button', { name: /read_file/ }).click();
+  const link = read.getByRole('list', { name: '涉及的位置' }).getByRole('button');
+  await expect(link).toHaveText('src/a.css:86');
+  await expect(link).toHaveAttribute('title', /C:\\work\\src\\a\.css:86/);
+
+  // The diff heading says the change in words and sets only the path in mono.
+  const edit = panel.locator('[data-item-id="tool:e1"]');
+  if (await edit.locator('[data-content="diff"]').count() === 0) await edit.getByRole('button', { name: /edit_file/ }).click();
+  const heading = edit.locator('[data-content="diff"]').getByRole('button', { expanded: true }).first();
+  await expect(heading).toContainText('修改 src/b.css');
+  await expect(heading.locator('[class*="diffPathName"]')).toHaveText('src/b.css');
+  await expect(heading.locator('[class*="diffPath"][title]')).toHaveAttribute('title', 'C:\\work\\src\\b.css');
+});
+
 test('a step says how long it ran, counting while it runs and keeping the number once it ends', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [
     userMessage('u1', '跑测试'),

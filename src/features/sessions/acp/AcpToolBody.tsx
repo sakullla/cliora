@@ -8,7 +8,7 @@ import { AcpDiff } from './AcpDiff';
 import { AcpToolImages } from './AcpImagePreview';
 import { AcpTerminalOutput } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
-import { insideDirectory, locationTarget, visibleControls } from './acpView';
+import { displayPath, insideDirectory, locationTarget, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 /** Text longer than this starts folded to a few lines, with "show all". */
@@ -106,12 +106,14 @@ function FoldedText({ text, truncated, label, searchQuery = '', searchCase = fal
   </div>;
 }
 
-/** What a folded call still shows on its one line: the first place it touched. */
-export function toolSummaryOf(call: AcpToolCall): string {
+/** What a folded call still shows on its one line: the first place it touched,
+ *  relative to the session directory when it lies inside (the opened body keeps the
+ *  whole path). */
+export function toolSummaryOf(call: AcpToolCall, directory?: string | null): string {
   const location = call.locations[0];
-  if (location) return locationTarget(location.path, location.line);
+  if (location) return locationTarget(displayPath(directory, location.path), location.line);
   const diff = call.content.find((content) => content.type === 'diff');
-  return diff && diff.type === 'diff' ? diff.path : '';
+  return diff && diff.type === 'diff' ? displayPath(directory, diff.path) : '';
 }
 
 /**
@@ -234,12 +236,15 @@ export function AcpToolBody({
       {locations.map((location, index) => {
         const target = locationTarget(location.path, location.line);
         const inside = !!onOpenPath && insideDirectory(snapshot.directory, location.path);
+        // The link reads relative to the session directory; its hover text and the
+        // opener keep the whole path. While finding, the whole path shows every hit.
+        const shown = searchQuery.trim() ? target : locationTarget(displayPath(snapshot.directory, location.path), location.line);
         return <li key={index}>
           {inside
             ? <button type="button" className={styles.locationLink} title={t('sessions.acpLocationOpen', { path: target })} onClick={() => {
               setOpenError('');
               void onOpenPath?.(target).catch((value) => setOpenError(String((value as { message?: string })?.message ?? value)));
-            }}><Icon name="file" size={12} /><span className={styles.locationPath}>{renderRuns(target, searchQuery, searchCase)}</span></button>
+            }}><Icon name="file" size={12} /><span className={styles.locationPath}>{renderRuns(shown, searchQuery, searchCase)}</span></button>
             : <span className={styles.locationText} title={t('sessions.acpLocationOutside')} data-outside="">{renderRuns(target, searchQuery, searchCase)}</span>}
         </li>;
       })}

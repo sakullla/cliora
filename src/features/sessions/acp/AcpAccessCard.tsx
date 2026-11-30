@@ -3,7 +3,7 @@ import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpAccess } from '../../../types/acp';
 import { AcpDiff } from './AcpDiff';
 import { splitMatchRuns } from './acpSearch';
-import { accessAutomatic, accessDecisionKey, accessKindKey, accessTitleKey, visibleControls } from './acpView';
+import { accessAutomatic, accessDecisionKey, accessKindKey, accessTitleKey, displayPath, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 export type AccessAnswer = 'once' | 'session' | 'deny';
@@ -113,7 +113,7 @@ export function AcpAccessCard({
       <Icon name={decisionIcon(access)} size={12} />
       <span className={styles.accessDecision}>{t(accessDecisionKey(access.decision))}</span>
       <span className={styles.accessKind}>{kind}</span>
-      <code className={styles.accessPath} title={access.path}>{renderRuns(access.path, searchQuery, searchCase)}</code>
+      <code className={styles.accessPath} title={access.path}>{renderRuns(searchQuery.trim() ? access.path : displayPath(directory, access.path), searchQuery, searchCase)}</code>
     </div>
     {access.detail && <code className={styles.accessDetail}>{renderRuns(access.detail, searchQuery, searchCase)}</code>}
     {wrote && access.diff && <AcpDiff

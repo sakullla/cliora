@@ -18,20 +18,20 @@
   display: flex; flex-direction: column; min-width: 0;
   border: 1px solid var(--term-frame); border-radius: var(--radius-xl);
   background: var(--term-raise);
-  box-shadow: 0 2px 4px color-mix(in srgb, var(--term-shadow) 35%, transparent), 0 12px 30px -18px var(--term-shadow);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 40%, transparent), 0 10px 28px -20px var(--term-shadow);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-.composerCard:hover { border-color: color-mix(in srgb, var(--term-accent) 32%, var(--term-frame)); }
+.composerCard:hover { border-color: color-mix(in srgb, var(--term-fg) 18%, var(--term-frame)); }
 .composerCard:focus-within {
-  border-color: color-mix(in srgb, var(--term-accent) 68%, var(--term-frame));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 12%, transparent), 0 12px 30px -18px var(--term-shadow);
+  border-color: color-mix(in srgb, var(--term-accent) 55%, var(--term-frame));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 10%, transparent), 0 10px 28px -20px var(--term-shadow);
 }
 .composer[data-drag] .composerCard { border-color: var(--term-accent); border-style: dashed; }
 
 .input,
 .input:focus {
   display: block; width: 100%; min-height: 0; resize: none;
-  padding: var(--space-2_5) var(--space-3_5) var(--space-1_5);
+  padding: var(--space-3) var(--space-4) var(--space-1);
   border: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: transparent; color: var(--term-fg); caret-color: var(--term-accent);
   /* The draft reads at the same base size as the reply it answers (R16). */
@@ -48,14 +48,14 @@
   position: relative;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   gap: var(--space-1) var(--space-2); min-width: 0;
-  padding: var(--space-1) var(--space-2_5) var(--space-1_5);
+  padding: var(--space-1) var(--space-2) var(--space-2) var(--space-2_5);
 }
 .tools { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1); min-width: 0; }
 .actionsRight { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-2); margin-left: auto; min-width: 0; }
 .primary { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }
 /* Stop and Send are the same size and the same target: the stop action is a word,
    never only a small square (R20). */
-.primary .button { min-height: 30px; padding: 0 var(--space-3); border-radius: var(--radius-pill); }
+.primary .button { min-height: 30px; padding: 0 var(--space-3) 0 var(--space-2_5); border-radius: var(--radius-pill); }
 /* An empty draft: the send button rests as a clean neutral pill instead of a washed-out
    accent, so "nothing to send yet" reads at a glance. */
 .primary .button[data-variant='primary']:disabled { border-color: var(--term-line); background: var(--term-well); color: var(--term-text-3); opacity: 1; }
@@ -373,24 +373,23 @@
 .settingSelect option, .settingSelect optgroup, .fieldInput option { background: var(--term-float); color: var(--term-fg); }
 .settingSelect:disabled { opacity: .55; cursor: not-allowed; }
 
-/* Login panel, in place of the input: calm locked-state card treatment (R4). */
+/* Login panel, in place of the input: the composer's own shape with a faint lock tint (R4). */
 .auth {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2_5);
   width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
   padding: var(--space-3_5) var(--space-4);
-  border: 1px solid color-mix(in srgb, var(--term-warning) 30%, var(--term-frame));
-  border-left-width: 3px; border-left-color: var(--term-warning); border-radius: var(--radius-lg);
+  border: 1px solid color-mix(in srgb, var(--term-warning) 30%, var(--term-line)); border-radius: var(--radius-xl);
   background: color-mix(in srgb, var(--term-warning) 4%, var(--term-raise)); color: var(--term-fg);
-  box-shadow: 0 2px 10px -6px var(--term-shadow);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 40%, transparent), 0 10px 28px -20px var(--term-shadow);
 }
 .authHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .authTitle { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--fs-control); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
-.authTitle > svg { flex: none; color: var(--term-warning); }
+.authTitle > svg { flex: none; box-sizing: content-box; padding: var(--space-1); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-warning) 14%, transparent); color: var(--term-warning); }
 .authTag {
   flex: none; padding: var(--space-0_5) var(--space-2);
-  border: 1px solid color-mix(in srgb, var(--term-warning) 32%, var(--term-line));
-  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-warning) 10%, var(--term-bg));
-  color: var(--term-warning); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.3;
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-warning) 10%, transparent);
+  color: var(--term-warning); font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.3;
 }
 .authHint { margin: 0; color: var(--term-text-2); font-size: var(--fs-micro); line-height: 1.55; overflow-wrap: anywhere; }
 .authMethods { display: flex; flex-direction: column; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
@@ -403,23 +402,23 @@
 .endedBar {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
   width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
-  padding: var(--space-3) var(--space-3_5);
+  padding: var(--space-3) var(--space-3) var(--space-3) var(--space-3_5);
   border: 1px solid var(--term-frame); border-radius: var(--radius-xl);
   background: var(--term-raise); color: var(--term-text-2);
-  box-shadow: 0 2px 10px -6px var(--term-shadow);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 40%, transparent), 0 10px 28px -20px var(--term-shadow);
 }
 .endedBar[data-failed] {
-  border-color: color-mix(in srgb, var(--term-danger) 32%, var(--term-frame));
-  background: color-mix(in srgb, var(--term-danger) 5%, var(--term-raise));
+  border-color: color-mix(in srgb, var(--term-danger) 28%, var(--term-line));
+  background: color-mix(in srgb, var(--term-danger) 3%, var(--term-raise));
 }
 .endedBar[data-disconnected] {
-  border-color: color-mix(in srgb, var(--term-warning) 32%, var(--term-frame));
-  background: color-mix(in srgb, var(--term-warning) 5%, var(--term-raise));
+  border-color: color-mix(in srgb, var(--term-warning) 28%, var(--term-line));
+  background: color-mix(in srgb, var(--term-warning) 3%, var(--term-raise));
 }
 .endedMain { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
 .endedGlyph {
   display: inline-grid; flex: none; place-items: center;
-  width: 34px; height: 34px; border-radius: var(--radius);
+  width: 30px; height: 30px; border-radius: var(--radius-pill);
   background: var(--term-well); color: var(--term-text-3);
 }
 .endedBar[data-failed] .endedGlyph { background: color-mix(in srgb, var(--term-danger) 14%, transparent); color: var(--term-danger); }
