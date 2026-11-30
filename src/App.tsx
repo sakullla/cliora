@@ -45,7 +45,7 @@ const WorktreeSettings = lazy(() => import('./features/settings/WorktreeSettings
 const ToolWorkspacePage = lazy(() => import('./features/tools/ToolWorkspace').then((module) => ({ default: module.ToolWorkspacePage })));
 import type { WorkspaceOpenIntent } from './features/tools/ToolWorkspace';
 import type { LibraryMcpSpotlight } from './features/library/LibraryPage';
-import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from './features/sessions/workbenchLaunch';
+import { failedInWorkbench, historyConversationRequest, workbenchSessionId, type WorkbenchFailure } from './features/sessions/workbenchLaunch';
 import sessionStyles from './features/sessions/SessionWorkbench.module.css';
 import { applyStoredLanguage, readStoredLanguage } from './i18n';
 import { acp, native, nativeAvailable } from './lib/native';
@@ -61,7 +61,7 @@ import type { HistorySession } from './types/history';
 import type { Project, TrayRepairTarget, TwiglaneFeedbackPreview, TwiglaneReviewSignal, WorkbenchSession } from './types/launch';
 import { preferredLaunchMode } from './types/launch';
 import type { LibraryTitle, LibraryKind } from './types/library';
-import { preferredYoloAvailable, type AdapterCatalog } from './types/native';
+import { launchYoloSupport, preferredYoloAvailable, type AdapterCatalog } from './types/native';
 import type { RemoteTarget } from './types/remote';
 
 type Page = 'home' | 'sessions' | 'connections' | 'library' | 'records';
@@ -832,20 +832,28 @@ export default function App() {
   }
 
   /** Resume an indexed conversation; the palette and the home recents share this flow. */
-  async function resumePaletteSession(id: string, knownToolId?: string): Promise<'workbench' | 'terminal' | 'failed'> {
+  async function resumePaletteSession(id: string, known?: HistorySession): Promise<'workbench' | 'terminal' | 'failed'> {
     // Like 恢复指定会话, a resume follows the CLI default mode when that CLI has one.
-    const resumeToolId = knownToolId ?? paletteSessions.find((item) => item.id === id)?.toolId;
+    const session = known ?? paletteSessions.find((item) => item.id === id);
+    const knownToolId = session?.toolId;
+    const descriptor = (catalog?.registered ?? []).find((item) => item.id === knownToolId);
     const settings = await native.getLaunchSettings().catch(() => null);
-    // A resume is a terminal launch even when conversations are preferred.
-    const mode = preferredLaunchMode(settings, 'cli', preferredYoloAvailable((catalog?.registered ?? []).find((item) => item.id === resumeToolId), settings, { resume: true }));
+    // With conversations preferred, a session the CLI's ACP entry can load continues as a
+    // conversation; anything else is the terminal resume it always was.
+    const conversationMode = preferredLaunchMode(settings, 'cli', launchYoloSupport(descriptor, 'acp').available);
+    const request = session ? historyConversationRequest(descriptor, settings, session, conversationMode) : null;
+    const mode = request ? conversationMode : preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { resume: true }));
     try {
-      const result = await native.resumeHistorySession(id, mode);
+      const result = request ? await native.launchCli(request) : await native.resumeHistorySession(id, mode);
       const opened = workbenchSessionId(result);
       if (opened) { openWorkbenchSession(opened); return 'workbench'; }
       return 'terminal';
     } catch (value) {
-      const toolId = knownToolId ?? paletteSessions.find((item) => item.id === id)?.toolId;
-      const desktop = (catalog?.registered ?? []).find((item) => item.id === toolId)?.launchForm === 'desktop';
+      if (request) {
+        openWorkbenchFailure({ detail: formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')), retry: { kind: 'launch', request } });
+        return 'failed';
+      }
+      const desktop = descriptor?.launchForm === 'desktop';
       if (await failedInWorkbench(desktop)) {
         openWorkbenchFailure({ detail: formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')), retry: { kind: 'resume', id, mode } });
         return 'failed';
@@ -1248,7 +1256,7 @@ export default function App() {
           onClose={closeOnboarding}
         />}
         {page === 'home' && <div className="home-band">
-          {nativeAvailable ? <ProjectLauncher incomingManifest={incomingManifest} onManifestConsumed={consumeIncomingManifest} tools={visibleDescriptors} projectQuery={projectQueries[remoteIdentity] ?? ''} onQueryChange={query => setProjectQueries(old => ({ ...old, [remoteIdentity]: query }))} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} repair={trayRepair?.page === 'home' ? trayRepair : null} spotlight={page === 'home' && spotlight?.target === 'project' ? spotlight : null} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /> : <section className="home-secondary"><div className="section-heading"><h2>{t('home.projects.title')}</h2></div><div className="subtle-panel"><span className="empty-symbol" aria-hidden="true"><Icon name="folder" size={20} /></span><strong>{t('home.projects.panelTitle')}</strong><p>{t('home.projects.panelDetail')}</p></div></section>}          {nativeAvailable && remoteTargetId === 'local' && <RecentSessions tools={visibleDescriptors} active={page === 'home'} onResume={(session) => resumePaletteSession(session.id, session.toolId)} onOpenSession={(session) => { setRecordsTabIntent({ tab: 'sessions', sessionId: session.id, token: Date.now() }); void go('records'); }} onOpenRecords={() => { void go('records'); }} />}
+          {nativeAvailable ? <ProjectLauncher incomingManifest={incomingManifest} onManifestConsumed={consumeIncomingManifest} tools={visibleDescriptors} projectQuery={projectQueries[remoteIdentity] ?? ''} onQueryChange={query => setProjectQueries(old => ({ ...old, [remoteIdentity]: query }))} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} repair={trayRepair?.page === 'home' ? trayRepair : null} spotlight={page === 'home' && spotlight?.target === 'project' ? spotlight : null} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /> : <section className="home-secondary"><div className="section-heading"><h2>{t('home.projects.title')}</h2></div><div className="subtle-panel"><span className="empty-symbol" aria-hidden="true"><Icon name="folder" size={20} /></span><strong>{t('home.projects.panelTitle')}</strong><p>{t('home.projects.panelDetail')}</p></div></section>}          {nativeAvailable && remoteTargetId === 'local' && <RecentSessions tools={visibleDescriptors} active={page === 'home'} onResume={(session) => resumePaletteSession(session.id, session)} onOpenSession={(session) => { setRecordsTabIntent({ tab: 'sessions', sessionId: session.id, token: Date.now() }); void go('records'); }} onOpenRecords={() => { void go('records'); }} />}
           <section className="home-tools" data-home-section="tools">
             <div className="section-heading"><h2 id="home-tools-title">{t('home.managed.title')}<Badge className="heading-count" aria-hidden="true">{visible.length}</Badge></h2><Button variant="ghost" size="sm" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('home.managed.adjust')} <span aria-hidden="true">→</span></Button></div>
             <p className="home-section-hint">{t('home.managed.hint')}</p>

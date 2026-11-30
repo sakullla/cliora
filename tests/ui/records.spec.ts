@@ -1503,6 +1503,50 @@ test('the resume button names the terminal chosen in settings', async ({ page })
   await expect(page.getByRole('button', { name: '在工作台继续' })).toHaveCount(0);
 });
 
+test('with conversations preferred, a session the ACP entry can load continues as a conversation; the terminal stays one choice away', async ({ page }) => {
+  await page.addInitScript(() => {
+    const session = { id: 'record-a', toolId: 'codex', nativeId: 'thread-1111', title: 'Review change', cwd: 'C:/project', model: 'gpt', projectId: null, startedAt: 1, updatedAt: 1, favorite: false, partial: false, stale: false, messageCount: 1, usageCount: 0 };
+    const calls: { command: string; args: unknown }[] = [];
+    const acp = { state: 'supported', evidence: 'interactive', reason: '', entry: { executable: 'codex-acp', args: [], origin: 'adapter', environment: { inherit: true }, versionRangeReason: '', capabilities: { session: true, authorization: true, cancel: true, resume: true }, rejectsSystemProgram: false, yolo: { kind: 'client' } } };
+    Object.assign(window, {
+      isTauri: true, __acpResume: calls,
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 1,
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'launch_cli' || command === 'resume_history_session') { calls.push({ command, args }); return { toolId: 'codex', projectId: null, mode: 'normal', terminal: 'power_shell', status: 'terminal_requested' }; }
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light' }, tools: [{ id: 'codex', name: 'Codex' }] };
+          if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', launchForm: 'terminal', yoloAvailable: true, acp, history: { state: 'available', reason: '' } }], managedIds: ['codex'], preservedUnknown: [] };
+          if (command === 'list_projects') return [];
+          if (command === 'refresh_history') return [];
+          if (command === 'list_history_prices') return [];
+          if (command === 'list_history_sessions') return [session];
+          if (command === 'get_history_session') return { session, messages: [{ id: 'm1', role: 'user', text: 'Review change', timestamp: 1 }], usage: [], resumeReason: null };
+          if (command === 'copy_history_resume_command') return 'codex resume thread-1111';
+          if (command === 'get_history_scan_progress') return { running: false, toolId: '', completedSources: 0, totalSources: 0 };
+          if (command === 'get_launch_settings') return { selected: 'power_shell', terminals: [{ id: 'power_shell', label: 'PowerShell', available: true }], cliMode: 'normal', projectMode: 'normal', interaction: 'acp' };
+          if (command === 'get_tray_status') return { available: false, error: null };
+          if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+          return null;
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
+  // The external terminal setting does not matter: a conversation always opens in the workbench.
+  const resume = page.getByRole('button', { name: '以 ACP 对话继续' });
+  await expect(resume).toBeVisible();
+  await resume.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpResume.map((call: any) => call.command))).toEqual(['launch_cli']);
+  const request = (await page.evaluate(() => (window as any).__acpResume[0].args.request)) as Record<string, unknown>;
+  expect(request).toMatchObject({ toolId: 'codex', interaction: 'acp', resumeNativeId: 'thread-1111', directory: 'C:/project', sessionId: null, worktreeIntent: 'given', mode: 'normal' });
+
+  // The terminal resume is still there, in the session options.
+  await page.getByText('会话选项').click();
+  await page.getByRole('button', { name: '改用终端继续' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpResume.map((call: any) => call.command))).toEqual(['launch_cli', 'resume_history_session']);
+});
+
 test('an OMP session keeps its native --resume command and shows only local usage', async ({ page }) => {
   const nativeId = '0190f4a2-0000-7000-8000-000000000001';
   await page.addInitScript(({ id }) => {

@@ -1,5 +1,7 @@
 import { native, nativeAvailable } from '../../lib/native';
+import type { HistorySession } from '../../types/history';
 import type { LaunchMode, LaunchRequest, LaunchResult } from '../../types/launch';
+import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 
 export type WorkbenchRetry =
   | { kind: 'launch'; request: LaunchRequest }
@@ -17,6 +19,41 @@ export function workbenchSessionId(result: LaunchResult): string | null {
 /** A conversation is not a PTY session: it publishes its own snapshot. */
 export function isAcpLaunch(result: LaunchResult): boolean {
   return result.status === 'acp_started' || result.interaction === 'acp';
+}
+
+/**
+ * The ACP conversation request that continues an indexed history session, when the
+ * stored interaction preference is a conversation and the adapter's own ACP entry
+ * declares it can load a previous native session. Otherwise null: the resume stays
+ * the terminal launch it always was. A YOLO resume the ACP entry cannot express also
+ * stays a terminal instead of silently dropping YOLO.
+ */
+export function historyConversationRequest(
+  descriptor: AdapterDescriptor | null | undefined,
+  settings: { interaction?: 'terminal' | 'acp'; interactionError?: string | null } | null | undefined,
+  session: Pick<HistorySession, 'toolId' | 'nativeId' | 'cwd' | 'projectId'>,
+  mode: LaunchMode,
+): LaunchRequest | null {
+  if (!descriptor || descriptor.launchForm === 'desktop') return null;
+  if (settings?.interaction !== 'acp' || settings.interactionError) return null;
+  const acp = descriptor.acp;
+  if (!acp || acp.state === 'unsupported' || !acp.entry?.capabilities.resume) return null;
+  const nativeId = session.nativeId?.trim();
+  const directory = session.cwd?.trim();
+  if (!nativeId || !directory) return null;
+  if (mode === 'yolo' && !launchYoloSupport(descriptor, 'acp').available) return null;
+  return {
+    toolId: session.toolId,
+    projectId: session.projectId,
+    sessionId: null,
+    mode,
+    directory,
+    worktreeIntent: 'given',
+    initialPrompt: null,
+    resumeLatest: false,
+    interaction: 'acp',
+    resumeNativeId: nativeId,
+  };
 }
 
 /** Desktop launches never become workbench sessions. */

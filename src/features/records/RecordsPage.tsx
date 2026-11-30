@@ -20,7 +20,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
-import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
+import { failedInWorkbench, historyConversationRequest, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { UsageDashboard, type UsageNotify } from './UsageDashboard';
 import { SessionReader } from './SessionReader';
 import { childTitle, childTrail } from './SessionAssociation';
@@ -179,10 +179,13 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const [resumeTarget, setResumeTarget] = useState<'workbench' | 'external'>('external');
   // Resuming starts from the CLI default mode, like 恢复指定会话 on the home page.
   const [defaultMode, setDefaultMode] = useState<'normal' | 'yolo'>('normal');
+  // The stored interaction: with conversations preferred, a resume the CLI's ACP entry can
+  // load continues as a conversation instead of a terminal.
+  const [interactionPreference, setInteractionPreference] = useState<{ interaction?: 'terminal' | 'acp'; interactionError?: string | null } | null>(null);
   useEffect(() => {
     if (!active || !nativeAvailable || remoteTargetId !== 'local') return;
     let live = true;
-    const apply = (settings: { selected: string; cliMode?: 'normal' | 'yolo' }) => { if (live) { setResumeTarget(settings.selected === 'workbench' ? 'workbench' : 'external'); setDefaultMode(settings.cliMode === 'yolo' ? 'yolo' : 'normal'); } };
+    const apply = (settings: { selected: string; cliMode?: 'normal' | 'yolo'; interaction?: 'terminal' | 'acp'; interactionError?: string | null }) => { if (live) { setResumeTarget(settings.selected === 'workbench' ? 'workbench' : 'external'); setDefaultMode(settings.cliMode === 'yolo' ? 'yolo' : 'normal'); setInteractionPreference({ interaction: settings.interaction, interactionError: settings.interactionError ?? null }); } };
     void localNative.getLaunchSettings().then(apply).catch(() => {});
     const off = onLaunchSettingsChange(apply);
     return () => { live = false; off(); };
@@ -471,7 +474,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     selected.session.cwd, selected.resumeReason, mode, yolo]) : '';
   const readyCommand = resumeCommand?.key === resumeKey ? resumeCommand.text : '';
   // Desktop-form CLIs never open in the workbench, matching failedInWorkbench().
-  const resumeInWorkbench = resumeTarget === 'workbench' && !!selected && tools.find((item) => item.id === selected.session.toolId)?.launchForm !== 'desktop';
+  const selectedDescriptor = selected ? tools.find((item) => item.id === selected.session.toolId) : undefined;
+  const conversationRequest = selected && remoteTargetId === 'local' && !selected.resumeReason ? historyConversationRequest(selectedDescriptor, interactionPreference, selected.session, mode) : null;
+  const resumeAsConversation = !!conversationRequest;
+  const resumeInWorkbench = resumeAsConversation || (resumeTarget === 'workbench' && !!selected && selectedDescriptor?.launchForm !== 'desktop');
   const shownResumeError = resumeError?.key === resumeKey ? resumeError.text : selected?.resumeReason ?? '';
   const selectedSessionId = selected?.session.id;
   // Another session (or a changed default) starts from the default; returning to the same one keeps the user's pick.
@@ -611,17 +617,22 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     catch { setCopyFlash(0); if (commandRef.current) commandRef.current.open = true; showError(t('records.page.copyFailed')); }
   }
 
-  async function resume() {
+  async function resume(interaction: 'preferred' | 'terminal' = 'preferred') {
     if (!selected || !readyCommand) return;
     setBusy(true); toasts.clear();
+    const request = interaction === 'preferred' ? conversationRequest : null;
     try {
-      const result = await native.resumeHistorySession(selected.session.id, mode);
+      const result = request ? await native.launchCli(request) : await native.resumeHistorySession(selected.session.id, mode);
       const opened = workbenchSessionId(result);
       if (opened) { onWorkbenchSession?.(opened); return; }
       showNotice(t('records.page.resumeRequested'));
     }
     catch (value) {
       const desktop = tools.find((item) => item.id === selected.session.toolId)?.launchForm === 'desktop';
+      if (request && onWorkbenchFailure) {
+        onWorkbenchFailure({ detail: formatFailure(value, t('records.page.operationFailed'), t('records.page.resumeConversationNext')), retry: { kind: 'launch', request } });
+        return;
+      }
       if (await failedInWorkbench(desktop)) {
         onWorkbenchFailure?.({ detail: formatFailure(value, t('records.page.operationFailed'), recordNext()), retry: { kind: 'resume', id: selected.session.id, mode } });
         return;
@@ -857,9 +868,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         {!openedChild && !listError && activeFilters.length > 0 && <p className={styles.detailScope}><Icon name="sliders" size={14} /><span>{t('records.page.readerScope', { count: sessions.length, total: Math.max(unfilteredTotal, sessions.length) })}</span><button type="button" onClick={clearAllFilters}>{t('records.page.clearAll')}</button></p>}
         {!openedChild && (selected.session.partial || selected.session.stale) && <p className={styles.caveat}>{t('records.page.partialCaveat')}</p>}
         {openedChild ? <div className={styles.resume}><button type="button" onClick={() => setChildPath((path) => path.slice(0, -1))}>{t('records.association.back')}</button></div> : remoteTargetId !== 'local' ? (selected.session.cwd ? <p className={styles.fullPath}>{displayPath(selected.session.cwd)}</p> : null) : <div className={styles.resume}>
-          {readyCommand && <Button variant="primary" size="sm" icon={<Icon name={resumeInWorkbench ? 'terminal' : 'tool'} size={14} />} disabled={busy} onClick={() => void resume()}>{busy ? t(resumeInWorkbench ? 'records.page.resumingWorkbench' : 'records.page.resuming') : t(resumeInWorkbench ? 'records.page.resumeWorkbench' : 'records.page.resume')}{mode === 'yolo' && ' · YOLO'}</Button>}
+          {readyCommand && <Button variant="primary" size="sm" data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} icon={<Icon name={resumeAsConversation ? 'sparkle' : resumeInWorkbench ? 'terminal' : 'tool'} size={14} />} disabled={busy} onClick={() => void resume()}>{busy ? t(resumeAsConversation ? 'records.page.resumingConversation' : resumeInWorkbench ? 'records.page.resumingWorkbench' : 'records.page.resuming') : t(resumeAsConversation ? 'records.page.resumeConversation' : resumeInWorkbench ? 'records.page.resumeWorkbench' : 'records.page.resume')}{mode === 'yolo' && ' · YOLO'}</Button>}
           <details className={styles.moreActions} ref={actionsRef} key={selected.session.id}><summary>{t('records.page.options')}</summary><div className={styles.actionPanel}>
             <div className={styles.resumeBar}><label>{t('records.page.resumeMode')} <select aria-label={t('records.page.resumeMode')} value={mode} onChange={(event) => setMode(event.target.value as 'normal' | 'yolo')}><option value="normal">{t('settings.terminal.modeNormal')}</option>{yolo && <option value="yolo">{t('settings.terminal.modeYolo')}</option>}</select></label>{readyCommand && <button type="button" aria-label={t('records.page.copyCommand')} data-copied={copied || undefined} onClick={() => void copy()}><Icon name={copied ? 'check' : 'copy'} size={14} />{copied ? t('home.launcher.copied') : t('records.page.copyCommand')}</button>}</div>
+            {readyCommand && resumeAsConversation && <div className={styles.actions}><button type="button" disabled={busy} title={t('records.page.resumeInTerminalHint')} onClick={() => { if (actionsRef.current) actionsRef.current.open = false; void resume('terminal'); }}><Icon name="terminal" size={14} />{t('records.page.resumeInTerminal')}</button></div>}
             {readyCommand && <details className={styles.commandDetails} ref={commandRef}><summary>{t('records.page.viewCommand')}</summary><pre aria-label={t('records.page.commandAria')} title={readyCommand}>{readyCommand}</pre></details>}
             <div className={styles.actions}><button type="button" onClick={() => void exportSession('markdown')}>{t('records.page.exportMarkdown')}</button><button type="button" onClick={() => void exportSession('json')}>{t('records.page.exportJson')}</button></div><label className={styles.projectLink}>{t('records.page.linkProject')}<select aria-label={t('records.page.linkProjectAria')} value={selected.session.projectId ?? ''} onChange={(event) => void assignProject(event.target.value)}><option value="">{t('records.page.useOriginalDir')}</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.available ? '' : t('records.page.staleDirSuffix')}</option>)}</select></label>
             {selected.session.cwd && <p className={styles.fullPath}>{displayPath(selected.session.cwd)}</p>}
