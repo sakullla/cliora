@@ -511,3 +511,243 @@ test('SWR isolates hosts/revisions, aborts cleanly, ignores invalidated refreshe
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.deepEqual(lateCallbacks, []);
 });
+
+test('SWR timeout marks cache stale, clears revalidating, cancels native work, and reports timeout error', async () => {
+  const cancels = [];
+  let releaseRefresh;
+  let calls = 0;
+  const operations = new RemoteOperations(async (name, args) => {
+    if (name === 'cancel_remote_operation') {
+      cancels.push(args);
+      return true;
+    }
+    calls++;
+    if (calls === 1) return { value: 'v1' };
+    return new Promise(resolve => { releaseRefresh = resolve; });
+  });
+
+  const base = {
+    shareKey: 'store',
+    targetRevision: 1,
+    cacheTtlMs: 2,
+    domains: [remoteCacheDomain.toolStore('codex')],
+  };
+  await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', base).promise;
+  await new Promise(resolve => setTimeout(resolve, 6));
+
+  const freshness = [];
+  const errors = [];
+  const swr = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+    ...base,
+    swr: true,
+    timeoutMs: 15,
+    onFreshness: state => freshness.push(state),
+    onRevalidateError: error => errors.push(error),
+  });
+
+  assert.deepEqual(await swr.promise, { value: 'v1' });
+  assert.equal(freshness[0].stale, false);
+  assert.equal(freshness[0].revalidating, true);
+
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.equal(cancels.length, 1, 'timed-out background flight must cancel native request');
+  assert.equal(errors.length, 1);
+  assert.equal(errors[0].reason, 'timeout');
+  assert.equal(errors[0].code, 'remote_timeout');
+  assert.equal(freshness.at(-1).stale, true);
+  assert.equal(freshness.at(-1).revalidating, false);
+  assert.ok(freshness.at(-1).at > 0);
+
+  // Subsequent non-SWR warm-style read (with large TTL) observes the cache entry marked stale.
+  const nextFreshness = [];
+  await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+    ...base,
+    cacheTtlMs: 60_000,
+    onFreshness: state => nextFreshness.push(state),
+  }).promise;
+  assert.equal(nextFreshness[0].stale, true);
+  assert.equal(nextFreshness[0].revalidating, false);
+
+  releaseRefresh?.({ value: 'late' });
+});
+
+test('SWR domain invalidation resets revalidating without emitting a revalidate error', async () => {
+  let releaseRefresh;
+  let calls = 0;
+  const operations = new RemoteOperations(async () => {
+    calls++;
+    if (calls === 1) return { value: 'v1' };
+    return new Promise(resolve => { releaseRefresh = resolve; });
+  });
+
+  const base = {
+    shareKey: 'store',
+    targetRevision: 1,
+    cacheTtlMs: 2,
+    domains: [remoteCacheDomain.toolStore('codex')],
+  };
+  await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', base).promise;
+  await new Promise(resolve => setTimeout(resolve, 6));
+
+  const freshness = [];
+  const errors = [];
+  const swr = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+    ...base,
+    swr: true,
+    onFreshness: state => freshness.push(state),
+    onRevalidateError: error => errors.push(error),
+  });
+  await swr.promise;
+  assert.equal(freshness.at(-1).revalidating, true);
+
+  operations.invalidateDomain('host-a', remoteCacheDomain.toolStore('codex'));
+  releaseRefresh({ value: 'v2' });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(errors.length, 0);
+  assert.equal(freshness.at(-1).revalidating, false);
+});
+
+test('SWR joining a settling flight never overwrites fresh data, CAS versions, or freshness with stale cache', async () => {
+  // 1) Joining a flight whose transport promise resolves right before SWR starts:
+  //    must resolve directly with fresh data and never regress to stale snapshot / revalidating=true.
+  {
+    let calls = 0;
+    let finishFlight;
+    const operations = new RemoteOperations(() => {
+      calls++;
+      if (calls === 1) return Promise.resolve({ value: 'v1' });
+      return new Promise(resolve => { finishFlight = () => resolve({ value: 'v2' }); });
+    });
+    const base = { shareKey: 'store', targetRevision: 1, cacheTtlMs: 2, domains: [remoteCacheDomain.toolStore('codex')] };
+    await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', base).promise;
+    await new Promise(resolve => setTimeout(resolve, 6));
+
+    const leader = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', { ...base, fresh: true });
+    finishFlight();
+
+    const freshness = [];
+    const revalidated = [];
+    const swr = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+      ...base,
+      swr: true,
+      onFreshness: state => freshness.push(state),
+      onRevalidated: value => revalidated.push(value),
+    });
+
+    const [leaderValue, swrValue] = await Promise.all([leader.promise, swr.promise]);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(calls, 2, 'SWR must join the settling flight instead of starting a third transport call');
+    assert.deepEqual(leaderValue, { value: 'v2' });
+    assert.deepEqual(swrValue, { value: 'v2' });
+    assert.equal(freshness.at(-1).stale, false);
+    assert.equal(freshness.at(-1).revalidating, false);
+    assert.equal(freshness.some(state => state.revalidating), false, 'fresh settlement must not revert to revalidating');
+    assert.deepEqual(revalidated, []);
+  }
+
+  // 2) Joining a captureVersions flight right as its snapshot fetch settles (cache is still expired v1):
+  //    must enter the SWR branch, join the settling flight, and deliver fresh v2 + CAS versions without regressing to v1.
+  {
+    let calls = 0;
+    let snapshotCalls = 0;
+    let finishFlight;
+    let finishSnapshot;
+    const operations = new RemoteOperations((name) => {
+      if (name === 'get_remote_write_snapshot') {
+        snapshotCalls++;
+        if (snapshotCalls === 1) return Promise.resolve({ '/config': 'v1' });
+        return new Promise(resolve => { finishSnapshot = () => resolve({ '/config': 'v2' }); });
+      }
+      calls++;
+      if (calls === 1) return Promise.resolve({ value: 'v1' });
+      return new Promise(resolve => { finishFlight = () => resolve({ value: 'v2' }); });
+    });
+
+    const base = {
+      shareKey: 'store',
+      targetRevision: 1,
+      cacheTtlMs: 2,
+      captureVersions: true,
+      domains: [remoteCacheDomain.toolStore('codex')],
+    };
+    await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', base).promise;
+    await new Promise(resolve => setTimeout(resolve, 6));
+
+    const leader = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', { ...base, fresh: true });
+    finishFlight();
+    // Wait until leader pauses on get_remote_write_snapshot (cache still holds expired v1).
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(snapshotCalls, 2);
+
+    // Resolve the snapshot fetch in the same turn right before SWR joins the settling flight.
+    finishSnapshot();
+
+    let rendered = null;
+    const freshness = [];
+    const versions = [];
+    const revalidated = [];
+    const swr = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+      ...base,
+      swr: true,
+      onFreshness: state => freshness.push(state),
+      onVersions: v => versions.push(v),
+      onRevalidated: (value, v) => { rendered = value; revalidated.push({ value, versions: v }); },
+    });
+
+    const initial = await swr.promise;
+    rendered = initial;
+    await leader.promise;
+    await new Promise(resolve => setTimeout(resolve, 10));
+
+    assert.equal(calls, 2, 'SWR must join the settling captureVersions flight');
+    assert.equal(snapshotCalls, 2);
+    assert.deepEqual(rendered, { value: 'v2' });
+    assert.deepEqual(versions, [{ '/config': 'v2' }]);
+    assert.equal(freshness.at(-1).stale, false);
+    assert.equal(freshness.at(-1).revalidating, false);
+    assert.equal(freshness.some(state => state.revalidating), false, 'stale microtask must not revert freshness to revalidating=true');
+    assert.deepEqual(revalidated, []);
+  }
+});
+
+test('SWR joining an immediately-failing flight delivers cached snapshot with stale=true and revalidating=false', async () => {
+  let calls = 0;
+  let failFlight;
+  const operations = new RemoteOperations(async () => {
+    calls++;
+    if (calls === 1) return { value: 'v1' };
+    return new Promise((_, reject) => { failFlight = reject; });
+  });
+
+  const base = {
+    shareKey: 'store',
+    targetRevision: 1,
+    cacheTtlMs: 2,
+    domains: [remoteCacheDomain.toolStore('codex')],
+  };
+  await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', base).promise;
+  await new Promise(resolve => setTimeout(resolve, 6));
+
+  const leader = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', { ...base, fresh: true });
+  const leaderRejected = assert.rejects(leader.promise, /boom/);
+  failFlight(new Error('boom'));
+
+  const freshness = [];
+  const errors = [];
+  const swr = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+    ...base,
+    swr: true,
+    onFreshness: state => freshness.push(state),
+    onRevalidateError: error => errors.push(error),
+  });
+
+  const swrValue = await swr.promise;
+  await leaderRejected;
+  await new Promise(resolve => setTimeout(resolve, 10));
+
+  assert.deepEqual(swrValue, { value: 'v1' });
+  assert.equal(errors.length, 1);
+  assert.equal(freshness.at(-1).stale, true);
+  assert.equal(freshness.at(-1).revalidating, false);
+});

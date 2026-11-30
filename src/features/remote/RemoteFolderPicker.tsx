@@ -14,9 +14,10 @@ import {
   childOnTheWay,
   detectRemotePathStyle,
   isAbsoluteRemotePath,
+  isGuessedPosixStartPath,
+  isRemoteInvalidPathError,
   isRemoteRoot,
   isValidRemoteNavigationTarget,
-  isWindowsAbsolutePath,
   isWindowsDriveLike,
   normalizeRemotePath,
   remoteBaseName,
@@ -27,6 +28,9 @@ import {
   remotePathSegments,
   remotePathSeparator,
   remoteStartPath,
+  resolveObservedRemotePathStyle,
+  resolvePickerNavigationTarget,
+  resolvePickerPathStyle,
   sameRemotePath,
   validateRemoteFolderName,
 } from './remotePath';
@@ -68,11 +72,6 @@ function errorText(error: unknown) {
   return [value?.message || String(error), value?.action].filter(Boolean).join(' · ');
 }
 const missing = (error: unknown) => (error as { remote?: { reason?: string } })?.remote?.reason === 'directory_missing';
-const isInvalidPathFailure = (error: unknown) => {
-  const value = error as { remote?: { reason?: string; message?: string }; message?: string };
-  return value?.remote?.reason === 'invalid_path'
-    || /drive prefix|windows path/i.test(`${value?.remote?.message ?? ''} ${value?.message ?? ''}`);
-};
 
 /**
  * The remote counterpart of the system folder dialog. It only answers "which folder": the host is
@@ -147,8 +146,12 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
     openedFor.current = token;
     const observed = getRemoteHostPlatform(targetId);
     setPlatform(observed);
-    const initial = initialPath?.trim() ? normalizeRemotePath(initialPath, detectRemotePathStyle(initialPath, observed)) : '';
-    guessedPosixStart.current = !initial && !target.defaultPath?.trim() && !observed;
+    const trimmedInitial = initialPath?.trim() ?? '';
+    const initialStyle = resolveObservedRemotePathStyle(observed) ?? detectRemotePathStyle(trimmedInitial, observed);
+    const initial = trimmedInitial && isValidRemoteNavigationTarget(trimmedInitial, initialStyle)
+      ? normalizeRemotePath(trimmedInitial, initialStyle)
+      : '';
+    guessedPosixStart.current = isGuessedPosixStartPath(target, initial || null, observed);
     setCwd(initial || remoteStartPath(target, observed));
     setSelected(null); setFilter(''); setEditing(false); setCreating(false); setMessage('');
     setBack([]); setForward([]); setMenu(null); reveal.current = null;
@@ -171,13 +174,13 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   const folderNameRef = useRef(folderName);
   folderNameRef.current = folderName;
 
-  const pathStyle = useMemo<RemotePathStyle>(() => {
-    if (cwd) return detectRemotePathStyle(cwd, platform);
-    if (initialPath) return detectRemotePathStyle(initialPath, platform);
-    if (target?.defaultPath) return detectRemotePathStyle(target.defaultPath, platform);
-    if (recent.some((item) => isWindowsAbsolutePath(item.path))) return 'windows';
-    return detectRemotePathStyle('', platform);
-  }, [cwd, initialPath, target?.defaultPath, recent, platform]);
+  const pathStyle = useMemo<RemotePathStyle>(() => resolvePickerPathStyle({
+    platform,
+    cwd,
+    initialPath,
+    defaultPath: target?.defaultPath,
+    recentPaths: recent.map((item) => item.path),
+  }), [cwd, initialPath, target?.defaultPath, recent, platform]);
 
   // Discover available Windows drives lazily once we know this host uses Windows paths.
   useEffect(() => {
@@ -263,14 +266,15 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
       setListing({ key: request.key, value });
       setFailure(null);
     } catch (error) {
-      if (request.isCurrent() && guessedPosixStart.current && isInvalidPathFailure(error)) {
+      if (request.isCurrent() && guessedPosixStart.current && isRemoteInvalidPathError(error)) {
         guessedPosixStart.current = false;
         try {
           const rootProbe = await reads.native.listRemoteDirectories(targetId, '', { fresh: true, signal: request.controller.signal });
-          if (request.isCurrent() && rootProbe.parent === '' && rootProbe.items.some(isWindowsDriveLike)) {
+          const firstDrive = rootProbe.parent === '' ? rootProbe.items.find(isWindowsDriveLike) : undefined;
+          if (request.isCurrent() && firstDrive) {
             const nextPlatform = rememberRemoteHostPlatform(targetId, { pathStyle: 'windows', drives: rootProbe.items });
             if (nextPlatform) setPlatform(nextPlatform);
-            setCwd(normalizeRemotePath(rootProbe.items[0], 'windows'));
+            setCwd(normalizeRemotePath(firstDrive, 'windows'));
             return;
           }
         } catch { /* fall through to original failure */ }
@@ -280,9 +284,9 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   }
 
   function navigate(path: string, history: 'push' | 'none' = 'push') {
-    const nextStyle = detectRemotePathStyle(path, { pathStyle });
-    if (!isValidRemoteNavigationTarget(path, nextStyle)) return;
-    const next = normalizeRemotePath(path, nextStyle);
+    const resolved = resolvePickerNavigationTarget(path, { platform, fallbackStyle: pathStyle });
+    if (!resolved) return;
+    const { path: next, style: nextStyle } = resolved;
     guessedPosixStart.current = false;
     setEditing(false);
     if (sameRemotePath(next, cwd, nextStyle)) { void loadDirectories(true); return; }
@@ -626,7 +630,7 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   const places = target ? (
     pathStyle === 'windows'
       ? [
-        ...((target.defaultPath?.trim() || platform?.home?.trim())
+        ...((platform?.home?.trim() || (target.defaultPath?.trim() && isValidRemoteNavigationTarget(target.defaultPath, 'windows')))
           ? [{ path: remoteStartPath(target, platform), label: t('home.remote.picker.home'), icon: 'home' as const }]
           : []),
         ...(drives.length ? drives : ['C:\\']).map((drive) => ({ path: drive, label: drive, icon: 'server' as const })),

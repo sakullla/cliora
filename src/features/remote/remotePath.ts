@@ -98,6 +98,20 @@ export function isAbsoluteRemotePath(path: string, style?: RemotePathStyle): boo
 }
 
 /**
+ * Resolve the locked path style once a remote host's platform has been observed.
+ * Returns `null` when the host platform is not yet known.
+ */
+export function resolveObservedRemotePathStyle(platform?: RemoteHostPlatform | null): RemotePathStyle | null {
+  if (!platform) return null;
+  if (platform.pathStyle === 'windows' || platform.pathStyle === 'posix') return platform.pathStyle;
+  const os = parseRemoteOs(platform.os);
+  if (os === 'windows') return 'windows';
+  if (os !== null) return 'posix';
+  if (platform.drives && platform.drives.length > 0) return 'windows';
+  return null;
+}
+
+/**
  * Determine path style purely from the remote path and/or observed remote host
  * metadata. Never inspects the local machine's `navigator.platform`.
  */
@@ -369,22 +383,93 @@ export function remoteParentAndPartial(draft: string, style: RemotePathStyle): {
   return { parent, partial };
 }
 
+/** Match backend/agent invalid-path rejections, including plain `RemoteError::InvalidPath`. */
+export function isRemoteInvalidPathError(error: unknown): boolean {
+  if (typeof error === 'string') {
+    const trimmed = error.trim();
+    return trimmed === '远程路径无效' || /drive prefix|windows path/i.test(trimmed);
+  }
+  if (!error || typeof error !== 'object') return false;
+  const value = error as {
+    code?: unknown;
+    message?: unknown;
+    remote?: { code?: unknown; reason?: unknown; message?: unknown } | null;
+  };
+  if (value.code === 'invalid_path' || value.remote?.reason === 'invalid_path' || value.remote?.code === 'invalid_path') {
+    return true;
+  }
+  const remoteMessage = typeof value.remote?.message === 'string' ? value.remote.message.trim() : '';
+  const topMessage = typeof value.message === 'string' ? value.message.trim() : '';
+  if (remoteMessage === '远程路径无效' || topMessage === '远程路径无效') {
+    return true;
+  }
+  return /drive prefix|windows path/i.test(`${remoteMessage} ${topMessage}`);
+}
+
+/** Whether opening the folder picker had to guess a POSIX `/home/<user>` path for an unprobed host. */
+export function isGuessedPosixStartPath(
+  target: Pick<RemoteTarget, 'defaultPath'>,
+  initialPath: string | null | undefined,
+  platform?: RemoteHostPlatform | null,
+): boolean {
+  if (resolveObservedRemotePathStyle(platform)) return false;
+  const initial = initialPath?.trim() ?? '';
+  if (initial && !initial.startsWith('~')) return false;
+  const rawDefault = target.defaultPath?.trim() ?? '';
+  return !rawDefault || rawDefault.startsWith('~');
+}
+
+/**
+ * Resolve the active path style for `RemoteFolderPicker`. Once `platform` is
+ * observed for a host, its style stays locked and opposite-OS paths cannot flip
+ * the picker UI.
+ */
+export function resolvePickerPathStyle(options: {
+  platform?: RemoteHostPlatform | null;
+  cwd?: string | null;
+  initialPath?: string | null;
+  defaultPath?: string | null;
+  recentPaths?: readonly string[];
+}): RemotePathStyle {
+  const locked = resolveObservedRemotePathStyle(options.platform);
+  if (locked) return locked;
+  if (options.cwd?.trim()) return detectRemotePathStyle(options.cwd, options.platform);
+  if (options.initialPath?.trim()) return detectRemotePathStyle(options.initialPath, options.platform);
+  if (options.defaultPath?.trim()) return detectRemotePathStyle(options.defaultPath, options.platform);
+  if (options.recentPaths?.some((item) => isWindowsAbsolutePath(item))) return 'windows';
+  return detectRemotePathStyle('', options.platform);
+}
+
+/** Validate and normalize a manual/clicked navigation target in `RemoteFolderPicker`. */
+export function resolvePickerNavigationTarget(
+  path: string,
+  options: { platform?: RemoteHostPlatform | null; fallbackStyle: RemotePathStyle },
+): { path: string; style: RemotePathStyle } | null {
+  const locked = resolveObservedRemotePathStyle(options.platform);
+  const nextStyle = locked ?? detectRemotePathStyle(path, { pathStyle: options.fallbackStyle });
+  if (!isValidRemoteNavigationTarget(path, nextStyle)) return null;
+  return { path: normalizeRemotePath(path, nextStyle), style: nextStyle };
+}
+
 /** Where browsing starts: configured default path, else observed host home, else OS default. */
 export function remoteStartPath(
   target: Pick<RemoteTarget, 'defaultPath' | 'user'>,
   platform?: RemoteHostPlatform | null,
 ): string {
+  const observedStyle = resolveObservedRemotePathStyle(platform);
   const rawDefault = target.defaultPath?.trim() ?? '';
   if (rawDefault && !rawDefault.startsWith('~')) {
-    const style = detectRemotePathStyle(rawDefault, platform);
-    return normalizeRemotePath(rawDefault, style);
+    const style = observedStyle ?? detectRemotePathStyle(rawDefault, platform);
+    if (!observedStyle || isValidRemoteNavigationTarget(rawDefault, observedStyle)) {
+      return normalizeRemotePath(rawDefault, style);
+    }
   }
   if (platform?.home?.trim()) {
-    const style = detectRemotePathStyle(platform.home, platform);
+    const style = observedStyle ?? detectRemotePathStyle(platform.home, platform);
     return normalizeRemotePath(platform.home, style);
   }
-  if (platform?.pathStyle === 'windows') {
-    const firstDrive = platform.drives?.find((item) => isWindowsDriveLike(item));
+  if (observedStyle === 'windows') {
+    const firstDrive = platform?.drives?.find((item) => isWindowsDriveLike(item));
     return firstDrive ? normalizeRemotePath(firstDrive, 'windows') : 'C:\\';
   }
   return target.user === 'root' ? '/root' : `/home/${target.user}`;

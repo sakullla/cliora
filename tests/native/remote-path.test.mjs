@@ -153,3 +153,77 @@ test('feedback extracts all structured remote agent failure stages and preserves
   }
   assert.equal(feedback.extractRemoteAgentFailure({ code: 'remote_error', remote: { stage: 'connect', reason: 'connect' } }), null);
 });
+
+test('invalid-path detection matches real Rust RemoteError::InvalidPath and guessed POSIX start handles tilde defaultPath', () => {
+  // Real Rust commands::native_error("远程路径无效") has code='native_error' and no .remote envelope.
+  assert.equal(remotePath.isRemoteInvalidPathError({
+    code: 'native_error',
+    message: '远程路径无效',
+    action: '检查工具版本、原生文件和作用范围后重试；原配置不会自动清空。',
+    data_directory: null,
+  }), true);
+  assert.equal(remotePath.isRemoteInvalidPathError('远程路径无效'), true);
+  assert.equal(remotePath.isRemoteInvalidPathError({ code: 'invalid_path', message: 'bad' }), true);
+  assert.equal(remotePath.isRemoteInvalidPathError({ remote: { reason: 'invalid_path', message: '' } }), true);
+  assert.equal(remotePath.isRemoteInvalidPathError({ message: 'Windows path requires drive prefix' }), true);
+
+  // Unrelated remote failures must not trigger the Windows root-probe fallback.
+  assert.equal(remotePath.isRemoteInvalidPathError({
+    code: 'remote_error',
+    message: '远程目录不存在',
+    remote: { reason: 'directory_missing', message: 'not found' },
+  }), false);
+  assert.equal(remotePath.isRemoteInvalidPathError({
+    code: 'remote_error',
+    message: 'permission denied',
+    remote: { reason: 'permission', message: 'permission denied' },
+  }), false);
+  assert.equal(remotePath.isRemoteInvalidPathError(null), false);
+
+  // Unprobed hosts with empty or tilde defaultPath start from guessed /home/<user> and allow Windows fallback.
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: null }, undefined, null), true);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: '' }, '', null), true);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: '~' }, '', null), true);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: '~/projects' }, '', null), true);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: '~' }, '~', null), true);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: '/srv/app' }, '', null), false);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: 'C:\\Work' }, '', null), false);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: null }, '/srv/app', null), false);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: null }, '', { os: 'linux', pathStyle: 'posix' }), false);
+  assert.equal(remotePath.isGuessedPosixStartPath({ defaultPath: '~' }, '', { os: 'windows', pathStyle: 'windows', drives: ['C:\\'] }), false);
+});
+
+test('observed host platform locks picker pathStyle and rejects cross-OS navigation targets and stale defaults', () => {
+  const winPlatform = { os: 'windows', pathStyle: 'windows', home: 'C:\\Users\\Alice', drives: ['C:\\', 'D:\\'] };
+  const linuxPlatform = { os: 'linux', pathStyle: 'posix', home: '/home/alice' };
+
+  // Known Windows host stays locked to Windows even with stale POSIX cwd/initialPath/defaultPath.
+  assert.equal(remotePath.resolvePickerPathStyle({ platform: winPlatform, cwd: '/tmp', initialPath: '/srv', defaultPath: '/home/alice' }), 'windows');
+  assert.equal(remotePath.resolvePickerNavigationTarget('/tmp', { platform: winPlatform, fallbackStyle: 'windows' }), null);
+  assert.deepEqual(remotePath.resolvePickerNavigationTarget('d:/work/', { platform: winPlatform, fallbackStyle: 'windows' }), {
+    path: 'D:\\work',
+    style: 'windows',
+  });
+  assert.equal(remotePath.remoteStartPath({ user: 'alice', defaultPath: '/home/alice' }, winPlatform), 'C:\\Users\\Alice');
+
+  // Known POSIX host stays locked to POSIX and rejects Windows drive paths instead of flipping the UI.
+  assert.equal(remotePath.resolvePickerPathStyle({ platform: linuxPlatform, cwd: 'C:\\Users', initialPath: 'D:\\work', defaultPath: 'C:\\' }), 'posix');
+  assert.equal(remotePath.resolvePickerNavigationTarget('C:\\Users', { platform: linuxPlatform, fallbackStyle: 'posix' }), null);
+  assert.deepEqual(remotePath.resolvePickerNavigationTarget('/var/log/', { platform: linuxPlatform, fallbackStyle: 'posix' }), {
+    path: '/var/log',
+    style: 'posix',
+  });
+  assert.equal(remotePath.remoteStartPath({ user: 'alice', defaultPath: 'C:\\Users\\Alice' }, linuxPlatform), '/home/alice');
+
+  // While platform is unobserved (null), path-based inference still allows switching styles.
+  assert.equal(remotePath.resolvePickerPathStyle({ platform: null, cwd: '/home/alice' }), 'posix');
+  assert.equal(remotePath.resolvePickerPathStyle({ platform: null, cwd: 'C:\\Users\\Alice' }), 'windows');
+  assert.deepEqual(remotePath.resolvePickerNavigationTarget('C:\\Users\\Alice', { platform: null, fallbackStyle: 'posix' }), {
+    path: 'C:\\Users\\Alice',
+    style: 'windows',
+  });
+  assert.deepEqual(remotePath.resolvePickerNavigationTarget('/srv/work', { platform: null, fallbackStyle: 'windows' }), {
+    path: '/srv/work',
+    style: 'posix',
+  });
+});

@@ -66,6 +66,7 @@ type Flight = {
   promise: Promise<unknown>;
   subscribers: number;
   settled: boolean;
+  outcome?: { ok: true; value: unknown } | { ok: false; error: unknown };
   versions?: Record<string, string>;
   invalidated?: boolean;
 };
@@ -224,10 +225,12 @@ export class RemoteOperations {
       if (key && created.subscribers > 0 && options.cacheTtlMs > 0) {
         this.remember(key, targetId, created.domains, value, created.versions ?? {});
       }
+      created.outcome = { ok: true, value };
       return value;
     }).catch(error => {
       const previous = key ? this.cache.get(key) : undefined;
       if (previous && !created.invalidated) previous.stale = true;
+      created.outcome = { ok: false, error };
       throw error;
     }).finally(() => {
       created.settled = true;
@@ -288,9 +291,15 @@ export class RemoteOperations {
       });
       revalidation.subscribers++;
       let revalidationReleased = false;
+      let revalidationDone = false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       let settled = false;
-      let rejectImmediate: ((reason: unknown) => void) | null = null;
+      let resolveImmediate!: (value: T) => void;
+      let rejectImmediate!: (reason: unknown) => void;
+      const promise = new Promise<T>((resolve, reject) => {
+        resolveImmediate = resolve;
+        rejectImmediate = reject;
+      });
       const releaseRevalidation = (stopIfLast: boolean) => {
         if (revalidationReleased) return false;
         revalidationReleased = true;
@@ -309,38 +318,93 @@ export class RemoteOperations {
         if (!settled) {
           settled = true;
           releaseRevalidation(true);
-          rejectImmediate?.(remoteFailure('cancelled', request));
+          rejectImmediate(remoteFailure('cancelled', request));
           return;
         }
         releaseRevalidation(true);
       };
       options.signal?.addEventListener('abort', onAbort, { once: true });
-      timer = setTimeout(() => { releaseRevalidation(true); }, Math.max(0, deadline - Date.now()));
+      timer = setTimeout(() => {
+        if (!releaseRevalidation(true)) return;
+        revalidationDone = true;
+        if (revalidation.invalidated) {
+          if (!settled) {
+            settled = true;
+            rejectImmediate(remoteFailure('identity', revalidation.request));
+            return;
+          }
+          options.onFreshness?.({ stale: cached.stale, revalidating: false, at: cached.at });
+          return;
+        }
+        const previous = key ? this.cache.get(key) : undefined;
+        if (previous) previous.stale = true;
+        const timeoutError = remoteFailure('timeout', revalidation.request);
+        if (!settled) {
+          settled = true;
+          options.onVersions?.({ ...cached.versions });
+          options.onFreshness?.({ stale: true, revalidating: false, at: previous?.at ?? cached.at });
+          resolveImmediate(structuredClone(cached.value) as T);
+          options.onRevalidateError?.(timeoutError);
+          return;
+        }
+        options.onFreshness?.({ stale: true, revalidating: false, at: previous?.at ?? cached.at });
+        options.onRevalidateError?.(timeoutError);
+      }, Math.max(0, deadline - Date.now()));
       revalidation.promise.then(
         value => {
           if (!releaseRevalidation(false)) return;
+          revalidationDone = true;
           const versions = { ...revalidation.versions };
+          const cloned = structuredClone(value) as T;
+          if (!settled) {
+            settled = true;
+            options.onVersions?.(versions);
+            options.onFreshness?.({ stale: false, revalidating: false, at: Date.now() });
+            resolveImmediate(cloned);
+            return;
+          }
           options.onVersions?.(versions);
           options.onFreshness?.({ stale: false, revalidating: false, at: Date.now() });
-          options.onRevalidated?.(structuredClone(value) as T, versions);
+          options.onRevalidated?.(cloned, versions);
         },
         error => {
           if (!releaseRevalidation(false)) return;
-          if (revalidation.invalidated) return;
+          revalidationDone = true;
+          if (revalidation.invalidated) {
+            if (!settled) {
+              settled = true;
+              rejectImmediate(error);
+              return;
+            }
+            options.onFreshness?.({ stale: cached.stale, revalidating: false, at: cached.at });
+            return;
+          }
           const previous = key ? this.cache.get(key) : undefined;
+          if (previous) previous.stale = true;
+          if (!settled) {
+            settled = true;
+            options.onVersions?.({ ...cached.versions });
+            options.onFreshness?.({ stale: true, revalidating: false, at: previous?.at ?? cached.at });
+            resolveImmediate(structuredClone(cached.value) as T);
+            options.onRevalidateError?.(error);
+            return;
+          }
           options.onFreshness?.({ stale: true, revalidating: false, at: previous?.at ?? cached.at });
           options.onRevalidateError?.(error);
         },
       );
-      const promise = new Promise<T>((resolve, reject) => {
-        rejectImmediate = reject;
-        queueMicrotask(() => {
-          if (settled) return;
+      queueMicrotask(() => {
+        if (settled || revalidationDone || revalidation.outcome) return;
+        if (revalidation.invalidated) {
           settled = true;
-          options.onVersions?.({ ...cached.versions });
-          options.onFreshness?.({ stale: cached.stale, revalidating: true, at: cached.at });
-          resolve(structuredClone(cached.value) as T);
-        });
+          releaseRevalidation(true);
+          rejectImmediate(remoteFailure('identity', revalidation.request));
+          return;
+        }
+        settled = true;
+        options.onVersions?.({ ...cached.versions });
+        options.onFreshness?.({ stale: cached.stale, revalidating: true, at: cached.at });
+        resolveImmediate(structuredClone(cached.value) as T);
       });
       return { requestId: request.requestId, promise, cancel: onAbort };
     }
