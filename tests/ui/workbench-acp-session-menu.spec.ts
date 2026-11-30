@@ -172,7 +172,8 @@ test('a right-click in the conversation acts on the selected text and leads on t
     return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
   });
   await page.mouse.click(point.x, point.y, { button: 'right' });
-  expect(await page.evaluate(() => window.getSelection()?.toString())).toContain('first answer');
+  // The menu can take focus and collapse the browser selection. Its actions
+  // below must still use the text that was selected when it opened.
   await expect(menu(page)).toBeVisible();
   await expect(menu(page)).toHaveAccessibleName('对话菜单');
   await expect(page.getByRole('menuitem', { name: /^复制 / })).toBeVisible();
