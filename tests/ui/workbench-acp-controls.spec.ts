@@ -957,3 +957,43 @@ test('every new control is reachable by keyboard at 720px, keeps a visible focus
   expect(animation).toBe('none');
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
 });
+
+test('an open setting list rises above the timeline edge, and a long running command keeps the status on one line beside its pulse', async ({ page }) => {
+  await page.setViewportSize({ width: 900, height: 760 });
+  const command = 'cd C:/Users/12976/project/cliora; CLIORA_CAPTURE_OUT=/tmp/acp-before; node scripts/capture-workbench.mjs --theme light --size 1360 --only workbench-acp-conversation*';
+  const steps = Array.from({ length: 10 }, (_, index) => toolItem('c' + index, {
+    title: index === 9 ? command : 'node --test tests/native/style-tokens.test.mjs --module ' + index,
+    toolKind: 'execute', status: index === 9 ? 'in_progress' : 'completed', turnId: 'turn-0',
+  }));
+  const thinking = ['low', 'medium', 'high', 'xhigh', 'max'].map((value) => ({ value, name: 'Thinking: ' + value, description: null, group: null }));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({
+    id: 'a1', state: 'running',
+    config: { modes: null, models: null, options: [{ id: 'think', name: 'Thinking', description: null, category: null, type: 'select', currentValue: 'high', options: thinking }] },
+    timeline: [userMessage('u1', '跑一遍截图'), ...steps] as never,
+  })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const status = panel.locator('[data-acp-status]');
+  await expect(status.locator('[data-acp-activity]')).toContainText('cd C:/Users/12976/project/cliora');
+  // The long command shrinks to an ellipsis beside the pulse instead of dropping below it.
+  const line = await status.evaluate((node) => {
+    const pulse = node.firstElementChild!.getBoundingClientRect();
+    const label = node.querySelector('[data-acp-activity]')!;
+    const box = label.getBoundingClientRect();
+    return { sameLine: Math.abs((pulse.top + pulse.bottom) / 2 - (box.top + box.bottom) / 2) <= 4, clipped: label.scrollWidth > label.clientWidth };
+  });
+  expect(line).toEqual({ sameLine: true, clipped: true });
+
+  // The list opens upward over the end of the timeline; the timeline's edge fade and its
+  // "back to latest" bar stack below the input that holds the list.
+  await panel.locator('[data-setting="config:think"]').click();
+  await expect(page.getByRole('listbox', { name: 'Thinking', exact: true })).toBeVisible();
+  const layers = await panel.evaluate((node) => {
+    const log = node.querySelector('[role="log"]')!;
+    return {
+      composer: Number(getComputedStyle(node.querySelector('[data-acp-composer]')!).zIndex),
+      fade: Number(getComputedStyle(log.parentElement!, '::after').zIndex),
+    };
+  });
+  expect(layers.composer).toBeGreaterThan(Math.max(layers.fade, 3));
+});

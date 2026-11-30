@@ -6,8 +6,12 @@
 .error { margin: 0; color: var(--term-danger); font-size: var(--fs-caption); overflow-wrap: anywhere; white-space: pre-wrap; }
 
 /* Unified composer card centered to the reading column (R2, R5). */
+/* The input stacks above the timeline's edge fade (z 2) and the "back to latest" bar
+   (z 3): the setting lists, the settings menu and the tips open from inside the card
+   (its own z 1 context) and rise over the conversation, and nothing of the timeline may
+   paint across them. The drop overlay (z 8) still covers the whole pane. */
 .composer {
-  position: relative; display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
+  position: relative; z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
 }
 .composer[hidden] { display: none; }

@@ -760,8 +760,13 @@ details[open] > summary > .disclosure,
 .runStatus[data-acp-status='waiting_permission'] .runStatusPulse,
 .runStatus[data-acp-status='waiting_answer'] .runStatusPulse { background: var(--term-warning); }
 .runStatusLabel { color: var(--term-fg); font-weight: var(--fw-medium); }
-/* A running step names itself in one line; the whole title is the hover text. */
+/* A running step names itself in one line; the whole title is the hover text. The row
+   does not wrap then: a long command would otherwise drop to a line of its own and leave
+   the pulse alone above it. The label shrinks to an ellipsis beside the pulse instead,
+   and the waited figure keeps its few characters at the end. */
+.runStatus:has(> .runStatusLabel[data-acp-activity]) { flex-wrap: nowrap; }
 .runStatusLabel[data-acp-activity] { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.runStatus:has(> .runStatusLabel[data-acp-activity]) > .runStatusWaited { flex: none; white-space: nowrap; }
 .runStatusFor, .runStatusWaited { color: var(--term-text-3); min-width: 0; }
 .runStatusWaited { font-variant-numeric: tabular-nums; }
 .runStatus[data-acp-status='disconnected'] .runStatusPulse { background: var(--term-danger); }
