@@ -93,7 +93,12 @@ pub(crate) fn sources(home: &Path) -> Result<Vec<HistorySource>, String> {
     let root = sessions_root(home)?;
     let mut sources = discover_jsonl_controlled(
         &root,
-        |path| path.extension().is_some_and(|value| value == "jsonl"),
+        |path| {
+            // OMP stores a tool-change journal beside the transcript. Its
+            // call/change rows have no session header.
+            path.extension().is_some_and(|extension| extension == "jsonl")
+                && path.file_name().is_some_and(|name| name != "changes.jsonl")
+        },
         &|| false,
     )?;
     // A title-only rewrite keeps the file size but changes mtime/change-time;
@@ -1160,6 +1165,9 @@ mod tests {
             }
         }
         fs::write(sessions.join("0190f4a2-0000-7000-8000-000000000001.jsonl"), body).unwrap();
+        let sidecars = sessions.join("0190f4a2-0000-7000-8000-000000000001").join("tools");
+        fs::create_dir_all(&sidecars).unwrap();
+        fs::write(sidecars.join("changes.jsonl"), "{\"type\":\"call\"}\n{\"type\":\"change\"}\n").unwrap();
 
         let db = Database::open(&temp.path().join("index.db")).unwrap();
         let registry = Registry::with_adapters(vec![&crate::adapters::omp::Omp])

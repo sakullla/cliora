@@ -204,7 +204,7 @@ fn bucket_starts(from: i64, to: i64) -> (Bucket, Vec<i64>) {
 
 struct PriceBook {
     custom: HashMap<(String, String), HistoryPrice>,
-    imported: models_dev::ImportedPrices,
+    imported: std::sync::Arc<models_dev::ImportedPrices>,
     currency: String,
     /// Set when a call had a price, but in another currency than `currency`.
     mixed: std::cell::Cell<bool>,
@@ -224,13 +224,9 @@ impl PriceBook {
             _ => "USD".to_owned(),
         };
         // models.dev 缓存过期时后台刷新，本次报表仍用现有缓存；读取失败该级为空。
-        let imported = models_dev::database_directory(db)
-            .map(|directory| {
-                models_dev::maybe_refresh(&directory);
-                models_dev::load(&models_dev::cache_path(&directory))
-                    .map(|cache| models_dev::ImportedPrices::index(cache.prices))
-                    .unwrap_or_default()
-            })
+        let imported = db.path()
+            .and_then(std::path::Path::parent)
+            .map(models_dev::load_index)
             .unwrap_or_default();
         Ok(Self { custom, imported, currency, mixed: std::cell::Cell::new(false) })
     }

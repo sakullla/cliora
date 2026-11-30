@@ -29,6 +29,7 @@ pub use report::{usage_report, UsageReport};
 /// protects against devices or runaway files, not ordinary large rollouts.
 const MAX_SOURCE_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 256 * 1024 * 1024;
+const MAX_RETAINED_LINE_BYTES: usize = 1024 * 1024;
 /// Line filters only look at this many leading bytes before deciding to skip a row.
 const LINE_PREFIX_BYTES: usize = 1024;
 pub(crate) const MAX_SOURCES: usize = 5_000;
@@ -215,8 +216,34 @@ impl Default for ParsedSession {
     }
 }
 
-/// A parsed source file with its encoded messages, usage and children, or the parse error.
-type ParsedFile = Result<(ParsedSession, String, String, String), String>;
+struct EncodedSession {
+    metadata: ParsedSession,
+    message_count: usize,
+    messages: String,
+    usage: String,
+    children: String,
+}
+
+impl EncodedSession {
+    fn new(mut parsed: ParsedSession) -> Result<Self, String> {
+        prepare_stored_session(&mut parsed)?;
+        let message_count = parsed.messages.len();
+        // The writer only needs the serialized transcript and child sessions.
+        // Release their parsed copies before waiting for SQLite.
+        let messages = serde_json::to_string(&std::mem::take(&mut parsed.messages))
+            .map_err(|error| error.to_string())?;
+        let children = serde_json::to_string(&std::mem::take(&mut parsed.children))
+            .map_err(|error| error.to_string())?;
+        let usage = serde_json::to_string(&parsed.usage).map_err(|error| error.to_string())?;
+        Ok(Self { metadata: parsed, message_count, messages, usage, children })
+    }
+
+    fn bytes(&self) -> usize {
+        self.messages.len() + self.usage.len() + self.children.len()
+    }
+}
+
+type ParsedFile = Result<EncodedSession, String>;
 
 impl ParsedSession {
     pub fn new() -> Self {
@@ -741,19 +768,24 @@ pub fn read_jsonl_fields(
     let mut index = 0usize;
     loop {
         check_cancelled(cancelled)?;
-        match read_row(&mut reader, &mut line, &skip).map_err(|error| error.to_string())? {
-            Row::End => break,
-            Row::Skipped => {}
-            Row::TooLong => partial = true,
-            Row::Kept => {
-                let text = line.strip_suffix(b"\r").unwrap_or(&line[..]);
-                if !text.iter().all(u8::is_ascii_whitespace) {
-                    match parse_json_fields(text, fields) {
-                        Ok(value) => consume(index, value),
-                        Err(_) => partial = true,
-                    }
+        let row = read_row(&mut reader, &mut line, &skip, |line| {
+            let text = line.strip_suffix(b"\r").unwrap_or(line);
+            if !text.iter().all(u8::is_ascii_whitespace) {
+                match parse_json_fields(text, fields) {
+                    Ok(value) => consume(index, value),
+                    Err(_) => partial = true,
                 }
             }
+        }).map_err(|error| error.to_string())?;
+        match row {
+            Row::End => break,
+            Row::Skipped | Row::Kept => {}
+            Row::TooLong => partial = true,
+        }
+        if line.capacity() > MAX_RETAINED_LINE_BYTES {
+            // A single large row should not pin its allocation for the rest
+            // of the file, especially with several parsers running in parallel.
+            line = Vec::new();
         }
         index += 1;
     }
@@ -794,7 +826,12 @@ enum Row {
     TooLong,
 }
 
-fn read_row(reader: &mut impl BufRead, line: &mut Vec<u8>, skip: &dyn Fn(&[u8]) -> bool) -> std::io::Result<Row> {
+fn read_row(
+    reader: &mut impl BufRead,
+    line: &mut Vec<u8>,
+    skip: &dyn Fn(&[u8]) -> bool,
+    consume: impl FnOnce(&[u8]),
+) -> std::io::Result<Row> {
     line.clear();
     let mut read_any = false;
     let mut checked = false;
@@ -811,6 +848,20 @@ fn read_row(reader: &mut impl BufRead, line: &mut Vec<u8>, skip: &dyn Fn(&[u8]) 
         read_any = true;
         let newline = memchr::memchr(b'\n', buffer);
         let end = newline.unwrap_or(buffer.len());
+        // Most rows fit in the reader buffer. Parse them in place. The scratch
+        // vector is only needed when a row crosses a reader-buffer boundary.
+        if !checked && line.is_empty() && dropped.is_none() && newline.is_some() {
+            let row = if skip(&buffer[..end.min(LINE_PREFIX_BYTES)]) {
+                Row::Skipped
+            } else if end > MAX_LINE_BYTES {
+                Row::TooLong
+            } else {
+                consume(&buffer[..end]);
+                Row::Kept
+            };
+            reader.consume(end + 1);
+            return Ok(row);
+        }
         if dropped.is_none() {
             let prefix_end = if checked { 0 } else { end.min(LINE_PREFIX_BYTES.saturating_sub(line.len())) };
             line.extend_from_slice(&buffer[..prefix_end]);
@@ -842,6 +893,7 @@ fn read_row(reader: &mut impl BufRead, line: &mut Vec<u8>, skip: &dyn Fn(&[u8]) 
     if !checked && skip(line) {
         return Ok(Row::Skipped);
     }
+    consume(line);
     Ok(Row::Kept)
 }
 
@@ -1113,25 +1165,18 @@ fn store_session(
     parsed: &ParsedSession,
     projects: &HashMap<String, String>,
 ) -> Result<(), String> {
-    let mut parsed = parsed.clone();
-    prepare_stored_session(&mut parsed)?;
-    let messages = serde_json::to_string(&parsed.messages).map_err(|error| error.to_string())?;
-    let usage = serde_json::to_string(&parsed.usage).map_err(|error| error.to_string())?;
-    let children = serde_json::to_string(&parsed.children).map_err(|error| error.to_string())?;
-    store_encoded_session(conn, tool, source, &parsed, projects, &messages, &usage, &children)
+    let encoded = EncodedSession::new(parsed.clone())?;
+    store_encoded_session(conn, tool, source, &encoded, projects)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn store_encoded_session(
     conn: &Connection,
     tool: &str,
     source: &HistorySource,
-    parsed: &ParsedSession,
+    encoded: &EncodedSession,
     projects: &HashMap<String, String>,
-    messages: &str,
-    usage: &str,
-    children: &str,
 ) -> Result<(), String> {
+    let parsed = &encoded.metadata;
     let key = source.key();
     let id = stable_id(tool, &key);
     let project_id = parsed
@@ -1149,8 +1194,8 @@ fn store_encoded_session(
          message_count=excluded.message_count, usage_count=excluded.usage_count,
          partial=excluded.partial, stale=0, project_id=COALESCE(history_sessions.project_id, excluded.project_id)",
         params![id,tool,key,source.path.display().to_string(),source.fingerprint,parsed.native_id,parsed.title,
-            parsed.cwd,session_model,parsed.started_at,parsed.updated_at,messages,usage,children,
-            parsed.messages.len() as i64,parsed.usage.len() as i64,parsed.partial as i64,project_id])
+            parsed.cwd,session_model,parsed.started_at,parsed.updated_at,encoded.messages,encoded.usage,encoded.children,
+            encoded.message_count as i64,parsed.usage.len() as i64,parsed.partial as i64,project_id])
         .map_err(|error| error.to_string())?;
     conn.execute("DELETE FROM history_usage WHERE session_id = ?1", [&id])
         .map_err(|error| error.to_string())?;
@@ -1247,13 +1292,7 @@ fn parse_and_store(
                 if index >= sources.len() || halted() {
                     break;
                 }
-                let parsed = adapter.parse_history_controlled(&sources[index], halted).and_then(|mut parsed| {
-                    prepare_stored_session(&mut parsed)?;
-                    let messages = serde_json::to_string(&parsed.messages).map_err(|error| error.to_string())?;
-                    let usage = serde_json::to_string(&parsed.usage).map_err(|error| error.to_string())?;
-                    let children = serde_json::to_string(&parsed.children).map_err(|error| error.to_string())?;
-                    Ok((parsed, messages, usage, children))
-                });
+                let parsed = adapter.parse_history_controlled(&sources[index], halted).and_then(EncodedSession::new);
                 if sender.send((index, parsed)).is_err() {
                     break;
                 }
@@ -1268,7 +1307,7 @@ fn parse_and_store(
             // batch instead of fsyncing a separate transaction for each file.
             let deadline = std::time::Instant::now() + std::time::Duration::from_millis(4);
             let encoded_size = |item: &(usize, ParsedFile)| {
-                item.1.as_ref().map_or(0, |(_, messages, usage, children)| messages.len() + usage.len() + children.len())
+                item.1.as_ref().map_or(0, EncodedSession::bytes)
             };
             let mut bytes = encoded_size(&batch[0]);
             while batch.len() < WRITE_BATCH && bytes < 16 * 1024 * 1024 && !cancelled() {
@@ -1287,9 +1326,9 @@ fn parse_and_store(
                 let mut batch_failures = Vec::new();
                 for (index, parsed) in &batch {
                     let source = &sources[*index];
-                    let outcome = parsed.as_ref().map_err(String::clone).and_then(|(parsed, messages, usage, children)| {
+                    let outcome = parsed.as_ref().map_err(String::clone).and_then(|encoded| {
                         let savepoint = transaction.savepoint().map_err(|error| error.to_string())?;
-                        store_encoded_session(&savepoint, adapter.id(), source, parsed, projects, messages, usage, children)?;
+                        store_encoded_session(&savepoint, adapter.id(), source, encoded, projects)?;
                         savepoint.commit().map_err(|error| error.to_string())
                     });
                     if let Err(error) = outcome {
@@ -1668,7 +1707,7 @@ pub fn set_project(db: &Database, id: &str, project_id: Option<&str>) -> Result<
 }
 
 pub fn prices(db: &Database) -> Result<Vec<HistoryPrice>, String> {
-    db.with_connection(|conn| {
+    db.with_read_connection(|conn| {
         let mut statement = conn.prepare("SELECT tool,model,currency,input_per_million,output_per_million,cache_read_per_million,cache_write_per_million,source,updated_at FROM history_prices ORDER BY tool,model")
             .map_err(|error| error.to_string())?;
         let rows = statement.query_map([],|row| Ok(HistoryPrice {tool_id:row.get(0)?,model:row.get(1)?,currency:row.get(2)?,

@@ -861,6 +861,10 @@ impl Database {
         })
     }
 
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.read_path.as_deref()
+    }
+
     /// An independent WAL snapshot lets history reports and session browsing
     /// run while the scanner commits batches on the shared writer connection.
     pub fn with_read_connection<T>(

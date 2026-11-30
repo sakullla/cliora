@@ -6,6 +6,8 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -13,7 +15,6 @@ use serde_json::Value;
 use super::HistoryPrice;
 #[cfg(not(test))]
 use super::now_ms;
-use crate::database::Database;
 
 #[cfg(not(test))]
 use std::io::{Read, Write};
@@ -47,6 +48,43 @@ static LAST_ATTEMPT: AtomicI64 = AtomicI64::new(0);
 pub(crate) struct PriceCache {
     pub fetched_at: i64,
     pub prices: Vec<HistoryPrice>,
+}
+
+// Only the public USD catalog uses this format. User-defined prices stay in SQLite.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CatalogFile<P> {
+    fetched_at: i64,
+    rates: Vec<(P, P, [f64; 4])>,
+}
+
+impl CatalogFile<String> {
+    fn into_cache(self) -> PriceCache {
+        let fetched_at = self.fetched_at;
+        let prices = self.rates.into_iter().map(|(tool_id, model, [input, output, cache_read, cache_write])| {
+            HistoryPrice {
+                tool_id,
+                model,
+                currency: "USD".into(),
+                input_per_million: input,
+                output_per_million: output,
+                cache_read_per_million: cache_read,
+                cache_write_per_million: cache_write,
+                source: SOURCE.into(),
+                updated_at: fetched_at,
+            }
+        }).collect();
+        PriceCache { fetched_at, prices }
+    }
+}
+
+fn encode_catalog(cache: &PriceCache) -> Result<Vec<u8>, serde_json::Error> {
+    let rates = cache.prices.iter().map(|price| (
+        price.tool_id.as_str(),
+        price.model.as_str(),
+        [price.input_per_million, price.output_per_million, price.cache_read_per_million, price.cache_write_per_million],
+    )).collect();
+    serde_json::to_vec(&CatalogFile { fetched_at: cache.fetched_at, rates })
 }
 
 pub(crate) fn cache_path(directory: &Path) -> PathBuf {
@@ -113,29 +151,47 @@ pub(crate) fn parse_prices(body: &str, fetched_at: i64) -> Result<Vec<HistoryPri
 }
 
 /// 缓存损坏或不存在都视为该级为空，不影响报表。
-pub(crate) fn load(path: &Path) -> Option<PriceCache> {
-    let text = fs::read_to_string(path).ok()?;
-    let cache: PriceCache = serde_json::from_str(&text).ok()?;
+fn load(path: &Path) -> Option<PriceCache> {
+    let bytes = fs::read(path).ok()?;
+    let cache = serde_json::from_slice::<CatalogFile<String>>(&bytes)
+        .map(CatalogFile::into_cache)
+        .or_else(|_| serde_json::from_slice(&bytes))
+        .ok()?;
     (!cache.prices.is_empty()).then_some(cache)
 }
 
-/// 缓存放在数据库文件旁；内存库没有目录，该级自然为空。
-pub(crate) fn database_directory(db: &Database) -> Option<PathBuf> {
-    db.with_connection(|conn| {
-        let mut statement = conn.prepare("PRAGMA database_list").map_err(|error| error.to_string())?;
-        let files = statement
-            .query_map([], |row| Ok((row.get::<_, String>(1)?, row.get::<_, String>(2)?)))
-            .map_err(|error| error.to_string())?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| error.to_string())?;
-        Ok(files
-            .into_iter()
-            .find(|(name, _)| name == "main")
-            .and_then(|(_, file)| (!file.is_empty()).then_some(file))
-            .and_then(|file| PathBuf::from(file).parent().map(Path::to_owned)))
-    })
-    .ok()
-    .flatten()
+struct IndexedPrices {
+    path: PathBuf,
+    modified: SystemTime,
+    bytes: u64,
+    value: Arc<ImportedPrices>,
+}
+
+pub(super) fn load_index(directory: &Path) -> Arc<ImportedPrices> {
+    static CACHE: Mutex<Option<IndexedPrices>> = Mutex::new(None);
+    maybe_refresh(directory);
+    let path = cache_path(directory);
+    let mut cached = CACHE.lock().unwrap_or_else(|error| error.into_inner());
+    let Ok(metadata) = fs::metadata(&path) else {
+        if cached.as_ref().is_some_and(|cached| cached.path == path) {
+            *cached = None;
+        }
+        return Arc::default();
+    };
+    let modified = metadata.modified().ok();
+    if let Some(cached) = cached.as_ref().filter(|cached| {
+        cached.path == path && Some(cached.modified) == modified && cached.bytes == metadata.len()
+    }) {
+        return Arc::clone(&cached.value);
+    }
+    let value = Arc::new(load(&path).map(|cache| ImportedPrices::index(cache.prices)).unwrap_or_default());
+    *cached = modified.map(|modified| IndexedPrices {
+        path,
+        modified,
+        bytes: metadata.len(),
+        value: Arc::clone(&value),
+    });
+    value
 }
 
 /// 缓存过期时起分离线程刷新，立即返回不阻塞报表。测试构建不触网。
@@ -189,11 +245,11 @@ fn fetch_and_store(directory: &Path) -> Result<(), String> {
     let fetched_at = now_ms();
     // 先完整解析再动缓存：数据格式变化时整次导入丢弃，保留旧缓存。
     let prices = parse_prices(&text, fetched_at)?;
-    let payload = serde_json::to_string(&PriceCache { fetched_at, prices }).map_err(|error| error.to_string())?;
+    let payload = encode_catalog(&PriceCache { fetched_at, prices }).map_err(|error| error.to_string())?;
     let target = cache_path(directory);
     let staging = target.with_extension("json.tmp");
     let mut file = fs::File::create(&staging).map_err(|error| error.to_string())?;
-    file.write_all(payload.as_bytes()).map_err(|error| error.to_string())?;
+    file.write_all(&payload).map_err(|error| error.to_string())?;
     drop(file);
     // Windows 不允许 rename 覆盖已存在文件。
     let _ = fs::remove_file(&target);
@@ -205,17 +261,15 @@ fn fetch_and_store(directory: &Path) -> Result<(), String> {
 #[derive(Default)]
 pub(crate) struct ImportedPrices {
     exact: HashMap<String, HistoryPrice>,
-    normalized: HashMap<String, HistoryPrice>,
+    normalized: HashMap<String, String>,
 }
 
 impl ImportedPrices {
     pub(crate) fn index(prices: Vec<HistoryPrice>) -> Self {
         let mut index = ImportedPrices::default();
-        for price in prices.iter().filter(|price| !price.model.contains('/')) {
-            index.insert(price.clone());
-        }
-        for price in prices.iter().filter(|price| price.model.contains('/')) {
-            index.insert(price.clone());
+        let (direct, qualified): (Vec<_>, Vec<_>) = prices.into_iter().partition(|price| !price.model.contains('/'));
+        for price in direct.into_iter().chain(qualified) {
+            index.insert(price);
         }
         index
     }
@@ -223,14 +277,41 @@ impl ImportedPrices {
     fn insert(&mut self, price: HistoryPrice) {
         self.normalized
             .entry(normalize_model(&price.model))
-            .or_insert_with(|| price.clone());
+            .or_insert_with(|| price.model.clone());
         self.exact.entry(price.model.clone()).or_insert(price);
     }
 
     pub(crate) fn resolve(&self, model: &str) -> Option<HistoryPrice> {
         self.exact
             .get(model)
-            .or_else(|| self.normalized.get(&normalize_model(model)))
+            .or_else(|| self.normalized.get(&normalize_model(model)).and_then(|key| self.exact.get(key)))
             .cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compact_catalog_preserves_rates_and_refreshes_the_memory_index() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = cache_path(directory.path());
+        let cache = PriceCache {
+            fetched_at: 42,
+            prices: parse_prices(r#"{"openai":{"models":{"gpt-fixture":{"cost":{"input":2,"output":8,"cache_read":0.2,"cache_write":1}}}}}"#, 42).unwrap(),
+        };
+        let legacy = serde_json::to_vec(&cache).unwrap();
+        let compact = encode_catalog(&cache).unwrap();
+        assert!(compact.len() < legacy.len() / 2);
+        fs::write(&path, legacy).unwrap();
+        let first = load_index(directory.path());
+        let rate = first.resolve("gpt-fixture").unwrap();
+        assert_eq!((rate.input_per_million, rate.output_per_million), (2.0, 8.0));
+        fs::write(&path, compact).unwrap();
+        let second = load_index(directory.path());
+        let rate = second.resolve("openai/GPT-FIXTURE").unwrap();
+        assert_eq!((rate.cache_read_per_million, rate.cache_write_per_million), (0.2, 1.0));
+        assert_eq!((rate.currency.as_str(), rate.source.as_str(), rate.updated_at), ("USD", SOURCE, 42));
     }
 }
