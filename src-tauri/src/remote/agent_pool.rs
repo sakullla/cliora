@@ -1184,12 +1184,14 @@ mod tests {
         let store = AgentStoreConfig {
             cache_root: dir.path().join("cache"),
             allow_download: false,
-            dev_binary_override: Some(agent_bin),
+            dev_binary_override: Some(agent_bin.clone()),
             ..AgentStoreConfig::default()
         };
+        // Keep a long idle timeout during steps 1-7a so the background reaper never races
+        // with reuse/cancel/disconnect assertions or deterministic eviction checks.
         let pool = Arc::new(AgentPool::new(
             store,
-            Duration::from_millis(120),
+            DEFAULT_IDLE_TIMEOUT,
             Some(ssh_script.to_string_lossy().into_owned()),
         ));
         let target = test_target(&uuid::Uuid::new_v4().to_string());
@@ -1259,14 +1261,52 @@ mod tests {
         assert_eq!(pool.active_count(), 1);
         assert_eq!(std::fs::read_to_string(&spawn_log).unwrap().lines().count(), 2);
 
-        // 7. Idle eviction closes the channel after idle_timeout, and next call reconnects.
-        std::thread::sleep(Duration::from_millis(180));
-        assert_eq!(pool.evict_idle(), 1);
+        // 7a. Deterministic idle eviction: active connection below timeout is retained;
+        //     once idle threshold is reached it is evicted and the next call reconnects.
+        assert_eq!(pool.evict_idle(), 0);
+        assert_eq!(pool.active_count(), 1);
+        assert_eq!(evict_idle_in_state(&pool.state, Duration::ZERO), 1);
         assert_eq!(pool.active_count(), 0);
+        assert!(!pool.has_connection(&target));
         pool.call(&target, "sys.probe", &serde_json::json!({}), &[]).unwrap();
         assert_eq!(std::fs::read_to_string(&spawn_log).unwrap().lines().count(), 3);
 
         pool.shutdown_all();
+
+        // 7b. Background reaper automatically evicts idle channels after idle_timeout
+        //     without manual `evict_idle()`, and a subsequent call reconnects on demand.
+        let reaper_pool = AgentPool::new(
+            AgentStoreConfig {
+                cache_root: dir.path().join("cache"),
+                allow_download: false,
+                dev_binary_override: Some(agent_bin),
+                ..AgentStoreConfig::default()
+            },
+            Duration::from_millis(120),
+            Some(ssh_script.to_string_lossy().into_owned()),
+        );
+        let reaper_target = test_target(&uuid::Uuid::new_v4().to_string());
+        reaper_pool
+            .call(&reaper_target, "sys.probe", &serde_json::json!({}), &[])
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&spawn_log).unwrap().lines().count(), 4);
+
+        let evict_deadline = Instant::now() + Duration::from_secs(3);
+        while reaper_pool.active_count() > 0 {
+            assert!(
+                Instant::now() < evict_deadline,
+                "background reaper did not evict idle channel in time"
+            );
+            std::thread::sleep(Duration::from_millis(15));
+        }
+        assert!(!reaper_pool.has_connection(&reaper_target));
+
+        reaper_pool
+            .call(&reaper_target, "sys.probe", &serde_json::json!({}), &[])
+            .unwrap();
+        assert_eq!(std::fs::read_to_string(&spawn_log).unwrap().lines().count(), 5);
+
+        reaper_pool.shutdown_all();
     }
 
     #[cfg(unix)]
