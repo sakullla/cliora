@@ -249,7 +249,7 @@ pub fn handle_exec_owned(
             if shell_cmd.is_empty() || shell_cmd.len() > 64 * 1024 || shell_cmd.contains('\0') {
                 return Err(RpcError::invalid_request("Invalid shell command"));
             }
-            build_shell_command(env.os, params.shell.as_deref(), shell_cmd)?
+            build_shell_command(env.os, params.shell.as_deref(), shell_cmd, params.stdin.is_some())?
         }
         _ => {
             return Err(RpcError::invalid_request(
@@ -297,6 +297,7 @@ fn build_shell_command(
     os: HostOs,
     shell: Option<&str>,
     script: &str,
+    has_stdin: bool,
 ) -> Result<Command, RpcError> {
     match (os, shell) {
         (HostOs::Windows, Some("cmd")) => {
@@ -306,6 +307,11 @@ fn build_shell_command(
         }
         (HostOs::Windows, None | Some("powershell")) => {
             let mut cmd = Command::new("powershell.exe");
+            if !has_stdin {
+                // Windows PowerShell 5.1 with redirected null stdin can hang
+                // unless InputFormat is explicitly None.
+                cmd.args(["-InputFormat", "None"]);
+            }
             cmd.args([
                 "-NoLogo",
                 "-NoProfile",

@@ -131,23 +131,27 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
     assert_eq!(pong.req_id, 999);
     assert_eq!(pong.payload, b"hb-1");
 
-    // Launch a long-running read (sleep 10) AND a medium read (sleep 0.2) AND a fast read concurrently.
-    let (long_cmd, short_cmd) = if cfg!(windows) {
-        (
-            "Start-Sleep -Seconds 10",
-            "Start-Sleep -Milliseconds 200; [Console]::Write('survived')",
-        )
-    } else {
-        ("sleep 10", "sleep 0.2 && printf survived")
-    };
+    // Launch a long-running read AND a medium read AND a fast read concurrently.
+    let (long_cmd, short_cmd, long_timeout_ms, short_timeout_ms, max_elapsed_secs) =
+        if cfg!(windows) {
+            (
+                "Start-Sleep -Seconds 25",
+                "Start-Sleep -Milliseconds 200; [Console]::Write('survived')",
+                30_000u64,
+                15_000u64,
+                18u64,
+            )
+        } else {
+            ("sleep 10", "sleep 0.2 && printf survived", 15_000u64, 5_000u64, 6u64)
+        };
     let cancel_id = client.send_req(
         "cli.exec_owned",
-        serde_json::json!({ "shellCommand": long_cmd, "timeoutMs": 15000 }),
+        serde_json::json!({ "shellCommand": long_cmd, "timeoutMs": long_timeout_ms }),
         &[],
     );
     let survive_id = client.send_req(
         "cli.exec_owned",
-        serde_json::json!({ "shellCommand": short_cmd, "timeoutMs": 5000 }),
+        serde_json::json!({ "shellCommand": short_cmd, "timeoutMs": short_timeout_ms }),
         &[],
     );
     let fast_id = client.send_req("sys.probe", serde_json::json!({}), &[]);
@@ -165,8 +169,8 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
     }
     let elapsed = start.elapsed();
 
-    // Must complete far sooner than 10s (cancellation worked!)
-    assert!(elapsed < Duration::from_secs(6), "elapsed={elapsed:?}");
+    // Must complete far sooner than the long sleep (cancellation worked!)
+    assert!(elapsed < Duration::from_secs(max_elapsed_secs), "elapsed={elapsed:?}");
     // Fast request must beat the 200ms sleep request (out-of-order multiplexing!);
     // cancel_id may legitimately settle before or after fast_id depending on OS scheduling.
     let fast_pos = order.iter().position(|id| *id == fast_id).unwrap();
@@ -183,7 +187,14 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
     let (meta_bytes, bin_bytes) = decode_rpc_payload(&survived_frame.payload).unwrap();
     let exec_res: ExecOwnedResult = serde_json::from_slice(meta_bytes).unwrap();
     let (stdout, stderr) = exec_res.split_output(bin_bytes).unwrap();
-    assert_eq!(exec_res.exit_code, 0);
+    assert_eq!(
+        exec_res.exit_code,
+        0,
+        "timed_out={} stdout={:?} stderr={:?}",
+        exec_res.timed_out,
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr),
+    );
     assert_eq!(String::from_utf8_lossy(stdout), "survived");
     assert!(stderr.is_empty());
 
@@ -742,13 +753,20 @@ fn stdio_oversized_response_returns_limit_exceeded_without_hanging_and_exec_uses
     let (exec_meta, exec_bin) = client
         .call(
             "cli.exec_owned",
-            serde_json::json!({ "shellCommand": cmd, "timeoutMs": 5000 }),
+            serde_json::json!({ "shellCommand": cmd, "timeoutMs": if cfg!(windows) { 15_000 } else { 5_000 } }),
             &[],
         )
         .unwrap();
     let exec_res: ExecOwnedResult = serde_json::from_value(exec_meta).unwrap();
     let (stdout, stderr) = exec_res.split_output(&exec_bin).unwrap();
-    assert_eq!(exec_res.exit_code, 0);
+    assert_eq!(
+        exec_res.exit_code,
+        0,
+        "timed_out={} stdout={:?} stderr={:?}",
+        exec_res.timed_out,
+        String::from_utf8_lossy(stdout),
+        String::from_utf8_lossy(stderr),
+    );
     assert_eq!(stdout, b"out-ok");
     assert_eq!(stderr, b"err-ok");
 

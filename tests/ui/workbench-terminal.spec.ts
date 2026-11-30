@@ -4922,6 +4922,8 @@ test('Shift+F10 and the ContextMenu key open the same menus from the keyboard', 
 
   // 会话行有标准键盘入口：焦点落在第一个菜单项，Escape 回到这一行。
   await rowTab.click();
+  // 选中会话后终端在激活帧里取得焦点；等它落定再把焦点移回会话行，避免按键被终端吃掉。
+  await expect(page.getByRole('region', { name: '当前会话' }).locator('.xterm-helper-textarea')).toBeFocused();
   await rowTab.focus();
   await page.keyboard.press('Shift+F10');
   const rowMenu = page.getByRole('menu', { name: 'Codex 会话操作' });
