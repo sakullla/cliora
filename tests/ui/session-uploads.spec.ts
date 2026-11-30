@@ -148,8 +148,9 @@ test('a PTY delivery failure retries the confirmed paths without uploading again
   await openWorkbench(page);
   await page.evaluate(() => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ writeFailures: 1 }));
   await dropOnPane(page, page.locator('[data-pane-session="rs1"]'), ['C:/work/notes.md']);
-  await expect(page.getByRole('alert')).toContainText('PTY write failed');
-  await page.getByRole('button', { name: '重试上传', exact: true }).click();
+  const alert = page.getByRole('alert').filter({ hasText: '文件粘贴失败' });
+  await expect(alert).toContainText('PTY write failed');
+  await alert.getByRole('button', { name: '重试粘贴', exact: true }).click();
   await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/notes.md']);
   expect(await uploadCalls(page)).toHaveLength(1);
 });
@@ -166,6 +167,27 @@ test('an upload completing after switching panes stays in its originating sessio
   await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/background.md']);
   expect(await writesFor(page, 'rs2')).toEqual([]);
   await expect(page.locator('[data-pane-session="rs2"]')).toBeVisible();
+});
+
+test('an upload finishing on another host view still pastes into its original terminal', async ({ page }) => {
+  await installUploadDesktop(page);
+  await openWorkbench(page);
+  const pane = page.locator('[data-pane-session="rs1"]');
+  await page.evaluate(() => (window as unknown as { __uploadControls: (patch: object) => void }).__uploadControls({ hold: true }));
+  await dropOnPane(page, pane, ['C:/work/host-switch.md']);
+  await expect.poll(async () => (await uploadCalls(page)).length).toBe(1);
+  const switchHost = async (name: string) => {
+    await page.locator('.sidebar-host').getByRole('button', { name: /运行位置/ }).click();
+    await page.getByRole('menuitemradio', { name }).click();
+  };
+  await switchHost('本机');
+  await expect(pane).toBeHidden();
+  await page.evaluate(() => (window as unknown as { __releaseUpload: () => void }).__releaseUpload());
+  await expect.poll(() => writesFor(page, 'rs1')).toEqual(['/srv/project/.cliora/uploads/host-switch.md']);
+  await switchHost(host.name);
+  await expect(pane).toBeVisible();
+  await expect(pane.getByRole('alert')).toHaveCount(0);
+  expect(await uploadCalls(page)).toHaveLength(1);
 });
 
 test('a remote pane uploads dropped files, shows n/m progress and types the quoted remote paths', async ({ page }) => {

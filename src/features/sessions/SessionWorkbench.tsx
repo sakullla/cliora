@@ -1238,12 +1238,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const acpHandles = useRef(new Map<string, AcpConversationHandle>());
 
   const pasteAttachmentPaths = useCallback(async (sessionId: string, paths: string[]) => {
-    const session = sessionsRef.current.find((item) => item.id === sessionId);
+    // An upload can finish after switching hosts while its terminal stays mounted.
+    const session = allSessionsRef.current.find((item) => item.id === sessionId);
     const handle = handles.current.get(sessionId);
-    if (!session?.running || !handle) throw new Error('Session is no longer available');
+    if (!session?.running || !handle) throw new Error(t('sessions.pasteFilesSessionUnavailable'));
     await handle.pasteAttachments(attachmentPastes(uiAdapterFor(session.toolId), paths));
     if (selectedIdRef.current === sessionId) handle.focus();
-  }, []);
+  }, [t]);
   const uploads = useSessionUploads({
     onUploaded: pasteAttachmentPaths,
     formatError: (error) => formatFailure(error, t('sessions.pasteFilesFailedTitle'), t('common.nativeError.retry')),
@@ -4814,12 +4815,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     onReconnect={() => acp.reconnect(session.id).then(() => undefined)}
                     onResumeHistory={() => acp.resumeSession(session.id).then(() => undefined)}
                     onSearchRevision={scheduleFindRefresh} />;
+                  const upload = uploads.tasks[session.id];
+                  const uploadIncomplete = remotePane && upload && upload.uploaded < upload.total;
                   return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} suspendInput={!!peekSession && session.id === selectedId} peeking={peeking} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
                     header={split && visible ? paneHeader(session) : null}
                     overlay={<>
                       {visible && scrolledIds.has(session.id) && <button type="button" className={styles.jumpLatest} aria-label={t('sessions.jumpToBottom')} title={t('sessions.jumpToBottom')} onClick={() => { const handle = handles.current.get(session.id); handle?.scrollToBottom(); handle?.focus(); }}><Icon name="arrowDown" size={14} /><span>{t('sessions.jumpToBottom')}</span></button>}
                       {visible && dropTarget === session.id && <div className={styles.dropOverlay} aria-hidden="true"><div className={styles.dropCard}><span className={styles.dropGlyph}><Icon name="upload" size={22} /></span><strong>{t('sessions.dropHint')}</strong><span>{t('sessions.dropHintDetail', { tool: toolName(session) })}</span></div></div>}
-                      {uploads.tasks[session.id] && <SessionUploadNotice task={uploads.tasks[session.id]} progressLabel={t(remotePane ? 'sessions.uploadRunningLabel' : 'sessions.pasteFilesRunningLabel')} progressText={t(remotePane ? 'sessions.uploadProgress' : 'sessions.pasteFilesProgress', { done: uploads.tasks[session.id].uploaded, total: uploads.tasks[session.id].total })} failedTitle={t(remotePane ? 'sessions.uploadFailedTitle' : 'sessions.pasteFilesFailedTitle')} retryLabel={t(remotePane ? 'sessions.uploadRetry' : 'sessions.pasteFilesRetry')} dismissLabel={t('common.dismissError')} onRetry={() => uploads.retryUpload(session.id)} onDismiss={() => uploads.dismissUploadFailure(session.id)} />}
+                      {upload && <SessionUploadNotice task={upload} progressLabel={t(remotePane ? 'sessions.uploadRunningLabel' : 'sessions.pasteFilesRunningLabel')} progressText={t(remotePane ? 'sessions.uploadProgress' : 'sessions.pasteFilesProgress', { done: upload.uploaded, total: upload.total })} failedTitle={t(uploadIncomplete ? 'sessions.uploadFailedTitle' : 'sessions.pasteFilesFailedTitle')} retryLabel={t(uploadIncomplete ? 'sessions.uploadRetry' : 'sessions.pasteFilesRetry')} dismissLabel={t('common.dismissError')} onRetry={() => uploads.retryUpload(session.id)} onDismiss={() => uploads.dismissUploadFailure(session.id)} />}
                     </>}
                     footer={(visible || peeking) && !session.running ? <div className={styles.endedBar} data-failed={(failed && !session.reattachable) || undefined} data-connection={session.reattachable || undefined}>
                       {/* A lost SSH link is a connection state to resume, not a CLI failure. */}

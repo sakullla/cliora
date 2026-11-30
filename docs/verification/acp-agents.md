@@ -171,6 +171,10 @@
 
 ### Antigravity
 
+- **2026-12-01**：适配器改用 CLI 自带的 `agy acp`，兼容 1.5 起的 1.x。Windows 本机 `agy 1.5.9` 通过 ACP v1 `initialize`。从 Windows 通过 Cliora 的 Rust 启动流程直连 Linux x86_64 SSH 主机，`agy 1.5.20` 在 `/srv/project` 和 `/srv/project/cliora` 均创建了带原生会话 ID 的 `ready` 会话。本次未发送提示词，证据为 `handshake`，状态为 `unverified`。版本起点见 [Google Antigravity 更新记录](https://antigravity.google/docs/changelog)，入口见 [Antigravity CLI ACP 文档](https://antigravity.google/docs/cli/acp/)。
+
+2026-11-26 的旧入口记录
+
 - 入口：`agy_acp_server`（厂商单独分发的组件）。本机装了 `agy 1.5.9`，但**没有** `agy_acp_server`。
 - 上游依据：注册表 `antigravity-acp` 1.5.2 按平台分发 `agy_acp_server`（Windows/Linux 为可执行文件，Linux 需要 `--uid=` 参数，macOS/Linux 另有 `.par` 形式）。
 - 依赖语义：`origin = vendor`，缺组件时报的是「缺 ACP 组件」而不是「缺 CLI」；两者要分别识别。

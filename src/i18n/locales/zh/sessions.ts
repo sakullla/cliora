@@ -294,6 +294,7 @@ export default {
   pasteFilesProgress: '准备中 {{done}} / {{total}}',
   pasteFilesFailedTitle: '文件粘贴失败',
   pasteFilesRetry: '重试粘贴',
+  pasteFilesSessionUnavailable: '原终端会话已不可用',
   pasteImageEncodeFailed: '剪贴板图片转 PNG 失败',
   cursorBlink: '光标闪烁',
   fontSize: '终端字号',

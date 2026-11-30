@@ -294,6 +294,7 @@ export default {
   pasteFilesProgress: 'Preparing {{done}} / {{total}}',
   pasteFilesFailedTitle: 'File paste failed',
   pasteFilesRetry: 'Retry paste',
+  pasteFilesSessionUnavailable: 'The original terminal session is unavailable',
   pasteImageEncodeFailed: 'Failed to encode the clipboard image as PNG',
   cursorBlink: 'Cursor blink',
   fontSize: 'Terminal font size',

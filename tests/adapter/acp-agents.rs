@@ -233,7 +233,7 @@ fn acp_entry_points_match_the_checked_upstream_commands() {
         ("cline", "cline", &["--acp"]),
         ("devin", "devin", &["acp"]),
         ("command_code", if cfg!(windows) { "cmdc" } else { "cmd" }, &["acp"]),
-        ("antigravity", "agy_acp_server", &[]),
+        ("antigravity", "agy", &["acp"]),
         ("kiro", "kiro-cli", &["acp"]),
     ];
     for (id, executable, args) in expected {
@@ -241,6 +241,25 @@ fn acp_entry_points_match_the_checked_upstream_commands() {
         assert_eq!(entry.executable, executable, "{id} 的入口程序");
         assert_eq!(entry.args, args, "{id} 的启动参数");
     }
+}
+
+#[test]
+fn antigravity_acp_uses_the_native_cli_on_the_supported_version_line() {
+    let registry = Registry::builtins();
+    let adapter = registry.get("antigravity").unwrap();
+    for version in [None, Some("1.4.99"), Some("2.0.0")] {
+        assert_eq!(adapter.acp_for_version(version).state, "unsupported");
+    }
+    for version in ["1.5.0", "1.5.20", "1.6.0"] {
+        let capability = adapter.acp_for_version(Some(version));
+        assert!(capability.is_launchable());
+        let entry = capability.entry.unwrap();
+        assert_eq!(entry.origin, AcpOrigin::Native);
+        assert!(entry.dependency.is_none());
+    }
+    let script = adapter.acp().entry.unwrap().remote_stdio(adapter, "/srv/project", &["acp".into()]);
+    assert!(script.contains("command -v 'agy'"));
+    assert!(script.ends_with("cd '/srv/project' && exec \"$cliora_entry\" 'acp'"));
 }
 
 #[test]
