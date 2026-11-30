@@ -19,6 +19,8 @@ import { FOCUS_REFRESH_INTERVAL, WORKSPACES_CHANGED } from '../../lib/workspaceE
 import { preferredLaunchMode, worktreeIntentForNewWorkbench } from '../../types/launch';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { ensureRemoteProject, lastRemoteDir, rememberRemoteDir, useRemoteFolderPicker } from '../remote/remoteLaunch';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
+import { extractRemoteAgentFailure } from '../../lib/feedback';
 import type { UsageQuery } from '../../types/usage';
 import { AccountsPanel, useAccounts } from './AccountsPanel';
 import { ProfileQuota, QuotaEditor, useUsageQuota } from './UsageQuota';
@@ -89,6 +91,8 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const [nativeFile, setNativeFile] = useState<{ key: string; state: ConfigurationNativeFileState } | null>(null);
   const [scopedContext, setScopedContext] = useState<{ key: string; value: RegisteredToolContext } | null>(null);
   const [loading, setLoading] = useState(true);
+  const [remoteAgentError, setRemoteAgentError] = useState<unknown>(null);
+  const remoteStoreRef = useRef<{ key: string; probe: RemoteCliProbe; store: RemoteToolStore } | null>(null);
   // Action results float as toasts; persistent problems stay inline below.
   const { setError, setNotice } = useFeedback();
   const [busy, setBusy] = useState(false);
@@ -213,23 +217,61 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       return null;
     }
     if (remoteTargetId !== 'local') {
-      if (!nativeAvailable || !nextTool) { setLoading(false); setWorkspace(null); return null; }
+      if (!nativeAvailable || !nextTool) { setLoading(false); setWorkspace(null); setRemoteAgentError(null); return null; }
       const previous = remoteLoad.current;
       const controller = new AbortController(); remoteLoad.current = controller;
       const request = ++loadSequence.current;
-      setLoading(true); setError('');
+      const storeKey = JSON.stringify([remoteReads.identity, nextTool, nextScope, nextProject]);
+      setLoading(true); setError(''); setRemoteAgentError(null);
       try {
-        const pending = Promise.all([native.probeRemoteCli(remoteTargetId, nextTool, { fresh, signal: controller.signal }), native.getRemoteToolStore(remoteTargetId, nextTool, nextScope, nextScope === 'project' ? nextProject : null, { fresh, signal: controller.signal })]);
+        let latestProbe: RemoteCliProbe | null = null;
+        let latestStore: RemoteToolStore | null = null;
+        const publishRemote = () => {
+          if (!alive.current || request !== loadSequence.current || !latestProbe || !latestStore) return;
+          remoteStoreRef.current = { key: storeKey, probe: latestProbe, store: latestStore };
+          const value = makeRemoteWorkspace(latestProbe, latestStore, nextScope);
+          setWorkspace(value);
+          setScopedContext({ key: JSON.stringify([nextTool, nextScope, nextProject]), value: { effectiveContextId: null, nativeContextError: null } });
+          setCustomPath('');
+          setRemoteAgentError(null);
+        };
+        const onRevalidateError = (failure: unknown) => {
+          if (!alive.current || request !== loadSequence.current) return;
+          if (extractRemoteAgentFailure(failure)) setRemoteAgentError(failure);
+        };
+        const pending = Promise.all([
+          native.probeRemoteCli(remoteTargetId, nextTool, {
+            fresh,
+            swr: !fresh,
+            signal: controller.signal,
+            onRevalidated: value => { latestProbe = value; publishRemote(); },
+            onRevalidateError,
+          }),
+          native.getRemoteToolStore(remoteTargetId, nextTool, nextScope, nextScope === 'project' ? nextProject : null, {
+            fresh,
+            swr: !fresh,
+            signal: controller.signal,
+            onRevalidated: value => { latestStore = value; publishRemote(); },
+            onRevalidateError,
+          }),
+        ]);
         previous?.abort();
         const [probe, store] = await pending;
         if (!alive.current || request !== loadSequence.current) return null;
+        latestProbe = probe;
+        latestStore = store;
+        remoteStoreRef.current = { key: storeKey, probe, store };
         const value = makeRemoteWorkspace(probe, store, nextScope);
         setWorkspace(value);
         setScopedContext({ key: JSON.stringify([nextTool, nextScope, nextProject]), value: { effectiveContextId: null, nativeContextError: null } });
         setCustomPath('');
+        setRemoteAgentError(null);
         return value;
       } catch (failure) {
-        if (alive.current && request === loadSequence.current) { setError(errorText(failure)); }
+        if (alive.current && request === loadSequence.current) {
+          setRemoteAgentError(extractRemoteAgentFailure(failure) ? failure : null);
+          setError(errorText(failure));
+        }
         return null;
       } finally { if (alive.current && request === loadSequence.current) setLoading(false); }
     }
@@ -257,10 +299,12 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       setWorkspace(value); setNativeFile({ key, state: file }); setScopedContext({ key, value: { effectiveContextId: value.effectiveContextId, nativeContextError: value.nativeContextError ?? null } }); setCustomPath(value.customPath ?? ''); return value;
     } catch (failure) { if (alive.current && request === loadSequence.current) setError(errorText(failure)); return null; }
     finally { completed = true; if (alive.current && request === loadSequence.current) setLoading(false); }
-  }, [remoteTargetId, descriptor, toolId, native]);
+  }, [remoteTargetId, remoteReads.identity, descriptor, toolId, native]);
   // A new target owns every piece of page state: list, filter, drafts, dialog, and the spinners
   // an earlier target may still be holding. Nothing here may describe the previous CLI or scope.
   useEffect(() => {
+    remoteStoreRef.current = null;
+    setRemoteAgentError(null);
     setWorkspace(null);
     setFrame(null);
     setDirty(false);
@@ -286,8 +330,8 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   useEffect(() => {
     const resumed = active && !wasActive.current;
     wasActive.current = active;
-    // The context effect owns the initial load; only resume an empty hidden page here.
-    if (resumed && !workspace) void reload(toolId, scope, projectPath);
+    // The context effect owns the initial load; revisit triggers SWR revalidation for remote hosts.
+    if (resumed && (!workspace || (isRemote && !currentDirty.current && !currentFrame.current))) void reload(toolId, scope, projectPath);
   }, [active]);
   useEffect(() => {
     if (!nativeAvailable || !active) return;
@@ -401,7 +445,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     if (target && (target.toolId !== toolId || !target.scope || target.scope === 'project' && !target.projectPath)) { setError(t('tools.workspace.scopeChanged')); return; }
     const nextScope = target?.scope ?? scope; const nextPath = target?.projectPath ?? projectPath; const original = currentContext.current; const navigation = epoch.current;
     const value = isRemote
-      ? await native.getRemoteToolStore(remoteTargetId, toolId, scope, scope === 'project' ? projectPath : null, { fresh: true }).then(store => makeRemoteWorkspace({ targetId: remoteTargetId, toolId, executable: '', installed: true, version: null, detail: null }, store, scope)).catch(failure => { setError(errorText(failure)); return null; })
+      ? await native.getRemoteToolStore(remoteTargetId, toolId, scope, scope === 'project' ? projectPath : null).then(store => makeRemoteWorkspace({ targetId: remoteTargetId, toolId, executable: '', installed: true, version: null, detail: null }, store, scope)).catch(failure => { setError(errorText(failure)); return null; })
       : await native.getRegisteredToolWorkspace(toolId, nextScope, nextPath, false, true).catch(failure => { setError(errorText(failure)); return null; });
     if (!alive.current || original !== currentContext.current || navigation !== epoch.current || !value) return;
     const profile = value.profiles.find(item => item.id === profileId);
@@ -473,7 +517,10 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     const identity = currentContext.current; setApplying(profile.id); setError(''); setNotice('');
     try {
       if (isRemote) {
-        const store = await native.getRemoteToolStore(remoteTargetId, toolId, scope, scope === 'project' ? projectPath : null, { fresh: true });
+        const storeKey = JSON.stringify([remoteReads.identity, toolId, scope, projectPath]);
+        const store = remoteStoreRef.current?.key === storeKey
+          ? remoteStoreRef.current.store
+          : await native.getRemoteToolStore(remoteTargetId, toolId, scope, scope === 'project' ? projectPath : null);
         await native.saveRemoteToolStore(remoteTargetId, toolId, { ...store, currentFiles: profile.files, profiles: store.profiles.map(item => item.id === profile.id ? profile : item) }, scope, scope === 'project' ? projectPath : null);
       } else await native.applyRegisteredNativeProfile(toolId, profile.id, scope, projectPath || undefined, false);
       if (identity !== currentContext.current || !alive.current) return; await reload(toolId, scope, projectPath, true); setNotice(t('tools.workspace.applied')); }
@@ -642,7 +689,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     ? <FilterSelect className={styles.toolPicker} variant="title" label={t('tools.workspace.switchTool', { name: descriptor.name })} searchLabel={t('tools.workspace.searchTool')} value={toolId} options={managedTools.map(item => ({ value: item.id, label: item.name, icon: <ToolIcon toolId={item.id} size={item.id === toolId ? 22 : 18} /> }))} onChange={id => { if (id !== toolId) onPickTool(id); }} />
     : <><ToolIcon toolId={toolId} size={22} /><strong>{descriptor.name}</strong></>}</h2>;
   return <RemoteReadVisibility.Provider value={active}><section className={styles.workspace} aria-label={t('common.nav.connections')} data-host-target={remoteTargetId} data-tools-page>
-    <div className={styles.main}><RemoteReadStatus state={remoteReads} />
+    <div className={styles.main}><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void reload(toolId, scope, projectPath, true)} />
     <div className={styles.chrome} data-workspace-chrome>
     <div className={styles.chromeHead} data-tools-chrome-head>
       {toolHeading}

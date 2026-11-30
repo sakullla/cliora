@@ -13,6 +13,8 @@ import { DocumentReader, readModel } from './DocumentReader';
 import { samePath } from '../library/CliMarks';
 import styles from './AgentsWorkspace.module.css';
 import { StatusBanner } from '../../components/StatusBanner';
+import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { SearchField } from '../../components/SearchField';
 import { SkeletonRows } from '../../components/Skeleton';
 import { EmptyState } from '../../components/EmptyState';
@@ -47,6 +49,8 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   const [initial, setInitial] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [agentError, setAgentError] = useState<unknown>(null);
+  const remoteStoreRef = useRef<{ key: string; store: { snapshot?: AgentSnapshot; [key: string]: unknown } } | null>(null);
   const [last, setLast] = useState<AgentResult | null>(null);
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('all');
@@ -62,25 +66,65 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
   useEffect(() => {
     const id = ++generation.current;
-    setBusy(true); setSnapshot(null); setError(''); setMode('read'); setCreating(false); setSelected(null); setLast(null);
-    void (remoteTargetId
-      ? native.getRemoteResourceStore(remoteTargetId, toolId, 'agents').then(value => (value as { snapshot?: AgentSnapshot }).snapshot ?? { target, capability: { version: 'remote', supported: false, format: 'text' as const, detail: i18n.t('tools.agents.remoteSourceLabel'), template: '' }, entries: [], baseline: 'remote', detail: '' })
-      : native.scanNativeAgents(target)).then(value => { if (generation.current === id) setSnapshot(value); }).catch(value => { if (generation.current === id) setError(message(value)); }).finally(() => { if (generation.current === id) setBusy(false); });
+    const storeKey = JSON.stringify([remoteReads.identity, toolId]);
+    remoteStoreRef.current = null;
+    setBusy(true); setSnapshot(null); setError(''); setAgentError(null); setMode('read'); setCreating(false); setSelected(null); setLast(null);
+    const fallbackSnapshot = (): AgentSnapshot => ({ target, capability: { version: 'remote', supported: false, format: 'text' as const, detail: i18n.t('tools.agents.remoteSourceLabel'), template: '' }, entries: [], baseline: 'remote', detail: '' });
+    if (remoteTargetId) {
+      const applyRemote = (raw: unknown) => {
+        if (generation.current !== id) return;
+        const store = (raw ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown };
+        remoteStoreRef.current = { key: storeKey, store };
+        setSnapshot(store.snapshot ?? fallbackSnapshot());
+        setError('');
+        setAgentError(null);
+      };
+      void native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', {
+        swr: true,
+        onRevalidated: applyRemote,
+        onRevalidateError: value => {
+          if (generation.current !== id) return;
+          setError(message(value));
+          setAgentError(extractRemoteAgentFailure(value) ? value : null);
+        },
+      }).then(applyRemote)
+        .catch(value => { if (generation.current === id) { setError(message(value)); setAgentError(extractRemoteAgentFailure(value) ? value : null); } })
+        .finally(() => { if (generation.current === id) setBusy(false); });
+      return () => { generation.current += 1; };
+    }
+    void native.scanNativeAgents(target).then(value => { if (generation.current === id) setSnapshot(value); }).catch(value => { if (generation.current === id) setError(message(value)); }).finally(() => { if (generation.current === id) setBusy(false); });
     return () => { generation.current += 1; };
-  }, [target, remoteTargetId]);
+  }, [target, remoteTargetId, remoteReads.identity, native]);
 
   const wasVisible = useRef(remoteReads.active);
   useEffect(() => {
     const reopened = remoteReads.active && !wasVisible.current; wasVisible.current = remoteReads.active;
     if (!reopened || !remoteTargetId) return;
     const id = generation.current; let live = true;
+    const storeKey = JSON.stringify([remoteReads.identity, toolId]);
     setBusy(true);
+    const applyReopened = (raw: unknown) => {
+      const store = (raw ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown };
+      if (!live || id !== generation.current) return;
+      remoteStoreRef.current = { key: storeKey, store };
+      if (store.snapshot) { setSnapshot(store.snapshot); setError(''); setAgentError(null); }
+    };
     // Inventory updates never replace the independently edited document.
-    void native.getRemoteResourceStore(remoteTargetId, toolId, 'agents').then(value => {
-      const next = (value as { snapshot?: AgentSnapshot }).snapshot;
-      if (live && id === generation.current && next) { setSnapshot(next); setError(''); }
-    }).catch(error => { if (live && id === generation.current) setError(message(error)); })
-      .finally(() => { if (live && id === generation.current) setBusy(false); });
+    void native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', {
+      swr: true,
+      onRevalidated: applyReopened,
+      onRevalidateError: failure => {
+        if (live && id === generation.current) {
+          setError(message(failure));
+          setAgentError(extractRemoteAgentFailure(failure) ? failure : null);
+        }
+      },
+    }).then(applyReopened).catch(failure => {
+      if (live && id === generation.current) {
+        setError(message(failure));
+        setAgentError(extractRemoteAgentFailure(failure) ? failure : null);
+      }
+    }).finally(() => { if (live && id === generation.current) setBusy(false); });
     return () => { live = false; };
   }, [remoteReads.active]);
 
@@ -100,18 +144,24 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     if (!await abandon()) return;
     const currentId = selected?.id ?? null;
     const id = ++generation.current;
-    setBusy(true); setError('');
+    const storeKey = JSON.stringify([remoteReads.identity, toolId]);
+    setBusy(true); setError(''); setAgentError(null);
     try {
-      const value = remoteTargetId
-        ? ((await native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', { fresh: true }) as { snapshot?: AgentSnapshot }).snapshot ?? snapshot ?? { target, capability: { version: 'remote', supported: false, format: 'text' as const, detail: i18n.t('tools.agents.remoteSourceLabel'), template: '' }, entries: [], baseline: 'remote', detail: '' })
-        : await native.scanNativeAgents(target);
+      let value: AgentSnapshot;
+      if (remoteTargetId) {
+        const store = (await native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', { fresh: true }) ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown };
+        remoteStoreRef.current = { key: storeKey, store };
+        value = store.snapshot ?? snapshot ?? { target, capability: { version: 'remote', supported: false, format: 'text' as const, detail: i18n.t('tools.agents.remoteSourceLabel'), template: '' }, entries: [], baseline: 'remote', detail: '' };
+      } else {
+        value = await native.scanNativeAgents(target);
+      }
       if (id !== generation.current) return;
       remoteReads.bindWriteDraft(null); // Explicit rescan rebuilds this editor from the actual new snapshot.
       setSnapshot(value);
       setMode('read');
       setCreating(false);
       applyEntry(currentId ? value.entries.find(item => item.id === currentId) ?? null : null);
-    } catch (e) { if (id === generation.current) setError(message(e)); }
+    } catch (e) { if (id === generation.current) { setError(message(e)); setAgentError(extractRemoteAgentFailure(e) ? e : null); } }
     finally { if (id === generation.current) setBusy(false); }
   }
   async function openEntry(entry: AgentEntry) {
@@ -168,7 +218,10 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     setBusy(true); setError('');
     try {
       if (remoteTargetId) {
-        const store = await native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', { fresh: true }) as { snapshot?: AgentSnapshot };
+        const storeKey = JSON.stringify([remoteReads.identity, toolId]);
+        const store = remoteStoreRef.current?.key === storeKey
+          ? remoteStoreRef.current.store
+          : ((await native.getRemoteResourceStore(remoteTargetId, toolId, 'agents') ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown });
         const current = store.snapshot ?? snapshot;
         if (!current) throw new Error(t('tools.config.loadFailed'));
         const selectedId = action === 'restore' ? null : entry?.id ?? selected?.id ?? null;
@@ -182,9 +235,11 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         } else if (action === 'delete' && selectedId) entries = entries.filter(item => item.id !== selectedId);
         else if ((action === 'save' || action === 'enable' || action === 'disable') && selectedId) entries = entries.map(item => item.id === selectedId ? { ...item, content: action === 'save' ? content : item.content, enabled: action === 'enable' ? true : action === 'disable' ? false : item.enabled } : item);
         const next = { ...current, entries, baseline: 'remote' };
-        await native.saveRemoteResourceStore(remoteTargetId, toolId, 'agents', { ...store, snapshot: next });
+        const nextStore = { ...store, snapshot: next };
+        await native.saveRemoteResourceStore(remoteTargetId, toolId, 'agents', nextStore);
+        remoteStoreRef.current = { key: storeKey, store: nextStore };
         if (id !== generation.current) return;
-        setSnapshot(next); setLast(null); setMode('read'); setCreating(false);
+        setSnapshot(next); setLast(null); setMode('read'); setCreating(false); setAgentError(null);
         if (action === 'delete') { setSelected(null); return; }
         const focus = action === 'create' ? entries.find(item => item.name === name.trim()) : selectedId ? entries.find(item => item.id === selectedId) : null;
         applyEntry(focus ?? null);
@@ -205,7 +260,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       }
       const focusId = entry?.id ?? selected?.id ?? null;
       applyEntry(focusId ? result.snapshot.entries.find(item => item.id === focusId) ?? null : null);
-    } catch (e) { if (id === generation.current) setError(message(e)); }
+    } catch (e) { if (id === generation.current) { setError(message(e)); setAgentError(extractRemoteAgentFailure(e) ? e : null); } }
     finally { if (id === generation.current) setBusy(false); }
   }
   async function importFile(file: File | undefined) {
@@ -242,9 +297,9 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     <details><summary>{t('tools.agents.lastFiles')}</summary>{last.changedPaths.map(path => <p key={path}>{path}</p>)}</details>
     <button type="button" disabled={busy || dirty} onClick={() => void operate('restore')}>{t('tools.agents.restoreLast')}</button>
   </div> : null;
-  const notices = (busy && snapshot) || error ? <>
+  const notices = (busy && snapshot) || (error && !agentError) ? <>
     {busy && snapshot && <p className={styles.busy} role="status">{t('tools.agents.busy')}</p>}
-    {error && <StatusBanner tone="error" onDismiss={() => setError('')}>{error}</StatusBanner>}
+    {error && !agentError && <StatusBanner tone="error" onDismiss={() => setError('')}>{error}</StatusBanner>}
   </> : null;
   const account = accountLabel(contextId);
   const format = snapshot?.capability.format ?? 'text';
@@ -275,7 +330,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       {account && <span className={styles.account} title={account}><Icon name="user" size={12} />{account}</span>}
       {snapshot && <details className={styles.compat}><summary>{t('tools.agents.compatSummary')}</summary><p>{t('tools.plugins.compatVersion', { version: snapshot.capability.version, detail: snapshot.capability.detail })}</p><p>{snapshot.detail}</p>{supported && entries.length > 0 && <p>{t('tools.agents.listNote')}</p>}</details>}
     </>}
-    notices={<><RemoteReadStatus state={remoteReads} />{notices}</>}
+    notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void refresh()} />{notices}</>}
     list={!snapshot && busy
       ? <div className={styles.listWrap} role="status" aria-label={t('tools.agents.loading')}><SkeletonRows count={3} /></div>
       : !snapshot

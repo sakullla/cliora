@@ -14,7 +14,8 @@ import { Badge, Button, Card } from '../../components/ui';
 import { RowMenu } from '../../components/RowMenu';
 import { StatusBanner } from '../../components/StatusBanner';
 import { SkeletonRows } from '../../components/Skeleton';
-import { native } from '../../lib/native';
+import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { useFeedback } from '../../lib/toast';
 import { searchShortcutHint } from '../../lib/shortcut';
 import type { Project } from '../../types/launch';
@@ -53,10 +54,12 @@ function remoteSkillInstallations(items: LibrarySkill[]): SkillInstallation[] {
   return items.flatMap(item => item.remoteToolId ? [{ packageId: item.id, toolId: item.remoteToolId, scope: 'global' as const, projectPath: null, targetPath: item.source, digest: item.digest, state: 'current' as const }] : []);
 }
 
-async function readRemoteSkillStores(targetId: string, toolIds: string[], reader = native, fresh = false) {
-  if (!toolIds.length) return [];
-  const bundle = await reader.listRemoteResourceStores(targetId, toolIds, 'skills', { fresh });
-  return toolIds.map(toolId => bundle.stores?.[toolId] ?? { entries: [] });
+type RemoteSkillStore = { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+
+function extractRemoteSkillStores(toolIds: string[], bundle: { stores?: Record<string, unknown> }): Record<string, RemoteSkillStore> {
+  const map: Record<string, RemoteSkillStore> = {};
+  for (const toolId of toolIds) map[toolId] = (bundle.stores?.[toolId] ?? { entries: [] }) as RemoteSkillStore;
+  return map;
 }
 
 /** Skill library section. MCP lives in LibraryMcp. */
@@ -80,6 +83,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [agentError, setAgentError] = useState<unknown>(null);
   const [installsKnown, setInstallsKnown] = useState(false);
   const [installsError, setInstallsError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -97,8 +101,9 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
   const [outcomes, setOutcomes] = useState<OutcomeReport | null>(null);
 
   const reloadSequence = useRef(0);
-  const skillContext = JSON.stringify([remoteTargetId, remoteToolIds]);
+  const skillContext = JSON.stringify([remoteTargetId, remoteReads.identity, remoteToolIds]);
   const loadedContext = useRef('');
+  const remoteStoresRef = useRef<{ context: string; stores: Record<string, RemoteSkillStore> } | null>(null);
 
   /** Reads packages, then (locally) their install locations. Superseded reads resolve silently. */
   async function loadSkills(fresh: boolean) {
@@ -107,15 +112,35 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     const current = () => sequence === reloadSequence.current;
     let stage: 'packages' | 'installs' = 'packages';
     setLoading(true);
+    setAgentError(null);
     try {
       if (remoteTargetId) {
-        const values = await readRemoteSkillStores(remoteTargetId, remoteToolIds, native, fresh);
-        if (!current()) return;
-        const items = remoteSkillPackages(remoteToolIds, values);
-        loadedContext.current = context;
-        setPackages(items);
-        setInstallations(remoteSkillInstallations(items));
-        setLoaded(true); setLoadError(''); setInstallsKnown(true); setInstallsError('');
+        const applyRemoteBundle = (bundle: { stores?: Record<string, unknown> }) => {
+          if (!current()) return;
+          const stores = extractRemoteSkillStores(remoteToolIds, bundle);
+          remoteStoresRef.current = { context, stores };
+          const values = remoteToolIds.map(toolId => stores[toolId]);
+          const items = remoteSkillPackages(remoteToolIds, values);
+          loadedContext.current = context;
+          setPackages(items);
+          setInstallations(remoteSkillInstallations(items));
+          setLoaded(true); setLoadError(''); setAgentError(null); setInstallsKnown(true); setInstallsError('');
+        };
+        if (!remoteToolIds.length) {
+          applyRemoteBundle({ stores: {} });
+          return;
+        }
+        const bundle = await native.listRemoteResourceStores(remoteTargetId, remoteToolIds, 'skills', {
+          fresh,
+          swr: !fresh,
+          onRevalidated: applyRemoteBundle,
+          onRevalidateError: value => {
+            if (!current()) return;
+            setLoadError(failure(value));
+            setAgentError(extractRemoteAgentFailure(value) ? value : null);
+          },
+        });
+        applyRemoteBundle(bundle);
         return;
       }
       const items = await native.listSkillPackages();
@@ -131,6 +156,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
       // Known packages stay; only the part that failed becomes unknown.
       if (stage === 'installs') { setInstallsKnown(false); setInstallsError(failure(value)); throw Object.assign(new Error(failure(value)), { installsOnly: true }); }
       setLoadError(failure(value));
+      setAgentError(extractRemoteAgentFailure(value) ? value : null);
       throw value;
     } finally {
       if (current()) setLoading(false);
@@ -141,7 +167,8 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     if (!active) return;
     if (loadedContext.current !== skillContext) {
       // Another host or CLI set: rows of the previous one never stand in for this one.
-      setPackages([]); setInstallations([]); setLoaded(false); setLoadError(''); setInstallsKnown(false); setInstallsError('');
+      remoteStoresRef.current = null;
+      setPackages([]); setInstallations([]); setLoaded(false); setLoadError(''); setAgentError(null); setInstallsKnown(false); setInstallsError('');
     }
     void loadSkills(false).catch(toastLoadFailure);
     return () => { reloadSequence.current++; };
@@ -332,16 +359,21 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     setBusy(true); setError('');
     try {
       if (remoteTargetId) {
-        const targetToolId = remoteToolFor(item); const store = await native.getRemoteResourceStore(remoteTargetId, targetToolId, 'skills', { fresh: true }) as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+        const targetToolId = remoteToolFor(item);
+        const store = remoteStoresRef.current?.context === skillContext && remoteStoresRef.current.stores[targetToolId]
+          ? remoteStoresRef.current.stores[targetToolId]
+          : await native.getRemoteResourceStore(remoteTargetId, targetToolId, 'skills') as RemoteSkillStore;
         const entry = (store.entries ?? []).find(value => (value.packageId ?? `remote:${targetToolId}:${value.path}`) === item.id || value.path === item.source);
         const entries = (store.entries ?? []).filter(value => value !== entry);
         const documents = { ...(store.documents ?? {}) };
         if (entry) delete documents[entry.path];
-        await native.saveRemoteResourceStore(remoteTargetId, targetToolId, 'skills', { ...store, entries, documents });
+        const nextStore = { ...store, entries, documents };
+        await native.saveRemoteResourceStore(remoteTargetId, targetToolId, 'skills', nextStore);
+        if (remoteStoresRef.current?.context === skillContext) remoteStoresRef.current.stores[targetToolId] = nextStore;
       } else await native.deleteSkillPackage(item.id);
       await reloadSkills();
       setNotice(t('library.resources.removed'));
-    } catch (value) { setError(failure(value)); }
+    } catch (value) { setError(failure(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
 
@@ -405,7 +437,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
         : needle
           ? <EmptyState icon="search" title={t('library.resources.noSkillMatch', { query: search.trim() })} action={<Button onClick={() => setSearch('')}>{t('library.resources.clearSearch')}</Button>} />
           : <EmptyState icon="sparkle" title={t('library.resources.emptySkillTitle')} detail={t('library.resources.emptySkillDetail')} action={!remoteTargetId ? <Button icon={<Icon name="plus" size={14} />} disabled={busy} onClick={() => { setDialogError(''); setSkillOpen(true); }}>{t('tools.skills.add')}</Button> : undefined} />;
-  return <div className={styles.layout}>{!stale && <RemoteReadStatus state={remoteReads} />}
+  return <div className={styles.layout}>{!stale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale && !stale} /><RemoteAgentRecovery error={agentError} onRetry={retryLoad} />
     <div className={styles.skillToolbar}><SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchSkillPlaceholder')} /></div>
     {stale && <StatusBanner tone="warning" action={<Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={loading} onClick={retryLoad}>{t('library.resources.retry')}</Button>}>{t('library.resources.skillStale')}</StatusBanner>}
     {installsUnknown && <StatusBanner tone="warning" action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={retryLoad}>{t('library.resources.retryInstalls')}</Button>}>{installsError ? `${t('library.resources.installsFailed')} ${installsError}` : t('library.resources.installsFailed')}</StatusBanner>}

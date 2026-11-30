@@ -19,9 +19,10 @@ import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, StatusBadge } from '../../components/ui';
 import { displayPath } from '../../lib/paths';
-import { launchFailureDetail } from '../../lib/feedback';
+import { extractRemoteAgentFailure, launchFailureDetail } from '../../lib/feedback';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { ensureRemoteProject, forgetRemoteDir, lastRemoteDir, rememberRemoteDir, rememberedRemoteDir, useRemoteFolderPicker } from '../remote/remoteLaunch';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import i18n from '../../i18n';
 import styles from './ManagedTools.module.css';
 
@@ -151,6 +152,9 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
   const [remoteStates, setRemoteStates] = useState<Record<string, RemoteCliProbe | null>>({});
   const [remoteChecking, setRemoteChecking] = useState(new Set<string>());
   const [remoteProbeRetry, setRemoteProbeRetry] = useState(0);
+  const [remoteAgentError, setRemoteAgentError] = useState<unknown>(null);
+  const remoteProbeContext = useRef('');
+  const lastRemoteRetry = useRef(0);
   const acting = useRef(new Set<string>());
   const [recent, setRecent] = useState(() => readIds(recentToolsKey));
   const [configured, setConfigured] = useState(() => readIds(configuredToolsKey));
@@ -286,19 +290,31 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
   useEffect(() => {
     if (!visible) return;
     if (!nativeAvailable || remoteTargetId === 'local') {
+      remoteProbeContext.current = '';
       setRemoteStates({});
       setRemoteChecking(new Set());
+      setRemoteAgentError(null);
       return;
     }
     let active = true;
     const ids = tools.map((item) => item.id);
-    setRemoteStates({});
-    setRemoteChecking(new Set(ids));
-    setStates(Object.fromEntries(ids.map((toolId) => [toolId, { workspace: null, error: null, busy: false, activity: null, notice: null }])));
-    // Probe the complete list through one SSH command. This avoids a burst of
-    // handshakes on high-latency hosts and makes the result atomic for the UI.
-    void native.probeRemoteClis(remoteTargetId, ids, { fresh: remoteProbeRetry > 0 }).then((results) => {
+    const contextKey = `${remoteReads.identity}:${toolKey}`;
+    const sameContext = remoteProbeContext.current === contextKey;
+    const explicitRetry = remoteProbeRetry !== lastRemoteRetry.current;
+    lastRemoteRetry.current = remoteProbeRetry;
+    if (!sameContext) {
+      remoteProbeContext.current = contextKey;
+      setRemoteStates({});
+      setRemoteChecking(new Set(ids));
+      setRemoteAgentError(null);
+      setStates(Object.fromEntries(ids.map((toolId) => [toolId, { workspace: null, error: null, busy: false, activity: null, notice: null }])));
+    } else if (explicitRetry) {
+      setRemoteChecking(new Set(ids));
+      setRemoteAgentError(null);
+    }
+    const applyResults = (results: RemoteCliProbe[]) => {
       if (!active) return;
+      setRemoteAgentError(null);
       setRemoteStates(Object.fromEntries(results.map((result) => [result.toolId, result])));
       setStates((current) => {
         const next = { ...current };
@@ -306,14 +322,26 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
         return next;
       });
       setRemoteChecking(new Set());
-    }).catch((error) => {
+    };
+    const applyError = (error: unknown, keepRows: boolean) => {
       if (!active) return;
-      setRemoteStates(Object.fromEntries(ids.map((toolId) => [toolId, { targetId: remoteTargetId, toolId, executable: toolId, installed: false, version: null, detail: message(error) }])));
-      setStates(Object.fromEntries(ids.map((toolId) => [toolId, { workspace: null, error: message(error), busy: false, activity: null, notice: null }])));
+      setRemoteAgentError(extractRemoteAgentFailure(error) ? error : null);
+      if (!keepRows) {
+        setRemoteStates(Object.fromEntries(ids.map((toolId) => [toolId, { targetId: remoteTargetId, toolId, executable: toolId, installed: false, version: null, detail: message(error) }])));
+        setStates(Object.fromEntries(ids.map((toolId) => [toolId, { workspace: null, error: message(error), busy: false, activity: null, notice: null }])));
+      }
       setRemoteChecking(new Set());
-    });
+    };
+    // Probe the complete list through one persistent Agent RPC. SWR reuses
+    // same-host snapshots while silently revalidating in the background.
+    void native.probeRemoteClis(remoteTargetId, ids, {
+      fresh: explicitRetry,
+      swr: !explicitRetry,
+      onRevalidated: applyResults,
+      onRevalidateError: error => applyError(error, true),
+    }).then(applyResults).catch(error => applyError(error, false));
     return () => { active = false; };
-  }, [visible, remoteTargetId, remoteProbeRetry, tools.map((item) => item.id).join('|')]);
+  }, [visible, remoteTargetId, remoteReads.identity, remoteProbeRetry, toolKey, native]);
 
   async function launchTool(toolId: string, pickDirectory = false) {
     const previous = states[toolId];
@@ -479,7 +507,7 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
   const groups = othersOpen && others.length > 0
     ? [{ label: t('home.tools.groupCommon'), items: common }, { label: t('home.tools.groupOther'), items: others }]
     : [{ label: others.length > 0 ? t('home.tools.groupCommon') : '', items: common }];
-  return <div className={styles.list} aria-label={t('home.managed.title')}><RemoteReadStatus state={remoteReads} />
+  return <div className={styles.list} aria-label={t('home.managed.title')}><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => setRemoteProbeRetry((value) => value + 1)} />
     {groups.flatMap((group, index) => [
       ...(group.label ? [<div key={`group:${group.label}`} className={index === 0 ? styles.groupLabel : `${styles.groupLabel} ${styles.groupLabelNext}`}>{group.label}</div>] : []),
       ...group.items.map((tool) => {

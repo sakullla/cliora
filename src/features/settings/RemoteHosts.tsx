@@ -3,16 +3,27 @@ import { useTranslation } from 'react-i18next';
 import { open } from '@tauri-apps/plugin-dialog';
 import { Icon } from '../../components/Icon';
 import { confirmAction } from '../../lib/confirm';
+import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
 import { native, nativeAvailable } from '../../lib/native';
-import type { RemoteTarget } from '../../types/remote';
+import type { LocalRemoteAgentInfo, RemoteTarget } from '../../types/remote';
 import { Badge, Button, IconButton, Segmented } from '../../components/ui';
 import { StatusBanner } from '../../components/StatusBanner';
+import { REMOTE_AGENTS_CHANGED_EVENT, RemoteAgentRecovery, pickAndImportLocalRemoteAgent } from '../remote/RemoteAgentRecovery';
 import { SettingsSubView } from './SettingsLayout';
 import styles from './RemoteHosts.module.css';
 
 type AuthMethod = RemoteTarget['authMethod'];
 type Draft = { id: string; name: string; host: string; port: string; user: string; authMethod: AuthMethod; password: string; identityFile: string; sshConfig: string; defaultPath: string };
-type TestState = { state: 'running' } | { state: 'ok'; detail: string } | { state: 'failed'; detail: string };
+type TestState = { state: 'running' } | { state: 'ok'; detail: string } | { state: 'failed'; detail: string; error?: unknown };
+
+const knownAgentSources = new Set(['cache', 'download', 'manual', 'dev_override']);
+
+function formatBytes(sizeBytes: number): string {
+  if (!Number.isFinite(sizeBytes) || sizeBytes <= 0) return '0 B';
+  if (sizeBytes < 1024) return `${sizeBytes} B`;
+  if (sizeBytes < 1024 * 1024) return `${(sizeBytes / 1024).toFixed(1)} KB`;
+  return `${(sizeBytes / (1024 * 1024)).toFixed(1)} MB`;
+}
 
 const emptyDraft: Draft = { id: '', name: '', host: '', port: '22', user: 'root', authMethod: 'password', password: '', identityFile: '', sshConfig: '', defaultPath: '' };
 
@@ -44,6 +55,11 @@ export function RemoteHosts() {
   const [editorBusy, setEditorBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [tests, setTests] = useState<Record<string, TestState>>({});
+  const [agents, setAgents] = useState<LocalRemoteAgentInfo[]>([]);
+  const [agentsLoading, setAgentsLoading] = useState(false);
+  const [agentsError, setAgentsError] = useState('');
+  const [agentNotice, setAgentNotice] = useState('');
+  const [importingAgent, setImportingAgent] = useState(false);
   const testRequests = useRef(new Map<string, AbortController>());
   const mounted = useRef(true);
   useEffect(() => {
@@ -57,6 +73,43 @@ export function RemoteHosts() {
   }
   function edit(target: RemoteTarget) { cancelTest(target.id); setEditing(draftFrom(target)); }
 
+  async function reloadAgents() {
+    if (!nativeAvailable) return;
+    setAgentsLoading(true);
+    try {
+      const items = await native.listLocalRemoteAgents();
+      if (!mounted.current) return;
+      setAgents(Array.isArray(items) ? items : []);
+      setAgentsError('');
+    } catch {
+      if (mounted.current) setAgentsError(t('settings.remoteSsh.agents.loadFailed'));
+    } finally {
+      if (mounted.current) setAgentsLoading(false);
+    }
+  }
+
+  async function importLocalAgent() {
+    if (importingAgent || !nativeAvailable) return;
+    setImportingAgent(true);
+    setAgentsError('');
+    setAgentNotice('');
+    try {
+      const imported = await pickAndImportLocalRemoteAgent(
+        t('common.remoteAgent.pickArchiveTitle'),
+        t('common.remoteAgent.archiveFilter'),
+      );
+      if (!imported || !mounted.current) return;
+      setAgents(current => [...current.filter(item => !(item.target === imported.target && item.version === imported.version)), imported].sort((a, b) => a.target.localeCompare(b.target)));
+      setAgentNotice(t('settings.remoteSsh.agents.importSuccess', { target: imported.target, version: imported.version }));
+      void reloadAgents();
+    } catch (error) {
+      if (mounted.current) {
+        setAgentsError(formatFailure(error, t('settings.remoteSsh.agents.importFailed'), t('common.remoteAgent.importFailedNext')));
+      }
+    } finally {
+      if (mounted.current) setImportingAgent(false);
+    }
+  }
 
   async function reload() {
     if (!nativeAvailable) return;
@@ -68,7 +121,12 @@ export function RemoteHosts() {
     } catch { setLoadError(t('settings.remoteSsh.loadFailed')); }
     finally { setLoaded(true); }
   }
-  useEffect(() => { void reload(); }, []);
+  useEffect(() => { void reload(); void reloadAgents(); }, []);
+  useEffect(() => {
+    const onChanged = () => { void reloadAgents(); };
+    window.addEventListener(REMOTE_AGENTS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(REMOTE_AGENTS_CHANGED_EVENT, onChanged);
+  }, []);
 
   async function test(target: RemoteTarget) {
     if (target.authMethod === 'password' && !saved.has(target.id)) {
@@ -85,7 +143,7 @@ export function RemoteHosts() {
       if (!current()) return;
       setTests((old) => ({ ...old, [target.id]: { state: 'ok', detail: result.system?.trim() || t('settings.remoteSsh.ready') } }));
     } catch (error) {
-      if (current()) setTests((old) => ({ ...old, [target.id]: { state: 'failed', detail: errorText(error, t('settings.remoteSsh.testFailed')) } }));
+      if (current()) setTests((old) => ({ ...old, [target.id]: { state: 'failed', detail: errorText(error, t('settings.remoteSsh.testFailed')), error } }));
     } finally { if (testRequests.current.get(target.id) === controller) testRequests.current.delete(target.id); }
   }
 
@@ -166,7 +224,17 @@ export function RemoteHosts() {
               <Badge tone={target.authMethod === 'password' && !passwordKnown ? 'warning' : 'neutral'}><Icon name={target.authMethod === 'password' ? 'lock' : 'shield'} size={12} />{target.authMethod === 'key' ? t('settings.remoteSsh.keyBadge') : passwordKnown ? t('settings.remoteSsh.passwordSavedBadge') : t('settings.remoteSsh.passwordAskBadge')}</Badge>
               {target.defaultPath && <span className={styles.path} title={target.defaultPath}><Icon name="folder" size={12} />{target.defaultPath}</span>}
             </span>
-            {status && status.state !== 'running' && <span className={styles.result} data-tone={status.state} role="status"><Icon name={status.state === 'ok' ? 'check' : 'alert'} size={12} />{status.state === 'ok' ? `${t('settings.remoteSsh.testOk')} · ${status.detail}` : status.detail}</span>}
+            {status && status.state !== 'running' && !(status.state === 'failed' && extractRemoteAgentFailure(status.error)) && <span className={styles.result} data-tone={status.state} role="status"><Icon name={status.state === 'ok' ? 'check' : 'alert'} size={12} />{status.state === 'ok' ? `${t('settings.remoteSsh.testOk')} · ${status.detail}` : status.detail}</span>}
+            {status?.state === 'failed' && extractRemoteAgentFailure(status.error) && (
+              <div className={styles.agentRecovery}>
+                <RemoteAgentRecovery
+                  compact
+                  error={status.error}
+                  onRetry={() => void test(target)}
+                  onImported={() => void reloadAgents()}
+                />
+              </div>
+            )}
           </span>
           <span className={styles.hostActions}>
             {status?.state === 'running' && <Button onClick={() => cancelTest(target.id)}>{t('settings.remoteSsh.cancelTest')}</Button>}
@@ -177,6 +245,71 @@ export function RemoteHosts() {
         </li>;
       })}
     </ul>}
+    <section className={styles.agentSection} aria-labelledby="remote-agents-title">
+      <header className={styles.agentHead}>
+        <div>
+          <h3 id="remote-agents-title">{t('settings.remoteSsh.agents.title')}</h3>
+          <p>{t('settings.remoteSsh.agents.description')}</p>
+        </div>
+        <div className={styles.agentHeadActions}>
+          {nativeAvailable && (
+            <IconButton
+              aria-label={t('settings.remoteSsh.agents.refresh')}
+              title={t('settings.remoteSsh.agents.refresh')}
+              disabled={agentsLoading || importingAgent}
+              icon={<Icon name="refresh" size={15} />}
+              onClick={() => void reloadAgents()}
+            />
+          )}
+          {nativeAvailable && (
+            <Button
+              size="sm"
+              loading={importingAgent}
+              disabled={importingAgent}
+              icon={<Icon name="upload" size={14} />}
+              onClick={() => void importLocalAgent()}
+            >
+              {importingAgent ? t('settings.remoteSsh.agents.importing') : t('settings.remoteSsh.agents.importButton')}
+            </Button>
+          )}
+        </div>
+      </header>
+      {agentNotice && <StatusBanner tone="success" autoDismissMs={5000} onDismiss={() => setAgentNotice('')}>{agentNotice}</StatusBanner>}
+      {agentsError && <StatusBanner tone="error" onDismiss={() => setAgentsError('')}>{agentsError}</StatusBanner>}
+      {agents.length === 0 ? (
+        <div className={styles.agentEmpty}>
+          <strong>{t('settings.remoteSsh.agents.emptyTitle')}</strong>
+          <p>{t('settings.remoteSsh.agents.emptyDetail')}</p>
+        </div>
+      ) : (
+        <ul className={styles.agentList} aria-label={t('settings.remoteSsh.agents.title')}>
+          {agents.map((agent) => {
+            const sourceKey = knownAgentSources.has(agent.source) ? agent.source : 'cache';
+            return (
+              <li key={`${agent.version}:${agent.target}`} className={styles.agentRow} data-agent-target={agent.target}>
+                <span className={styles.agentGlyph} aria-hidden="true"><Icon name="package" size={16} /></span>
+                <span className={styles.agentCopy}>
+                  <span className={styles.agentTitleRow}>
+                    <code>{agent.target}</code>
+                    <Badge tone={agent.verified ? 'success' : 'warning'}>
+                      <Icon name={agent.verified ? 'shield' : 'alert'} size={12} />
+                      {agent.verified ? t('settings.remoteSsh.agents.verified') : t('settings.remoteSsh.agents.unverified')}
+                    </Badge>
+                    <Badge>{`v${agent.version}`}</Badge>
+                    <Badge>{t(`settings.remoteSsh.agents.sources.${sourceKey}`)}</Badge>
+                  </span>
+                  <span className={styles.agentMeta}>
+                    <span>{t('settings.remoteSsh.agents.protocol', { protocol: agent.protocol })}</span>
+                    <span>{formatBytes(agent.sizeBytes)}</span>
+                    {agent.sha256 && <code title={agent.sha256}>{t('settings.remoteSsh.agents.digestLabel', { digest: agent.sha256.slice(0, 12) })}</code>}
+                  </span>
+                </span>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </section>
   </section>;
 }
 
@@ -251,7 +384,7 @@ function HostEditor({ draft: initial, passwordSaved, onCancel, onSaved, onBusyCh
       if (!current()) return;
       setResult({ state: 'ok', detail: probe.system?.trim() || t('settings.remoteSsh.ready') });
     } catch (error) {
-      if (current()) setResult({ state: 'failed', detail: errorText(error, t('settings.remoteSsh.testFailed')) });
+      if (current()) setResult({ state: 'failed', detail: errorText(error, t('settings.remoteSsh.testFailed')), error });
     } finally { if (current()) { testRequest.current = null; setBusy(''); } }
   }
 
@@ -317,7 +450,10 @@ function HostEditor({ draft: initial, passwordSaved, onCancel, onSaved, onBusyCh
         </label>
       </div>}
     </div>
-    {result && <p className={styles.result} data-tone={result.state} role="status">{result.state === 'running' ? <span className="spinner" aria-hidden="true" /> : <Icon name={result.state === 'ok' ? 'check' : 'alert'} size={13} />}{result.state === 'running' ? t('settings.remoteSsh.testing') : result.state === 'ok' ? `${t('settings.remoteSsh.testOk')} · ${result.detail}` : result.detail}</p>}
+    {result && !(result.state === 'failed' && extractRemoteAgentFailure(result.error)) && <p className={styles.result} data-tone={result.state} role="status">{result.state === 'running' ? <span className="spinner" aria-hidden="true" /> : <Icon name={result.state === 'ok' ? 'check' : 'alert'} size={13} />}{result.state === 'running' ? t('settings.remoteSsh.testing') : result.state === 'ok' ? `${t('settings.remoteSsh.testOk')} · ${result.detail}` : result.detail}</p>}
+    {result?.state === 'failed' && extractRemoteAgentFailure(result.error) && (
+      <RemoteAgentRecovery compact error={result.error} onRetry={() => void test()} />
+    )}
     <div className={styles.footer}>
       <Button disabled={!!busy} loading={busy === 'test'} icon={<Icon name="refresh" size={14} />} onClick={() => void test()}>{t('settings.remoteSsh.test')}</Button>
       {busy === 'test' && <Button onClick={cancelTest}>{t('settings.remoteSsh.cancelTest')}</Button>}

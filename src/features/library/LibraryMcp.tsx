@@ -15,6 +15,8 @@ import { blankMcpDraft, editableRowsOf, hasMcpIssues, isRemoteMcp, keptMcpArgs, 
 import { McpFormFields } from '../../components/mcp/McpFormFields';
 import { McpBatchImport, type McpBatchItem } from '../../components/mcp/McpBatchImport';
 import { useFeedback } from '../../lib/toast';
+import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { saveShortcutHint, searchShortcutHint } from '../../lib/shortcut';
 import type { Project } from '../../types/launch';
 import type { AdapterDescriptor, Scope } from '../../types/native';
@@ -53,8 +55,12 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   };
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState('');
+  const [agentError, setAgentError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
   const [stale, setStale] = useState(false);
+  const mcpContext = JSON.stringify([remoteTargetId, remoteReads.identity, remoteToolIds]);
+  const loadedContext = useRef('');
+  const remoteStoresRef = useRef<{ context: string; stores: Record<string, { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] }> } | null>(null);
   const [willDistribute, setWillDistribute] = useState(false);
   const [confirmation, setConfirmation] = useState<McpConfirmation>('none');
   const [formKey, setFormKey] = useState(0);
@@ -75,59 +81,90 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   const [removalConflict, setRemovalConflict] = useState<{ draft: McpDraft; target: McpDraftTargetRequest; result: McpTargetResult } | null>(null);
   const [writeConflict, setWriteConflict] = useState<{ definitionId: string; name: string; target: McpTargetRequest; result: McpTargetResult } | null>(null);
 
+  async function readRemoteMcpStore(targetToolId: string) {
+    if (remoteStoresRef.current?.context === mcpContext && remoteStoresRef.current.stores[targetToolId]) {
+      return remoteStoresRef.current.stores[targetToolId];
+    }
+    return await native.getRemoteResourceStore(remoteTargetId!, targetToolId, 'mcp') as { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] };
+  }
+
   async function reload(fresh = true) {
-    remoteReads.rebaseWriteAction();
+    if (fresh) remoteReads.rebaseWriteAction();
     const request = ++loadRequest.current;
+    const context = mcpContext;
     setLoading(true);
     setError('');
     setLoadError('');
+    setAgentError(null);
     try {
       if (remoteTargetId) {
-        const bundle = await native.listRemoteResourceStores(remoteTargetId, remoteToolIds, 'mcp', { fresh });
-        const byNameMap = new Map<string, McpDefinition>();
-        const placed: McpPlacement[] = [];
-        for (const toolId of remoteToolIds) {
-          const store = (bundle.stores?.[toolId] ?? { entries: [] }) as { entries?: NativeMcpEntry[] };
-          for (const [index, entry] of (store.entries ?? []).entries()) {
-            const definitionId = `remote:${entry.name}`;
-            const existing = byNameMap.get(entry.name);
-            const inLibrary = entry.inLibrary !== false;
-            if (!existing) {
-              byNameMap.set(entry.name, {
-                id: definitionId,
-                name: entry.name,
-                transport: entry.transport,
-                command: entry.command,
-                args: entry.args ?? [],
-                cwd: entry.cwd ?? '',
-                url: entry.url ?? '',
-                env: entry.env ?? {},
-                headers: entry.headers ?? {},
-                inLibrary,
-                version: index + 1,
+        const applyRemoteBundle = (bundle: { stores?: Record<string, unknown> }) => {
+          if (request !== loadRequest.current) return;
+          const rawStores: Record<string, { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] }> = {};
+          const byNameMap = new Map<string, McpDefinition>();
+          const placed: McpPlacement[] = [];
+          for (const toolId of remoteToolIds) {
+            const store = (bundle.stores?.[toolId] ?? { entries: [] }) as { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] };
+            rawStores[toolId] = store;
+            for (const [index, entry] of (store.entries ?? []).entries()) {
+              const definitionId = `remote:${entry.name}`;
+              const existing = byNameMap.get(entry.name);
+              const inLibrary = entry.inLibrary !== false;
+              if (!existing) {
+                byNameMap.set(entry.name, {
+                  id: definitionId,
+                  name: entry.name,
+                  transport: entry.transport,
+                  command: entry.command,
+                  args: entry.args ?? [],
+                  cwd: entry.cwd ?? '',
+                  url: entry.url ?? '',
+                  env: entry.env ?? {},
+                  headers: entry.headers ?? {},
+                  inLibrary,
+                  version: index + 1,
+                });
+              } else if (inLibrary && !existing.inLibrary) {
+                existing.inLibrary = true;
+              }
+              placed.push({
+                definitionId,
+                toolId,
+                scope: 'global',
+                projectPath: null,
+                contextId: null,
+                enabled: entry.enabled !== false,
               });
-            } else if (inLibrary && !existing.inLibrary) {
-              existing.inLibrary = true;
             }
-            placed.push({
-              definitionId,
-              toolId,
-              scope: 'global',
-              projectPath: null,
-              contextId: null,
-              enabled: entry.enabled !== false,
-            });
           }
-        }
-        if (request !== loadRequest.current) return;
-        setDefinitions([...byNameMap.values()]);
-        setPlacements(placed);
-        setLoaded(true);
-        setStale(false);
+          loadedContext.current = context;
+          remoteStoresRef.current = { context, stores: rawStores };
+          setDefinitions([...byNameMap.values()]);
+          setPlacements(placed);
+          setLoaded(true);
+          setStale(false);
+          setLoadError('');
+          setAgentError(null);
+        };
+        const bundle = await native.listRemoteResourceStores(remoteTargetId, remoteToolIds, 'mcp', {
+          fresh,
+          swr: !fresh,
+          onRevalidated: applyRemoteBundle,
+          onRevalidateError: value => {
+            if (request !== loadRequest.current) return;
+            const detail = failure(value);
+            setStale(true);
+            setLoadError(detail);
+            setAgentError(extractRemoteAgentFailure(value) ? value : null);
+            setError(detail);
+          },
+        });
+        applyRemoteBundle(bundle);
         return;
       }
       const [items, placed] = await Promise.all([native.listMcpDefinitions(), native.listMcpPlacements()]);
       if (request !== loadRequest.current) return;
+      loadedContext.current = context;
       setDefinitions(items);
       setPlacements(placed);
       setLoaded(true);
@@ -137,6 +174,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       const detail = failure(value);
       setStale(true);
       setLoadError(detail);
+      setAgentError(extractRemoteAgentFailure(value) ? value : null);
       setError(detail);
     } finally {
       if (request === loadRequest.current) setLoading(false);
@@ -145,9 +183,18 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
 
   useEffect(() => {
     if (!active) return;
+    if (loadedContext.current !== mcpContext) {
+      remoteStoresRef.current = null;
+      setDefinitions([]);
+      setPlacements([]);
+      setLoaded(false);
+      setLoadError('');
+      setAgentError(null);
+      setStale(false);
+    }
     void reload(false);
     return () => { loadRequest.current++; };
-  }, [active, remoteTargetId, remoteToolIds.join('|')]);
+  }, [active, mcpContext]);
 
   useEffect(() => {
     // An unread list has no count; the tab keeps its last known value instead of 0.
@@ -235,8 +282,10 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
     try {
       if (remoteTargetId) {
         for (const targetToolId of remoteToolsFor(item.id)) {
-          const store = await native.getRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', { fresh: true }) as { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] };
-          await native.saveRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', { ...store, entries: (store.entries ?? []).filter(entry => entry.name !== item.name), definitions: (store.definitions ?? []).filter(entry => entry.name !== item.name) });
+          const store = await readRemoteMcpStore(targetToolId);
+          const nextStore = { ...store, entries: (store.entries ?? []).filter(entry => entry.name !== item.name), definitions: (store.definitions ?? []).filter(entry => entry.name !== item.name) };
+          await native.saveRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', nextStore);
+          if (remoteStoresRef.current?.context === mcpContext) remoteStoresRef.current.stores[targetToolId] = nextStore;
         }
         await reload();
         setDraft(null);
@@ -246,7 +295,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       setDefinitions(current => current.filter(entry => entry.id !== item.id));
       setDraft(null);
       setNotice(t('library.resources.removed'));
-    } catch (value) { setError(failure(value)); }
+    } catch (value) { setError(failure(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
 
@@ -259,18 +308,21 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       if (remoteTargetId) {
         const targetToolId = remoteToolsFor(item.id)[0];
         if (!targetToolId) throw new Error(t('library.resources.loadFailedDetail'));
-        const store = await native.getRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', { fresh: true }) as { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] };
+        const store = await readRemoteMcpStore(targetToolId);
         const source = (store.entries ?? []).find(entry => entry.name === item.name);
         if (!source) throw new Error(t('library.resources.loadFailedDetail'));
         const copied = { ...source, name };
-        await native.saveRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', { ...store, entries: [...(store.entries ?? []), copied], definitions: [...(store.definitions ?? []), copied] });
+        const copiedDef: McpDefinition = { ...item, id: `remote:${name}`, name };
+        const nextStore = { ...store, entries: [...(store.entries ?? []), copied], definitions: [...(store.definitions ?? []), copiedDef] };
+        await native.saveRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', nextStore);
+        if (remoteStoresRef.current?.context === mcpContext) remoteStoresRef.current.stores[targetToolId] = nextStore;
         await reload();
       } else {
         const saved = await native.saveMcpDefinition({ ...mcpDraftOf(item), id: null, expectedVersion: null, name });
         setDefinitions(current => [...current.filter(entry => entry.id !== saved.id), saved]);
       }
       setNotice(t('library.resources.duplicated', { name }));
-    } catch (value) { setError(failure(value)); }
+    } catch (value) { setError(failure(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
 
@@ -291,11 +343,14 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       if (remoteTargetId) {
         const previousName = definitions.find(entry => entry.id === normalized.id)?.name ?? normalized.name;
         for (const targetToolId of remoteToolsFor(normalized.id)) {
-          const store = await native.getRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', { fresh: true }) as { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] };
+          const store = await readRemoteMcpStore(targetToolId);
           const prior = (store.entries ?? []).find(entry => entry.name === previousName || entry.name === normalized.name);
           const entries = (store.entries ?? []).filter(entry => entry.name !== previousName && entry.name !== normalized.name);
           const remoteEntry: NativeMcpEntry = { ...normalized, enabled: prior?.enabled ?? true, protectedValues: false };
-          await native.saveRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', { ...store, entries: [...entries, remoteEntry], definitions: [...(store.definitions ?? []).filter(entry => entry.name !== previousName && entry.name !== normalized.name), remoteEntry] });
+          const remoteDef: McpDefinition = { id: normalized.id ?? `remote:${normalized.name}`, name: normalized.name, transport: normalized.transport, command: normalized.command, args: normalized.args, cwd: normalized.cwd ?? '', url: normalized.url ?? '', env: normalized.env, headers: normalized.headers, inLibrary: true, version: normalized.expectedVersion ?? 1 };
+          const nextStore = { ...store, entries: [...entries, remoteEntry], definitions: [...(store.definitions ?? []).filter(entry => entry.name !== previousName && entry.name !== normalized.name), remoteDef] };
+          await native.saveRemoteResourceStore(remoteTargetId, targetToolId, 'mcp', nextStore);
+          if (remoteStoresRef.current?.context === mcpContext) remoteStoresRef.current.stores[targetToolId] = nextStore;
         }
         await reload();
         setDraft(null);
@@ -382,18 +437,22 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       if (remoteTargetId) {
         if (place) {
           if (!await confirmAction(t('library.resources.confirmRemoveMcpPlacement', { name: item.name, tool: toolName }), () => true, { title: t('library.resources.removeMcpPlacementTitle'), confirmLabel: t('library.skillDist.removeAction'), destructive: true })) return;
-          const store = await native.getRemoteResourceStore(remoteTargetId, toolId, 'mcp', { fresh: true }) as { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] };
+          const store = await readRemoteMcpStore(toolId);
           const entries = (store.entries ?? []).filter(entry => entry.name !== item.name);
           const defs = (store.definitions ?? []).filter(entry => entry.name !== item.name);
-          await native.saveRemoteResourceStore(remoteTargetId, toolId, 'mcp', { ...store, entries, definitions: defs });
+          const nextStore = { ...store, entries, definitions: defs };
+          await native.saveRemoteResourceStore(remoteTargetId, toolId, 'mcp', nextStore);
+          if (remoteStoresRef.current?.context === mcpContext) remoteStoresRef.current.stores[toolId] = nextStore;
           await reload();
           setNotice(t('library.page.removed', { where, tool: toolName }));
         } else {
-          const store = await native.getRemoteResourceStore(remoteTargetId, toolId, 'mcp', { fresh: true }) as { entries?: NativeMcpEntry[]; definitions?: McpDefinition[] };
+          const store = await readRemoteMcpStore(toolId);
           const remoteEntry: NativeMcpEntry = { name: item.name, transport: item.transport, command: item.command, args: item.args, cwd: item.cwd ?? '', url: item.url ?? '', env: item.env ?? {}, headers: item.headers ?? {}, inLibrary: item.inLibrary !== false, enabled: true, protectedValues: false };
           const entries = [...(store.entries ?? []).filter(entry => entry.name !== item.name), remoteEntry];
           const defs = [...(store.definitions ?? []).filter(entry => entry.name !== item.name), { ...item, inLibrary: item.inLibrary !== false }];
-          await native.saveRemoteResourceStore(remoteTargetId, toolId, 'mcp', { ...store, entries, definitions: defs });
+          const nextStore = { ...store, entries, definitions: defs };
+          await native.saveRemoteResourceStore(remoteTargetId, toolId, 'mcp', nextStore);
+          if (remoteStoresRef.current?.context === mcpContext) remoteStoresRef.current.stores[toolId] = nextStore;
           await reload();
           setNotice(t('library.page.written', { where, tool: toolName }));
         }
@@ -464,7 +523,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
           ? <EmptyState title={t('library.resources.emptyMcpTitle')} detail={t('library.resources.emptyMcpDetail')} action={<div className={styles.emptyActions}><Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => editMcp()}>{t('library.resources.emptyMcpCreate')}</Button><Button icon={<Icon name="clipboard" size={14} />} onClick={() => editMcp(undefined, true)}>{t('library.resources.pasteCreate')}</Button></div>} icon="connections" />
           : undefined;
 
-  return <><RemoteReadStatus state={remoteReads} />
+  return <><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale && !stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void reload(true)} />
     <section className={styles.layout} aria-label={t('library.resources.mcpWorkspaceAria')}>
       <div className={styles.toolbar}>
         <SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchMcpPlaceholder')} />

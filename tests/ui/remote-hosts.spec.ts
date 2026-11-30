@@ -4,7 +4,15 @@ import { expect, freshPage, test } from './sharedPage';
 async function install(page: Page) {
   await page.addInitScript(() => {
     const targets = ['key', 'password'].map((authMethod, index) => ({ id: `host-${index}`, name: `${authMethod} fixture`, host: `${authMethod}.invalid`, port: 22, user: 'fixture', authMethod, defaultPath: `/fixture/${authMethod}`, enabled: true, createdAt: 1, updatedAt: 1 }));
-    const state = { hold: '', failure: '', response: '', createOutcome: '', generation: '', hostListFailure: false, savedRevision: 0, replaceHost: () => {}, reads: [] as string[], readOperations: [] as unknown[], cancelled: 0, writes: [] as string[], release: () => {}, releases: [] as Array<() => void> };
+    const state = {
+      hold: '', failure: '', response: '', createOutcome: '', generation: '', hostListFailure: false, savedRevision: 0, replaceHost: () => {},
+      reads: [] as string[], readOperations: [] as unknown[], cancelled: 0, writes: [] as string[], release: () => {}, releases: [] as Array<() => void>,
+      localAgents: [] as Array<Record<string, unknown>>,
+      dialogPath: null as string | null,
+      importReject: '' as string,
+      testFailure: null as Record<string, unknown> | null,
+      openedUrls: [] as string[],
+    };
     const savedHost = localStorage.getItem('fixture:replaced-host');
     if (savedHost) Object.assign(targets[0], JSON.parse(savedHost));
     state.replaceHost = () => { targets[0].updatedAt++; targets[0].host = 'replacement.invalid'; localStorage.setItem('fixture:replaced-host', JSON.stringify(targets[0])); state.generation = 'replacement-'; window.dispatchEvent(new Event('cliora:remote-targets-changed')); };
@@ -43,7 +51,20 @@ async function install(page: Page) {
           }
           if (command === 'list_remote_directories' && state.response === 'missing') throw { message: 'Directory does not exist', remote: { reason: 'directory_missing' } };
           if (command === 'list_remote_directories') return state.response === 'invalid' ? [] : { parent: args.parent, items: state.response === 'empty' ? [] : [`${args.parent}/${state.generation}child`, ...state.writes], truncated: state.response === 'truncated' };
-          if (command === 'test_remote_target') return { reachable: true, system: 'Linux fixture' };
+          if (command === 'list_local_remote_agents') return state.localAgents.map(item => ({ ...item }));
+          if (command === 'plugin:dialog|open') return state.dialogPath;
+          if (command === 'open_external_url') { state.openedUrls.push(String(args.url ?? '')); return null; }
+          if (command === 'import_local_remote_agent') {
+            if (state.importReject) throw { code: 'remote_agent_verify_failed', message: state.importReject, action: '请导入对应版本的官方已签名归档包。', remote: { code: 'remote_agent_verify_failed', stage: 'agent_verify_failed', reason: 'agent_verify_failed', message: state.importReject, action: '请导入对应版本的官方已签名归档包。', outcome: 'failed', retryable: false, exitCode: null } };
+            const imported = { version: '0.4.189', protocol: 1, target: 'x86_64-unknown-linux-musl', sha256: '4fe57748658d6b9cbee5533af5dffb27b9c334451887186a477115daddc2e0d3', sizeBytes: 2_621_440, cachedPath: String(args.path ?? ''), source: 'manual', verified: true };
+            state.localAgents = [...state.localAgents.filter(item => item.target !== imported.target), imported];
+            if (state.testFailure && (state.testFailure.remote as { stage?: string } | undefined)?.stage === 'agent_download_failed') state.testFailure = null;
+            return imported;
+          }
+          if (command === 'test_remote_target') {
+            if (state.testFailure) throw state.testFailure;
+            return { reachable: true, system: 'Linux fixture' };
+          }
           if (command === 'save_remote_target') {
             const incoming = args.target as typeof targets[number];
             const existing = targets.find(item => item.id === incoming.id);
@@ -682,4 +703,115 @@ test('invalid host fields and save failure keep the entire host draft', async ({
   await expect(form.getByRole('status')).toContainText('Permission denied fixture');
   await expect(form.locator('input[type=password]')).toHaveValue('synthetic-only');
   await expect(form.getByLabel(/^端口/)).toHaveValue('2222');
+});
+
+test('RemoteHosts shows cached local remote Agents, verifies manual import, and rejects tampered archives', async ({ page }) => {
+  await install(page); await page.goto('/');
+  const panel = await hosts(page);
+  const section = panel.getByRole('region', { name: '远端 SSH Agent 缓存' });
+  await expect(section.getByText('本机尚未缓存远端 Agent', { exact: true })).toBeVisible();
+
+  await page.evaluate(() => {
+    const state = (window as any).__remoteFixture;
+    state.dialogPath = '/tmp/tampered-agent.tar.gz';
+    state.importReject = 'minisign 签名校验失败：归档包已被篡改';
+  });
+  await section.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
+  await expect(section.getByRole('alert')).toContainText('minisign 签名校验失败：归档包已被篡改');
+  await expect(section.locator('[data-agent-target]')).toHaveCount(0);
+
+  await page.evaluate(() => {
+    const state = (window as any).__remoteFixture;
+    state.dialogPath = '/tmp/cliora-remote-agent_0.4.189_x86_64-unknown-linux-musl.tar.gz';
+    state.importReject = '';
+  });
+  await section.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
+  await expect(section.getByText('已验证并导入本机 Agent：x86_64-unknown-linux-musl（v0.4.189）。')).toBeVisible();
+  const row = section.locator('[data-agent-target="x86_64-unknown-linux-musl"]');
+  await expect(row).toBeVisible();
+  await expect(row).toContainText('已验签');
+  await expect(row).toContainText('v0.4.189');
+  await expect(row).toContainText('2.5 MB');
+  await expect(row).toContainText('4fe57748658d');
+});
+
+test('host test renders inline recovery for agent_download_failed and clear diagnostics for other Agent stages', async ({ page }) => {
+  await install(page); await page.goto('/');
+  const panel = await hosts(page);
+  const hostItem = panel.locator('li', { hasText: 'key fixture' });
+
+  await page.evaluate(() => {
+    const state = (window as any).__remoteFixture;
+    state.testFailure = {
+      code: 'remote_agent_download_failed',
+      message: '无法从 GitHub Release 下载远端 Agent',
+      action: '请检查网络后重试或手动导入本地归档包。',
+      remote: {
+        code: 'remote_agent_download_failed',
+        stage: 'agent_download_failed',
+        reason: 'agent_download_failed',
+        message: '无法从 GitHub Release 下载远端 Agent',
+        action: '请检查网络后重试或手动导入本地归档包。',
+        requestId: null,
+        targetId: 'host-0',
+        targetRevision: 1,
+        outcome: 'failed',
+        retryable: true,
+        exitCode: null,
+        agentTarget: 'x86_64-unknown-linux-musl',
+        releaseUrl: 'https://github.com/example/cliora/releases/tag/v0.4.189',
+      },
+    };
+    state.dialogPath = '/tmp/cliora-remote-agent_0.4.189_x86_64-unknown-linux-musl.tar.gz';
+  });
+  await hostItem.getByRole('button', { name: '测试连接', exact: true }).click();
+  const recovery = hostItem.locator('[data-agent-recovery="agent_download_failed"]');
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toContainText('无法自动下载远端 Agent');
+  await expect(recovery).toContainText('x86_64-unknown-linux-musl');
+  await expect(recovery.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true })).toBeVisible();
+  await recovery.getByRole('button', { name: '打开 Release 下载页', exact: true }).click();
+  expect(await page.evaluate(() => (window as any).__remoteFixture.openedUrls)).toEqual(['https://github.com/example/cliora/releases/tag/v0.4.189']);
+
+  // Importing a verified local Agent succeeds and immediately retries the host test.
+  await recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
+  await expect(hostItem.getByText('连接成功 · Linux fixture')).toBeVisible();
+  await expect(panel.locator('[data-agent-target="x86_64-unknown-linux-musl"]')).toBeVisible();
+
+  for (const [stage, headline] of [
+    ['agent_unsupported_platform', '远端平台暂不支持常驻 Agent'],
+    ['agent_verify_failed', '远端 Agent 签名或完整性校验失败'],
+    ['agent_remote_permission', '远端 Agent 目录权限或安全校验未通过'],
+    ['agent_handshake_failed', '远端 Agent 启动或握手失败'],
+  ] as const) {
+    await page.evaluate((stage) => {
+      (window as any).__remoteFixture.testFailure = {
+        code: `remote_${stage}`,
+        message: `fixture ${stage}`,
+        action: '按诊断指引处理。',
+        remote: {
+          code: `remote_${stage}`,
+          stage,
+          reason: stage,
+          message: `fixture ${stage}`,
+          action: '按诊断指引处理。',
+          requestId: null,
+          targetId: 'host-0',
+          targetRevision: 1,
+          outcome: 'failed',
+          retryable: stage === 'agent_handshake_failed',
+          exitCode: null,
+        },
+      };
+    }, stage);
+    await hostItem.getByRole('button', { name: '测试连接', exact: true }).click();
+    const stageBanner = hostItem.locator(`[data-agent-recovery="${stage}"]`);
+    await expect(stageBanner).toBeVisible();
+    await expect(stageBanner).toContainText(headline);
+    await expect(stageBanner).toContainText('不会降级到旧按次 SSH');
+    if (stage === 'agent_unsupported_platform') {
+      await expect(stageBanner.getByRole('button', { name: '重试下载' })).toHaveCount(0);
+    }
+  }
 });

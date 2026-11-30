@@ -18,6 +18,8 @@ import { confirmAction } from '../../lib/confirm';
 import { saveShortcutHint, searchShortcutHint, withMod } from '../../lib/shortcut';
 import { Icon } from '../../components/Icon';
 import { useFeedback } from '../../lib/toast';
+import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { SkeletonRows } from '../../components/Skeleton';
 import i18n from '../../i18n';
 import { samePath } from '../library/CliMarks';
@@ -167,24 +169,63 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     return () => { live = false; };
   }, [toolId, scope, project]);
   const [scanError, setScanError] = useState('');
+  const [agentError, setAgentError] = useState<unknown>(null);
+  const remoteStoreRef = useRef<{ key: string; store: { entries?: NativeSkillEntry[]; documents?: Record<string, string> } } | null>(null);
   const nativeReadSequence = useRef(0);
-  useEffect(() => () => { nativeReadSequence.current++; skillRequest.current++; }, [remoteTargetId, toolId, scope, project]);
+  useEffect(() => () => { nativeReadSequence.current++; skillRequest.current++; }, [remoteTargetId, remoteReads.identity, toolId, scope, project]);
+  useEffect(() => {
+    remoteStoreRef.current = null;
+    setAgentError(null);
+    if (remoteTargetId) {
+      setNativeEntries([]);
+      setPackages([]);
+      setScanError('');
+    }
+  }, [remoteTargetId, remoteReads.identity, toolId]);
+  function mapRemoteSkillEntries(raw: unknown) {
+    const store = (raw ?? {}) as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+    const entries = (store.entries ?? []).map(entry => entry.packageId ? entry : { ...entry, packageId: `remote:${entry.path}` });
+    const pkgs: SkillPackage[] = (store.entries ?? []).map(entry => ({
+      id: entry.packageId ?? `remote:${entry.path}`,
+      name: entry.name,
+      description: entry.detail,
+      compatibility: null,
+      source: entry.path,
+      digest: entry.digest ?? '',
+      fileCount: 1,
+      updatedAt: 0,
+      inLibrary: true,
+    }));
+    return { store, entries, pkgs };
+  }
   async function loadNativeSkills() {
     remoteReads.rebaseWriteAction();
     const sequence = ++nativeReadSequence.current;
+    const storeKey = JSON.stringify([remoteReads.identity, toolId]);
     try {
-      const entries = remoteTargetId
-        ? ((await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true }) as { entries?: NativeSkillEntry[] }).entries ?? []).map(entry => entry.packageId ? entry : { ...entry, packageId: `remote:${entry.path}` })
-        : await native.scanNativeSkills(toolId, scope, project);
+      if (remoteTargetId) {
+        const raw = await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true });
+        const { store, entries, pkgs } = mapRemoteSkillEntries(raw);
+        if (sequence !== nativeReadSequence.current) return entries;
+        remoteStoreRef.current = { key: storeKey, store };
+        setNativeEntries(entries);
+        setPackages(pkgs);
+        setScanError('');
+        setAgentError(null);
+        return entries;
+      }
+      const entries = await native.scanNativeSkills(toolId, scope, project);
       if (sequence !== nativeReadSequence.current) return entries;
       setNativeEntries(entries);
       setScanError('');
+      setAgentError(null);
       return entries;
     } catch (value) {
       if (sequence === nativeReadSequence.current) {
         // Local scans are authoritative; only remote refreshes retain stale content.
         if (!remoteTargetId) { setNativeEntries([]); setRetained([]); }
         setScanError(errorText(value));
+        setAgentError(extractRemoteAgentFailure(value) ? value : null);
       }
       throw value;
     }
@@ -193,26 +234,41 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     if (!remoteReads.active) return;
     if (!toolId || (scope === 'project' && !project)) { setNativeEntries([]); setRetained([]); setScanError(''); setListLoading(false); return; }
     let live = true;
+    const storeKey = JSON.stringify([remoteReads.identity, toolId]);
     setListLoading(true);
     setScanError('');
-    void (remoteTargetId
-      ? native.getRemoteResourceStore(remoteTargetId, toolId, 'skills').then(value => (value as { entries?: NativeSkillEntry[] }).entries ?? []).then(entries => entries.map(entry => entry.packageId ? entry : { ...entry, packageId: `remote:${entry.path}` }))
-      : native.scanNativeSkills(toolId, scope, project)).then((entries) => { if (live) setNativeEntries(entries); })
-      .catch((value) => { if (live) { if (!remoteTargetId) { setNativeEntries([]); setRetained([]); } setScanError(errorText(value)); } })
-      .finally(() => { if (live) setListLoading(false); });
-    return () => { live = false; };
-  }, [toolId, scope, project, remoteTargetId, remoteReads.active]);
-  const installed = installations.find((item) => item.toolId === toolId && item.scope === scope && item.projectPath === project && (item.contextId ?? null) === (scope === 'global' ? contextId ?? null : null));
-  useEffect(() => {
+    setAgentError(null);
     if (remoteTargetId) {
-      let live = true;
-      void native.getRemoteResourceStore(remoteTargetId, toolId, 'skills').then(value => {
+      const applyRemote = (raw: unknown) => {
         if (!live) return;
-        const entries = (value as { entries?: NativeSkillEntry[] }).entries ?? [];
-        setPackages(entries.map(entry => ({ id: entry.packageId ?? `remote:${entry.path}`, name: entry.name, description: entry.detail, compatibility: null, source: entry.path, digest: entry.digest ?? '', fileCount: 1, updatedAt: 0, inLibrary: true })));
-      }).catch(value => { if (live) setError(errorText(value)); });
+        const { store, entries, pkgs } = mapRemoteSkillEntries(raw);
+        remoteStoreRef.current = { key: storeKey, store };
+        setNativeEntries(entries);
+        setPackages(pkgs);
+        setScanError('');
+        setAgentError(null);
+      };
+      void native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', {
+        swr: true,
+        onRevalidated: applyRemote,
+        onRevalidateError: value => {
+          if (!live) return;
+          setScanError(errorText(value));
+          setAgentError(extractRemoteAgentFailure(value) ? value : null);
+        },
+      }).then(applyRemote)
+        .catch((value) => { if (live) { setScanError(errorText(value)); setAgentError(extractRemoteAgentFailure(value) ? value : null); } })
+        .finally(() => { if (live) setListLoading(false); });
       return () => { live = false; };
     }
+    void native.scanNativeSkills(toolId, scope, project).then((entries) => { if (live) setNativeEntries(entries); })
+      .catch((value) => { if (live) { setNativeEntries([]); setRetained([]); setScanError(errorText(value)); } })
+      .finally(() => { if (live) setListLoading(false); });
+    return () => { live = false; };
+  }, [toolId, scope, project, remoteTargetId, remoteReads.identity, remoteReads.active, native]);
+  const installed = installations.find((item) => item.toolId === toolId && item.scope === scope && item.projectPath === project && (item.contextId ?? null) === (scope === 'global' ? contextId ?? null : null));
+  useEffect(() => {
+    if (remoteTargetId) return;
     void native.listSkillPackages().then(setPackages).catch((value) => setError(errorText(value)));
   }, [remoteTargetId, toolId]);
   useEffect(() => {
@@ -366,8 +422,14 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     setAttachments(null);
     resetFiles();
     try {
+      const storeKey = JSON.stringify([remoteReads.identity, toolId]);
       const document = remoteTargetId
-        ? { content: ((await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true }) as { documents?: Record<string, string> }).documents ?? {})[entry.path] ?? '' }
+        ? {
+            content: ((remoteStoreRef.current?.key === storeKey
+              ? remoteStoreRef.current.store
+              : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills') as { documents?: Record<string, string> }
+            ).documents ?? {})[entry.path] ?? '',
+          }
         : await native.readNativeSkill(toolId, scope, project, entry.path);
       if (skillRequest.current !== request) return;
       setSkillDoc({ path: entry.path, baseline: document.content, draft: document.content });
@@ -437,12 +499,17 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     setBusy(true); setError('');
     try {
       if (remoteTargetId) {
-        const current = await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true }) as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+        const storeKey = JSON.stringify([remoteReads.identity, toolId]);
+        const current = remoteStoreRef.current?.key === storeKey
+          ? remoteStoreRef.current.store
+          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills') as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
         // The cached store keeps each entry's issues; recompute them for the saved text.
         const savedEntry = (current.entries ?? []).find(item => item.path === saved.path);
         const manifest = savedEntry ? await native.analyzeSkillDocument(savedEntry.name, saved.draft).catch(() => null) : null;
         const entries = (current.entries ?? []).map(item => item === savedEntry && isSkillManifest(manifest) ? { ...item, issues: manifest.issues.map(issue => issue.code) } : item);
-        await native.saveRemoteResourceStore(remoteTargetId, toolId, 'skills', { entries, documents: { ...(current.documents ?? {}), [saved.path]: saved.draft } });
+        const nextStore = { entries, documents: { ...(current.documents ?? {}), [saved.path]: saved.draft } };
+        await native.saveRemoteResourceStore(remoteTargetId, toolId, 'skills', nextStore);
+        remoteStoreRef.current = { key: storeKey, store: nextStore };
       } else {
         await native.saveNativeSkill(toolId, scope, project, saved.path, saved.baseline, saved.draft);
       }
@@ -480,10 +547,15 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     setBusy(true); setError(''); setResult(null);
     try {
       if (remoteTargetId) {
-        const current = await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true }) as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+        const storeKey = JSON.stringify([remoteReads.identity, toolId]);
+        const current = remoteStoreRef.current?.key === storeKey
+          ? remoteStoreRef.current.store
+          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills') as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
         const entry = (current.entries ?? []).find(item => item.packageId === selected.id || `remote:${item.path}` === selected.id);
         if (remove && entry) {
-          await native.saveRemoteResourceStore(remoteTargetId, toolId, 'skills', { ...current, entries: (current.entries ?? []).filter(item => item !== entry), documents: Object.fromEntries(Object.entries(current.documents ?? {}).filter(([path]) => path !== entry.path)) });
+          const nextStore = { ...current, entries: (current.entries ?? []).filter(item => item !== entry), documents: Object.fromEntries(Object.entries(current.documents ?? {}).filter(([path]) => path !== entry.path)) };
+          await native.saveRemoteResourceStore(remoteTargetId, toolId, 'skills', nextStore);
+          remoteStoreRef.current = { key: storeKey, store: nextStore };
         }
         setPendingTarget(null); await loadNativeSkills(); setResult({ toolId, scope, projectPath: project, path: entry?.path ?? selected.source, status: remove ? 'removed' : 'already_current', detail: remove ? t('tools.skills.removed', { path: entry?.path ?? selected.source }) : t('tools.skills.saved') });
         if (remove) resetDocument();
@@ -511,9 +583,14 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     setBusy(true); setError('');
     try {
       if (remoteTargetId) {
-        const current = await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true }) as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+        const storeKey = JSON.stringify([remoteReads.identity, toolId]);
+        const current = remoteStoreRef.current?.key === storeKey
+          ? remoteStoreRef.current.store
+          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills') as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
         const entries = (current.entries ?? []).map(item => item.packageId === selected.id || `remote:${item.path}` === selected.id ? { ...item, state: next ? 'external' as const : 'read_only' as const } : item);
-        await native.saveRemoteResourceStore(remoteTargetId, toolId, 'skills', { ...current, entries });
+        const nextStore = { ...current, entries };
+        await native.saveRemoteResourceStore(remoteTargetId, toolId, 'skills', nextStore);
+        remoteStoreRef.current = { key: storeKey, store: nextStore };
         setSkillEnabled(next); await loadNativeSkills(); return;
       }
       await native.setSkillEnabled(selected.id, toolId, scope, project, next, contextId);
@@ -814,9 +891,9 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       ]} onChange={value => setLoad(value as LoadFilter)} />
       {filtering && <Button variant="ghost" size="sm" className={doc.ghostButton} onClick={clearFilters}><Icon name="close" size={12} />{t('tools.skills.clearFilters')}</Button>}
     </>}
-    notices={<><RemoteReadStatus state={remoteReads} />{recovery || scanError ? <>
+    notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void loadNativeSkills().catch(() => {})} />{recovery || (scanError && !agentError) ? <>
       {recovery}
-      {scanError && <p className={styles.error} role="status">{t('tools.skills.scanFailed', { detail: scanError })}</p>}
+      {scanError && !agentError && <p className={styles.error} role="status">{t('tools.skills.scanFailed', { detail: scanError })}</p>}
     </> : null}</>}
     list={needsProject
       ? <div className={doc.noMatch}><Icon name="folder" size={20} /><p>{t('tools.mcp.pickProjectFirst')}</p></div>

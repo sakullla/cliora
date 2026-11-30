@@ -83,3 +83,67 @@ test('remote records retain a readable source and display the specific failed so
   await expect(page.getByText('成功来源的正文')).toBeVisible();
   await expect(page.getByText('已刷新当前主机的记录。', { exact: true })).toHaveCount(0);
 });
+
+test('SWR returns expired same-host snapshots immediately, revalidates in background, and isolates host changes', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(async (code) => {
+    const { RemoteOperations } = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`);
+    const realNow = Date.now;
+    let offset = 0;
+    Date.now = () => realNow() + offset;
+    try {
+      const calls: Array<{ command: string; targetId: string; refresh?: boolean }> = [];
+      let releaseRevalidate!: (value: string) => void;
+      let rejectRevalidate!: (error: unknown) => void;
+      let mode: 'initial' | 'hold' | 'fail' = 'initial';
+      const operations = new RemoteOperations(async (command: string, args: Record<string, unknown>) => {
+        const op = (args.operation ?? {}) as { targetId?: string; refresh?: boolean };
+        calls.push({ command, targetId: String(op.targetId ?? ''), refresh: op.refresh });
+        if (op.targetId === 'host-b:rev1') return 'host-b-v1';
+        if (mode === 'initial') return 'host-a-v1';
+        if (mode === 'hold') return await new Promise<string>(resolve => { releaseRevalidate = resolve; });
+        return await new Promise<string>((_, reject) => { rejectRevalidate = reject; });
+      });
+
+      const first = await operations.start('list', { scope: 'global' }, 'host-a:rev1', 'read', { shareKey: 'swr-test', swr: true }).promise;
+      offset += 31_000;
+      mode = 'hold';
+      const revalidated: string[] = [];
+      const statuses: Array<{ stale: boolean; revalidating: boolean }> = [];
+      const second = await operations.start('list', { scope: 'global' }, 'host-a:rev1', 'read', {
+        shareKey: 'swr-test',
+        swr: true,
+        onFreshness: (status: { stale: boolean; revalidating: boolean }) => statuses.push({ stale: status.stale, revalidating: status.revalidating }),
+        onRevalidated: (value: string) => revalidated.push(value),
+      }).promise;
+      const hostB = await operations.start('list', { scope: 'global' }, 'host-b:rev1', 'read', { shareKey: 'swr-test', swr: true }).promise;
+      releaseRevalidate('host-a-v2');
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      offset += 31_000;
+      mode = 'fail';
+      const errors: string[] = [];
+      const third = await operations.start('list', { scope: 'global' }, 'host-a:rev1', 'read', {
+        shareKey: 'swr-test',
+        swr: true,
+        onFreshness: (status: { stale: boolean; revalidating: boolean }) => statuses.push({ stale: status.stale, revalidating: status.revalidating }),
+        onRevalidateError: (error: { message?: string }) => errors.push(String(error?.message ?? error)),
+      }).promise;
+      rejectRevalidate({ message: 'bg revalidate failed' });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      return { first, second, hostB, revalidated, third, errors, statuses, calls };
+    } finally {
+      Date.now = realNow;
+    }
+  }, javascript);
+
+  expect(result.first).toBe('host-a-v1');
+  expect(result.second).toBe('host-a-v1');
+  expect(result.hostB).toBe('host-b-v1');
+  expect(result.revalidated).toEqual(['host-a-v2']);
+  expect(result.third).toBe('host-a-v2');
+  expect(result.errors).toEqual(['bg revalidate failed']);
+  expect(result.statuses.some(item => item.revalidating)).toBe(true);
+  expect(result.statuses.at(-1)).toEqual({ stale: true, revalidating: false });
+  expect(result.calls.filter(call => call.targetId === 'host-a:rev1' && call.refresh)).toHaveLength(2);
+});

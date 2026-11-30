@@ -92,3 +92,23 @@
 }
 
 .fields { display: contents; min-width: 0; margin: 0; padding: 0; border: 0; }
+
+.agentRecovery { margin-top: var(--space-1_5); }
+
+.agentSection { display: grid; gap: var(--space-3); padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.agentHead { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-3) var(--space-4); flex-wrap: wrap; }
+.agentHead h3 { margin: 0; font-size: var(--fs-body); font-weight: var(--fw-semibold); line-height: 1.4; }
+.agentHead p { margin: var(--space-1) 0 0; max-width: 64ch; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; }
+.agentHeadActions { display: flex; align-items: center; gap: var(--space-1_5); }
+.agentEmpty { display: grid; gap: var(--space-1); padding: var(--space-4) var(--space-5); border: 1px dashed var(--line-strong); border-radius: var(--radius-lg); background: var(--surface); }
+.agentEmpty strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); color: var(--text); }
+.agentEmpty p { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.55; }
+.agentList { display: grid; margin: 0; padding: 0; list-style: none; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
+.agentList > li + li { border-top: 1px solid var(--line); }
+.agentRow { display: flex; align-items: center; gap: var(--space-3); min-width: 0; padding: var(--space-3) var(--space-4); }
+.agentGlyph { display: grid; place-items: center; flex: none; width: 32px; height: 32px; border-radius: var(--radius-sm); background: var(--success-soft); color: var(--success); }
+.agentCopy { display: grid; gap: var(--space-1); flex: 1; min-width: 0; }
+.agentTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
+.agentTitleRow code { padding: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.agentMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-3); color: var(--text-2); font-size: var(--fs-caption); }
+.agentMeta code { padding: 0; background: none; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-caption); }

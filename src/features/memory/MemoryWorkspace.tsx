@@ -12,7 +12,8 @@ import { Icon } from '../../components/Icon';
 import { DocumentFoot, DocumentHeader, DocumentWorkspace, ModeSwitch, Toggle, documentStyles as doc } from '../tools/DocumentWorkspace';
 import { native } from '../../lib/native';
 import { confirmAction } from '../../lib/confirm';
-import { formatFailure } from '../../lib/feedback';
+import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { writeClipboard } from '../../lib/clipboard';
 import { useFeedback } from '../../lib/toast';
 import { modLabel, searchShortcutHint, withMod } from '../../lib/shortcut';
@@ -114,23 +115,49 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const [compose, setCompose] = useState<Compose | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [agentError, setAgentError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
   const [query, setQuery] = useState('');
   const [source, setSource] = useState('all');
   const [kind, setKind] = useState('all');
   const remoteDocuments = useRef<Record<string, MemoryDocument>>({});
+  const remoteStoreKeyRef = useRef('');
+  remoteReads.bindWriteDraft(compose ? 'compose' : opened && mode === 'edit' ? opened.key : null);
 
   const can = (operation: MemoryOperation) => memory.operations.includes(operation);
   const limitation = (memory.limitation || '').trim();
 
-  async function readRemoteMemoryStore(fresh = false) {
+  async function readRemoteMemoryStore(
+    fresh = false,
+    swr?: {
+      onRevalidated?: (store: { aggregate: MemoryAggregate | null; documents: Record<string, MemoryDocument> }) => void;
+      onRevalidateError?: (error: unknown) => void;
+    },
+  ) {
     if (!remoteTargetId) return { aggregate: null as MemoryAggregate | null, documents: {} as Record<string, MemoryDocument> };
-    const value = await native.getRemoteResourceStore(remoteTargetId, toolId, 'memory', { fresh }) as { aggregate?: MemoryAggregate; documents?: Record<string, MemoryDocument> };
-    return { aggregate: value.aggregate ?? null, documents: value.documents ?? {} };
+    const parse = (raw: unknown) => {
+      const value = (raw ?? {}) as { aggregate?: MemoryAggregate; documents?: Record<string, MemoryDocument> };
+      return { aggregate: value.aggregate ?? null, documents: value.documents ?? {} };
+    };
+    const raw = await native.getRemoteResourceStore(remoteTargetId, toolId, 'memory', {
+      fresh,
+      swr: !fresh && !!swr,
+      ...(swr?.onRevalidated ? { onRevalidated: value => swr.onRevalidated?.(parse(value)) } : {}),
+      ...(swr?.onRevalidateError ? { onRevalidateError: swr.onRevalidateError } : {}),
+    });
+    return parse(raw);
+  }
+  async function currentRemoteMemoryStore() {
+    const key = `${remoteReads.identity}:${toolId}`;
+    if (remoteStoreKeyRef.current === key && aggregateRef.current) {
+      return { aggregate: aggregateRef.current, documents: remoteDocuments.current };
+    }
+    return readRemoteMemoryStore(false);
   }
   async function writeRemoteMemoryStore(aggregate: MemoryAggregate, documents: Record<string, MemoryDocument>) {
     if (!remoteTargetId) return;
     await native.saveRemoteResourceStore(remoteTargetId, toolId, 'memory', { aggregate, documents });
+    remoteStoreKeyRef.current = `${remoteReads.identity}:${toolId}`;
   }
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -221,37 +248,58 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     ++readEpoch.current;
     setReading(false);
     setRefreshing(true);
-    try {
-      const remote = remoteTargetId ? await readRemoteMemoryStore(fresh) : null;
-      const value = remoteTargetId
-        ? (remote?.aggregate ?? { toolId, entries: [], failedSources: [], stores: [], switchShared: false, nativeFileNames: false })
-        : await native.listAllMemories(toolId);
+    setAgentError(null);
+    const applyLoaded = (value: MemoryAggregate, documents?: Record<string, MemoryDocument>) => {
       if (!mounted.current || epoch !== loadEpoch.current) return null;
-      if (remoteTargetId && remote) remoteDocuments.current = remote.documents;
+      if (remoteTargetId && documents) {
+        remoteDocuments.current = documents;
+        remoteStoreKeyRef.current = `${remoteReads.identity}:${toolId}`;
+      }
       // An externally deleted entry must not make an unsaved editor disappear.
       setMissingDraft(false);
       const editingKey = dirtyRef.current ? openedRef.current?.key : null;
       if (editingKey && !value.entries.some(entry => `${storeKey(entry.target)}:${entry.id}` === editingKey)) {
         const retained = aggregateRef.current?.entries.find(entry => `${storeKey(entry.target)}:${entry.id}` === editingKey);
-        if (retained) { value.entries.push(retained); setMissingDraft(true); }
+        if (retained) { value = { ...value, entries: [...value.entries, retained] }; setMissingDraft(true); }
       }
       setAggregate(value);
       if (!remoteTargetId) aggregateCache.set(`${remoteTargetId ?? 'local'}:${toolId}`, value);
       setListFailure(null);
+      setAgentError(null);
       void loadDocs(value, epoch);
       return value;
+    };
+    try {
+      const emptyRemote = (): MemoryAggregate => ({ toolId, entries: [], failedSources: [], stores: [], switchShared: false, nativeFileNames: false });
+      const remote = remoteTargetId
+        ? await readRemoteMemoryStore(fresh, {
+          onRevalidated: store => {
+            applyLoaded(store.aggregate ?? emptyRemote(), store.documents);
+          },
+          onRevalidateError: error => {
+            if (!mounted.current || epoch !== loadEpoch.current) return;
+            setAgentError(extractRemoteAgentFailure(error) ? error : null);
+            setListFailure({ message: formatFailure(error, t('common.memory.listFailed'), t('common.memory.retryNext')), retry: async () => { await reload(true); } });
+          },
+        })
+        : null;
+      const value = remoteTargetId
+        ? (remote?.aggregate ?? emptyRemote())
+        : await native.listAllMemories(toolId);
+      return applyLoaded(value, remote?.documents);
     } catch (error) {
       if (!mounted.current || epoch !== loadEpoch.current) return null;
-      setListFailure({ message: formatFailure(error, t('common.memory.listFailed'), t('common.memory.retryNext')), retry: async () => { await reload(); } });
+      setAgentError(extractRemoteAgentFailure(error) ? error : null);
+      setListFailure({ message: formatFailure(error, t('common.memory.listFailed'), t('common.memory.retryNext')), retry: async () => { await reload(true); } });
       return null;
     } finally { if (mounted.current && epoch === loadEpoch.current) setRefreshing(false); }
-  }, [toolId, t, loadDocs, remoteTargetId, native]);
+  }, [toolId, t, loadDocs, remoteTargetId, remoteReads.identity, native]);
 
   useEffect(() => {
-    ++loadEpoch.current; ++readEpoch.current; docRevision.current = {};
+    ++loadEpoch.current; ++readEpoch.current; docRevision.current = {}; remoteStoreKeyRef.current = ''; remoteDocuments.current = {};
     setAggregate(null); publishDocs({}); setSelected(null); setOpened(null); setDraft(''); setMode('read');
-    setCompose(null); setFailure(null); setBusy(false); setQuery(''); setSource('all'); setKind('all'); setPicked([]);
-  }, [toolId, publishDocs]);
+    setCompose(null); setFailure(null); setListFailure(null); setAgentError(null); setBusy(false); setQuery(''); setSource('all'); setKind('all'); setPicked([]);
+  }, [toolId, remoteTargetId, remoteReads.identity, publishDocs]);
   useEffect(() => {
     if (!active) return;
     const cached = !remoteTargetId ? aggregateCache.get(`${remoteTargetId ?? 'local'}:${toolId}`) : undefined;
@@ -263,9 +311,10 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       return;
     }
     void reload(false);
-  }, [active, toolId, loadDocs, reload]);
+  }, [active, toolId, remoteTargetId, remoteReads.identity, loadDocs, reload]);
 
   const report = useCallback((error: unknown, summary: string, retry: (() => Promise<void>) | null) => {
+    if (extractRemoteAgentFailure(error)) setAgentError(error);
     setFailure({ message: formatFailure(error, summary, t('common.memory.retryNext')), retry });
   }, [t]);
 
@@ -443,7 +492,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     setBusy(true);
     try {
       if (remoteTargetId) {
-        const remote = await readRemoteMemoryStore(true);
+        const remote = await currentRemoteMemoryStore();
         const saved: MemoryDocument = { id: target.id, path: target.target.storeDirectory ? `${target.target.storeDirectory}/${target.id}` : target.id, text, fingerprint: `remote:${Date.now()}`, enabled: aggregate?.entries.find(item => storeKey(item.target) === storeKey(target.target) && item.id === target.id)?.enabled ?? true, inUse: true, detail: t('tools.memory.remoteSourceLabel') };
         const nextAggregate = remote.aggregate ?? aggregate ?? { toolId, entries: [], failedSources: [], stores: [], switchShared: false, nativeFileNames: false };
         const nextEntries = nextAggregate.entries.map(entry => entry.id === target.id && storeKey(entry.target) === storeKey(target.target) ? { ...entry, path: saved.path, fingerprint: saved.fingerprint, previewText: text, readError: undefined } : entry);
@@ -531,7 +580,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     setBusy(true);
     try {
       if (remoteTargetId) {
-        const remote = await readRemoteMemoryStore(true);
+        const remote = await currentRemoteMemoryStore();
         const nextAggregate = remote.aggregate ?? aggregate ?? { toolId, entries: [], failedSources: [], stores: [], switchShared: false, nativeFileNames: false };
         const target = destination.target;
         const path = target.storeDirectory ? `${target.storeDirectory}/${id}` : `$HOME/.cliora/memory/${id}`;
@@ -585,7 +634,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     setBusy(true);
     try {
       if (remoteTargetId) {
-        const remote = await readRemoteMemoryStore(true);
+        const remote = await currentRemoteMemoryStore();
         const nextAggregate = remote.aggregate ?? aggregate ?? { toolId, entries: [], failedSources: [], stores: [], switchShared: false, nativeFileNames: false };
         const next = { ...nextAggregate, entries: nextAggregate.entries.filter(entry => !(entry.id === row.entry.id && storeKey(entry.target) === storeKey(row.entry.target))) };
         const documents = { ...remote.documents }; delete documents[row.key];
@@ -647,7 +696,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     setBusy(true);
     try {
       if (remoteTargetId) {
-        const remote = await readRemoteMemoryStore(true);
+        const remote = await currentRemoteMemoryStore();
         const nextAggregate = remote.aggregate ?? aggregate ?? { toolId, entries: [], failedSources: [], stores: [], switchShared: false, nativeFileNames: false };
         const next = { ...nextAggregate, entries: nextAggregate.entries.map(entry => !id || (entry.id === id && storeKey(entry.target) === storeKey(target)) ? { ...entry, enabled } : entry) };
         const documents = { ...remote.documents }; Object.values(documents).forEach(document => { if (!id || document.id === id) document.enabled = enabled; });
@@ -671,7 +720,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     setBusy(true);
     try {
       if (remoteTargetId) {
-        const remote = await readRemoteMemoryStore(true);
+        const remote = await currentRemoteMemoryStore();
         const nextAggregate = remote.aggregate ?? aggregate ?? { toolId, entries: [], failedSources: [], stores: [], switchShared: false, nativeFileNames: false };
         const next = { ...nextAggregate, switchGroups: (nextAggregate.switchGroups ?? []).map(group => group.id === groupId ? { ...group, enabled } : group) };
         await writeRemoteMemoryStore(next, remote.documents); if (!mounted.current) return; setFailure(null); await reload(); return;
@@ -829,11 +878,11 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     </> : undefined}
     listFooter={footer}
     listFooterLabel={t('common.memory.switches')}
-    notices={<><RemoteReadStatus state={remoteReads} />
+    notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void reload(true)} />
       {missingDraft && <StatusBanner tone="warning">{t('common.memory.missingDraft')}</StatusBanner>}
       {Object.keys(docErrors).length > 0 && <StatusBanner tone="warning" action={<Button disabled={busy || refreshing} onClick={() => void reload()}>{t('common.memory.retryBodies')}</Button>}>{t('common.memory.partialBodies', { count: Object.keys(docErrors).length })} {Object.values(docErrors)[0]}</StatusBanner>}
-      {listFailure && <StatusBanner tone="error" action={listFailure.retry ? <Button onClick={() => { const retry = listFailure.retry; setListFailure(null); void retry?.(); }}>{t('common.memory.retry')}</Button> : undefined}>{listFailure.message}</StatusBanner>}
-      {failure && <StatusBanner tone="error" onDismiss={() => setFailure(null)} action={failure.retry ? <Button onClick={() => { const retry = failure.retry; setFailure(null); void retry?.(); }}>{t('common.memory.retry')}</Button> : undefined}>{failure.message}</StatusBanner>}
+      {listFailure && !agentError && <StatusBanner tone="error" action={listFailure.retry ? <Button onClick={() => { const retry = listFailure.retry; setListFailure(null); void retry?.(); }}>{t('common.memory.retry')}</Button> : undefined}>{listFailure.message}</StatusBanner>}
+      {failure && !agentError && <StatusBanner tone="error" onDismiss={() => setFailure(null)} action={failure.retry ? <Button onClick={() => { const retry = failure.retry; setFailure(null); void retry?.(); }}>{t('common.memory.retry')}</Button> : undefined}>{failure.message}</StatusBanner>}
       {aggregate && aggregate.failedSources.length > 0 && <div className={styles.sourceFailures}>{aggregate.failedSources.map(item => <p key={item.label} role="status"><Icon name="alert" size={14} />{t('common.memory.sourceFailed', { label: item.label, reason: item.reason })}</p>)}</div>}
       {aggregate && canCreate && destinations.length === 0 && <p className={styles.hint}><Icon name="info" size={14} />{t('common.memory.createUnavailable', { tool })}</p>}
     </>}

@@ -41,13 +41,16 @@ async function installRemoteRules(page: Page, options: { bound?: boolean; delay?
       management: { accounts: false, mcp: true, skills: true, agents: false, plugins: false, projectPlugins: false, rules: { global: true, project: false, catalog: false, globalReason: '', projectReason: '' } },
     }));
     const calls: Array<Record<string, unknown>> = [];
-    const state = { bound: options.bound ?? false, delay: options.delay ?? false, delaySave: false, delaySync: false, fail: options.fail ?? false, failAfterSync: false, listFails: false, listFailsAfterSave: false, saves: 0, fileVersion: 'old', attempts: [] as string[], reads: 0, delayReceipts: false, receiptLoads: 0, inspections: 0 };
+    const state = { bound: options.bound ?? false, delay: options.delay ?? false, delayList: false, delaySave: false, delaySync: false, fail: options.fail ?? false, failAfterSync: false, listFails: false, agentFail: false, listFailsAfterSave: false, saves: 0, fileVersion: 'old', attempts: [] as string[], reads: 0, delayReceipts: false, receiptLoads: 0, inspections: 0, offset: 0 };
+    const realNow = Date.now;
+    Date.now = () => realNow() + state.offset;
     let receipt = { id: '7ae443eb-0ac1-4d44-b720-2e519f8f9665', targetId: host.id, targetRevision: host.updatedAt, identity: 'fixture', outcome: 'committing', items: [{ path: '$HOME/.cliora/library.json', state: 'applying', before: 'a'.repeat(64), after: 'b'.repeat(64), observed: null as string | null }] };
     if (options.recoveryRace) localStorage.setItem('cliora:remote-writes:v1', JSON.stringify([receipt]));
     const receiptReleases: Array<() => void> = [];
     const inspectionReleases: Array<() => void> = [];
     const snapshots = new Map<string, Record<string, string>>();
     const releases: Array<() => void> = [];
+    const listReleases: Array<() => void> = [];
     const saveReleases: Array<() => void> = [];
     const syncReleases: Array<() => void> = [];
     const savedDrafts: Array<Record<string, unknown>> = [];
@@ -57,10 +60,12 @@ async function installRemoteRules(page: Page, options: { bound?: boolean; delay?
       isTauri: true,
       __ruleCalls: calls,
       __ruleState: state,
+      __savedRule: savedRule,
       __ruleSavedDrafts: savedDrafts,
       __releaseReceiptList: () => receiptReleases.splice(0).forEach(release => release()),
       __releaseReceiptInspection: () => inspectionReleases.splice(0).forEach(release => release()),
       __releaseRulePlacements: () => { state.delay = false; releases.splice(0).forEach(release => release()); },
+      __releaseRuleList: () => { state.delayList = false; listReleases.splice(0).forEach(release => release()); },
       __releaseRuleSave: () => { state.delaySave = false; saveReleases.splice(0).forEach(release => release()); },
       __releaseRuleSync: () => { state.delaySync = false; syncReleases.splice(0).forEach(release => release()); },
       __TAURI_INTERNALS__: {
@@ -85,7 +90,30 @@ async function installRemoteRules(page: Page, options: { bound?: boolean; delay?
             return structuredClone(receipt);
           }
           if (command === 'get_remote_write_snapshot') return snapshots.get(args.requestId) ?? {};
-          if (command === 'list_remote_library_items') { state.reads++; if (state.listFails) throw { message: 'fixture remote list denied' }; if (options.versions) snapshots.set(args.operation.requestId, { '/root/.cliora/library.json': state.fileVersion }); return args.kind === 'rule' ? [{ ...savedRule }] : []; }
+          if (command === 'list_remote_library_items') {
+            state.reads++;
+            if (state.delayList && args.kind === 'rule') await new Promise<void>(resolve => listReleases.push(resolve));
+            if (state.agentFail) {
+              throw {
+                code: 'remote_error',
+                message: 'agent archive download failed',
+                remote: {
+                  code: 'remote_agent_download_failed',
+                  stage: 'agent_download_failed',
+                  reason: 'agent_download_failed',
+                  message: 'agent archive download failed',
+                  action: '请重试下载或手动导入本地 Agent。',
+                  agentTarget: 'x86_64-unknown-linux-musl',
+                  releaseUrl: 'https://github.com/example/cliora/releases/latest',
+                  outcome: 'failed',
+                  retryable: true,
+                },
+              };
+            }
+            if (state.listFails) throw { message: 'fixture remote list denied' };
+            if (options.versions) snapshots.set(args.operation.requestId, { '/root/.cliora/library.json': state.fileVersion });
+            return args.kind === 'rule' ? [{ ...savedRule }] : [];
+          }
           if (command === 'list_remote_rule_placements') {
             const rows = placements();
             if (state.delay) await new Promise<void>(resolve => releases.push(resolve));
@@ -421,4 +449,33 @@ test('a persisted unknown write blocks another rule save before native submissio
   await expect(dialog.getByText(/存在未确认的远程写入/)).toBeVisible();
   await expect(dialog.getByRole('textbox', { name: '资料正文', exact: true })).toHaveText('preserve blocked draft');
   expect(await page.evaluate(() => (window as any).__ruleState.saves)).toBe(0);
+});
+
+test('remote rules SWR shows cached rules after TTL expiry while revalidating and surfaces agent_download_failed recovery', async ({ page }) => {
+  await installRemoteRules(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+  await page.getByRole('tab', { name: /长期规则/ }).click();
+  await expect(page.getByRole('button', { name: '远端规则', exact: true })).toBeVisible();
+
+  await page.evaluate(() => {
+    const state = (window as any).__ruleState;
+    state.offset = 31_000;
+    state.delayList = true;
+    (window as any).__savedRule.title = '远端规则 v2';
+  });
+  await page.getByRole('tab', { name: /提示词/ }).click();
+  await page.getByRole('tab', { name: /长期规则/ }).click();
+  await expect(page.getByRole('button', { name: '远端规则', exact: true })).toBeVisible();
+  await expect(page.locator('[data-remote-revalidating="true"]')).toBeVisible();
+  await page.evaluate(() => (window as any).__releaseRuleList());
+  await expect(page.getByRole('button', { name: '远端规则 v2', exact: true })).toBeVisible();
+  await expect(page.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
+
+  await page.evaluate(() => { (window as any).__ruleState.agentFail = true; });
+  await page.getByRole('textbox', { name: '搜索资料' }).fill('触发失败');
+  const recovery = page.locator('[data-agent-recovery="agent_download_failed"]');
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true })).toBeVisible();
 });

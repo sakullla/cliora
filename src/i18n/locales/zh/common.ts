@@ -1,6 +1,47 @@
 export default {
   remoteWrite: {"open": "写入恢复", "title": "远程写入与恢复", "hint": "先核查每个文件的实际版本，再选择恢复备份。恢复只针对原主机修订；已提交写入不会因取消而撤销。", "unknown": "存在未确认的远程写入，请先核查回执，保留草稿并勿直接重试。", "identityChanged": "主机连接或认证修订已变化，不能向当前地址恢复。请保留回执并在原主机人工核查受保护备份。", "restoreConfirm": "将按逐项版本校验恢复此次写入前的备份；外部修改冲突项会保留。继续恢复？", "historicalChange": "当前文件已被后续修改。此回执的完成状态保留，历史备份不能覆盖这些修改。", "refresh": "刷新回执", "empty": "此主机没有已记录的写入。", "inspect": "核查实际结果", "restore": "恢复写入前备份", "revision": "原主机修订：{{revision}}", "outcomes": {"preparing": "准备中或结果未知", "committing": "提交中或结果未知", "recovering": "恢复中或结果未知", "committed": "已确认提交", "rolled_back": "已恢复写入前状态", "recovery_required": "部分提交，需要恢复", "prepare_failed": "准备失败，未提交", "conflict_before_commit": "版本冲突，未提交"}, "states": {"untouched": "未替换", "prepared": "已准备", "applying": "替换结果待核查", "committed": "已替换", "rolled_back": "已恢复", "rollback_failed": "恢复失败，备份保留", "conflict": "外部修改冲突，未覆盖"}, "observed": {"before": "实际为写入前版本", "after": "实际为提交后版本", "conflict": "实际版本发生冲突"}},
-  remoteRead: { stale: '刷新失败，当前显示的是上次成功读取的内容，可能已过期。' },
+  remoteRead: {
+    stale: '刷新失败，当前显示的是上次成功读取的内容，可能已过期。',
+    revalidating: '正在后台同步最新远程数据…',
+  },
+  remoteAgent: {
+    ariaLabel: '远端 Agent 诊断与恢复',
+    retryDownload: '重试下载',
+    retry: '重试连接',
+    importLocal: '手动导入本地 Agent',
+    importing: '正在校验并导入…',
+    importedNotice: '已验证并缓存本地 Agent：{{target}}（v{{version}}）。',
+    importFailed: '导入本地 Agent 失败',
+    importFailedNext: '请确认归档包来自对应版本的 Cliora Release 且未被篡改。',
+    openRelease: '打开 Release 下载页',
+    openReleaseFailed: '无法打开 Release 下载页',
+    targetLabel: '所需目标平台：',
+    pickArchiveTitle: '选择本地远端 Agent 归档包',
+    archiveFilter: 'Agent 归档包',
+    noFallbackNote: '当前不会降级到旧按次 SSH 路径；工作台交互式终端会话不受影响。',
+    stages: {
+      agent_download_failed: {
+        title: '无法自动下载远端 Agent',
+        guide: '桌面端未能从 GitHub Release 获取匹配的远端 Agent。请检查网络或代理后重试，或在离线环境中手动导入已签名的本地 Agent 归档包。',
+      },
+      agent_unsupported_platform: {
+        title: '远端平台暂不支持常驻 Agent',
+        guide: '当前支持 Linux x86_64/arm64、macOS arm64/x86_64 与 Windows x86_64。非终端管理能力不会降级到旧 SSH；交互式终端会话仍可正常使用。',
+      },
+      agent_verify_failed: {
+        title: '远端 Agent 签名或完整性校验失败',
+        guide: '归档包或远端二进制未通过 minisign 签名、SHA-256 摘要或版本协议校验，已在执行前中止。请重新下载或手动导入官方未篡改的对应版本归档包。',
+      },
+      agent_remote_permission: {
+        title: '远端 Agent 目录权限或安全校验未通过',
+        guide: '请检查远端用户私有目录权限（POSIX 为 $HOME/.cliora/agent 0700、Windows 为 %LOCALAPPDATA%\\Cliora\\agent 私有 ACL），并确认路径中不含符号链接或重解析点。',
+      },
+      agent_handshake_failed: {
+        title: '远端 Agent 启动或握手失败',
+        guide: '常驻 Agent 未能完成协议握手或连接中途断开。请检查远端可执行权限、磁盘空间及 SSH 登录输出后重试；交互式终端会话不受影响。',
+      },
+    },
+  },
   language: {
     zh: '中文',
     en: 'English',

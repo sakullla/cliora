@@ -18,7 +18,8 @@ import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import { Icon } from '../../components/Icon';
 import { EmptyState } from '../../components/EmptyState';
 import { searchShortcutHint } from '../../lib/shortcut';
-import { formatFailure } from '../../lib/feedback';
+import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { UsageDashboard, type UsageNotify } from './UsageDashboard';
 import { SessionReader } from './SessionReader';
@@ -133,6 +134,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const [detailError, setDetailError] = useState('');
   const [detailRetry, setDetailRetry] = useState(0);
   const [listError, setListError] = useState(false);
+  const [remoteAgentError, setRemoteAgentError] = useState<unknown>(null);
   const remotePartial = useRef(false);
   const remoteSnapshot = useRef<RemoteHistorySnapshot | null>(null);
   const [remoteCancelled, setRemoteCancelled] = useState(false);
@@ -240,6 +242,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     initialized.current = false;
     remoteSnapshot.current = null;
     setRemoteCancelled(false);
+    setRemoteAgentError(null);
     setModelCatalog([]);
     loadedFilter.current = '';
     setInitialListSettled(false);
@@ -251,7 +254,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       setFavoriteOnly(false); setProjectId('');
       setScanMetadataReady(true);
     }
-  }, [remoteTargetId]);
+  }, [remoteTargetId, remoteReads.identity]);
   const dates = useMemo(() => rangeDates(rangeKey, customFrom, customTo), [rangeKey, customFrom, customTo]);
   const toolKey = tools.map((item) => item.id).join('|');
   const filter = useMemo<HistoryFilter>(() => ({
@@ -300,19 +303,41 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       const previous = listController.current;
       const controller = new AbortController(); listController.current = controller;
       const sequence = ++request.current;
-      setFilterLoading(true); setListError(false); setRemoteCancelled(false);
+      setFilterLoading(true); setListError(false); setRemoteCancelled(false); setRemoteAgentError(null);
       try {
-        const pending = native.listRemoteNativeHistorySnapshot(remoteTargetId, refresh, { signal: controller.signal });
+        const pending = native.listRemoteNativeHistorySnapshot(remoteTargetId, refresh, {
+          signal: controller.signal,
+          swr: !refresh,
+          onRevalidated: snapshot => {
+            if (sequence !== request.current || controller.signal.aborted) return;
+            remoteSnapshot.current = snapshot;
+            applySnapshot(snapshot, filterRef.current);
+            setListError(false);
+            setRemoteAgentError(null);
+            toasts.setError(null);
+            setScanVersion(value => value + 1);
+          },
+          onRevalidateError: value => {
+            if (sequence !== request.current || controller.signal.aborted) return;
+            setListError(true);
+            setRemoteAgentError(extractRemoteAgentFailure(value) ? value : null);
+            if (remoteSnapshot.current) remoteSnapshot.current = { ...remoteSnapshot.current, sessions: remoteSnapshot.current.sessions.map(row => ({ ...row, stale: true })) };
+            setSessions(rows => rows.map(row => ({ ...row, stale: true })));
+            showReadError(value);
+          },
+        });
         previous?.abort();
         const snapshot = await pending;
         if (sequence !== request.current || controller.signal.aborted) return false;
         remoteSnapshot.current = snapshot;
         applySnapshot(snapshot, filterRef.current);
+        setRemoteAgentError(null);
         toasts.setError(null);
         return true;
       } catch (value) {
         if (sequence === request.current && !controller.signal.aborted) {
           setListError(true);
+          setRemoteAgentError(extractRemoteAgentFailure(value) ? value : null);
           if (remoteSnapshot.current) remoteSnapshot.current = { ...remoteSnapshot.current, sessions: remoteSnapshot.current.sessions.map(row => ({ ...row, stale: true })) };
           setSessions(rows => rows.map(row => ({ ...row, stale: true })));
           showReadError(value);
@@ -407,10 +432,19 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       setDetail((current) => current?.session.id === selectedId ? current : null);
       // Bypass the frontend detail cache after a list refresh, but reuse the
       // source just fetched by the backend instead of downloading it again.
-      void native.getRemoteNativeHistory(remoteTargetId, selectedId, { signal: controller.signal, fresh, bypassCache: refreshed }).then((value) => {
+      void native.getRemoteNativeHistory(remoteTargetId, selectedId, {
+        signal: controller.signal,
+        fresh,
+        bypassCache: refreshed,
+      }).then((value) => {
         if (sequence !== detailRequest.current) return;
         setDetail(value);
-      }).catch((value) => { if (sequence === detailRequest.current) setDetailError(formatFailure(value, t('records.page.detailFailed'), t('records.page.detailFailedNext'))); });
+      }).catch((value) => {
+        if (sequence === detailRequest.current) {
+          if (extractRemoteAgentFailure(value)) setRemoteAgentError(value);
+          setDetailError(formatFailure(value, t('records.page.detailFailed'), t('records.page.detailFailedNext')));
+        }
+      });
       return () => { controller.abort(); detailRequest.current++; };
     }
     void native.getHistorySession(selectedId).then((value) => {
@@ -753,7 +787,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const selectedUnindexed = unindexedTools.find((tool) => tool.id === toolId) ?? null;
   const indexGap = !listError && !filterLoading && !!selectedUnindexed;
   if (!nativeAvailable) return <EmptyState icon="records" title={t('records.page.nativeTitle')} detail={t('records.page.nativeDetail')} />;
-  return <section className={styles.page} aria-label={t('records.page.label')} data-host-target={remoteTargetId} data-mobile-detail={mobileDetail || undefined}><RemoteReadStatus state={remoteReads} />{sourceFailures.length > 0 && <StatusBanner tone="warning">{sourceFailures.map(item => `${tools.find(tool => tool.id === item.toolId)?.name ?? item.toolId}: ${item.message}`).join("；")}</StatusBanner>}
+  return <section className={styles.page} aria-label={t('records.page.label')} data-host-target={remoteTargetId} data-mobile-detail={mobileDetail || undefined}><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void refresh()} />{sourceFailures.length > 0 && <StatusBanner tone="warning">{sourceFailures.map(item => `${tools.find(tool => tool.id === item.toolId)?.name ?? item.toolId}: ${item.message}`).join("；")}</StatusBanner>}
     <div className={styles.board}>
     <div className={styles.toolbar}><div className={styles.tabs} role="tablist" aria-label={t('records.page.typesAria')} onKeyDown={navigateChoices}>
       <button type="button" role="tab" id="records-sessions-tab" aria-controls="records-sessions-panel" tabIndex={tab === 'sessions' ? 0 : -1} aria-selected={tab === 'sessions'} onClick={() => setTab('sessions')}><Icon name="records" size={16} />{t('records.page.sessions')}{initialListSettled && !remoteCancelled && (!listError || sessions.length > 0) ? <Badge tone={tab === 'sessions' ? 'accent' : 'neutral'} className={styles.tabCount}>{sessions.length}</Badge> : null}</button>

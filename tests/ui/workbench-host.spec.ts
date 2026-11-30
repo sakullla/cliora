@@ -376,6 +376,65 @@ test('a remote session composer lists that host library, not this computer', asy
   await expect(stage).toContainText('/srv/project');
 });
 
+test('remote composer prompt SWR shows cached prompts immediately after TTL expiry and updates on revalidation', async ({ page }) => {
+  await page.addInitScript((host) => {
+    localStorage.setItem('cliora:remote-target', host.id);
+    const sessions = [{ id: 'remote-1', toolId: 'codex', projectId: 'remote:proj-1', directory: '/srv/project', mode: 'normal', running: true, exitCode: null, startedAt: 1 }];
+    const state = { title: '远端提示', hold: false };
+    let release = () => {};
+    const actualNow = Date.now; let advance = 0; Date.now = () => actualNow() + advance;
+    const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } = { handlers: [], listens: {} };
+    Object.assign(window, {
+      isTauri: true,
+      __swrPromptState: state,
+      __expireSwrPrompts: () => { advance += 31_000; },
+      __releaseSwrPrompts: () => { state.hold = false; release(); },
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        transformCallback: (callback: (event: { payload: unknown }) => void) => { bridge.handlers.push(callback); return bridge.handlers.length - 1; },
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light', remote_ssh_enabled: true }, tools: [{ id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' }] };
+          if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: false, projectModelOverride: false, launchForm: 'terminal', nativeConfig: { state: 'available', reason: '' }, launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' }, resources: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } }], managedIds: ['codex'], preservedUnknown: [] };
+          if (command === 'list_remote_targets') return [host];
+          if (command === 'list_remote_directories') return { parent: args.parent, items: [], truncated: false };
+          if (command === 'list_remote_projects') return [{ id: 'proj-1', targetId: host.id, name: 'project', path: '/srv/project', preferredTool: 'codex', updatedAt: 1 }];
+          if (command === 'list_workbench_sessions') return sessions.map((item) => ({ ...item }));
+          if (command === 'list_remote_library_items') {
+            if (state.hold) await new Promise<void>(resolve => { release = resolve; });
+            return args.targetId === host.id && args.kind === 'prompt' ? [{ id: 'remote-prompt', kind: 'prompt', title: state.title, body: 'remote-only-body', category: '', projectId: null, version: 1, updatedAt: 1 }] : [];
+          }
+          if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal' };
+          if (command === 'get_tray_status') return { available: false, error: null };
+          if (command === 'replay_workbench_session') return btoa('ready\r\n');
+          if (command === 'resize_workbench_session' || command === 'write_workbench_session') return null;
+          if (command === 'plugin:event|listen') { bridge.listens[String(args.event ?? '')] = Number(args.handler ?? 0); return args.handler ?? 0; }
+          if (command === 'plugin:event|unlisten') return null;
+          return [];
+        },
+      },
+    });
+  }, host);
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: '页面' });
+  await nav.getByRole('button', { name: '工作台', exact: true }).click();
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
+  const composer = stage.getByRole('region', { name: '多行输入与提示词投递' });
+  await expect(composer.getByRole('button', { name: '远端提示' })).toBeVisible();
+
+  await page.evaluate(() => {
+    const state = (window as any).__swrPromptState;
+    state.title = '远端提示 v2';
+    state.hold = true;
+    (window as any).__expireSwrPrompts();
+  });
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await nav.getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(composer.getByRole('button', { name: '远端提示' })).toBeVisible();
+  await page.evaluate(() => (window as any).__releaseSwrPrompts());
+  await expect(composer.getByRole('button', { name: '远端提示 v2' })).toBeVisible();
+});
+
 /** Product entry-point checks; the SSH/process identity is verified separately in Rust/native runs. */
 async function installIndependentSessions(page: Page, options: { indexed?: boolean; empty?: boolean; fail?: boolean; hold?: boolean; initial?: 'local' | 'saved-a'; initialDisconnected?: boolean; holdIndex?: boolean; holdListAfterLaunch?: boolean } = {}) {
   await page.addInitScript(({ host, options }) => {

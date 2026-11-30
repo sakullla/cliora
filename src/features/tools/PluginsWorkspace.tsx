@@ -11,6 +11,8 @@ import panel from './ManagementPanel.module.css';
 import styles from './PluginsWorkspace.module.css';
 import { useAccountLabels } from '../library/resourceContexts';
 import { useFeedback } from '../../lib/toast';
+import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { SearchField } from '../../components/SearchField';
 import { SkeletonRows } from '../../components/Skeleton';
@@ -111,6 +113,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
   const [busy, setBusy] = useState(false);
   const [doctorBusy, setDoctorBusy] = useState(false);
   const [stale, setStale] = useState(false);
+  const [agentError, setAgentError] = useState<unknown>(null);
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
   const [operations, setOperations] = useState<Operation[]>([]);
   const { setError, setNotice } = useFeedback();
@@ -145,18 +148,37 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
 
   useEffect(() => {
     const id = ++generation.current;
-    setSnapshot(null); setError(''); setNotice(''); setBusy(true); setDoctorBusy(false); setStale(false); setSelectedKey(null); setOperations([]); setTrusted(false); setContents({}); setPreview(null); setInstallOpen(false);
+    setSnapshot(null); setError(''); setAgentError(null); setNotice(''); setBusy(true); setDoctorBusy(false); setStale(false); setSelectedKey(null); setOperations([]); setTrusted(false); setContents({}); setPreview(null); setInstallOpen(false);
     const cached = !remoteTargetId ? remembered.get(cacheKey) : undefined;
     if (cached && Date.now() - cached.at < 30_000) { setSnapshot(cached.snapshot); setBusy(false); return () => { generation.current++; }; }
     // Retain a previous inventory while revalidating; operations still scan
     // again before applying a mutation.
     if (cached) setSnapshot(cached.snapshot);
     let completed = false;
-    const readRemote = () => native.getRemoteResourceStore(remoteTargetId!, toolId, 'plugins').then(value => (value as { snapshot?: PluginSnapshot }).snapshot ?? { target, capability: { version: 'remote', sources: '', actions: [], project: false, detail: i18n.t('tools.plugins.remoteSourceLabel') }, entries: [], baseline: 'remote', detail: '' });
+    const remoteFallback = (): PluginSnapshot => ({ target, capability: { version: 'remote', sources: '', actions: [], project: false, detail: i18n.t('tools.plugins.remoteSourceLabel') }, entries: [], baseline: 'remote', detail: '' });
+    const parseRemote = (value: unknown) => (value as { snapshot?: PluginSnapshot } | null)?.snapshot ?? remoteFallback();
+    const readRemote = () => native.getRemoteResourceStore(remoteTargetId!, toolId, 'plugins', {
+      swr: true,
+      onRevalidated: value => {
+        if (id !== generation.current) return;
+        const next = parseRemote(value);
+        remember(cacheKey, next);
+        setSnapshot(next);
+        setStale(false);
+        setAgentError(null);
+      },
+      onRevalidateError: value => {
+        if (id !== generation.current) return;
+        remembered.delete(cacheKey);
+        setStale(true);
+        setAgentError(extractRemoteAgentFailure(value) ? value : null);
+        setError(message(value));
+      },
+    }).then(parseRemote);
     if (!remoteTargetId && !cached) void native.previewNativePlugins(target).then(value => { if (value && !completed && id === generation.current) setSnapshot(value); }).catch(() => { /* The authoritative scan reports errors; preview is optional. */ });
-    void (remoteTargetId ? readRemote() : scanOnce(target)).then(value => { if (id === generation.current) { remember(cacheKey, value); setSnapshot(value); setStale(false); } }).catch(value => { if (id === generation.current) { remembered.delete(cacheKey); setStale(true); setError(message(value)); } }).finally(() => { completed = true; if (id === generation.current) setBusy(false); });
+    void (remoteTargetId ? readRemote() : scanOnce(target)).then(value => { if (id === generation.current) { remember(cacheKey, value); setSnapshot(value); setStale(false); setAgentError(null); } }).catch(value => { if (id === generation.current) { remembered.delete(cacheKey); setStale(true); setAgentError(extractRemoteAgentFailure(value) ? value : null); setError(message(value)); } }).finally(() => { completed = true; if (id === generation.current) setBusy(false); });
     return () => { generation.current++; };
-  }, [target, remoteTargetId]);
+  }, [target, remoteTargetId, remoteReads.identity, native]);
 
   useEffect(() => {
     // Remote plugin inventory is currently read-only. Never fall through to
@@ -225,14 +247,35 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     if (refreshing.current || busy || working || doctorBusy) return;
     const id = generation.current;
     refreshing.current = true;
-    setBusy(true); setError('');
+    setBusy(true); setError(''); setAgentError(null);
+    const remoteFallback = (): PluginSnapshot => snapshot ?? { target, capability: { version: 'remote', sources: '', actions: [], project: false, detail: i18n.t('tools.plugins.remoteSourceLabel') }, entries: [], baseline: 'remote', detail: '' };
+    const parseRemote = (value: unknown) => (value as { snapshot?: PluginSnapshot } | null)?.snapshot ?? remoteFallback();
     try {
       const value = remoteTargetId
-        ? ((await native.getRemoteResourceStore(remoteTargetId, toolId, 'plugins', { fresh }) as { snapshot?: PluginSnapshot }).snapshot ?? snapshot ?? { target, capability: { version: 'remote', sources: '', actions: [], project: false, detail: i18n.t('tools.plugins.remoteSourceLabel') }, entries: [], baseline: 'remote', detail: '' })
+        ? parseRemote(await native.getRemoteResourceStore(remoteTargetId, toolId, 'plugins', {
+          fresh,
+          swr: !fresh,
+          onRevalidated: raw => {
+            if (id !== generation.current) return;
+            const next = parseRemote(raw);
+            remember(cacheKey, next);
+            setSnapshot(next);
+            setStale(false);
+            setAgentError(null);
+            setContents({});
+          },
+          onRevalidateError: failure => {
+            if (id !== generation.current) return;
+            remembered.delete(cacheKey);
+            setStale(true);
+            setAgentError(extractRemoteAgentFailure(failure) ? failure : null);
+            setError(message(failure));
+          },
+        }))
         : await native.scanNativePlugins(target);
-      if (id === generation.current) { remember(cacheKey, value); setSnapshot(value); setStale(false); setContents({}); }
+      if (id === generation.current) { remember(cacheKey, value); setSnapshot(value); setStale(false); setAgentError(null); setContents({}); }
     } catch (value) {
-      if (id === generation.current) { remembered.delete(cacheKey); setStale(true); setError(message(value)); }
+      if (id === generation.current) { remembered.delete(cacheKey); setStale(true); setAgentError(extractRemoteAgentFailure(value) ? value : null); setError(message(value)); }
     } finally {
       refreshing.current = false;
       if (id === generation.current) setBusy(false);
@@ -475,7 +518,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     </>}
     search={snapshot ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.plugins.searchLabel')} placeholder={t('tools.plugins.searchPlaceholder')} value={search} onChange={setSearch} /> : undefined}
     filters={snapshot ? <select className={panel.filter} aria-label={t('tools.plugins.filterLabel')} value={filter} onChange={event => setFilter(event.target.value)}><option value="all">{t('tools.plugins.filterAll')}</option><option value="enabled">{t('tools.plugins.enabled')}</option><option value="disabled">{t('tools.plugins.disabled')}</option><option value="readonly">{t('tools.plugins.filterReadonly')}</option></select> : undefined}
-    notices={<><RemoteReadStatus state={remoteReads} />
+    notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void refresh(true)} />
       {busy && snapshot && <p className={panel.progress} role="status">{snapshot.baseline ? t('tools.plugins.refreshing') : t('tools.plugins.verifying')}</p>}
       {stale && snapshot?.baseline && <div className={panel.staleNotice} role="status"><strong>{t('tools.plugins.staleTitle')}</strong><span>{t('tools.plugins.staleDetail')}</span><Button size="sm" disabled={busy || working} onClick={() => void refresh()}>{t('tools.plugins.rescan')}</Button></div>}
       {snapshot?.baseline && doctorEntry && <div className={panel.staleNotice} role="status" data-tone="warn"><strong>{t('tools.plugins.doctorTitle')}</strong><span>{doctorEntry.policy}</span><Button size="sm" disabled={busy || working || doctorBusy} onClick={() => void runDoctor()}>{doctorBusy ? t('tools.plugins.operating') : t('tools.plugins.doctorRun')}</Button></div>}

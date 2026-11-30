@@ -29,10 +29,14 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
     localStorage.setItem('cliora:remote-target', host.id);
     const calls: Array<Record<string, unknown>> = [];
     const probeState = { probe: options.probe ?? null, failure: options.probeFailure ?? null, calls: 0 };
-    const profile = {
+    const storeState = { profileName: '网关', delayStore: false, saveError: null as unknown, offset: 0, imported: [] as string[] };
+    const realNow = Date.now;
+    Date.now = () => realNow() + storeState.offset;
+    let releaseStore = () => {};
+    const makeProfile = () => ({
       id: 'remote-profile',
       tool: 'claude_code',
-      name: '网关',
+      name: storeState.profileName,
       version: 1,
       revision: 'rev',
       inheritCommon: false,
@@ -40,11 +44,13 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
       suppressed: {},
       connection: { providerId: 'gateway', baseUrl: 'https://gateway.example.test', interfaceFormat: 'anthropic_messages', model: 'claude-sonnet', secretRef: null, authEnvVar: null },
       nativeCredentials: {},
-    };
+    });
     Object.assign(window, {
       isTauri: true,
       __remoteConfigCalls: calls,
       __remoteProbeState: probeState,
+      __remoteStoreState: storeState,
+      __releaseRemoteStore: () => { storeState.delayStore = false; releaseStore(); },
       __TAURI_INTERNALS__: {
         transformCallback: () => 1,
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
@@ -82,7 +88,20 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
             if (probeState.failure) throw probeState.failure;
             return probeState.probe ?? { targetId: host.id, toolId: 'claude_code', executable: 'claude', installed: true, version: '2.1.314', detail: null };
           }
-          if (command === 'get_remote_tool_store') return { profiles: [profile], common: null, currentFiles: { settings } };
+          if (command === 'get_remote_tool_store') {
+            if (storeState.delayStore) await new Promise<void>(resolve => { releaseStore = resolve; });
+            return { profiles: [makeProfile()], common: null, currentFiles: { settings } };
+          }
+          if (command === 'save_remote_tool_store') {
+            if (storeState.saveError) throw storeState.saveError;
+            return null;
+          }
+          if (command === 'plugin:dialog|open') return '/tmp/cliora-remote-agent-x86_64-unknown-linux-musl.tar.gz';
+          if (command === 'import_local_remote_agent') {
+            storeState.imported.push(String(args.path ?? ''));
+            probeState.failure = null;
+            return { target: 'x86_64-unknown-linux-musl', version: '0.2.0', protocolVersion: 1, sha256: 'a'.repeat(64), source: 'manual', path: '/cache/agent', verified: true };
+          }
           if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [], cliMode: 'normal', projectMode: 'normal' };
           if (command === 'get_tray_status') return { available: false, error: null };
           if (command === 'list_remote_projects' || command === 'list_projects' || command === 'list_accounts') return [];
@@ -107,6 +126,7 @@ test('remote claude can open and apply the native file in use', async ({ page })
   await expect(dialog.getByText('直接填写正在使用的原生配置')).toBeVisible();
   await expect(dialog.getByText('不会改掉正在用的那一份')).toHaveCount(0);
   await dialog.getByRole('button', { name: '关闭' }).click();
+  const callsBeforeApply = await page.evaluate(() => (window as unknown as { __remoteConfigCalls: Array<{ command: string }> }).__remoteConfigCalls.length);
   await use.click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __remoteConfigCalls: Array<{ command: string; args: { scope?: string; store?: { currentFiles?: Record<string, string> } } }> }).__remoteConfigCalls.filter(call => call.command === 'save_remote_tool_store'))).toEqual([
     expect.objectContaining({
@@ -117,6 +137,12 @@ test('remote claude can open and apply the native file in use', async ({ page })
       }),
     }),
   ]);
+  const preWriteReads = await page.evaluate((from) => {
+    const all = (window as unknown as { __remoteConfigCalls: Array<{ command: string }> }).__remoteConfigCalls.slice(from);
+    const saveIdx = all.findIndex(call => call.command === 'save_remote_tool_store');
+    return all.slice(0, saveIdx).filter(call => call.command === 'get_remote_tool_store');
+  }, callsBeforeApply);
+  expect(preWriteReads).toHaveLength(0);
 });
 
 
@@ -160,3 +186,66 @@ for (const reason of ['authentication', 'permission', 'connect'] as const) {
     await expect(page.getByText(`fixture ${reason} failure`, { exact: true })).toHaveCount(0);
   });
 }
+
+test('remote tool workspace uses SWR after TTL expiry and surfaces inline agent_download_failed recovery', async ({ page }) => {
+  await install(page);
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: '页面' });
+  await nav.getByRole('button', { name: '工具' }).click();
+  await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
+
+  await page.evaluate(() => {
+    const state = (window as unknown as { __remoteStoreState: { profileName: string; delayStore: boolean; offset: number } }).__remoteStoreState;
+    state.offset = 31_000;
+    state.profileName = '网关-v2';
+    state.delayStore = true;
+  });
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await nav.getByRole('button', { name: '工具', exact: true }).click();
+  await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
+  await expect(page.locator('[data-remote-revalidating="true"]')).toBeVisible();
+  await page.evaluate(() => (window as unknown as { __releaseRemoteStore: () => void }).__releaseRemoteStore());
+  await expect(page.getByRole('button', { name: '网关-v2', exact: true })).toBeVisible();
+  await expect(page.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
+
+  // Applying a profile when remote CAS rejects still surfaces the conflict without issuing a pre-write fresh read.
+  const readsBeforeConflict = await page.evaluate(() => (window as unknown as { __remoteConfigCalls: Array<{ command: string }> }).__remoteConfigCalls.filter(call => call.command === 'get_remote_tool_store').length);
+  await page.evaluate(() => {
+    (window as unknown as { __remoteStoreState: { saveError: unknown } }).__remoteStoreState.saveError = { message: 'fixture CAS conflict on tool store' };
+  });
+  await page.getByRole('button', { name: '使用', exact: true }).click();
+  await expect(page.getByText('fixture CAS conflict on tool store', { exact: false })).toBeVisible();
+  const readsAfterConflict = await page.evaluate(() => (window as unknown as { __remoteConfigCalls: Array<{ command: string }> }).__remoteConfigCalls.filter(call => call.command === 'get_remote_tool_store').length);
+  expect(readsAfterConflict).toBe(readsBeforeConflict);
+});
+
+test('remote tool workspace renders agent_download_failed inline recovery and recovers after local import', async ({ page }) => {
+  await install(page, {
+    probeFailure: {
+      code: 'remote_error',
+      message: 'release download timeout',
+      remote: {
+        code: 'remote_agent_download_failed',
+        stage: 'agent_download_failed',
+        reason: 'agent_download_failed',
+        message: 'release download timeout',
+        action: '请重试下载或手动导入本地 Agent。',
+        agentTarget: 'x86_64-unknown-linux-musl',
+        releaseUrl: 'https://github.com/example/cliora/releases/latest',
+        outcome: 'failed',
+        retryable: true,
+      },
+    },
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
+  const recovery = page.locator('[data-agent-recovery="agent_download_failed"]');
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '打开 Release 下载页', exact: true })).toBeVisible();
+  await recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
+  await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
+  await expect(recovery).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as { __remoteStoreState: { imported: string[] } }).__remoteStoreState.imported)).toEqual(['/tmp/cliora-remote-agent-x86_64-unknown-linux-musl.tar.gz']);
+});

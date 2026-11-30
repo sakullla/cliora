@@ -21,6 +21,8 @@ import { saveShortcutHint } from '../../../lib/shortcut';
 import i18n from '../../../i18n';
 import { Icon, type IconName } from '../../../components/Icon';
 import { Badge, Button } from '../../../components/ui';
+import { extractRemoteAgentFailure } from '../../../lib/feedback';
+import { RemoteAgentRecovery } from '../../remote/RemoteAgentRecovery';
 
 type Session = ReturnType<typeof createConfigurationSession>;
 type Props = {
@@ -70,6 +72,8 @@ export function ConfigurationWorkspaceEditor(props: Props) {
   const [pending, setPending] = useState(false);
   const [valid, setValid] = useState(true);
   const [error, setError] = useState('');
+  const [agentError, setAgentError] = useState<unknown>(null);
+  const [openAttempt, setOpenAttempt] = useState(0);
   const [notice, setNotice] = useState('');
   const [legacyInputs, setLegacyInputs] = useState<Connection | null>(props.profile?.connection ?? null);
   const [nameInput, setNameInput] = useState(props.profile?.name ?? '');
@@ -163,21 +167,22 @@ export function ConfigurationWorkspaceEditor(props: Props) {
     const controller = new AbortController();
     const generation = ++opening.current;
     const id = `configuration-${crypto.randomUUID()}`;
-    void beginConfigurationDraft({ toolId, scope, projectPath: projectPath || null, sessionId: id, subject, profile: props.profile, remoteTargetId }, { signal: controller.signal }).then(value => {
+    setLoading(true); setError(''); setAgentError(null);
+    void beginConfigurationDraft({ toolId, scope, projectPath: projectPath || null, sessionId: id, subject, profile: props.profile, remoteTargetId }, { signal: controller.signal, fresh: openAttempt > 0 }).then(value => {
       if (!alive.current || opening.current !== generation) { void cancelConfigurationDraft(id).catch(() => {}); return; }
       if (!value) throw new Error(t('tools.config.noCapability'));
       if (Editor && !value.descriptor) throw new Error(value.issues.find(issue => issue.message)?.message || t('tools.config.noCapability'));
       session.current = createConfigurationSession(value); baseline.current = JSON.stringify(value.profile); baselineRevision.current = value.revision;
-      setDraft(value); setLegacyInputs(value.draftConnection ?? value.profile.connection); setNameInput(value.profile.name); setRawInputs(value.profile.files); setValid(session.current.canSubmit); setLoading(false);
+      setDraft(value); setLegacyInputs(value.draftConnection ?? value.profile.connection); setNameInput(value.profile.name); setRawInputs(value.profile.files); setValid(session.current.canSubmit); setLoading(false); setAgentError(null);
       if (value.credential) {
         const connection = value.draftConnection ?? value.profile.connection;
         sourceBuffers.current[value.credential.source] = { credential: value.credential, connection };
         if (value.credential.source === 'api_key') acceptApiCredential(value);
       }
-    }).catch(failure => { if (alive.current && opening.current === generation) { setError(messageOf(failure)); setLoading(false); } });
+    }).catch(failure => { if (alive.current && opening.current === generation) { setError(messageOf(failure)); setAgentError(extractRemoteAgentFailure(failure) ? failure : null); setLoading(false); } });
     if (subject === 'common' && !remoteTargetId) void commonInfluence(toolId).then(value => { if (alive.current) setInfluence(value); }).catch(failure => { if (alive.current) setError(messageOf(failure)); });
     return () => { controller.abort(); alive.current = false; opening.current++; sequence.current++; session.current?.close(); session.current = null; void cancelConfigurationDraft(id).catch(() => {}); latest.current.onDirtyChange(false); };
-  }, []);
+  }, [openAttempt]);
   useEffect(() => {
     if (subject !== 'profile' || connectionChainAbsent || remoteTargetId) return;
     let live = true;
@@ -374,7 +379,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
     const owner = session.current; if (!owner || !owner.canSubmit || busy || submitting.current) return;
     if (subject === 'profile' && !owner.draft.profile.name.trim()) { setError(t('tools.config.nameRequired')); document.querySelector<HTMLInputElement>(`[aria-label="${t('tools.config.name')}"]`)?.focus(); return; }
     submitting.current = true;
-    setBusy(true); setError(''); setNotice('');
+    setBusy(true); setError(''); setAgentError(null); setNotice('');
     try {
       await flushSecret(); if (!alive.current || owner !== session.current || !owner.canSubmit) return;
       if (connectionChainAbsent && owner.draft.profile.connection) {
@@ -392,6 +397,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
     } catch (failure) {
       if (!alive.current || owner !== session.current) return;
       setError(messageOf(failure));
+      setAgentError(extractRemoteAgentFailure(failure) ? failure : null);
       if (subject === 'current') {
         await compareCurrent();
       }
@@ -478,7 +484,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
     setQuickConnectionRequired(previous => previous === required ? previous : required);
   });
   if (loading) return <div className={`${styles.shell} config-editor ${sharedStyles.controls}`}><div className={styles.loading} role="status" aria-label={t('tools.config.loading')}><span className="skeleton-block short" /><span className="skeleton-block" /><span className="skeleton-block" /><span className="skeleton-block tall" /></div><footer className={styles.footer}><Button onClick={props.onClose}>{t('common.dialog.cancel')}</Button><span>{t('tools.config.loading')}</span></footer></div>;
-  if (!draft || Editor && !draft.descriptor) return <div className={`${styles.shell} config-editor ${sharedStyles.controls}`}><div className={styles.loadFailed}><strong>{t('tools.config.loadFailed')}</strong><p role="alert">{error || t('tools.config.editorUnavailable')}</p><p className={styles.hint}>{t('tools.config.loadFailedHint')}</p></div><footer className={styles.footer}><Button onClick={props.onClose}>{t('tools.config.backToList')}</Button></footer></div>;
+  if (!draft || Editor && !draft.descriptor) return <div className={`${styles.shell} config-editor ${sharedStyles.controls}`}><div className={styles.loadFailed}><strong>{t('tools.config.loadFailed')}</strong>{agentError ? <RemoteAgentRecovery error={agentError} onRetry={() => setOpenAttempt(value => value + 1)} /> : <p role="alert">{error || t('tools.config.editorUnavailable')}</p>}<p className={styles.hint}>{t('tools.config.loadFailedHint')}</p></div><footer className={styles.footer}><Button onClick={props.onClose}>{t('tools.config.backToList')}</Button></footer></div>;
   const canSubmit = valid && !pending && !busy && !picking && !querying && !cancelling;
   const format = workspace.probe.nativeFiles.find(file => file.role === rawRole)?.format ?? 'json';
   const files = [...new Set([...workspace.probe.nativeFiles.filter(file => !file.sensitive).map(file => file.role), ...Object.keys(draft.profile.files)])];
@@ -602,7 +608,8 @@ export function ConfigurationWorkspaceEditor(props: Props) {
       <div ref={problems} className={styles.problems}>
       {draft.issues.length > 0 && <div role="alert" className={styles.errors}>{draft.issues.map((issue, index) => <p key={index}>{issue.message}</p>)}</div>}
       {!valid && !pending && !draft.issues.length && <p role="alert" className={styles.warning}>{t('tools.config.invalidWarning', { fields: invalidList.length ? t('tools.config.invalidFields', { fields: invalidList.join('；') }) : '' })}</p>}
-      {error && <p role="alert" className={styles.errors}>{error}</p>}{notice && <p role="status" className={styles.success}>{notice}</p>}
+      <RemoteAgentRecovery compact error={agentError} onRetry={() => void save(false)} />
+      {error && !agentError && <p role="alert" className={styles.errors}>{error}</p>}{notice && <p role="status" className={styles.success}>{notice}</p>}
       </div>
     </div>
     <footer className={`${styles.footer} ${sharedStyles.controls}`}><Button onClick={props.onClose}>{t('common.dialog.cancel')}</Button>{status.jump ? <button type="button" className={styles.status} data-config-context data-tone={status.tone} title={t('tools.config.statusJumpTitle')} onClick={() => problems.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })}>{status.text}</button> : <span className={styles.status} data-config-context data-tone={status.tone} title={status.text}>{status.text}</span>}{!picking && !history && <div className={styles.actions}><Button variant={subject === 'profile' && workspace.probe.nativeWrites.state === 'supported' ? 'secondary' : 'primary'} data-dialog-save title={saveShortcutHint()} disabled={!canSubmit || subject === 'current' && !remoteTargetId && workspace.probe.nativeWrites.state !== 'supported'} onClick={() => void save()}>{subject === 'current' ? t('tools.config.saveCurrent') : subject === 'common' ? t('tools.config.saveCommon') : t('tools.config.saveProfile')}</Button>{subject === 'profile' && workspace.probe.nativeWrites.state === 'supported' && <Button variant="primary" disabled={!canSubmit} onClick={() => void save(true)}>{t('tools.config.saveAndUse')}</Button>}{(subject === 'common' || saved) && <details><summary>{t('tools.config.moreSaveActions')}</summary>{subject === 'common' && <button disabled={!canSubmit || !influence?.targets.length} onClick={() => void save(true)}>{t('tools.config.saveAndApply')}</button>}{saved && <button disabled={busy || cancelling} onClick={() => { setBusy(true); void applyStored(saved).finally(() => { if (alive.current) setBusy(false); }); }}>{t('tools.config.retryUse')}</button>}</details>}</div>}</footer>

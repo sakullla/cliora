@@ -7,7 +7,7 @@ test.beforeEach(async ({ page }) => {
     const tools = [{ id: 'codex', name: 'Codex' }];
     const facets = { state: 'available', reason: '' };
     const session = { id: 'remote-native:history-host:codex:fixture', toolId: 'codex', nativeId: 'fixture', title: '远程会话示例', cwd: '/fixture', model: null, projectId: null, startedAt: 1, updatedAt: 2, favorite: false, partial: false, stale: false, messageCount: 1, usageCount: 0 };
-    const state = { availableSources: undefined as string[] | undefined, hold: true, fail: false, version: 1, offset: 0, calls: [] as { name: string; refresh?: boolean }[], releases: [] as (() => void)[] };
+    const state = { availableSources: undefined as string[] | undefined, hold: true, fail: false, agentFail: false, version: 1, offset: 0, calls: [] as { name: string; refresh?: boolean }[], releases: [] as (() => void)[] };
     const now = Date.now;
     Date.now = () => now() + state.offset;
     Object.assign(window, {
@@ -22,10 +22,31 @@ test.beforeEach(async ({ page }) => {
           if (command === 'list_remote_targets') return [host];
           if (command === 'list_remote_native_history_snapshot') {
             if (state.hold) await new Promise<void>(resolve => state.releases.push(resolve));
+            if (state.agentFail) {
+              throw {
+                code: 'remote_error',
+                message: 'download release failed',
+                remote: {
+                  code: 'remote_agent_download_failed',
+                  stage: 'agent_download_failed',
+                  reason: 'agent_download_failed',
+                  message: 'download release failed',
+                  action: '请重试下载或手动导入。',
+                  agentTarget: 'x86_64-unknown-linux-musl',
+                  releaseUrl: 'https://github.com/example/cliora/releases/latest',
+                  outcome: 'failed',
+                  retryable: true,
+                },
+              };
+            }
             if (state.fail) throw { message: 'fixture connection failed' };
-            return { sessions: state.availableSources && !state.availableSources.includes('codex') ? [] : [session], sourceFailures: [], availableSources: state.availableSources };
+            const currentSession = { ...session, title: state.version === 1 ? session.title : `远程会话示例 v${state.version}` };
+            return { sessions: state.availableSources && !state.availableSources.includes('codex') ? [] : [currentSession], sourceFailures: [], availableSources: state.availableSources };
           }
-          if (command === 'get_remote_native_history') return { session, messages: [{ id: 'message', role: 'user', text: `远程正文版本 ${state.version}`, timestamp: 2 }], usage: [], children: [], resumeReason: null };
+          if (command === 'get_remote_native_history') {
+            const currentSession = { ...session, title: state.version === 1 ? session.title : `远程会话示例 v${state.version}` };
+            return { session: currentSession, messages: [{ id: 'message', role: 'user', text: `远程正文版本 ${state.version}`, timestamp: 2 }], usage: [], children: [], resumeReason: null };
+          }
           if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [], cliMode: 'normal', projectMode: 'normal' };
           if (command === 'get_tray_status') return { available: false, error: null };
           return [];
@@ -37,7 +58,7 @@ test.beforeEach(async ({ page }) => {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
 });
 
-type Probe = { availableSources?: string[]; hold: boolean; fail: boolean; version: number; offset: number; calls: { name: string; refresh?: boolean }[]; releases: (() => void)[] };
+type Probe = { availableSources?: string[]; hold: boolean; fail: boolean; agentFail: boolean; version: number; offset: number; calls: { name: string; refresh?: boolean }[]; releases: (() => void)[] };
 declare global { interface Window { __remoteRecords: Probe } }
 
 test('remote loading can be cancelled and retried without showing zero sessions or local usage', async ({ page }, testInfo) => {
@@ -115,4 +136,32 @@ test('remote capability gaps are explained instead of claiming that native histo
   await expect(page.getByText('Codex：此工具尚未支持读取远程原生会话。', { exact: true }).first()).toBeVisible();
   await page.getByText('来自当前主机的原生会话', { exact: true }).click();
   await expect(page.getByText('优先读取各工具的近期记录；超长记录会标记为部分内容，完整记录仍保留在远端。', { exact: true })).toBeVisible();
+});
+
+test('remote records SWR reuses expired snapshot on revisit and surfaces inline agent_download_failed recovery', async ({ page }) => {
+  await page.evaluate(() => { window.__remoteRecords.hold = false; window.__remoteRecords.releases.splice(0).forEach(release => release()); });
+  await expect(page.getByText('远程会话示例', { exact: true }).first()).toBeVisible();
+
+  await page.evaluate(() => {
+    window.__remoteRecords.offset = 31_000;
+    window.__remoteRecords.version = 2;
+    window.__remoteRecords.hold = true;
+  });
+  const nav = page.getByRole('navigation', { name: '页面' });
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await nav.getByRole('button', { name: '记录', exact: true }).click();
+  await expect(page.getByText('远程会话示例', { exact: true }).first()).toBeVisible();
+  await expect(page.locator('[data-remote-revalidating="true"]')).toBeVisible();
+  await expect(page.getByRole('heading', { name: '正在加载会话…' })).toHaveCount(0);
+
+  await page.evaluate(() => { window.__remoteRecords.hold = false; window.__remoteRecords.releases.splice(0).forEach(release => release()); });
+  await expect(page.getByText('远程会话示例 v2', { exact: true }).first()).toBeVisible();
+  await expect(page.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
+
+  await page.evaluate(() => { window.__remoteRecords.agentFail = true; });
+  await page.getByRole('button', { name: '刷新远程记录', exact: true }).click();
+  const recovery = page.locator('[data-agent-recovery="agent_download_failed"]');
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true })).toBeVisible();
 });

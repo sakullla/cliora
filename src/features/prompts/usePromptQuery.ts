@@ -27,8 +27,9 @@ export function usePromptQuery(context: PromptContext, query: PromptQuery, activ
     recentOnly: !!query.recentOnly, offset: query.offset ?? 0, limit: query.limit || 40,
   }]);
   const [result, setResult] = useState<{ key: string; scopeKey: string; familyKey: string; page: PromptPage } | null>(null);
-  const [error, setError] = useState<{ key: string; text: string } | null>(null);
+  const [error, setError] = useState<{ key: string; text: string; raw?: unknown } | null>(null);
   const [pending, setPending] = useState('');
+  const [revalidatingKey, setRevalidatingKey] = useState('');
   const [generation, setGeneration] = useState(0);
   const sequence = useRef(0);
   const refreshed = useRef(0);
@@ -38,31 +39,68 @@ export function usePromptQuery(context: PromptContext, query: PromptQuery, activ
     const request = ++sequence.current;
     const controller = new AbortController();
     setPending(key);
+    setRevalidatingKey('');
     const timer = setTimeout(() => {
       const fresh = generation !== refreshed.current; refreshed.current = generation;
       let stale = false;
-      void native.queryPrompts(context, query, { signal: controller.signal, fresh, onFreshness: state => { stale = state.stale; } }).then(page => {
-        if (controller.signal.aborted || sequence.current !== request) return;
-        if (!page || !Array.isArray(page.items) || typeof page.total !== 'number') throw new Error(t('prompts.readFailed'));
+      let revalidating = false;
+      let revalidateError: unknown = null;
+      const rememberPage = (page: PromptPage) => {
         snapshots.delete(snapshotKey); snapshots.set(snapshotKey, page);
         while (snapshots.size > 64) snapshots.delete(snapshots.keys().next().value!);
-        setResult({ key, scopeKey, familyKey, page }); setError(stale ? { key, text: t('prompts.stale') } : null);
+      };
+      void native.queryPrompts(context, query, {
+        signal: controller.signal,
+        fresh,
+        swr: !fresh,
+        onFreshness: state => {
+          stale = state.stale;
+          revalidating = Boolean(state.revalidating);
+          if (!controller.signal.aborted && sequence.current === request) {
+            setRevalidatingKey(revalidating ? key : '');
+          }
+        },
+        onRevalidated: page => {
+          if (controller.signal.aborted || sequence.current !== request) return;
+          if (!page || !Array.isArray(page.items) || typeof page.total !== 'number') return;
+          revalidateError = null;
+          rememberPage(page);
+          setResult({ key, scopeKey, familyKey, page });
+          setError(null);
+          setRevalidatingKey('');
+        },
+        onRevalidateError: value => {
+          if (controller.signal.aborted || sequence.current !== request) return;
+          revalidateError = value;
+          setRevalidatingKey('');
+          setError({ key, text: t('prompts.stale'), raw: value });
+        },
+      }).then(page => {
+        if (controller.signal.aborted || sequence.current !== request) return;
+        if (!page || !Array.isArray(page.items) || typeof page.total !== 'number') throw new Error(t('prompts.readFailed'));
+        rememberPage(page);
+        setResult({ key, scopeKey, familyKey, page });
+        setError(stale ? { key, text: t('prompts.stale'), ...(revalidateError ? { raw: revalidateError } : {}) } : null);
+        setRevalidatingKey(revalidating ? key : '');
       }).catch(value => {
         if (!controller.signal.aborted && sequence.current === request) {
           const cached = snapshots.get(snapshotKey);
           if (cached) setResult({ key, scopeKey, familyKey, page: cached });
-          setError({ key, text: formatFailure(value, t('prompts.readFailed'), t('prompts.retry')) });
+          setError({ key, text: formatFailure(value, t('prompts.readFailed'), t('prompts.retry')), raw: value });
+          setRevalidatingKey('');
         }
       }).finally(() => { if (!controller.signal.aborted && sequence.current === request) setPending(''); });
     }, query.search ? 180 : 0);
     return () => { controller.abort(); clearTimeout(timer); sequence.current++; };
   }, [active, key, generation, t]);
   const currentError = error?.key === key ? error.text : '';
+  const rawError = error?.key === key ? error.raw ?? null : null;
+  const revalidating = active && revalidatingKey === key;
   // Failed filters may retain a clearly stale snapshot of this same source/scope, never
   // another host or project. Its total is not a hit count for the unsuccessful new query.
   const stale = !!currentError && result?.scopeKey === scopeKey;
   const loading = active && (pending === key || (result?.key !== key && error?.key !== key));
   // Never another host, project or caller identity: only the same source's previous query.
   const placeholder = !!options.keepPrevious && loading && !currentError && !!result && result.key !== key && result.familyKey === familyKey;
-  return { loaded: result?.key === key, stale, placeholder, page: result?.key === key || stale || placeholder ? result!.page : empty, error: currentError, loading, reload: () => setGeneration(value => value + 1), key };
+  return { loaded: result?.key === key, stale, revalidating, placeholder, page: result?.key === key || stale || placeholder ? result!.page : empty, error: currentError, rawError, loading, reload: () => setGeneration(value => value + 1), key };
 }

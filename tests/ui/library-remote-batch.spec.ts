@@ -33,7 +33,9 @@ async function installRemoteLibrary(page: Page, largeSkills = false, skillMode: 
       nativeConfig: { state: 'available', reason: '' }, launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' }, resources: { state: 'available', reason: '' }, history: { state: 'available', reason: '' },
     }));
     const calls: Array<Record<string, unknown>> = [];
-    const state = { fail: false, delay: false, name: 'node_repl', skillFailure: initialSkillFailure, libraryFail: false };
+    const state = { fail: false, agentFail: false, delay: false, name: 'node_repl', skillFailure: initialSkillFailure, libraryFail: false, offset: 0 };
+    const realNow = Date.now;
+    Date.now = () => realNow() + state.offset;
     const versions: Record<string, string> = {};
     const snapshots = new Map<string, Record<string, string>>();
     const mcpStores: Record<string, any> = {
@@ -101,10 +103,29 @@ async function installRemoteLibrary(page: Page, largeSkills = false, skillMode: 
           }
           if (command === 'list_remote_resource_stores') {
             calls.push({ command, kind: args.kind, toolIds: args.toolIds, targetId: args.targetId, refresh: args.operation?.refresh });
+            if (state.agentFail) {
+              throw {
+                code: 'remote_error',
+                message: 'agent download blocked',
+                remote: {
+                  code: 'remote_agent_download_failed',
+                  stage: 'agent_download_failed',
+                  reason: 'agent_download_failed',
+                  message: 'agent download blocked',
+                  action: '请重试下载或手动导入本地 Agent。',
+                  agentTarget: 'x86_64-unknown-linux-musl',
+                  releaseUrl: 'https://github.com/example/cliora/releases/latest',
+                  outcome: 'failed',
+                  retryable: true,
+                },
+              };
+            }
             if (state.fail) throw { message: 'fixture refresh permission failure' };
+            const stores = structuredClone(mcpStores);
+            if (stores.codex?.entries?.[0]) stores.codex.entries[0].name = state.name;
             const result = args.targetId === 'host-2'
               ? { stores: { codex: { entries: [{ name: 'other_host_row', transport: 'stdio', command: 'node', args: ['repl.js'], url: '', env: {}, headers: {}, inLibrary: true, enabled: true }], definitions: [] } } }
-              : { stores: structuredClone(mcpStores) };
+              : { stores };
             if (state.delay) { state.delay = false; return new Promise(resolve => { release = () => resolve(result); }); }
             return result;
           }
@@ -195,6 +216,9 @@ test('remote library MCP shows actual CLI placements and writes/removes on the c
   expect(allWrites).toHaveLength(2);
   expect(allWrites[1].toolId).toBe('antigravity');
   expect(allWrites[1].value.entries).toEqual([]);
+  // Eliminating redundant pre-write { fresh: true } reads means zero single-store pre-reads before CAS writes.
+  const preReads = await page.evaluate(() => (window as any).__resourceCalls.filter((call: any) => call.command === 'get_remote_resource_store' && call.kind === 'mcp'));
+  expect(preReads).toEqual([]);
 });
 
 
@@ -379,14 +403,51 @@ test('a failed fresh remote Skill scan retains the previous list as stale and re
   };
   await page.evaluate(() => { (window as any).__resourceState.skillFailure = 'blank'; });
   await remove();
-  await expect(page.getByText(/刷新失败，当前显示的是上次成功读取的内容/)).toBeVisible();
+  // Deletion writes directly against cached stores (no redundant pre-write get_remote_resource_store),
+  // then the post-write batch refresh fails and preserves the previous list as stale with retry.
+  expect(await page.evaluate(() => (window as any).__resourceCalls.filter((call: any) => call.command === 'get_remote_resource_store' && call.kind === 'skills'))).toEqual([]);
+  await expect(page.getByText(/Skill 列表刷新失败，当前显示上次成功读取的内容/)).toBeVisible();
   await expect(page.getByRole('alert').getByText('操作失败', { exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'perf-skill-39', exact: true })).toBeVisible();
   await page.evaluate(() => { (window as any).__resourceState.skillFailure = 'none'; });
-  await remove();
+  await page.getByRole('button', { name: '重试', exact: true }).click();
   await expect(page.getByRole('button', { name: 'perf-skill-0', exact: true })).toHaveCount(0);
-  await expect(page.getByText(/刷新失败，当前显示的是上次成功读取的内容/)).toHaveCount(0);
+  await expect(page.getByText(/Skill 列表刷新失败，当前显示上次成功读取的内容/)).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'perf-skill-39', exact: true })).toBeVisible();
+});
+
+test('remote library MCP SWR updates expired cache in background, isolates hosts, and surfaces agent_download_failed recovery', async ({ page }) => {
+  await openMcp(page);
+  const workspace = page.getByRole('region', { name: '资料库 MCP' });
+  await expect(workspace.getByText('node_repl')).toBeVisible();
+
+  await page.evaluate(() => {
+    const state = (window as any).__resourceState;
+    state.offset = 31_000;
+    state.name = 'node_repl_v2';
+    state.delay = true;
+  });
+  await page.getByRole('tab', { name: 'Skill', exact: true }).click();
+  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
+  await expect(workspace.getByText('node_repl')).toBeVisible();
+  await expect(page.locator('[data-remote-revalidating="true"]')).toBeVisible();
+  await page.evaluate(() => (window as any).__releaseResources());
+  await expect(workspace.getByText('node_repl_v2')).toBeVisible();
+  await expect(page.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
+
+  // Switching hosts must not flash the old host's cached row.
+  await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' }).click();
+  await page.getByRole('menuitemradio', { name: /另一台主机/ }).click();
+  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
+  await expect(workspace.getByText('other_host_row')).toBeVisible();
+  await expect(workspace.getByText('node_repl_v2')).toHaveCount(0);
+
+  await page.evaluate(() => { (window as any).__resourceState.agentFail = true; });
+  await workspace.getByRole('button', { name: '刷新', exact: true }).click();
+  const recovery = page.locator('[data-agent-recovery="agent_download_failed"]');
+  await expect(recovery).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true })).toBeVisible();
 });
 
 for (const [mode, message] of [['blank', '操作失败'], ['nested', 'fixture Skill parent is not a directory'], ['nonblank', 'fixture Skill parent is not a directory']]) {

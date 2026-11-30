@@ -28,7 +28,8 @@ import { EmptyState } from '../../components/EmptyState';
 import { displayPath, shortPath } from '../../lib/paths';
 import { open } from '@tauri-apps/plugin-dialog';
 import { saveShortcutHint, searchShortcutHint } from '../../lib/shortcut';
-import { formatFailure } from '../../lib/feedback';
+import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { useToastContext, useToasts } from '../../lib/toast';
 import { SkeletonRows } from '../../components/Skeleton';
@@ -133,10 +134,12 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
   // failure, a confirmed empty list and a failed refresh of older rows apart.
   const [listLoaded, setListLoaded] = useState(false);
   const [listError, setListError] = useState('');
+  const [agentError, setAgentError] = useState<unknown>(null);
   const [listAttempt, setListAttempt] = useState(0);
   // Remote rows are per query; local rows stay while a new search is debounced.
-  const listContext = JSON.stringify([remoteTargetId, kind, remoteTargetId === 'local' ? '' : search]);
-  useEffect(() => { setItems([]); setListLoaded(false); setListError(''); }, [listContext]);
+  const listContext = JSON.stringify([remoteTargetId, remoteReads.identity, kind, remoteTargetId === 'local' ? '' : search]);
+  useEffect(() => { setItems([]); setListLoaded(false); setListError(''); setAgentError(null); }, [listContext]);
+  useEffect(() => { setAgentError(null); }, [remoteTargetId, remoteReads.identity, section]);
   const [counts, setCounts] = useState<Partial<Record<LibrarySection, number>>>({});
   // Sections whose count could not be read: the badge keeps the last value marked as stale, or says unknown.
   const [countsFailed, setCountsFailed] = useState<LibrarySection[]>([]);
@@ -253,14 +256,32 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     try {
       let stale = false;
       const rows = remoteTargetId === 'local' ? await hostNative.listRulePlacements()
-        : await hostNative.listRemoteRulePlacements(remoteTargetId, { fresh, onFreshness: state => { stale = state.stale; } });
+        : await hostNative.listRemoteRulePlacements(remoteTargetId, {
+          fresh,
+          swr: !fresh,
+          onFreshness: state => { stale = state.stale; },
+          onRevalidated: nextRows => {
+            if (!current() || !Array.isArray(nextRows)) return;
+            setRuleBinding({ context, rows: nextRows, loading: false, error: '' });
+            setAgentError(null);
+          },
+          onRevalidateError: value => {
+            if (!current()) return;
+            if (extractRemoteAgentFailure(value)) setAgentError(value);
+            setRuleBinding(previous => ({ context, rows: previous.context === context ? previous.rows : null, loading: false, error: t('library.page.bindingsFailed') }));
+          },
+        });
       if (!Array.isArray(rows)) throw new Error(t('library.page.bindingsFailed'));
       if (!current()) throw { reason: 'cancelled', message: t('library.page.bindingsUnknown') };
       setRuleBinding({ context, rows, loading: false, error: stale ? t('library.page.bindingsStale') : '' });
+      if (!stale) setAgentError(null);
       if (stale) throw new Error(t('library.page.bindingsStale'));
       return rows;
     } catch (value) {
-      if (current()) setRuleBinding(previous => ({ context, rows: previous.context === context ? previous.rows : null, loading: false, error: t('library.page.bindingsFailed') }));
+      if (current()) {
+        if (extractRemoteAgentFailure(value)) setAgentError(value);
+        setRuleBinding(previous => ({ context, rows: previous.context === context ? previous.rows : null, loading: false, error: t('library.page.bindingsFailed') }));
+      }
       throw value;
     }
   }, [bindingContext, hostNative, remoteTargetId, t]);
@@ -302,15 +323,32 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const settle = (reads: Array<[LibrarySection, Promise<number>]>) => Promise.allSettled(reads.map(([, read]) => read)).then((results) => {
       const next: Partial<Record<LibrarySection, number>> = {};
       const failed: LibrarySection[] = [];
-      results.forEach((result, index) => { const id = reads[index][0]; if (result.status === 'fulfilled') next[id] = result.value; else failed.push(id); });
+      let firstAgentFailure: unknown = null;
+      results.forEach((result, index) => {
+        const id = reads[index][0];
+        if (result.status === 'fulfilled') next[id] = result.value;
+        else {
+          failed.push(id);
+          if (!firstAgentFailure && extractRemoteAgentFailure(result.reason)) firstAgentFailure = result.reason;
+        }
+      });
       markRead(next);
       if (failed.length) markFailed(failed);
+      if (firstAgentFailure && live) setAgentError(firstAgentFailure);
     });
     if (remoteTargetId !== 'local') {
       // MCP and Skill counts arrive from their own sections; a failed read is unknown, never zero.
       void settle([
-        ['prompt', native.queryPrompts({ targetId: remoteTargetId }, { includeOtherScopes: true, limit: 1 }).then(page => page.total)],
-        ['rule', hostNative.listRemoteLibraryItems(remoteTargetId, 'rule', '').then((rows) => rows.length)],
+        ['prompt', native.queryPrompts({ targetId: remoteTargetId }, { includeOtherScopes: true, limit: 1 }, {
+          swr: true,
+          onRevalidated: page => markRead({ prompt: page.total }),
+          onRevalidateError: error => { if (live && extractRemoteAgentFailure(error)) setAgentError(error); },
+        }).then(page => page.total)],
+        ['rule', hostNative.listRemoteLibraryItems(remoteTargetId, 'rule', '', {
+          swr: true,
+          onRevalidated: rows => markRead({ rule: rows.length }),
+          onRevalidateError: error => { if (live && extractRemoteAgentFailure(error)) setAgentError(error); },
+        }).then((rows) => rows.length)],
       ]);
       return () => { live = false; };
     }
@@ -332,18 +370,32 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     // Search keystrokes debounce like Records (180ms) so fast typing merges into one
     // native query; clearing the field skips the delay and restores the full list at once.
     const timer = window.setTimeout(() => {
-      const read = remoteTargetId === 'local' ? native.listLibraryItems(kind, null, search) : native.listRemoteLibraryItems(remoteTargetId, kind, search, { signal: controller.signal });
-      void read.then((result) => {
+      const applyResult = (result: LibraryItem[]) => {
         if (!live) return;
-        setItems(result); setListLoaded(true); setListError(''); setListLoading(false);
+        setItems(result); setListLoaded(true); setListError(''); setListLoading(false); setAgentError(null);
         // An unsearched read is the whole list of this kind, so it also settles that tab's count.
         if (!search) { setCounts((previous) => previous[kind] === result.length ? previous : { ...previous, [kind]: result.length }); setCountsFailed((previous) => previous.includes(kind) ? previous.filter((id) => id !== kind) : previous); }
-      })
+      };
+      const applyFailure = (value: unknown) => {
+        if (!live) return;
+        setListLoading(false);
+        if (extractRemoteAgentFailure(value)) setAgentError(value);
+        setListError(formatFailure(value, t('library.page.listFailed'), t('library.page.listRetryNext')));
+      };
+      const read = remoteTargetId === 'local'
+        ? native.listLibraryItems(kind, null, search)
+        : native.listRemoteLibraryItems(remoteTargetId, kind, search, {
+          signal: controller.signal,
+          swr: true,
+          onRevalidated: applyResult,
+          onRevalidateError: applyFailure,
+        });
+      void read.then(applyResult)
         // The failure stays beside the list with its own retry; older rows of the same list are kept.
-        .catch((value) => { if (live) { setListLoading(false); setListError(formatFailure(value, t('library.page.listFailed'), t('library.page.listRetryNext'))); } });
+        .catch(applyFailure);
     }, search ? 180 : 0);
     return () => { live = false; controller.abort(); window.clearTimeout(timer); };
-  }, [active, section, kind, search, remoteTargetId, listAttempt]);
+  }, [active, section, kind, search, remoteTargetId, remoteReads.identity, listAttempt]);
   // Spotlight from the command palette: settle the section and filters first, then
   // open the entry's edit dialog (its view/copy surface) once the list shows it.
   // Waiting is event-driven: the reveal simply fires when a matching item arrives.
@@ -786,7 +838,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     if (!shown.length) return <EmptyState icon="search" title={t('library.page.noResults', { kind: kindName(kind) })} action={filtering ? <Button onClick={clearFilters}>{t('library.page.clearFilters')}</Button> : undefined} />;
     return null;
   }
-  return <section className={styles.page} aria-label={t('library.page.label')} data-host-target={remoteTargetId}>{!listStale && <RemoteReadStatus state={remoteReads} />}
+  return <section className={styles.page} aria-label={t('library.page.label')} data-host-target={remoteTargetId}>{!listStale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={(remoteReads.status.revalidating || hostReads.status.revalidating) && !remoteReads.status.stale && !listStale} /><RemoteAgentRecovery error={agentError} onRetry={() => { retryList(); void reloadRulePlacements(true).catch(() => {}); setCountStamp((value) => value + 1); }} />
     <Toolbar className={styles.libraryBar} role="group" primary={section === 'skill' && remoteTargetId !== 'local' && !scopedTools.some(tool => tool.remoteResources ? !!tool.remoteResources.skillRoot : tool.management?.skills === true) ? undefined : <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => { if (section === 'rule') start(kind); else setCreateSignal((value) => value + 1); }}>{section === 'mcp' ? t('library.resources.newMcp') : section === 'skill' ? t('tools.skills.add') : t('library.page.new', { kind: kindName(kind) })}</Button>}>
       <div className="tabs" role="tablist" aria-label={t('library.page.typesAria')} onKeyDown={navigateChoices}>
         {sectionTabs.map(([id, icon, label]) => <button key={id} type="button" role="tab" id={`library-${id}-tab`} aria-controls={`library-${id}-panel`} className={section === id ? 'active' : undefined} aria-selected={section === id} tabIndex={section === id ? 0 : -1} onClick={() => void openSection(id)}>

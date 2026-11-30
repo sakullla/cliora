@@ -1,6 +1,47 @@
 export default {
   remoteWrite: {"open": "Write recovery", "title": "Remote writes and recovery", "hint": "Inspect each actual file version before restoring its backup. Recovery targets the original host revision. Cancellation does not undo committed writes.", "unknown": "A remote write is unconfirmed. Keep your draft and inspect its receipt before submitting again.", "identityChanged": "The host connection or authentication revision changed. Preserve the receipt and manually inspect protected backups on the original host; recovery cannot target the current connection.", "restoreConfirm": "Restore the pre-write backups with per-file version checks? Externally modified files will remain untouched.", "historicalChange": "These files changed after this transaction completed. Its completed status is preserved; historical backups cannot overwrite those changes.", "refresh": "Refresh receipts", "empty": "No recorded writes on this host.", "inspect": "Inspect actual result", "restore": "Restore pre-write backup", "revision": "Original host revision: {{revision}}", "outcomes": {"preparing": "Preparing or result unknown", "committing": "Committing or result unknown", "recovering": "Restoring or result unknown", "committed": "Commit confirmed", "rolled_back": "Pre-write state restored", "recovery_required": "Partial commit; recovery required", "prepare_failed": "Preparation failed; not committed", "conflict_before_commit": "Version conflict; not committed"}, "states": {"untouched": "Not replaced", "prepared": "Prepared", "applying": "Replacement needs inspection", "committed": "Replaced", "rolled_back": "Restored", "rollback_failed": "Restore failed; backup retained", "conflict": "External change preserved"}, "observed": {"before": "Actual pre-write version", "after": "Actual post-write version", "conflict": "Actual version conflicts"}},
-  remoteRead: { stale: 'Refresh failed. Showing the last successful data, which may be out of date.' },
+  remoteRead: {
+    stale: 'Refresh failed. Showing the last successful data, which may be out of date.',
+    revalidating: 'Updating remote data in the background…',
+  },
+  remoteAgent: {
+    ariaLabel: 'Remote Agent diagnostics and recovery',
+    retryDownload: 'Retry download',
+    retry: 'Retry connection',
+    importLocal: 'Import local Agent',
+    importing: 'Verifying and importing…',
+    importedNotice: 'Verified and cached local Agent: {{target}} (v{{version}}).',
+    importFailed: 'Could not import local Agent',
+    importFailedNext: 'Confirm the archive matches this Cliora Release version and has not been modified.',
+    openRelease: 'Open Release downloads',
+    openReleaseFailed: 'Could not open Release downloads page',
+    targetLabel: 'Required target:',
+    pickArchiveTitle: 'Select a local remote Agent archive',
+    archiveFilter: 'Agent archives',
+    noFallbackNote: 'Non-terminal operations will not fall back to legacy per-command SSH; interactive terminal sessions remain unaffected.',
+    stages: {
+      agent_download_failed: {
+        title: 'Could not download remote Agent',
+        guide: 'Desktop could not fetch the matching remote Agent from GitHub Release. Check your network or proxy and retry, or import a signed local Agent archive for offline use.',
+      },
+      agent_unsupported_platform: {
+        title: 'Remote platform is not supported by Agent',
+        guide: 'Supported targets are Linux x86_64/arm64, macOS arm64/x86_64, and Windows x86_64. Non-terminal management will not fall back to legacy SSH; interactive terminal sessions still work.',
+      },
+      agent_verify_failed: {
+        title: 'Remote Agent verification failed',
+        guide: 'The archive or remote binary failed minisign signature, SHA-256 digest, or protocol version verification and was halted before execution. Retry download or import an official unmodified archive.',
+      },
+      agent_remote_permission: {
+        title: 'Remote Agent directory permission or safety check failed',
+        guide: 'Check private directory permissions on the remote host ($HOME/.cliora/agent 0700 on POSIX, private ACL on %LOCALAPPDATA%\\Cliora\\agent on Windows) and confirm no symlinks or reparse points exist.',
+      },
+      agent_handshake_failed: {
+        title: 'Remote Agent startup or handshake failed',
+        guide: 'The persistent Agent did not complete protocol handshake or disconnected unexpectedly. Check remote execute permissions, disk space, and SSH login output before retrying; interactive terminal sessions remain available.',
+      },
+    },
+  },
   language: {
     zh: '中文',
     en: 'English',
