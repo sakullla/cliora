@@ -1061,8 +1061,13 @@ fn a_confirmed_shell_read_shares_approval_only_with_its_native_thread_and_live_m
     }
 
     let _guard = ipc::test_lock();
+    // The rendezvous is a socket directory on Unix and a named pipe on Windows.
+    #[cfg(unix)]
     let directory = tempfile::tempdir().unwrap();
+    #[cfg(unix)]
     ipc::set_test_root(Some(directory.path().to_path_buf()));
+    #[cfg(windows)]
+    ipc::set_test_root(Some(format!(r"\\.\pipe\cliora-secret-broker-test-{}", uuid::Uuid::new_v4().simple())));
     let handler = Arc::new(Relay(db(), MemoryCredentials::default(), FakeHost::new(Answer::Remember)));
     let secret = create_secret(&handler.0, &handler.1, "synthetic service", CANARY);
     set_direct_read(&handler.0, &secret.id, true).unwrap();
