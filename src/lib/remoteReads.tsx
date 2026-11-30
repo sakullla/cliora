@@ -30,7 +30,7 @@ export function useRemoteReads(targetId?: string | null, context = '', active = 
   const visible = useContext(RemoteReadVisibility);
   active = active && visible;
   const identity = useRemoteIdentity(targetId);
-  const [snapshot, setSnapshot] = useState({ key: '', stale: false, at: 0 });
+  const [snapshot, setSnapshot] = useState({ key: '', stale: false, revalidating: false, at: 0 });
   const current = useRef('');
   const key = JSON.stringify([identity, context, active]);
   current.current = key;
@@ -67,27 +67,50 @@ export function useRemoteReads(targetId?: string | null, context = '', active = 
           state = { ...state, at: state.at || (state.stale ? owner.resources.get(resource)?.at ?? 0 : 0) };
           owner.resources.set(resource, state);
           const values = [...owner.resources.values()];
-          setSnapshot({ key, stale: values.some(value => value.stale), at: Math.max(0, ...values.map(value => value.at)) });
+          setSnapshot({
+            key,
+            stale: values.some(value => value.stale),
+            revalidating: values.some(value => !!value.revalidating),
+            at: Math.max(0, ...values.map(value => value.at)),
+          });
           options?.onFreshness?.(state);
         };
-        args[position] = { ...options, signal, onFreshness: report, onVersions: (versions: Record<string, string>) => {
-          if (!signal.aborted && current.current === key) owner.writes.observe(versions);
-          options?.onVersions?.(versions);
-        } };
+        args[position] = {
+          ...options,
+          signal,
+          onFreshness: report,
+          onVersions: (versions: Record<string, string>) => {
+            if (!signal.aborted && current.current === key) owner.writes.observe(versions);
+            options?.onVersions?.(versions);
+          },
+          ...(options?.onRevalidated ? {
+            onRevalidated: (value: unknown, versions: Record<string, string>) => {
+              if (signal.aborted || current.current !== key) return;
+              owner.writes.observe(versions);
+              options.onRevalidated?.(value, versions);
+            },
+          } : {}),
+          ...(options?.onRevalidateError ? {
+            onRevalidateError: (error: unknown) => {
+              if (signal.aborted || current.current !== key) return;
+              options.onRevalidateError?.(error);
+            },
+          } : {}),
+        };
         try {
           const value = await original(...args);
           if (signal.aborted || current.current !== key) throw { message: '远程读取已取消', reason: 'cancelled' };
           return value;
         } catch (error) {
           if (!signal.aborted && current.current === key) {
-            report({ stale: true, at: owner.resources.get(resource)?.at ?? 0 });
+            report({ stale: true, revalidating: false, at: owner.resources.get(resource)?.at ?? 0 });
           }
           throw error;
         }
       };
     },
   }), [owner, targetId, key]);
-  const status = snapshot.key === key ? snapshot : { stale: false, at: 0 };
+  const status = snapshot.key === key ? snapshot : { stale: false, revalidating: false, at: 0 };
   return { native: api, status, identity, active, signal: owner.controller.signal, bindWriteDraft: (token: string | null) => writes.bind(token), beginWriteAction: () => writes.beginAction(), rebaseWriteAction: () => writes.rebaseAction() };
 }
 

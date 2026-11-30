@@ -5,7 +5,7 @@ import ts from 'typescript';
 
 const source = readFileSync(new URL('../../src/lib/remoteOperations.ts', import.meta.url), 'utf8');
 const javascript = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { RemoteOperations, RemoteDraftVersions } = await import(`data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`);
+const { RemoteOperations, RemoteDraftVersions, remoteCacheDomain } = await import(`data:text/javascript;base64,${Buffer.from(javascript).toString('base64')}`);
 
 test('reading a refreshed native snapshot replaces browser data without forcing another SSH refresh', async () => {
   const requests = [];
@@ -306,10 +306,208 @@ test('operation deadlines preserve short budgets and enforce default and upload 
 
 test('the upload wrappers in native.ts request the dedicated 600-second budget', () => {
   const native = readFileSync(new URL('../../src/lib/native.ts', import.meta.url), 'utf8');
-  const wrappers = native.match(/upload_session_files[\s\S]{0,220}/g) ?? [];
+  const wrappers = native.match(/remoteCommand<string\[\]>\('upload_session_files'[\s\S]{0,240}/g) ?? [];
   assert.ok(wrappers.length >= 2, 'both upload wrappers found');
   for (const wrapper of wrappers) {
     assert.match(wrapper, /timeoutMs: 600_000/, 'the request deadline is 600 seconds');
     assert.match(wrapper, /timeoutCeilingMs: 600_000/, 'the explicit ceiling lifts the 120-second clamp');
   }
+});
+
+test('domain invalidation evicts only matching domains and in-flight reads on the target host', async () => {
+  let calls = 0;
+  let releaseDirs;
+  let releaseHistory;
+  const operations = new RemoteOperations(async (name, args) => {
+    calls++;
+    if (name === 'slow_dirs') return new Promise(resolve => { releaseDirs = resolve; });
+    if (name === 'slow_history') return new Promise(resolve => { releaseHistory = resolve; });
+    return { name, args, call: calls };
+  });
+
+  const dirs = await operations.start('dirs', {}, 'host-a', 'read', {
+    shareKey: 'dirs', targetRevision: 1, domains: [remoteCacheDomain.directories],
+  }).promise;
+  const codex = await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+    shareKey: 'store', targetRevision: 1, domains: [remoteCacheDomain.toolStore('codex')],
+  }).promise;
+  const claude = await operations.start('store', { toolId: 'claude' }, 'host-a', 'read', {
+    shareKey: 'store', targetRevision: 1, domains: [remoteCacheDomain.toolStore('claude')],
+  }).promise;
+  const multiMcp = await operations.start('mcp', { toolIds: ['codex', 'claude'] }, 'host-a', 'read', {
+    shareKey: 'mcp', targetRevision: 1,
+    domains: [remoteCacheDomain.resources('codex', 'mcp'), remoteCacheDomain.resources('claude', 'mcp')],
+  }).promise;
+  const hostBCodex = await operations.start('store', { toolId: 'codex' }, 'host-b', 'read', {
+    shareKey: 'store', targetRevision: 1, domains: [remoteCacheDomain.toolStore('codex')],
+  }).promise;
+  assert.equal(calls, 5);
+
+  // Invalidate only codex tool store on host-a.
+  operations.invalidateDomain('host-a', remoteCacheDomain.toolStore('codex'));
+  assert.notEqual((await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+    shareKey: 'store', targetRevision: 1, domains: [remoteCacheDomain.toolStore('codex')],
+  }).promise).call, codex.call);
+  // Unrelated domains on host-a and same domain on host-b stay warm.
+  assert.equal((await operations.start('dirs', {}, 'host-a', 'read', {
+    shareKey: 'dirs', targetRevision: 1, domains: [remoteCacheDomain.directories],
+  }).promise).call, dirs.call);
+  assert.equal((await operations.start('store', { toolId: 'claude' }, 'host-a', 'read', {
+    shareKey: 'store', targetRevision: 1, domains: [remoteCacheDomain.toolStore('claude')],
+  }).promise).call, claude.call);
+  assert.equal((await operations.start('store', { toolId: 'codex' }, 'host-b', 'read', {
+    shareKey: 'store', targetRevision: 1, domains: [remoteCacheDomain.toolStore('codex')],
+  }).promise).call, hostBCodex.call);
+  assert.equal(calls, 6);
+
+  // Multi-domain read is evicted when one of its member domains is invalidated.
+  operations.invalidateDomains('host-a', [remoteCacheDomain.resources('codex', 'mcp')]);
+  assert.notEqual((await operations.start('mcp', { toolIds: ['codex', 'claude'] }, 'host-a', 'read', {
+    shareKey: 'mcp', targetRevision: 1,
+    domains: [remoteCacheDomain.resources('codex', 'mcp'), remoteCacheDomain.resources('claude', 'mcp')],
+  }).promise).call, multiMcp.call);
+  assert.equal(calls, 7);
+
+  // In-flight invalidation only rejects flights matching the invalidated domain.
+  const inflightDirs = operations.start('slow_dirs', {}, 'host-a', 'read', {
+    shareKey: 'slow_dirs', targetRevision: 1, domains: [remoteCacheDomain.directories],
+  }).promise;
+  const inflightHistory = operations.start('slow_history', {}, 'host-a', 'read', {
+    shareKey: 'slow_history', targetRevision: 1, domains: [remoteCacheDomain.history],
+  }).promise;
+  const dirsRejected = assert.rejects(inflightDirs, { reason: 'identity' });
+  operations.invalidateDomain('host-a', remoteCacheDomain.directories);
+  releaseDirs({ stale: true });
+  releaseHistory({ fresh: true });
+  await dirsRejected;
+  assert.deepEqual(await inflightHistory, { fresh: true });
+});
+
+test('SWR returns expired same-host snapshot immediately and revalidates in background with fresh CAS versions', async () => {
+  let calls = 0;
+  let releaseRefresh;
+  const snapshots = new Map();
+  const operations = new RemoteOperations(async (name, args) => {
+    if (name === 'get_remote_write_snapshot') return snapshots.get(args.requestId);
+    calls++;
+    if (calls === 1) {
+      snapshots.set(args.operation.requestId, { '/config': 'v1' });
+      return { value: 'v1' };
+    }
+    return new Promise(resolve => {
+      releaseRefresh = () => {
+        snapshots.set(args.operation.requestId, { '/config': 'v2' });
+        resolve({ value: 'v2' });
+      };
+    });
+  });
+
+  const base = {
+    shareKey: 'store',
+    targetRevision: 1,
+    cacheTtlMs: 2,
+    captureVersions: true,
+    domains: [remoteCacheDomain.toolStore('codex')],
+  };
+  const first = await operations.start('store', { toolId: 'codex' }, 'host-a', 'read', base).promise;
+  assert.deepEqual(first, { value: 'v1' });
+  await new Promise(resolve => setTimeout(resolve, 6));
+
+  const freshnessA = [];
+  const versionsA = [];
+  const revalidatedA = [];
+  const revalidatedB = [];
+  const swrA = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+    ...base,
+    swr: true,
+    onFreshness: state => freshnessA.push(state),
+    onVersions: versions => versionsA.push(versions),
+    onRevalidated: (value, versions) => revalidatedA.push({ value, versions }),
+  });
+  const swrB = operations.start('store', { toolId: 'codex' }, 'host-a', 'read', {
+    ...base,
+    swr: true,
+    onRevalidated: (value, versions) => revalidatedB.push({ value, versions }),
+  });
+
+  // Both callers get the expired snapshot immediately and share one background refresh.
+  assert.deepEqual(await swrA.promise, { value: 'v1' });
+  assert.deepEqual(await swrB.promise, { value: 'v1' });
+  assert.equal(calls, 2, 'concurrent SWR readers must share one background revalidation');
+  assert.equal(freshnessA[0].stale, false);
+  assert.equal(freshnessA[0].revalidating, true);
+  assert.ok(freshnessA[0].at > 0);
+  assert.deepEqual(versionsA[0], { '/config': 'v1' });
+
+  releaseRefresh();
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(revalidatedA, [{ value: { value: 'v2' }, versions: { '/config': 'v2' } }]);
+  assert.deepEqual(revalidatedB, [{ value: { value: 'v2' }, versions: { '/config': 'v2' } }]);
+  assert.equal(freshnessA.at(-1).stale, false);
+  assert.equal(freshnessA.at(-1).revalidating, false);
+  assert.deepEqual(versionsA.at(-1), { '/config': 'v2' });
+});
+
+test('SWR isolates hosts/revisions, aborts cleanly, ignores invalidated refreshes, and marks stale on error', async () => {
+  let calls = 0;
+  let holdNext = false;
+  let release;
+  let rejectRefresh;
+  const operations = new RemoteOperations(async (name, args) => {
+    if (name === 'cancel_remote_operation') return true;
+    calls++;
+    if (holdNext) {
+      holdNext = false;
+      return new Promise((resolve, reject) => { release = resolve; rejectRefresh = reject; });
+    }
+    return { host: args.operation.targetId, rev: args.operation.targetRevision, v: calls };
+  });
+
+  await operations.start('store', {}, 'host-a', 'read', {
+    shareKey: 'store', targetRevision: 1, cacheTtlMs: 2, domains: [remoteCacheDomain.toolStore('codex')],
+  }).promise;
+  await new Promise(resolve => setTimeout(resolve, 6));
+
+  // Different host and different revision must NOT receive host-a:rev1 snapshot.
+  const otherHost = await operations.start('store', {}, 'host-b', 'read', {
+    shareKey: 'store', targetRevision: 1, cacheTtlMs: 2, swr: true,
+  }).promise;
+  assert.equal(otherHost.host, 'host-b');
+  const newerRevision = await operations.start('store', {}, 'host-a', 'read', {
+    shareKey: 'store', targetRevision: 2, cacheTtlMs: 2, swr: true,
+  }).promise;
+  assert.equal(newerRevision.rev, 2);
+
+  // SWR background failure marks stale without throwing to the already-resolved caller.
+  holdNext = true;
+  const states = [];
+  const errors = [];
+  const swr = operations.start('store', {}, 'host-a', 'read', {
+    shareKey: 'store', targetRevision: 1, cacheTtlMs: 2, swr: true,
+    domains: [remoteCacheDomain.toolStore('codex')],
+    onFreshness: state => states.push(state),
+    onRevalidateError: err => errors.push(err),
+  });
+  assert.equal((await swr.promise).v, 1);
+  rejectRefresh(new Error('offline'));
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(errors.length, 1);
+  assert.equal(states.at(-1).stale, true);
+  assert.equal(states.at(-1).revalidating, false);
+
+  // Aborting after immediate snapshot cancels background refresh and suppresses callbacks.
+  holdNext = true;
+  const controller = new AbortController();
+  const lateCallbacks = [];
+  const abortedSwr = operations.start('store', {}, 'host-a', 'read', {
+    shareKey: 'store', targetRevision: 1, cacheTtlMs: 2, swr: true,
+    signal: controller.signal,
+    domains: [remoteCacheDomain.toolStore('codex')],
+    onRevalidated: value => lateCallbacks.push(value),
+  });
+  await abortedSwr.promise;
+  controller.abort();
+  release({ host: 'host-a', rev: 1, v: 99 });
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.deepEqual(lateCallbacks, []);
 });

@@ -47,6 +47,35 @@ export type DirectoryReceipt = {
   active?: boolean;
 };
 
+export type RemoteOs = 'linux' | 'macos' | 'windows';
+export type RemotePathStyle = 'posix' | 'windows';
+
+export type RemoteHostPlatform = {
+  os?: RemoteOs | null;
+  pathStyle: RemotePathStyle;
+  home?: string | null;
+  drives?: string[];
+  agentVersion?: string | null;
+};
+
+export type RemoteAgentErrorStage =
+  | 'agent_unsupported_platform'
+  | 'agent_download_failed'
+  | 'agent_verify_failed'
+  | 'agent_remote_permission'
+  | 'agent_handshake_failed';
+
+export type LocalRemoteAgentInfo = {
+  version: string;
+  protocol: number;
+  target: string;
+  sha256: string;
+  sizeBytes: number;
+  cachedPath: string;
+  source: string;
+  verified: boolean;
+};
+
 export type RemoteProbe = {
   targetId: string;
   stage: string;
@@ -55,6 +84,10 @@ export type RemoteProbe = {
   system?: string | null;
   home?: string | null;
   detail?: string | null;
+  os?: RemoteOs | string | null;
+  pathSep?: '/' | '\\' | string | null;
+  drives?: string[] | null;
+  agentVersion?: string | null;
 };
 
 export type RemoteCliProbe = {
@@ -106,6 +139,8 @@ export type RemoteFailure = {
   retryable: boolean;
   exitCode: number | null;
   receipt?: RemoteWriteReceipt;
+  agentTarget?: string | null;
+  releaseUrl?: string | null;
 };
 
 export type RemoteWriteReceipt = {

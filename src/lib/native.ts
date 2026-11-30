@@ -1,7 +1,8 @@
 import type { PromptContext, PromptQuery, PromptPage, PromptDocument, PromptDraft, PromptBatch, PromptBatchResult, PromptImportInput, PromptImportPreview } from '../types/prompts';
 import type { BusinessWorkspace, WorkspaceScan, WorkspaceMemberResult, WorkspaceManifestPreview, WorkspaceSessionContext } from '../types/workspaces';
 import { getWriteFaults, getWriteReceipts, rememberWriteFault, rememberWriteReceipt, requestWriteRecovery, unresolvedWrite } from '../features/remote/writeReceipts';
-import { RemoteOperations, type RemoteOperationOptions } from './remoteOperations';
+import { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } from '../features/remote/remotePath';
+import { RemoteOperations, remoteCacheDomain, type RemoteCacheDomain, type RemoteOperationOptions } from './remoteOperations';
 import type { RemoteApiError } from '../types/native';
 import type { MaintenanceResult } from '../types/native';
 import type { ConfigurationAction, ConfigurationDescriptor, ConfigurationDraft } from '../types/configuration';
@@ -20,7 +21,7 @@ import type { HistoryDetail, HistoryFilter, HistoryPrice, HistorySession, Remote
 import { markOnboardingLaunched } from './onboarding';
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
 import type { QueryConfig, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
-import type { DirectoryReceipt, RemoteCliProbe, RemoteDirectoryListing, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt } from '../types/remote';
+import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt } from '../types/remote';
 import i18n, { bindLanguagePersist } from '../i18n';
 import { prepareLocalSecretPrompt } from './secretCommands';
 
@@ -67,7 +68,15 @@ async function command<T>(name: string, args?: Record<string, unknown>): Promise
     const result = await invoke<T>(name, args);
     if (name === 'list_remote_directories') {
       const listing = result as RemoteDirectoryListing | null;
-      if (!listing || listing.parent !== args?.parent || !Array.isArray(listing.items) || listing.items.length > 200
+      const requested = typeof args?.parent === 'string' ? args.parent : '';
+      const validParent = !!listing && typeof listing.parent === 'string' && (
+        requested === ''
+          ? (listing.parent === '' || isAbsoluteRemotePath(listing.parent))
+          : isAnchoredRemotePath(requested)
+            ? isAbsoluteRemotePath(listing.parent)
+            : sameRemotePath(listing.parent, requested)
+      );
+      if (!listing || !validParent || !Array.isArray(listing.items) || listing.items.length > 200
         || listing.items.some(item => typeof item !== 'string') || typeof listing.truncated !== 'boolean') {
         throw { code: 'remote_directory_response', message: i18n.t('home.remote.invalidDirectoryResponse'), action: i18n.t('common.nativeError.checkAndRetry') };
       }
@@ -103,15 +112,45 @@ export const subscribeRemoteIdentity = (listener: () => void) => { remoteIdentit
 const remoteViewIdentities = new Map<string, number>();
 const remoteConnectionKeys = new Map<string, string>();
 const rememberedRemoteTargets = new Map<string, RemoteTarget>();
+const remoteHostPlatforms = new Map<string, RemoteHostPlatform>();
 let remoteTargetObservation = 0;
 const remoteTargetObservations = new Map<string, number>();
 export const getRemoteIdentity = (targetId: string | null | undefined) => `${targetId ?? 'local'}:${remoteViewIdentities.get(targetId ?? '') ?? ''}`;
+export const getRemoteHostPlatform = (targetId: string | null | undefined): RemoteHostPlatform | null =>
+  targetId ? (remoteHostPlatforms.get(targetId) ?? null) : null;
+export function rememberRemoteHostPlatform(targetId: string, patch: Partial<RemoteHostPlatform>): RemoteHostPlatform | null {
+  if (!targetId) return null;
+  const existing = remoteHostPlatforms.get(targetId);
+  const nextDrives = patch.drives
+    ? [...new Set(patch.drives.filter(item => isWindowsDriveLike(item)).map(item => normalizeRemotePath(item, 'windows')))]
+    : existing?.drives;
+  const nextOs = patch.os ?? existing?.os ?? null;
+  const nextHome = patch.home !== undefined ? patch.home : existing?.home;
+  const nextStyle = patch.pathStyle
+    ?? (nextOs === 'windows' ? 'windows' : nextOs ? 'posix' : undefined)
+    ?? (nextDrives && nextDrives.length > 0 ? 'windows' : undefined)
+    ?? (nextHome ? detectRemotePathStyle(nextHome) : undefined)
+    ?? existing?.pathStyle
+    ?? 'posix';
+  const merged: RemoteHostPlatform = {
+    os: nextOs,
+    pathStyle: nextStyle,
+    ...(nextHome !== undefined ? { home: nextHome } : {}),
+    ...(nextDrives !== undefined ? { drives: nextDrives } : {}),
+    ...(patch.agentVersion !== undefined ? { agentVersion: patch.agentVersion } : existing?.agentVersion !== undefined ? { agentVersion: existing.agentVersion } : {}),
+  };
+  remoteHostPlatforms.set(targetId, merged);
+  return merged;
+}
 function rememberRemoteTarget(target: RemoteTarget, authenticationMayHaveChanged = true, observation = ++remoteTargetObservation) {
   const knownRevision = remoteRevisions.get(target.id);
   if (knownRevision !== undefined && (target.updatedAt < knownRevision
     || (target.updatedAt === knownRevision && observation < (remoteTargetObservations.get(target.id) ?? 0)))) return rememberedRemoteTargets.get(target.id) ?? target;
   remoteTargetObservations.set(target.id, observation);
   rememberedRemoteTargets.set(target.id, target);
+  if (target.defaultPath && isWindowsAbsolutePath(target.defaultPath) && !remoteHostPlatforms.has(target.id)) {
+    rememberRemoteHostPlatform(target.id, { pathStyle: 'windows' });
+  }
   // Name-only saves preserve connection/recovery authority. Accept their
   // metadata without invalidating warm reads or notifying identity consumers.
   if (target.updatedAt === knownRevision) return target;
@@ -119,13 +158,117 @@ function rememberRemoteTarget(target: RemoteTarget, authenticationMayHaveChanged
   if (remoteConnectionKeys.get(target.id) !== connectionKey || authenticationMayHaveChanged) remoteViewIdentities.set(target.id, target.updatedAt);
   remoteConnectionKeys.set(target.id, connectionKey);
   remoteRevisions.set(target.id, target.updatedAt);
+  remoteHostPlatforms.delete(target.id);
+  if (target.defaultPath && isWindowsAbsolutePath(target.defaultPath)) {
+    rememberRemoteHostPlatform(target.id, { pathStyle: 'windows' });
+  }
   remoteOperations.invalidate(target.id);
   for (const listener of remoteIdentityListeners) listener();
   return target;
 }
 const cachedRemoteReads = new Set(['query_prompts', 'list_remote_rule_placements', 'list_remote_library_items', 'list_remote_directories', 'probe_remote_cli', 'probe_remote_clis', 'get_remote_tool_store', 'get_remote_resource_store', 'list_remote_resource_stores', 'list_remote_native_history', 'list_remote_native_history_snapshot', 'get_remote_native_history']);
 const remoteRevisions = new Map<string, number>();
-function remoteCommand<T>(name: string, args: Record<string, unknown>, kind: 'read' | 'write', options?: RemoteOperationOptions): Promise<T> {
+
+function readDomainsFor(name: string, args: Record<string, unknown>): RemoteCacheDomain[] {
+  switch (name) {
+    case 'list_remote_directories':
+      return [remoteCacheDomain.directories];
+    case 'probe_remote_cli':
+    case 'probe_remote_clis':
+      return [remoteCacheDomain.cliProbes];
+    case 'get_remote_tool_store':
+    case 'begin_configuration_draft': {
+      const toolId = typeof args.toolId === 'string'
+        ? args.toolId
+        : typeof (args.request as { toolId?: unknown } | undefined)?.toolId === 'string'
+          ? (args.request as { toolId: string }).toolId
+          : '';
+      return toolId ? [remoteCacheDomain.toolStore(toolId)] : [];
+    }
+    case 'get_remote_resource_store': {
+      const toolId = typeof args.toolId === 'string' ? args.toolId : '';
+      const kind = typeof args.kind === 'string' ? args.kind : '';
+      return toolId && kind ? [remoteCacheDomain.resources(toolId, kind)] : [];
+    }
+    case 'list_remote_resource_stores': {
+      const kind = typeof args.kind === 'string' ? args.kind : '';
+      const toolIds = Array.isArray(args.toolIds) ? args.toolIds.filter((item): item is string => typeof item === 'string') : [];
+      return kind ? toolIds.map(toolId => remoteCacheDomain.resources(toolId, kind)) : [];
+    }
+    case 'list_remote_library_items':
+    case 'list_remote_rule_placements':
+      return [remoteCacheDomain.libraryAndRules];
+    case 'query_prompts':
+    case 'get_prompt':
+    case 'preview_prompt_import':
+      return [remoteCacheDomain.prompts];
+    case 'list_remote_native_history':
+    case 'list_remote_native_history_snapshot':
+    case 'get_remote_native_history':
+      return [remoteCacheDomain.history];
+    default:
+      return [];
+  }
+}
+
+function writeInvalidationFor(name: string, args: Record<string, unknown>): 'all' | RemoteCacheDomain[] {
+  switch (name) {
+    case 'create_remote_directory':
+      return [remoteCacheDomain.directories];
+    case 'maintain_remote_cli':
+      return [remoteCacheDomain.cliProbes];
+    case 'save_remote_tool_store': {
+      const toolId = typeof args.toolId === 'string' ? args.toolId : '';
+      return toolId ? [remoteCacheDomain.toolStore(toolId), remoteCacheDomain.resources(toolId, 'mcp')] : 'all';
+    }
+    case 'delete_remote_tool_profile': {
+      const toolId = typeof args.toolId === 'string' ? args.toolId : '';
+      return toolId ? [remoteCacheDomain.toolStore(toolId)] : 'all';
+    }
+    case 'save_configuration_draft': {
+      const toolId = typeof (args.draft as { profile?: { tool?: unknown } } | undefined)?.profile?.tool === 'string'
+        ? (args.draft as { profile: { tool: string } }).profile.tool
+        : '';
+      return toolId ? [remoteCacheDomain.toolStore(toolId), remoteCacheDomain.resources(toolId, 'mcp')] : 'all';
+    }
+    case 'save_remote_resource_store': {
+      const toolId = typeof args.toolId === 'string' ? args.toolId : '';
+      const kind = typeof args.kind === 'string' ? args.kind : '';
+      if (!toolId || !kind) return 'all';
+      return kind === 'mcp'
+        ? [remoteCacheDomain.resources(toolId, kind), remoteCacheDomain.toolStore(toolId)]
+        : [remoteCacheDomain.resources(toolId, kind)];
+    }
+    case 'import_remote_skill_directory': {
+      const toolId = typeof args.toolId === 'string' ? args.toolId : '';
+      return toolId ? [remoteCacheDomain.resources(toolId, 'skills')] : 'all';
+    }
+    case 'save_remote_library_item': {
+      const kind = (args.draft as { kind?: unknown } | undefined)?.kind;
+      return kind === 'rule'
+        ? [remoteCacheDomain.libraryAndRules]
+        : [remoteCacheDomain.libraryAndRules, remoteCacheDomain.prompts];
+    }
+    case 'delete_remote_library_item':
+      return [remoteCacheDomain.libraryAndRules, remoteCacheDomain.prompts];
+    case 'sync_remote_rule_clients':
+      return [remoteCacheDomain.libraryAndRules];
+    case 'save_prompt':
+    case 'apply_prompt_batch':
+    case 'delete_prompt':
+      return [remoteCacheDomain.prompts, remoteCacheDomain.libraryAndRules];
+    case 'launch_cli':
+    case 'close_workbench_session':
+    case 'upload_session_files':
+      return [];
+    case 'inspect_remote_write':
+      return 'all';
+    default:
+      return 'all';
+  }
+}
+
+function remoteCommand<T>(name: string, args: Record<string, unknown>, kind: 'read' | 'write', options?: RemoteOperationOptions<T>): Promise<T> {
   const target = args.target as RemoteTarget | undefined;
   const targetId = typeof args.targetId === 'string' ? args.targetId : target?.id ?? options?.targetId ?? '';
   const cacheable = kind === 'read' && cachedRemoteReads.has(name);
@@ -141,18 +284,26 @@ function remoteCommand<T>(name: string, args: Record<string, unknown>, kind: 're
     return Promise.reject(error);
   }
   const targetRevision = options?.targetRevision ?? target?.updatedAt ?? remoteRevisions.get(targetId);
-  if (kind === 'write') remoteOperations.invalidate(targetId);
+  const readDomains = kind === 'read' ? (options?.domains ?? readDomainsFor(name, args)) : undefined;
+  const invalidateAfterWrite = () => {
+    if (!targetId) return;
+    const scope = writeInvalidationFor(name, args);
+    if (scope === 'all') remoteOperations.invalidate(targetId);
+    else if (scope.length > 0) remoteOperations.invalidateDomains(targetId, scope);
+  };
   const result = remoteOperations.start<T>(name, identityArgs, targetId, kind, {
     targetRevision: target?.updatedAt ?? remoteRevisions.get(targetId),
     ...(kind === 'write' ? { expectedFiles: {} } : {}),
     captureVersions: versionedReads.has(name) || transactionalWrites.has(name),
-    ...(cacheable ? { shareKey: name, cacheTtlMs: 30_000 } : {}),
-    ...options, fresh: options?.fresh || args.refresh === true,
+    ...(cacheable ? { shareKey: name, cacheTtlMs: 30_000, domains: readDomains } : {}),
+    ...options,
+    fresh: options?.fresh || args.refresh === true,
     onVersions: versions => {
       options?.onVersions?.(versions);
     },
   }).promise;
-  return kind === 'write' ? result.then(value => { remoteOperations.invalidate(targetId); return value; }).catch(error => {
+  return kind === 'write' ? result.then(value => { invalidateAfterWrite(); return value; }).catch(error => {
+    if (error?.remote?.receipt || error?.remote?.outcome === 'unknown') invalidateAfterWrite();
     if (error?.remote?.receipt) rememberWriteReceipt(error.remote.receipt);
     else if (transactional && typeof targetRevision === 'number') rememberWriteFault(targetId, targetRevision);
     window.dispatchEvent(new CustomEvent('cliora:remote-write', { detail: { targetId, error } }));
@@ -213,7 +364,7 @@ async function usageCommand<T>(name: string, args?: Record<string, unknown>): Pr
 /** Feature modules add named wrappers here; components never invoke arbitrary commands. */
 const promptBaselines = new Map<string, Record<string, string>>();
 const promptPaths = ['$HOME/.cliora/library.json', '$HOME/.cliora/prompts-v1.json'];
-function promptCommand<T>(name: string, context: PromptContext, args: Record<string, unknown>, kind: 'read' | 'write', options?: RemoteOperationOptions): Promise<T> {
+function promptCommand<T>(name: string, context: PromptContext, args: Record<string, unknown>, kind: 'read' | 'write', options?: RemoteOperationOptions<T>): Promise<T> {
   const targetId = context.targetId && context.targetId !== 'local' ? context.targetId : null;
   if (!targetId) return command<T>(name, { ...args, targetId: null });
   const identity = getRemoteIdentity(targetId);
@@ -245,11 +396,11 @@ function promptCommand<T>(name: string, context: PromptContext, args: Record<str
 }
 
 export const native = {
-  queryPrompts: (context: PromptContext, query: PromptQuery, options?: RemoteOperationOptions) => promptCommand<PromptPage>('query_prompts', context, { query: { ...query, workspaceId: context.workspaceId ?? query.workspaceId ?? null, repositoryId: context.repositoryId ?? query.repositoryId ?? null } }, 'read', options),
-  getPrompt: (context: PromptContext, id: string, expectedVersion: number | null = null, options?: RemoteOperationOptions) => promptCommand<PromptDocument>('get_prompt', context, { id, expectedVersion }, 'read', options),
-  savePrompt: (context: PromptContext, draft: PromptDraft, options?: RemoteOperationOptions) => promptCommand<PromptDocument>('save_prompt', context, { draft }, 'write', options),
-  applyPromptBatch: (context: PromptContext, batch: PromptBatch, options?: RemoteOperationOptions) => promptCommand<PromptBatchResult>('apply_prompt_batch', context, { batch }, 'write', options),
-  previewPromptImport: (context: PromptContext, input: PromptImportInput, options?: RemoteOperationOptions) => promptCommand<PromptImportPreview>('preview_prompt_import', context, { input }, 'read', options),
+  queryPrompts: (context: PromptContext, query: PromptQuery, options?: RemoteOperationOptions<PromptPage>) => promptCommand<PromptPage>('query_prompts', context, { query: { ...query, workspaceId: context.workspaceId ?? query.workspaceId ?? null, repositoryId: context.repositoryId ?? query.repositoryId ?? null } }, 'read', options),
+  getPrompt: (context: PromptContext, id: string, expectedVersion: number | null = null, options?: RemoteOperationOptions<PromptDocument>) => promptCommand<PromptDocument>('get_prompt', context, { id, expectedVersion }, 'read', options),
+  savePrompt: (context: PromptContext, draft: PromptDraft, options?: RemoteOperationOptions<PromptDocument>) => promptCommand<PromptDocument>('save_prompt', context, { draft }, 'write', options),
+  applyPromptBatch: (context: PromptContext, batch: PromptBatch, options?: RemoteOperationOptions<PromptBatchResult>) => promptCommand<PromptBatchResult>('apply_prompt_batch', context, { batch }, 'write', options),
+  previewPromptImport: (context: PromptContext, input: PromptImportInput, options?: RemoteOperationOptions<PromptImportPreview>) => promptCommand<PromptImportPreview>('preview_prompt_import', context, { input }, 'read', options),
   deletePrompt: (context: PromptContext, id: string, expectedVersion: number, options?: RemoteOperationOptions) => promptCommand<void>('delete_prompt', context, { id, expectedVersion }, 'write', options),
   recordPromptUsage: (context: PromptContext, id: string, favorite: boolean | null, used: boolean) => command<void>('record_prompt_usage', { targetId: context.targetId && context.targetId !== 'local' ? context.targetId : null, id, favorite, used }),
   // Prompt secrets are device-local: these wrappers never carry a target id, so a
@@ -395,7 +546,7 @@ export const native = {
   applyRuleTargets: (ruleId: string, expectedVersion: number, targets: RuleTarget[]) => command<RuleApplyResult[]>('apply_rule_targets', { ruleId, expectedVersion, targets }),
   listRulePlacements: () => command<RulePlacement[]>('list_rule_placements'),
   syncRuleClients: (ruleId: string, expectedVersion: number, selection: RuleClientSelection) => command<RuleSyncResult[]>('sync_rule_clients', { ruleId, expectedVersion, selection }),
-  listRemoteRulePlacements: (targetId: string, options?: RemoteOperationOptions) => remoteCommand<RulePlacement[]>('list_remote_rule_placements', { targetId }, 'read', options),
+  listRemoteRulePlacements: (targetId: string, options?: RemoteOperationOptions<RulePlacement[]>) => remoteCommand<RulePlacement[]>('list_remote_rule_placements', { targetId }, 'read', options),
   syncRemoteRuleClients: (targetId: string, ruleId: string, expectedVersion: number, selection: RuleClientSelection, options?: RemoteOperationOptions) => remoteCommand<RuleSyncResult[]>('sync_remote_rule_clients', { targetId, ruleId, expectedVersion, selection }, 'write', options),
   listSkillPackages: () => command<SkillPackage[]>('list_skill_packages'),
   setSkillInLibrary: (id: string, inLibrary: boolean) => command<void>('set_skill_in_library', { id, inLibrary }),
@@ -426,7 +577,7 @@ export const native = {
   listLibraryItems: (kind: LibraryKind, projectId: string | null, search: string) => command<LibraryItem[]>('list_library_items', { kind, projectId, search }),
   saveLibraryItem: (draft: LibraryDraft) => command<LibraryItem>('save_library_item', { draft }),
   deleteLibraryItem: (id: string, expectedVersion: number) => command<void>('delete_library_item', { id, expectedVersion }),
-  listRemoteLibraryItems: (targetId: string, kind: LibraryKind, search: string, options?: RemoteOperationOptions) => remoteCommand<LibraryItem[]>('list_remote_library_items', { targetId, kind, search }, 'read', options),
+  listRemoteLibraryItems: (targetId: string, kind: LibraryKind, search: string, options?: RemoteOperationOptions<LibraryItem[]>) => remoteCommand<LibraryItem[]>('list_remote_library_items', { targetId, kind, search }, 'read', options),
   saveRemoteLibraryItem: (targetId: string, draft: LibraryDraft, options?: RemoteOperationOptions) => remoteCommand<LibraryItem>('save_remote_library_item', { targetId, draft }, 'write', options),
   deleteRemoteLibraryItem: (targetId: string, id: string, expectedVersion: number, options?: RemoteOperationOptions) => remoteCommand<void>('delete_remote_library_item', { targetId, id, expectedVersion }, 'write', options),
   getBootstrap: () => command<Bootstrap>('get_bootstrap'),
@@ -444,24 +595,53 @@ export const native = {
     return rememberRemoteTarget(saved, !!password);
   },
   listRemoteSavedPasswords: () => command<string[]>('list_remote_saved_passwords'),
-  deleteRemoteTarget: async (id: string) => { remoteOperations.invalidate(id); await command<void>('delete_remote_target', { id }); remoteRevisions.delete(id); remoteViewIdentities.delete(id); remoteConnectionKeys.delete(id); rememberedRemoteTargets.delete(id); remoteTargetObservations.delete(id); for (const listener of remoteIdentityListeners) listener(); },
+  deleteRemoteTarget: async (id: string) => { remoteOperations.invalidate(id); await command<void>('delete_remote_target', { id }); remoteRevisions.delete(id); remoteViewIdentities.delete(id); remoteConnectionKeys.delete(id); rememberedRemoteTargets.delete(id); remoteTargetObservations.delete(id); remoteHostPlatforms.delete(id); for (const listener of remoteIdentityListeners) listener(); },
+  listLocalRemoteAgents: () => command<LocalRemoteAgentInfo[]>('list_local_remote_agents'),
+  importLocalRemoteAgent: (path: string) => command<LocalRemoteAgentInfo>('import_local_remote_agent', { path }),
   listRemoteProjects: (targetId?: string) => command<RemoteProject[]>('list_remote_projects', { targetId: targetId ?? null }),
-  listRemoteDirectories: (targetId: string, parent: string, options?: RemoteOperationOptions) => remoteCommand<RemoteDirectoryListing>('list_remote_directories', { targetId, parent }, 'read', options),
+  listRemoteDirectories: (targetId: string, parent: string, options?: RemoteOperationOptions<RemoteDirectoryListing>) =>
+    remoteCommand<RemoteDirectoryListing>('list_remote_directories', { targetId, parent }, 'read', options).then(listing => {
+      if (targetId) {
+        if (listing.parent === '' && listing.items.some(isWindowsDriveLike)) {
+          rememberRemoteHostPlatform(targetId, { pathStyle: 'windows', drives: listing.items });
+        } else if (isWindowsAbsolutePath(listing.parent)) {
+          rememberRemoteHostPlatform(targetId, { pathStyle: 'windows' });
+        } else if (listing.parent.startsWith('/')) {
+          rememberRemoteHostPlatform(targetId, { pathStyle: 'posix' });
+        }
+      }
+      return listing;
+    }),
   createRemoteDirectory: (targetId: string, path: string, options?: RemoteOperationOptions, receiptId?: string) => remoteCommand<void>('create_remote_directory', { targetId, path, receiptId }, 'write', options),
   listRemoteDirectoryReceipts: () => command<DirectoryReceipt[]>('list_remote_directory_receipts'),
   saveRemoteDirectoryReceipt: (receipt: DirectoryReceipt) => command<void>('save_remote_directory_receipt', { receipt }),
   saveRemoteProject: (project: RemoteProject) => command<RemoteProject>('save_remote_project', { project }),
   deleteRemoteProject: (id: string) => command<void>('delete_remote_project', { id }),
-  testRemoteTarget: (target: RemoteTarget, password?: string | null, options?: RemoteOperationOptions) => remoteCommand<RemoteProbe>('test_remote_target', { target, password: password || null }, 'read', options),
-  probeRemoteCli: (targetId: string, toolId: string, options?: RemoteOperationOptions) => remoteCommand<RemoteCliProbe>('probe_remote_cli', { targetId, toolId }, 'read', options),
-  probeRemoteClis: (targetId: string, toolIds: string[], options?: RemoteOperationOptions) => remoteCommand<RemoteCliProbe[]>('probe_remote_clis', { targetId, toolIds }, 'read', options),
-  getRemoteToolStore: (targetId: string, toolId: string, scope?: string | null, projectPath?: string | null, options?: RemoteOperationOptions) => remoteCommand<RemoteToolStore>('get_remote_tool_store', { targetId, toolId, scope: scope ?? null, projectPath: projectPath ?? null }, 'read', options),
-  listRemoteWriteReceipts: (targetId: string, options?: RemoteOperationOptions) => remoteCommand<RemoteWriteReceipt[]>('list_remote_write_receipts', { targetId }, 'read', options),
-  inspectRemoteWrite: (targetId: string, receiptId: string, rollback: boolean, options?: RemoteOperationOptions, receipt?: RemoteWriteReceipt) => remoteCommand<RemoteWriteReceipt>('inspect_remote_write', { targetId, receiptId, rollback, receipt }, rollback ? 'write' : 'read', options),
+  testRemoteTarget: (target: RemoteTarget, password?: string | null, options?: RemoteOperationOptions<RemoteProbe>) =>
+    remoteCommand<RemoteProbe>('test_remote_target', { target, password: password || null }, 'read', options).then(probe => {
+      const targetId = probe.targetId || target.id;
+      if (targetId && probe.reachable) {
+        const os = parseRemoteOs(probe.os ?? probe.system);
+        const pathStyle = detectRemotePathStyle(probe.home, { os: probe.os ?? probe.system, pathSep: probe.pathSep, drives: probe.drives });
+        rememberRemoteHostPlatform(targetId, {
+          os,
+          pathStyle,
+          home: probe.home ?? null,
+          ...(probe.drives ? { drives: probe.drives } : {}),
+          ...(probe.agentVersion ? { agentVersion: probe.agentVersion } : {}),
+        });
+      }
+      return probe;
+    }),
+  probeRemoteCli: (targetId: string, toolId: string, options?: RemoteOperationOptions<RemoteCliProbe>) => remoteCommand<RemoteCliProbe>('probe_remote_cli', { targetId, toolId }, 'read', options),
+  probeRemoteClis: (targetId: string, toolIds: string[], options?: RemoteOperationOptions<RemoteCliProbe[]>) => remoteCommand<RemoteCliProbe[]>('probe_remote_clis', { targetId, toolIds }, 'read', options),
+  getRemoteToolStore: (targetId: string, toolId: string, scope?: string | null, projectPath?: string | null, options?: RemoteOperationOptions<RemoteToolStore>) => remoteCommand<RemoteToolStore>('get_remote_tool_store', { targetId, toolId, scope: scope ?? null, projectPath: projectPath ?? null }, 'read', options),
+  listRemoteWriteReceipts: (targetId: string, options?: RemoteOperationOptions<RemoteWriteReceipt[]>) => remoteCommand<RemoteWriteReceipt[]>('list_remote_write_receipts', { targetId }, 'read', options),
+  inspectRemoteWrite: (targetId: string, receiptId: string, rollback: boolean, options?: RemoteOperationOptions<RemoteWriteReceipt>, receipt?: RemoteWriteReceipt) => remoteCommand<RemoteWriteReceipt>('inspect_remote_write', { targetId, receiptId, rollback, receipt }, rollback ? 'write' : 'read', options),
   saveRemoteToolStore: (targetId: string, toolId: string, store: RemoteToolStore, scope?: string | null, projectPath?: string | null, options?: RemoteOperationOptions) => remoteCommand<void>('save_remote_tool_store', { targetId, toolId, store, scope: scope ?? null, projectPath: projectPath ?? null }, 'write', options),
   deleteRemoteToolProfile: (targetId: string, toolId: string, profileId: string, options?: RemoteOperationOptions) => remoteCommand<void>('delete_remote_tool_profile', { targetId, toolId, profileId }, 'write', options),
-  getRemoteResourceStore: (targetId: string, toolId: string, kind: string, options?: RemoteOperationOptions) => remoteCommand<unknown>('get_remote_resource_store', { targetId, toolId, kind }, 'read', options),
-  listRemoteResourceStores: (targetId: string, toolIds: string[], kind: string, options?: RemoteOperationOptions) => remoteCommand<{ stores?: Record<string, unknown> }>('list_remote_resource_stores', { targetId, toolIds, kind }, 'read', options),
+  getRemoteResourceStore: (targetId: string, toolId: string, kind: string, options?: RemoteOperationOptions<unknown>) => remoteCommand<unknown>('get_remote_resource_store', { targetId, toolId, kind }, 'read', options),
+  listRemoteResourceStores: (targetId: string, toolIds: string[], kind: string, options?: RemoteOperationOptions<{ stores?: Record<string, unknown> }>) => remoteCommand<{ stores?: Record<string, unknown> }>('list_remote_resource_stores', { targetId, toolIds, kind }, 'read', options),
   saveRemoteResourceStore: (targetId: string, toolId: string, kind: string, value: unknown, options?: RemoteOperationOptions) => remoteCommand<void>('save_remote_resource_store', { targetId, toolId, kind, value }, 'write', options),
   importRemoteSkillDirectory: (targetId: string, toolId: string, source: string, options?: RemoteOperationOptions) => remoteCommand<void>('import_remote_skill_directory', { targetId, toolId, source }, 'write', options),
   listProjects: () => command<Project[]>('list_projects'),
@@ -508,9 +688,9 @@ export const native = {
   forgetWorkbenchRestore: (sessionId: string) => command<void>('forget_workbench_restore', { sessionId }),
   listRemoteSessions: () => command<RemoteSessionIndexEntry[]>('list_remote_sessions'),
   listRemoteHistory: () => command<RemoteSessionIndexEntry[]>('list_remote_history'),
-  listRemoteNativeHistory: (targetId: string, refresh = false, options?: RemoteOperationOptions) => remoteCommand<HistorySession[]>('list_remote_native_history', { targetId, refresh }, 'read', options),
-  listRemoteNativeHistorySnapshot: (targetId: string, refresh = false, options?: RemoteOperationOptions) => remoteCommand<RemoteHistorySnapshot>('list_remote_native_history_snapshot', { targetId, refresh }, 'read', options),
-  getRemoteNativeHistory: (targetId: string, id: string, options?: RemoteOperationOptions) => remoteCommand<HistoryDetail>('get_remote_native_history', { targetId, id }, 'read', options),
+  listRemoteNativeHistory: (targetId: string, refresh = false, options?: RemoteOperationOptions<HistorySession[]>) => remoteCommand<HistorySession[]>('list_remote_native_history', { targetId, refresh }, 'read', options),
+  listRemoteNativeHistorySnapshot: (targetId: string, refresh = false, options?: RemoteOperationOptions<RemoteHistorySnapshot>) => remoteCommand<RemoteHistorySnapshot>('list_remote_native_history_snapshot', { targetId, refresh }, 'read', options),
+  getRemoteNativeHistory: (targetId: string, id: string, options?: RemoteOperationOptions<HistoryDetail>) => remoteCommand<HistoryDetail>('get_remote_native_history', { targetId, id }, 'read', options),
   replayWorkbenchSession: (sessionId: string) => command<WorkbenchReplay | string>('replay_workbench_session', { sessionId }),
   workbenchGitContext: (sessionId: string) => command<WorkbenchGitContext | null>('workbench_git_context', { sessionId }),
   /** Outside a repository this is an empty list; a repository that cannot be read rejects. */
@@ -714,8 +894,8 @@ export const editConfigurationDraft = (draft: ConfigurationDraft, action: Config
 export const replaceConfigurationText = (draft: ConfigurationDraft, files: Record<string, string>) => command<ConfigurationDraft>('replace_configuration_text', { draft, files });
 
 // Workspace drafts retain their source/baseline in Rust. Profile/common saves are DB only.
-export const beginConfigurationDraft = (request: import('../types/configuration').ConfigurationBeginRequest, options?: RemoteOperationOptions) => request.remoteTargetId
-  ? remoteCommand<ConfigurationDraft>('begin_configuration_draft', { request, targetId: request.remoteTargetId }, 'read', { ...options, fresh: true, onVersions: versions => { draftBaselines.set(request.sessionId, versions); options?.onVersions?.(versions); } }).catch(error => { void command('cancel_configuration_draft', { sessionId: request.sessionId }).catch(() => {}); throw error; })
+export const beginConfigurationDraft = (request: import('../types/configuration').ConfigurationBeginRequest, options?: RemoteOperationOptions<ConfigurationDraft>) => request.remoteTargetId
+  ? remoteCommand<ConfigurationDraft>('begin_configuration_draft', { request, targetId: request.remoteTargetId }, 'read', { ...options, fresh: options?.fresh ?? false, onVersions: versions => { draftBaselines.set(request.sessionId, versions); options?.onVersions?.(versions); } }).catch(error => { void command('cancel_configuration_draft', { sessionId: request.sessionId }).catch(() => {}); throw error; })
   : command<ConfigurationDraft>('begin_configuration_draft', { request });
 export const updateConfigurationDraft = (draft: ConfigurationDraft, profile: RegisteredProfile) => command<ConfigurationDraft>('update_configuration_draft', { draft, profile });
 export const selectConfigurationCredential = (draft: ConfigurationDraft, credential: import('../types/configuration').ConfigurationCredential) => command<ConfigurationDraft>('select_configuration_credential', { draft, credential });

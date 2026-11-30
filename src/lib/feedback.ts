@@ -1,4 +1,56 @@
 import i18n from '../i18n';
+import type { RemoteAgentErrorStage, RemoteFailure } from '../types/remote';
+
+export const REMOTE_AGENT_ERROR_STAGES = [
+  'agent_unsupported_platform',
+  'agent_download_failed',
+  'agent_verify_failed',
+  'agent_remote_permission',
+  'agent_handshake_failed',
+] as const satisfies readonly RemoteAgentErrorStage[];
+
+export type RemoteAgentFailure = RemoteFailure & { stage: RemoteAgentErrorStage };
+
+export function isRemoteAgentErrorStage(value: unknown): value is RemoteAgentErrorStage {
+  return typeof value === 'string' && (REMOTE_AGENT_ERROR_STAGES as readonly string[]).includes(value);
+}
+
+/**
+ * Extract structured remote Agent lifecycle failure metadata (platform
+ * unsupported, download failed, signature verification failed, remote
+ * permission denied, or protocol handshake failed) from an IPC error or bare
+ * `RemoteFailure`.
+ */
+export function extractRemoteAgentFailure(error: unknown): RemoteAgentFailure | null {
+  if (!error || typeof error !== 'object') return null;
+  const candidate = 'remote' in error && (error as { remote?: unknown }).remote && typeof (error as { remote?: unknown }).remote === 'object'
+    ? (error as { remote: Partial<RemoteFailure> }).remote
+    : (error as Partial<RemoteFailure>);
+  const stage = isRemoteAgentErrorStage(candidate.stage)
+    ? candidate.stage
+    : isRemoteAgentErrorStage(candidate.reason)
+      ? candidate.reason
+      : null;
+  if (!stage) return null;
+  const topMessage = typeof (error as { message?: unknown }).message === 'string' ? (error as { message: string }).message : '';
+  const topAction = typeof (error as { action?: unknown }).action === 'string' ? (error as { action: string }).action : '';
+  return {
+    code: typeof candidate.code === 'string' ? candidate.code : `remote_${stage}`,
+    stage,
+    reason: typeof candidate.reason === 'string' ? candidate.reason : stage,
+    message: typeof candidate.message === 'string' && candidate.message.trim() ? candidate.message : topMessage,
+    action: typeof candidate.action === 'string' && candidate.action.trim() ? candidate.action : topAction,
+    requestId: candidate.requestId ?? null,
+    targetId: candidate.targetId ?? null,
+    targetRevision: candidate.targetRevision ?? null,
+    outcome: candidate.outcome === 'unknown' ? 'unknown' : 'failed',
+    retryable: Boolean(candidate.retryable ?? (stage === 'agent_download_failed' || stage === 'agent_handshake_failed')),
+    exitCode: candidate.exitCode ?? null,
+    ...(candidate.receipt ? { receipt: candidate.receipt } : {}),
+    ...(typeof candidate.agentTarget === 'string' && candidate.agentTarget ? { agentTarget: candidate.agentTarget } : {}),
+    ...(typeof candidate.releaseUrl === 'string' && candidate.releaseUrl ? { releaseUrl: candidate.releaseUrl } : {}),
+  };
+}
 
 // Joining punctuation follows the active UI language. Backend message bodies
 // stay untouched (R7); Chinese joining matches the pre-i18n formatter.
@@ -57,9 +109,13 @@ export function formatFailure(error: unknown, objectText: string, nextText: stri
     return !text || isGenericMessage(text) ? fallback : text;
   }
   if (!error || typeof error !== 'object') return fallback;
-  const value = error as { message?: unknown; action?: unknown };
-  const raw = 'message' in value && value.message != null ? String(value.message).trim() : '';
-  const action = typeof value.action === 'string' ? value.action.trim() : '';
+  const value = error as { message?: unknown; action?: unknown; remote?: Partial<RemoteFailure> };
+  const nestedMessage = typeof value.remote?.message === 'string' ? value.remote.message.trim() : '';
+  const nestedAction = typeof value.remote?.action === 'string' ? value.remote.action.trim() : '';
+  const topRaw = 'message' in value && value.message != null ? String(value.message).trim() : '';
+  const raw = topRaw && !isGenericMessage(topRaw) ? topRaw : (nestedMessage || topRaw);
+  const topAction = typeof value.action === 'string' ? value.action.trim() : '';
+  const action = topAction && !isGenericAction(topAction) ? topAction : (nestedAction || topAction);
   if (!raw || isGenericMessage(raw)) {
     const next = action && !isGenericAction(action) ? action : nextText;
     return `${objectText}${separator()}${finish(next)}`;

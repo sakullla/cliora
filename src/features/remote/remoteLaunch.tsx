@@ -1,38 +1,20 @@
 import { useCallback, useRef, useState } from 'react';
 import i18n from '../../i18n';
-import { native } from '../../lib/native';
-import type { RemoteProject, RemoteTarget } from '../../types/remote';
+import { getRemoteHostPlatform, native } from '../../lib/native';
+import type { RemotePathStyle, RemoteProject } from '../../types/remote';
 import { RemoteFolderPicker } from './RemoteFolderPicker';
+import {
+  detectRemotePathStyle,
+  isRemoteRoot,
+  normalizeRemotePath,
+  remoteBaseName,
+  remoteJoin,
+  remoteParent,
+  remoteStartPath,
+  sameRemotePath,
+} from './remotePath';
 
-/** Remote paths are POSIX: one leading slash, no trailing slash except the root. */
-export function normalizeRemotePath(path: string): string {
-  const trimmed = path.trim().replace(/\/{2,}/g, '/');
-  if (!trimmed) return '';
-  const clean = trimmed.length > 1 ? trimmed.replace(/\/+$/, '') : trimmed;
-  return clean || '/';
-}
-
-export function remoteJoin(parent: string, name: string): string {
-  const base = normalizeRemotePath(parent);
-  return base === '/' ? `/${name}` : `${base}/${name}`;
-}
-
-export function remoteParent(path: string): string {
-  const clean = normalizeRemotePath(path);
-  const index = clean.lastIndexOf('/');
-  return index <= 0 ? '/' : clean.slice(0, index);
-}
-
-export function remoteBaseName(path: string): string {
-  return normalizeRemotePath(path).split('/').filter(Boolean).pop() ?? '';
-}
-
-/** Where browsing starts: the host's configured default path, else the login user's usual home. */
-export function remoteStartPath(target: Pick<RemoteTarget, 'defaultPath' | 'user'>): string {
-  const configured = normalizeRemotePath(target.defaultPath ?? '');
-  if (configured && !configured.startsWith('~')) return configured;
-  return target.user === 'root' ? '/root' : `/home/${target.user}`;
-}
+export { normalizeRemotePath, remoteBaseName, remoteJoin, remoteParent, remoteStartPath };
 
 /**
  * A remote session always runs inside a saved remote project: the session index and reattachment
@@ -40,11 +22,13 @@ export function remoteStartPath(target: Pick<RemoteTarget, 'defaultPath' | 'user
  * folder, the same way adding a local project takes the folder name.
  */
 export async function ensureRemoteProject(targetId: string, path: string, toolId?: string | null, known: RemoteProject[] = []): Promise<RemoteProject> {
-  const clean = normalizeRemotePath(path);
-  const match = (items: RemoteProject[]) => items.find((item) => item.targetId === targetId && normalizeRemotePath(item.path) === clean);
+  const platform = getRemoteHostPlatform(targetId);
+  const style = detectRemotePathStyle(path, platform);
+  const clean = normalizeRemotePath(path, style);
+  const match = (items: RemoteProject[]) => items.find((item) => item.targetId === targetId && sameRemotePath(item.path, clean, style));
   const existing = match(known) ?? match(await native.listRemoteProjects(targetId).catch(() => [] as RemoteProject[]));
   if (existing) return existing;
-  return native.saveRemoteProject({ id: '', targetId, name: remoteBaseName(clean) || i18n.t('home.remote.defaultName'), path: clean, preferredTool: toolId || null, updatedAt: 0 });
+  return native.saveRemoteProject({ id: '', targetId, name: remoteBaseName(clean, style) || i18n.t('home.remote.defaultName'), path: clean, preferredTool: toolId || null, updatedAt: 0 });
 }
 
 /**
@@ -52,19 +36,32 @@ export async function ensureRemoteProject(targetId: string, path: string, toolId
  * side by side cost one read); a parent that cannot be read proves nothing, so its folders stay.
  */
 export async function missingRemoteProjects(targetId: string, projects: RemoteProject[]): Promise<Set<string>> {
-  const byParent = new Map<string, RemoteProject[]>();
+  const platform = getRemoteHostPlatform(targetId);
+  const byParent = new Map<string, { parent: string; style: RemotePathStyle; children: RemoteProject[] }>();
   for (const project of projects) {
-    if (project.targetId !== targetId || !project.path || normalizeRemotePath(project.path) === '/') continue;
-    const parent = remoteParent(project.path);
-    byParent.set(parent, [...(byParent.get(parent) ?? []), project]);
+    if (project.targetId !== targetId || !project.path) continue;
+    const style = detectRemotePathStyle(project.path, platform);
+    if (isRemoteRoot(project.path, style)) continue;
+    const parent = remoteParent(project.path, style);
+    const groupKey = `${style}:${style === 'windows' ? parent.toLowerCase() : parent}`;
+    const existing = byParent.get(groupKey);
+    if (existing) existing.children.push(project);
+    else byParent.set(groupKey, { parent, style, children: [project] });
   }
   const missing = new Set<string>();
-  await Promise.all([...byParent].map(async ([parent, children]) => {
+  await Promise.all([...byParent.values()].map(async ({ parent, style, children }) => {
     try {
       const listing = await native.listRemoteDirectories(targetId, parent);
       if (listing.truncated) return;
-      const present = new Set(listing.items.map(normalizeRemotePath));
-      for (const child of children) if (!present.has(normalizeRemotePath(child.path))) missing.add(child.id);
+      const present = new Set(listing.items.map((item) => {
+        const normalized = normalizeRemotePath(item, style);
+        return style === 'windows' ? normalized.toLowerCase() : normalized;
+      }));
+      for (const child of children) {
+        const normalized = normalizeRemotePath(child.path, style);
+        const comparable = style === 'windows' ? normalized.toLowerCase() : normalized;
+        if (!present.has(comparable)) missing.add(child.id);
+      }
     } catch (error) {
       if ((error as { remote?: { reason?: string } })?.remote?.reason === 'directory_missing') children.forEach((child) => missing.add(child.id));
     }

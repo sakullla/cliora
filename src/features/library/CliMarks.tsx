@@ -1,21 +1,24 @@
 import { ToolIcon } from '../../components/ToolIcon';
 import type { Scope } from '../../types/native';
+import type { RemotePathStyle } from '../../types/remote';
 import { Badge } from '../../components/ui';
 import i18n from '../../i18n';
+import { sameRemotePath } from '../remote/remotePath';
 import styles from './LibraryPage.module.css';
 
 export type CliMarkState = 'off' | 'current' | 'drifted' | 'unavailable';
 export type Mark = { pressed: boolean; state: CliMarkState; status: string };
 
-// Linux paths are case-sensitive: only fold case and separators on Windows.
-const windowsHost = typeof navigator !== 'undefined' && /win/i.test(navigator.platform);
-
-export function samePath(left: string | null | undefined, right: string | null | undefined) {
-  const norm = (value: string) => windowsHost
-    ? value.replace(/^\\\\\?\\/i, '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
-    : value.replace(/[\\/]+$/, '');
-  if (!left || !right) return !left && !right;
-  return norm(left) === norm(right);
+/**
+ * Compare paths by their own platform style (Windows paths fold case and
+ * separators; POSIX paths stay case-sensitive), never by the local desktop OS.
+ */
+export function samePath(
+  left: string | null | undefined,
+  right: string | null | undefined,
+  style?: RemotePathStyle,
+) {
+  return sameRemotePath(left, right, style);
 }
 
 export function scopeLabel(scope: Scope, projectPath: string | null, projects: { name: string; path: string | null }[]) {

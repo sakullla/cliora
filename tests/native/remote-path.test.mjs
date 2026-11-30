@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import ts from 'typescript';
+
+const transpile = rel => ts.transpileModule(readFileSync(new URL(rel, import.meta.url), 'utf8'), {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+}).outputText;
+const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+
+const remotePath = await import(moduleUrl(transpile('../../src/features/remote/remotePath.ts')));
+
+async function loadFeedback() {
+  const code = transpile('../../src/lib/feedback.ts').replace(/^import .+;$/gm, line => {
+    if (line.includes("'../i18n'")) {
+      return "const i18n = { language: 'zh', resolvedLanguage: 'zh', t: key => key };";
+    }
+    throw new Error(`Unexpected runtime dependency: ${line}`);
+  });
+  return import(moduleUrl(code));
+}
+
+test('POSIX path normalization, joining, parent, baseName, breadcrumbs, and childOnTheWay', () => {
+  assert.equal(remotePath.normalizeRemotePath('/srv//project/./app/', 'posix'), '/srv/project/app');
+  assert.equal(remotePath.normalizeRemotePath('///', 'posix'), '/');
+  assert.equal(remotePath.normalizeRemotePath('/srv/my project/', 'posix'), '/srv/my project');
+  assert.equal(remotePath.isRemoteRoot('/', 'posix'), true);
+  assert.equal(remotePath.isRemoteRoot('/srv', 'posix'), false);
+  assert.equal(remotePath.remoteJoin('/', 'srv', 'posix'), '/srv');
+  assert.equal(remotePath.remoteJoin('/srv', 'my app', 'posix'), '/srv/my app');
+  assert.equal(remotePath.remoteParent('/srv/my app', 'posix'), '/srv');
+  assert.equal(remotePath.remoteParent('/srv', 'posix'), '/');
+  assert.equal(remotePath.remoteParent('/', 'posix'), '/');
+  assert.equal(remotePath.remoteBaseName('/srv/my app', 'posix'), 'my app');
+  assert.equal(remotePath.remoteBaseName('/', 'posix'), '');
+  assert.deepEqual(remotePath.remotePathSegments('/srv/work', 'posix'), [
+    { label: '/', path: '/', isRoot: true },
+    { label: 'srv', path: '/srv', isRoot: false },
+    { label: 'work', path: '/srv/work', isRoot: false },
+  ]);
+  assert.equal(remotePath.childOnTheWay('/srv', '/srv/work/sub', 'posix'), '/srv/work');
+  assert.equal(remotePath.childOnTheWay('/', '/srv/work', 'posix'), '/srv');
+});
+
+test('Windows path normalization, drives, joining, parent, breadcrumbs, completion, and childOnTheWay', () => {
+  assert.equal(remotePath.normalizeRemotePath('c:/Users//Alice Smith/./work/', 'windows'), 'C:\\Users\\Alice Smith\\work');
+  assert.equal(remotePath.normalizeRemotePath('d:', 'windows'), 'D:\\');
+  assert.equal(remotePath.normalizeRemotePath('d:/', 'windows'), 'D:\\');
+  assert.equal(remotePath.isRemoteRoot('C:\\', 'windows'), true);
+  assert.equal(remotePath.isRemoteRoot('C:\\Users', 'windows'), false);
+  assert.equal(remotePath.remoteDriveRoot('c:/Users/Alice'), 'C:\\');
+  assert.equal(remotePath.remoteDriveRoot('/srv/work'), null);
+  assert.equal(remotePath.remoteJoin('C:\\', 'Users', 'windows'), 'C:\\Users');
+  assert.equal(remotePath.remoteJoin('C:\\Users', 'Alice Smith', 'windows'), 'C:\\Users\\Alice Smith');
+  assert.equal(remotePath.remoteParent('C:\\Users\\Alice', 'windows'), 'C:\\Users');
+  assert.equal(remotePath.remoteParent('C:\\Users', 'windows'), 'C:\\');
+  assert.equal(remotePath.remoteParent('C:\\', 'windows'), 'C:\\');
+  assert.equal(remotePath.remoteBaseName('C:\\Users\\Alice', 'windows'), 'Alice');
+  assert.equal(remotePath.remoteBaseName('C:\\', 'windows'), '');
+  assert.deepEqual(remotePath.remotePathSegments('c:/Users/Alice', 'windows'), [
+    { label: 'C:\\', path: 'C:\\', isRoot: true },
+    { label: 'Users', path: 'C:\\Users', isRoot: false },
+    { label: 'Alice', path: 'C:\\Users\\Alice', isRoot: false },
+  ]);
+  assert.equal(remotePath.childOnTheWay('C:\\', 'c:\\users\\alice', 'windows'), 'C:\\users');
+  assert.equal(remotePath.childOnTheWay('C:\\Users', 'C:\\users\\Alice\\work', 'windows'), 'C:\\Users\\Alice');
+  assert.deepEqual(remotePath.remoteParentAndPartial('C:\\Users\\Al', 'windows'), { parent: 'C:\\Users', partial: 'Al' });
+  assert.deepEqual(remotePath.remoteParentAndPartial('c:/Us', 'windows'), { parent: 'C:\\', partial: 'Us' });
+  assert.deepEqual(remotePath.remoteParentAndPartial('/srv/pro', 'posix'), { parent: '/srv', partial: 'pro' });
+});
+
+test('folder name and path validation enforce POSIX and Windows rules including reserved names and illegal chars', () => {
+  assert.deepEqual(remotePath.validateRemoteFolderName('my project', 'posix'), { valid: true });
+  assert.deepEqual(remotePath.validateRemoteFolderName('CON', 'posix'), { valid: true });
+  assert.deepEqual(remotePath.validateRemoteFolderName('a/b', 'posix'), { valid: false, reason: 'separator' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('..', 'posix'), { valid: false, reason: 'traversal' });
+
+  assert.deepEqual(remotePath.validateRemoteFolderName('My Project', 'windows'), { valid: true });
+  assert.deepEqual(remotePath.validateRemoteFolderName('bad:name', 'windows'), { valid: false, reason: 'illegal_char' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('bad*name', 'windows'), { valid: false, reason: 'illegal_char' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('bad|name', 'windows'), { valid: false, reason: 'illegal_char' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('CON', 'windows'), { valid: false, reason: 'reserved_name' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('nul.txt', 'windows'), { valid: false, reason: 'reserved_name' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('COM1', 'windows'), { valid: false, reason: 'reserved_name' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('LPT9.log', 'windows'), { valid: false, reason: 'reserved_name' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('trailing.', 'windows'), { valid: false, reason: 'trailing_dot_or_space' });
+  assert.deepEqual(remotePath.validateRemoteFolderName('trailing ', 'windows'), { valid: false, reason: 'trailing_dot_or_space' });
+
+  assert.equal(remotePath.validateRemotePath('C:\\Users\\Alice Smith\\proj', 'windows').valid, true);
+  assert.equal(remotePath.validateRemotePath('\\\\server\\share\\dir', 'windows').valid, false);
+  assert.equal(remotePath.validateRemotePath('C:relative\\dir', 'windows').valid, false);
+  assert.equal(remotePath.validateRemotePath('C:\\Users\\..\\Windows', 'windows').valid, false);
+  assert.equal(remotePath.validateRemotePath('C:\\Users\\CON', 'windows').valid, false);
+  assert.equal(remotePath.validateRemotePath('~/work', 'posix').valid, false);
+  assert.equal(remotePath.validateRemotePath('/srv/../etc', 'posix').valid, false);
+  assert.equal(remotePath.validateRemotePath('$APPDATA/devin/config.json', 'windows').valid, true);
+});
+
+test('path comparison and start path follow remote platform style without reading navigator.platform', () => {
+  // POSIX stays case-sensitive; Windows folds case, slashes, and extended prefix.
+  assert.equal(remotePath.sameRemotePath('/srv/App', '/srv/app'), false);
+  assert.equal(remotePath.sameRemotePath('/srv/App/', '/srv/App'), true);
+  assert.equal(remotePath.sameRemotePath('C:\\Users\\Alice\\App', 'c:/users/alice/app/'), true);
+  assert.equal(remotePath.sameRemotePath('\\\\?\\C:\\Users\\Alice', 'c:\\users\\alice'), true);
+  assert.equal(remotePath.sameRemotePath('C:\\App', '/App'), false);
+
+  assert.equal(remotePath.remoteStartPath({ user: 'alice', defaultPath: null }, { pathStyle: 'windows', home: 'C:\\Users\\Alice', drives: ['C:\\', 'D:\\'] }), 'C:\\Users\\Alice');
+  assert.equal(remotePath.remoteStartPath({ user: 'alice', defaultPath: null }, { pathStyle: 'windows', drives: ['D:\\'] }), 'D:\\');
+  assert.equal(remotePath.remoteStartPath({ user: 'alice', defaultPath: 'd:/work/' }, null), 'D:\\work');
+  assert.equal(remotePath.remoteStartPath({ user: 'root', defaultPath: null }, null), '/root');
+  assert.equal(remotePath.remoteStartPath({ user: 'alice', defaultPath: null }, null), '/home/alice');
+
+  const cliMarksSource = readFileSync(new URL('../../src/features/library/CliMarks.tsx', import.meta.url), 'utf8');
+  assert.equal(cliMarksSource.includes('navigator.platform'), false, 'CliMarks must not depend on local navigator.platform');
+});
+
+test('feedback extracts all structured remote agent failure stages and preserves download metadata', async () => {
+  const feedback = await loadFeedback();
+  for (const stage of [
+    'agent_unsupported_platform',
+    'agent_download_failed',
+    'agent_verify_failed',
+    'agent_remote_permission',
+    'agent_handshake_failed',
+  ]) {
+    assert.equal(feedback.isRemoteAgentErrorStage(stage), true);
+    const extracted = feedback.extractRemoteAgentFailure({
+      code: 'remote_error',
+      message: `stage ${stage}`,
+      action: 'retry or import',
+      remote: {
+        code: `remote_${stage}`,
+        stage,
+        reason: stage,
+        message: `detail ${stage}`,
+        action: 'follow guidance',
+        requestId: 'r1',
+        targetId: 't1',
+        targetRevision: 2,
+        outcome: 'failed',
+        retryable: stage === 'agent_download_failed',
+        exitCode: null,
+        agentTarget: stage === 'agent_download_failed' ? 'x86_64-unknown-linux-musl' : undefined,
+        releaseUrl: stage === 'agent_download_failed' ? 'https://github.com/sakullla/cliora/releases/tag/v0.4.189' : undefined,
+      },
+    });
+    assert.ok(extracted);
+    assert.equal(extracted.stage, stage);
+    if (stage === 'agent_download_failed') {
+      assert.equal(extracted.agentTarget, 'x86_64-unknown-linux-musl');
+      assert.match(extracted.releaseUrl, /releases/);
+    }
+  }
+  assert.equal(feedback.extractRemoteAgentFailure({ code: 'remote_error', remote: { stage: 'connect', reason: 'connect' } }), null);
+});

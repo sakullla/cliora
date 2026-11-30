@@ -1,8 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { native } from '../../lib/native';
+import { getRemoteHostPlatform, native, rememberRemoteHostPlatform } from '../../lib/native';
 import { RemoteReadStatus, useRemoteReads } from '../../lib/remoteReads';
-import type { RemoteDirectoryListing, RemoteProject, RemoteTarget } from '../../types/remote';
+import type { RemoteDirectoryListing, RemoteHostPlatform, RemotePathStyle, RemoteProject, RemoteTarget } from '../../types/remote';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { Button } from '../../components/ui';
@@ -10,7 +10,26 @@ import rowMenuStyles from '../../components/RowMenu.module.css';
 import { writeClipboard } from '../../lib/clipboard';
 import { isEditableTarget, modLabel } from '../../lib/shortcut';
 import { beginDirectoryInspection, beginDirectoryReceipt, blocksDirectoryCreation, loadDirectoryReceipts, updateDirectoryReceipt, useDirectoryReceipts, type DirectoryReceipt } from './directoryReceipts';
-import { normalizeRemotePath, remoteBaseName, remoteJoin, remoteParent, remoteStartPath } from './remoteLaunch';
+import {
+  childOnTheWay,
+  detectRemotePathStyle,
+  isAbsoluteRemotePath,
+  isRemoteRoot,
+  isValidRemoteNavigationTarget,
+  isWindowsAbsolutePath,
+  isWindowsDriveLike,
+  normalizeRemotePath,
+  remoteBaseName,
+  remoteDriveRoot,
+  remoteJoin,
+  remoteParent,
+  remoteParentAndPartial,
+  remotePathSegments,
+  remotePathSeparator,
+  remoteStartPath,
+  sameRemotePath,
+  validateRemoteFolderName,
+} from './remotePath';
 import styles from './RemoteFolderPicker.module.css';
 
 const hiddenKey = 'cliora:remote-picker-hidden';
@@ -20,22 +39,18 @@ const PAGE = 8;
 function readPins(targetId: string): string[] {
   try {
     const value = JSON.parse(localStorage.getItem(pinsKey(targetId)) ?? '[]');
-    return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').map(normalizeRemotePath).filter((item) => item.startsWith('/')) : [];
+    return Array.isArray(value)
+      ? value
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => normalizeRemotePath(item))
+        .filter((item) => isAbsoluteRemotePath(item))
+      : [];
   } catch { return []; }
 }
 
 /** What was right-clicked: a listed folder, a breadcrumb, a sidebar place, or the folder itself (blank space). */
 type MenuKind = 'folder' | 'crumb' | 'place' | 'blank';
 type MenuState = { kind: MenuKind; path: string; x: number; y: number; returnFocus: HTMLElement | null };
-
-/** The folder a step up lands on, so the list keeps the place you came from selected. */
-function childOnTheWay(ancestor: string, from: string) {
-  if (!from || ancestor === from) return null;
-  const prefix = ancestor === '/' ? '/' : ancestor + '/';
-  if (!from.startsWith(prefix)) return null;
-  const next = from.slice(prefix.length).split('/').filter(Boolean)[0];
-  return next ? remoteJoin(ancestor, next) : null;
-}
 
 function commonPrefix(values: string[]) {
   if (!values.length) return '';
@@ -53,6 +68,11 @@ function errorText(error: unknown) {
   return [value?.message || String(error), value?.action].filter(Boolean).join(' · ');
 }
 const missing = (error: unknown) => (error as { remote?: { reason?: string } })?.remote?.reason === 'directory_missing';
+const isInvalidPathFailure = (error: unknown) => {
+  const value = error as { remote?: { reason?: string; message?: string }; message?: string };
+  return value?.remote?.reason === 'invalid_path'
+    || /drive prefix|windows path/i.test(`${value?.remote?.message ?? ''} ${value?.message ?? ''}`);
+};
 
 /**
  * The remote counterpart of the system folder dialog. It only answers "which folder": the host is
@@ -69,8 +89,10 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   const { t } = useTranslation();
   const [targets, setTargets] = useState<RemoteTarget[] | null>(null);
   const [recent, setRecent] = useState<RemoteProject[]>([]);
+  const [platform, setPlatform] = useState<RemoteHostPlatform | null>(() => getRemoteHostPlatform(targetId));
   const target = targets?.find((item) => item.id === targetId) ?? null;
   const [cwd, setCwd] = useState('');
+  const guessedPosixStart = useRef(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [filter, setFilter] = useState('');
   const [showHidden, setShowHidden] = useState(() => { try { return localStorage.getItem(hiddenKey) === 'true'; } catch { return false; } });
@@ -123,11 +145,15 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
     const token = `${targetId}|${initialPath ?? ''}`;
     if (openedFor.current === token) return;
     openedFor.current = token;
-    setCwd(normalizeRemotePath(initialPath ?? '') || remoteStartPath(target));
+    const observed = getRemoteHostPlatform(targetId);
+    setPlatform(observed);
+    const initial = initialPath?.trim() ? normalizeRemotePath(initialPath, detectRemotePathStyle(initialPath, observed)) : '';
+    guessedPosixStart.current = !initial && !target.defaultPath?.trim() && !observed;
+    setCwd(initial || remoteStartPath(target, observed));
     setSelected(null); setFilter(''); setEditing(false); setCreating(false); setMessage('');
     setBack([]); setForward([]); setMenu(null); reveal.current = null;
   }, [open, target, targetId, initialPath]);
-  useEffect(() => { if (open) setPins(readPins(targetId)); }, [open, targetId]);
+  useEffect(() => { if (open) { setPins(readPins(targetId)); setPlatform(getRemoteHostPlatform(targetId)); } }, [open, targetId]);
   useEffect(() => {
     if (!flash) return;
     const timer = setTimeout(() => setFlash(null), 1800);
@@ -145,6 +171,42 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   const folderNameRef = useRef(folderName);
   folderNameRef.current = folderName;
 
+  const pathStyle = useMemo<RemotePathStyle>(() => {
+    if (cwd) return detectRemotePathStyle(cwd, platform);
+    if (initialPath) return detectRemotePathStyle(initialPath, platform);
+    if (target?.defaultPath) return detectRemotePathStyle(target.defaultPath, platform);
+    if (recent.some((item) => isWindowsAbsolutePath(item.path))) return 'windows';
+    return detectRemotePathStyle('', platform);
+  }, [cwd, initialPath, target?.defaultPath, recent, platform]);
+
+  // Discover available Windows drives lazily once we know this host uses Windows paths.
+  useEffect(() => {
+    if (!open || !target || pathStyle !== 'windows' || (platform?.drives && platform.drives.length > 0)) return;
+    const controller = new AbortController();
+    void native.listRemoteDirectories(targetId, '', { signal: controller.signal }).then((result) => {
+      if (controller.signal.aborted) return;
+      if (result.parent === '' && result.items.some(isWindowsDriveLike)) {
+        const next = rememberRemoteHostPlatform(targetId, { pathStyle: 'windows', drives: result.items });
+        if (next) setPlatform(next);
+      }
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [open, target, targetId, pathStyle, platform?.drives?.length]);
+
+  const drives = useMemo(() => {
+    if (pathStyle !== 'windows') return [];
+    const list = new Set<string>();
+    for (const item of platform?.drives ?? []) {
+      const root = remoteDriveRoot(item);
+      if (root) list.add(root);
+    }
+    for (const candidate of [cwd, platform?.home ?? '', target?.defaultPath ?? '', ...recent.map((item) => item.path)]) {
+      const root = candidate ? remoteDriveRoot(candidate) : null;
+      if (root) list.add(root);
+    }
+    return [...list].sort();
+  }, [pathStyle, platform?.drives, platform?.home, cwd, target?.defaultPath, recent]);
+
   // A failed refresh keeps the last good listing of this folder on screen; a new host identity clears it.
   const loaded = listing?.key === context ? listing.value : null;
   const failed = failure?.key === context ? failure : null;
@@ -152,31 +214,32 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   const folders = useMemo(() => {
     const needle = filter.trim().toLowerCase();
     return (shownListing?.items ?? [])
-      .map((path) => ({ path: normalizeRemotePath(path), name: remoteBaseName(path) }))
+      .map((path) => ({ path: normalizeRemotePath(path, pathStyle), name: remoteBaseName(path, pathStyle) }))
       .filter((item) => item.name && (showHidden || !item.name.startsWith('.')) && (!needle || item.name.toLowerCase().includes(needle)))
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-  }, [shownListing, filter, showHidden]);
-  const allFolders = useMemo(() => (shownListing?.items ?? []).map((path) => ({ path: normalizeRemotePath(path), name: remoteBaseName(path) })).filter((item) => item.name), [shownListing]);
+  }, [shownListing, filter, showHidden, pathStyle]);
+  const allFolders = useMemo(() => (shownListing?.items ?? []).map((path) => ({ path: normalizeRemotePath(path, pathStyle), name: remoteBaseName(path, pathStyle) })).filter((item) => item.name), [shownListing, pathStyle]);
   // After stepping up or back, mark the folder you came from and keep it in view. It is not selected:
   // the footer and 选择此文件夹 keep meaning the folder you went to.
   useEffect(() => {
     const wanted = reveal.current;
     if (!wanted || !shownListing) return;
     reveal.current = null;
-    const index = folders.findIndex((item) => item.path === wanted);
+    const index = folders.findIndex((item) => sameRemotePath(item.path, wanted, pathStyle));
     if (index < 0) return;
-    setCameFrom(wanted);
+    setCameFrom(folders[index].path);
     requestAnimationFrame(() => listRef.current?.querySelector<HTMLElement>(`[data-index="${index}"]`)?.scrollIntoView({ block: 'nearest' }));
-  }, [folders, shownListing]);
-  const hiddenCount = useMemo(() => (shownListing?.items ?? []).filter((path) => remoteBaseName(path).startsWith('.')).length, [shownListing]);
+  }, [folders, shownListing, pathStyle]);
+  const hiddenCount = useMemo(() => (shownListing?.items ?? []).filter((path) => remoteBaseName(path, pathStyle).startsWith('.')).length, [shownListing, pathStyle]);
   const chosen = selected ?? cwd;
-  const newFolderPath = folderName.trim() ? remoteJoin(cwd, folderName.trim()) : '';
-  const folderNameInvalid = !!folderName.trim() && (/[/\\]/.test(folderName) || ['.', '..'].includes(folderName.trim()));
+  const atRoot = isRemoteRoot(cwd, pathStyle);
+  const newFolderPath = folderName.trim() ? remoteJoin(cwd, folderName.trim(), pathStyle) : '';
+  const folderNameValidation = folderName.trim() ? validateRemoteFolderName(folderName.trim(), pathStyle) : null;
+  const folderNameInvalid = !!folderNameValidation && !folderNameValidation.valid;
   const creationBlocked = !!newFolderPath && receipts.some((item) => blocksDirectoryCreation(item, target, newFolderPath));
-  const segments = useMemo(() => {
-    const parts = cwd.split('/').filter(Boolean);
-    return [{ label: '/', path: '/' }, ...parts.map((part, index) => ({ label: part, path: '/' + parts.slice(0, index + 1).join('/') }))];
-  }, [cwd]);
+  const segments = useMemo(() => remotePathSegments(cwd, pathStyle), [cwd, pathStyle]);
+  const isPinned = (path: string) => pins.some((item) => sameRemotePath(item, path, pathStyle));
+  const displayName = (path: string) => remoteBaseName(path, pathStyle) || path || remotePathSeparator(pathStyle);
 
   function begin() {
     operation.current?.controller.abort();
@@ -194,20 +257,37 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
       await loadDirectoryReceipts(fresh).then(() => setReceiptsReady(true), (error) => { if (request.isCurrent()) setMessage(errorText(error)); });
       const value = await reads.native.listRemoteDirectories(targetId, cwd, { fresh, signal: request.controller.signal });
       if (!request.isCurrent()) return;
+      guessedPosixStart.current = false;
+      const observed = getRemoteHostPlatform(targetId);
+      if (observed) setPlatform(observed);
       setListing({ key: request.key, value });
       setFailure(null);
     } catch (error) {
+      if (request.isCurrent() && guessedPosixStart.current && isInvalidPathFailure(error)) {
+        guessedPosixStart.current = false;
+        try {
+          const rootProbe = await reads.native.listRemoteDirectories(targetId, '', { fresh: true, signal: request.controller.signal });
+          if (request.isCurrent() && rootProbe.parent === '' && rootProbe.items.some(isWindowsDriveLike)) {
+            const nextPlatform = rememberRemoteHostPlatform(targetId, { pathStyle: 'windows', drives: rootProbe.items });
+            if (nextPlatform) setPlatform(nextPlatform);
+            setCwd(normalizeRemotePath(rootProbe.items[0], 'windows'));
+            return;
+          }
+        } catch { /* fall through to original failure */ }
+      }
       if (request.isCurrent()) setFailure({ key: request.key, text: errorText(error), missing: missing(error) });
     } finally { if (request.isCurrent()) { setBusy(''); operation.current = null; } }
   }
 
   function navigate(path: string, history: 'push' | 'none' = 'push') {
-    const next = normalizeRemotePath(path);
-    if (!next || next.startsWith('~')) return;
+    const nextStyle = detectRemotePathStyle(path, { pathStyle });
+    if (!isValidRemoteNavigationTarget(path, nextStyle)) return;
+    const next = normalizeRemotePath(path, nextStyle);
+    guessedPosixStart.current = false;
     setEditing(false);
-    if (next === cwd) { void loadDirectories(true); return; }
+    if (sameRemotePath(next, cwd, nextStyle)) { void loadDirectories(true); return; }
     if (history === 'push' && cwd) { setBack((list) => [...list.slice(-49), cwd]); setForward([]); }
-    reveal.current = childOnTheWay(next, cwd);
+    reveal.current = childOnTheWay(next, cwd, nextStyle);
     setCwd(next);
     // Keep keyboard browsing on the list, unless the user has already moved into a text field.
     requestAnimationFrame(() => {
@@ -239,13 +319,14 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   }
 
   function togglePin(path: string) {
-    const value = normalizeRemotePath(path);
+    const value = normalizeRemotePath(path, pathStyle);
+    const alreadyPinned = isPinned(value);
     setPins((list) => {
-      const next = list.includes(value) ? list.filter((item) => item !== value) : [...list, value];
+      const next = alreadyPinned ? list.filter((item) => !sameRemotePath(item, value, pathStyle)) : [...list, value];
       try { localStorage.setItem(pinsKey(targetId), JSON.stringify(next)); } catch { /* optional preference */ }
       return next;
     });
-    setFlash({ id: Date.now(), text: pins.includes(value) ? t('home.remote.picker.unpinned', { name: remoteBaseName(value) || '/' }) : t('home.remote.picker.pinned', { name: remoteBaseName(value) || '/' }), failed: false });
+    setFlash({ id: Date.now(), text: alreadyPinned ? t('home.remote.picker.unpinned', { name: displayName(value) }) : t('home.remote.picker.pinned', { name: displayName(value) }), failed: false });
   }
 
   // Call before any other await: WebKit only copies during the click's user activation.
@@ -340,15 +421,13 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
 
   /** Path field: Tab completes a folder name of the folder on screen. */
   function completePath(event: ReactKeyboardEvent<HTMLInputElement>) {
-    const slash = pathDraft.lastIndexOf('/');
-    if (slash < 0) return;
-    const parent = normalizeRemotePath(pathDraft.slice(0, slash) || '/');
-    const partial = pathDraft.slice(slash + 1);
-    if (parent !== cwd || !partial) return;
-    const matches = allFolders.filter((item) => item.name.toLowerCase().startsWith(partial.toLowerCase()));
+    const parsed = remoteParentAndPartial(pathDraft, pathStyle);
+    if (!parsed || !sameRemotePath(parsed.parent, cwd, pathStyle)) return;
+    const matches = allFolders.filter((item) => item.name.toLowerCase().startsWith(parsed.partial.toLowerCase()));
     if (!matches.length) return;
     event.preventDefault();
-    setPathDraft(matches.length === 1 ? matches[0].path + '/' : remoteJoin(cwd, commonPrefix(matches.map((item) => item.name)) || partial));
+    const sep = remotePathSeparator(pathStyle);
+    setPathDraft(matches.length === 1 ? matches[0].path + sep : remoteJoin(cwd, commonPrefix(matches.map((item) => item.name)) || parsed.partial, pathStyle));
   }
 
   async function createFolder() {
@@ -450,9 +529,9 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
     } else if (event.key === 'Enter' && selected && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       navigate(selected);
-    } else if (event.key === 'Backspace' && cwd !== '/') {
+    } else if (event.key === 'Backspace' && !atRoot) {
       event.preventDefault();
-      navigate(remoteParent(cwd));
+      navigate(remoteParent(cwd, pathStyle));
     } else if (event.key === 'Escape' && selected) {
       event.preventDefault();
       event.stopPropagation();
@@ -478,7 +557,7 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
     const key = event.key.toLowerCase();
     const editable = isEditableTarget(event.target);
     if (mod && !event.shiftKey && key === 'l') { event.preventDefault(); startEdit(); }
-    else if (event.altKey && event.key === 'ArrowUp' && cwd !== '/') { event.preventDefault(); navigate(remoteParent(cwd)); }
+    else if (event.altKey && event.key === 'ArrowUp' && !atRoot) { event.preventDefault(); navigate(remoteParent(cwd, pathStyle)); }
     else if (event.altKey && event.key === 'ArrowLeft') { event.preventDefault(); goBack(); }
     else if (event.altKey && event.key === 'ArrowRight') { event.preventDefault(); goForward(); }
     else if (event.key === 'F5' || (mod && !event.shiftKey && key === 'r')) { event.preventDefault(); if (busy === '') void loadDirectories(true); }
@@ -496,8 +575,8 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
 
   function renderMenu(state: MenuState) {
     const { kind, path } = state;
-    const name = remoteBaseName(path) || '/';
-    const pinned = pins.includes(path);
+    const name = displayName(path);
+    const pinned = isPinned(path);
     const label = kind === 'blank' ? t('home.remote.picker.folderMenu') : t('home.remote.picker.menu', { name });
     const pinItem = <button type="button" role="menuitem" onClick={() => togglePin(path)}><Icon name="star" size={14} /><span>{pinned ? t('home.remote.picker.unpin') : t('home.remote.picker.pin')}</span></button>;
     const copyPath = <button type="button" role="menuitem" onClick={() => void copy(path, 'path')}><Icon name="copy" size={14} /><span>{kind === 'blank' ? t('home.remote.picker.copyCurrentPath') : t('home.remote.picker.copyPath')}</span>{(kind === 'blank' || kind === 'folder') && <kbd>{modLabel}+Shift+C</kbd>}</button>;
@@ -537,17 +616,26 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
         {pinItem}
         {divider('b')}
         <button type="button" role="menuitemcheckbox" aria-checked={showHidden} onClick={toggleHidden}><Icon name={showHidden ? 'eye' : 'eyeOff'} size={14} /><span>{t('home.remote.picker.showHidden')}</span>{showHidden && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
-        <button type="button" role="menuitem" disabled={cwd === '/'} onClick={() => navigate(remoteParent(cwd))}><Icon name="arrowUp" size={14} /><span>{t('home.remote.picker.up')}</span><kbd>Alt+↑</kbd></button>
+        <button type="button" role="menuitem" disabled={atRoot} onClick={() => navigate(remoteParent(cwd, pathStyle))}><Icon name="arrowUp" size={14} /><span>{t('home.remote.picker.up')}</span><kbd>Alt+↑</kbd></button>
       </>}
     </div>;
   }
 
   const loading = busy === 'list' && !shownListing;
   const hostLine = target ? `${target.user}@${target.host}${target.port !== 22 ? `:${target.port}` : ''}` : '';
-  const places = target ? [
-    { path: remoteStartPath(target), label: t('home.remote.picker.home'), icon: 'home' as const },
-    { path: '/', label: t('home.remote.picker.root'), icon: 'server' as const },
-  ].filter((item, index, list) => list.findIndex((other) => other.path === item.path) === index) : [];
+  const places = target ? (
+    pathStyle === 'windows'
+      ? [
+        ...((target.defaultPath?.trim() || platform?.home?.trim())
+          ? [{ path: remoteStartPath(target, platform), label: t('home.remote.picker.home'), icon: 'home' as const }]
+          : []),
+        ...(drives.length ? drives : ['C:\\']).map((drive) => ({ path: drive, label: drive, icon: 'server' as const })),
+      ]
+      : [
+        { path: remoteStartPath(target, platform), label: t('home.remote.picker.home'), icon: 'home' as const },
+        { path: '/', label: t('home.remote.picker.root'), icon: 'server' as const },
+      ]
+  ).filter((item, index, list) => list.findIndex((other) => sameRemotePath(other.path, item.path, pathStyle)) === index) : [];
 
   return <GuideDialog open={open} title={title ?? t('home.remote.picker.title')} hint={target ? t('home.remote.picker.hint', { host: target.name }) : undefined} wide onClose={close}>
     <div className={styles.picker} onKeyDown={onDialogKey} onMouseUp={onDialogMouseUp}>
@@ -555,7 +643,7 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
         <div className={styles.toolbar}>
           <button type="button" className={styles.toolButton} aria-label={t('home.remote.picker.back')} title={`${t('home.remote.picker.back')} (Alt+←)`} disabled={!back.length} onClick={goBack}><Icon name="arrowLeft" size={15} /></button>
           <button type="button" className={styles.toolButton} aria-label={t('home.remote.picker.forward')} title={`${t('home.remote.picker.forward')} (Alt+→)`} disabled={!forward.length} onClick={goForward}><Icon name="arrowRight" size={15} /></button>
-          <button type="button" className={styles.toolButton} aria-label={t('home.remote.picker.up')} title={`${t('home.remote.picker.up')} (Alt+↑)`} disabled={!cwd || cwd === '/'} onClick={() => navigate(remoteParent(cwd))}><Icon name="arrowUp" size={15} /></button>
+          <button type="button" className={styles.toolButton} aria-label={t('home.remote.picker.up')} title={`${t('home.remote.picker.up')} (Alt+↑)`} disabled={!cwd || atRoot} onClick={() => navigate(remoteParent(cwd, pathStyle))}><Icon name="arrowUp" size={15} /></button>
           {editing
             ? <form className={styles.pathForm} onSubmit={(event) => { event.preventDefault(); navigate(pathDraft); }}>
               <input ref={pathInput} autoFocus onFocus={(event) => event.currentTarget.select()} className={styles.pathInput} aria-label={t('home.remote.path')} value={pathDraft} spellCheck={false} autoComplete="off" placeholder={t('home.remote.pathPlaceholder')} onChange={(event) => setPathDraft(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditing(false); } else if (event.key === 'Tab' && !event.shiftKey) completePath(event); }} onBlur={() => setEditing(false)} />
@@ -563,12 +651,14 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
             </form>
             : <nav className={styles.crumbs} aria-label={t('home.remote.picker.location')} onClick={(event) => { if (event.target === event.currentTarget) startEdit(); }} onContextMenu={(event) => openMenuFromEvent(event, 'crumb', cwd)}>
               {segments.map((segment, index) => <span key={segment.path} className={styles.crumb}>
-                {index > 1 && <Icon name="chevronRight" size={12} />}
-                <button type="button" aria-current={index === segments.length - 1 ? 'location' : undefined} title={segment.path} onClick={() => navigate(segment.path)} onContextMenu={(event) => openMenuFromEvent(event, 'crumb', segment.path)}>{index === 0 ? <Icon name="server" size={13} /> : segment.label}</button>
+                {(index > 1 || (index === 1 && pathStyle === 'windows')) && <Icon name="chevronRight" size={12} />}
+                <button type="button" aria-current={index === segments.length - 1 ? 'location' : undefined} title={segment.path} onClick={() => navigate(segment.path)} onContextMenu={(event) => openMenuFromEvent(event, 'crumb', segment.path)}>
+                  {index === 0 ? (pathStyle === 'windows' ? <><Icon name="server" size={13} /><span>{segment.label}</span></> : <Icon name="server" size={13} />) : segment.label}
+                </button>
               </span>)}
               <button type="button" className={styles.editPath} aria-label={t('home.remote.picker.editPath')} title={`${t('home.remote.picker.editPath')} (Ctrl+L)`} onClick={startEdit}><Icon name="pencil" size={13} /></button>
             </nav>}
-          <button type="button" className={styles.toolButton} data-pin aria-pressed={pins.includes(cwd)} aria-label={pins.includes(cwd) ? t('home.remote.picker.unpinCurrent') : t('home.remote.picker.pinCurrent')} title={pins.includes(cwd) ? t('home.remote.picker.unpinCurrent') : t('home.remote.picker.pinCurrent')} disabled={!cwd} onClick={() => togglePin(cwd)}><Icon name="star" size={15} /></button>
+          <button type="button" className={styles.toolButton} data-pin aria-pressed={isPinned(cwd)} aria-label={isPinned(cwd) ? t('home.remote.picker.unpinCurrent') : t('home.remote.picker.pinCurrent')} title={isPinned(cwd) ? t('home.remote.picker.unpinCurrent') : t('home.remote.picker.pinCurrent')} disabled={!cwd} onClick={() => togglePin(cwd)}><Icon name="star" size={15} /></button>
           <button type="button" className={styles.toolButton} aria-label={t('home.remote.refreshDirectories')} title={`${t('home.remote.refreshDirectories')} (F5)`} disabled={!cwd || busy !== ''} onClick={() => void loadDirectories(true)}><Icon name="refresh" size={15} /></button>
           <Button size="sm" className={styles.newFolder} icon={<Icon name="plus" size={14} />} title={`${t('home.remote.picker.newFolder')} (${modLabel}+Shift+N)`} disabled={!cwd || busy !== '' || !receiptsReady} onClick={startCreate}>{t('home.remote.picker.newFolder')}</Button>
         </div>
@@ -577,15 +667,18 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
           <aside className={styles.places} aria-label={t('home.remote.picker.places')}>
             {target && <div className={styles.host}><span className={styles.hostGlyph}><Icon name="globe" size={15} /></span><span className={styles.hostCopy}><strong title={target.name}>{target.name}</strong><small title={hostLine}>{hostLine}</small></span></div>}
             <div className={styles.placeGroup}>
-              {places.map((item) => <button key={item.path} type="button" className={styles.place} aria-current={cwd === item.path ? 'location' : undefined} title={item.path} onClick={() => navigate(item.path)} onContextMenu={(event) => openMenuFromEvent(event, 'place', item.path)}><Icon name={item.icon} size={14} /><span>{item.label}</span></button>)}
+              {places.map((item) => <button key={item.path} type="button" className={styles.place} aria-current={sameRemotePath(cwd, item.path, pathStyle) ? 'location' : undefined} title={item.path} onClick={() => navigate(item.path)} onContextMenu={(event) => openMenuFromEvent(event, 'place', item.path)}><Icon name={item.icon} size={14} /><span>{item.label}</span></button>)}
             </div>
             {pins.length > 0 && <div className={styles.placeGroup} role="group" aria-label={t('home.remote.picker.pins')}>
               <span className={styles.groupLabel} aria-hidden="true">{t('home.remote.picker.pins')}</span>
-              {pins.map((path) => <button key={path} type="button" className={styles.place} data-pinned aria-current={cwd === path ? 'location' : undefined} title={path} onClick={() => navigate(path)} onContextMenu={(event) => openMenuFromEvent(event, 'place', path)}><Icon name="star" size={14} /><span className={styles.placeCopy}><span>{remoteBaseName(path) || '/'}</span><small>{path}</small></span></button>)}
+              {pins.map((path) => <button key={path} type="button" className={styles.place} data-pinned aria-current={sameRemotePath(cwd, path, pathStyle) ? 'location' : undefined} title={path} onClick={() => navigate(path)} onContextMenu={(event) => openMenuFromEvent(event, 'place', path)}><Icon name="star" size={14} /><span className={styles.placeCopy}><span>{displayName(path)}</span><small>{path}</small></span></button>)}
             </div>}
             {recent.length > 0 && <div className={styles.placeGroup}>
               <span className={styles.groupLabel}>{t('home.remote.picker.recent')}</span>
-              {recent.slice(0, 8).map((item) => <button key={item.id} type="button" className={styles.place} aria-current={cwd === normalizeRemotePath(item.path) ? 'location' : undefined} title={item.path} onClick={() => navigate(item.path)} onContextMenu={(event) => openMenuFromEvent(event, 'place', normalizeRemotePath(item.path))}><Icon name="clock" size={14} /><span className={styles.placeCopy}><span>{item.name}</span><small>{item.path}</small></span></button>)}
+              {recent.slice(0, 8).map((item) => {
+                const normalizedRecent = normalizeRemotePath(item.path, pathStyle);
+                return <button key={item.id} type="button" className={styles.place} aria-current={sameRemotePath(cwd, normalizedRecent, pathStyle) ? 'location' : undefined} title={item.path} onClick={() => navigate(item.path)} onContextMenu={(event) => openMenuFromEvent(event, 'place', normalizedRecent)}><Icon name="clock" size={14} /><span className={styles.placeCopy}><span>{item.name}</span><small>{item.path}</small></span></button>;
+              })}
             </div>}
           </aside>
 
@@ -603,13 +696,13 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
                 <input autoFocus aria-label={t('home.remote.picker.folderName')} placeholder={t('home.remote.picker.folderName')} value={folderName} spellCheck={false} autoComplete="off" aria-invalid={folderNameInvalid || undefined} onChange={(event) => { setFolderName(event.target.value); setMessage(''); }} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setCreating(false); } }} />
                 <Button size="sm" variant="primary" type="submit" disabled={!newFolderPath || folderNameInvalid || creationBlocked || !receiptsReady || busy !== ''} loading={busy === 'mkdir'}>{busy === 'mkdir' ? t('home.remote.creatingDirectory') : t('home.remote.createDirectory')}</Button>
                 <button type="button" className={styles.toolButton} aria-label={t('home.remote.picker.cancelCreate')} disabled={busy === 'mkdir'} onClick={() => setCreating(false)}><Icon name="close" size={14} /></button>
-                {(folderNameInvalid || creationBlocked) && <small className={styles.createHint}>{folderNameInvalid ? t('home.remote.picker.invalidName') : t('home.remote.picker.blocked')}</small>}
+                {(folderNameInvalid || creationBlocked) && <small className={styles.createHint} data-invalid-reason={folderNameValidation && !folderNameValidation.valid ? folderNameValidation.reason : undefined}>{folderNameInvalid ? t('home.remote.picker.invalidName') : t('home.remote.picker.blocked')}</small>}
               </form>}
               {loading && Array.from({ length: 6 }, (_, index) => <div key={index} className={styles.skeleton} aria-hidden="true"><span /><span style={{ width: `${38 + (index * 17) % 40}%` }} /></div>)}
               {folders.map((item, index) => <div key={item.path} id={undefined} role="option" data-index={index} data-path={item.path} data-came-from={item.path === cameFrom || undefined} aria-selected={item.path === selected} className={styles.row} title={item.path} onClick={() => setSelected(item.path === selected ? null : item.path)} onDoubleClick={() => navigate(item.path)} onContextMenu={(event) => { setSelected(item.path); openMenuFromEvent(event, 'folder', item.path); }}>
                 <span className={styles.rowGlyph} data-hidden={item.name.startsWith('.') || undefined}><Icon name="folder" size={16} /></span>
                 <span className={styles.rowName}>{item.name}</span>
-                {pins.includes(item.path) && <span className={styles.rowPin} title={t('home.remote.picker.pins')}><Icon name="star" size={12} /></span>}
+                {isPinned(item.path) && <span className={styles.rowPin} title={t('home.remote.picker.pins')}><Icon name="star" size={12} /></span>}
                 <button type="button" tabIndex={-1} className={styles.rowOpen} aria-label={t('home.remote.picker.rowMenu', { name: item.name })} title={t('home.remote.picker.rowMenu', { name: item.name })} onClick={(event) => { event.stopPropagation(); setSelected(item.path); const box = event.currentTarget.getBoundingClientRect(); openMenu('folder', item.path, box.left, box.bottom + 4, listRef.current); }} onDoubleClick={(event) => event.stopPropagation()}><svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg></button>
                 <button type="button" tabIndex={-1} className={styles.rowOpen} aria-label={t('home.remote.picker.open', { name: item.name })} onClick={(event) => { event.stopPropagation(); navigate(item.path); }}><Icon name="chevronRight" size={14} /></button>
               </div>)}

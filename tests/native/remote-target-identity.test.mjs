@@ -3,14 +3,16 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import ts from 'typescript';
 
-const transpile = name => ts.transpileModule(readFileSync(new URL(`../../src/lib/${name}.ts`, import.meta.url), 'utf8'), {
+const transpilePath = rel => ts.transpileModule(readFileSync(new URL(rel, import.meta.url), 'utf8'), {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 }).outputText;
+const transpile = name => transpilePath(`../../src/lib/${name}.ts`);
 const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 
 async function loadNative() {
   const code = transpile('native').replace(/^import .+;$/gm, line => {
-    if (line.includes("'./remoteOperations'")) return `const { RemoteOperations } = await import('${moduleUrl(transpile('remoteOperations'))}');`;
+    if (line.includes("'./remoteOperations'")) return `const { RemoteOperations, remoteCacheDomain } = await import('${moduleUrl(transpile('remoteOperations'))}');`;
+    if (line.includes("'../features/remote/remotePath'")) return `const { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } = await import('${moduleUrl(transpilePath('../../src/features/remote/remotePath.ts'))}');`;
     if (line.includes("'./secretCommands'")) return `const { prepareLocalSecretPrompt } = await import('${moduleUrl(transpile('secretCommands'))}');`;
     if (line.includes("'@tauri-apps/api/core'")) return 'const invoke = (...args) => globalThis.__targetIdentityInvoke(...args); const isTauri = () => true;';
     if (line.includes("'./onboarding'")) return 'const markOnboardingLaunched = () => {};';
@@ -186,4 +188,110 @@ test('name-only confirmed saves survive late equal-revision lists and subsequent
     assert.equal(reads, 1, 'display labels do not invalidate connection-bound warm reads');
     stop();
   } finally { delete globalThis.__targetIdentityInvoke; }
+});
+
+test('remote writes invalidate only affected resource domains instead of wiping the whole host cache', async () => {
+  const counts = {};
+  const count = name => { counts[name] = (counts[name] ?? 0) + 1; };
+  globalThis.__targetIdentityInvoke = async (name, args) => {
+    count(name);
+    if (name === 'get_remote_write_snapshot') return { '$HOME/.codex/config.toml': 'sha1' };
+    if (name === 'list_remote_directories') return { parent: args.parent, items: ['/srv/a'], truncated: false };
+    if (name === 'get_remote_tool_store') return { profiles: [], common: null, currentFiles: { tool: args.toolId } };
+    if (name === 'get_remote_resource_store') return { kind: args.kind, tool: args.toolId };
+    if (name === 'list_remote_native_history') return [{ id: 'h1' }];
+    if (name === 'list_remote_projects') return [{ id: 'p1', targetId: 'domain-host' }];
+    return null;
+  };
+  try {
+    const { native } = await loadNative();
+    const id = 'domain-host';
+    await native.listRemoteDirectories(id, '/srv');
+    await native.getRemoteToolStore(id, 'codex');
+    await native.getRemoteToolStore(id, 'claude');
+    await native.getRemoteResourceStore(id, 'codex', 'mcp');
+    await native.getRemoteResourceStore(id, 'codex', 'skills');
+    await native.listRemoteNativeHistory(id);
+
+    // Launching a remote session does not invalidate any read cache domain.
+    await native.launchCli({ toolId: 'codex', projectId: 'remote:p1' });
+    await native.listRemoteDirectories(id, '/srv');
+    await native.getRemoteToolStore(id, 'codex');
+    await native.listRemoteNativeHistory(id);
+    assert.equal(counts.list_remote_directories, 1);
+    assert.equal(counts.get_remote_tool_store, 2);
+    assert.equal(counts.list_remote_native_history, 1);
+
+    // Saving codex tool store invalidates codex store + codex mcp, leaving claude, codex skills, dirs, and history warm.
+    await native.saveRemoteToolStore(id, 'codex', { profiles: [], common: null, currentFiles: {} });
+    await native.getRemoteToolStore(id, 'codex');
+    await native.getRemoteToolStore(id, 'claude');
+    await native.getRemoteResourceStore(id, 'codex', 'mcp');
+    await native.getRemoteResourceStore(id, 'codex', 'skills');
+    await native.listRemoteDirectories(id, '/srv');
+    await native.listRemoteNativeHistory(id);
+    assert.equal(counts.get_remote_tool_store, 3, 'only codex tool store reloads');
+    assert.equal(counts.get_remote_resource_store, 3, 'only codex mcp reloads while skills stays warm');
+    assert.equal(counts.list_remote_directories, 1, 'directories remain warm');
+    assert.equal(counts.list_remote_native_history, 1, 'history remains warm');
+  } finally {
+    delete globalThis.__targetIdentityInvoke;
+  }
+});
+
+test('Windows directory listings, probe platform metadata, local agent IPC, and draft defaults work cleanly', async () => {
+  const calls = [];
+  const winTarget = {
+    id: 'win-host', name: 'Win', host: 'win.invalid', port: 22, user: 'alice',
+    authMethod: 'key', enabled: true, createdAt: 1, updatedAt: 1,
+  };
+  globalThis.__targetIdentityInvoke = async (name, args) => {
+    calls.push({ name, args });
+    if (name === 'list_local_remote_agents') {
+      return [{ version: '0.4.189', protocol: 1, target: 'x86_64-pc-windows-msvc', sha256: 'abc', sizeBytes: 1234, cachedPath: '/tmp/a', source: 'manual', verified: true }];
+    }
+    if (name === 'import_local_remote_agent') {
+      return { version: '0.4.189', protocol: 1, target: 'x86_64-unknown-linux-musl', sha256: 'def', sizeBytes: 4567, cachedPath: '/tmp/b', source: 'manual', verified: true };
+    }
+    if (name === 'test_remote_target') {
+      return { targetId: 'win-host', stage: 'ready', reachable: true, os: 'windows', pathSep: '\\', home: 'C:\\Users\\Alice', drives: ['C:\\', 'D:\\'], agentVersion: '0.4.189' };
+    }
+    if (name === 'list_remote_directories') {
+      if (args.parent === '') return { parent: '', items: ['C:\\', 'D:\\'], truncated: false };
+      if (args.parent === 'c:/Users/Alice/') return { parent: 'C:\\Users\\Alice', items: ['C:\\Users\\Alice\\Work'], truncated: false };
+      return { parent: '/wrong/path', items: [], truncated: false };
+    }
+    if (name === 'begin_configuration_draft') return { sessionId: args.request.sessionId };
+    if (name === 'get_remote_write_snapshot') return {};
+    return null;
+  };
+  try {
+    const { native, getRemoteHostPlatform, beginConfigurationDraft } = await loadNative();
+    const agents = await native.listLocalRemoteAgents();
+    assert.equal(agents.length, 1);
+    assert.equal(agents[0].target, 'x86_64-pc-windows-msvc');
+    const imported = await native.importLocalRemoteAgent('/tmp/agent.tar.gz');
+    assert.equal(imported.target, 'x86_64-unknown-linux-musl');
+
+    await native.testRemoteTarget(winTarget);
+    const platform = getRemoteHostPlatform('win-host');
+    assert.equal(platform.os, 'windows');
+    assert.equal(platform.pathStyle, 'windows');
+    assert.equal(platform.home, 'C:\\Users\\Alice');
+    assert.deepEqual(platform.drives, ['C:\\', 'D:\\']);
+
+    // Windows normalized parent and empty drive-list root are accepted; mismatched parent is still rejected.
+    const drives = await native.listRemoteDirectories('win-host', '');
+    assert.deepEqual(drives.items, ['C:\\', 'D:\\']);
+    const listed = await native.listRemoteDirectories('win-host', 'c:/Users/Alice/');
+    assert.equal(listed.parent, 'C:\\Users\\Alice');
+    await assert.rejects(native.listRemoteDirectories('win-host', '/expected'), { code: 'remote_directory_response' });
+
+    // beginConfigurationDraft respects default fresh: false unless caller opts in.
+    await beginConfigurationDraft({ toolId: 'codex', scope: 'global', projectPath: null, sessionId: 's1', subject: 'current', profile: null, remoteTargetId: 'win-host' });
+    const draftCall = calls.find(item => item.name === 'begin_configuration_draft');
+    assert.equal(draftCall.args.operation.refresh, false);
+  } finally {
+    delete globalThis.__targetIdentityInvoke;
+  }
 });
