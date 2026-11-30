@@ -4,8 +4,8 @@ import { Icon } from '../../../components/Icon';
 import type { AcpSessionSnapshot } from '../../../types/acp';
 import { AcpStep } from './AcpStep';
 import { useViewMemory } from './acpRenderCache';
-import type { ProcessActivity, TimelineSegment } from './timelineModel';
-import { insideDirectory, toolKindView, visibleControls } from './acpView';
+import type { TimelineSegment } from './timelineModel';
+import { insideDirectory, toolKindView } from './acpView';
 import styles from './acp.module.css';
 
 type ProcessSegment = Extract<TimelineSegment, { kind: 'process' }>;
@@ -13,20 +13,10 @@ type ProcessSegment = Extract<TimelineSegment, { kind: 'process' }>;
 /** A running turn shows its most recent steps; older ones fold into "N earlier steps". */
 export const PROCESS_RECENT = 8;
 
-function activityKey(activity: ProcessActivity): string {
-  switch (activity.kind) {
-    case 'waiting': return 'sessions.acpProcessWaiting';
-    case 'replying': return 'sessions.acpProcessReplying';
-    case 'thinking': return 'sessions.acpProcessThinking';
-    case 'running': return 'sessions.acpProcessRunning';
-    default: return 'sessions.acpProcessWorking';
-  }
-}
-
 /**
  * A turn's work process (R14): its thoughts, tool calls and interim text as compact
- * steps. While the turn runs the process is open, shows its most recent steps and ends
- * with a line that says what the agent is doing. Once the turn ends it folds into a
+ * steps. While the turn runs the process is open and shows its most recent steps; what
+ * the agent is doing now is said once, in the status line above the input. Once the turn ends it folds into a
  * single summary line (step counts by kind, failures, changed files), with failed
  * steps still listed under it; a stopped or disconnected turn stays open. The reader's
  * own choice to open or fold a process (and its earlier steps) is kept in the session's
@@ -77,7 +67,7 @@ export const AcpProcess = memo(function AcpProcess({
    *  stood: those steps keep their place instead of being pushed down (R18). */
   const pendingEarlier = useRef<{ id: string; top: number } | null>(null);
 
-  const { items, summary, ended, interrupted, activity } = segment;
+  const { items, summary, ended, interrupted } = segment;
   const open = choice ?? (!ended || interrupted);
   const targeted = (id: string) => id === activeFindItemId || id === locatedId;
   const running = !ended;
@@ -188,10 +178,6 @@ export const AcpProcess = memo(function AcpProcess({
             {t('sessions.acpProcessEarlier', { count: hidden })}
           </button>}
           {items.slice(hidden).map(step)}
-          {segment.tail && activity && <p className={styles.processActivity} data-acp-activity={activity.kind}>
-            <span className={styles.stepPulse} aria-hidden="true" />
-            <span className={styles.processActivityText}>{t(activityKey(activity), { title: activity.kind === 'running' ? visibleControls(activity.title) : '' })}</span>
-          </p>}
         </div>
       : failedSteps.length > 0 && <div id={bodyId} className={styles.processBody} data-acp-process-failures="">
           {failedSteps.map(step)}

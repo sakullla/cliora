@@ -766,6 +766,9 @@ test('the new-session dialog carries the version preference and the session envi
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
   const options = dialog.locator('[data-acp-session-options]');
+  // Protocol details stay out of the way until advanced settings are opened.
+  await expect(options).toHaveCount(0);
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await expect(options).toBeVisible();
   // A conversation starts v1 only, exactly like an older launch.
   await expect(options.getByRole('radio', { name: '仅 v1', exact: true })).toHaveAttribute('aria-checked', 'true');
@@ -831,6 +834,7 @@ test('a saved endpoint is a launch source and starts a conversation without a lo
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await dialog.getByLabel('连接来源', { exact: true }).selectOption('endpoint-1');
   await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
   await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('已加密');
@@ -857,6 +861,7 @@ test('the endpoint source stays usable at 720px in dark', async ({ page }) => {
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await dialog.getByLabel('连接来源', { exact: true }).selectOption('endpoint-1');
   await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
   await noHorizontalOverflow(page);

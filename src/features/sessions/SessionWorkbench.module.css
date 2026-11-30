@@ -1829,22 +1829,6 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .goneAction:hover:not(:disabled) { text-decoration: underline; }
 .goneAction:focus-visible { outline: var(--focus-ring); outline-offset: 2px; border-radius: var(--radius-xs); }
 .fieldLabel { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); line-height: 1.4; }
-.modeCards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2_5); }
-.modeCard { display: flex; align-items: flex-start; gap: var(--space-2_5); min-width: 0; min-height: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); color: var(--text); text-align: left; white-space: normal; box-shadow: none; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
-.modeCard:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface); box-shadow: var(--shadow-xs); }
-.modeCard[aria-checked='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); box-shadow: 0 0 0 1px var(--accent), 0 6px 16px -10px var(--accent-ring); }
-.modeCard:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-.modeCard:disabled { opacity: .55; }
-.modeCardGlyph { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-3); }
-.modeCard[aria-checked='true'] .modeCardGlyph { background: var(--accent); color: var(--on-accent); }
-.modeCard:nth-child(2)[aria-checked='true'] { border-color: var(--warning); background: color-mix(in srgb, var(--warning-soft) 70%, var(--surface)); box-shadow: 0 0 0 1px var(--warning); }
-.modeCard:nth-child(2)[aria-checked='true'] .modeCardGlyph { background: var(--warning); color: var(--surface); }
-.modeCard:nth-child(2)[aria-checked='true'] .modeCardCheck { color: var(--warning); }
-.modeCardCopy { display: grid; flex: 1 1 auto; gap: var(--space-0_5); min-width: 0; }
-.modeCardCopy strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); }
-.modeCardCopy small { color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; }
-.modeCardCheck { display: inline-flex; flex: none; color: var(--accent); opacity: 0; }
-.modeCard[aria-checked='true'] .modeCardCheck { opacity: 1; }
 .checkboxRow { display: inline-flex; align-items: center; gap: var(--space-2); min-height: var(--row-h-compact); color: var(--text-2); font-size: var(--fs-control); cursor: pointer; }
 /* The first prompt is prose, so it reads in the UI face rather than the terminal face. */
 .dialogTextarea { width: 100%; min-height: 82px; font-family: var(--font-sans); font-size: var(--fs-body); line-height: 1.6; resize: vertical; }
@@ -2000,7 +1984,6 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 
 .root[data-narrow] .empty { padding: var(--space-6) var(--space-5) var(--space-8); }
 .root[data-narrow] .recentsGrid { grid-template-columns: minmax(0, 1fr); }
-.root[data-narrow] .modeCards { grid-template-columns: 1fr; }
 
 .root[data-tight] .stageBar { gap: var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-2_5); }
 .root[data-tight] .stageLead { gap: var(--space-2); }
@@ -2199,12 +2182,59 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .markBadge { display: inline-flex; flex: none; align-items: center; color: var(--accent); }
 
 /* Advanced launch options fold away; the values inside them stay in the dialog's state. */
-.advancedRow { display: flex; }
-.advancedToggle { display: flex; flex: 1 1 auto; align-items: center; justify-content: flex-start; gap: var(--space-1_5); min-width: 0; min-height: 28px; height: auto; padding: var(--space-1) 0; border: 0; border-radius: var(--radius-sm); background: none; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-semibold); text-align: left; box-shadow: none; }
-.advancedToggle:hover:not(:disabled) { background: none; color: var(--accent); box-shadow: none; }
+.advancedRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; }
+.advancedToggle { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 30px; height: 30px; padding: 0 var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); text-align: left; box-shadow: none; transition: border-color var(--fast) var(--ease), color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+.advancedToggle:hover:not(:disabled) { border-color: var(--line-strong); background: var(--surface-2); color: var(--text); box-shadow: none; }
+.advancedToggle[aria-expanded='true'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .advancedToggle:focus:not(:focus-visible) { outline: none; box-shadow: none; }
-.advancedToggle small { overflow: hidden; color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
-.advancedPanel { display: grid; gap: var(--space-2); }
+.advancedToggle:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.advancedToggle > :global(svg) { flex: none; }
+.advancedToggle small { min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
+.advancedToggle[aria-expanded='true'] small { color: color-mix(in srgb, var(--accent) 70%, var(--text-3)); }
+.advancedChevron { transition: transform var(--fast) var(--ease); }
+.advancedToggle[aria-expanded='true'] .advancedChevron { transform: rotate(180deg); }
+.advancedPanel { display: grid; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); animation: wtReveal var(--fast) var(--ease); }
+.advancedSection { --advanced-label: 96px; display: grid; gap: var(--space-1_5); min-width: 0; }
+.advancedSection + .advancedSection { padding-top: var(--space-3); border-top: 1px solid var(--line); }
+.advancedHeading { margin: 0; color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .04em; text-transform: uppercase; }
+.advancedSection > .basePanel { margin-top: 0; background: var(--surface); }
+.advancedSection .baseRow { grid-template-columns: var(--advanced-label) minmax(0, 1fr) auto; }
+.advancedSection .baseRow > .baseEdit { grid-column: 2; }
+.advancedSection .baseRow > .baseEdit:last-child { grid-column: 2 / -1; }
+.advancedSection .baseRow > .placeSwitch,
+.advancedSection .baseRow > button:nth-child(2) { justify-self: start; }
+.advancedSection > .baseHint:not([data-endpoint-source-hint]) { padding-left: calc(var(--advanced-label) + var(--space-2)); }
+.advancedSection > .baseRow + .baseHint { margin-top: calc(var(--space-1) * -1); }
+.advancedSection .baseCandidates { padding-left: calc(var(--advanced-label) + var(--space-2)) !important; }
+.advancedSection > select { width: 100%; }
+.advancedSection .basePanel[data-acp-server] { gap: var(--space-1_5); padding: var(--space-2) var(--space-3); }
+.advancedSection .basePanel[data-acp-server] > * + * { border-top: 0; }
+/* One quiet strip for where the launch runs and how much it may do. */
+.optionStrip { display: grid; gap: var(--space-1_5); min-width: 0; }
+.optionBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); min-width: 0; }
+.optionGroup { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
+.optionLabel { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
+.optionGroup .placeOption[data-mode='yolo'][aria-checked='true'] { background: color-mix(in srgb, var(--warning-soft) 80%, var(--surface)); color: var(--text); box-shadow: var(--shadow-xs), inset 0 0 0 1px color-mix(in srgb, var(--warning) 45%, transparent); }
+.optionGroup .placeOption[data-mode='yolo'][aria-checked='true'] > :global(svg) { color: var(--warning); }
+.optionGroup .placeOption:disabled { opacity: .5; }
+/* A usable conversation: a small note next to the settings toggle. */
+.acpChip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; margin-left: auto; color: var(--text-3); font-size: var(--fs-micro); white-space: nowrap; }
+.acpChip > :global(svg) { flex: none; color: var(--accent); }
+.acpChipText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.acpChipBadge { flex: none; padding: 1px var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--line); color: var(--text-2); font-size: 10px; font-weight: var(--fw-semibold); }
+.acpChipBadge[data-tone='warning'] { background: var(--warning-soft); box-shadow: none; color: var(--warning); }
+/* A conversation that cannot open blocks the launch, so it reads as an alert. */
+.acpNotice { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-2_5); padding: var(--space-2_5) var(--space-3); border: 1px solid var(--warning-line, var(--line)); border-radius: var(--radius-lg); background: var(--warning-soft); color: var(--warning); }
+.acpNotice > :global(svg) { flex: none; align-self: flex-start; margin-top: var(--space-0_5); }
+.acpNoticeCopy { display: grid; flex: 1 1 260px; gap: var(--space-0_5); min-width: 0; color: var(--text); }
+.acpNoticeCopy > strong { font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.acpNoticeCopy > small { color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; }
+/* An endpoint stands in for the CLI and the folder. */
+.endpointBanner { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2_5) var(--space-3); border: 1px solid var(--accent-line); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--accent-soft) 60%, var(--surface)); }
+.endpointGlyph { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: var(--radius); background: var(--accent); color: var(--on-accent); }
+.endpointCopy { display: grid; flex: 1 1 220px; gap: 1px; min-width: 0; }
+.endpointCopy > strong { overflow: hidden; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.endpointCopy > small { overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .advancedPanel[hidden] { display: none; }
 /* The base a worktree launch will use stays visible while its details are folded. */
 .baseSummary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; padding: var(--space-1_5) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-3); font-size: var(--fs-caption); }

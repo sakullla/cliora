@@ -27,6 +27,7 @@ import { AcpSessionContext } from './acp/acpImageCache';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { pendingItems, pendingRequest } from './acp/acpView';
+import type { ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
 import styles from './AcpConversation.module.css';
@@ -275,6 +276,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const timelineRef = useRef<AcpTimelineHandle | null>(null);
   const composerRef = useRef<AcpComposerHandle | null>(null);
   const locateIndex = useRef(0);
+  const [activity, setActivity] = useState<ProcessActivity | null>(null);
   const live = acpIsLive(snapshot);
   const login = acpNeedsLogin(snapshot);
   // Waiting for an answer is still inside the turn: the main button stops it.
@@ -414,6 +416,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       {(snapshot.plans ?? []).length === 0 && <AcpPlan entries={snapshot.plan} />}
       <AcpTimeline
         ref={timelineRef}
+        onActivity={setActivity}
         snapshot={snapshot}
         toolName={toolName}
         active={active}
@@ -451,7 +454,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       {/* What the turn is doing and what waits for the person share one row above the
           input, so the bottom of the pane never stacks two status bars. */}
       <div className={acpStyles.statusDock} data-acp-dock="">
-        <AcpRunStatus snapshot={snapshot} toolName={toolName} />
+        <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} />
         <AcpPendingBar count={waiting.length} onLocate={locatePending} />
       </div>
       {error && <p className={styles.acpError} role="alert">{error}</p>}

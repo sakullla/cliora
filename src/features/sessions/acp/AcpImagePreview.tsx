@@ -113,6 +113,8 @@ export function AcpUserImages({ messageId, count, media = [], names = [] }: {
   const { t } = useTranslation();
   const images = useAcpImages(messageId);
   const [open, setOpen] = useState<number | null>(null);
+  // A local copy that will not render falls back to the host's record and its reason.
+  const [broken, setBroken] = useState<ReadonlySet<string>>(() => new Set());
   const records = media.filter((record) => record.kind === 'image' && record.messageId === messageId);
   const total = Math.max(count, records.length);
   if (total <= 0) return null;
@@ -121,14 +123,15 @@ export function AcpUserImages({ messageId, count, media = [], names = [] }: {
   return <>
     <ul className={styles.imageGrid} aria-label={t('sessions.acpImages')} data-acp-images="">
       {Array.from({ length: total }, (_, index) => {
-        const image = images[index];
+        const cached = images[index];
+        const image = cached && !broken.has(cached.url) ? cached : undefined;
         const record = records[index];
         return <li key={index} className={styles.imageCell}>
           {image
             ? <button type="button" className={styles.imageThumb} data-acp-image-thumb="" title={label(image)} aria-label={t('sessions.acpImageOpen', { name: label(image) })} onClick={() => setOpen(index)}>
-                <img src={image.url} alt={label(image)} />
+                <img src={image.url} alt={label(image)} onError={() => setBroken((current) => new Set(current).add(image.url))} />
               </button>
-            : <AcpMediaThumb mediaId={record?.id ?? null} record={record ?? null} name={names[index] ?? null} />}
+            : <AcpMediaThumb mediaId={record?.id ?? null} record={record ?? null} name={names[index] ?? cached?.name ?? null} />}
         </li>;
       })}
     </ul>

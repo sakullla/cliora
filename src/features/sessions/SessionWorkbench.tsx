@@ -5027,7 +5027,26 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         })}
       </div>
     </GuideDialog>
-    {newDialogOpen && <GuideDialog open title={t('sessions.newSessionDialogTitle')} hint={t('sessions.newSessionDialogHint')} wide onClose={() => setNewDialogOpen(false)}>
+    {newDialogOpen && (() => {
+      // The dialog asks only what every launch needs: a CLI, a folder and, optionally, a
+      // task. Where it runs and how much it may do sit on one strip below the task. Every
+      // protocol detail (endpoint source, ACP version, extra directories, system prompt,
+      // MCP servers) and the worktree details fold into one "advanced settings" section.
+      const conversation = !endpointId && savedInteraction === 'acp';
+      const showPlace = !endpointId && !activeRemoteTarget && !resumeLatest;
+      const worktreeOptions = showPlace && dialogPlace === 'worktree' && !!dialogPrepareDirectory();
+      const resumeOption = !endpointId && !!selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget;
+      const acpOptions = conversation && launchAcp.usable;
+      const endpointOption = endpointRows.length > 0 || !!endpointId;
+      const advancedSections = [
+        worktreeOptions ? t('sessions.advancedSectionWorktree') : null,
+        resumeOption ? t('sessions.advancedSectionResume') : null,
+        acpOptions ? t('sessions.advancedSectionAcp') : null,
+        endpointOption ? t('sessions.advancedSectionEndpoint') : null,
+      ].filter((item): item is string => !!item);
+      const activeEndpoint = endpointId ? endpointRows.find((item) => item.id === endpointId) ?? null : null;
+      const toolLabel = selectedLaunchTool?.name ?? '';
+      return <GuideDialog open title={t('sessions.newSessionDialogTitle')} hint={t('sessions.newSessionDialogHint')} wide onClose={() => setNewDialogOpen(false)}>
       {/* Mod+Enter starts the session from any field, not only the task text: the dialog's
           defaults are usually right, so the fastest path is open, check, start. */}
       <div className={styles.dialogForm} onKeyDown={(event) => {
@@ -5035,21 +5054,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         event.preventDefault();
         if (!event.repeat && !launchingNew && (endpointId || (effectiveLaunchToolId && !workspaceUnavailable && !acpUnavailable))) void launchFromDialog();
       }}>
-        {dialogError && <div className={styles.banner} role="alert"><div className={styles.bannerCopy}><p>{dialogError}</p></div></div>}
-        {dialogError && savedInteraction === 'acp' && <div className={styles.dialogField}><Button size="sm" variant="secondary" disabled={launchingNew} onClick={() => void launchFromDialog('terminal')} icon={<Icon name="terminal" size={13} />}>{t('sessions.acpFallbackTerminal')}</Button></div>}
-        <div className={styles.dialogField} data-endpoint-source="">
-          <span className={styles.fieldLabel}>{t('sessions.acpSourceLabel')}</span>
-          <select aria-label={t('sessions.acpSourceLabel')} value={endpointId} onChange={(event) => { setEndpointId(event.target.value); setDialogError(''); }}>
-            <option value="">{t('sessions.acpSourceLocal')}</option>
-            {endpointRows.map((endpoint) => <option key={endpoint.id} value={endpoint.id}>{endpoint.name} · {endpoint.kind === 'websocket' ? 'WS' : 'HTTP'} · {endpoint.host}</option>)}
-          </select>
-          <span className={styles.baseHint} data-endpoint-source-hint="">{endpointId
-            ? (() => {
-                const endpoint = endpointRows.find((item) => item.id === endpointId);
-                return endpoint ? `${endpoint.kind === 'websocket' ? t('sessions.acpTransportKind_websocket') : t('sessions.acpTransportKind_http')} · ${endpoint.host} · ${t(endpoint.secure ? 'settings.acpEndpoints.secure' : 'settings.acpEndpoints.loopbackOnly')}` : t('sessions.acpEndpointLaunchFailed');
-              })()
-            : t('sessions.acpSourceHint')}</span>
-        </div>
+        {dialogError && <div className={styles.banner} role="alert"><div className={styles.bannerCopy}><p>{dialogError}</p></div>{conversation && <div className={styles.bannerActions}><Button size="sm" variant="secondary" disabled={launchingNew} onClick={() => void launchFromDialog('terminal')} icon={<Icon name="terminal" size={13} />}>{t('sessions.acpFallbackTerminal')}</Button></div>}</div>}
+        {/* An endpoint replaces the local CLI and folder; say so where those would be. */}
+        {endpointId && <div className={styles.endpointBanner} role="status" data-endpoint-active="">
+          <span className={styles.endpointGlyph} aria-hidden="true"><Icon name="plug" size={16} /></span>
+          <span className={styles.endpointCopy}>
+            <strong>{t('sessions.acpEndpointActive', { name: activeEndpoint?.name ?? endpointId })}</strong>
+            {activeEndpoint && <small>{activeEndpoint.kind === 'websocket' ? t('sessions.acpTransportKind_websocket') : t('sessions.acpTransportKind_http')} · {activeEndpoint.host}</small>}
+          </span>
+          <Button size="sm" variant="ghost" onClick={() => { setEndpointId(''); setDialogError(''); }}>{t('sessions.acpEndpointBack')}</Button>
+        </div>}
         {!endpointId && <div className={styles.dialogPrimaryGrid}>
           <div className={styles.dialogField}><span className={styles.fieldLabel}>{t('sessions.pickToolLabel')}</span><FilterSelect label={t('sessions.pickToolLabel')} value={effectiveLaunchToolId} options={cliSelectOptions} placeholder={t('home.launcher.pickTool')} searchLabel={t('sessions.searchCliTool')} onChange={pickLaunchTool} />
             {/* One click for the CLIs used most; the list above still reaches every tool. */}
@@ -5091,18 +5105,32 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           <textarea rows={2} autoFocus className={styles.dialogTextarea} value={initialPrompt} placeholder={t('sessions.newSessionTaskPlaceholder')} aria-label={t('sessions.initialPromptLabel')} onChange={(event) => setInitialPrompt(event.target.value)} />
           <PromptPicker active={active && newDialogOpen} className={styles.dialogPrompts} labelClassName={styles.dialogPromptLabel} context={dialogPromptContext} sourceKey={`new:${workspaceValue}:${activeTargetId}`} workspaces={businessWorkspaces} onPick={(prompt) => setInitialPrompt(previous => previous ? `${previous}\n${prompt.body}` : prompt.body)} />
         </div>
-        {/* Where this launch runs belongs to the summary; only its details fold away. */}
-        {!endpointId && !activeRemoteTarget && !resumeLatest && <div className={styles.dialogField} data-place-field="">
-          <div className={styles.placeRow}>
-            <span className={styles.fieldLabel}>{t('sessions.worktreePlace')}</span>
-            <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.worktreePlace')}>
-              <button type="button" role="radio" aria-checked={dialogPlace === 'direct'} className={styles.placeOption} title={t('sessions.worktreePlaceDirectDesc')} onClick={() => chooseDialogPlace('direct')}><Icon name="folder" size={14} /><span>{t('sessions.worktreePlaceDirect')}</span><span className="sr-only">{t('sessions.worktreePlaceDirectDesc')}</span></button>
-              <button type="button" role="radio" aria-checked={dialogPlace === 'worktree'} className={styles.placeOption} title={t('sessions.worktreePlaceNewDesc')} onClick={() => chooseDialogPlace('worktree')}><Icon name="gitWorktree" size={14} /><span>{t('sessions.worktreePlaceNew')}</span><span className="sr-only">{t('sessions.worktreePlaceNewDesc')}</span></button>
+        {/* One strip: where it runs and how much it may do. Details fold below. */}
+        {!endpointId && <div className={styles.optionStrip} data-place-field={showPlace ? '' : undefined}>
+          <div className={styles.optionBar}>
+            {showPlace && <div className={styles.optionGroup}>
+              <span className={styles.optionLabel} aria-hidden="true">{t('sessions.worktreePlace')}</span>
+              <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.worktreePlace')}>
+                <button type="button" role="radio" aria-checked={dialogPlace === 'direct'} className={styles.placeOption} title={t('sessions.worktreePlaceDirectDesc')} onClick={() => chooseDialogPlace('direct')}><Icon name="folder" size={14} /><span>{t('sessions.worktreePlaceDirect')}</span><span className="sr-only">{t('sessions.worktreePlaceDirectDesc')}</span></button>
+                <button type="button" role="radio" aria-checked={dialogPlace === 'worktree'} className={styles.placeOption} title={t('sessions.worktreePlaceNewDesc')} onClick={() => chooseDialogPlace('worktree')}><Icon name="gitWorktree" size={14} /><span>{t('sessions.worktreePlaceNew')}</span><span className="sr-only">{t('sessions.worktreePlaceNewDesc')}</span></button>
+              </div>
+            </div>}
+            <div className={styles.optionGroup}>
+              <span className={styles.optionLabel} aria-hidden="true">{t('sessions.launchModeLabel')}</span>
+              <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.launchModeLabel')}>
+                <button type="button" role="radio" aria-checked={launchMode === 'normal'} data-mode="normal" className={styles.placeOption} title={t('sessions.modeNormalDesc')} onClick={() => { launchModeTouched.current = true; setLaunchMode('normal'); }}><Icon name="shield" size={14} /><span>{t('sessions.modeNormal')}</span><span className="sr-only">{t('sessions.modeNormalDesc')}</span></button>
+                {(() => {
+                  const yolo = dialogYolo;
+                  const unavailable = yolo.reason === 'acp' ? t('sessions.yoloUnsupportedAcp') : t('sessions.yoloUnsupported');
+                  const description = !yolo.available ? unavailable : conversation ? t('sessions.modeYoloAcpDesc') : t('sessions.modeYoloDesc');
+                  return <button type="button" role="radio" aria-checked={launchMode === 'yolo'} disabled={!yolo.available} title={description} data-mode="yolo" data-yolo-route={conversation ? 'acp' : 'terminal'} className={styles.placeOption} onClick={() => { launchModeTouched.current = true; setLaunchMode('yolo'); }}><Icon name="sparkle" size={14} /><span>{t('sessions.modeYolo')}</span><span className="sr-only">{description}</span></button>;
+                })()}
+              </div>
             </div>
           </div>
-          {dialogPlace === 'worktree' && !dialogPrepareDirectory() && <p className={styles.baseNotice} role="status"><Icon name="info" size={14} /><span>{t('sessions.worktreeNeedsFolder')}</span></p>}
+          {showPlace && dialogPlace === 'worktree' && !dialogPrepareDirectory() && <p className={styles.baseNotice} role="status"><Icon name="info" size={14} /><span>{t('sessions.worktreeNeedsFolder')}</span></p>}
           {/* Folding never hides what a launch depends on: the base and its error stay here. */}
-          {dialogPlace === 'worktree' && !advancedOpen && !!dialogPrepareDirectory() && <div className={styles.baseSummary} data-busy={baseBusy || undefined} role="status">
+          {worktreeOptions && !advancedOpen && <div className={styles.baseSummary} data-busy={baseBusy || undefined} role="status">
             <span className={styles.baseLabel}>{t('sessions.worktreeBase')}</span>
             <code className={styles.baseRef} data-loading={baseBusy && !basePreview ? '' : undefined} title={basePreview?.reference ?? undefined}>{baseBusy && !basePreview ? t('sessions.worktreeBaseLoading') : basePreview?.available ? basePreview.reference ?? '' : '—'}</code>
             {basePreview?.available && basePreview.shortCommit && <code className={styles.baseOid} title={basePreview.commit ?? undefined}>{t('sessions.worktreeBaseOid', { short: basePreview.shortCommit })}</code>}
@@ -5111,169 +5139,172 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             {baseStale && <span className={styles.baseHint} role="status">{t('sessions.worktreeBaseStale')}</span>}
           </div>}
         </div>}
-        {!endpointId && savedInteraction === 'acp' && <div className={styles.baseSummary} role={launchAcp.usable ? 'status' : 'alert'} data-acp-launch="" data-acp-state={launchAcp.state}>
-          <span className={styles.baseLabel}>{t('sessions.launchInteractionLabel')}</span>
-          <strong>{launchAcp.usable
-            ? t('sessions.launchInteractionAcp', { tool: selectedLaunchTool?.name ?? '' })
-            : t('sessions.launchInteractionAcpUnavailable', { tool: selectedLaunchTool?.name ?? '' })}</strong>
-          {/* The reason comes from the adapter's own declaration; a tool that publishes no
-              entry still gets a sentence instead of an unexplained disabled button. */}
-          <span className={styles.baseHint} data-acp-reason="">{launchAcp.usable
-            ? t('sessions.launchInteractionAcpPlace', { place: workspaceValueLabel(workspaceValue) })
-            : launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: selectedLaunchTool?.name ?? '' })}</span>
-          {launchAcp.state === 'unverified' && <span className={styles.baseHint} data-acp-unverified="">{t('sessions.launchInteractionAcpUnverified')}</span>}
-          {launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer && <span className={styles.baseHint} data-acp-dependency="">{t('sessions.launchInteractionAcpDependency', { name: launchAcp.capability.entry.dependency.name, hint: launchAcp.capability.entry.dependency.installHint })}</span>}
-          {!launchAcp.usable && <span className={styles.workspaceMissingActions}>
-            <Button size="sm" variant="secondary" disabled={launchingNew} onClick={() => void launchFromDialog('terminal')} icon={<Icon name="terminal" size={13} />}>{t('sessions.launchInteractionAcpTerminal')}</Button>
+        {/* A conversation this tool cannot open is the one ACP fact that blocks the launch:
+            it keeps its reason and the terminal next to it. */}
+        {conversation && !launchAcp.usable && <div className={styles.acpNotice} role="alert" data-acp-launch="" data-acp-state={launchAcp.state}>
+          <Icon name="alert" size={14} />
+          <span className={styles.acpNoticeCopy}>
+            <strong>{t('sessions.launchInteractionAcpUnavailable', { tool: toolLabel })}</strong>
+            <small data-acp-reason="">{launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: toolLabel })}</small>
+          </span>
+          <Button size="sm" variant="secondary" disabled={launchingNew} onClick={() => void launchFromDialog('terminal')} icon={<Icon name="terminal" size={13} />}>{t('sessions.launchInteractionAcpTerminal')}</Button>
+        </div>}
+        {(advancedSections.length > 0 || (conversation && launchAcp.usable)) && <div className={styles.advancedRow}>
+          {advancedSections.length > 0 && <button type="button" className={styles.advancedToggle} aria-expanded={advancedOpen} aria-controls="new-session-advanced" onClick={() => setAdvancedOpen((value) => !value)}>
+            <Icon name="sliders" size={13} />
+            <span>{t('sessions.newSessionAdvanced')}</span>
+            <small>{advancedSections.join(' · ')}</small>
+            <Icon name="chevronDown" size={12} className={styles.advancedChevron} />
+          </button>}
+          {/* A usable conversation is a quiet note, not a form: what will start, and
+              whether the entry has been seen to work. */}
+          {conversation && launchAcp.usable && <span className={styles.acpChip} role="status" data-acp-launch="" data-acp-state={launchAcp.state} title={t('sessions.launchInteractionAcpPlace', { place: workspaceValueLabel(workspaceValue) })}>
+            <Icon name="command" size={12} />
+            <span className={styles.acpChipText}>{t('sessions.launchInteractionAcp', { tool: toolLabel })}</span>
+            <span className="sr-only" data-acp-reason="">{t('sessions.launchInteractionAcpPlace', { place: workspaceValueLabel(workspaceValue) })}</span>
+            {launchAcp.state === 'unverified' && <span className={styles.acpChipBadge} data-acp-unverified="" title={t('sessions.launchInteractionAcpUnverified')}>{t('sessions.acpUnverifiedBadge')}<span className="sr-only">{t('sessions.launchInteractionAcpUnverified')}</span></span>}
+            {launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer && <span className={styles.acpChipBadge} data-tone="warning" data-acp-dependency="" title={t('sessions.launchInteractionAcpDependency', { name: launchAcp.capability.entry.dependency.name, hint: launchAcp.capability.entry.dependency.installHint })}>{launchAcp.capability.entry.dependency.name}<span className="sr-only">{t('sessions.launchInteractionAcpDependency', { name: launchAcp.capability.entry.dependency.name, hint: launchAcp.capability.entry.dependency.installHint })}</span></span>}
           </span>}
         </div>}
-        {/* The conversation's version and environment. Both stay out of a
-            terminal launch; the host refuses them there by field. A tool that
-            can hold no conversation shows only its reason above. */}
-        {!endpointId && savedInteraction === 'acp' && launchAcp.usable && <div className={styles.dialogField} data-acp-session-options="">
-          <span className={styles.fieldLabel}>{t('sessions.acpProtocolLabel')}</span>
-          <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.acpProtocolLabel')}>
-            <button type="button" role="radio" aria-checked={acpProtocol === 'v1'} data-acp-protocol="v1" className={styles.placeOption} onClick={() => setAcpProtocol('v1')}><span>{t('sessions.acpProtocolV1')}</span></button>
-            <button type="button" role="radio" aria-checked={acpProtocol === 'auto'} data-acp-protocol="auto" className={styles.placeOption} onClick={() => setAcpProtocol('auto')}><span>{t('sessions.acpProtocolAuto')}</span></button>
-          </div>
-          <span className={styles.baseHint} data-acp-protocol-hint="">{acpProtocol === 'auto' ? t('sessions.acpProtocolAutoHint') : t('sessions.acpProtocolV1Hint')}</span>
-          <div className={styles.baseRow}>
-            <label className={styles.baseLabel} htmlFor="acp-additional-directory">{t('sessions.acpAdditionalDirs')}</label>
-            <span className={styles.baseEdit}>
-              <input id="acp-additional-directory" value={acpDirectoryDraft} placeholder={t('sessions.acpAdditionalDirPlaceholder')} spellCheck={false} autoComplete="off" onChange={(event) => setAcpDirectoryDraft(event.target.value)} onKeyDown={(event) => {
-                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                addAcpDirectory(acpDirectoryDraft);
-              }} />
-            </span>
-            <Button size="sm" variant="secondary" disabled={!acpDirectoryDraft.trim()} onClick={() => addAcpDirectory(acpDirectoryDraft)}>{t('sessions.acpAdditionalDirAdd')}</Button>
-          </div>
-          {acpDirectories.length > 0 && <div className={styles.baseCandidates} role="group" aria-label={t('sessions.acpAdditionalDirs')}>
-            {acpDirectories.map((directory) => <button key={directory} type="button" className={styles.baseCandidate} aria-label={t('sessions.acpRemoveEntry', { name: directory })} title={t('sessions.acpRemoveEntry', { name: directory })} onClick={() => setAcpDirectories((current) => current.filter((item) => item !== directory))}>
-              <span>{directory}</span><Icon name="close" size={11} />
-            </button>)}
-          </div>}
-          <div className={styles.baseRow}>
-            <label className={styles.baseLabel} htmlFor="acp-system-prompt">{t('sessions.acpSystemPrompt')}</label>
-            <span className={styles.baseEdit}>
-              <textarea id="acp-system-prompt" rows={2} className={styles.dialogTextarea} value={acpPrompt} placeholder={t('sessions.acpSystemPromptPlaceholder')} onChange={(event) => setAcpPrompt(event.target.value)} />
-            </span>
-          </div>
-          <div className={styles.baseRow}>
-            <label className={styles.baseLabel} htmlFor="acp-system-prompt-mode">{t('sessions.acpSystemPromptMode')}</label>
-            <select id="acp-system-prompt-mode" value={acpPromptMode} onChange={(event) => setAcpPromptMode(event.target.value === 'override' ? 'override' : 'append')}>
-              <option value="append">{t('sessions.acpSystemPromptAppend')}</option>
-              <option value="override">{t('sessions.acpSystemPromptOverride')}</option>
-            </select>
-          </div>
-          <span className={styles.baseHint}>{t('sessions.acpSystemPromptHint')}</span>
-          <div className={styles.baseRow}>
-            <span className={styles.baseLabel}>{t('sessions.acpMcpServers')}</span>
-            <Button size="sm" variant="secondary" onClick={() => setAcpServers((current) => [...current, { name: '', transport: 'stdio', command: '', args: '', url: '' }])}>{t('sessions.acpMcpAdd')}</Button>
-          </div>
-          <span className={styles.baseHint} data-acp-mcp-credentials="">{t('sessions.acpMcpCredentialsHint')}</span>
-          {acpServers.map((server, index) => <div key={index} className={styles.basePanel} data-acp-server={index}>
+        {/* Advanced settings fold away; every edited value stays in the dialog's own state. */}
+        {advancedOpen && advancedSections.length > 0 && <div id="new-session-advanced" className={styles.advancedPanel}>
+          {(worktreeOptions || resumeOption) && <section className={styles.advancedSection} aria-label={t('sessions.advancedSectionWorktree')}>
+            <h3 className={styles.advancedHeading}>{worktreeOptions ? t('sessions.advancedSectionWorktree') : t('sessions.advancedSectionResume')}</h3>
+            {!activeRemoteTarget && !resumeLatest && dialogPlace === 'worktree' && (() => {
+              const repoDirectory = dialogPrepareDirectory();
+              if (!repoDirectory) return null;
+              const baseLoading = baseBusy && !basePreview;
+              const branchExplicit = !!branchDraft.trim();
+              const branchShown = branchDraft.trim() || basePreview?.proposedBranch || t('sessions.worktreeBranchUnknown');
+              const setupCommand = prepareTarget && sameDirectory(prepareTarget, repoDirectory) ? prepareCommand : '';
+              const setupLoading = prepareSavedCommand === null && !prepareError;
+              return <div className={styles.basePanel} data-busy={baseBusy || undefined}>
+                <div className={styles.baseRow}>
+                  <span className={styles.baseLabel}>{t('sessions.worktreeBase')}</span>
+                  {baseEditing ? <span className={styles.baseEdit}>
+                    <input autoFocus value={baseRef} placeholder={t('sessions.worktreeRefPlaceholder')} aria-label={t('sessions.worktreeRef')} spellCheck={false} autoComplete="off" onChange={(event) => setBaseRef(event.target.value)} onBlur={applyBaseRef} onKeyDown={(event) => {
+                      if (event.key === 'Enter') { event.preventDefault(); applyBaseRef(); }
+                      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setBaseEditing(false); }
+                    }} />
+                  </span> : <span className={styles.baseValue}>
+                    <code className={styles.baseRef} data-loading={baseLoading ? '' : undefined} title={basePreview?.reference ?? undefined}>{baseLoading ? t('sessions.worktreeBaseLoading') : basePreview?.available ? basePreview.reference ?? '' : '—'}</code>
+                    {basePreview?.available && basePreview.shortCommit && <code className={styles.baseOid} title={basePreview.commit ?? undefined}>{t('sessions.worktreeBaseOid', { short: basePreview.shortCommit })}</code>}
+                  </span>}
+                  {!baseEditing && <span className={styles.baseAside}>
+                    {basePreview?.available && basePreview.remote && <IconButton size="sm" disabled={baseBusy} icon={<Icon name="refresh" size={13} className={baseBusy ? styles.spinning : undefined} />} aria-label={baseBusy ? t('sessions.worktreeBaseUpdating') : t('sessions.worktreeBaseUpdate')} title={t('sessions.worktreeBaseUpdateHint')} onClick={() => void updateBase()} />}
+                    <IconButton size="sm" icon={<Icon name="pencil" size={13} />} aria-label={t('sessions.worktreeBaseEdit')} title={t('sessions.worktreeBaseEdit')} onClick={editBase} />
+                  </span>}
+                </div>
+                {basePreview?.degraded && <p className={styles.baseHint}>{basePreview.degraded}</p>}
+                {baseStale && <p className={styles.baseHint} role="status">{t('sessions.worktreeBaseStale')}</p>}
+                {baseError && <div className={styles.baseError} role="alert"><span>{baseError}</span><span className={styles.baseActions}><Button size="sm" disabled={baseBusy} onClick={() => void updateBase()}>{t('sessions.worktreeBaseRetry')}</Button>{basePreview && <Button size="sm" onClick={() => { setBaseError(''); setBaseStale(true); }}>{t('sessions.worktreeBaseUseCache')}</Button>}</span></div>}
+                {!!basePreview?.candidates.length && <div className={styles.baseCandidates} role="group" aria-label={t('sessions.worktreeBaseCandidates')}>{basePreview.candidates.map((candidate) => <button key={candidate} type="button" className={styles.baseCandidate} aria-pressed={baseChoice?.kind === 'reference' && baseChoice.reference === candidate} onClick={() => { setBaseRef(candidate); setBaseEditing(false); setBaseChoice({ kind: 'reference', reference: candidate }); setBaseError(''); }}>{candidate}</button>)}</div>}
+                {/* Branch: what Git will receive. It follows the task text until a name is typed. */}
+                <div className={styles.baseRow}>
+                  <span className={styles.baseLabel}>{t('sessions.worktreeBranchLabel')}</span>
+                  {branchEditing ? <span className={styles.baseEdit}>
+                    <input autoFocus value={branchDraft} placeholder={basePreview?.proposedBranch || t('sessions.worktreeBranchPlaceholder')} aria-label={t('sessions.worktreeBranch')} spellCheck={false} autoComplete="off" onChange={(event) => setBranchDraft(event.target.value)} onBlur={finishBranchEdit} onKeyDown={(event) => {
+                      if (event.key === 'Enter') { event.preventDefault(); finishBranchEdit(); }
+                      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setBranchEditing(false); }
+                    }} />
+                  </span> : <span className={styles.baseValue}>
+                    <code className={styles.baseBranch} data-source={branchExplicit ? 'explicit' : 'proposed'} title={branchExplicit ? t('sessions.worktreeBranchExplicitHint') : t('sessions.worktreeBranchProposedHint')}>{branchShown}</code>
+                    <small className={styles.baseSource}>{branchExplicit ? t('sessions.worktreeBranchSourceExplicit') : dialogTaskLine ? t('sessions.worktreeBranchSourceTask') : t('sessions.worktreeBranchSourceRepo')}</small>
+                  </span>}
+                  {!branchEditing && <span className={styles.baseAside}>
+                    {branchExplicit && <IconButton size="sm" icon={<Icon name="refresh" size={13} />} aria-label={t('sessions.worktreeBranchReset')} title={t('sessions.worktreeBranchReset')} onClick={() => setBranchDraft('')} />}
+                    <IconButton size="sm" icon={<Icon name="pencil" size={13} />} aria-label={t('sessions.worktreeBranchEdit')} title={t('sessions.worktreeBranchEdit')} onClick={() => { if (!branchDraft.trim() && basePreview?.proposedBranch) setBranchDraft(basePreview.proposedBranch); setBranchEditing(true); }} />
+                  </span>}
+                </div>
+                {/* Setup: one optional command for this repository, saved when the session starts. */}
+                <div className={styles.baseRow}>
+                  <label className={styles.baseLabel} htmlFor="worktree-setup-command">{t('sessions.worktreeStepPrepare')}</label>
+                  <span className={styles.baseEdit} data-prompt="">
+                    <input id="worktree-setup-command" value={setupCommand} placeholder={setupLoading ? t('sessions.worktreePrepareLoading') : t('sessions.worktreePreparePlaceholder')} aria-label={t('sessions.worktreePrepare')} title={t('sessions.worktreePrepareHint')} spellCheck={false} autoComplete="off" disabled={setupLoading} onChange={(event) => { setPrepareTarget(repoDirectory); setPrepareCommand(event.target.value); setPrepareJustSaved(false); }} />
+                  </span>
+                </div>
+                {prepareError && <p className={styles.baseHint} role="alert">{prepareError}</p>}
+              </div>;
+            })()}
+            {selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget && <label className={styles.checkboxRow}><input type="checkbox" checked={resumeLatest} onChange={(event) => setResumeLatest(event.target.checked)} /><span>{t('sessions.resumeLatest')}</span></label>}
+          </section>}
+          {acpOptions && <section className={styles.advancedSection} data-acp-session-options="" aria-label={t('sessions.advancedSectionAcp')}>
+            <h3 className={styles.advancedHeading}>{t('sessions.advancedSectionAcp')}</h3>
             <div className={styles.baseRow}>
-              <input aria-label={t('sessions.acpMcpName')} value={server.name} placeholder={t('sessions.acpMcpName')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { name: event.target.value })} />
-              <select aria-label={t('sessions.acpMcpTransport')} value={server.transport} onChange={(event) => updateAcpServer(index, { transport: event.target.value as AcpMcpTransport })}>
-                <option value="stdio">{t('sessions.acpMcpStdio')}</option>
-                <option value="http">{t('sessions.acpMcpHttp')}</option>
-                <option value="sse">{t('sessions.acpMcpSse')}</option>
-              </select>
-              <IconButton size="sm" icon={<Icon name="trash" size={12} />} aria-label={t('sessions.acpRemoveEntry', { name: server.name || t('sessions.acpMcpServers') })} title={t('sessions.acpRemoveEntry', { name: server.name || t('sessions.acpMcpServers') })} onClick={() => setAcpServers((current) => current.filter((_, at) => at !== index))} />
+              <span className={styles.baseLabel}>{t('sessions.acpProtocolLabel')}</span>
+              <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.acpProtocolLabel')}>
+                <button type="button" role="radio" aria-checked={acpProtocol === 'v1'} data-acp-protocol="v1" className={styles.placeOption} onClick={() => setAcpProtocol('v1')}><span>{t('sessions.acpProtocolV1')}</span></button>
+                <button type="button" role="radio" aria-checked={acpProtocol === 'auto'} data-acp-protocol="auto" className={styles.placeOption} onClick={() => setAcpProtocol('auto')}><span>{t('sessions.acpProtocolAuto')}</span></button>
+              </div>
             </div>
-            {server.transport === 'stdio' ? <>
-              <input aria-label={t('sessions.acpMcpCommand')} value={server.command} placeholder={t('sessions.acpMcpCommand')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { command: event.target.value })} />
-              <input aria-label={t('sessions.acpMcpArgs')} value={server.args} placeholder={t('sessions.acpMcpArgs')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { args: event.target.value })} />
-            </> : <input aria-label={t('sessions.acpMcpUrl')} value={server.url} placeholder={t('sessions.acpMcpUrl')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { url: event.target.value })} />}
-            {server.transport === 'sse' && <span className={styles.baseHint}>{t('sessions.acpMcpSseHint')}</span>}
-          </div>)}
-        </div>}
-        {!endpointId && <div className={styles.dialogField}><span className={styles.fieldLabel}>{t('sessions.launchModeLabel')}</span><div className={styles.modeCards} role="radiogroup" aria-label={t('sessions.launchModeLabel')}>
-          <button type="button" role="radio" aria-checked={launchMode === 'normal'} className={styles.modeCard} onClick={() => { launchModeTouched.current = true; setLaunchMode('normal'); }}><span className={styles.modeCardGlyph} aria-hidden="true"><Icon name="shield" size={16} /></span><span className={styles.modeCardCopy}><strong>{t('sessions.modeNormal')}</strong><small>{t('sessions.modeNormalDesc')}</small></span><span className={styles.modeCardCheck}><Icon name="check" size={12} /></span></button>
-          {(() => {
-            const yolo = dialogYolo;
-            const conversation = savedInteraction === 'acp';
-            const unavailable = yolo.reason === 'acp' ? t('sessions.yoloUnsupportedAcp') : t('sessions.yoloUnsupported');
-            return <button type="button" role="radio" aria-checked={launchMode === 'yolo'} disabled={!yolo.available} title={yolo.available ? undefined : unavailable} data-yolo-route={conversation ? 'acp' : 'terminal'} className={styles.modeCard} onClick={() => { launchModeTouched.current = true; setLaunchMode('yolo'); }}><span className={styles.modeCardGlyph} aria-hidden="true"><Icon name="sparkle" size={16} /></span><span className={styles.modeCardCopy}><strong>{t('sessions.modeYolo')}</strong><small>{!yolo.available ? unavailable : conversation ? t('sessions.modeYoloAcpDesc') : t('sessions.modeYoloDesc')}</small></span><span className={styles.modeCardCheck}><Icon name="check" size={12} /></span></button>;
-          })()}
-        </div></div>}
-        {/* Advanced options fold away; every edited value stays in the dialog's own state. */}
-        {/* Only offer the fold when it holds something for this launch. */}
-        {(() => {
-          const worktreeOptions = !endpointId && !activeRemoteTarget && !resumeLatest && dialogPlace === 'worktree' && !!dialogPrepareDirectory();
-          const resumeOption = !endpointId && !!selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget;
-          if (!worktreeOptions && !resumeOption) return null;
-          return <div className={styles.advancedRow}>
-            <button type="button" className={styles.advancedToggle} aria-expanded={advancedOpen} aria-controls="new-session-advanced" onClick={() => setAdvancedOpen((value) => !value)}>
-              <Icon name={advancedOpen ? 'chevronDown' : 'chevronRight'} size={12} />
-              <span>{t('sessions.newSessionAdvanced')}</span>
-              <small>{worktreeOptions ? t('sessions.newSessionAdvancedHint') : t('sessions.resumeLatest')}</small>
-            </button>
-          </div>;
-        })()}
-        {advancedOpen && (!activeRemoteTarget && (!!selectedLaunchTool?.resumeLatestAvailable || (!resumeLatest && dialogPlace === 'worktree' && !!dialogPrepareDirectory()))) && <div id="new-session-advanced" className={styles.advancedPanel}>
-          {!activeRemoteTarget && !resumeLatest && dialogPlace === 'worktree' && (() => {
-            const repoDirectory = dialogPrepareDirectory();
-            if (!repoDirectory) return null;
-            const baseLoading = baseBusy && !basePreview;
-            const branchExplicit = !!branchDraft.trim();
-            const branchShown = branchDraft.trim() || basePreview?.proposedBranch || t('sessions.worktreeBranchUnknown');
-            const setupCommand = prepareTarget && sameDirectory(prepareTarget, repoDirectory) ? prepareCommand : '';
-            const setupLoading = prepareSavedCommand === null && !prepareError;
-            return <div className={styles.basePanel} data-busy={baseBusy || undefined}>
+            <span className={styles.baseHint} data-acp-protocol-hint="">{acpProtocol === 'auto' ? t('sessions.acpProtocolAutoHint') : t('sessions.acpProtocolV1Hint')}</span>
+            <div className={styles.baseRow}>
+              <label className={styles.baseLabel} htmlFor="acp-additional-directory">{t('sessions.acpAdditionalDirs')}</label>
+              <span className={styles.baseEdit}>
+                <input id="acp-additional-directory" value={acpDirectoryDraft} placeholder={t('sessions.acpAdditionalDirPlaceholder')} spellCheck={false} autoComplete="off" onChange={(event) => setAcpDirectoryDraft(event.target.value)} onKeyDown={(event) => {
+                  if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                  event.preventDefault();
+                  addAcpDirectory(acpDirectoryDraft);
+                }} />
+              </span>
+              <Button size="sm" variant="secondary" disabled={!acpDirectoryDraft.trim()} onClick={() => addAcpDirectory(acpDirectoryDraft)}>{t('sessions.acpAdditionalDirAdd')}</Button>
+            </div>
+            {acpDirectories.length > 0 && <div className={styles.baseCandidates} role="group" aria-label={t('sessions.acpAdditionalDirs')}>
+              {acpDirectories.map((directory) => <button key={directory} type="button" className={styles.baseCandidate} aria-label={t('sessions.acpRemoveEntry', { name: directory })} title={t('sessions.acpRemoveEntry', { name: directory })} onClick={() => setAcpDirectories((current) => current.filter((item) => item !== directory))}>
+                <span>{directory}</span><Icon name="close" size={11} />
+              </button>)}
+            </div>}
+            <div className={styles.baseRow}>
+              <label className={styles.baseLabel} htmlFor="acp-system-prompt">{t('sessions.acpSystemPrompt')}</label>
+              <span className={styles.baseEdit}>
+                <textarea id="acp-system-prompt" rows={2} className={styles.dialogTextarea} value={acpPrompt} placeholder={t('sessions.acpSystemPromptPlaceholder')} onChange={(event) => setAcpPrompt(event.target.value)} />
+              </span>
+            </div>
+            <div className={styles.baseRow}>
+              <label className={styles.baseLabel} htmlFor="acp-system-prompt-mode">{t('sessions.acpSystemPromptMode')}</label>
+              <select id="acp-system-prompt-mode" value={acpPromptMode} onChange={(event) => setAcpPromptMode(event.target.value === 'override' ? 'override' : 'append')}>
+                <option value="append">{t('sessions.acpSystemPromptAppend')}</option>
+                <option value="override">{t('sessions.acpSystemPromptOverride')}</option>
+              </select>
+            </div>
+            <span className={styles.baseHint}>{t('sessions.acpSystemPromptHint')}</span>
+            <div className={styles.baseRow}>
+              <span className={styles.baseLabel}>{t('sessions.acpMcpServers')}</span>
+              <Button size="sm" variant="secondary" onClick={() => setAcpServers((current) => [...current, { name: '', transport: 'stdio', command: '', args: '', url: '' }])}>{t('sessions.acpMcpAdd')}</Button>
+            </div>
+            <span className={styles.baseHint} data-acp-mcp-credentials="">{t('sessions.acpMcpCredentialsHint')}</span>
+            {acpServers.map((server, index) => <div key={index} className={styles.basePanel} data-acp-server={index}>
               <div className={styles.baseRow}>
-                <span className={styles.baseLabel}>{t('sessions.worktreeBase')}</span>
-                {baseEditing ? <span className={styles.baseEdit}>
-                  <input autoFocus value={baseRef} placeholder={t('sessions.worktreeRefPlaceholder')} aria-label={t('sessions.worktreeRef')} spellCheck={false} autoComplete="off" onChange={(event) => setBaseRef(event.target.value)} onBlur={applyBaseRef} onKeyDown={(event) => {
-                    if (event.key === 'Enter') { event.preventDefault(); applyBaseRef(); }
-                    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setBaseEditing(false); }
-                  }} />
-                </span> : <span className={styles.baseValue}>
-                  <code className={styles.baseRef} data-loading={baseLoading ? '' : undefined} title={basePreview?.reference ?? undefined}>{baseLoading ? t('sessions.worktreeBaseLoading') : basePreview?.available ? basePreview.reference ?? '' : '—'}</code>
-                  {basePreview?.available && basePreview.shortCommit && <code className={styles.baseOid} title={basePreview.commit ?? undefined}>{t('sessions.worktreeBaseOid', { short: basePreview.shortCommit })}</code>}
-                </span>}
-                {!baseEditing && <span className={styles.baseAside}>
-                  {basePreview?.available && basePreview.remote && <IconButton size="sm" disabled={baseBusy} icon={<Icon name="refresh" size={13} className={baseBusy ? styles.spinning : undefined} />} aria-label={baseBusy ? t('sessions.worktreeBaseUpdating') : t('sessions.worktreeBaseUpdate')} title={t('sessions.worktreeBaseUpdateHint')} onClick={() => void updateBase()} />}
-                  <IconButton size="sm" icon={<Icon name="pencil" size={13} />} aria-label={t('sessions.worktreeBaseEdit')} title={t('sessions.worktreeBaseEdit')} onClick={editBase} />
-                </span>}
+                <input aria-label={t('sessions.acpMcpName')} value={server.name} placeholder={t('sessions.acpMcpName')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { name: event.target.value })} />
+                <select aria-label={t('sessions.acpMcpTransport')} value={server.transport} onChange={(event) => updateAcpServer(index, { transport: event.target.value as AcpMcpTransport })}>
+                  <option value="stdio">{t('sessions.acpMcpStdio')}</option>
+                  <option value="http">{t('sessions.acpMcpHttp')}</option>
+                  <option value="sse">{t('sessions.acpMcpSse')}</option>
+                </select>
+                <IconButton size="sm" icon={<Icon name="trash" size={12} />} aria-label={t('sessions.acpRemoveEntry', { name: server.name || t('sessions.acpMcpServers') })} title={t('sessions.acpRemoveEntry', { name: server.name || t('sessions.acpMcpServers') })} onClick={() => setAcpServers((current) => current.filter((_, at) => at !== index))} />
               </div>
-              {basePreview?.degraded && <p className={styles.baseHint}>{basePreview.degraded}</p>}
-              {baseStale && <p className={styles.baseHint} role="status">{t('sessions.worktreeBaseStale')}</p>}
-              {baseError && <div className={styles.baseError} role="alert"><span>{baseError}</span><span className={styles.baseActions}><Button size="sm" disabled={baseBusy} onClick={() => void updateBase()}>{t('sessions.worktreeBaseRetry')}</Button>{basePreview && <Button size="sm" onClick={() => { setBaseError(''); setBaseStale(true); }}>{t('sessions.worktreeBaseUseCache')}</Button>}</span></div>}
-              {!!basePreview?.candidates.length && <div className={styles.baseCandidates} role="group" aria-label={t('sessions.worktreeBaseCandidates')}>{basePreview.candidates.map((candidate) => <button key={candidate} type="button" className={styles.baseCandidate} aria-pressed={baseChoice?.kind === 'reference' && baseChoice.reference === candidate} onClick={() => { setBaseRef(candidate); setBaseEditing(false); setBaseChoice({ kind: 'reference', reference: candidate }); setBaseError(''); }}>{candidate}</button>)}</div>}
-              {/* Branch: what Git will receive. It follows the task text until a name is typed. */}
-              <div className={styles.baseRow}>
-                <span className={styles.baseLabel}>{t('sessions.worktreeBranchLabel')}</span>
-                {branchEditing ? <span className={styles.baseEdit}>
-                  <input autoFocus value={branchDraft} placeholder={basePreview?.proposedBranch || t('sessions.worktreeBranchPlaceholder')} aria-label={t('sessions.worktreeBranch')} spellCheck={false} autoComplete="off" onChange={(event) => setBranchDraft(event.target.value)} onBlur={finishBranchEdit} onKeyDown={(event) => {
-                    if (event.key === 'Enter') { event.preventDefault(); finishBranchEdit(); }
-                    if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setBranchEditing(false); }
-                  }} />
-                </span> : <span className={styles.baseValue}>
-                  <code className={styles.baseBranch} data-source={branchExplicit ? 'explicit' : 'proposed'} title={branchExplicit ? t('sessions.worktreeBranchExplicitHint') : t('sessions.worktreeBranchProposedHint')}>{branchShown}</code>
-                  <small className={styles.baseSource}>{branchExplicit ? t('sessions.worktreeBranchSourceExplicit') : dialogTaskLine ? t('sessions.worktreeBranchSourceTask') : t('sessions.worktreeBranchSourceRepo')}</small>
-                </span>}
-                {!branchEditing && <span className={styles.baseAside}>
-                  {branchExplicit && <IconButton size="sm" icon={<Icon name="refresh" size={13} />} aria-label={t('sessions.worktreeBranchReset')} title={t('sessions.worktreeBranchReset')} onClick={() => setBranchDraft('')} />}
-                  <IconButton size="sm" icon={<Icon name="pencil" size={13} />} aria-label={t('sessions.worktreeBranchEdit')} title={t('sessions.worktreeBranchEdit')} onClick={() => { if (!branchDraft.trim() && basePreview?.proposedBranch) setBranchDraft(basePreview.proposedBranch); setBranchEditing(true); }} />
-                </span>}
-              </div>
-              {/* Setup: one optional command for this repository, saved when the session starts. */}
-              <div className={styles.baseRow}>
-                <label className={styles.baseLabel} htmlFor="worktree-setup-command">{t('sessions.worktreeStepPrepare')}</label>
-                <span className={styles.baseEdit} data-prompt="">
-                  <input id="worktree-setup-command" value={setupCommand} placeholder={setupLoading ? t('sessions.worktreePrepareLoading') : t('sessions.worktreePreparePlaceholder')} aria-label={t('sessions.worktreePrepare')} title={t('sessions.worktreePrepareHint')} spellCheck={false} autoComplete="off" disabled={setupLoading} onChange={(event) => { setPrepareTarget(repoDirectory); setPrepareCommand(event.target.value); setPrepareJustSaved(false); }} />
-                </span>
-              </div>
-              {prepareError && <p className={styles.baseHint} role="alert">{prepareError}</p>}
-            </div>;
-          })()}
-          {selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget && <label className={styles.checkboxRow}><input type="checkbox" checked={resumeLatest} onChange={(event) => setResumeLatest(event.target.checked)} /><span>{t('sessions.resumeLatest')}</span></label>}
+              {server.transport === 'stdio' ? <>
+                <input aria-label={t('sessions.acpMcpCommand')} value={server.command} placeholder={t('sessions.acpMcpCommand')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { command: event.target.value })} />
+                <input aria-label={t('sessions.acpMcpArgs')} value={server.args} placeholder={t('sessions.acpMcpArgs')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { args: event.target.value })} />
+              </> : <input aria-label={t('sessions.acpMcpUrl')} value={server.url} placeholder={t('sessions.acpMcpUrl')} spellCheck={false} autoComplete="off" onChange={(event) => updateAcpServer(index, { url: event.target.value })} />}
+              {server.transport === 'sse' && <span className={styles.baseHint}>{t('sessions.acpMcpSseHint')}</span>}
+            </div>)}
+          </section>}
+          {endpointOption && <section className={styles.advancedSection} data-endpoint-source="" aria-label={t('sessions.advancedSectionEndpoint')}>
+            <h3 className={styles.advancedHeading}>{t('sessions.advancedSectionEndpoint')}</h3>
+            <select aria-label={t('sessions.acpSourceLabel')} value={endpointId} onChange={(event) => { setEndpointId(event.target.value); setDialogError(''); }}>
+              <option value="">{t('sessions.acpSourceLocal')}</option>
+              {endpointRows.map((endpoint) => <option key={endpoint.id} value={endpoint.id}>{endpoint.name} · {endpoint.kind === 'websocket' ? 'WS' : 'HTTP'} · {endpoint.host}</option>)}
+            </select>
+            <span className={styles.baseHint} data-endpoint-source-hint="">{activeEndpoint
+              ? `${activeEndpoint.kind === 'websocket' ? t('sessions.acpTransportKind_websocket') : t('sessions.acpTransportKind_http')} · ${activeEndpoint.host} · ${t(activeEndpoint.secure ? 'settings.acpEndpoints.secure' : 'settings.acpEndpoints.loopbackOnly')}`
+              : endpointId ? t('sessions.acpEndpointLaunchFailed') : t('sessions.acpSourceHint')}</span>
+          </section>}
         </div>}
         <div className={styles.dialogActions}><Button onClick={() => setNewDialogOpen(false)}>{t('common.dialog.cancel')}</Button><Button variant="primary" className={styles.dialogPrimary} data-dialog-save disabled={launchingNew || (!endpointId && (!effectiveLaunchToolId || workspaceUnavailable || acpUnavailable))} title={endpointId ? t('sessions.acpSourceEndpointStart') : acpUnavailable ? launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: selectedLaunchTool?.name ?? '' }) : `${t('sessions.startInWorkbench')} (${modLabel}+Enter)`} aria-keyshortcuts={`${modAria}+Enter`} onClick={() => void launchFromDialog()} icon={<Icon name="play" size={14} />}>{launchingNew ? t('sessions.startingSession') : <>{t(endpointId ? 'sessions.acpSourceEndpointStart' : 'sessions.startInWorkbench')}<kbd className={styles.dialogPrimaryKbd} aria-hidden="true">{modLabel}↵</kbd></>}</Button></div>
       </div>
-    </GuideDialog>}
+    </GuideDialog>;
+    })()}
     {worktreeSetupDialog()}
     {remotePicker.element}
     <GuideDialog open={hostManagerOpen} title={t('sessions.manageHosts')} hint={t('settings.remoteSsh.description')} onClose={() => { setHostManagerOpen(false); setReload((value) => value + 1); }}><RemoteSshSettings enabled={remoteSshEnabled} busy={false} onChange={() => {}} showHosts showToggle={false} /></GuideDialog>

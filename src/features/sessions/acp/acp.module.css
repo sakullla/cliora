@@ -380,8 +380,6 @@ details[open] > summary > .disclosure,
   border: 0; border-radius: var(--radius-xs); background: none; color: var(--term-text-3); font: inherit; font-size: var(--fs-micro); text-align: left; cursor: pointer;
 }
 .processEarlier:hover:not(:disabled) { color: var(--term-fg); background: var(--term-hover); }
-.processActivity { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; margin: var(--space-1) 0 0; padding: 0 var(--space-1_5); color: var(--term-accent); font-size: var(--fs-micro); font-weight: var(--fw-medium); }
-.processActivityText { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Where the summary can take the reader (R18): whisper-quiet navigation pills inside the body. */
 .processJumps { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; padding: 0 var(--space-1) var(--space-1); }
 .processJump {
@@ -713,6 +711,8 @@ details[open] > summary > .disclosure,
 .runStatus[data-acp-status='waiting_permission'] .runStatusPulse,
 .runStatus[data-acp-status='waiting_answer'] .runStatusPulse { background: var(--term-warning); }
 .runStatusLabel { color: var(--term-fg); font-weight: var(--fw-medium); }
+/* A running step names itself in one line; the whole title is the hover text. */
+.runStatusLabel[data-acp-activity] { flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .runStatusFor, .runStatusWaited { color: var(--term-text-3); min-width: 0; }
 .runStatusWaited { font-variant-numeric: tabular-nums; }
 .runStatus[data-acp-status='disconnected'] .runStatusPulse { background: var(--term-danger); }

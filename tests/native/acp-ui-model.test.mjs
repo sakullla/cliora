@@ -446,7 +446,7 @@ test('buildSegments folds startup messages only before a first prompt', () => {
   assert.deepEqual(shape(buildSegments([messageItem('t1', 'in a turn'), s1, user('u1')])), ['t1', 'startup[s1]', 'u1']);
 });
 
-test('buildSegments makes the work up to the last tool call a process and leaves the reply after it', () => {
+test('buildSegments makes the work up to the last tool call (and the thoughts right after it) a process and leaves the reply after it', () => {
   const timeline = [
     user('u1'),
     thought('th1'),
@@ -458,7 +458,7 @@ test('buildSegments makes the work up to the last tool call a process and leaves
     turnEnd('turn-1'),
   ];
   const segments = buildSegments(timeline);
-  assert.deepEqual(shape(segments), ['u1', 'process[th1,tool:x1,note,tool:r1]', 'th2', 'reply', 'turn-1-end']);
+  assert.deepEqual(shape(segments), ['u1', 'process[th1,tool:x1,note,tool:r1,th2]', 'reply', 'turn-1-end']);
   const process = segments[1];
   assert.equal(process.id, 'process:th1');
   assert.equal(process.ended, true);
@@ -466,7 +466,7 @@ test('buildSegments makes the work up to the last tool call a process and leaves
   assert.equal(process.reason, 'end_turn');
   assert.equal(process.tail, true);
   assert.equal(process.activity, null);
-  assert.deepEqual(process.summary, { steps: 3, kinds: [{ kind: 'execute', count: 1 }, { kind: 'read', count: 1 }, { kind: 'thought', count: 1 }], failed: 0, files: 0 });
+  assert.deepEqual(process.summary, { steps: 4, kinds: [{ kind: 'execute', count: 1 }, { kind: 'read', count: 1 }, { kind: 'thought', count: 2 }], failed: 0, files: 0 });
   assert.deepEqual(flatten(segments), timeline.map((item) => item.id));
 
   // A turn without any tool call has no process.

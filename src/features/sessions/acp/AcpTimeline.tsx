@@ -16,7 +16,7 @@ import { AcpSessionContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
 import { readTimelineAnchor, useViewMemory, writeTimelineAnchor, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { agentHeadIds, createSegmentBuilder, groupIdByItem, segmentKey, segmentOptions, type TimelineSegment } from './timelineModel';
+import { agentHeadIds, createSegmentBuilder, groupIdByItem, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
 import { subagentStateKey, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
@@ -510,6 +510,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   activeFindItemId?: string | null;
   activeFindGroupId?: string | null;
   activeFindOccurrence?: number;
+  /** What the open turn is doing now, told once in the status line above the input. */
+  onActivity?: (activity: ProcessActivity | null) => void;
 }>(function AcpTimeline({
   snapshot,
   toolName,
@@ -531,6 +533,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   activeFindItemId = null,
   activeFindGroupId = null,
   activeFindOccurrence = 0,
+  onActivity,
 }, ref) {
   const { t } = useTranslation();
   const sessionId = useContext(AcpSessionContext) || snapshot.id;
@@ -571,6 +574,22 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
   const heads = useMemo(() => agentHeadIds(segments), [segments]);
+  // The open turn's current activity lives on its last process; the pane says it once,
+  // in the status line that stays in view, instead of under the process as well.
+  const tailActivity = useMemo(() => {
+    for (let index = segments.length - 1; index >= 0; index -= 1) {
+      const segment = segments[index];
+      if (segment.kind === 'process' && segment.tail) return segment.ended ? null : segment.activity;
+    }
+    return null;
+  }, [segments]);
+  const activityKey = tailActivity ? (tailActivity.kind === 'running' ? `running:${tailActivity.title}` : tailActivity.kind) : '';
+  const onActivityRef = useRef(onActivity);
+  onActivityRef.current = onActivity;
+  const tailActivityRef = useRef(tailActivity);
+  tailActivityRef.current = tailActivity;
+  useEffect(() => { onActivityRef.current?.(tailActivityRef.current); }, [activityKey]);
+  useEffect(() => () => onActivityRef.current?.(null), []);
   const lookingUp = !!activeFindItemId || !!locatedId;
   const groupByItem = useMemo(() => (lookingUp ? groupIdByItem(segments) : null), [segments, lookingUp]);
   // The segment that holds an item now; a match's own group id may predate a regrouping.

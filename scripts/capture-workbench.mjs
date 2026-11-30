@@ -1571,6 +1571,7 @@ for (const width of widths) {
   await shot('workbench-endpoint-source-' + theme + '-' + width, theme, width, async (page) => {
     await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
     const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
+    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).click();
     await dialog.getByLabel(copy('连接来源', 'Connection source'), { exact: true }).selectOption('endpoint-1');
     await dialog.locator('[data-endpoint-source-hint]').waitFor();
   }, false, null, null, null, false, null, 'conversation');
@@ -2138,7 +2139,7 @@ for (const width of widths) {
     await page.getByRole('option', { name: /栖点/ }).click();
     await dialog.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill('feat: 结算流程');
     await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
-    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级选项', 'Advanced options')) }).waitFor();
+    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).waitFor();
   });
   // Four task states from real evidence: an approval screen, a marked round, background work
   // and a row the user moved out of the way. Nothing here is a completion claim.
@@ -2181,7 +2182,7 @@ for (const width of widths) {
     await page.getByRole('option', { name: /栖点/ }).click();
     await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
     // The base, branch and setup command are the folded advanced options now.
-    await dialog.getByRole('button', { name: copy('高级选项', 'Advanced options'), exact: true }).click();
+    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).click();
     await dialog.locator('#new-session-advanced').waitFor({ state: 'visible' });
     return dialog;
   };

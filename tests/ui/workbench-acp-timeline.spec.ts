@@ -923,7 +923,9 @@ test('code wrap toggle, diff copy/line-numbers/incremental expand, thought previ
           status: 'in_progress',
           content: [{ type: 'diff', path: 'src/large.ts', oldText: null, newText: manyLines, truncated: false }],
         }),
-        // After the turn's last tool call: a thought and the reply, outside the process.
+        // After the reply has started: a thought and the rest of the reply, outside the
+        // process (a thought right after the last tool call would join the process).
+        agentMessage('m0', '先看一下现有写法。'),
         { kind: 'message', id: 'th1', role: 'thought', text: '先检查现有 token\n再替换像素值', truncated: false, turnId: 'turn-1', subagent: null },
         agentMessage('m1', '```ts\nconst veryLongVariableName = "hello world";\n```'),
       ],
@@ -1102,7 +1104,10 @@ test('a running turn shows its work as compact steps and folds into a summary wh
   expect(await step.locator('[data-mono]').evaluate((node) => getComputedStyle(node).fontFamily)).toMatch(/mono|consol|courier/i);
   await expect(work.locator('[data-active]')).toHaveCount(1);
   await expect(work.locator('[data-item-id="tool:x5"] [data-active]')).toContainText('执行中');
-  await expect(work.locator('[data-acp-activity="running"]')).toHaveText('正在执行 npm run build');
+  // What the turn does now is said once, in the status line above the input.
+  await expect(work.locator('[data-acp-activity]')).toHaveCount(0);
+  await expect(panel.locator('[data-acp-status] [data-acp-activity="running"]')).toHaveText('正在执行 npm run build');
+  await expect(panel.locator('[data-acp-status]')).not.toContainText('等待 Codex 回复');
   // The interim note is a plain line of the process, without the agent's name.
   await expect(work.locator('[data-item-id="note"]')).toHaveText('Now I\'ll add R13 to the requirement.');
   await expect(log.locator('[data-acp-agent-head]')).toHaveCount(1);
@@ -1114,7 +1119,7 @@ test('a running turn shows its work as compact steps and folds into a summary wh
   // The turn ends: the last call completes, the reply streams, the turn ends normally.
   await send(page, { sessionId: 'a1', seq: 2, kind: 'tool', call: toolCall('x5', { title: 'npm run build', toolKind: 'execute', status: 'completed' }) });
   await send(page, { sessionId: 'a1', seq: 3, kind: 'chunk', messageId: 'reply', role: 'agent', text: 'R13 已补进需求，检查和构建都通过了。', truncated: false, turnId: 'turn-1', subagent: null });
-  await expect(work.locator('[data-acp-activity="replying"]')).toHaveText('正在回复');
+  await expect(panel.locator('[data-acp-activity="replying"]')).toHaveText('正在回复');
   await send(page, { sessionId: 'a1', seq: 4, kind: 'item', item: turnItem('turn-1', 'end_turn') });
   // The host's own snapshot of the ended turn arrives too.
   const ended = [...timeline.slice(0, -1), toolItem('x5', { title: 'npm run build', toolKind: 'execute', status: 'completed' }), agentMessage('reply', 'R13 已补进需求，检查和构建都通过了。'), turnItem('turn-1', 'end_turn')];
@@ -1123,7 +1128,7 @@ test('a running turn shows its work as compact steps and folds into a summary wh
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toHaveText('工作过程 · 12 步：执行 6 · 读取 1 · 思考 5');
   await expect(work.locator('[data-item-id]')).toHaveCount(0);
-  await expect(work.locator('[data-acp-activity]')).toHaveCount(0);
+  await expect(panel.locator('[data-acp-activity]')).toHaveCount(0);
   const reply = panel.locator('[data-item-id="reply"]');
   await expect(reply).toContainText('R13 已补进需求');
   await expect(reply.locator('[data-acp-agent-head]')).toHaveCount(0);
@@ -1177,7 +1182,9 @@ test('a waiting authorization card stays outside the running process and answers
   await expect(work.locator('[data-item-id="tool:c2"]')).toHaveCount(0);
   const card = panel.locator('[data-item-id="tool:c2"]').getByRole('group', { name: '写入 src/a.ts' });
   await expect(card).toBeVisible();
-  await expect(panel.locator('[data-acp-activity="waiting"]')).toHaveText('等你处理');
+  // The status line keeps the approval's own word; the pending bar counts what waits.
+  await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+  await expect(panel.locator('[data-acp-pending]')).toContainText('1 项等你处理');
   // The pending bar brings it into view and focuses its first answer; Enter answers it.
   await panel.locator('[data-acp-pending]').getByRole('button', { name: '定位' }).click();
   await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
