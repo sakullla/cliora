@@ -309,6 +309,9 @@ async fn handle_http(
             Err(_) => return,
         };
         let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        // A stream opening after a drop belongs to a new connection generation: its
+        // session answers are buffered again until the session stream exists.
+        state.streams_gone.store(false, Ordering::SeqCst);
         let session_stream = headers.contains_key(HEADER_SESSION);
         if session_stream {
             *state.session_streams.lock().unwrap() += 1;

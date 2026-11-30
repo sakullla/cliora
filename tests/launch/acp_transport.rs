@@ -246,6 +246,16 @@ fn a_disconnect_keeps_the_result_unknown_and_a_reconnect_does_not_replay() {
     // The last turn still ended normally: a connection ending is not a turn
     // outcome, and the view must not rewrite the turn it already reported.
     assert_eq!(closed.last_turn_reason, "end_turn");
+    // A late frame of the retired generation has no stream to travel on. It is sent
+    // before the reconnect: afterwards the new generation's own stream would
+    // legitimately carry it.
+    let diagnostics_before = super::snapshot(&id).unwrap().diagnostics.len();
+    assert!(!endpoint.state.push_session(&json!({
+        "jsonrpc": "2.0",
+        "method": "session/update",
+        "params": { "sessionId": "native-1", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "迟到" } } },
+    })
+    .to_string()), "旧世代的流不应再接受帧");
     // A reconnect is a new generation, and nothing is resent.
     let reconnected = super::reconnect(&id).expect("端点会话应当可以重新连接");
     assert_eq!(reconnected.state, "ready");
@@ -257,14 +267,7 @@ fn a_disconnect_keeps_the_result_unknown_and_a_reconnect_does_not_replay() {
     // initialize, and no session/new (the session is only continued on request).
     assert_eq!(endpoint.state.of_method("initialize").len(), 2, "重连只在新连接上重新初始化一次");
     assert_eq!(endpoint.state.of_method("session/new").len(), 1, "重连不得自动新建会话");
-    // A late frame of the retired generation is dropped, not applied.
-    let diagnostics_before = super::snapshot(&id).unwrap().diagnostics.len();
-    assert!(!endpoint.state.push_session(&json!({
-        "jsonrpc": "2.0",
-        "method": "session/update",
-        "params": { "sessionId": "native-1", "update": { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "迟到" } } },
-    })
-    .to_string()), "旧世代的流不应再接受帧");
+    // The retired generation's late frame was not applied, not even after the reconnect.
     let after = super::snapshot(&id).unwrap();
     let text: String = after
         .timeline
