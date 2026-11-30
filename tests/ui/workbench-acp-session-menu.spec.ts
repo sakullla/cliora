@@ -157,20 +157,26 @@ test('a right-click in the conversation acts on the selected text and leads on t
   await expect(reply).toContainText('first answer');
 
   // Select the reply's words (again, until the rendered Markdown has settled and keeps
-  // them selected over a frame), then right-click on them.
-  await expect.poll(() => reply.evaluate((node) => new Promise<string>((resolve) => {
-    const range = document.createRange();
-    range.selectNodeContents(node.querySelector('p') ?? node);
-    const selection = window.getSelection()!;
-    selection.removeAllRanges();
-    selection.addRange(range);
-    requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.getSelection()?.toString() ?? '')));
-  }))).toContain('first answer');
-  const point = await reply.evaluate(() => {
-    const rect = window.getSelection()?.getRangeAt(0).getClientRects()[0];
-    if (!rect) throw new Error('The reply selection has no visible text');
-    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
-  });
+  // them selected over a frame), then right-click on them. The text and the point to
+  // click are read in the same frame: the lazily rendered Markdown can replace the plain
+  // body between two separate reads and drop the selection the first one saw.
+  let point = { x: 0, y: 0 };
+  await expect.poll(async () => {
+    const read = await reply.evaluate((node) => new Promise<{ text: string; x: number; y: number } | null>((resolve) => {
+      const range = document.createRange();
+      range.selectNodeContents(node.querySelector('p') ?? node);
+      const selection = window.getSelection()!;
+      selection.removeAllRanges();
+      selection.addRange(range);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const current = window.getSelection();
+        const rect = current && current.rangeCount ? current.getRangeAt(0).getClientRects()[0] : null;
+        resolve(rect ? { text: current!.toString(), x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null);
+      }));
+    }));
+    if (read) point = { x: read.x, y: read.y };
+    return read?.text ?? '';
+  }).toContain('first answer');
   await page.mouse.click(point.x, point.y, { button: 'right' });
   // The menu can take focus and collapse the browser selection. Its actions
   // below must still use the text that was selected when it opened.
