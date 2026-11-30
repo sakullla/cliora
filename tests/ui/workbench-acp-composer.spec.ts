@@ -217,7 +217,9 @@ test('/ opens the declared commands with keyboard completion, plain / stays text
   await expect(commands.getByRole('option')).toHaveCount(1);
   await input.press('Tab');
   await expect(input).toHaveValue('/init ');
-  await input.fill('');
+  await input.press('ControlOrMeta+a');
+  await input.press('Backspace');
+  await expect(input).toHaveValue('');
 
   // `@` looks up files through acp_list_files; the chosen one becomes a file attachment.
   await input.pressSequentially('看看 @nat');

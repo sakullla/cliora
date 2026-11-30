@@ -166,7 +166,12 @@ test('a right-click in the conversation acts on the selected text and leads on t
     selection.addRange(range);
     requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.getSelection()?.toString() ?? '')));
   }))).toContain('first answer');
-  await reply.getByText('first answer').click({ button: 'right' });
+  const point = await reply.evaluate(() => {
+    const rect = window.getSelection()?.getRangeAt(0).getClientRects()[0];
+    if (!rect) throw new Error('The reply selection has no visible text');
+    return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
+  });
+  await page.mouse.click(point.x, point.y, { button: 'right' });
   expect(await page.evaluate(() => window.getSelection()?.toString())).toContain('first answer');
   await expect(menu(page)).toBeVisible();
   await expect(menu(page)).toHaveAccessibleName('对话菜单');
