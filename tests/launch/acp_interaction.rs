@@ -840,6 +840,9 @@ fn a_page_the_browser_refused_can_be_opened_again_by_its_own_id() {
     opener(Some(false));
     let directory = temp_dir();
     let (io, mut agent) = pair();
+    // The completion waits until the test has checked the failed and reopened states;
+    // sent right after the accept it could finish the request before those checks.
+    let (complete_now, complete_signal) = std::sync::mpsc::channel::<()>();
     let worker = std::thread::spawn(move || {
         agent.handshake(false);
         let prompt = agent.next_line();
@@ -847,6 +850,7 @@ fn a_page_the_browser_refused_can_be_opened_again_by_its_own_id() {
         // One answer for the request, whatever happens in the browser afterwards.
         let accepted = agent.next_line();
         assert_eq!(accepted["result"], json!({ "action": "accept" }), "{accepted}");
+        complete_signal.recv().expect("the test asks for the completion");
         // The completion still names this request.
         agent.send(json!({
             "jsonrpc": "2.0",
@@ -893,6 +897,7 @@ fn a_page_the_browser_refused_can_be_opened_again_by_its_own_id() {
     // A page that is open is not reopenable, and neither is a finished request.
     let refused = open_elicitation_url(&snapshot.id, "retry-1").unwrap_err();
     assert!(refused.contains("没有可以重新打开"), "{refused}");
+    complete_now.send(()).unwrap();
     let completed = wait_for(
         || {
             elicitations(&snapshot_of(&snapshot.id))
