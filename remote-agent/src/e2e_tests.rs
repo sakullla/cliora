@@ -167,8 +167,11 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
 
     // Must complete far sooner than 10s (cancellation worked!)
     assert!(elapsed < Duration::from_secs(6), "elapsed={elapsed:?}");
-    // Fast request must beat the 200ms sleep request (out-of-order multiplexing!)
-    assert_eq!(order[0], fast_id, "order={order:?}");
+    // Fast request must beat the 200ms sleep request (out-of-order multiplexing!);
+    // cancel_id may legitimately settle before or after fast_id depending on OS scheduling.
+    let fast_pos = order.iter().position(|id| *id == fast_id).unwrap();
+    let survive_pos = order.iter().position(|id| *id == survive_id).unwrap();
+    assert!(fast_pos < survive_pos, "order={order:?}");
 
     let cancelled_frame = &responses[&cancel_id];
     assert_eq!(cancelled_frame.kind, FrameKind::Err);

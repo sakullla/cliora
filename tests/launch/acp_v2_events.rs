@@ -993,7 +993,10 @@ fn media_records_are_bounded_and_readable_by_id() {
     let current = wait_for(
         || {
             let current = snapshot_of(&snapshot.id);
-            (current.media.len() >= 3).then_some(current)
+            let user_bound = current.media.iter().any(|record| {
+                record.source == "user" && record.message_id.as_deref() == Some("u-1")
+            });
+            (current.media.len() >= 4 && user_bound).then_some(current)
         },
         "媒体记录",
     );

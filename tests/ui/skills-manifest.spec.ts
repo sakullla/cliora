@@ -396,6 +396,7 @@ for (const afterWrite of [false, true]) test(`remote Skill read failure preserve
     const original = win.__TAURI_INTERNALS__.invoke;
     let fail = !afterWrite;
     win.__TAURI_INTERNALS__.invoke = async (command: string, args: Record<string, any> = {}) => {
+      if (!afterWrite && command === 'save_remote_resource_store') throw { message: 'remote skills unavailable' };
       if (command === 'get_remote_resource_store' && fail) throw { message: 'remote skills unavailable' };
       const result = await original(command, args);
       if (command === 'save_remote_resource_store') fail = true;
@@ -403,6 +404,13 @@ for (const afterWrite of [false, true]) test(`remote Skill read failure preserve
     };
   }, afterWrite);
   await article.getByRole('button', { name: '保存', exact: true }).click();
+  if (!afterWrite) {
+    // First save uses the warm store without a redundant pre-write read and fails on write,
+    // clearing the warm store; retrying then exercises the pre-write read failure path.
+    await expect(page.getByText('remote skills unavailable', { exact: true })).toBeVisible();
+    await expect(editor).toHaveText(draft, { useInnerText: true });
+    await article.getByRole('button', { name: '保存', exact: true }).click();
+  }
   await expect(page.getByText('remote skills unavailable', { exact: true })).toBeVisible();
   await expect(page.getByText(/刷新失败，当前显示的是上次成功读取的内容/)).toBeVisible();
   await expect(list.getByRole('button', { name: /crud-page/ })).toBeVisible();

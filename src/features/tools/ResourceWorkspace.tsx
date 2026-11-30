@@ -423,14 +423,26 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     resetFiles();
     try {
       const storeKey = JSON.stringify([remoteReads.identity, toolId]);
-      const document = remoteTargetId
-        ? {
-            content: ((remoteStoreRef.current?.key === storeKey
-              ? remoteStoreRef.current.store
-              : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills') as { documents?: Record<string, string> }
-            ).documents ?? {})[entry.path] ?? '',
-          }
-        : await native.readNativeSkill(toolId, scope, project, entry.path);
+      let document: { content: string };
+      if (remoteTargetId) {
+        const store = remoteStoreRef.current?.key === storeKey
+          ? remoteStoreRef.current.store
+          : await (async () => {
+              const raw = await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true });
+              const parsed = mapRemoteSkillEntries(raw);
+              if (skillRequest.current === request) {
+                remoteStoreRef.current = { key: storeKey, store: parsed.store };
+                setNativeEntries(parsed.entries);
+                setPackages(parsed.pkgs);
+                setScanError('');
+                setAgentError(null);
+              }
+              return parsed.store;
+            })();
+        document = { content: (store.documents ?? {})[entry.path] ?? '' };
+      } else {
+        document = await native.readNativeSkill(toolId, scope, project, entry.path);
+      }
       if (skillRequest.current !== request) return;
       setSkillDoc({ path: entry.path, baseline: document.content, draft: document.content });
       // Remote hosts only carry SKILL.md documents; attachments are local only.
@@ -502,7 +514,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         const storeKey = JSON.stringify([remoteReads.identity, toolId]);
         const current = remoteStoreRef.current?.key === storeKey
           ? remoteStoreRef.current.store
-          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills') as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true }) as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
         // The cached store keeps each entry's issues; recompute them for the saved text.
         const savedEntry = (current.entries ?? []).find(item => item.path === saved.path);
         const manifest = savedEntry ? await native.analyzeSkillDocument(savedEntry.name, saved.draft).catch(() => null) : null;
@@ -519,6 +531,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       await loadNativeSkills();
       setResult({ toolId, scope, projectPath: project, path: saved.path, status: 'installed', detail: t('tools.skills.saved') });
     } catch (value) {
+      if (remoteTargetId) remoteStoreRef.current = null;
       if (skillRequest.current === request) { setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     } finally {
       if (skillRequest.current === request) setBusy(false);
@@ -550,7 +563,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         const storeKey = JSON.stringify([remoteReads.identity, toolId]);
         const current = remoteStoreRef.current?.key === storeKey
           ? remoteStoreRef.current.store
-          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills') as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true }) as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
         const entry = (current.entries ?? []).find(item => item.packageId === selected.id || `remote:${item.path}` === selected.id);
         if (remove && entry) {
           const nextStore = { ...current, entries: (current.entries ?? []).filter(item => item !== entry), documents: Object.fromEntries(Object.entries(current.documents ?? {}).filter(([path]) => path !== entry.path)) };
@@ -573,7 +586,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       setRecoveryIssues(await native.listSkillRecoveryIssues());
       if (outcome.status !== 'failed' && remove) resetDocument();
       else if (outcome.status !== 'failed') setAdding(false);
-    } catch (value) { setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
+    } catch (value) { if (remoteTargetId) remoteStoreRef.current = null; setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
   async function toggleSkill(next: boolean) {
@@ -586,7 +599,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         const storeKey = JSON.stringify([remoteReads.identity, toolId]);
         const current = remoteStoreRef.current?.key === storeKey
           ? remoteStoreRef.current.store
-          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills') as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
+          : await native.getRemoteResourceStore(remoteTargetId, toolId, 'skills', { fresh: true }) as { entries?: NativeSkillEntry[]; documents?: Record<string, string> };
         const entries = (current.entries ?? []).map(item => item.packageId === selected.id || `remote:${item.path}` === selected.id ? { ...item, state: next ? 'external' as const : 'read_only' as const } : item);
         const nextStore = { ...current, entries };
         await native.saveRemoteResourceStore(remoteTargetId, toolId, 'skills', nextStore);
@@ -604,7 +617,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         if (!remembered || enabled || found.some(item => item.path === remembered.path)) return visible;
         return [...visible, remembered];
       });
-    } catch (value) { setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
+    } catch (value) { if (remoteTargetId) remoteStoreRef.current = null; setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
   async function toggleObserved(next: boolean) {

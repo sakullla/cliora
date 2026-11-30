@@ -1104,6 +1104,7 @@ pub fn shutdown_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::path::{Path, PathBuf};
 
     fn test_target(id: &str) -> RemoteTarget {
@@ -1123,6 +1124,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn real_agent_binary() -> Option<PathBuf> {
         let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
         let bin_name = if cfg!(windows) {
