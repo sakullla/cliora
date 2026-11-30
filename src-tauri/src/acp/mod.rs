@@ -640,6 +640,11 @@ struct Turn {
     /// How far the prompt got. Changed only under the turn lock, so a stop
     /// and the turn's own thread agree on who tells the agent to cancel.
     phase: TurnPhase,
+    /// A v2 terminal state the agent reported while this prompt was still being
+    /// written. The agent can answer as soon as it has read the prompt, before
+    /// the write returns here; the turn's own thread applies the end once it
+    /// marks the prompt sent, so the end is never lost to that thread's timing.
+    ended_while_sending: Option<&'static str>,
 }
 
 /// Where a turn's prompt stands.
@@ -2041,8 +2046,19 @@ impl Session {
         };
         if let Some(reason) = reason {
             let open = {
-                let turn = guard(&self.turn);
-                turn.as_ref().filter(|turn| turn.phase == TurnPhase::Sent).map(|turn| turn.id.clone())
+                let mut turn = guard(&self.turn);
+                match turn.as_mut() {
+                    Some(turn) if turn.phase == TurnPhase::Sent => Some(turn.id.clone()),
+                    // The prompt's write has not returned on the turn's own thread
+                    // yet, but the agent already read it and ended the turn. The
+                    // end is kept for that thread instead of being dropped, which
+                    // would leave the turn running with nothing left to settle it.
+                    Some(turn) if turn.phase == TurnPhase::Sending => {
+                        turn.ended_while_sending = Some(reason);
+                        None
+                    }
+                    _ => None,
+                }
             };
             if let Some(turn_id) = open {
                 self.finish_turn(&turn_id, reason);
@@ -2445,7 +2461,7 @@ impl Session {
                 return Err("当前轮次尚未结束，请先停止或等待结果".into());
             }
             let turn_id = format!("turn-{}", self.next_seq());
-            *turn = Some(Turn { id: turn_id.clone(), cancel_requested: false, phase: TurnPhase::Preparing });
+            *turn = Some(Turn { id: turn_id.clone(), cancel_requested: false, phase: TurnPhase::Preparing, ended_while_sending: None });
             turn_id
         };
         // The user's message enters the timeline first, so an approval card
@@ -2560,19 +2576,25 @@ impl Session {
                 return Err(error);
             }
         };
+        #[cfg(test)]
+        test_hooks::pause_after_prompt_write();
         // A stop that arrived while the prompt was being written left the
         // cancel to this thread, so it follows the prompt on the wire.
-        let stop_requested = {
+        let (stop_requested, ended) = {
             let mut turn = guard(&self.turn);
             match turn.as_mut() {
                 Some(turn) if turn.id == turn_id => {
                     turn.phase = TurnPhase::Sent;
-                    turn.cancel_requested
+                    (turn.cancel_requested, turn.ended_while_sending.take())
                 }
-                _ => false,
+                _ => (false, None),
             }
         };
-        if stop_requested {
+        if let Some(reason) = ended {
+            // The agent ended the turn before the write returned here: it is
+            // over, and no cancel follows it.
+            self.finish_turn(&turn_id, reason);
+        } else if stop_requested {
             let params = match self.version() {
                 WireVersion::V1 => protocol::v1::cancel(&native),
                 WireVersion::V2 => protocol::v2::cancel(&native),
@@ -4697,6 +4719,31 @@ pub(crate) fn wait_until_idle(id: &str, timeout: Duration) -> Result<(), String>
             return Err("等待轮次结束超时".into());
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Test-only pauses at fixed points of a turn, set per thread so concurrent
+/// tests are untouched. They make a race window deterministic instead of
+/// depending on the scheduler of a loaded machine.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::Cell;
+    use std::time::Duration;
+
+    thread_local! {
+        static AFTER_PROMPT_WRITE: Cell<Option<Duration>> = const { Cell::new(None) };
+    }
+
+    /// Hold the prompting thread after the prompt is written and before the
+    /// turn is marked sent, for every prompt on this thread until cleared.
+    pub(crate) fn set_pause_after_prompt_write(pause: Option<Duration>) {
+        AFTER_PROMPT_WRITE.with(|cell| cell.set(pause));
+    }
+
+    pub(super) fn pause_after_prompt_write() {
+        if let Some(pause) = AFTER_PROMPT_WRITE.with(Cell::get) {
+            std::thread::sleep(pause);
+        }
     }
 }
 

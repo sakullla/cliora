@@ -299,6 +299,35 @@ fn a_background_list_that_was_never_reported_is_not_an_empty_list() {
     worker.join().unwrap();
 }
 
+/// The agent may read the prompt and report the turn's end before the write
+/// returns on the prompting thread. On a loaded machine that happened in CI and
+/// the idle was dropped, so the turn never ended. The pause holds that window
+/// open on this thread only, so the race is reproduced every time.
+#[test]
+fn an_idle_that_arrives_before_the_prompt_write_returns_still_ends_the_turn() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-1");
+        let prompt = agent.next_line();
+        reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "running" }));
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    test_hooks::set_pause_after_prompt_write(Some(Duration::from_millis(400)));
+    let prompted = prompt_with(&snapshot.id, "一", &[], None);
+    test_hooks::set_pause_after_prompt_write(None);
+    prompted.unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let settled = snapshot_of(&snapshot.id);
+    assert_eq!(settled.last_turn_reason, "end_turn", "轮次以 agent 自己的结束原因结算");
+    assert_eq!(settled.foreground.state, "idle");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
 #[test]
 fn a_v2_turn_ends_on_the_agents_idle_state_not_on_the_prompt_answer() {
     let directory = temp_dir();
