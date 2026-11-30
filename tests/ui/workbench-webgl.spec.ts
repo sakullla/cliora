@@ -86,10 +86,12 @@ test('inactive renderer release preserves content and restores the user blinking
     await expect.poll(() => page.evaluate(() => (window as any).__blinkIntervals.size)).toBe(1);
     const inactive = await page.evaluate(() => {
       const w = window as any;
+      const canvas = document.querySelector<HTMLCanvasElement>('.xterm-screen > canvas:not(.xterm-link-layer)')!;
+      const gl = canvas.getContext('webgl2')!;
       w.__current.lifecycle.release(false);
-      return { blink: w.__current.terminal.options.cursorBlink, intervals: w.__blinkIntervals.size };
+      return { blink: w.__current.terminal.options.cursorBlink, intervals: w.__blinkIntervals.size, contextLost: gl.isContextLost() };
     });
-    expect(inactive).toEqual({ blink: false, intervals: 0 });
+    expect(inactive).toEqual({ blink: false, intervals: 0, contextLost: true });
     await expect(page.locator('.xterm-rows')).toContainText('preserved output');
     expect(await page.evaluate(() => {
       const { terminal, lifecycle } = (window as any).__current;
