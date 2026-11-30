@@ -1,6 +1,6 @@
 [package]
 name = "cliora-remote-agent"
-version = "0.4.206"
+version = "0.4.207"
 description = "Standalone cross-platform SSH remote agent for Cliora"
 edition = "2021"
 rust-version = "1.90"
