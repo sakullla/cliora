@@ -273,6 +273,9 @@ test('a finished turn in the background sounds once, never for the session on sc
 
   // A conversation in the background reminds whatever is on screen.
   await page.evaluate(() => (window as any).__acpSessionState('a2', { state: 'running', seq: 22 }));
+  // A real turn runs for a while; the view has to have seen it running for its end to be
+  // an edge. Sent in the same frame, a busy page may only ever render the final state.
+  await expect(page.locator('[data-task]:has(> [role="tab"][data-session-id="a2"]), [data-task]:has([role="tab"][data-session-id="a2"])').first()).toHaveAttribute('data-task', 'working');
   await page.evaluate(() => (window as any).__acpSessionState('a2', { state: 'ready', lastTurnReason: 'end_turn', seq: 23 }));
   await expect.poll(chimes).toBe(1);
 

@@ -19,7 +19,7 @@
 // Nothing here claims a real Pi, a real model or a real terminal was used.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -186,9 +186,29 @@ async function run(entry, { events = [], answer }) {
       stderr,
     };
   } finally {
-    child.kill();
-    rmSync(dir, { recursive: true, force: true });
+    await stop(child);
+    // Windows releases a directory a moment after the last process using it exits.
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }
+}
+
+/**
+ * Stops the bridge and everything it started, and waits until the bridge has exited.
+ * Windows refuses to remove a directory a live process still works in, and ending a
+ * process there leaves its children running: the fake Pi (under cmd.exe) would keep
+ * the run directory. The whole tree is ended instead.
+ */
+async function stop(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const exited = new Promise((resolve) => child.once('exit', resolve));
+  child.stdin.end();
+  if (process.platform === 'win32') {
+    const taskkill = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe');
+    spawnSync(taskkill, ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+  } else {
+    child.kill();
+  }
+  await exited;
 }
 
 const textRequest = (id, method, extra = {}) => ({ type: 'extension_ui_request', id, method, title: 'Question', ...extra });
