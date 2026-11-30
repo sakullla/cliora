@@ -717,11 +717,10 @@ impl Drop for WindowsJobGuard {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn probe_batch_runs_concurrently_and_isolates_slow_tools() {
         use std::os::unix::fs::PermissionsExt;

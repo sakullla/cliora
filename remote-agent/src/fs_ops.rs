@@ -859,11 +859,10 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     format!("{:x}", Sha256::digest(bytes))
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn bundle_read_allows_symlinked_home_anchor_but_rejects_symlinked_child_ancestor() {
         let outer = tempfile::tempdir().unwrap();
