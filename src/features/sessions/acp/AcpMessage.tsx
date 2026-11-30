@@ -1,14 +1,15 @@
-import { lazy, memo, Suspense, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useContext, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { ToolIcon } from '../../../components/ToolIcon';
 import type { AcpMediaRecord, AcpMessage as Message } from '../../../types/acp';
 import { AcpCodeBlock } from './AcpCodeBlock';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
-import { imageFileName } from './acpImageCache';
+import { AcpToolContext, imageFileName } from './acpImageCache';
 import { useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { visibleControls } from './acpView';
+import { emphasisRuns, previewText, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 // Memoized: a reply re-renders its Markdown only when its text, the find query or the
@@ -22,6 +23,15 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
     ? <mark key={index} className={styles.findMark}>{run.text}</mark>
     : run.text);
 }
+
+/** The agent's icon in front of its name, so a reply reads as that CLI's at a glance
+ *  (the same mark as the pane header and the session list). Without a known CLI the
+ *  name keeps its accent dot. */
+export const AcpAgentMark = memo(function AcpAgentMark() {
+  const toolId = useContext(AcpToolContext);
+  if (!toolId) return <span className={styles.agentDot} aria-hidden="true" />;
+  return <span className={styles.agentMark} data-acp-agent-mark="" aria-hidden="true"><ToolIcon toolId={toolId} size={16} /></span>;
+});
 
 /** A body as plain text: what a reply shows while the Markdown renderer is still loading.
  *  It is a component, not an element built on every render, so a streaming reply does not
@@ -107,7 +117,7 @@ export const AcpMessage = memo(function AcpMessage({
   const findState = findActive ? 'active' : hasMatch ? 'match' : undefined;
 
   if (role === 'thought') {
-    const preview = visibleControls(message.text).replace(/\s+/g, ' ').trim();
+    const preview = previewText(message.text);
     return <details
       className={styles.thought}
       open={thoughtOpen}
@@ -131,7 +141,9 @@ export const AcpMessage = memo(function AcpMessage({
           {renderRuns(preview, searchQuery, searchCase)}
         </span>}
       </summary>
-      <p className={styles.thoughtBody}>{renderRuns(message.text, searchQuery, searchCase)}{truncated}</p>
+      <p className={styles.thoughtBody}>{emphasisRuns(message.text).map((run, index) => run.strong
+        ? <strong key={index}>{renderRuns(run.text, searchQuery, searchCase)}</strong>
+        : <span key={index}>{renderRuns(run.text, searchQuery, searchCase)}</span>)}{truncated}</p>
     </details>;
   }
 
@@ -200,7 +212,7 @@ export const AcpMessage = memo(function AcpMessage({
   >
     {head
       ? <div className={styles.messageHead}>
-          <span className={styles.roleLabel} data-acp-agent-head={role === 'agent' ? '' : undefined}>{roleLabel}</span>
+          <span className={styles.roleLabel} data-acp-agent-head={role === 'agent' ? '' : undefined}>{role === 'agent' && <AcpAgentMark />}{roleLabel}</span>
           {copy}
         </div>
       : copy && <div className={styles.messageFloat}>{copy}</div>}

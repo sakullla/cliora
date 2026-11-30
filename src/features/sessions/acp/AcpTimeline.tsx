@@ -6,7 +6,7 @@ import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot,
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
-import { AcpMessage } from './AcpMessage';
+import { AcpAgentMark, AcpMessage } from './AcpMessage';
 import { AcpPlan } from './AcpPlan';
 import { AcpProcess } from './AcpProcess';
 import { AcpStartupGroup } from './AcpStartupGroup';
@@ -38,6 +38,8 @@ const OVERSCAN = 6;
 const REVEAL_FRAMES = 90;
 /** How many frames a jump to the latest output may keep re-reading the bottom. */
 const PIN_FRAMES = 120;
+/** How long a wheel or key scroll upward counts as the reader leaving the bottom. */
+const USER_SCROLL_WINDOW_MS = 400;
 
 export type AcpTimelineHandle = {
   /** Bring one item into view, briefly highlight it, and optionally focus its first answer button. */
@@ -458,7 +460,7 @@ const SegmentRow = memo(function SegmentRow({
 
   const ownHead = segment.kind === 'item' && segment.item.kind === 'message' && segment.item.role === 'agent';
   return <>
-    {head && !ownHead && <div className={styles.agentHead} data-acp-agent-head="">{t('sessions.acpRoleAgent', { tool: toolName })}</div>}
+    {head && !ownHead && <div className={styles.agentHead} data-acp-agent-head=""><AcpAgentMark />{t('sessions.acpRoleAgent', { tool: toolName })}</div>}
     {body()}
   </>;
 });
@@ -546,6 +548,10 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   /** A jump to the latest output is in flight: the scroll it makes is not the reader's. */
   const pinningRef = useRef(false);
   const pinFrameRef = useRef(0);
+  /** The scroll position the last scroll event (or the follow observer) left behind. */
+  const lastTopRef = useRef(0);
+  /** When the reader last asked to scroll up by wheel or key. */
+  const upIntentRef = useRef(-Infinity);
   const locateTimerRef = useRef<number | undefined>(undefined);
   const revealRef = useRef<{ id: string; frame: number; run: (item: HTMLElement) => void } | null>(null);
   const [following, setFollowing] = useState(followRef.current);
@@ -773,6 +779,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const observer = new ResizeObserver(() => {
       if (followRef.current && !pinningRef.current && logNode.clientHeight > 0) {
         logNode.scrollTop = logNode.scrollHeight;
+        lastTopRef.current = logNode.scrollTop;
       }
     });
     observer.observe(logNode);
@@ -994,20 +1001,37 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       aria-live={following ? 'polite' : 'off'}
       aria-label={t('sessions.acpLog', { tool: toolName })}
       tabIndex={0}
-      onWheel={stopPin}
+      onWheel={(event) => {
+        stopPin();
+        if (event.deltaY < 0) upIntentRef.current = performance.now();
+      }}
       onPointerDown={stopPin}
       onKeyDown={(event) => {
         // A jump in flight must not swallow the reader's own keys: scrolling by keyboard
         // mid-jump stops the jump instead of fighting it.
-        if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') stopPin();
+        if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') {
+          stopPin();
+          upIntentRef.current = performance.now();
+        }
       }}
       onScroll={(event) => {
         const node = event.currentTarget;
         // A hidden pane has no layout: there is nothing to read or remember.
         if (!active || node.clientHeight === 0) return;
-        const atBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK;
+        let atBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK;
         // The scroll a jump makes is the view's own, not the reader leaving the bottom.
-        if (pinningRef.current) return;
+        if (pinningRef.current) { lastTopRef.current = node.scrollTop; return; }
+        // A reader following the latest output leaves it only by scrolling up. Output that
+        // arrives between the follow observer's scroll and this event grows the column
+        // under a position that did not move: that is not the reader leaving, so the view
+        // keeps following and catches up instead of offering "back to latest".
+        const movedUp = node.scrollTop < lastTopRef.current - 1;
+        const userUp = performance.now() - upIntentRef.current < USER_SCROLL_WINDOW_MS;
+        if (!atBottom && followRef.current && !movedUp && !userUp) {
+          node.scrollTop = node.scrollHeight;
+          atBottom = true;
+        }
+        lastTopRef.current = node.scrollTop;
         rememberPosition(node, atBottom);
         if (atBottom === followRef.current) return;
         followRef.current = atBottom;

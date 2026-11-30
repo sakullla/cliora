@@ -127,10 +127,13 @@ export function AcpToolBody({
   onCancelWorkItem,
   onOpenPath,
   forceOpen = false,
+  titleShown = false,
   searchQuery = '',
   searchCase = false,
 }: {
   id?: string;
+  /** The line above already shows the whole title: no full-command block repeats it. */
+  titleShown?: boolean;
   call: AcpToolCall;
   snapshot: AcpSessionSnapshot;
   onKillTerminal: (terminalId: string) => Promise<void>;
@@ -181,6 +184,7 @@ export function AcpToolBody({
           omitted={(snapshot.omittedTerminalIds ?? []).includes(content.terminalId)}
           onKill={onKillTerminal}
           onCancel={onCancelWorkItem ? (terminalId) => onCancelWorkItem('terminal', terminalId, null) : undefined}
+          shownCommand={call.title}
           searchQuery={searchQuery}
           searchCase={searchCase}
         />;
@@ -218,7 +222,7 @@ export function AcpToolBody({
   });
 
   return <div id={id} className={styles.toolBody}>
-    {title.length > LONG_TITLE && <div className={styles.toolText} data-acp-tool-title="">
+    {title.length > LONG_TITLE && (!titleShown || title.includes('\n')) && <div className={styles.toolText} data-acp-tool-title="">
       <span className={styles.fieldLabel}>{t('sessions.acpStepCommand')}</span>
       <div className={styles.commandLine}>
         <code className={styles.commandText}>{renderRuns(title, searchQuery, searchCase)}</code>

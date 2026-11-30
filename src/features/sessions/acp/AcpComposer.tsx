@@ -50,6 +50,9 @@ export type AcpComposerHandle = {
   submitText: (text: string) => Promise<void>;
   /** Replace the draft with a previous message and move focus to the end without sending. */
   fillDraft: (text: string) => void;
+  /** Quote text (a selection from the conversation) at the end of the draft, as a
+   *  Markdown block quote followed by an empty line to type into; nothing is sent. */
+  quoteIntoDraft: (text: string) => void;
   /** Insert or focus a '/' command or '@' file mention trigger in the draft. */
   triggerPrefix: (prefix: '/' | '@') => void;
   /** Open the compact prompt library picker dialog. */
@@ -608,6 +611,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setText(text, text.length);
   }
 
+  function quoteIntoDraft(text: string) {
+    if (!live || hidden) return;
+    const lines = text.replace(/\r\n?/g, '\n').replace(/^\n+|\s+$/g, '').split('\n');
+    if (!lines.some((line) => line.trim())) return;
+    const quote = lines.map((line) => (line.trim() ? `> ${line}` : '>')).join('\n');
+    const current = draftRef.current.replace(/\s+$/, '');
+    const next = `${current ? `${current}\n\n` : ''}${quote}\n\n`;
+    setDismissed(null);
+    setError('');
+    setBlocked(null);
+    setText(next, next.length);
+  }
+
   function insertPromptBody(body: string) {
     if (!body || !live || hidden) return;
     const current = draftRef.current;
@@ -676,6 +692,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       await send(text.trim(), false);
     },
     fillDraft,
+    quoteIntoDraft,
     triggerPrefix,
     openPromptPicker: () => { promptPickerRef.current?.open(); },
     focus: () => inputRef.current?.focus(),
@@ -797,7 +814,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         {slashMatches.map((command, index) => <div key={command.name} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={() => setMenuIndex(index)} onClick={() => choose(index)}>
           <span className={styles.menuLabel}>/{highlightRuns(command.name, slash ?? '').map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
-          {command.description && <span className={styles.menuDetail}>{command.description}</span>}
+          {command.description && <span className={styles.menuDetail} title={command.description}>{command.description}</span>}
           {command.hint && <span className={styles.menuHint}>{command.hint}</span>}
         </div>)}
         {!slashMatches.length && <p className={styles.menuEmpty} role="status" data-acp-commands-empty="">{t('sessions.acpCommandsEmpty')}</p>}

@@ -5,13 +5,15 @@ import type { AcpSessionSnapshot } from '../../../types/acp';
 import { AcpStep } from './AcpStep';
 import { useViewMemory } from './acpRenderCache';
 import type { TimelineSegment } from './timelineModel';
-import { insideDirectory, toolKindView } from './acpView';
+import { fileChipParts, insideDirectory, toolKindView } from './acpView';
 import styles from './acp.module.css';
 
 type ProcessSegment = Extract<TimelineSegment, { kind: 'process' }>;
 
 /** A running turn shows its most recent steps; older ones fold into "N earlier steps". */
 export const PROCESS_RECENT = 8;
+/** Below this many steps every step is already in view: no kind chips above them. */
+const KIND_JUMP_MIN_STEPS = 6;
 
 /**
  * A turn's work process (R14): its thoughts, tool calls and interim text as compact
@@ -127,7 +129,10 @@ export const AcpProcess = memo(function AcpProcess({
   }));
   // What the summary can jump to: the first step of each kind, and the files the work
   // changed. Both come from the steps themselves, so a jump lands on what it counted.
-  const kindJumps = summary.kinds.flatMap(({ kind }) => {
+  // Kind chips only help where there is something to jump across: several kinds over more
+  // steps than fit at a glance. A short or single-kind process shows its steps directly.
+  const worthJumping = summary.kinds.length > 1 && items.length > KIND_JUMP_MIN_STEPS;
+  const kindJumps = !worthJumping ? [] : summary.kinds.flatMap(({ kind }) => {
     const first = items.find((item) => (kind === 'thought'
       ? item.kind === 'message' && item.role === 'thought'
       : item.kind === 'tool' && (item.toolKind ?? 'other') === kind));
@@ -169,8 +174,14 @@ export const AcpProcess = memo(function AcpProcess({
                 else onLocateItem?.(items.find((item) => item.kind === 'tool' && item.content.some((content) => content.type === 'diff' && content.path === path))?.id ?? '');
                 event.currentTarget.blur();
               }}>
-              <Icon name="file" size={11} />
-              <span className={styles.processJumpPath}>{path}</span>
+              <Icon name="pencil" size={11} />
+              {(() => {
+                const { name, folder } = fileChipParts(snapshot.directory, path);
+                return <>
+                  <span className={styles.processJumpName}>{name}</span>
+                  {folder && <span className={styles.processJumpPath}>{folder}</span>}
+                </>;
+              })()}
             </button>)}
           </div>}
           {hidden > 0 && <button type="button" className={styles.processEarlier} aria-expanded={false} onClick={() => openEarlier()}>

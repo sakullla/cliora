@@ -9,6 +9,7 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
 import { acp, localSessionPrompt, native, nativeAvailable, onAcpEvent, onLaunchSettingsChange } from '../../lib/native';
+import { promptSecretTokens } from '../../lib/secretCommands';
 import type { WindowChrome } from '../../components/WindowControls';
 import { formatFailure } from '../../lib/feedback';
 import { displayPath, shortPath } from '../../lib/paths';
@@ -16,7 +17,7 @@ import { writeClipboard } from '../../lib/clipboard';
 import { uiAdapterFor } from '../../adapters';
 import { attachmentPastes } from '../../adapters/attachments';
 import { confirmAction } from '../../lib/confirm';
-import { modAria, modLabel } from '../../lib/shortcut';
+import { isEditableTarget, modAria, modLabel } from '../../lib/shortcut';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
@@ -378,6 +379,8 @@ function playWorkbenchChime(kind: 'bell' | 'exit') {
 type MenuState = (
   | { kind: 'session'; sessionId: string; x: number; y: number; besideId: string | null }
   | { kind: 'terminal'; sessionId: string; x: number; y: number; hasSelection: boolean; selection: string; surface: boolean }
+  /** Right-click on a conversation: what acts on its text, then the session menu. */
+  | { kind: 'conversation'; sessionId: string; x: number; y: number; selection: string }
 ) & {
   /** The control the menu was opened from, when it had one. Closing the menu gives the
    *  keyboard back to it, the same way a popup returns focus to its trigger. */
@@ -3049,7 +3052,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** One prompt in an existing conversation. The launch's own first prompt was already
    *  submitted by the native host, so nothing here resends it. */
   async function promptConversation(sessionId: string, text: string, attachments: AcpAttachment[] = []) {
-    await acp.prompt(sessionId, text, attachments);
+    // A local conversation's agent reaches the secret broker through its own local session,
+    // like a workbench terminal: a draft holding {{cliora-secret:…}} references (a prompt
+    // inserted from the library, a reused message) gets the same local access instructions
+    // the terminal composer adds. The host still forwards the text verbatim and resolves
+    // nothing; a remote conversation has no local broker and sends the text unchanged.
+    const session = sessionsRef.current.find((item) => item.id === sessionId);
+    const local = !!session && !session.remoteSessionId && !session.projectId?.startsWith('remote:');
+    const outgoing = local && session && promptSecretTokens(text).length ? await localSessionPrompt(text, session.toolId) : text;
+    await acp.prompt(sessionId, outgoing, attachments);
   }
 
   /** Continue one of the agent's own sessions in a new pane: the same tool, directory and
@@ -3242,7 +3253,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         // text goes alone.
         const handle = acpHandles.current.get(session.id);
         if (handle) await handle.submitText(text);
-        else await acp.prompt(session.id, text);
+        else await promptConversation(session.id, text);
         return true;
       } catch (error) {
         setActionError(formatFailure(error, t('sessions.acpRetryFailed'), t('sessions.failureHint')));
@@ -3440,8 +3451,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const text = composerDrafts[selected.id] ?? '';
     composerSending.current.add(selected.id);
     try {
-      // A conversation sends plain text to the host: there is no PTY to prepare secret
-      // references for and no bracketed paste to wrap.
+      // A conversation prepares its own secret references when it sends (promptConversation)
+      // and has no bracketed paste to wrap.
       const conversation = !!conversationOf(selected.id);
       const local = !conversation && !selected.remoteSessionId && !selected.projectId?.startsWith('remote:');
       const outgoing = local ? await localSessionPrompt(text, selected.toolId) : text;
@@ -3672,14 +3683,33 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setMenu({ kind: 'session', sessionId: session.id, x, y, trigger, besideId: previous && previous !== session.id ? previous : null });
   }
 
+  /** The conversation still takes prompts (its composer can be quoted into). */
+  function acpLive(sessionId: string): boolean {
+    const conversation = conversationOf(sessionId);
+    return !!conversation && acpIsLive(conversation);
+  }
+
+  /** The text selected inside one conversation pane, as the reader sees it; empty when the
+   *  selection is collapsed or lies outside that pane (another pane, the composer). */
+  function conversationSelection(sessionId: string): string {
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return '';
+    const pane = [...(canvasRef.current?.querySelectorAll<HTMLElement>('[data-pane-session]') ?? [])].find((node) => node.dataset.paneSession === sessionId);
+    const anchor = selection.anchorNode;
+    if (!pane || !anchor || !pane.contains(anchor) || isEditableTarget(anchor instanceof Element ? anchor : anchor.parentElement)) return '';
+    return selection.toString().slice(0, 20000);
+  }
+
   /** `surface` is a right-click or context key on the terminal itself; the title-bar button opens the session menu. */
   function openTerminalMenu(session: WorkbenchSession, x: number, y: number, trigger: HTMLElement | null = null, surface = false) {
     setAppearanceOpen(false);
     refreshLedger();
-    // A conversation holds no terminal text: its menu is the session menu, never the
-    // selection/copy menu (which would address a terminal that does not exist).
+    // A conversation holds no terminal: a right-click on it acts on the page text it shows
+    // (the selection, find, quoting into the draft) and leads on to the session menu; the
+    // title-bar button keeps opening the session menu directly.
     if (conversationOf(session.id)) {
-      setMenu({ kind: 'session', sessionId: session.id, x, y, trigger, besideId: null });
+      if (surface) setMenu({ kind: 'conversation', sessionId: session.id, x, y, trigger, selection: conversationSelection(session.id) });
+      else setMenu({ kind: 'session', sessionId: session.id, x, y, trigger, besideId: null });
       return;
     }
     const handle = handles.current.get(session.id);
@@ -4739,9 +4769,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   if (id && id !== selectedIdRef.current && visibleIdsRef.current.includes(id)) setSelectedId(id);
                 }}
                 onContextMenu={(event) => {
-                  event.preventDefault();
                   const id = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-pane-session]')?.dataset.paneSession : undefined;
                   const target = scopedSessions.find((item) => item.id === id) ?? current;
+                  // A conversation's text fields (the composer, its forms) keep the system edit
+                  // menu: cut, copy and paste belong to the field, not to the session.
+                  if (target && conversationOf(target.id) && isEditableTarget(event.target)) return;
+                  event.preventDefault();
                   if (target) openTerminalMenu(target, event.clientX, event.clientY, null, true);
                 }}>
                 {mountedSessions.map((session) => {
@@ -4958,8 +4991,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         {acpIsLive(conversation) && <button role="menuitem" data-acp-menu-history="" onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="clock" size={14} /><span>{t('sessions.acpHistoryOpen')}</span></button>}
         {diagnosticsCount > 0 && <button role="menuitem" data-acp-menu-diagnostics="" onClick={() => openConversationDialog((handle) => handle.openDiagnostics())}><Icon name="info" size={14} /><span>{t('sessions.acpDiagnostics', { count: diagnosticsCount })}</span></button>}
       </>;
-      return createPortal(<div ref={menuRef} className={`${rowMenuStyles.rowMenuList} ${styles.contextMenu}`} role="menu" aria-label={menu.kind === 'session' ? t('sessions.sessionMenu', { name }) : t('sessions.terminalMenu')} style={menuBox ?? { top: 0, left: -10000 }} onKeyDown={menuNavigate} onContextMenu={(event) => event.preventDefault()} onClick={() => setMenu(null)}>
-        {menu.kind === 'terminal' && menu.surface ? <>
+      return createPortal(<div ref={menuRef} className={`${rowMenuStyles.rowMenuList} ${styles.contextMenu}`} role="menu" aria-label={menu.kind === 'session' ? t('sessions.sessionMenu', { name }) : menu.kind === 'conversation' ? t('sessions.acpTextMenu') : t('sessions.terminalMenu')} style={menuBox ?? { top: 0, left: -10000 }} onKeyDown={menuNavigate} onContextMenu={(event) => event.preventDefault()} onClick={() => setMenu(null)}>
+        {menu.kind === 'conversation' ? <>
+          {/* Right-click on a conversation: what acts on the text in view, then the session menu. */}
+          {menu.selection ? <>
+            <button role="menuitem" data-acp-menu-copy="" onClick={() => void writeClipboard(menu.selection).then((ok) => { if (!ok) setActionError(t('sessions.acpCopyFailed')); })}><Icon name="copy" size={14} /><span>{t('sessions.copySelection')}</span><kbd>{modLabel}+C</kbd></button>
+            {acpLive(session.id) && <button role="menuitem" data-acp-menu-quote="" onClick={() => { selectSession(session.id, false); acpHandles.current.get(session.id)?.quoteIntoDraft(menu.selection); }}><Icon name="pencil" size={14} /><span>{t('sessions.acpQuoteSelection')}</span></button>}
+            <button role="menuitem" onClick={() => { setFindQuery(menu.selection.replace(/\s+/g, ' ').trim().slice(0, 120)); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: menu.selection.replace(/\s+/g, ' ').trim().slice(0, 40) })}</span></button>
+          </> : <>
+            <button role="menuitem" onClick={openFind}><Icon name="search" size={14} /><span>{t('sessions.acpFindConversation')}</span><kbd>{modLabel}+Shift+F</kbd></button>
+            {acpLive(session.id) && <button role="menuitem" onClick={() => { selectSession(session.id, false); acpHandles.current.get(session.id)?.openPromptPicker(); }}><Icon name="library" size={14} /><span>{t('sessions.acpQuickPrompts')}</span></button>}
+          </>}
+          {session.directory && <button role="menuitem" onClick={() => void copySessionPath(session)}><Icon name="folder" size={14} /><span>{t('sessions.copyPath')}</span></button>}
+          <span className={styles.menuDivider} role="separator" />
+          <button role="menuitem" onClick={(event) => { event.stopPropagation(); refreshLedger(); setMenu({ kind: 'session', sessionId: session.id, x: menu.x, y: menu.y, trigger: null, besideId: null }); }}><Icon name="more" size={14} /><span>{t('sessions.moreSessionActions')}</span></button>
+        </> : menu.kind === 'terminal' && menu.surface ? <>
           {/* Right-click on the terminal: only what acts on its text. Session actions stay on the
               title-bar menu, so a click while selecting can never end, restart or move the session. */}
           {menu.selection ? <>

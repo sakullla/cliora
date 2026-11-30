@@ -26,6 +26,8 @@ const listeners = new Set<() => void>();
 
 /** The session id of the conversation rendering a message. */
 export const AcpSessionContext = createContext<string>('');
+/** The CLI the conversation runs: the agent's name in the timeline carries its icon. */
+export const AcpToolContext = createContext<string>('');
 
 function notify() {
   for (const listener of [...listeners]) listener();

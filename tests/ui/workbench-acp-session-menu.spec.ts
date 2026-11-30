@@ -150,6 +150,50 @@ test('the row opens its menu from the keyboard, moves with the arrows and return
   await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
 });
 
+test('a right-click in the conversation acts on the selected text and leads on to the session menu', async ({ page }) => {
+  await page.context().grantPermissions(['clipboard-read', 'clipboard-write']).catch(() => {});
+  await twoConversations(page);
+  const reply = panelOf(page).locator('[data-item-id="a1-reply"]');
+  await expect(reply).toContainText('first answer');
+
+  // Select the reply's words (again, until the rendered Markdown has settled and keeps
+  // them selected over a frame), then right-click on them.
+  await expect.poll(() => reply.evaluate((node) => new Promise<string>((resolve) => {
+    const range = document.createRange();
+    range.selectNodeContents(node.querySelector('p') ?? node);
+    const selection = window.getSelection()!;
+    selection.removeAllRanges();
+    selection.addRange(range);
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve(window.getSelection()?.toString() ?? '')));
+  }))).toContain('first answer');
+  await reply.getByText('first answer').click({ button: 'right' });
+  expect(await page.evaluate(() => window.getSelection()?.toString())).toContain('first answer');
+  await expect(menu(page)).toBeVisible();
+  await expect(menu(page)).toHaveAccessibleName('对话菜单');
+  await expect(page.getByRole('menuitem', { name: /^复制 / })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /查找“first answer/ })).toBeVisible();
+
+  // Quoting puts the selection into this conversation's draft as a block quote; nothing is sent.
+  await item(page, '引用到输入框').click();
+  await expect(menu(page)).toBeHidden();
+  const input = panelOf(page).locator('[data-acp-composer] textarea');
+  await expect(input).toHaveValue('> first answer\n\n');
+  expect((await testState(page)).prompts).toEqual([]);
+
+  // Without a selection the menu offers find, and its last entry opens the session menu.
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  await reply.click({ button: 'right' });
+  await expect(page.getByRole('menuitem', { name: /^查找对话内容/ })).toBeVisible();
+  await item(page, '会话操作…').click();
+  await expect(menu(page)).toHaveAccessibleName('Codex 会话操作');
+  await expect(item(page, '置顶')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // The composer keeps the system edit menu: the pane does not open its own over it.
+  await input.click({ button: 'right' });
+  await expect(menu(page)).toBeHidden();
+});
+
 /** The same menu in the narrowest supported window, in both themes (R22/R23). */
 function narrowMenu(theme: 'light' | 'dark') {
   test(`the menu stays inside a 720px window in the ${theme} theme`, async ({ page }) => {

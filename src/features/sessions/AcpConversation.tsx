@@ -23,7 +23,7 @@ import { AcpPendingBar } from './acp/AcpPendingBar';
 import { AcpPlan } from './acp/AcpPlan';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { AcpRunStatus } from './acp/AcpRunStatus';
-import { AcpSessionContext } from './acp/acpImageCache';
+import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { pendingItems, pendingRequest } from './acp/acpView';
@@ -326,6 +326,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     addPaths: (paths) => composerRef.current?.addPaths(paths),
     submitText: (text) => composerRef.current ? composerRef.current.submitText(text) : onSend(text, []),
     fillDraft: (text) => composerRef.current?.fillDraft(text),
+    quoteIntoDraft: (text) => composerRef.current?.quoteIntoDraft(text),
     triggerPrefix: (prefix) => composerRef.current?.triggerPrefix(prefix),
     openPromptPicker: () => composerRef.current?.openPromptPicker(),
     focus: () => {
@@ -383,7 +384,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // A running conversation keeps them in the pane menu; once it ends they help explain why.
   const showDiagnostics = !live && snapshot.diagnostics.length > 0;
 
-  return <AcpSessionContext.Provider value={snapshot.id}><div className={workbenchStyles.terminalInstance} hidden={!active} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
+  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><div className={workbenchStyles.terminalInstance} hidden={!active} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
     {header}
     <div
       ref={bodyRef}
@@ -507,5 +508,5 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     </div>
     {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
     {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} />, document.body)}
-  </div></AcpSessionContext.Provider>;
+  </div></AcpToolContext.Provider></AcpSessionContext.Provider>;
 });

@@ -287,10 +287,14 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
     ? state.active
     : selectable.find((index) => rows[index].current) ?? selectable[0] ?? -1;
 
+  // Options that carry descriptions (agents, models) read better wider: a long description
+  // then takes a few lines instead of a narrow column of many.
+  const described = setting.options.some((option) => !!option.description);
   useLayoutEffect(() => {
     if (!anchor) return undefined;
     const place = () => {
-      const width = Math.min(Math.max(anchor.width, 220), Math.max(220, window.innerWidth - 24));
+      const floor = described ? 320 : 220;
+      const width = Math.min(Math.max(anchor.width, floor), Math.max(220, window.innerWidth - 24));
       const height = Math.min(360, rows.length * ROW_HEIGHT + (filterable ? 34 : 0) + 44);
       setPlacement(listboxPlacement({
         anchor,
@@ -302,7 +306,7 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
     window.addEventListener('resize', place);
     return () => window.removeEventListener('resize', place);
     // A new filter changes the list's height, so its room is measured again.
-  }, [anchor, rows.length, filterable]);
+  }, [anchor, rows.length, filterable, described]);
 
   // The keyboard enters the list itself: the filter field when there is one (it is the
   // list's own text, so it holds the keys), otherwise the listbox, which carries the

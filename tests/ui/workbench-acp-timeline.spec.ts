@@ -79,7 +79,8 @@ test('a reply renders Markdown, copies a code block as its source and keeps HTML
   await expect.poll(() => page.evaluate(() => (window as any).__copied)).toEqual([code]);
   // HTML stays literal text: nothing ran, no element was created.
   await expect(message).toContainText('<script>window.__xss = 1</script>');
-  await expect(message.locator('script, img')).toHaveCount(0);
+  // The agent's name carries its CLI icon; the reply body itself creates no element.
+  await expect(message.locator('script, img:not([data-acp-agent-mark] img)')).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__xss)).toBeUndefined();
   // An OSC sequence reads as visible control pictures and never acts.
   await expect(message).toContainText('osc \u241b]0;pwned\u2407 end');
@@ -134,6 +135,36 @@ test('scrolling up stops following, counts new items and returns on "back to lat
   const cursor = panel.getByRole('img', { name: '正在输出' });
   await expect(cursor).toBeVisible();
   expect(await cursor.evaluate((node) => getComputedStyle(node).animationName)).toBe('none');
+});
+
+test('output that lands between the follow scroll and its scroll event keeps a reader at the latest', async ({ page }) => {
+  const history = Array.from({ length: 30 }, (_, index) => agentMessage(`h${index}`, `第 ${index} 段较长的历史回复，用来撑满对话区域。`.repeat(3)));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: history })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+
+  // The column grows by far more than the follow slack and the scroll event the browser
+  // queued for the previous follow arrives before the observer catches up: the position did
+  // not move up, so the reader never left the latest output.
+  await log.evaluate((node) => {
+    const inner = node.firstElementChild as HTMLElement;
+    const grown = document.createElement('div');
+    grown.style.height = '600px';
+    grown.dataset.testGrowth = '';
+    inner.appendChild(grown);
+    node.dispatchEvent(new Event('scroll'));
+  });
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+  await log.evaluate((node) => node.querySelector('[data-test-growth]')?.remove());
+
+  // Scrolling up with the wheel still leaves the bottom at once.
+  await log.hover();
+  await page.mouse.wheel(0, -800);
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
 });
 
 /** A running turn with a long diff and a long interim note, both opened, so its row is
@@ -387,6 +418,10 @@ test('the work-process summary jumps to the step and the file it counted', async
     toolItem('r0', { title: '读取 src/a.css', toolKind: 'read', status: 'completed', locations: [{ path: 'src/a.css', line: 1 }] }),
     toolItem('e1', { title: '编辑 src/a.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'src/a.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
     toolItem('e2', { title: '编辑 b.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'D:/elsewhere/b.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
+    // Enough steps of several kinds that jumping between kinds helps.
+    toolItem('s1', { title: '搜索 .btn', toolKind: 'search', status: 'completed' }),
+    toolItem('x1', { title: 'npm test', toolKind: 'execute', status: 'completed' }),
+    toolItem('x2', { title: 'npm run build', toolKind: 'execute', status: 'completed' }),
     agentMessage('m1', '改好了。'),
     turnItem('turn-1', 'end_turn'),
   ] as any })] });
@@ -414,6 +449,24 @@ test('the work-process summary jumps to the step and the file it counted', async
   await jumps.locator('[data-acp-process-file="D:/elsewhere/b.css"]').click();
   await expect(work.locator('[data-item-id="tool:e2"]')).toHaveAttribute('data-located', 'true');
   await expect(work.locator('[data-item-id="tool:e2"]')).toBeInViewport();
+});
+
+test('a short work process lists its steps without kind chips and keeps its changed files', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'ready', directory: 'C:/work', lastTurnReason: 'end_turn', timeline: [
+    userMessage('u1', '改一下样式'),
+    thoughtItem('th0', '先看样式'),
+    toolItem('e1', { title: '编辑 src/styles/a.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'C:/work/src/styles/a.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
+    agentMessage('m1', '改好了。'),
+    turnItem('turn-1', 'end_turn'),
+  ] as any })] });
+  await openWorkbench(page);
+  const work = panelOf(page).locator('[data-acp-process]');
+  await work.locator(':scope > button[aria-expanded]').click();
+  const jumps = work.locator('[data-acp-process-jumps]');
+  await expect(jumps.locator('[data-acp-process-jump]')).toHaveCount(0);
+  // The file reads by its name first, its folder relative to the session after it.
+  const file = jumps.locator('[data-acp-process-file="C:/work/src/styles/a.css"]');
+  await expect(file).toHaveText('a.csssrc/styles');
 });
 
 test('opening the earlier steps keeps the lines being read where they are', async ({ page }) => {

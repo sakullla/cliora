@@ -156,6 +156,51 @@ function segments(path: string): string[] | null {
   return parts;
 }
 
+const STRONG = /\*\*([^*\n]+?)\*\*|__([^_\n]+?)__/g;
+
+/**
+ * A thought or interim note on one line, as a reader scans it: agents write their
+ * reasoning headings as Markdown bold (`**Inspecting branches**`), which reads as
+ * noise when shown as plain text. Consecutive headings join with a middle dot.
+ */
+export function previewText(text: string): string {
+  return visibleControls(text)
+    .replace(/\*\*([^*\n]+?)\*\*\s*(?=\*\*)/g, '$1 · ')
+    .replace(STRONG, (_, bold: string | undefined, under: string | undefined) => bold ?? under ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** A thought's text as runs, its `**heading**` marks turned into strong runs. */
+export function emphasisRuns(text: string): { text: string; strong: boolean }[] {
+  const runs: { text: string; strong: boolean }[] = [];
+  let last = 0;
+  for (const match of text.matchAll(STRONG)) {
+    const at = match.index ?? 0;
+    if (at > last) runs.push({ text: text.slice(last, at), strong: false });
+    runs.push({ text: match[1] ?? match[2] ?? '', strong: true });
+    last = at + match[0].length;
+  }
+  if (last < text.length) runs.push({ text: text.slice(last), strong: false });
+  return runs;
+}
+
+/**
+ * A changed file as a chip reads it: its name, and the folder it is in relative to the
+ * session directory (the full path when it lies outside, or cannot be read as a path).
+ */
+export function fileChipParts(directory: string, path: string): { name: string; folder: string } {
+  const value = path.startsWith('file://') ? decodeFileUrl(path) ?? path : path;
+  let parts = value.split(/[\\/]+/).filter(Boolean);
+  if (directory && insideDirectory(directory, value) && (/^[\\/]/.test(value) || /^[a-z]:/i.test(value))) {
+    const root = segments(directory.replace(/^[\\/]+(?=[a-z]:)/i, ''));
+    const target = segments(value.replace(/^[\\/]+(?=[a-z]:)/i, ''));
+    if (root && target) parts = target.slice(root.length);
+  }
+  const name = parts[parts.length - 1] ?? value;
+  return { name, folder: parts.slice(0, -1).join('/') };
+}
+
 /**
  * Whether a location the agent named lies inside the session directory, judged
  * on the text alone. Only these are offered as links; the host resolves the path

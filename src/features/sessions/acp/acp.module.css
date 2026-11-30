@@ -249,8 +249,11 @@ details[open] > summary > .disclosure,
 }
 .messageHead { display: flex; align-items: center; gap: var(--space-1_5); min-height: 24px; }
 .roleLabel { display: inline-flex; align-items: center; gap: var(--space-1_5); color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .01em; }
-.roleLabel[data-acp-agent-head]::before {
-  content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%;
+/* The agent's name opens with its CLI's icon (or an accent dot when the CLI is unknown). */
+.agentMark { display: inline-flex; flex: none; }
+.agentMark :global(.tool-logo) { border-radius: var(--radius-xs); box-shadow: none; }
+.agentDot {
+  flex: none; width: 6px; height: 6px; border-radius: 50%;
   background: var(--term-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 14%, transparent);
 }
 .message[data-role='session'] .roleLabel { color: var(--term-accent-2); }
@@ -274,7 +277,6 @@ details[open] > summary > .disclosure,
 .message:hover > .messageFloat, .message:focus-within > .messageFloat { border-color: var(--term-line); background: var(--term-raise); }
 /* The agent's name, once per round, above the round's first agent content. */
 .agentHead { display: flex; align-items: center; gap: var(--space-1_5); margin-bottom: calc(var(--space-1) - var(--space-2_5)); color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .01em; line-height: 24px; }
-.agentHead::before { content: ''; flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--term-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 14%, transparent); }
 @media (hover: none) { .messageCopy, .messageAction, .messageTools .iconAction { opacity: 1; } }
 .cursor { display: inline-block; width: 7px; height: 14px; margin-top: var(--space-0_5); border-radius: var(--radius-2xs); vertical-align: text-bottom; background: var(--term-accent); animation: acpBlink 1s step-end infinite; }
 @keyframes acpBlink { 50% { opacity: 0; } }
@@ -391,10 +393,14 @@ details[open] > summary > .disclosure,
 }
 .processJump:hover:not(:disabled) { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .processJump:active:not(:disabled) { transform: none; box-shadow: none; }
-.processJump[data-acp-process-file] { border-color: color-mix(in srgb, var(--term-warning) 30%, var(--term-line)); color: var(--term-warning); }
-.processJump[data-acp-process-file]:hover:not(:disabled) { background: color-mix(in srgb, var(--term-warning) 10%, transparent); }
+/* A changed file: its name reads first, its folder (relative to the session) trails dimmed;
+   the pencil carries the change colour so a row of files stays calm. */
+.processJump[data-acp-process-file] { max-width: min(100%, 420px); color: var(--term-fg); }
+.processJump[data-acp-process-file] > svg { flex: none; color: var(--term-warning); }
+.processJump[data-acp-process-file]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-warning) 40%, var(--term-line)); }
+.processJumpName { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
 .processJump:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
-.processJumpPath { min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); }
+.processJumpPath { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--term-text-3); font-family: var(--font-mono); }
 
 .step { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1_5); min-width: 0; border-radius: var(--radius-sm); }
 .stepToggle {
@@ -524,6 +530,7 @@ details[open] > summary > .disclosure,
 .terminalHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; min-height: 32px; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-2_5); border-bottom: 1px solid var(--term-line); background: color-mix(in srgb, var(--term-raise) 75%, var(--term-well)); color: var(--term-text-2); font-size: var(--fs-micro); }
 .terminalCommand { flex: 1 1 12em; min-width: 0; color: var(--term-fg); font-family: var(--font-mono); overflow-wrap: anywhere; }
 .terminal .terminalCommand { padding: 0; background: none; font-size: inherit; }
+.terminalLabel { flex: 1 1 auto; min-width: 0; color: var(--term-text-3); }
 .terminalStatus { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-accent) 12%, transparent); color: var(--term-accent); font-weight: var(--fw-medium); line-height: 1.55; }
 .terminal:not([data-running]) .terminalStatus { background: color-mix(in srgb, var(--term-success) 12%, transparent); color: var(--term-success); }
 .terminal .terminalStatus[data-failed] { background: color-mix(in srgb, var(--term-danger) 14%, transparent); color: var(--term-danger); }
@@ -731,3 +738,5 @@ details[open] > summary > .disclosure,
   .cursor, .thoughtPulse, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner, [data-located], .runStatusPulse { animation: none; }
   .disclosure, .action, .codeToggle, .pendingLocate, .emptyAction, .messageCopy, .messageAction, .messageTools .iconAction { transition: none; }
 }
+/* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
+.thoughtBody strong, .stepThought strong { color: var(--term-fg); font-weight: var(--fw-semibold); }

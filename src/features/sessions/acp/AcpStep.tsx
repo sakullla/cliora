@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
@@ -7,7 +7,7 @@ import { rememberStep, stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
-import { acpInputStreaming, toolKindOf, toolKindView, toolStatusKey } from './acpView';
+import { acpInputStreaming, emphasisRuns, previewText, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
@@ -53,8 +53,24 @@ function useStepTook(sessionId: string, callId: string, status: AcpToolCall['sta
   return rememberStep(`${sessionId}:${callId}`, status, running ? Date.now() : now);
 }
 
-function oneLine(text: string): string {
-  return text.replace(/\s+/g, ' ').trim();
+/** Whether a one-line title is cut off with an ellipsis, re-read when its width changes:
+ *  the full command block under an open step only repeats a title the line already shows whole. */
+function useTitleCut(): [(node: HTMLElement | null) => void, boolean] {
+  const [cut, setCut] = useState(false);
+  const observer = useRef<ResizeObserver | null>(null);
+  const ref = useCallback((node: HTMLElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!node) return;
+    const measure = () => setCut(node.scrollWidth > node.clientWidth + 1);
+    measure();
+    if (typeof ResizeObserver !== 'undefined') {
+      observer.current = new ResizeObserver(measure);
+      observer.current.observe(node);
+    }
+  }, []);
+  useEffect(() => () => observer.current?.disconnect(), []);
+  return [ref, cut];
 }
 
 /**
@@ -154,7 +170,7 @@ export const AcpStep = memo(function AcpStep({
 
   if (item.kind === 'message') {
     const open = override ?? false;
-    const preview = oneLine(item.text);
+    const preview = previewText(item.text);
     return <div
       className={styles.step}
       data-item-id={item.id}
@@ -173,7 +189,9 @@ export const AcpStep = memo(function AcpStep({
         <span className={styles.stepPreview}>{open ? t('sessions.acpRoleThought') : preview ? renderRuns(preview, searchQuery, searchCase) : ' '}</span>
       </button>
       {open && <p id={bodyId} className={styles.stepThought}>
-        {renderRuns(item.text, searchQuery, searchCase)}
+        {emphasisRuns(item.text).map((run, index) => run.strong
+          ? <strong key={index}>{renderRuns(run.text, searchQuery, searchCase)}</strong>
+          : <span key={index}>{renderRuns(run.text, searchQuery, searchCase)}</span>)}
         {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
       </p>}
       {open && <AcpInboundImages messageId={item.id} media={snapshot.media} />}
@@ -194,6 +212,7 @@ export const AcpStep = memo(function AcpStep({
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
   const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : t(toolStatusKey(call.status));
   const took = useStepTook(snapshot.id, call.id, call.status);
+  const [titleRef, titleCut] = useTitleCut();
   return <div
     className={styles.step}
     data-item-id={call.id}
@@ -207,7 +226,7 @@ export const AcpStep = memo(function AcpStep({
   >
     <button type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} title={title} onClick={() => setOverride(!open)}>
       <span className={styles.stepIcon} role="img" aria-label={t(view.key)}><Icon name={view.icon} size={12} /></span>
-      <span className={styles.stepTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
+      <span ref={titleRef} className={styles.stepTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
       {!open && summary && <span className={styles.stepSummary}>{renderRuns(summary, searchQuery, searchCase)}</span>}
       {/* The write parameter is still arriving: say how much has (R24). */}
       {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
@@ -227,6 +246,7 @@ export const AcpStep = memo(function AcpStep({
       onCancelWorkItem={onCancelWorkItem}
       onOpenPath={onOpenPath}
       forceOpen={forceOpen}
+      titleShown={!titleCut}
       searchQuery={searchQuery}
       searchCase={searchCase}
     />}

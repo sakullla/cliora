@@ -189,7 +189,8 @@
 .menuLabel { min-width: 0; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
 .menuLabel mark { background: none; color: var(--term-accent); font-weight: var(--fw-semibold); }
 .menuPath { flex: 1 1 auto; }
-.menuDetail { flex: 1 1 12em; min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere; }
+/* Two lines per command keep a long list scannable; the whole description is in the hover text. */
+.menuDetail { display: -webkit-box; flex: 1 1 12em; min-width: 0; overflow: hidden; color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .menuHint { color: var(--term-text-3); font-size: var(--fs-micro); font-style: normal; overflow-wrap: anywhere; }
 .menuGlyph { flex: none; margin-top: var(--space-0_5); color: var(--term-text-3); }
 .menuOption[data-mention-kind='directory'] .menuLabel { color: var(--term-text-2); font-weight: var(--fw-medium); }
@@ -302,7 +303,8 @@
 .pickerCopy { display: flex; flex: 1 1 auto; flex-direction: column; gap: 1px; min-width: 0; }
 .pickerLabel { min-width: 0; color: var(--term-fg); font-size: var(--fs-caption); line-height: 1.35; overflow-wrap: anywhere; }
 .pickerLabel mark { background: none; color: var(--term-accent); font-weight: var(--fw-semibold); }
-.pickerDetail { min-width: 0; color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.4; overflow-wrap: anywhere; }
+/* A long description (an agent's whole brief) stays three lines; the full text is in its hover text. */
+.pickerDetail { display: -webkit-box; min-width: 0; overflow: hidden; color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.4; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .pickerEmpty { margin: 0; padding: var(--space-2) var(--space-2_5); color: var(--term-text-3); font-size: var(--fs-micro); }
 .settingsTrigger {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);

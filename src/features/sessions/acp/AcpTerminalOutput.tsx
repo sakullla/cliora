@@ -14,6 +14,12 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
     : run.text);
 }
 
+/** Two spellings of one command line: the call's title often joins its lines with spaces. */
+function sameCommand(command: string, shown: string): boolean {
+  const flat = (value: string) => value.replace(/\s+/g, ' ').trim();
+  return !!shown && flat(command) === flat(shown);
+}
+
 /**
  * A terminal a tool call embeds: the command, its live output as plain text, and
  * how it ended. While it runs, "Stop" ends its whole process tree through the
@@ -24,7 +30,7 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
  * (`active`: the tool call is pending or in progress), or that the host dropped
  * the record past its retention bound (`omitted`) — never "no output" then.
  */
-export function AcpTerminalOutput({ terminalId, terminal, live, active = false, omitted = false, onKill, onCancel, searchQuery = '', searchCase = false }: {
+export function AcpTerminalOutput({ terminalId, terminal, live, active = false, omitted = false, onKill, onCancel, shownCommand = '', searchQuery = '', searchCase = false }: {
   terminalId: string;
   terminal: AcpTerminal | null;
   live: boolean;
@@ -35,6 +41,9 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   onKill: (terminalId: string) => Promise<void>;
   /** Stops this terminal through the agent; present only where it published `cancel`. */
   onCancel?: (terminalId: string) => Promise<void>;
+  /** The command as the call around this terminal already shows it (its title, its full
+   *  command block). The same command is not printed a second time in the head. */
+  shownCommand?: string;
   searchQuery?: string;
   searchCase?: boolean;
 }) {
@@ -70,7 +79,9 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   return <div className={styles.terminal} data-content="terminal" data-terminal-id={terminalId} data-running={running || undefined} data-agent-owned={terminal.agentOwned || undefined}>
     <div className={styles.terminalHead}>
       <Icon name="terminal" size={12} />
-      <code className={styles.terminalCommand} title={terminal.cwd}>{renderRuns(visibleControls(terminal.command), searchQuery, searchCase)}</code>
+      {sameCommand(terminal.command, shownCommand)
+        ? <span className={styles.terminalLabel} title={terminal.cwd}>{t('sessions.acpTerminalOutputLabel')}</span>
+        : <code className={styles.terminalCommand} title={terminal.cwd}>{renderRuns(visibleControls(terminal.command), searchQuery, searchCase)}</code>}
       <span className={styles.terminalStatus} data-failed={failed || undefined} role="status">{status}</span>
       <AcpCopyButton text={terminalText(terminal.output)} label={t('sessions.acpCopyOutput')} />
       {running && live && !terminal.agentOwned && <button type="button" className={styles.action} data-variant="danger" disabled={busy} onClick={() => {
