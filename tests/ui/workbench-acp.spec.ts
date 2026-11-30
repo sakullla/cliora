@@ -1,4 +1,4 @@
-import { type Page } from '@playwright/test';
+import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolCall } from './acpMock';
 
@@ -571,19 +571,20 @@ test('the pane opens straight onto the timeline: one row of icon actions, value-
   await expect(actions.getByRole('button', { name: '引用文件', exact: true })).toBeVisible();
   await expect(actions.getByRole('button', { name: '附加图片', exact: true })).toBeVisible();
   await expect(actions.getByRole('button', { name: '发送', exact: true })).toHaveAttribute('title', /Enter 发送/);
-  await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toHaveAttribute('placeholder', '输入消息；/ 使用命令，@ 引用文件，可粘贴图片');
+  await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toHaveAttribute('placeholder', '输入消息，/ 使用命令、@ 引用文件、可粘贴图片');
 
   // Two settings, each showing only its value; the names are their labels.
-  await expect(composer.getByRole('combobox')).toHaveCount(2);
-  const model = composer.getByRole('combobox', { name: '模型', exact: true });
-  const thinking = composer.getByRole('combobox', { name: '思考强度', exact: true });
-  await expect(model).toHaveValue('claude-sonnet');
-  await expect(thinking).toHaveValue('high');
+  const model = composer.getByRole('button', { name: '模型', exact: true });
+  const thinking = composer.getByRole('button', { name: '思考强度', exact: true });
+  await expect(composer.locator('[data-acp-settings] [data-setting]')).toHaveCount(2);
+  await expect(model).toHaveAttribute('data-value', 'claude-sonnet');
+  await expect(thinking).toHaveAttribute('data-value', 'high');
   await expect(model).toHaveAttribute('title', /模型：claude-sonnet/);
   await expect(composer).not.toContainText('模式');
   await expect(composer).not.toContainText('Model');
   await expect(composer).not.toContainText('Thinking');
-  await model.selectOption('claude-opus');
+  await model.click();
+  await composer.getByRole('listbox', { name: '模型' }).getByRole('option', { name: 'claude-opus', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.configs)).toEqual([['a1', 'model', 'claude-opus']]);
   expect(await page.evaluate(() => (window as any).__acpTest.modes)).toEqual([]);
 
@@ -718,13 +719,17 @@ test('a mouse click on the timeline draws no ring and the keyboard gets a thin o
   await expect(timeline).toBeFocused();
   await expect.poll(outline).toEqual({ style: 'solid', width: 1 });
 
-  // A select clicked with the mouse gets no thick ring or halo either (the browser counts a
-  // select as keyboard-focused, so at most a thin line).
-  const thinking = panel.getByRole('combobox', { name: '思考强度', exact: true });
+  // A setting trigger clicked with the mouse gets no thick ring or halo either: it is
+  // the pane's own button, and only the keyboard's :focus-visible may ring it. The list
+  // it opens takes the keyboard (R19), and a mouse's own open rings neither of them.
+  const thinking = panel.getByRole('button', { name: '思考强度', exact: true });
   await thinking.click();
-  await expect(thinking).toBeFocused();
-  const ring = () => thinking.evaluate((node) => { const style = getComputedStyle(node); return { thin: style.outlineStyle === 'none' || parseFloat(style.outlineWidth) <= 1, shadow: style.boxShadow }; });
-  await expect.poll(ring).toEqual({ thin: true, shadow: 'none' });
+  const choices = panel.getByRole('listbox', { name: '思考强度', exact: true });
+  await expect(choices).toBeVisible();
+  await expect(choices).toBeFocused();
+  const ring = (node: Locator) => node.evaluate((element) => { const style = getComputedStyle(element); return { thin: style.outlineStyle === 'none' || parseFloat(style.outlineWidth) <= 1, shadow: style.boxShadow }; });
+  await expect.poll(() => ring(thinking)).toEqual({ thin: true, shadow: 'none' });
+  await expect.poll(() => ring(choices)).toEqual({ thin: true, shadow: 'none' });
 });
 
 test('two conversations side by side stay apart without a strip and fit a split', async ({ page }) => {
@@ -752,5 +757,112 @@ test('two conversations side by side stay apart without a strip and fit a split'
   }
   await expect(second.locator('[data-acp-usage]')).toHaveAttribute('data-level', 'high');
   await expect(first.locator('[data-acp-settings]')).toHaveAttribute('data-acp-settings', 'menu');
+  await noHorizontalOverflow(page);
+});
+
+test('the new-session dialog carries the version preference and the session environment into the launch', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp' });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  const options = dialog.locator('[data-acp-session-options]');
+  // Protocol details stay out of the way until advanced settings are opened.
+  await expect(options).toHaveCount(0);
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  await expect(options).toBeVisible();
+  // A conversation starts v1 only, exactly like an older launch.
+  await expect(options.getByRole('radio', { name: '仅 v1', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await options.getByRole('radio', { name: /自动（v2 Preview/ }).click();
+  await expect(options.getByRole('radio', { name: /自动（v2 Preview/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(options.locator('[data-acp-protocol-hint]')).toContainText('v2 Preview');
+
+  await options.locator('#acp-additional-directory').fill('/work/docs');
+  await options.getByRole('button', { name: '添加', exact: true }).click();
+  await expect(options.getByRole('button', { name: '移除 /work/docs', exact: true })).toBeVisible();
+  await options.locator('#acp-system-prompt').fill('只用中文回答');
+  await options.locator('#acp-system-prompt-mode').selectOption('override');
+  await options.getByRole('button', { name: '添加服务', exact: true }).click();
+  const server = options.locator('[data-acp-server="0"]');
+  await server.getByLabel('名称', { exact: true }).fill('docs');
+  await server.getByLabel('要运行的程序', { exact: true }).fill('mcp-docs');
+  await server.getByLabel('参数，用空格分隔', { exact: true }).fill('--root /work');
+  await dialog.locator('[data-dialog-save]').click();
+
+  const launch = await page.evaluate(() => (window as any).__acpTest.launches.at(-1));
+  expect(launch.protocol).toBe('auto');
+  expect(launch.additionalDirectories).toEqual(['/work/docs']);
+  expect(launch.systemPrompt).toEqual({ text: '只用中文回答', mode: 'override' });
+  expect(launch.mcpServers).toEqual([{ name: 'docs', transport: 'stdio', command: 'mcp-docs', args: ['--root', '/work'] }]);
+});
+
+test('the diagnostics dialog states the negotiated version, the preference and the downgrade', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      diagnostics: ['agent 标准错误：x（已脱敏）'],
+      connection: {
+        preference: 'auto', requested: 2, version: 1, generation: 2, transport: 'stdio', target: 'local',
+        downgrade: { code: -32022, requested: 2, supported: [1], message: 'unsupported protocol version' },
+        limits: ['v1ClientServices'],
+      },
+    })],
+  });
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await openWorkbench(page);
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menuitem', { name: '诊断信息（1 条）', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.locator('[data-acp-connection]')).toContainText('自动（v2 Preview，兼容 v1）');
+  await expect(dialog.locator('[data-acp-connection]')).toContainText('ACP v1');
+  await expect(dialog.locator('[data-acp-downgrade]')).toContainText('请求 v2');
+  await expect(dialog.locator('[data-acp-downgrade]')).toContainText('unsupported protocol version');
+  await expect(dialog.locator('[data-acp-limits]')).toContainText('由客户端提供文件与终端能力');
+});
+
+test('a saved endpoint is a launch source and starts a conversation without a local tool', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1' })],
+    endpoints: [{
+      id: 'endpoint-1', name: '团队网关', kind: 'http', url: 'https://agent.example.com/acp', host: 'agent.example.com',
+      scheme: 'wss', secure: true, loopback: false, auth: 'bearer',
+      credentialReference: 'connection-00000000-0000-4000-8000-000000000000', http2PriorKnowledge: false,
+    }],
+  });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  await dialog.getByLabel('连接来源', { exact: true }).selectOption('endpoint-1');
+  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
+  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('已加密');
+  // A local tool and directory are not part of an endpoint launch.
+  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
+  await dialog.getByLabel('初始提示词（可选）', { exact: true }).fill('检查网关');
+  await dialog.locator('[data-dialog-save]').click();
+  await expect(dialog).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__acpTest.endpointStarts)).toEqual([['endpoint-1', '检查网关']]);
+});
+
+test('the endpoint source stays usable at 720px in dark', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    theme: 'dark',
+    conversations: [snapshot({ id: 'a1' })],
+    endpoints: [{
+      id: 'endpoint-1', name: '团队网关', kind: 'http', url: 'https://agent.example.com/acp', host: 'agent.example.com',
+      scheme: 'wss', secure: true, loopback: false, auth: 'bearer',
+      credentialReference: 'connection-00000000-0000-4000-8000-000000000000', http2PriorKnowledge: false,
+    }],
+  });
+  await page.setViewportSize({ width: 720, height: 720 });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  await dialog.getByLabel('连接来源', { exact: true }).selectOption('endpoint-1');
+  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
   await noHorizontalOverflow(page);
 });

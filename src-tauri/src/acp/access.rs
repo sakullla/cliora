@@ -100,6 +100,8 @@ pub enum AccessAnswer {
     Deny,
     /// The card was taken away (stop, turn end, session end).
     Withdrawn,
+    /// The agent withdrew the request this card belongs to (`$/cancel_request`).
+    Cancelled,
 }
 
 impl AccessAnswer {
@@ -121,12 +123,16 @@ pub(crate) struct PendingAccess {
     pub kind: AccessKind,
     /// Raised by the user's own action, not by the agent.
     pub by_user: bool,
+    /// The JSON-RPC id of the agent request this card belongs to, so the agent's
+    /// own `$/cancel_request` can settle this card and nothing else.
+    pub rpc_id: Option<Value>,
     pub sender: Sender<AccessAnswer>,
 }
 
 /// The refusal an agent receives when an access is not allowed.
 pub const DENIED: &str = "用户拒绝了目录外的访问";
 pub const WITHDRAWN: &str = "目录外访问的审批已撤回（轮次已结束或已停止）";
+pub const CANCELLED: &str = "agent 撤回了该请求，目录外访问未执行";
 
 impl Session {
     pub(super) fn access_pending_ids(&self) -> Vec<String> {
@@ -192,8 +198,9 @@ impl Session {
         subagent: Option<&str>,
         path: &str,
         detail: Option<String>,
+        rpc_id: Option<&Value>,
     ) -> Result<String, String> {
-        self.authorize(kind, subagent, path, detail, None)
+        self.authorize(kind, subagent, path, detail, None, rpc_id)
     }
 
     /// Decide an access the user's own action asks for outside any turn (an
@@ -203,7 +210,7 @@ impl Session {
     /// offers only allow once or deny. `user_path` is the path as the user gave
     /// it, so the composer can find (and withdraw) its own card.
     pub(super) fn authorize_outside_for_user(&self, kind: AccessKind, path: &str, user_path: &str) -> Result<String, String> {
-        self.authorize(kind, None, path, None, Some(user_path))
+        self.authorize(kind, None, path, None, Some(user_path), None)
     }
 
     fn authorize(
@@ -213,6 +220,7 @@ impl Session {
         path: &str,
         detail: Option<String>,
         user_path: Option<&str>,
+        rpc_id: Option<&Value>,
     ) -> Result<String, String> {
         let by_user = user_path.is_some();
         let user_path = user_path.map(ToOwned::to_owned);
@@ -264,6 +272,7 @@ impl Session {
                     turn_id: turn_id.clone(),
                     kind,
                     by_user,
+                    rpc_id: rpc_id.cloned(),
                     sender,
                 });
                 Ok(turn_id)
@@ -310,6 +319,7 @@ impl Session {
             AccessAnswer::Session => "allowed_session",
             AccessAnswer::Deny => "denied",
             AccessAnswer::Withdrawn => "withdrawn",
+            AccessAnswer::Cancelled => "withdrawn",
         };
         let _order = self.order();
         if let Some(mut entry) = self.access_entry(&id) {
@@ -321,13 +331,14 @@ impl Session {
             AccessAnswer::Once | AccessAnswer::Session => Ok(id),
             AccessAnswer::Deny => Err(DENIED.into()),
             AccessAnswer::Withdrawn => Err(WITHDRAWN.into()),
+            AccessAnswer::Cancelled => Err(CANCELLED.into()),
         }
     }
 
     /// Answer one approval card. The card is consumed, so a second answer — or
     /// an answer after the card was withdrawn — is rejected.
     pub(super) fn respond_access(&self, access_id: &str, answer: AccessAnswer) -> Result<(), String> {
-        if answer == AccessAnswer::Withdrawn {
+        if matches!(answer, AccessAnswer::Withdrawn | AccessAnswer::Cancelled) {
             return Err("无效的审批答复".into());
         }
         let pending = {
@@ -377,6 +388,25 @@ impl Session {
             let _ = pending.sender.send(AccessAnswer::Withdrawn);
         }
         withdrew
+    }
+
+    /// The agent withdrew the request behind one approval card
+    /// (`$/cancel_request`): only that card is settled and its request answered
+    /// as cancelled. The other cards stay answerable.
+    pub(super) fn cancel_access_request(&self, rpc_id: &Value) -> bool {
+        let dropped: Vec<PendingAccess> = {
+            let mut accesses = guard(&self.accesses);
+            let (dropped, kept) = std::mem::take(&mut *accesses)
+                .into_iter()
+                .partition(|item| item.rpc_id.as_ref().is_some_and(|id| super::same_request_id(id, rpc_id)));
+            *accesses = kept;
+            dropped
+        };
+        let cancelled = !dropped.is_empty();
+        for pending in dropped {
+            let _ = pending.sender.send(AccessAnswer::Cancelled);
+        }
+        cancelled
     }
 
     /// Revoke session grants; the next access of that category asks again.

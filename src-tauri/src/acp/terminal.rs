@@ -111,6 +111,10 @@ pub struct AcpTerminal {
     /// The agent ran the command itself and reported it through `_meta`; the
     /// host only shows it and cannot stop it.
     pub agent_owned: bool,
+    /// The agent published `cancel` for this terminal object: only then may the
+    /// user ask the agent to stop it. A later update that drops the capability
+    /// clears it, and the action disappears at once.
+    pub cancel: bool,
 }
 
 /// The handle that ends a terminal's process tree.
@@ -161,6 +165,9 @@ struct Entry {
     state: AcpTerminal,
     limit: usize,
     tree: Option<Arc<Tree>>,
+    /// Bytes of a display terminal's last chunk that ended mid-character: they
+    /// wait for the next chunk instead of becoming a replacement character.
+    carry: Vec<u8>,
 }
 
 /// Every terminal of one session.
@@ -226,10 +233,109 @@ impl Terminals {
         }
     }
 
+    /// Open (or find) the display record of a terminal the agent owns, for the
+    /// v2 `terminal_update`/`terminal_output_chunk` events. Nothing is executed
+    /// and no process is created here: the record only shows what the agent
+    /// reported. An id that names a terminal this host itself started is left
+    /// alone and reported back as a conflict.
+    pub fn open_display(&mut self, id: &str, command: &str, cwd: &str, subagent: Option<&str>) -> Result<AcpTerminal, ()> {
+        if let Some(entry) = self.get_mut(id) {
+            if !entry.state.agent_owned {
+                return Err(());
+            }
+            if !command.is_empty() {
+                entry.state.command = label(command);
+            }
+            if !cwd.is_empty() {
+                entry.state.cwd = label(cwd);
+            }
+            return Ok(entry.state.clone());
+        }
+        let state = AcpTerminal {
+            terminal_id: id.to_owned(),
+            command: label(command),
+            cwd: label(cwd),
+            output: String::new(),
+            truncated: self.omitted.iter().any(|known| known == id),
+            exit_status: None,
+            released: false,
+            subagent: subagent.map(ToOwned::to_owned),
+            agent_owned: true,
+
+            cancel: false,
+        };
+        self.omitted.retain(|known| known != id);
+        self.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
+        self.prune();
+        Ok(state)
+    }
+
+    /// Append bytes the agent reported for a display terminal. A chunk may end
+    /// in the middle of a UTF-8 character; that tail waits for the next chunk,
+    /// so no character is ever replaced or split. Returns the text the view can
+    /// append, the UTF-16 code units it must drop from the head, and whether the
+    /// record is now truncated.
+    pub fn display_output(&mut self, id: &str, bytes: &[u8]) -> Option<(String, usize, bool)> {
+        let limit = self.get_mut(id)?.limit;
+        let text = {
+            let entry = self.get_mut(id)?;
+            let mut stream = TextStream::new(None);
+            stream.carry = std::mem::take(&mut entry.carry);
+            let text = stream.push(bytes);
+            entry.carry = std::mem::take(&mut stream.carry);
+            text
+        };
+        let entry = self.get_mut(id)?;
+        let dropped = append_bounded(&mut entry.state.output, &text, limit);
+        if dropped > 0 {
+            entry.state.truncated = true;
+        }
+        Some((text, dropped, entry.state.truncated))
+    }
+
+    /// Record what the agent reported about a display terminal's exit, and
+    /// whether it released it. A second exit report never overwrites the first.
+    pub fn display_exit(&mut self, id: &str, exit: AcpTerminalExit, released: bool) -> Option<AcpTerminal> {
+        let entry = self.get_mut(id)?;
+        if entry.state.exit_status.is_none() {
+            entry.state.exit_status = Some(exit);
+        }
+        entry.state.released |= released;
+        Some(entry.state.clone())
+    }
+
+    /// Release a display terminal the agent finished with, keeping its output
+    /// visible: nothing more will arrive for it.
+    pub fn release_display(&mut self, id: &str) -> Option<AcpTerminal> {
+        let entry = self.get_mut(id)?;
+        if !entry.state.agent_owned || entry.state.released {
+            return None;
+        }
+        entry.state.released = true;
+        Some(entry.state.clone())
+    }
+
+    /// Record what the terminal object published about cancellation. Only an
+    /// agent-owned record can change: the host already decides for its own.
+    pub fn set_cancel(&mut self, id: &str, cancel: bool) -> Option<AcpTerminal> {
+        let entry = self.get_mut(id)?;
+        if !entry.state.agent_owned || entry.state.cancel == cancel {
+            return None;
+        }
+        entry.state.cancel = cancel;
+        Some(entry.state.clone())
+    }
+
+    /// Whether this agent-owned terminal published `cancel`.
+    pub fn may_cancel(&self, id: &str) -> bool {
+        self.entries
+            .iter()
+            .any(|entry| entry.state.terminal_id == id && entry.state.agent_owned && entry.state.cancel && !entry.state.released)
+    }
+
     /// The next id of a terminal the host starts, never one an agent-owned
     /// record already uses or a dropped record left behind.
-    fn next_id(&mut self) -> String {
-        loop {
+    fn next_id(&mut self) -> String {        loop {
             self.next += 1;
             let id = format!("term-{}", self.next);
             if !self.entries.iter().any(|entry| entry.state.terminal_id == id) && !self.omitted.contains(&id) {
@@ -615,7 +721,7 @@ fn param_str<'a>(params: &'a Value, name: &str) -> Result<&'a str, String> {
 impl Session {
     /// terminal/create. Runs on a worker thread: an out-of-directory working
     /// directory may wait for the user's approval.
-    pub(super) fn create_terminal(self: &Arc<Self>, subagent: Option<&str>, params: &Value) -> Result<Value, String> {
+    pub(super) fn create_terminal(self: &Arc<Self>, subagent: Option<&str>, params: &Value, rpc_id: Option<&Value>) -> Result<Value, String> {
         let command = param_str(params, "command")?.to_owned();
         let args: Vec<String> = match params.get("args") {
             None | Some(Value::Null) => Vec::new(),
@@ -650,30 +756,6 @@ impl Session {
         if guard(&self.writer).is_none() {
             return Err("会话已结束".into());
         }
-        let cwd = match params.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
-            None => crate::safe_fs::canonical_root(&self.directory)?,
-            Some(requested) => {
-                let resolved = crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
-                let target = resolved.path().to_path_buf();
-                if !resolved.inside() {
-                    self.authorize_outside(
-                        AccessKind::Execute,
-                        subagent,
-                        &crate::safe_fs::display(&target),
-                        Some(label(&line)),
-                    )?;
-                    let again =
-                        crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
-                    if again.path() != target {
-                        return Err("审批期间工作目录指向发生变化，已拒绝".into());
-                    }
-                }
-                target
-            }
-        };
-        if !cwd.is_dir() {
-            return Err("工作目录不存在或不是目录".into());
-        }
         // Count before the start: a refused start leaves nothing behind.
         if guard(&self.terminals).live() >= MAX_TERMINALS {
             return Err(format!("每个会话最多同时保留 {MAX_TERMINALS} 个终端，请先释放不再需要的终端"));
@@ -681,15 +763,73 @@ impl Session {
         if guard(&self.writer).is_none() {
             return Err("会话已结束".into());
         }
-        // A whole line that is not itself a program (a path with spaces is)
-        // runs through the shell; anything else must name a program.
-        let process = match resolve_program(&command, &cwd) {
-            Ok(program) => program_command(&program, &args),
-            Err(_) if shell_line => shell_command(&command)?,
-            Err(error) => return Err(error),
+        // Where the command runs. A local session starts it here; an SSH target
+        // runs it through a fixed wrapper on the target, and the only thing this
+        // machine starts is the transport itself. The local environment and the
+        // broker token never cross to a target.
+        let (process, spawn_dir, cwd_text, token, environment) = match self.channel() {
+            Some(channel) => {
+                let cwd = match params.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
+                    None => channel.root().to_owned(),
+                    Some(requested) => {
+                        let resolved = channel.resolve(requested)?;
+                        if !resolved.inside {
+                            self.authorize_outside(
+                                AccessKind::Execute,
+                                subagent,
+                                &resolved.path,
+                                Some(label(&line)),
+                                rpc_id,
+                            )?;
+                            let again = channel.resolve(requested)?;
+                            if again.path != resolved.path {
+                                return Err("审批期间工作目录指向发生变化，已拒绝".into());
+                            }
+                        }
+                        resolved.path
+                    }
+                };
+                (channel.command(&cwd, &command, &args, shell_line), std::env::temp_dir(), cwd, None, super::ChildEnvironment::default())
+            }
+            None => {
+                let cwd = match params.get("cwd").and_then(Value::as_str).filter(|cwd| !cwd.is_empty()) {
+                    None => crate::safe_fs::canonical_root(&self.directory)?,
+                    Some(requested) => {
+                        let resolved = crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
+                        let target = resolved.path().to_path_buf();
+                        if !resolved.inside() {
+                            self.authorize_outside(
+                                AccessKind::Execute,
+                                subagent,
+                                &crate::safe_fs::display(&target),
+                                Some(label(&line)),
+                                rpc_id,
+                            )?;
+                            let again =
+                                crate::safe_fs::resolve_target(&self.directory, Path::new(requested), Expect::Directory)?;
+                            if again.path() != target {
+                                return Err("审批期间工作目录指向发生变化，已拒绝".into());
+                            }
+                        }
+                        target
+                    }
+                };
+                if !cwd.is_dir() {
+                    return Err("工作目录不存在或不是目录".into());
+                }
+                // A whole line that is not itself a program (a path with spaces is)
+                // runs through the shell; anything else must name a program.
+                let process = match resolve_program(&command, &cwd) {
+                    Ok(program) => program_command(&program, &args),
+                    Err(_) if shell_line => shell_command(&command)?,
+                    Err(error) => return Err(error),
+                };
+                let token = guard(&self.secret_session).as_ref().map(|session| session.token().to_owned());
+                let cwd_text = crate::safe_fs::display(&cwd);
+                (process, cwd.clone(), cwd_text, token, self.terminal_environment.clone())
+            }
         };
-        let token = guard(&self.secret_session).as_ref().map(|session| session.token().to_owned());
-        let (mut child, tree) = spawn_tree(process, &cwd, &self.terminal_environment, token.as_deref(), &extra)?;
+        let (mut child, tree) = spawn_tree(process, &spawn_dir, &environment, token.as_deref(), &extra)?;
         let tree = Arc::new(tree);
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
@@ -708,15 +848,17 @@ impl Session {
             let state = AcpTerminal {
                 terminal_id: terminals.next_id(),
                 command: label(&line),
-                cwd: label(&crate::safe_fs::display(&cwd)),
+                cwd: label(&cwd_text),
                 output: String::new(),
                 truncated: false,
                 exit_status: None,
                 released: false,
                 subagent: subagent.map(ToOwned::to_owned),
                 agent_owned: false,
+
+                cancel: false,
             };
-            terminals.entries.push_back(Entry { state: state.clone(), limit, tree: Some(Arc::clone(&tree)) });
+            terminals.entries.push_back(Entry { state: state.clone(), limit, tree: Some(Arc::clone(&tree)), carry: Vec::new() });
             terminals.prune();
             // Emitted under the lock: output of this terminal can only follow it.
             self.emit_update(AcpUpdate::Terminal { terminal: state.clone() });
@@ -1001,8 +1143,10 @@ impl Session {
                     released: false,
                     subagent: subagent.map(ToOwned::to_owned),
                     agent_owned: true,
+
+                    cancel: false,
                 };
-                terminals.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None });
+                terminals.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
                 self.emit_update(AcpUpdate::Terminal { terminal: state });
                 true
             };
@@ -1115,8 +1259,10 @@ pub(crate) fn omitted_for_tests(prefix: &str, count: usize, named: impl Fn(&str)
             released: true,
             subagent: None,
             agent_owned: true,
+
+            cancel: false,
         };
-        terminals.entries.push_back(Entry { state, limit: MAX_OUTPUT_BYTES, tree: None });
+        terminals.entries.push_back(Entry { state, limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
         terminals.prune();
     }
     terminals.retain_omitted(named);

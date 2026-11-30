@@ -1018,6 +1018,9 @@ pub fn cancel_remote_operation(window: tauri::WebviewWindow, request_id: String,
     crate::remote::operations::cancel(window.label(), &request_id, &cancel_token)
 }
 
+/// The prefix launch.rs gives every refused ACP launch.
+const ACP_LAUNCH_REFUSED: &str = "无法以 ACP 对话启动：";
+
 pub(crate) fn native_error(message: String) -> ApiError {
     if let Some(encoded) = message.strip_prefix("cliora:remote:") {
         if let Ok(remote) = serde_json::from_str::<crate::remote::operations::Failure>(encoded) {
@@ -1025,10 +1028,17 @@ pub(crate) fn native_error(message: String) -> ApiError {
                 action: "请按远程操作建议处理。", data_directory: None, remote: Some(Box::new(remote)) };
         }
     }
+    // An ACP launch refusal already says what to install or fix; the generic
+    // advice about native files and configuration does not apply to it.
+    let action = if message.starts_with(ACP_LAUNCH_REFUSED) {
+        "按上述提示修复 ACP 入口后重试，或在设置中改用终端启动。"
+    } else {
+        "检查工具版本、原生文件和作用范围后重试；原配置不会自动清空。"
+    };
     ApiError {
         code: native_error_code(&message),
         message,
-        action: "检查工具版本、原生文件和作用范围后重试；原配置不会自动清空。",
+        action,
         data_directory: None,
         remote: None,
     }
@@ -3849,9 +3859,20 @@ pub fn list_acp_sessions() -> Vec<crate::acp::AcpSessionSnapshot> {
 
 /// Submit one turn with its attachments. A file outside the session directory
 /// waits for the user's approval card, so this runs off the main thread.
+/// `idempotencyKey` is set only when the user explicitly retries one submission;
+/// a reconnect never resends a prompt on its own.
 #[tauri::command]
-pub async fn acp_prompt(session_id: String, text: String, attachments: Option<Vec<crate::acp::AcpAttachment>>) -> Result<(), ApiError> {
-    blocking(move || crate::acp::prompt_with(&session_id, &text, &attachments.unwrap_or_default()).map_err(native_error)).await
+pub async fn acp_prompt(
+    session_id: String,
+    text: String,
+    attachments: Option<Vec<crate::acp::AcpAttachment>>,
+    idempotency_key: Option<String>,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        crate::acp::prompt_with(&session_id, &text, &attachments.unwrap_or_default(), idempotency_key.as_deref())
+            .map_err(native_error)
+    })
+    .await
 }
 
 /// Log in with one of the agent's declared methods, then create the session.
@@ -3873,6 +3894,78 @@ pub fn acp_respond_elicitation(session_id: String, request_id: String, action: S
     crate::acp::respond_elicitation(&session_id, &request_id, &action, content.as_ref()).map_err(native_error)
 }
 
+/// Answer a url elicitation once: `accept` opens the page in the desktop
+/// browser, `decline` and `cancel` answer the agent without opening anything.
+#[tauri::command]
+pub fn acp_respond_url_elicitation(session_id: String, request_id: String, action: String) -> Result<(), ApiError> {
+    crate::acp::respond_url_elicitation(&session_id, &request_id, &action).map_err(native_error)
+}
+
+/// Try to open an accepted url elicitation again, after the browser refused it.
+#[tauri::command]
+pub fn acp_open_elicitation_url(session_id: String, elicitation_id: String) -> Result<(), ApiError> {
+    crate::acp::open_elicitation_url(&session_id, &elicitation_id).map_err(native_error)
+}
+
+/// Sign out through the agent's declared method (v1 `logout`, v2 `auth/logout`).
+/// Only this conversation's login ends; another host or account is untouched.
+#[tauri::command]
+pub async fn acp_logout(session_id: String, method_id: Option<String>) -> Result<(), ApiError> {
+    blocking(move || crate::acp::logout(&session_id, method_id.as_deref()).map_err(native_error)).await
+}
+
+/// Ask the agent to stop one work item it published `cancel` for: `tool` or
+/// `terminal` (v2 requests), or `session` (a child conversation, both versions).
+/// `subagent` names the child a tool call was reported under, because the same
+/// tool call id may exist in the conversation and in a child.
+#[tauri::command]
+pub async fn acp_cancel_work_item(session_id: String, kind: String, target: String, subagent: Option<String>) -> Result<(), ApiError> {
+    blocking(move || crate::acp::cancel_work_item(&session_id, &kind, &target, subagent.as_deref()).map_err(native_error)).await
+}
+
+/// Withdraw one request this client sent (`$/cancel_request`). `requestId` is the
+/// id the agent received; a cancelled request resolves to a cancellation.
+#[tauri::command]
+pub async fn acp_cancel_request(session_id: String, request_id: serde_json::Value) -> Result<(), ApiError> {
+    blocking(move || crate::acp::cancel_request(&session_id, &request_id).map_err(native_error)).await
+}
+
+/// The requests this conversation is still waiting on: a caller that wants to
+/// stop waiting (a history list the user closed) reads the id here and withdraws
+/// it with `acp_cancel_request`.
+#[tauri::command]
+pub fn acp_outgoing_requests(session_id: String) -> Result<Vec<crate::acp::AcpOutgoingRequest>, ApiError> {
+    crate::acp::outgoing_requests(&session_id).map_err(native_error)
+}
+
+/// What a launch will run, without starting it: the confirmation dialog reads
+/// this before an interactive login opens. The plan is the same planner the
+/// launch itself uses, so the program and arguments shown are the ones run.
+#[tauri::command]
+pub async fn preview_launch(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
+    app: AppHandle,
+    request: launch::LaunchEnvelope,
+) -> Result<launch::LaunchPreview, ApiError> {
+    remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || {
+        // A preview only reads what this launch would run: it never creates or
+        // prepares a worktree, so any intent that would is refused here.
+        if request.worktree_intent != launch::WorktreeIntent::Given {
+            return Err(native_error("预览不会创建或改动 worktree，请先确认目录".into()));
+        }
+        let home = home()?;
+        let login = request.acp_terminal_login;
+        let intent = request.worktree_intent;
+        app.state::<AppState>().with_database(&app, |db| {
+            let plan = launch::plan_envelope(db, &adapters::Registry::builtins(), &home, request)
+                .map_err(|error| native_error(error.message))?;
+            launch::preview_only(&plan, login, intent).map_err(native_error)
+        })
+    })
+    .await
+}
+
 /// Files inside the conversation's directory for `@` references, relative
 /// paths only, best matches of `query` first.
 #[tauri::command]
@@ -3890,6 +3983,13 @@ pub async fn acp_list_files(session_id: String, query: Option<String>, limit: Op
 #[tauri::command]
 pub async fn acp_read_image(session_id: String, path: String) -> Result<crate::acp::AcpImageFile, ApiError> {
     blocking(move || crate::acp::read_image(&session_id, &path).map_err(native_error)).await
+}
+
+/// The bytes of one media record of a conversation, for a preview that shows
+/// the real picture. Refused with the reason the record could not be kept.
+#[tauri::command]
+pub async fn acp_media(session_id: String, media_id: String) -> Result<crate::acp::AcpMediaBlob, ApiError> {
+    blocking(move || crate::acp::media_blob(&session_id, &media_id).map_err(native_error)).await
 }
 
 /// One page of the agent's own session history for this directory. Refused
@@ -3977,6 +4077,107 @@ pub async fn set_worktree_launch(app: AppHandle, mode: String) -> Result<launch:
         })
     })
     .await
+}
+
+/// The stored ACP endpoints: HTTP and WebSocket addresses this machine may talk
+/// to. A row carries the host, the transport and the credential *reference*;
+/// never a credential.
+#[tauri::command]
+pub async fn acp_endpoints(app: AppHandle) -> Result<Vec<crate::acp::EndpointSummary>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::list(db).map_err(native_error))
+    })
+    .await
+}
+
+/// Save one endpoint. The row is validated first, so a saved endpoint can
+/// always be planned.
+#[tauri::command]
+pub async fn acp_save_endpoint(app: AppHandle, settings: crate::acp::AcpEndpointSettings) -> Result<crate::acp::EndpointSummary, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::save(db, settings).map_err(native_error))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn acp_delete_endpoint(app: AppHandle, endpoint_id: String) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::delete(db, &endpoint_id).map_err(native_error))
+    })
+    .await
+}
+
+/// Test one endpoint by opening a real conversation over it and closing it
+/// again. The credential is read from the shared credential store for this one
+/// attempt and is never returned.
+#[tauri::command]
+pub async fn acp_test_endpoint(app: AppHandle, endpoint_id: String) -> Result<crate::acp::EndpointTest, ApiError> {
+    blocking(move || {
+        let settings = app
+            .state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::load(db, &endpoint_id).map_err(native_error))?;
+        let credential = endpoint_credential(&settings)?;
+        Ok(crate::acp::test_endpoint(&settings, credential))
+    })
+    .await
+}
+
+/// Start a real conversation over one stored endpoint. The credential is read
+/// from the shared store for this connection only; the prompt, when present, is
+/// submitted after the handshake so the returned snapshot is the agent's own.
+#[tauri::command]
+pub async fn acp_start_endpoint(
+    app: AppHandle,
+    endpoint_id: String,
+    initial_prompt: Option<String>,
+) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || {
+        let settings = app
+            .state::<AppState>()
+            .with_database(&app, |db| crate::acp::endpoints::load(db, &endpoint_id).map_err(native_error))?;
+        let credential = endpoint_credential(&settings)?;
+        let snapshot = crate::acp::start_stored_endpoint(&settings, credential).map_err(native_error)?;
+        if let Some(prompt) = initial_prompt.filter(|text| !text.trim().is_empty()) {
+            crate::acp::prompt(&snapshot.id, prompt.trim()).map_err(native_error)?;
+            return crate::acp::snapshot(&snapshot.id).map_err(native_error);
+        }
+        Ok(snapshot)
+    })
+    .await
+}
+
+/// Read the endpoint's own credential for one connection attempt. A reference
+/// that is not an app-managed connection secret is refused instead of being
+/// sent as if it were one.
+fn endpoint_credential(settings: &crate::acp::AcpEndpointSettings) -> Result<Option<String>, ApiError> {
+    if settings.auth != crate::acp::EndpointAuthMode::Bearer {
+        return Ok(None);
+    }
+    let reference = settings.credential_reference.as_deref().unwrap_or_default();
+    if !profile::valid_connection_secret_ref(reference) {
+        return Err(native_error("端点凭据引用无效，请重新选择".into()));
+    }
+    AppCredentialStore.get(reference).map(Some).map_err(native_error)
+}
+
+/// Open a new connection generation for an endpoint conversation. Nothing the
+/// previous generation did not confirm is replayed; continuing the protocol
+/// session is an explicit resume the user asks for.
+#[tauri::command]
+pub async fn acp_reconnect(session_id: String) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || crate::acp::reconnect(&session_id).map_err(native_error)).await
+}
+
+/// Continue an endpoint conversation on the connection that replaced the one it
+/// started on. The agent replays the session (v2 `session/resume` with a replay
+/// from the start); nothing this host wrote before is resent.
+#[tauri::command]
+pub async fn acp_resume_session(session_id: String) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || crate::acp::resume_after_reconnect(&session_id).map_err(native_error)).await
 }
 
 #[tauri::command]
@@ -5154,6 +5355,10 @@ fn launch_now_reported(
                     worktree: worktree_options,
                     resume_native_id,
                     acp_terminal_login: envelope.acp_terminal_login,
+                    protocol: envelope.protocol,
+                    additional_directories: envelope.additional_directories,
+                    system_prompt: envelope.system_prompt,
+                    mcp_servers: envelope.mcp_servers,
                 },
                 &mut progress,
             ))

@@ -1,10 +1,29 @@
 //! The ordered conversation timeline.
 //!
 //! Every visible thing a conversation produces — a message, a tool call, a host
-//! notice, the end of a turn, a subagent — is one item with a stable id. An
-//! item's place is fixed when it first appears; later chunks and tool updates
-//! merge into it in place instead of appending a second copy, so a reply, a
-//! tool, another reply and the tool's update read in the order they arrived.
+//! notice, the end of a turn, a subagent, a plan, a context compaction — is one
+//! item with a stable id. An item's place is fixed when it first appears; later
+//! chunks and tool updates merge into it in place instead of appending a second
+//! copy, so a reply, a tool, another reply and the tool's update read in the
+//! order they arrived.
+//!
+//! # Entity identity
+//!
+//! One rule names every item: **session + entity type + id**. The session is the
+//! conversation itself or a child session it registered; the type is the kind of
+//! thing the id belongs to. So:
+//!
+//! - A user message, an agent reply, a thought and a session-to-session message
+//!   are four different entities even when the agent reuses one `messageId` for
+//!   them: the first one that claims an id keeps it, and a later one of another
+//!   role is addressed as `<id>#<role>`.
+//! - A `toolCallId` is unique within its own session only: the same id in a
+//!   parent and in a child are two calls.
+//! - Plans and compactions are keyed by their own `planId`/`compactionId` within
+//!   their session.
+//!
+//! Ids are derived, never stored separately, so a replay through the same merge
+//! path lands on the same entity as the live stream did.
 //!
 //! The timeline is bounded: past its character budget the oldest items of
 //! finished turns are dropped down to a low-water mark and one notice says so.
@@ -13,7 +32,9 @@
 //! has grown by a quarter of the budget again (or a turn has ended).
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{json, Value};
+
+use super::capabilities::{AcpConfigOption, AcpPlanEntry, AcpUsage};
 
 /// Total retained characters across the timeline.
 pub const MAX_TIMELINE_CHARS: usize = 2_000_000;
@@ -30,6 +51,10 @@ pub const MAX_RAW_INPUT_CHARS: usize = 4_000;
 const MAX_SUMMARY_CHARS: usize = 400;
 /// Retained content entries and locations per tool call.
 const MAX_TOOL_ENTRIES: usize = 64;
+/// Background work items one report may list.
+pub const MAX_BACKGROUND_ITEMS: usize = 64;
+/// Distinct notice codes this session keeps as stable words.
+pub const MAX_AGENT_NOTICE_CODES: usize = 32;
 
 /// The id of the one notice that reports dropped history.
 pub const TRIMMED_NOTICE_ID: &str = "notice-trimmed";
@@ -63,20 +88,25 @@ pub struct AcpMessage {
     /// the file contents never enter the timeline. Omitted when empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<AcpAttachmentLabel>,
+    /// The session that sent a session-to-session message, as the protocol
+    /// named it. Never inferred from a shared message id.
+    pub sender: Option<String>,
+    /// The session it was addressed to.
+    pub recipient: Option<String>,
 }
 
 /// One attachment of a user prompt, as the timeline shows it.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpAttachmentLabel {
-    /// image or file.
+    /// image, audio or file.
     #[serde(rename = "type")]
     pub kind: &'static str,
     /// The file's path relative to the session directory (or as given), or
-    /// the image's media type.
+    /// the image's or audio's media type.
     pub name: String,
     /// How a file reached the agent: embedded (its text), link (a reference)
-    /// or none for an image.
+    /// or none for an image or a recording.
     pub delivery: Option<&'static str>,
 }
 
@@ -87,13 +117,28 @@ pub struct AcpAttachmentLabel {
 #[serde(rename_all = "camelCase")]
 pub struct AcpElicitation {
     pub id: String,
+    /// form (the fields below hold a schema) or url (the agent asks the user to
+    /// open an external page and reports completion later).
+    pub mode: &'static str,
     pub message: String,
-    /// The flat object schema of the requested fields.
+    /// The flat object schema of the requested fields; empty for a url request.
     pub requested_schema: Value,
     /// The tool call this question belongs to, when the agent named one.
     pub tool_call_id: Option<String>,
-    /// pending, accepted, declined, cancelled or withdrawn (stop, turn end or
-    /// session end took the form away).
+    /// url mode: the connection's id for this request, matched by
+    /// `elicitation/complete`. Never shown as a credential channel.
+    pub elicitation_id: Option<String>,
+    /// url mode: the address without query or fragment, so a callback token in
+    /// it never reaches the timeline, an export or a log.
+    pub url: Option<String>,
+    /// url mode: the host the page belongs to, shown before anything opens.
+    pub site: Option<String>,
+    /// Why an accepted page could not be opened (or the last completion
+    /// diagnostic). Bounded; carries no URL.
+    pub detail: Option<String>,
+    /// pending, accepted (the page is open, waiting for the agent's
+    /// `elicitation/complete`), completed, declined, cancelled, open_failed or
+    /// withdrawn (a stop, the turn end or the session end took the request away).
     pub decision: &'static str,
     /// The id to answer with while pending; none once decided.
     pub request_id: Option<String>,
@@ -102,17 +147,29 @@ pub struct AcpElicitation {
 }
 
 /// One piece of tool output, as the protocol typed it.
+///
+/// A `diff` keeps the shape the view already renders (`path`, `oldText`,
+/// `newText`) and adds what R13 needs to tell the cases apart: `change` says
+/// whether the file was added, modified, deleted, renamed, copied, replaced as
+/// a whole binary file, or only partly described by a patch; `oldPath` is the
+/// source of a rename or copy; `isBinary` marks a file this host keeps no text
+/// for. An added empty file is `change: "add"` with an empty `newText`, which a
+/// deletion (`change: "delete"`, no `newText`) never looks like.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum AcpToolContent {
     /// Text, including the text of an embedded resource.
     Text { text: String, truncated: bool },
-    /// A file change. A missing old text is a new file.
-    Diff { path: String, old_text: Option<String>, new_text: String, truncated: bool },
+    /// A file change, typed so the view can tell one case from another.
+    Diff { path: String, old_text: Option<String>, new_text: String, truncated: bool, change: &'static str, old_path: Option<String>, is_binary: bool, partial: bool },
     /// A terminal the agent created; its output belongs to the terminal.
     Terminal { terminal_id: String },
-    /// An image: only its type is kept, never its data.
-    Image { mime_type: String },
+    /// An image. The bytes live in the session's bounded media records, named by
+    /// `media_id`; the timeline itself never carries them.
+    Image { mime_type: String, media_id: Option<String> },
+    /// Audio the agent returned. Played only when the view can, never from a
+    /// restored transcript on its own.
+    Audio { mime_type: String, media_id: Option<String> },
     /// A display-only reference to another session, such as a subagent.
     Session { session_id: String },
 }
@@ -143,6 +200,13 @@ pub struct AcpPermissionRequest {
     pub request_id: String,
     pub turn_id: String,
     pub options: Vec<AcpPermissionOption>,
+    /// v2's own description of what the request is about, shown with the
+    /// options. The title already belongs to the tool call it addresses.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// v2's `subject`: the object the request names, as the agent described it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
 }
 
 /// One tool call, merged by its call id within its session.
@@ -155,18 +219,26 @@ pub struct AcpToolCall {
     /// read, edit, delete, move, search, execute, think, fetch, switch_mode or
     /// other. Named apart from the timeline's own `kind` tag.
     pub tool_kind: &'static str,
-    /// pending, in_progress, completed or failed.
+    /// pending, in_progress, completed, failed, paused or cancelled. A paused or
+    /// cancelled call is settled: only its own status ends it, never the turn's.
     pub status: &'static str,
     pub content: Vec<AcpToolContent>,
     pub locations: Vec<AcpToolLocation>,
     /// A bounded JSON summary of the tool input.
     pub raw_input: Option<String>,
+    /// The operations the object itself published (most recently reported
+    /// list). `cancel` is what makes stopping this one call available; a later
+    /// update that drops it takes the action away at once.
+    pub capabilities: Vec<String>,
     pub turn_id: String,
     pub subagent: Option<String>,
     pub permission: Option<AcpPermissionRequest>,
 }
 
-/// A host notice: something the user should know that is not conversation.
+/// A notice in the conversation: something the user should know that is not
+/// conversation. `source` keeps apart what the agent itself announced
+/// (`agent`, through a protocol notice update) from what this host reports
+/// (`host`), so a local error never reads as the agent's own words.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpNotice {
@@ -177,6 +249,10 @@ pub struct AcpNotice {
     pub code: &'static str,
     pub text: String,
     pub turn_id: String,
+    /// agent (announced by the agent) or host (reported here).
+    pub source: &'static str,
+    /// The child session that announced it, when one did.
+    pub subagent: Option<String>,
 }
 
 /// The end of one turn and its reason, from the closed set the host reports.
@@ -188,8 +264,12 @@ pub struct AcpTurnEnd {
     pub reason: &'static str,
 }
 
-/// A child session the agent announced. Its own messages and tools carry its
-/// session id in their `subagent` field.
+/// A child session the agent announced. Its own messages, tools, plans, forms
+/// and usage carry its session id in their `subagent` field.
+///
+/// The first announcement fixes the child's owner. A later update patches the
+/// fields it names (an omitted field is unchanged, `null` clears it) and can
+/// never move the child under another parent or make it its own parent.
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSubagent {
@@ -204,7 +284,54 @@ pub struct AcpSubagent {
     pub stop_reason: Option<String>,
     /// The tail of the child's latest reply.
     pub summary: String,
+    /// The directory the child works in, as the agent reported it.
+    pub cwd: Option<String>,
+    /// Extra directories the agent reported for the child; `Some([])` is an
+    /// explicit empty list, `None` was never reported.
+    pub additional_directories: Option<Vec<String>>,
+    /// Capability names the child published (`cancel` and the like).
+    pub capabilities: Vec<String>,
+    /// The child's own plan, as far as it reported one.
+    pub plan: Vec<AcpPlanEntry>,
+    /// The child's own configuration options, as far as it reported them.
+    pub config: Vec<AcpConfigOption>,
+    /// The child's own usage, as far as it reported one.
+    pub usage: Option<AcpUsage>,
     pub turn_id: String,
+}
+
+/// One plan of a conversation or a child session, keyed by its `planId` inside
+/// that session. Its place is fixed the first time it appears; a later update
+/// replaces its entries in place and a removal takes the entry away.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPlanItem {
+    pub id: String,
+    /// The protocol's plan id; empty for a v1 plan, which has none.
+    pub plan_id: String,
+    pub entries: Vec<AcpPlanEntry>,
+    /// A Markdown rendering of the plan, when the agent sent one.
+    pub markdown: Option<String>,
+    pub turn_id: String,
+    pub subagent: Option<String>,
+}
+
+/// One context compaction the agent reported. Progress and summary chunks merge
+/// in place by `compactionId`, so a chunked summary keeps one timeline place.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpCompaction {
+    pub id: String,
+    pub compaction_id: String,
+    /// running, completed, failed, cancelled or unknown.
+    pub status: &'static str,
+    /// The summary text as far as it has arrived.
+    pub summary: String,
+    pub truncated: bool,
+    /// How many source tokens or messages the agent said it compacted, when it did.
+    pub progress: Option<u64>,
+    pub turn_id: String,
+    pub subagent: Option<String>,
 }
 
 /// A file change the host made for the agent, kept for the record.
@@ -260,6 +387,8 @@ pub enum AcpTimelineItem {
     Subagent(AcpSubagent),
     Access(AcpAccess),
     Elicitation(AcpElicitation),
+    Plan(AcpPlanItem),
+    Compaction(AcpCompaction),
 }
 
 impl AcpTimelineItem {
@@ -272,6 +401,8 @@ impl AcpTimelineItem {
             Self::Subagent(item) => &item.id,
             Self::Access(item) => &item.id,
             Self::Elicitation(item) => &item.id,
+            Self::Plan(item) => &item.id,
+            Self::Compaction(item) => &item.id,
         }
     }
 
@@ -284,6 +415,8 @@ impl AcpTimelineItem {
             Self::Subagent(item) => &item.turn_id,
             Self::Access(item) => &item.turn_id,
             Self::Elicitation(item) => &item.turn_id,
+            Self::Plan(item) => &item.turn_id,
+            Self::Compaction(item) => &item.turn_id,
         }
     }
 
@@ -293,7 +426,13 @@ impl AcpTimelineItem {
             Self::Message(item) => {
                 chars(&item.text) + item.attachments.iter().map(|label| chars(&label.name)).sum::<usize>()
             }
-            Self::Elicitation(item) => chars(&item.message) + item.requested_schema.to_string().len(),
+            Self::Elicitation(item) => {
+                chars(&item.message)
+                    + item.requested_schema.to_string().len()
+                    + item.url.as_deref().map(chars).unwrap_or(0)
+                    + item.site.as_deref().map(chars).unwrap_or(0)
+                    + item.detail.as_deref().map(chars).unwrap_or(0)
+            }
             Self::Tool(item) => {
                 chars(&item.title)
                     + item.raw_input.as_deref().map(chars).unwrap_or(0)
@@ -302,11 +441,14 @@ impl AcpTimelineItem {
                         .iter()
                         .map(|content| match content {
                             AcpToolContent::Text { text, .. } => chars(text),
-                            AcpToolContent::Diff { path, old_text, new_text, .. } => {
-                                chars(path) + old_text.as_deref().map(chars).unwrap_or(0) + chars(new_text)
+                            AcpToolContent::Diff { path, old_text, new_text, old_path, .. } => {
+                                chars(path)
+                                    + old_text.as_deref().map(chars).unwrap_or(0)
+                                    + chars(new_text)
+                                    + old_path.as_deref().map(chars).unwrap_or(0)
                             }
                             AcpToolContent::Terminal { terminal_id } => chars(terminal_id),
-                            AcpToolContent::Image { mime_type } => chars(mime_type),
+                            AcpToolContent::Image { mime_type, .. } | AcpToolContent::Audio { mime_type, .. } => chars(mime_type),
                             AcpToolContent::Session { session_id } => chars(session_id),
                         })
                         .sum::<usize>()
@@ -318,7 +460,15 @@ impl AcpTimelineItem {
                 chars(&item.summary)
                     + item.title.as_deref().map(chars).unwrap_or(0)
                     + item.description.as_deref().map(chars).unwrap_or(0)
+                    + item.cwd.as_deref().map(chars).unwrap_or(0)
+                    + item.additional_directories.as_ref().map(|list| list.iter().map(|item| chars(item)).sum()).unwrap_or(0)
+                    + item.capabilities.iter().map(|item| chars(item)).sum::<usize>()
+                    + item.plan.iter().map(|entry| chars(&entry.content)).sum::<usize>()
             }
+            Self::Plan(item) => {
+                item.entries.iter().map(|entry| chars(&entry.content)).sum::<usize>() + item.markdown.as_deref().map(chars).unwrap_or(0)
+            }
+            Self::Compaction(item) => chars(&item.summary),
             Self::Access(item) => {
                 chars(&item.path)
                     + item.detail.as_deref().map(chars).unwrap_or(0)
@@ -367,12 +517,29 @@ fn scoped(subagent: Option<&str>, id: &str) -> String {
     }
 }
 
+/// A message entity of another type that the same protocol id already claimed:
+/// user, agent, thought and session messages never merge with each other even
+/// when the agent reuses one `messageId` for them.
+fn typed_message_id(base: &str, role: &str) -> String {
+    format!("{base}#{role}")
+}
+
 pub fn tool_item_id(subagent: Option<&str>, call_id: &str) -> String {
     format!("tool:{}", scoped(subagent, call_id))
 }
 
 pub fn subagent_item_id(session_id: &str) -> String {
     format!("subagent:{session_id}")
+}
+
+/// A plan's timeline id: one item per plan id within its session. A v1 plan has
+/// no id, so it uses the empty one.
+pub fn plan_item_id(subagent: Option<&str>, plan_id: &str) -> String {
+    format!("plan:{}", scoped(subagent, plan_id))
+}
+
+pub fn compaction_item_id(subagent: Option<&str>, compaction_id: &str) -> String {
+    format!("compaction:{}", scoped(subagent, compaction_id))
 }
 
 fn tool_kind(kind: &str) -> &'static str {
@@ -390,13 +557,52 @@ fn tool_kind(kind: &str) -> &'static str {
     }
 }
 
-fn tool_status(status: &str) -> &'static str {
+/// A tool call's status. Every value the agent may send keeps its own meaning:
+/// `paused` and `cancelled` are settled states of that call, not a running one.
+pub fn tool_status(status: &str) -> &'static str {
     match status {
         "completed" => "completed",
         "failed" => "failed",
         "pending" => "pending",
+        "paused" => "paused",
+        "cancelled" | "canceled" => "cancelled",
         _ => "in_progress",
     }
+}
+
+/// A diff's kind, from what the update describes.
+fn diff_change(item: &Value) -> &'static str {
+    if let Some(change) = item.get("change").and_then(Value::as_str) {
+        return match change {
+            "add" | "new" => "add",
+            "modify" | "edit" | "update" => "modify",
+            "delete" | "remove" => "delete",
+            "rename" | "move" => "rename",
+            "copy" => "copy",
+            "binary" => "binary",
+            "patch" | "partial" => "patch",
+            _ => "modify",
+        };
+    }
+    let old_path = item.get("oldPath").and_then(Value::as_str).filter(|path| !path.is_empty());
+    let path = item.get("path").and_then(Value::as_str).unwrap_or_default();
+    if item.get("isBinary").and_then(Value::as_bool) == Some(true) {
+        return "binary";
+    }
+    if old_path.is_some_and(|old| old != path) {
+        // A rename or copy tells the two apart by which side keeps the text.
+        return if item.get("copied").and_then(Value::as_bool) == Some(true) { "copy" } else { "rename" };
+    }
+    if item.get("newText").is_none() && !item.get("newText").is_some_and(Value::is_string) {
+        return "delete";
+    }
+    if item.get("oldText").is_none() {
+        return "add";
+    }
+    if item.get("patch").is_some() || item.get("hunks").is_some() {
+        return "patch";
+    }
+    "modify"
 }
 
 /// The text a content block contributes to a message or a text entry.
@@ -419,49 +625,78 @@ pub fn block_text(block: &Value) -> Option<String> {
     }
 }
 
+fn parse_diff(item: &Value) -> Option<AcpToolContent> {
+    let path = item.get("path").and_then(Value::as_str)?;
+    let (old_text, old_cut) = match item.get("oldText").and_then(Value::as_str) {
+        Some(text) => {
+            let (text, cut) = cap(text, MAX_DIFF_CHARS);
+            (Some(text), cut)
+        }
+        None => (None, false),
+    };
+    let (new_text, new_cut) = cap(item.get("newText").and_then(Value::as_str).unwrap_or_default(), MAX_DIFF_CHARS);
+    let change = diff_change(item);
+    Some(AcpToolContent::Diff {
+        path: cap(path, 4_096).0,
+        old_text,
+        new_text,
+        truncated: old_cut || new_cut,
+        change,
+        old_path: item.get("oldPath").and_then(Value::as_str).filter(|old| !old.is_empty()).map(|old| cap(old, 4_096).0),
+        is_binary: change == "binary",
+        partial: change == "patch" || item.get("partial").and_then(Value::as_bool) == Some(true),
+    })
+}
+
+/// One content entry, of any block type the protocol may put in a tool result.
+/// `media` names a bounded media record for an image or audio block: the bytes
+/// never enter the timeline.
+fn parse_content_item(item: &Value, media: &mut dyn FnMut(&str, &str) -> Option<String>) -> Option<AcpToolContent> {
+    match item.get("type").and_then(Value::as_str) {
+        Some("content") => {
+            let block = item.get("content")?;
+            match block.get("type").and_then(Value::as_str) {
+                Some("image") => {
+                    let mime_type = cap(block.get("mimeType").and_then(Value::as_str).unwrap_or("image"), 100).0;
+                    let media_id = media("image", &mime_type);
+                    Some(AcpToolContent::Image { mime_type, media_id })
+                }
+                Some("audio") => {
+                    let mime_type = cap(block.get("mimeType").and_then(Value::as_str).unwrap_or("audio"), 100).0;
+                    let media_id = media("audio", &mime_type);
+                    Some(AcpToolContent::Audio { mime_type, media_id })
+                }
+                _ => block_text(block).map(|text| {
+                    let (text, truncated) = cap(&text, MAX_MESSAGE_CHARS);
+                    AcpToolContent::Text { text, truncated }
+                }),
+            }
+        }
+        Some("diff") => parse_diff(item),
+        Some("terminal") => item
+            .get("terminalId")
+            .and_then(Value::as_str)
+            .map(|id| AcpToolContent::Terminal { terminal_id: cap(id, 200).0 }),
+        Some("session") => item
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(|id| AcpToolContent::Session { session_id: cap(id, 200).0 }),
+        _ => None,
+    }
+}
+
 fn parse_content(items: &[Value]) -> Vec<AcpToolContent> {
+    parse_content_with(items, &mut |_, _| None)
+}
+
+/// Parse a whole content array, asking `media` for the record id of each image
+/// or audio block it holds: the bytes never enter the timeline, only the id of
+/// the bounded record that keeps them.
+fn parse_content_with(items: &[Value], media: &mut dyn FnMut(&str, &str) -> Option<String>) -> Vec<AcpToolContent> {
     let mut content = Vec::new();
     for item in items.iter().take(MAX_TOOL_ENTRIES) {
-        match item.get("type").and_then(Value::as_str) {
-            Some("content") => {
-                let Some(block) = item.get("content") else { continue };
-                if block.get("type").and_then(Value::as_str) == Some("image") {
-                    let mime_type = block.get("mimeType").and_then(Value::as_str).unwrap_or("image");
-                    content.push(AcpToolContent::Image { mime_type: cap(mime_type, 100).0 });
-                } else if let Some(text) = block_text(block) {
-                    let (text, truncated) = cap(&text, MAX_MESSAGE_CHARS);
-                    content.push(AcpToolContent::Text { text, truncated });
-                }
-            }
-            Some("diff") => {
-                let Some(path) = item.get("path").and_then(Value::as_str) else { continue };
-                let (old_text, old_cut) = match item.get("oldText").and_then(Value::as_str) {
-                    Some(text) => {
-                        let (text, cut) = cap(text, MAX_DIFF_CHARS);
-                        (Some(text), cut)
-                    }
-                    None => (None, false),
-                };
-                let (new_text, new_cut) =
-                    cap(item.get("newText").and_then(Value::as_str).unwrap_or_default(), MAX_DIFF_CHARS);
-                content.push(AcpToolContent::Diff {
-                    path: cap(path, 4_096).0,
-                    old_text,
-                    new_text,
-                    truncated: old_cut || new_cut,
-                });
-            }
-            Some("terminal") => {
-                if let Some(id) = item.get("terminalId").and_then(Value::as_str) {
-                    content.push(AcpToolContent::Terminal { terminal_id: cap(id, 200).0 });
-                }
-            }
-            Some("session") => {
-                if let Some(id) = item.get("sessionId").and_then(Value::as_str) {
-                    content.push(AcpToolContent::Session { session_id: cap(id, 200).0 });
-                }
-            }
-            _ => {}
+        if let Some(entry) = parse_content_item(item, media) {
+            content.push(entry);
         }
     }
     content
@@ -513,6 +748,117 @@ fn merge_tool(call: &mut AcpToolCall, update: &Value) {
     }
     if let Some(input) = update.get("rawInput").filter(|value| !value.is_null()) {
         call.raw_input = raw_input(input);
+    }
+    if let Some(names) = capabilities_of(update) {
+        call.capabilities = names;
+    }
+}
+
+/// The operations an object publishes under `capabilities`, as a bounded list
+/// of names. An array lists them; an object publishes the marker names it holds.
+/// `None` when the frame says nothing about them (unchanged).
+pub fn capabilities_of(update: &Value) -> Option<Vec<String>> {
+    match update.get("capabilities") {
+        None => None,
+        Some(Value::Array(list)) => Some(
+            list.iter()
+                .filter_map(Value::as_str)
+                .take(MAX_TOOL_ENTRIES)
+                .map(|name| cap(name, 100).0)
+                .collect(),
+        ),
+        Some(Value::Object(map)) => Some(
+            map.keys()
+                .take(MAX_TOOL_ENTRIES)
+                .map(|name| cap(name, 100).0)
+                .collect(),
+        ),
+        // A withdrawn capability list is the empty list.
+        Some(Value::Null) => Some(Vec::new()),
+        Some(_) => None,
+    }
+}
+
+/// One field of a v2 patch: absent, explicitly cleared, or a new value.
+enum Patch<'a> {
+    Missing,
+    Clear,
+    Value(&'a Value),
+}
+
+fn patch<'a>(update: &'a Value, key: &str) -> Patch<'a> {
+    match update.get(key) {
+        None => Patch::Missing,
+        Some(value) if value.is_null() => Patch::Clear,
+        Some(value) => Patch::Value(value),
+    }
+}
+
+/// Merge one v2 tool update: omitted keeps, `null` clears, a value replaces.
+fn merge_tool_v2(call: &mut AcpToolCall, update: &Value, media: &mut dyn FnMut(&str, &str) -> Option<String>) {
+    match patch(update, "title") {
+        Patch::Missing => {}
+        Patch::Clear => call.title = String::new(),
+        Patch::Value(value) => {
+            if let Some(title) = value.as_str() {
+                call.title = cap(title, 1_000).0;
+            }
+        }
+    }
+    match patch(update, "kind") {
+        Patch::Missing => {}
+        Patch::Clear => call.tool_kind = "other",
+        Patch::Value(value) => {
+            if let Some(kind) = value.as_str() {
+                call.tool_kind = tool_kind(kind);
+            }
+        }
+    }
+    match patch(update, "status") {
+        Patch::Missing | Patch::Clear => {}
+        Patch::Value(value) => {
+            if let Some(status) = value.as_str() {
+                call.status = tool_status(status);
+            }
+        }
+    }
+    match patch(update, "content") {
+        Patch::Missing => {}
+        Patch::Clear => call.content.clear(),
+        Patch::Value(value) => {
+            // An array replaces the whole list; an object appends one block, so
+            // a chunk that arrives as `content` is not dropped.
+            if let Some(items) = value.as_array() {
+                call.content = parse_content_with(items, media);
+            } else if call.content.len() < MAX_TOOL_ENTRIES {
+                if let Some(entry) = parse_content_item(value, media) {
+                    call.content.push(entry);
+                }
+            }
+        }
+    }
+    match patch(update, "locations") {
+        Patch::Missing => {}
+        Patch::Clear => call.locations.clear(),
+        Patch::Value(value) => {
+            if let Some(items) = value.as_array() {
+                call.locations = parse_locations(items);
+            }
+        }
+    }
+    match patch(update, "rawInput") {
+        Patch::Missing => {}
+        Patch::Clear => call.raw_input = None,
+        Patch::Value(value) => call.raw_input = raw_input(value),
+    }
+    match patch(update, "capabilities") {
+        Patch::Missing => {}
+        Patch::Clear => call.capabilities.clear(),
+        Patch::Value(_) => {
+            if let Some(names) = capabilities_of(update) {
+                call.capabilities = names;
+            }
+        }
     }
 }
 
@@ -571,11 +917,24 @@ impl Timeline {
         format!("{prefix}-{}", self.next_auto)
     }
 
+    /// The id a message of `role` lands under: the base id when no other entity
+    /// type claimed it, else a type-qualified id. A user message, an agent
+    /// reply, a thought and a session message are therefore never merged even
+    /// when the agent reuses one `messageId` for them.
+    fn message_target(&self, base: &str, role: &str) -> String {
+        match self.get(base) {
+            Some(AcpTimelineItem::Message(message)) if message.role == role => base.to_owned(),
+            Some(_) => typed_message_id(base, role),
+            None => base.to_owned(),
+        }
+    }
+
     /// Append one message chunk. A chunk with a message id merges into that
     /// message wherever it stands. A chunk without one continues the latest
     /// item when that item is a message of the same role, session and turn;
     /// otherwise it starts a new message, so a reply that resumes after a tool
-    /// call is placed after that tool.
+    /// call is placed after that tool. A chunk naming an id this timeline has
+    /// not seen creates that message.
     pub fn append_chunk(
         &mut self,
         role: &'static str,
@@ -585,7 +944,7 @@ impl Timeline {
         text: &str,
     ) -> ChunkOutcome {
         let id = match message_id {
-            Some(id) => scoped(subagent, id),
+            Some(id) => self.message_target(&scoped(subagent, id), role),
             None => match self.items.last() {
                 Some(AcpTimelineItem::Message(last))
                     if last.role == role
@@ -653,6 +1012,8 @@ impl Timeline {
             turn_id: turn_id.to_owned(),
             subagent: subagent.map(ToOwned::to_owned),
             attachments: Vec::new(),
+            sender: None,
+            recipient: None,
         }));
         ChunkOutcome {
             id,
@@ -665,21 +1026,31 @@ impl Timeline {
     }
 
     /// Replace a message's whole text (a session message's content is a
-    /// replacement, not an increment).
+    /// replacement, not an increment). `null` content clears it. A
+    /// session-to-session message keeps the sender and recipient the protocol
+    /// named, which are what tie it to the other session — never a shared id.
     pub fn set_message(
         &mut self,
         role: &'static str,
         message_id: &str,
         subagent: Option<&str>,
         turn_id: &str,
-        text: &str,
+        text: Option<&str>,
+        relayed: Option<(&str, &str)>,
     ) -> AcpTimelineItem {
-        let id = scoped(subagent, message_id);
-        let (text, truncated) = cap(text, MAX_MESSAGE_CHARS);
+        let id = self.message_target(&scoped(subagent, message_id), role);
+        let (text, truncated) = cap(text.unwrap_or_default(), MAX_MESSAGE_CHARS);
+        let clipped = |value: Option<&str>| value.map(|value| cap(value, 200).0);
+        let (sender, recipient) = match relayed {
+            Some((sender, recipient)) => (Some(sender), Some(recipient)),
+            None => (None, None),
+        };
         let item = match self.get(&id) {
             Some(AcpTimelineItem::Message(existing)) => AcpTimelineItem::Message(AcpMessage {
                 text,
                 truncated,
+                sender: clipped(sender).or_else(|| existing.sender.clone()),
+                recipient: clipped(recipient).or_else(|| existing.recipient.clone()),
                 ..existing.clone()
             }),
             _ => AcpTimelineItem::Message(AcpMessage {
@@ -690,10 +1061,28 @@ impl Timeline {
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
                 attachments: Vec::new(),
+                sender: clipped(sender),
+                recipient: clipped(recipient),
             }),
         };
         self.upsert(item.clone());
         item
+    }
+
+    /// Rename one item in place: a message the agent confirmed under its own id
+    /// keeps its place and starts answering to that id. The rename is skipped
+    /// when another item already holds the new id, so nothing is ever merged
+    /// across two entities. Returns the id the item answers to now.
+    pub fn rekey(&mut self, from: &str, to: &str) -> String {
+        if from == to || self.position(to).is_some() {
+            return from.to_owned();
+        }
+        let Some(index) = self.position(from) else { return from.to_owned() };
+        match &mut self.items[index] {
+            AcpTimelineItem::Message(message) => message.id = to.to_owned(),
+            _ => return from.to_owned(),
+        }
+        to.to_owned()
     }
 
     /// Create or merge one tool call. A call first seen through an update (or
@@ -714,12 +1103,309 @@ impl Timeline {
                 raw_input: None,
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
+                capabilities: Vec::new(),
                 permission: None,
             },
         };
         merge_tool(&mut call, update);
         self.upsert(AcpTimelineItem::Tool(call.clone()));
         Some(call)
+    }
+
+    /// Create or merge one v2 tool call. v2 updates are upserts with three
+    /// cases: an omitted field keeps its value, `null` clears it and a value
+    /// replaces it. `content` and `locations` are replaced whole (`null` or an
+    /// empty array clears them); a content chunk appends instead.
+    pub fn upsert_tool_v2(
+        &mut self,
+        subagent: Option<&str>,
+        turn_id: &str,
+        update: &Value,
+        fallback_title: &str,
+        media: &mut dyn FnMut(&str, &str) -> Option<String>,
+    ) -> Option<AcpToolCall> {
+        let call_id = update.get("toolCallId").and_then(Value::as_str)?;
+        let id = tool_item_id(subagent, call_id);
+        let mut call = match self.get(&id) {
+            Some(AcpTimelineItem::Tool(existing)) => existing.clone(),
+            _ => AcpToolCall {
+                id: id.clone(),
+                call_id: cap(call_id, 500).0,
+                title: fallback_title.to_owned(),
+                tool_kind: "other",
+                status: "pending",
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: None,
+                turn_id: turn_id.to_owned(),
+                subagent: subagent.map(ToOwned::to_owned),
+                capabilities: Vec::new(),
+                permission: None,
+            },
+        };
+        merge_tool_v2(&mut call, update, media);
+        self.upsert(AcpTimelineItem::Tool(call.clone()));
+        Some(call)
+    }
+
+    /// Append one content block to a tool call (v2 `tool_call_content_chunk`).
+    /// A chunk naming a call this timeline has not seen creates it, so a chunk
+    /// that arrives before its first update is not lost.
+    pub fn append_tool_content(
+        &mut self,
+        subagent: Option<&str>,
+        turn_id: &str,
+        update: &Value,
+        media: &mut dyn FnMut(&str, &str) -> Option<String>,
+    ) -> Option<AcpToolCall> {
+        let call_id = update.get("toolCallId").and_then(Value::as_str)?;
+        let id = tool_item_id(subagent, call_id);
+        let mut call = match self.get(&id) {
+            Some(AcpTimelineItem::Tool(existing)) => existing.clone(),
+            _ => AcpToolCall {
+                id: id.clone(),
+                call_id: cap(call_id, 500).0,
+                title: "工具调用".to_owned(),
+                tool_kind: "other",
+                status: "in_progress",
+                content: Vec::new(),
+                locations: Vec::new(),
+                raw_input: None,
+                turn_id: turn_id.to_owned(),
+                subagent: subagent.map(ToOwned::to_owned),
+                capabilities: Vec::new(),
+                permission: None,
+            },
+        };
+        let block = update.get("content").filter(|value| !value.is_null());
+        if let Some(block) = block {
+            if call.content.len() < MAX_TOOL_ENTRIES {
+                if let Some(entry) = parse_content_item(block, media) {
+                    call.content.push(entry);
+                }
+            }
+        }
+        self.upsert(AcpTimelineItem::Tool(call.clone()));
+        Some(call)
+    }
+
+    /// Create or replace one plan in place. A plan is addressed by its
+    /// `planId` inside its session; the first appearance fixes its place, and a
+    /// later update replaces its entries there. An empty entry list keeps the
+    /// item (an empty plan is a plan that says nothing), a removal takes it away.
+    /// `markdown` is a patch: not named keeps what the plan had, `Some(None)`
+    /// clears it, `Some(Some(text))` replaces it.
+    pub fn upsert_plan(
+        &mut self,
+        subagent: Option<&str>,
+        turn_id: &str,
+        plan_id: &str,
+        entries: Vec<AcpPlanEntry>,
+        markdown: Option<Option<String>>,
+    ) -> AcpPlanItem {
+        let id = plan_item_id(subagent, plan_id);
+        let item = match self.get(&id) {
+            Some(AcpTimelineItem::Plan(existing)) => AcpPlanItem {
+                entries,
+                markdown: markdown.unwrap_or_else(|| existing.markdown.clone()),
+                ..existing.clone()
+            },
+            _ => AcpPlanItem {
+                id,
+                plan_id: cap(plan_id, 200).0,
+                entries,
+                markdown: markdown.flatten(),
+                turn_id: turn_id.to_owned(),
+                subagent: subagent.map(ToOwned::to_owned),
+            },
+        };
+        self.upsert(AcpTimelineItem::Plan(item.clone()));
+        item
+    }
+
+    /// Take one plan away (v2 `plan_removed`). Returns the id it had, when it
+    /// was there.
+    pub fn remove_plan(&mut self, subagent: Option<&str>, plan_id: &str) -> Option<String> {
+        let id = plan_item_id(subagent, plan_id);
+        self.remove(&id).then_some(id)
+    }
+
+    /// Every plan the timeline holds, in their fixed order.
+    pub fn plans(&self) -> Vec<AcpPlanItem> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Plan(plan) => Some(plan.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Merge one compaction update or summary chunk by `compactionId`. An
+    /// update that names a status replaces it; a summary chunk appends; both
+    /// keep the item where it first appeared.
+    pub fn upsert_compaction(
+        &mut self,
+        subagent: Option<&str>,
+        turn_id: &str,
+        compaction_id: &str,
+        status: Option<&str>,
+        summary: Option<&str>,
+        progress: Option<u64>,
+    ) -> AcpCompaction {
+        let id = compaction_item_id(subagent, compaction_id);
+        let mut item = match self.get(&id) {
+            Some(AcpTimelineItem::Compaction(existing)) => existing.clone(),
+            _ => AcpCompaction {
+                id,
+                compaction_id: cap(compaction_id, 200).0,
+                status: "running",
+                summary: String::new(),
+                truncated: false,
+                progress: None,
+                turn_id: turn_id.to_owned(),
+                subagent: subagent.map(ToOwned::to_owned),
+            },
+        };
+        if let Some(status) = status {
+            item.status = match status {
+                "completed" | "done" => "completed",
+                "failed" | "error" => "failed",
+                "cancelled" | "canceled" => "cancelled",
+                "unknown" => "unknown",
+                _ => "running",
+            };
+        }
+        if let Some(progress) = progress {
+            item.progress = Some(progress);
+        }
+        if let Some(summary) = summary {
+            if !item.truncated {
+                let room = MAX_MESSAGE_CHARS.saturating_sub(chars(&item.summary));
+                let (appended, cut) = cap(summary, room);
+                item.summary.push_str(&appended);
+                item.truncated = cut;
+            }
+        }
+        self.upsert(AcpTimelineItem::Compaction(item.clone()));
+        item
+    }
+
+    /// Register or patch a child session. The first announcement fixes its
+    /// owner; a later update patches only the fields it names, and never moves
+    /// the child or makes it its own parent.
+    pub fn patch_subagent(&mut self, session_id: &str, owner: Option<&str>, turn_id: &str, update: &Value) -> AcpSubagent {
+        let id = subagent_item_id(session_id);
+        let mut entry = match self.get(&id) {
+            Some(AcpTimelineItem::Subagent(existing)) => existing.clone(),
+            _ => AcpSubagent {
+                id,
+                session_id: session_id.to_owned(),
+                parent: owner.map(ToOwned::to_owned),
+                title: None,
+                description: None,
+                state: None,
+                stop_reason: None,
+                summary: String::new(),
+                cwd: None,
+                additional_directories: None,
+                capabilities: Vec::new(),
+                plan: Vec::new(),
+                config: Vec::new(),
+                usage: None,
+                turn_id: turn_id.to_owned(),
+            },
+        };
+        let text = |value: &Value| value.as_str().map(|text| cap(text, 1_000).0);
+        match patch(update, "title") {
+            Patch::Missing => {}
+            Patch::Clear => entry.title = None,
+            Patch::Value(value) => entry.title = text(value),
+        }
+        match patch(update, "description") {
+            Patch::Missing => {}
+            Patch::Clear => entry.description = None,
+            Patch::Value(value) => entry.description = text(value),
+        }
+        match patch(update, "state") {
+            Patch::Missing => {}
+            Patch::Clear => {
+                entry.state = None;
+                entry.stop_reason = None;
+            }
+            Patch::Value(value) => {
+                // v1 and the newest v2 both write a string; a state_update may
+                // also carry the stop reason beside it, and an object keeps the
+                // older shape working.
+                let (state, stop) = match value {
+                    Value::String(text) => (Some(text.as_str()), update.get("stopReason").and_then(Value::as_str)),
+                    other => (
+                        other.get("state").and_then(Value::as_str),
+                        other.get("stopReason").and_then(Value::as_str),
+                    ),
+                };
+                entry.state = state.map(|state| cap(state, 100).0);
+                if stop.is_some() || value.is_string() {
+                    entry.stop_reason = stop.map(|stop| cap(stop, 100).0);
+                }
+            }
+        }
+        match patch(update, "cwd") {
+            Patch::Missing => {}
+            Patch::Clear => entry.cwd = None,
+            Patch::Value(value) => entry.cwd = text(value),
+        }
+        match patch(update, "additionalDirectories") {
+            Patch::Missing => {}
+            Patch::Clear => entry.additional_directories = Some(Vec::new()),
+            Patch::Value(value) => {
+                if let Some(list) = value.as_array() {
+                    entry.additional_directories = Some(
+                        list.iter()
+                            .take(MAX_TOOL_ENTRIES)
+                            .filter_map(Value::as_str)
+                            .map(|path| cap(path, 4_096).0)
+                            .collect(),
+                    );
+                }
+            }
+        }
+        // A capability list is replaced whole; a withdrawal publishes a shorter
+        // list (or an empty one), which is how an operation disappears.
+        match patch(update, "capabilities") {
+            Patch::Missing => {}
+            Patch::Clear => entry.capabilities.clear(),
+            Patch::Value(value) => {
+                let names: Vec<String> = match value {
+                    Value::Array(list) => list
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|name| cap(name, 100).0)
+                        .collect(),
+                    // An object publishes the marker names it holds.
+                    Value::Object(map) => map.keys().map(|key| cap(key, 100).0).collect(),
+                    _ => entry.capabilities.clone(),
+                };
+                entry.capabilities = names;
+            }
+        }
+        match patch(update, "plan") {
+            Patch::Missing => {}
+            Patch::Clear => entry.plan.clear(),
+            Patch::Value(value) => {
+                if let Some(entries) = value.as_array() {
+                    entry.plan = super::capabilities::parse_plan(&json!({ "entries": entries }));
+                }
+            }
+        }
+        match patch(update, "usage") {
+            Patch::Missing => {}
+            Patch::Clear => entry.usage = None,
+            Patch::Value(value) => entry.usage = super::capabilities::parse_usage(value),
+        }
+        entry.summary = self.subagent_summary(session_id);
+        self.upsert(AcpTimelineItem::Subagent(entry.clone()));
+        entry
     }
 
     /// Attach or clear the open authorization request on a tool call.
@@ -815,6 +1501,8 @@ impl Timeline {
             code: "trimmed",
             text: format!("较早的 {} 项对话内容已省略", self.trimmed),
             turn_id: String::new(),
+            source: "host",
+            subagent: None,
         });
         if let Some(position) = self.position(TRIMMED_NOTICE_ID) {
             self.weight = self.weight.saturating_sub(self.items[position].weight());

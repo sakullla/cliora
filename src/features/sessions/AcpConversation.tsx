@@ -2,12 +2,15 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { getTerminalPreferences } from '../../lib/terminalPreferences';
 import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
 import type { PromptContext } from '../../types/prompts';
+import type { LaunchPreview } from '../../types/launch';
 import type { BusinessWorkspace } from '../../types/workspaces';
 import type { AcpConversation as Conversation } from './acpSession';
 import { acpIsLive, acpNeedsLogin, acpResumeKey, acpStateKey, acpTurnActive } from './acpSession';
 import type { AcpStore } from './acpStore';
+import { acpWheelOffset } from './acp/acpDisplay';
 import type { AccessAnswer } from './acp/AcpAccessCard';
 import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
@@ -19,10 +22,12 @@ import { AcpHistoryDialog } from './acp/AcpHistoryDialog';
 import { AcpPendingBar } from './acp/AcpPendingBar';
 import { AcpPlan } from './acp/AcpPlan';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
+import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext } from './acp/acpImageCache';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { pendingItems, pendingRequest } from './acp/acpView';
+import type { ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
 import styles from './AcpConversation.module.css';
@@ -42,6 +47,23 @@ function turnWaiting(snapshot: AcpSessionSnapshot): boolean {
     if (item.kind === 'access' && item.userPath != null) return false;
     return 'turnId' in item && !!item.turnId;
   });
+}
+
+/**
+ * The wheel's own scroll surface: the nearest ancestor inside this pane that scrolls
+ * vertically, so a long code block, diff or tool output scrolls itself while the
+ * timeline scrolls the conversation. Null when nothing there can scroll.
+ */
+function acpWheelScroller(target: EventTarget | null, root: HTMLElement): HTMLElement | null {
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== root) {
+    if (node.scrollHeight - node.clientHeight >= 1) {
+      const overflow = getComputedStyle(node).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') return node;
+    }
+    node = node.parentElement;
+  }
+  return null;
 }
 
 /** What the workbench may ask of a mounted conversation: native drops route paths
@@ -92,6 +114,8 @@ type AcpConversationProps = {
   onRevokeGrants: (kinds: AcpAccessKind[]) => Promise<void>;
   /** Ends one terminal's process tree. */
   onKillTerminal: (terminalId: string) => Promise<void>;
+  /** Stops one work item the object itself published `cancel` for (v2). */
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   /** Opens a path inside the session directory; absent where nothing can be opened. */
   onOpenPath?: (target: string) => Promise<void>;
   onClose: () => Promise<void>;
@@ -103,6 +127,17 @@ type AcpConversationProps = {
   /** Opens a terminal session in the same directory from the ended recovery banner. */
   onOpenTerminal?: () => Promise<void>;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
+  /** Answers one url request (accept opens the page); absent where nothing can open it. */
+  onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
+  /** Tries an accepted url request again after the browser refused it. */
+  onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
+  /** Signs out with the agent's declared method; absent where it published none. */
+  onLogout?: (methodId: string | null) => Promise<void>;
+  /** Withdraws the request a closed history dialog no longer needs; absent where
+   *  the surface cannot ask the agent. */
+  onCancelHistory?: () => Promise<void>;
+  /** What the terminal login will run, for its confirmation. */
+  onPreviewTerminalLogin?: () => Promise<LaunchPreview>;
   onListFiles: (query: string) => Promise<AcpFileList>;
   /** Reads a dropped image file for the composer's preview. */
   onReadImage: (path: string) => Promise<AcpImageFile>;
@@ -112,9 +147,53 @@ type AcpConversationProps = {
   onResumeNative: (nativeId: string) => Promise<void>;
   /** Starts a new conversation in the same directory (the pane menu / ended banner action). */
   onNewConversation?: () => Promise<void>;
+  /** Opens a new connection generation for an endpoint conversation (HTTP/WS). */
+  onReconnect?: () => Promise<void>;
+  /** Continues the conversation on the new connection (agent replays history). */
+  onResumeHistory?: () => Promise<void>;
   /** Notifies the workbench when the conversation snapshot updates so find counts stay live. */
   onSearchRevision?: (sessionId: string) => void;
 };
+
+/**
+ * The one-shot note about a restored conversation (R21). It sits under the timeline
+ * only until the conversation moves on: a new item arriving or a turn starting fades
+ * it out, and the reader can dismiss it at once. It never keeps a finished restore
+ * pinned above the input for the rest of the session.
+ */
+function AcpResumeHint({ resume, resumeKey, mark, busy }: { resume: string; resumeKey: string; mark: number; busy: boolean }) {
+  const { t } = useTranslation();
+  const anchor = useRef(mark);
+  // A resumed conversation that mounts already busy (e.g. an initial turn in flight)
+  // keeps the note readable until new content arrives or a later turn starts.
+  const initialBusy = useRef(busy);
+  if (!busy && initialBusy.current) initialBusy.current = false;
+  const [gone, setGone] = useState(false);
+  const [fading, setFading] = useState(false);
+  const moved = (!initialBusy.current && busy) || mark > anchor.current;
+  useEffect(() => {
+    if (!moved) return undefined;
+    setFading(true);
+    // The fade is a transition, but the removal is timed so a reduced-motion reader
+    // (whose transition is off) still loses the line.
+    const timer = setTimeout(() => setGone(true), 320);
+    return () => clearTimeout(timer);
+  }, [moved]);
+  if (gone) return null;
+  return <p className={styles.acpResume} data-resume={resume} data-faded={fading || undefined} role="status">
+    <span>{t(resumeKey)}</span>
+    <button
+      type="button"
+      className={styles.acpResumeDismiss}
+      data-acp-resume-dismiss=""
+      aria-label={t('sessions.acpResumeDismiss')}
+      title={t('sessions.acpResumeDismiss')}
+      onClick={() => setGone(true)}
+    >
+      <Icon name="close" size={11} />
+    </button>
+  </p>;
+}
 
 /**
  * The mounted conversation of one session. It subscribes to that session alone in the
@@ -150,6 +229,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onAnswerAccess,
   onRevokeGrants,
   onKillTerminal,
+  onCancelWorkItem,
   onOpenPath,
   onClose,
   onSetMode,
@@ -158,12 +238,19 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onLoginTerminal,
   onOpenTerminal,
   onRespondElicitation,
+  onRespondUrlElicitation,
+  onOpenUrlElicitation,
+  onLogout,
+  onCancelHistory,
+  onPreviewTerminalLogin,
   onListFiles,
   onReadImage,
   onNativeSessions,
   onDeleteNativeSession,
   onResumeNative,
   onNewConversation,
+  onReconnect,
+  onResumeHistory,
   onSearchRevision,
 }, ref) {
   const { t } = useTranslation();
@@ -189,6 +276,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const timelineRef = useRef<AcpTimelineHandle | null>(null);
   const composerRef = useRef<AcpComposerHandle | null>(null);
   const locateIndex = useRef(0);
+  const [activity, setActivity] = useState<ProcessActivity | null>(null);
   const live = acpIsLive(snapshot);
   const login = acpNeedsLogin(snapshot);
   // Waiting for an answer is still inside the turn: the main button stops it.
@@ -209,6 +297,29 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (previous.id !== snapshot.id || previous.seq === snapshot.seq) return;
     onSearchRevisionRef.current?.(snapshot.id);
   }, [snapshot.seq, snapshot.id]);
+
+  // 滚动速度 (R16) reaches the conversation through the same preference the terminal
+  // wheel uses. 标准 leaves the browser's own scrolling alone.
+  useEffect(() => {
+    const root = bodyRef.current;
+    if (!root) return undefined;
+    const onWheel = (event: WheelEvent) => {
+      const scroller = acpWheelScroller(event.target, root);
+      if (!scroller) return;
+      const measured = Number.parseFloat(getComputedStyle(scroller).lineHeight);
+      const offset = acpWheelOffset(event, {
+        speed: getTerminalPreferences().scrollSpeed,
+        lineHeight: Number.isFinite(measured) ? measured : 20,
+        pageHeight: scroller.clientHeight,
+      });
+      if (offset == null) return;
+      // Take over only when the configured speed differs, so the default stays native.
+      event.preventDefault();
+      scroller.scrollTop += offset;
+    };
+    root.addEventListener('wheel', onWheel, { passive: false });
+    return () => root.removeEventListener('wheel', onWheel);
+  }, []);
 
   useImperativeHandle(ref, () => ({
     addFiles: (files) => composerRef.current?.addFiles(files),
@@ -299,9 +410,13 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       {/* The stage bar shows the session's state; this node keeps it for assistive
           tech only, so the pane never shows two differently worded states. */}
       <span className={acpStyles.srOnly} data-acp-state={snapshot.state} role="status">{t(acpStateKey(snapshot.state))}</span>
-      <AcpPlan entries={snapshot.plan} />
+      {/* A plan with its own id shows where it happened, in the timeline. The
+          pinned panel is only for the id-less v1 plan, so one plan is never drawn
+          twice. */}
+      {(snapshot.plans ?? []).length === 0 && <AcpPlan entries={snapshot.plan} />}
       <AcpTimeline
         ref={timelineRef}
+        onActivity={setActivity}
         snapshot={snapshot}
         toolName={toolName}
         active={active}
@@ -309,8 +424,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onAnswer={(requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
         onAnswerAccess={(accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
         onKillTerminal={onKillTerminal}
+        onCancelWorkItem={onCancelWorkItem}
         onOpenPath={onOpenPath}
         onRespondElicitation={onRespondElicitation}
+        onRespondUrlElicitation={onRespondUrlElicitation}
+        onOpenUrlElicitation={onOpenUrlElicitation}
         onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
         onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
         onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}
@@ -321,7 +439,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         activeFindOccurrence={searchState.active?.occurrence ?? 0}
       />
       {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
-        {resumeKey && <p className={styles.acpResume} data-resume={snapshot.resume} role="status">{t(resumeKey)}</p>}
+        {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
         {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
           <details className={styles.acpDiagnostics}>
             <summary className={styles.acpDiagnosticsSummary}>
@@ -333,10 +451,16 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
         </div>}
       </div>}
-      <AcpPendingBar count={waiting.length} onLocate={locatePending} />
+      {/* What the turn is doing and what waits for the person share one row above the
+          input, so the bottom of the pane never stacks two status bars. */}
+      <div className={acpStyles.statusDock} data-acp-dock="">
+        <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} />
+        <AcpPendingBar count={waiting.length} onLocate={locatePending} />
+      </div>
       {error && <p className={styles.acpError} role="alert">{error}</p>}
       {live ? <>
-        {login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal} />}
+        {login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
+          onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
         {/* Hidden rather than removed during a login, so the draft (and a prompt a
             failed turn gave back) is still there afterwards. */}
         <AcpComposer
@@ -381,7 +505,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         </div>
       </div>}
     </div>
-    {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} />, document.body)}
-    {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => setHistoryOpen(false)} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} />, document.body)}
+    {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
+    {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} />, document.body)}
   </div></AcpSessionContext.Provider>;
 });

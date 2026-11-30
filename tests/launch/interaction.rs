@@ -53,6 +53,58 @@ fn kimi_uses_its_declared_device_login_in_the_workbench() {
     assert_eq!(plan.cli_args, ["acp", "--login"]);
 }
 
+/// The login confirmation reads the same plan the launch runs: the program comes
+/// from the selected installation, the arguments stay one array, and the
+/// directory and host are the ones confirmed.
+#[test]
+fn the_terminal_login_preview_names_the_program_arguments_directory_and_target() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("app.db")).unwrap();
+    let (installation, program) = fixture_installation(temp.path(), "kimi");
+    let mut registry = Registry::builtins();
+    registry.fixture_installations.insert("kimi_code".into(), vec![installation]);
+    let directory = temp.path().join("work/demo");
+    std::fs::create_dir_all(&directory).unwrap();
+    let mut login = LaunchEnvelope::from(request("kimi_code"));
+    login.request.interaction = Some(InteractionMode::Terminal);
+    login.request.directory = Some(directory.display().to_string());
+    login.worktree_intent = WorktreeIntent::Given;
+    login.acp_terminal_login = true;
+    let plan = plan_envelope(&db, &registry, temp.path(), login).unwrap();
+    let preview = plan.preview(true);
+    assert_eq!(preview.program, program.display().to_string(), "程序来自所选安装");
+    assert_eq!(preview.args, ["acp", "--login"], "参数保持数组，不拼成 shell 命令");
+    assert_eq!(preview.directory, std::fs::canonicalize(&directory).unwrap().display().to_string(), "目录就是确认并启动的目录");
+    assert_eq!(preview.host, "local");
+    assert!(preview.login);
+    assert_eq!(preview.interaction, InteractionMode::Terminal);
+    assert_eq!(preview.terminal, TerminalId::Workbench);
+}
+
+/// A preview reads what would run; it never creates a worktree, so the one
+/// intent that would is refused before anything is planned or written.
+#[test]
+fn a_preview_refuses_the_intent_that_would_create_a_worktree() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("app.db")).unwrap();
+    let registry = Registry::builtins().with_fixture_installation("kimi_code", "2.7.2");
+    let mut login = LaunchEnvelope::from(request("kimi_code"));
+    login.request.interaction = Some(InteractionMode::Terminal);
+    login.request.directory = Some(temp.path().display().to_string());
+    login.acp_terminal_login = true;
+    let plan = plan_envelope(&db, &registry, temp.path(), login).unwrap();
+    assert!(preview_only(&plan, true, WorktreeIntent::Given).is_ok());
+    for intent in [WorktreeIntent::Explicit, WorktreeIntent::Preference, WorktreeIntent::PrepareRetry] {
+        let refused = preview_only(&plan, true, intent).unwrap_err();
+        assert!(refused.contains("worktree"), "{refused}");
+    }
+    // The arguments the confirmation shows stay one array, so a value with a
+    // space is not read as two arguments.
+    let preview = preview_only(&plan, true, WorktreeIntent::Given).unwrap();
+    assert!(preview.args.iter().all(|argument| !argument.is_empty()));
+    assert_eq!(serde_json::to_string(&preview.args).unwrap(), r#"["acp","--login"]"#);
+}
+
 #[test]
 fn a_stored_interaction_reads_as_terminal_until_it_is_changed() {
     let temp = tempfile::tempdir().unwrap();

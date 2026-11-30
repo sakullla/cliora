@@ -23,6 +23,12 @@ function when(value: string | null, locale: string): string | null {
  * conversation. Resuming opens the chosen session in a new pane; deleting asks
  * once more before anything is sent. An agent that did not declare listing gets
  * its reason instead of a list, and the way forward: a new conversation.
+ *
+ * Reading says which agent and which host it is reading from, and shows rows shaped
+ * like the list that is coming instead of a bare "loading" line. A slow read can be
+ * cancelled (the current conversation is never touched by it) and a failed one says
+ * why and can be retried. Closing the dialog while it reads cancels the read too, so
+ * the conversation behind it stays usable (R21).
  */
 export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, onDelete, onResume, onNewConversation }: {
   open: boolean;
@@ -42,15 +48,21 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
   const [sessions, setSessions] = useState<AcpNativeSession[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [cancelled, setCancelled] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
   const [rowError, setRowError] = useState('');
   const generation = useRef(0);
+  const transport = snapshot.transport;
+  const host = transport && transport.target !== 'local'
+    ? transport.host ?? transport.name ?? t('sessions.acpHistoryHostLocal')
+    : t('sessions.acpHistoryHostLocal');
 
   async function load(from: string | null) {
     const id = generation.current;
     setLoading(true);
+    setCancelled(false);
     setLoadError('');
     try {
       const page = await onList(from);
@@ -68,6 +80,16 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
     }
   }
 
+  /**
+   * Stops waiting for the list: the answer still on its way is ignored, nothing is
+   * deleted or resumed, and the conversation this dialog was opened from is untouched.
+   */
+  function cancelRead() {
+    generation.current += 1;
+    setLoading(false);
+    setCancelled(true);
+  }
+
   useEffect(() => {
     generation.current += 1;
     setSessions([]);
@@ -75,10 +97,17 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
     setConfirm(null);
     setRowError('');
     setLoadError('');
+    setCancelled(false);
     if (open && listable) void load(null);
     // A fresh list each time the dialog opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, listable]);
+
+  /** Closing mid-read cancels it, so no answer arrives for a dialog that is gone. */
+  function close() {
+    if (loading) cancelRead();
+    onClose();
+  }
 
   async function remove(item: AcpNativeSession) {
     if (busy) return;
@@ -117,7 +146,8 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
     } finally { setBusy(''); }
   }
 
-  return <GuideDialog open={open} title={t('sessions.acpHistoryTitle', { tool: toolName })} hint={listable ? t('sessions.acpHistoryHint') : undefined} closeDisabled={busy.startsWith('resume:') || busy === 'new'} onClose={onClose}>
+  const skeleton = loading && !sessions.length;
+  return <GuideDialog open={open} title={t('sessions.acpHistoryTitle', { tool: toolName })} hint={listable ? t('sessions.acpHistoryHint') : undefined} closeDisabled={busy.startsWith('resume:') || busy === 'new'} onClose={close}>
     <div className={styles.history} data-acp-history="">
       {!listable ? <>
         <div className={styles.historyNote} role="status" data-acp-history-unsupported="">
@@ -130,8 +160,30 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
           <span>{t('sessions.acpHistoryFailed', { reason: loadError })}</span>
           <Button size="sm" variant="secondary" onClick={() => void load(sessions.length ? cursor : null)}>{t('sessions.acpHistoryRetry')}</Button>
         </div>}
+        {cancelled && !loadError && <div className={styles.historyNote} role="status" data-acp-history-cancelled="">
+          <span>{t('sessions.acpHistoryCancelled')}</span>
+          <Button size="sm" variant="secondary" onClick={() => void load(sessions.length ? cursor : null)}>{t('sessions.acpHistoryRetry')}</Button>
+        </div>}
         {rowError && <p className={styles.historyError} role="alert">{rowError}</p>}
-        {!loadError && !loading && !sessions.length && <p className={styles.historyNote}>{t('sessions.acpHistoryEmpty')}</p>}
+        {!loadError && !loading && !cancelled && !sessions.length && <p className={styles.historyNote}>{t('sessions.acpHistoryEmpty')}</p>}
+        {(loading || skeleton) && <div className={styles.historyNote} role="status" data-acp-history-reading="">
+          <span>{t('sessions.acpHistoryLoadingFor', { tool: toolName, host })}</span>
+          <Button size="sm" variant="secondary" data-acp-history-cancel="" onClick={cancelRead}>{t('sessions.acpHistoryCancel')}</Button>
+        </div>}
+        {/* Rows shaped like the list that is coming, so the dialog does not jump from
+            one line of text to a full list when the answer arrives. */}
+        {skeleton && <ul className={styles.historyList} aria-hidden="true" data-acp-history-skeleton="">
+          {[0, 1, 2].map((index) => <li key={index} className={styles.historyRow}>
+            <div className={styles.historyCopy}>
+              <span className={`${styles.skeletonBar} ${styles.skeletonTitle}`} />
+              <span className={`${styles.skeletonBar} ${styles.skeletonMeta}`} />
+            </div>
+            <div className={styles.skeletonActions}>
+              <span className={styles.skeletonButton} />
+              <span className={styles.skeletonButton} />
+            </div>
+          </li>)}
+        </ul>}
         {sessions.length > 0 && <ul className={styles.historyList} aria-label={t('sessions.acpHistory')}>
           {sessions.map((item) => {
             const title = item.title ? visibleControls(item.title) : t('sessions.acpHistoryUntitled');
@@ -159,9 +211,13 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
             </li>;
           })}
         </ul>}
-        {loading && <p className={styles.historyNote} role="status">{t('sessions.acpHistoryLoading')}</p>}
         {cursor && !loading && !loadError && <div className={styles.historyMore}>
           <Button size="sm" variant="secondary" onClick={() => void load(cursor)}>{t('sessions.acpHistoryMore')}</Button>
+        </div>}
+        {/* The list can be read again without closing and reopening the dialog: the
+            agent's history may have grown since it was opened. */}
+        {sessions.length > 0 && !loading && <div className={styles.historyMore}>
+          <Button size="sm" variant="ghost" data-acp-history-retry="" disabled={!!busy} onClick={() => void load(null)}>{t('sessions.acpHistoryRetry')}</Button>
         </div>}
       </>}
     </div>

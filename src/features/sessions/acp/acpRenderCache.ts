@@ -84,15 +84,22 @@ export function hasAcpRenderCache(sessionId: string): boolean {
 
 /**
  * Whether an open tool body would draw the same from either snapshot. A body reads
- * only whether the session is live, its directory and, for each terminal the call
- * names, that terminal and whether it was omitted. Output streaming into another
- * call's terminal changes the row's snapshot but not this; a body that compared the
- * whole snapshot would diff its edit again on every line of that output.
+ * only whether the session is live, its directory, the media records of the pictures
+ * it shows, and, for each terminal the call names, that terminal and whether it was
+ * omitted. Output streaming into another call's terminal changes the row's snapshot
+ * but not this; a body that compared the whole snapshot would diff its edit again on
+ * every line of that output.
  */
 export function toolBodySnapshotEqual(call: AcpToolCall, previous: AcpSessionSnapshot, next: AcpSessionSnapshot): boolean {
   if (previous === next) return true;
   if (acpIsLive(previous) !== acpIsLive(next) || previous.directory !== next.directory) return false;
   for (const content of call.content) {
+    // A picture the host published after the call arrived is drawn only if the body
+    // renders again for its record (R25); an unrelated record changes nothing here.
+    if (content.type === 'image' && content.mediaId && previous.media !== next.media) {
+      const record = (snapshot: AcpSessionSnapshot) => snapshot.media?.find((entry) => entry.id === content.mediaId);
+      if (record(previous) !== record(next)) return false;
+    }
     if (content.type !== 'terminal') continue;
     if (acpTerminal(previous, content.terminalId) !== acpTerminal(next, content.terminalId)) return false;
     const omitted = (snapshot: AcpSessionSnapshot) => (snapshot.omittedTerminalIds ?? []).includes(content.terminalId);

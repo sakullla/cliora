@@ -447,3 +447,162 @@ ACP 场景由 `scripts/capture-workbench.mjs` 生成（Playwright + 合成 IPC�
 人工抽查了 tools、diff、yolo、empty、long、disconnected、permission、login、slash、attach 在两种主题、1360 与 720 下的画面：长路径和 diff 不撑宽窗格；720 下计划、授权卡与输入区完整可见；T6 返工另外人工查看了 `access` 的四张图（深浅 × 1360 / 720）：审批卡的三个按钮「允许一次」「本会话都允许读取」「拒绝」、「本会话已放行写入」徽标、「1 项等你处理」与「停止」均完整可见，720 下没有横向溢出；断开后输入框显示「对话已结束，不能再输入」。
 
 **这两个图库（`product-ui-ux/workbench/` 的 12 张与 `product-ui-ux/workbench-acp/` 的 74 张 PNG）只保存在本地，不入库**：`docs/verification/*` 按 `.gitignore` 默认忽略，本期没有为它们放行，提交里没有这些图片；需要查看时用上表的命令重新生成。真实抽样报告 `docs/verification/acp-live-2026-11-27.json` 已在 `.gitignore` 中显式放行（`!docs/verification/acp-live-2026-11-27.json`），随提交保存；该报告只含协议事实，不含凭据。
+
+## R15 交付证据汇总（2026-11-30）
+
+本节汇总 R1–R25 的实现、测试与真实／合成证据，并给出 R15 要求的「版本 × 能力 × agent／桥 × 主机／传输」支持矩阵。前文按日期保留的记录不重写；与本节冲突的旧状态以本节为准，清单见文末「与前文的差异」。
+
+### 证据口径
+
+状态列只用下面五类之一：
+
+| 类别 | 含义 |
+| --- | --- |
+| fixture（夹具／合成） | 由可控对端、合成帧或合成 IPC 驱动。Rust 宿主测试确实 spawn 一个可控的假 agent 进程并走真实协议线；Node 与 Playwright 使用合成宿主；图库是 Playwright Chromium 截图。**不构成原生平台验收。** |
+| handshake（握手） | 本机真实启动 agent 并完成 `initialize`，看到它自报的版本、能力与认证方式；没有提交提示词。 |
+| interactive（真实交互） | 真实 agent 上创建会话并完成至少一轮提示，观察到轮次结果（必要时含工具与授权）。本轮只有 2026-11-27 的 Windows v1 抽样，见前文「真实 agent 抽样」。 |
+| upstream-missing（上游缺失） | 需要的一端在本轮环境里不存在：真实 v2 实现、Pi 的子代理事件、未安装的桥。 |
+| unverified（未验证） | 没有可用证据，或只有设计推断；不得当作通过。 |
+
+同一项需求有多个来源时，状态取较弱的一类。例如 R3 有真实会话创建，但 `list`／`load`／`resume`／`delete` 与恢复回放只有夹具，状态记 fixture，并在最后一列写明真实部分到了哪一步。
+
+### 本轮交付验证（2026-11-30）
+
+环境：macOS 27.0.0（arm64）、Node.js v26.13.0、Rust 1.98.1、Playwright 1.63.0。下列命令都在本轮实际执行：
+
+| 检查 | 命令 | 结果 |
+| --- | --- | --- |
+| Rust 单元 + Node 单测 | `npm run test:unit:all` | Rust `test result: ok. 1993 passed; 0 failed; 30 ignored`（48.95 s）；Node `tests 430 / pass 427 / fail 0 / skipped 3`；exit 0。 |
+| Lint | `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets` | exit 0，0 条 warning |
+| 交付验证（Node 单测 + 前端构建 + 全量 Playwright） | `npm run verify` | Node `tests 430 / pass 427 / fail 0 / skipped 3`；Playwright `1306 passed / 1 skipped / 0 failed`（4.7 m，环境重试机制未触发）；exit 0。 |
+| 工作台图库（复用上一条构建，1360 与 720） | `node scripts/verify-ui-captures.mjs --skip-build --only workbench --size 1360,720` | 71 张图（1360 宽 35 张、720 宽 36 张），`runErrors` 为空，每张 `pageErrors` 为空、无横向溢出；exit 0。 |
+
+`npm run verify` 第一次运行在 Node 单测阶段失败：`tests/native/style-tokens.test.mjs` 的「every stylesheet uses tokens for colors, radii and spacing」报告 `src/features/sessions/acp/acpComposer.module.css` 第 174、464 行各有一个 `margin-top: 2px` 字面量（T8 的 `ec5a5f46` 引入）。两处改为 `var(--space-0_5)`（同一文件已在用的令牌）后单测通过，再跑完整 `npm run verify`。这条失败属于 R22「复用现有设计令牌」的真实回归，不是环境问题。
+
+### 本轮回归修复（R15 要求现有工作台回归）
+
+第二轮完整运行时 Playwright 有 3 项失败。逐项定位后确认都是本轮 ACP 改动带来的真实回归或平台可移植性缺口，不是环境抖动：报错文本不属于 `net::ERR_NO_BUFFER_SPACE` 环境类，`scripts/test-ui.mjs` 的有界重试按设计不会重跑它们。三项都已处理并复跑：
+
+| 失败用例 | 根因 | 修复 |
+| --- | --- | --- |
+| `tests/ui/secret-mcp.spec.ts:88` MCP 面板 | 只在本轮全量并行下出现一次，单独复跑通过；`[data-secret-mcp]` 在 5 s 内未出现，判为并行负载下的偶发加载超时。没有产品证据表明面板缺失。 | 不改产品；复跑通过，保留观察。 |
+| `tests/ui/workspace-projects.spec.ts:335` 收藏仓库与新建会话目录选择器 | 新建会话对话框现在有「连接来源」原生 `<select>`（R14／T8 加入），它的 `<option>` 也是 `role=option`；`page.getByRole('option').nth(1)` 因此错位一格，指到「默认主目录」。实测同一时刻 DOM 里是 `OPTION:本机或 SSH 主机上的 CLI` 加三条目录选项。属于产品新增字段后旧断言失效。 | 断言限定到目录列表本身：`page.getByRole('listbox', { name: '工作目录 / 项目' }).getByRole('option')`。 |
+| `tests/ui/shell.spec.ts:723` 命令面板与 Alt+N | 界面按键盘打印键名（`src/lib/shortcut.ts` 的 `altLabel`），macOS 显示 `⌥+N`，而用例写死 `Alt+N`；同一文件第 756 行的快捷键帮助也一样。macOS 上确定性失败，Windows 上通过。 | 用例按 `process.platform === 'darwin' ? '⌥' : 'Alt'` 生成期望值（与 `workbench-acp-display.spec.ts` 等既有做法一致）。 |
+
+修复后单独复跑 `tests/ui/workspace-projects.spec.ts` 与 `tests/ui/shell.spec.ts`：两个文件 62 项全部通过（15.2 s）。这些是测试侧改动；产品代码除了上一段的令牌修复外没有改动。
+
+### R1–R25 覆盖矩阵
+
+「实现入口」给到文件或提交；「测试与真实证据」给到实际套件与用例名，最后注明这一项的边界。
+
+| 需求（原文标题） | 状态 | 实现入口 | 测试与真实证据、限制 |
+| --- | --- | --- | --- |
+| R1 按连接协商协议与能力 | fixture（v2）／handshake（v1） | `src-tauri/src/acp/protocol/mod.rs`（`open_negotiating`、`VersionRejection`、`may_retry_v1`、`AcpConnectionDescriptor`）、`protocol/v1.rs`、`protocol/v2.rs`、`capabilities.rs`；前端 `src/features/sessions/acp/AcpDiagnosticsDialog.tsx`、`SessionWorkbench.tsx` 的版本偏好 | `tests/launch/acp_protocol.rs` 17 项：`an_auto_launch_speaks_v2_and_sends_only_declared_environment_parts`、`an_agent_that_answers_v1_to_the_auto_attempt_keeps_the_same_connection`、`a_proved_version_rejection_retries_v1_once_on_a_fresh_transport`、`authentication_and_business_errors_never_retry`、`no_common_version_states_both_sides_and_creates_nothing`、`an_unknown_extension_keeps_the_connection_and_an_unknown_capability_stays_unavailable`、`the_wire_matches_the_official_v2_baseline_fixture`；`acp_timeline.rs` 的 `initialize_publishes_client_info_and_only_honoured_capabilities_and_keeps_the_agent_record`、`another_protocol_version_fails_with_a_stated_reason`；`workbench-acp.spec.ts`（25 项）的版本偏好与诊断两项；夹具 `tests/fixtures/acp/v2-baseline.json`（官方 v2 稳定基线，2026-11-29 核对）。真实：Windows 2026-11-26 的 11 个 agent v1 握手、macOS 2026-11-28 官方 Codex 桥 v1 握手。限制：真实 v2 对端不存在；「旧实现拒绝 v2 后重试 v1」只有夹具与可控对端。 |
+| R2 会话环境、多工作目录、系统提示与 MCP | fixture | `protocol/mod.rs`（`WireEnvironment` 校验、系统提示追加／覆盖、MCP 类型按版本编码）、`v1.rs`、`v2.rs`、`launch.rs`／`session_host.rs` 的请求字段、`workbench_restore.rs`；前端新建会话对话框 | `acp_protocol.rs` 的 `an_auto_launch_speaks_v2_and_sends_only_declared_environment_parts`、`an_invalid_environment_stops_before_any_session`、`an_undeclared_environment_is_not_sent_and_each_field_says_why`、`a_v1_environment_keeps_sse_and_sends_no_system_prompt`、`a_plan_carries_the_version_and_the_environment_into_the_start_specification`；`src-tauri/src/acp/protocol/mod.rs` 的 9 项单元测试（相对根目录、重名服务、v2 中的旧 SSE、未声明的覆盖模式）；`workbench_restore` 的 `a_conversation_record_keeps_its_version_and_environment` 与 `a_stored_record_with_mcp_values_is_scrubbed_on_read`；`workbench-acp.spec.ts` 的「会话环境进启动请求」。限制：真实抽样只建了默认会话，附加目录、系统提示与 MCP 从未真实发送；需要真实 agent 加用户提供的目录／服务才能验收。 |
+| R3 会话列表、关闭、删除与恢复回放 | fixture | `src-tauri/src/acp/history.rs`、`protocol/v1.rs`／`v2.rs`、`workbench_restore.rs`；前端 `AcpHistoryDialog.tsx`、`SessionWorkbench.tsx` | `acp_session_ops.rs` 的 `native_sessions_are_listed_page_by_page_and_deleted_only_when_declared`、`a_restore_prefers_the_replaying_load_and_a_failed_one_never_sends_the_first_prompt`、`a_load_replay_is_scoped_to_the_loaded_session_and_keeps_each_message`、`a_checkpoint_counts_open_conversations_and_closing_one_forgets_its_record`；`acp_protocol.rs` 的 `a_v1_close_is_sent_only_when_declared`、`v2_delete_and_list_are_only_used_when_the_agent_published_them`、`a_v2_resume_asks_for_the_whole_replay_and_never_session_load`、`a_v2_resume_that_fails_keeps_the_record_and_creates_nothing`；`workbench-acp-controls.spec.ts` 的历史读取取消与重试；`workbench-acp-composer.spec.ts` 的历史列表／分页／新窗格恢复／二次确认删除／不支持列表时的说明；`workbench-acp-session-menu.spec.ts` 的关闭、结束与删除语义。真实：真实会话创建（9 个 agent）成立；`list`／`load`／`resume`／`delete` 与恢复回放没有在真实 agent 上执行。限制：需要一个声明相应 `sessionCapabilities` 的已登录 agent。 |
+| R4 v2 消息插入、前台状态与后台任务 | fixture | `protocol/v2.rs`（prompt 生命周期）、`src-tauri/src/acp/mod.rs`（`state_update` 结算）、`timeline.rs`；前端 `acpView.ts`、`AcpRunStatus.tsx` | `acp_v2_events.rs` 22 项：`a_v2_prompt_answer_alone_never_settles_the_turn`、`the_first_state_update_after_the_answer_keeps_the_turn_open_until_idle`、`a_background_list_that_was_never_reported_is_not_an_empty_list`、`a_v2_turn_ends_on_the_agents_idle_state_not_on_the_prompt_answer`、`an_unknown_state_settles_nothing`、`a_disconnect_before_the_confirmation_leaves_the_result_unknown`、`an_idempotency_key_travels_only_with_the_retry_that_asked_for_it`；夹具 `tests/fixtures/acp/v2-events.json`；`workbench-acp-controls.spec.ts` 的五态一致。真实：v1 轮次在 9 个 agent 上观察到 `end_turn`／usage；v2 没有真实对端。限制：v2 前台与后台语义只有夹具与合成界面。 |
+| R5 分别取消请求、轮次和具体工作项 | fixture | `access.rs`、`src-tauri/src/acp/mod.rs`（`session/cancel`、`$/cancel_request`）、`protocol/v1.rs`／`v2.rs`、`timeline.rs`；前端停止按钮与队列 | `tests/launch/acp.rs` 的 `cancel_targets_only_the_current_turn`、`stopping_withdraws_the_card_and_refuses_a_late_answer`；`acp_interaction.rs` 的 `an_agent_cancel_settles_one_card_and_leaves_its_siblings_answerable`、`a_v2_tool_terminal_or_child_stop_needs_the_objects_own_cancel_capability`、`a_v1_conversation_stops_a_child_session_but_not_a_single_tool`、`the_same_tool_call_id_in_a_parent_and_a_child_is_stopped_in_the_right_session`、`a_child_tool_call_is_cancelled_in_the_child_session`、`the_client_can_withdraw_one_of_its_own_requests`、`a_request_id_reads_the_same_as_a_number_or_a_string`；`workbench-acp-composer.spec.ts` 的停止与队列；`tests/native/acp-queue.test.mjs` 18 项。限制：抽样中没有发送过 `session/cancel`，真实停止后 agent 的反应未观察。 |
+| R6 协议认证、终端登录与退出 | fixture（认证失败分支到达真实） | `src-tauri/src/acp/mod.rs` 的登录状态、`elicitation.rs`；`launch.rs` 的 `acp_terminal_login`；`src-tauri/src/adapters/contract.rs` 的 `acp_terminal_login_args`（Kimi 为 `acp --login`）；前端 `AcpAuthPanel.tsx` | `acp_interaction.rs` 的 `a_login_and_logout_are_refused_when_the_agent_declared_no_method`、`each_version_sends_its_own_login_and_logout_method`、`v2_sends_auth_login_and_auth_logout_by_name`；`acp_session_ops.rs` 的 `a_login_is_required_then_a_failed_login_keeps_the_reason_and_a_retry_opens_the_session`、`a_prompt_answered_with_auth_required_waits_for_a_login_that_keeps_the_session`；`tests/launch/interaction.rs` 的 `kimi_uses_its_declared_device_login_in_the_workbench`、`the_terminal_login_preview_names_the_program_arguments_directory_and_target`；`workbench-acp-interaction.spec.ts` 的登录面板与终端登录确认两项；`workbench-acp-composer.spec.ts` 的「登录替换输入区」与「终端登录在同一目录打开」。真实：Kimi 2.7.0 两轮都返回 auth_required（本机凭据失效），修复后轮次记 failed 并出现登录面板，没有代替用户登录。限制：`kimi acp --login` 终端没有真实打开（需要账号与人工完成设备码）；退出后的登录状态更新没有实测。 |
+| R7 区分执行授权、用户选择和自由回答 | fixture（Pi 桥为真实补丁代码加假 Pi） | `src-tauri/src/acp/elicitation.rs`、`access.rs`、`protocol/v2.rs`；`src-tauri/src/adapters/pi/bridge.rs` 与 `bridge/patch.json`；前端 `AcpElicitationForm.tsx`、`AcpPermissionCard.tsx` | `tests/native/pi-acp-bridge.test.mjs` 9 项（真实补丁代码驱动假 Pi：自由文本转标准表单、未打补丁时桥内取消，证明夹具非空）；`tests/adapter/pi-bridge.rs` 8 项（包版本、上游摘要、补丁摘要、缺锚点、远端拒绝）；`acp_client.rs` 的 `pi_asks_the_user_to_select_even_in_yolo_and_records_their_answer`、`yolo_approves_outside_access_and_allow_once_and_still_shows_cards_without_one`；`acp_interaction.rs` 的 v2 标题／描述／`subject` 与结构；`acp_session_ops.rs` 的表单校验与一次作答；`workbench-acp-composer.spec.ts` 的表单、选项与取消。限制：真实 Pi 与 Pi 模型没有运行（两台机器都没有安装 `pi-acp`）；多步选择与「其他」自由输入只有桥接代码级证据。 |
+| R8 URL 提问与外部交互完成 | fixture | `elicitation.rs`（URL 模式、按连接与 `elicitationId` 归属）；前端 `AcpElicitationForm.tsx` | `acp_interaction.rs` 的 `a_url_request_is_shown_without_its_query_and_completes_by_its_own_id`、`unsafe_or_credential_bearing_urls_never_become_a_card`、`a_page_the_browser_refused_can_be_opened_again_by_its_own_id`、`a_page_that_was_declined_or_cancelled_is_never_reopened`、`a_completion_names_the_newest_unfinished_page_of_its_id`、`two_conversations_keep_their_own_pages_even_with_the_same_elicitation_id`；`workbench-acp-interaction.spec.ts` 的 URL 卡与完成态两项。限制：真实浏览器打开、外部流程回传与迟到回调没有执行；敏感数据不进正文由 `redact` 与测试覆盖，但没有真实外部站点证据。 |
+| R9 子代理的观察、交互与独立取消 | fixture；上游缺失（Pi 子代理） | `timeline.rs`（子会话登记与归属）、`protocol/v2.rs`（child）、`src-tauri/src/acp/mod.rs`（请求归属）；前端 `AcpProcess.tsx`、`AcpTimeline.tsx` | `acp_timeline.rs` 的 `a_subagent_is_registered_and_its_updates_and_requests_are_attributed_to_it`；`acp_v2_events.rs` 的 `a_child_session_patches_its_own_fields_and_never_moves`、`a_child_configuration_stays_with_the_child`；`acp_interaction.rs` 的父子同工具 ID、子会话取消与父会话不受影响三项。真实：抽样中没有任何 `subagent_update`。限制：Pi 不提供子代理事件（`497272fb` 已移除伪造条目），真实桥需要 Pi 侧事件；ACP 时间线的子代理条目仍没有 Playwright 用例。 |
+| R10 计划、会话通知与上下文压缩 | fixture；上游缺失（真实 agent 未发计划） | `timeline.rs`（按 ID 保留／更新／移除、notice、compaction）、`protocol/v1.rs`／`v2.rs`；前端 `AcpPlan.tsx`、`AcpProcess.tsx`、`timelineModel.ts` | `acp_v2_events.rs` 的 `plans_are_kept_per_id_and_removed_without_moving_the_others`、`an_agent_notice_keeps_its_source_and_a_compaction_merges_its_summary`；`acp_timeline.rs` 的 `plan_commands_modes_config_title_and_usage_land_in_the_snapshot_with_their_events`、`an_over_budget_timeline_drops_finished_turns_and_says_so`；`workbench-acp-timeline.spec.ts` 的计划跟随、去重与 v1 固定面板；`tests/native/acp-ui-model.test.mjs` 的计划去重守卫。限制：9 个真实 agent 都没有为小任务发计划，计划、通知与压缩的真实形态未观察。 |
+| R11 配置、斜杠命令和权限卡随版本更新 | fixture；真实只观察到声明 | `protocol/v2.rs`（`configId`、`groupId`、类型）、`timeline.rs`（`set_mode`／`set_config`）、`protocol/v1.rs`（布尔能力）；前端 `AcpSettings.tsx`、`AcpComposer.tsx` | `acp_protocol.rs` 的 `a_v2_configuration_change_sends_the_id_type_and_refuses_session_modes`；`acp_timeline.rs` 的 `set_mode_and_set_config_apply_on_success_and_republish_the_old_value_on_failure`；`workbench-acp-controls.spec.ts` 22 项（过滤、方向键、Home／End 只移光标、Esc、窗口边缘翻转与限高、720px 长列表、布尔开关与关闭按钮回车、Shift+Tab 顺序、拒绝原因在菜单外显示）；`workbench-acp-composer.spec.ts` 的配置选择器、值只发一次、拒绝回退与子代理命令隔离；`workbench-acp.spec.ts` 的权限卡选项顺序。真实：抽样观察到 Kimi 4 种模式、CodeBuddy 7 种模式等声明，但没有执行真实切换或拒绝回退。 |
+| R12 音频、图片、资源与消息回放 | fixture | `src-tauri/src/acp/media.rs`、`prompt.rs`、`timeline.rs`；前端 `acpMediaModel.ts`、`AcpMessage.tsx`、`AcpToolBody.tsx` | `acp_v2_events.rs` 的 `media_records_are_bounded_and_readable_by_id`、`audio_is_sent_only_when_the_agent_declared_it`、`a_replayed_session_keeps_the_restore_notice_once`；`acp_session_ops.rs` 的 `images_need_the_capability_and_stay_within_count_type_and_size`、`files_inside_are_embedded_or_linked_and_files_outside_need_approval`、拖入图片与审批卡四项；`tests/native/acp-media.test.mjs` 11 项；`workbench-acp-media.spec.ts` 8 项。限制：没有声明音频能力的真实 agent，音频发送未真实执行；真实入站媒体未验证。 |
+| R13 v2 工具流、差异和 agent 所有的终端 | fixture（v2）；真实 v1 工具 | `timeline.rs`（按工具 ID 合并、diff 类型）、`terminal.rs`（agent 自有终端只读记录）、`protocol/v2.rs`；前端 `AcpToolCard.tsx`、`AcpDiff.tsx`、`AcpTerminalOutput.tsx` | `acp_v2_events.rs` 的 `a_v2_tool_update_keeps_clears_or_replaces_each_field_and_appends_chunks`、`a_content_chunk_survives_a_later_full_replacement`、`every_diff_kind_is_told_apart`、`a_display_terminal_shows_bytes_across_a_character_boundary_and_never_runs_anything`；`acp_client.rs` 的 agent 自有终端 5 项（只读记录、忽略本机终端名、有界尾部、省略 ID 有界、无退出码即释放）；`workbench-acp-timeline.spec.ts` 的 diff、终端与工具步骤用例。真实：v1 工具卡在 9 个 agent 上出现；客户端终端修复后在 5 个 agent 上可用。限制：agent 自有终端与 v2 展示事件没有真实对端；`terminal_update` 的真实字节边界未观察。 |
+| R14 SSH、HTTP、WebSocket 与主机隔离 | fixture（HTTP／WS 环回、SSH 目标服务）＋handshake（SSH stdio） | `src-tauri/src/acp/transport/http.rs`、`transport/ws.rs`、`endpoints.rs`、`target.rs`、`services.rs`；`src/features/settings/AcpEndpoints.tsx`（端点设置）、`SessionWorkbench.tsx`（连接来源与 SSH 安装确认） | `tests/launch/acp_transport.rs` 9 项（200 initialize、202 加 SSE、cookie、顺序、重复响应只结算一次、断线未知且不重放、WS 同端点协商并完成回合、关闭后拒帧、明文或带凭据地址拒绝降级）；`acp_ssh_services.rs` 8 项（目标侧路径、同名本机文件、越界、写入、列表、固定包装器、无本机令牌、两个目标隔离）；`acp_services.rs` 4 项（只有本机会话发布文件与终端；SSH 目标与端点不发布并说明原因）；`acp_endpoint_store.rs` 4 项；`acp_client.rs` 的 SSH 已验证通道两项；`workbench-acp.spec.ts` 的端点来源与 720px。真实：macOS 2026-11-28 用本机 OpenSSH（127.0.0.1）完成官方 Codex 桥的 SSH stdio 握手。限制：HTTP／WS 只有本机环回对端，真实 HTTPS、证书、凭据过期与重连未验证；真实远端主机的安装与目标隔离未验证；没有真实端点行。 |
+| R15 交付证据与现有工作台回归 | 本节 | 见本节与后文两节 | 契约同步：`tests/native/acp-contract.test.mjs` 10 项；适配器扩展：`tests/adapter/acp-agents.rs` 9 项（含只靠 `acp_fixture` 自身声明读出描述符，证明共享路径不按产品 ID 分支）；宿主 190 项 ACP 测试（`acp::` 模块，其中 live 1 项 `#[ignore]`）。全量 `npm run verify` 与本轮三处回归修复见本节开头的表。限制：真实 v2、Pi 子代理、真实远端与原生资源仍未通过。 |
+| R16 显示设置作用于 ACP 会话 | fixture | `src/features/sessions/acp/acpDisplay.ts`、`SessionWorkbench.tsx`、`TerminalAppearance.tsx`、`AcpConversation.tsx`、`acp.module.css` | `workbench-acp-display.spec.ts` 8 项：面板文案与隐藏终端光标项、字号实时生效、`Ctrl +/-/0` 两端钳制与复位、行距与滚动速度不重开会话、720／1360／宽屏、深色主题、后台完成提示音只响一次且当前查看不响、断线提醒；`tests/native/acp-ui-model.test.mjs` 的显示模型用例；`37ae3083` 的独立断开原因。限制：WebView2／WKWebView 的字号、提示音与光标文案未验收（R22 明文要求另行记录）；提示音是合成音频事件，没有真实系统声音证据。 |
+| R17 阅读宽度与排版层级 | fixture | `acp.module.css`（正文基准与层级）、`AcpTimeline.tsx`、`acpComposer.module.css` | `workbench-acp-display.spec.ts` 的 720／1360／宽屏与深色两项；`workbench-acp-timeline.spec.ts` 的两主题 × 720 分屏用例；图库 1360 与 720 无横向溢出。限制：最大化全屏宽度未在本轮截图；宽表格与长 diff 的横向滚动只有合成数据。 |
+| R18 工具步骤与“工作过程” | fixture | `AcpStep.tsx`、`AcpProcess.tsx`、`AcpToolBody.tsx`、`AcpToolCard.tsx`、`AcpTimeline.tsx`、`acpStepMemory.ts`、`acpRenderCache.ts` | `workbench-acp-timeline.spec.ts` 30 项中的结构化结果优先与原始输入折叠、步骤耗时、工作过程跳转、更早的 N 步不跳动、diff 焦点框只在键盘、回到最新 4 项（长 diff 展开＋未读＋输出继续，含键盘与平滑滚动路径）；`tests/native/acp-step-memory.test.mjs` 2 项（运行中计时、有界记忆）。限制：浏览器合成；真实设备滚动惯性与缩放未验证。 |
+| R19 输入区的模型与配置选择器 | fixture | `AcpSettings.tsx`（弹出列表）、`AcpComposer.tsx`、`acpComposer.module.css`；T8 返修 `ec5a5f46`、`faf92e69`、`a4b2f282`、`5d714496` | `workbench-acp-controls.spec.ts` 22 项：约 20 项列表的过滤、方向键／回车／Esc、首字母定位、Home／End 只移光标、Shift+Tab 返回筛选框、窗口边缘向上翻转与限高、720px 长列表与折叠菜单、布尔开关回车不误改、关闭按钮回车、拒绝原因在菜单外立即显示并保留原值；`workbench-acp-composer.spec.ts` 的按内容取宽、值只发一次、拒绝回退；`workbench-acp.spec.ts` 的 value-only 设置。限制：原生窗口中的弹出层位置未验收；「约 20 个模型」是合成列表。 |
+| R20 @ 文件引用、排队与停止 | fixture | `AcpComposer.tsx`、`composerModel.ts`、`AcpQueue.tsx`、`acpQueue.ts`、`src-tauri/src/acp/files.rs`（列表与读取） | `workbench-acp-composer.spec.ts`：`/` 命令、`@` 文件／目录／不存在／读取中等待、远端读取失败、引用插入与 Esc 保留、运行中排队、编辑／删除／调整顺序、`Ctrl+Enter` 立即中断、失败暂停、登录暂停、720px 队列与未发送区域可滚动；`tests/native/acp-queue.test.mjs` 18 项；`workbench-acp-controls.spec.ts` 的 `@` 列表状态与失败原因。限制：真实远端目录的 `@` 读取未验证（目标侧列表只有夹具与 SSH 目标服务测试）。 |
+| R21 加载、恢复与状态提示 | fixture | `AcpHistoryDialog.tsx`（骨架屏、取消、重试）、`AcpRunStatus.tsx`、`SessionWorkbench.tsx`、`acp.module.css` | `workbench-acp-controls.spec.ts` 的 `the history dialog shows list-shaped rows while it reads, names the agent and host, cancels a slow read and retries a failed one without touching the conversation`、`the restoring note fades once the conversation moves on, and can be dismissed at once`、`the phase is one word everywhere: output, waiting for an answer, waiting for approval, idle and disconnected`；`workbench-acp-composer.spec.ts` 的启动与就绪空态、结束恢复横幅。限制：慢速读取、断网与重试都是合成延迟；真实远端历史读取未验证。 |
+| R22 一致性、可达性与界面回归 | fixture ＋ 图库 | 复用设计令牌与共享组件；`acp.module.css`、`acpComposer.module.css`、`AcpSettings.tsx` | `workbench-acp-display.spec.ts` 的键盘可达、可读名称与减少动态效果；`workbench-acp-controls.spec.ts` 的键盘全流程；`tests/native/style-tokens.test.mjs` 的全仓库令牌扫描（本轮发现并修复两处 `2px` 字面量）；`tests/ui/shell.spec.ts` 的 `Alt+N` 期望改为按平台打印（macOS `⌥+N`）；`verify-ui-captures` 工作台图库两主题、1360 与 720（结果见本节开头的表）。限制：Windows／macOS 原生字号、提示音与弹出层位置仍未记录。 |
+| R23 ACP 会话右键菜单与等价键盘操作 | fixture | `SessionRail.tsx`、`SessionWorkbench.tsx`（右键菜单、`ContextMenu`／`Shift+F10`、命令作用于被右键行） | `workbench-acp-session-menu.spec.ts` 8 项：右键他行不动选中、结束／关闭／删除语义分开、收起为后台不停任务、新开对话与同目录终端沿用该行工具与主机、键盘打开／方向键／归还焦点、未报告动作隐藏、720px 与两主题不越界。限制：真实远端与 YOLO 会话上的菜单结果未验证；原生窗口菜单位置未验收。 |
+| R24 流式输出与工具写入性能 | fixture（浏览器性能记录） | `acpStore.ts`、`acpSession.ts`、`AcpTimeline.tsx`、`AcpMessage.tsx`、`AcpTerminalOutput.tsx`、`acpRenderCache.ts` | `docs/verification/acp-workbench-performance.md`：600／1200 轮、200 组流式、两个后台会话、2 590 字符写入参数；终端可见延迟从 56–75 ms 降到 13–15 ms，回复延迟持平，主线程长任务数量相同、最长没有下降（用户 2026-11-29 接受该偏差）。回归：`tests/native/acp-stream.test.mjs` 5 项、`tests/native/acp-store.test.mjs` 8 项、`workbench-acp-large.spec.ts` 7 项。限制：只测 Playwright Chromium 预览；agent 推理、网络与真实磁盘写入时间未记录（R24 要求分开记录，这里只有客户端一侧）；原生未验证。 |
+| R25 用户与工具图片可靠显示 | fixture | `acpMediaModel.ts`、`acpImageCache.ts`、`AcpImagePreview.tsx`、`AcpMessage.tsx`；宿主 `src-tauri/src/acp/media.rs` | `tests/native/acp-media.test.mjs` 11 项（无记录、每类不能显示的原因、坏 base64、读一次、并发只读一次、失败保留宿主原因、解码失败诊断占位、浏览器拒绝归还、按消息 ID 归属、关闭归还）；`workbench-acp-media.spec.ts` 8 项（四种格式缩略图、按记录 ID 只读一次、按会话隔离与关闭释放、工具图片网格、损坏与失败诊断）；`workbench-acp-composer.spec.ts` 的发送中／完成后缩略图与原图预览；`acp_session_ops.rs` 的图片能力、数量、类型、大小与目录外审批。限制：原生粘贴／拖入（WebView2／WKWebView）与真实大图解码未验证；「远端消息中的本机路径不被读取」由宿主媒体记录边界与 Rust 测试保证。 |
+
+### 版本 × 能力 × agent／桥 × 主机／传输
+
+#### 版本 × 能力
+
+「通过」只表示该行右侧写明的类别。v1 的真实列来自 Windows 抽样；v2 Preview 没有任何真实对端。
+
+| 能力 | ACP v1 | ACP v2 Preview | 证据与限制 |
+| --- | --- | --- | --- |
+| 握手与版本协商 | handshake（真实）＋fixture | fixture | 真实：11 个 agent（Windows 2026-11-26）、官方 Codex 桥（macOS 2026-11-28，本地与 SSH）。v2 真实对端上游缺失。 |
+| 客户端能力声明 | handshake＋fixture | fixture | v1 声明 fs／terminal／elicitation／subagents；v2 只声明 elicitation 与 auth（按基线）。真实握手只证明了声明被接受，没有证明每项都被使用。 |
+| 会话环境（附加目录／系统提示／MCP） | fixture | fixture | 真实会话从未发送这些字段；v1 的 SSE 与 v2 的显式 stdio／HTTP 由夹具区分。 |
+| 会话列表／恢复／关闭／删除 | fixture | fixture | 真实只做到建会话与轮次；`session/list`／`load`／`resume`／`delete` 未在真实 agent 上执行。 |
+| 轮次与前台状态 | interactive（v1）＋fixture | fixture | v1：9 个 agent 的真实轮次与 usage。v2：只有夹具与合成界面。 |
+| 取消与停止 | fixture | fixture | 真实抽样没有发送取消；能力门控与终局结算只有夹具。 |
+| 认证与终端登录 | handshake＋fixture（认证失败为真实） | fixture | v1 `authenticate`／`logout`、v2 `auth/login`／`logout` 由夹具覆盖；Kimi 真实认证失败走到登录面板；`kimi acp --login` 未真实打开。 |
+| 权限、表单与 URL 提问 | fixture（含 Pi 桥真实补丁代码） | fixture | v1 真实授权只发生 1 次（Kiro，回答「允许一次」）；其余为夹具。 |
+| 子代理 | fixture | fixture | 上游缺失：真实 agent 没有 `subagent_update`；Pi 不提供子代理事件。 |
+| 计划／通知／压缩 | fixture | fixture | 上游缺失：9 个真实 agent 都没有发计划。 |
+| 配置／模式／命令 | fixture（真实只观察到声明） | fixture | 真实抽样观察到模式与配置项列表，没有执行切换与拒绝回退。 |
+| 工具流／diff／agent 自有终端 | fixture；v1 工具真实 | fixture | v1 工具卡与客户端终端有真实证据；v2 展示终端没有真实对端。 |
+| 媒体（图片／音频／资源） | fixture | fixture | 没有声明音频能力的真实 agent；真实入站图片未验证。 |
+| 传输：本地 stdio | handshake＋interactive | upstream-missing | v1 真实；v2 没有真实 agent 在 stdio 上协商 v2。 |
+| 传输：SSH stdio | handshake（真实）＋fixture（目标服务） | unverified | 只验证了握手；真实远端安装、目标侧文件／终端与主机隔离只有本地替身。 |
+| 传输：HTTP／WebSocket | fixture（本机环回对端） | unverified | 真实 HTTPS／WSS、证书与重连未验证。 |
+
+#### agent／桥 × 主机／传输
+
+| 对端 | 版本 | 主机 | 传输 | 类别 | 说明 |
+| --- | --- | --- | --- | --- | --- |
+| OpenCode 2.3.0、Grok 1.0.77、oh-my-pi 19.2.1、Kimi 2.7.0、Qoder CN 1.1.94、CodeBuddy 2.187.0、MiMo 0.1.15、MiniMax 0.6.13、Devin 3000.12.57、Command Code 1.88.0、Kiro 3.5.0 | v1 | Windows 10.0.26300 | 本地 stdio | handshake | 2026-11-26 的 11 项握手，逐项见前文的结论矩阵。 |
+| oh-my-pi、OpenCode、MiniMax、Grok、CodeBuddy、Kiro、Devin | v1 | Windows 10.0.26300 | 本地 stdio | interactive | 2026-11-27 抽样完成轮次；Grok／CodeBuddy／Kiro／Devin 在 ADR-9 与 F2 修复后复测通过。 |
+| Kimi 2.7.0 | v1 | Windows 10.0.26300 | 本地 stdio | interactive（未通过） | 会话建立成功，两轮 `session/prompt` 都返回 auth_required（凭据失效）；修复后轮次记 failed 并出现登录面板，没有代替登录。 |
+| MiMo 0.1.15 | v1 | Windows 10.0.26300 | 本地 stdio | interactive（未通过） | 会话建立成功，两轮立即 `end_turn` 且无回复；原因未查明。 |
+| Codex（`codex-acp`）、Claude Code（`claude-agent-acp`）、Pi（`pi-acp`）、ZCode（`zcode-acp`）、Antigravity（`agy_acp_server`）、Cursor CLI、Cline、DeepSeek Harness | v1 | 未安装 | — | upstream-missing | 只有上游注册表与文档依据；本机（Windows 抽样机与 macOS）没有这些桥或 CLI。 |
+| 官方 Codex 桥 `codex-acp` | v1 | macOS 27.0.0 | 本地 stdio 与 SSH stdio | handshake | 2026-11-28：临时 `CODEX_HOME` 完成 v1 握手、空账号环境的 `session/new` 返回认证请求；另用绑定 127.0.0.1 的 OpenSSH 与临时密钥完成 SSH stdio 握手。没有发送提示词。 |
+| Pi 0.0.35 私有补丁桥 | v1 | 本机 Node（无 Pi 模型） | 本地 stdio | fixture | 真实补丁代码加假 Pi（RPC 子协议）。上游缺失：真实 Pi 模型与 Pi 子代理事件；远端不部署补丁，按设计失败关闭。 |
+| 环回 Streamable HTTP／WS 对端 | v1 | macOS（本轮） | HTTP／WS | fixture | 测试内的可控对端；没有真实服务端点。 |
+| 本地 OpenSSH 目标替身 | v1 | macOS（本轮） | SSH 目标服务 | fixture | 目标侧路径、写入、列表与终端的固定包装器；没有 SSH 服务器与证书。 |
+| 真实 HTTPS／WSS ACP 服务端点 | v1／v2 | 未提供 | HTTP／WS | unverified | 入口：设置 → ACP 端点（`src/features/settings/AcpEndpoints.tsx`），再在新建会话里选「连接来源」。 |
+| 真实 v2 agent | v2 | — | — | upstream-missing | 没有已安装 agent 声明 v2；`tests/launch/acp_live.rs` 当前固定 `ProtocolPreference::V1Only`（第 312 行）。 |
+
+### 资源证据分口径（R15 第三条）
+
+| 场景 | 浏览器堆（Playwright Chromium） | 桌面进程（WebView2／WKWebView） | agent 子进程 |
+| --- | --- | --- | --- |
+| 40 个终端各 1600 行（沿用既有内存回归） | 本轮全量运行：`usedSize` 19 784 288 B ＋ `backingStorageSize` 12 402 246 B ＝ 32 186 534 B（30.7 MiB），低于 48 MiB 预算，用例 2.9 s；2026-11-29 的五次重复为 `usedSize` 19.9–21.6 MB。见 `tests/ui/workbench-terminal.spec.ts` 的 `forty live terminals keep background output within the workbench memory budget` 与 `docs/verification/terminal-background-output.md`。 | 未测量。 | 不适用（终端是 PTY，不是 ACP 会话）。 |
+| 多个含工具流、媒体与子代理的 ACP 会话关闭后回收 | 已测量：600 轮（4 204 条目）与 1 200 轮（8 404 条目）加两个后台会话，关闭后堆 13.4 MB／13.3 MB，参照场景 12.4 MB，条目翻倍不增长；DOM 1 320，监听器 729。另在 200 组流式后关闭，堆 14.5 MB 对基线 14.3 MB。见 `docs/verification/acp-large-session-performance.md` 与 `docs/verification/acp-workbench-performance.md`。 | 未测量。 | 部分测量：Rust 测试断言关闭会话结束 agent 的整个进程树（`closing_a_conversation_terminates_the_agents_process_tree`）、结束终端不留下进程（`killing_a_terminal_ends_its_whole_tree_and_closing_the_session_leaves_nothing_running`）、SSH 目标终端不留下进程（`a_target_terminal_leaves_no_process_behind_and_sees_no_local_token`）。没有测量 agent 子进程的 RSS，也没有长时间泄漏验收。 |
+| 多会话迟到的输出 | 本轮全量运行记录：未挂载会话每轮 256 × 48 KiB 迟到输出，三轮保留堆增长 1 607 352 / 1 617 124 / 1 617 208 B（预算 8 MB，`late output from many unmounted sessions has a bounded retained heap`）。 | 未测量。 | 不适用。 |
+
+三个口径不能互相替代：浏览器堆只说明前端还持有的内存；桌面进程与 agent 子进程的内存、线程数都没有测过。
+
+### 适配器扩展与 Rust／TS 契约同步
+
+- `tests/adapter/acp-agents.rs` 9 项：19 个已注册适配器逐个声明入口、来源、版本线、能力与状态；入口程序与参数对照本文的逐项表；`descriptor_publishes_the_acp_capability_without_a_product_id_branch` 注册一个只带自身声明的 `acp_fixture`，直接从描述符读出 `acp` 并解析程序、参数与环境，证明共享路径不按产品 ID 分支；失败样例覆盖 `dependency-missing`、`not-installed`、`version-unsupported`、`identity-unresolved` 与 `system-program`；搜索顺序与 `bind_installation` 环境策略各有用例。
+- `tests/native/acp-contract.test.mjs` 10 项：每个序列化 Rust 结构都有同名同字段的 TypeScript 类型；事件种类、时间线条目种类与工具内容类型两侧一致；每个 ACP 命令都出现在宿主、注册、IPC 包装、mock 与抓图夹具；提示附件、`resumeNativeId`、版本偏好与会话环境字段两侧同名；每个协议版本编码在自己的模块里，不进入共享代码。
+- 供应商特例只在适配器里：`src-tauri/src/adapters/pi/`（私有补丁与摘要闸门）、`kimi_code`（`acp --login`）、Codex／Claude 的 `bind_installation`、Command Code 的 `rejects_system_program`；共享服务（`src-tauri/src/acp/` 的会话、取消、文件与进程生命周期）与前端不按产品 ID 分支。
+- 回归通过：`cargo test --lib` 的 `adapters::registry::acp_tests` 9 项与 `adapters::pi::pi_bridge_tests` 8 项、`tests/native/pi-acp-bridge.test.mjs` 9 项、`tests/native/acp-contract.test.mjs` 10 项都在本轮全量运行中通过。
+
+### 本轮未执行的真实验收与入口
+
+下面每一项都保持未验证，入口写清楚，条件具备时可按原命令执行：
+
+- **真实 v1 交互复跑**：`CLIORA_LIVE_ACP_TESTS=1 CLIORA_LIVE_ACP_AGENTS=all CLIORA_LIVE_ACP_REPORT=<临时目录>/cliora-live-acp.json cargo test --manifest-path src-tauri/Cargo.toml --lib acp::live_tests -- --ignored --nocapture`。会产生推理费用，需要用户确认；普通 `cargo test` 只显示 `ignored`，不会启动任何 agent。
+- **真实 v2 交互**：当前抽样套件固定 `ProtocolPreference::V1Only`，也没有已安装的 v2 agent。要验收 R1／R15 的 v2 真实对端，需要一个声明 v2 的 agent，并在 `tests/launch/acp_live.rs` 增加 v2 用例；这是本轮明确的缺口，不是通过项。
+- **真实 HTTPS／WSS 端点**：设置 → ACP 端点保存 URL（bearer 走凭据引用，值不进设置行），再在新建会话选该「连接来源」。证书、主机身份、凭据过期与重连都没有真实端点验证。
+- **真实 SSH 目标**：远端主机需具备 OpenSSH 与目标侧通道；只有本机 OpenSSH 的握手与目标替身测试。目标侧 fs／终端支持按 `acp_services`／`acp_ssh_services` 的规则发布，真实安装流程（适配器声明 npm／pipx 入口，用户确认后在该主机安装）没有真实主机证据。
+- **Kimi 终端登录**：登录面板的「终端登录」会以所选程序与目录打开 `kimi acp --login`；需要真实账号与设备码才能验收登录完成、取消、凭据失效与配置错误的区别。
+- **Pi 提问、自由输入与子代理**：需要安装 `pi-acp@0.0.35` 并有一个可用的 Pi 模型；桥会在启动时校验包版本与两份摘要，再运行私有补丁副本。Pi 不提供子代理事件，相关行保持上游缺失。
+- **Codex 正确桥接**：官方 `codex-acp` 在 macOS 完成过 v1 握手（本地与 SSH），并在空账号环境得到认证请求；真实建会话、交互与身份一致性（`CODEX_PATH` 绑定）仍需要账号与推理费用。
+- **ACP 会话的 Twiglane 审查返回**：ACP 会话与终端会话共用 `session_baseline`，`tests/launch/acp.rs` 的 `a_conversation_id_opens_paths_inside_its_own_directory` 断言 ACP 会话建立了基线且 `twiglane::code_status` 为 `ready`；但真实的 `cliora://review` 审查回传到正在打开的 ACP 会话没有执行，`scripts/run-review-feedback-verification.mjs` 生成的是合成 IPC 与合成深链回合。
+- **原生桌面验收**：WebView2／WKWebView 的字号、行距、滚动速度、提示音、弹出层位置、右键菜单位置、原生粘贴与拖入图片都没有验收；截图与 Playwright 不构成原生验收。
+- **Windows 复跑**：本轮全部命令都在 macOS 上执行；2026-11-27 的 interactive 记录来自 Windows 10 机器，本轮没有在 Windows 上复跑。
+- **桌面进程与 agent 子进程内存**：见上一节的三个口径，未测量。
+
+### 与前文的差异
+
+- 2026-11-26 的「真实交互（第 3 步）全部未做」已被 2026-11-27 的 v1 抽样取代；该抽样只覆盖 Windows、本地 stdio 与 v1，不覆盖 v2、远程传输与桌面界面。
+- 「仅 Windows」已被 2026-11-28 的 macOS 握手与 SSH stdio 记录部分取代；macOS 的原生界面验收仍然没有。
+- 「Unix 路径未在原生平台运行」只对 Linux 成立：本轮在 macOS 上运行了 `--lib` 全套，包含 `#[cfg(unix)]` 的 ACP 用例（例如 `a_shell_line_on_unix_runs_through_sh`、`closing_a_conversation_terminates_the_agents_process_tree`）。
+- 「子 agent 条目没有 Playwright 用例」仍然成立，见 R9 行。
+- 2026-11-27 记录中的 F3–F6（回复没有执行依据、厂商扩展只进诊断、启动探测、MiMo 无回复）仍是未关闭的后续项，本轮没有改动它们。
+- 本轮修复了 `src/features/sessions/acp/acpComposer.module.css` 的两处令牌字面量（R22 回归），细节见本节开头的交付验证说明。
+- 本轮另修复两处测试侧回归：新建会话目录选择器的 `role=option` 断言改为限定列表（对话框新增「连接来源」原生选择器后错位），以及 `shell.spec.ts` 的 `Alt+N` 期望改为按平台打印（macOS 为 `⌥+N`）。两者都只改 `tests/ui/`，见本节开头的回归修复表。

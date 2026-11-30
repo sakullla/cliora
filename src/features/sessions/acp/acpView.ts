@@ -33,6 +33,17 @@ export function toolStatusKey(status: AcpToolCall['status']): string {
   }
 }
 
+/**
+ * A tool call whose arguments are still arriving. The host reports a call once and then
+ * patches its raw input as the agent writes it, so a large write parameter arrives over
+ * many updates: the row reports how much has arrived instead of drawing the half-written
+ * JSON, and the input itself is read once the call settles.
+ */
+export function acpInputStreaming(call: Pick<AcpToolCall, 'rawInput' | 'status'>): boolean {
+  if (!call.rawInput) return false;
+  return call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused';
+}
+
 export function toolStatusIcon(status: AcpToolCall['status']): IconName {
   switch (status) {
     case 'in_progress': return 'refresh';
@@ -199,6 +210,83 @@ export function pendingRequest(item: AcpTimelineItem): string | null {
     case 'elicitation': return item.decision === 'pending' ? item.requestId : null;
     default: return null;
   }
+}
+
+/** The five states the workbench must never disagree about (R21): the stage bar, the
+ *  timeline's status line and the input's main button all read this one phase. 'login'
+ *  is a sixth, because a conversation waiting on a login is not an idle one. */
+export type AcpPhaseName = 'output' | 'waiting_answer' | 'waiting_permission' | 'idle' | 'disconnected' | 'login';
+
+export type AcpRunPhase = {
+  phase: AcpPhaseName;
+  /** The single wording of that state (an i18n key). */
+  labelKey: string;
+  /** What the main button does: stop the running turn, send the draft, or nothing. */
+  action: 'stop' | 'send' | 'none';
+  /** What the running turn is waiting for, so "处理中" says what it is waiting for. */
+  waitingFor: 'agent' | 'approval' | 'answer' | null;
+  /** The pending requests only ask for information (a form), not for an authorization. */
+  asksQuestion: boolean;
+};
+
+/**
+ * One phase for a snapshot, so no two surfaces can word the same moment differently.
+ * A turn that is running is `output`; a turn stopped at a card is `waiting_permission`
+ * when any request authorizes something and `waiting_answer` when every request is a
+ * question; a session that takes a prompt is `idle`; an ended one is `disconnected`.
+ * A session waiting on a login, or still connecting, is neither idle nor sending.
+ */
+export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>): AcpRunPhase {
+  const state = snapshot.state;
+  if (state === 'closed' || state === 'failed') {
+    return { phase: 'disconnected', labelKey: state === 'failed' ? 'sessions.acpStateFailed' : 'sessions.taskEnded', action: 'none', waitingFor: null, asksQuestion: false };
+  }
+  if (state === 'auth_required') {
+    return { phase: 'login', labelKey: 'sessions.acpStateLogin', action: 'none', waitingFor: null, asksQuestion: false };
+  }
+  if (state === 'starting') {
+    return { phase: 'idle', labelKey: 'sessions.acpStateStarting', action: 'stop', waitingFor: null, asksQuestion: false };
+  }
+  if (state === 'stopping') {
+    return { phase: 'output', labelKey: 'sessions.acpStateStopping', action: 'stop', waitingFor: 'agent', asksQuestion: false };
+  }
+  if (state === 'ready') {
+    return { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send', waitingFor: null, asksQuestion: false };
+  }
+  const pending = new Set(snapshot.pending);
+  const requests = snapshot.timeline.flatMap((item) => {
+    const request = pendingRequest(item);
+    return request && pending.has(request) ? [{ kind: item.kind, request, item }] : [];
+  });
+  const asksQuestion = requests.length > 0 && requests.every((entry) => entry.kind === 'elicitation');
+  if (state === 'waiting_permission') {
+    if (!requests.length) {
+      return { phase: 'waiting_permission', labelKey: 'sessions.acpStateWaiting', action: 'stop', waitingFor: 'approval', asksQuestion: false };
+    }
+    // Only a form is a question; a card that authorizes something is an approval.
+    const question = asksQuestion;
+    return {
+      phase: question ? 'waiting_answer' : 'waiting_permission',
+      labelKey: question ? 'sessions.taskNeedsAnswer' : 'sessions.taskNeedsApproval',
+      action: 'stop', waitingFor: question ? 'answer' : 'approval', asksQuestion: question,
+    };
+  }
+  return {
+    phase: asksQuestion ? 'waiting_answer' : 'output',
+    labelKey: asksQuestion ? 'sessions.taskNeedsAnswer' : 'sessions.stateStreaming',
+    action: 'stop', waitingFor: asksQuestion ? 'answer' : 'agent', asksQuestion,
+  };
+}
+
+/** From this long without output, the status line says how long it has waited. */
+export const ACP_WAITED_AFTER_MS = 10_000;
+
+/** A waited span, cut into what a status line says. Null below the threshold, and
+ *  for a value that is not a number: a normal pause is not worth a figure. */
+export function waitedSpan(ms: number): { minutes: number; seconds: number } | null {
+  if (!Number.isFinite(ms) || ms < ACP_WAITED_AFTER_MS) return null;
+  const total = Math.floor(ms / 1000);
+  return { minutes: Math.floor(total / 60), seconds: total % 60 };
 }
 
 const TOKENS = new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 });

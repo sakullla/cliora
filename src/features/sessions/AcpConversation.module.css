@@ -6,21 +6,42 @@
   container: acp-body / inline-size;
   position: relative;
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
-  gap: var(--space-2); padding: var(--space-2) var(--space-3) var(--space-3);
+  gap: var(--space-2); padding: var(--space-2_5) var(--space-4) var(--space-3_5);
   color: var(--term-fg);
 }
 .acpFooter {
-  display: flex; flex: none; flex-direction: column; gap: var(--space-1);
+  display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
   width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
 }
-.acpResume { margin: 0; color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere; }
-.acpResume[data-resume='failed'] { color: var(--term-danger); }
+.acpResume {
+  display: flex; align-items: center; gap: var(--space-1_5); margin: 0; min-width: 0;
+  padding: var(--space-1) var(--space-2_5); border: 1px solid var(--term-line); border-radius: var(--radius-sm);
+  background: var(--term-well); color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere;
+  transition: opacity 300ms ease, max-height 300ms ease;
+}
+/* A restore note that the conversation has moved past fades out of the way (R21). */
+.acpResume[data-faded] { opacity: 0; }
+.acpResume[data-resume='failed'] {
+  border-color: color-mix(in srgb, var(--term-danger) 32%, var(--term-line));
+  background: color-mix(in srgb, var(--term-danger) 7%, var(--term-well));
+  color: var(--term-danger);
+}
+.acpResumeDismiss {
+  display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; min-height: 0;
+  margin-left: auto; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent;
+  color: var(--term-text-3); cursor: pointer;
+}
+.acpResumeDismiss:hover { background: var(--term-hover); color: var(--term-fg); }
+.acpResumeDismiss:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) {
+  .acpResume { transition: none; }
+}
 
 .acpDiagnosticsWrap {
   display: flex; align-items: flex-start; gap: var(--space-1_5); min-width: 0;
-  padding: var(--space-1) var(--space-1_5) var(--space-1) var(--space-2);
-  border: 1px solid var(--term-line); border-radius: var(--radius-sm);
-  background: var(--term-well);
+  padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-2_5);
+  border: 1px solid var(--term-line); border-radius: var(--radius);
+  background: var(--term-raise);
 }
 .acpDiagnostics { flex: 1 1 auto; min-width: 0; color: var(--term-text-3); font-size: var(--fs-micro); }
 .acpDiagnosticsSummary {

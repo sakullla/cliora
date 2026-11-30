@@ -23,3 +23,12 @@ test('script policy stays strict', () => {
   assert.ok(!scripts.includes("'unsafe-inline'") && !scripts.includes("'unsafe-eval'"));
   assert.notEqual(security.dangerousDisableAssetCspModification, true);
 });
+
+// ACP conversations show sent and received pictures through Blob URLs (acpImageCache,
+// acpMediaCache). Without blob: the desktop WebView blocks them and the message keeps
+// only a broken frame with the file name; browser tests do not apply this CSP.
+test('conversation pictures served as Blob URLs are allowed by the desktop CSP', () => {
+  const images = directives['img-src'] ?? directives['default-src'];
+  assert.ok(images.includes('blob:'), 'img-src must allow blob: for ACP image previews');
+  assert.ok(!images.includes('*') && !images.includes('http:') && !images.includes('https:'), 'img-src stays local');
+});

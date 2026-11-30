@@ -9,6 +9,77 @@ import cardStyles from './acp.module.css';
 
 export type ElicitationAction = 'accept' | 'decline' | 'cancel';
 
+/**
+ * A url request the agent asked for: where the page leads, which site it belongs
+ * to and what will happen. Accepting opens it in the desktop browser; a page the
+ * browser refused stays visible with its reason and can be opened again, which is
+ * kept apart from "open, waiting for the agent to report completion".
+ */
+function UrlElicitationCard({ item, toolName, answerable, onRespond, onOpen }: {
+  item: AcpElicitation;
+  toolName: string;
+  answerable: boolean;
+  onRespond?: (requestId: string, action: ElicitationAction) => Promise<void>;
+  onOpen?: (elicitationId: string) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [busy, setBusy] = useState('');
+  const [failure, setFailure] = useState('');
+  const pending = item.decision === 'pending' && answerable && !!item.requestId;
+  const state = item.decision === 'accepted' || item.decision === 'completed' || item.decision === 'open_failed'
+    ? item.decision
+    : '';
+
+  async function respond(action: ElicitationAction) {
+    if (!pending || busy || !item.requestId || !onRespond) return;
+    setBusy(action);
+    setFailure('');
+    try { await onRespond(item.requestId, action); }
+    catch (value) { setFailure(String((value as { message?: string })?.message ?? value)); }
+    finally { setBusy(''); }
+  }
+
+  async function reopen() {
+    if (busy || !item.elicitationId || !onOpen) return;
+    setBusy('open');
+    setFailure('');
+    try { await onOpen(item.elicitationId); }
+    catch (value) { setFailure(String((value as { message?: string })?.message ?? value)); }
+    finally { setBusy(''); }
+  }
+
+  return <section className={cardStyles.card} data-item-id={item.id} data-card="url-elicitation" data-decision={item.decision}
+    data-request-id={item.requestId ?? undefined} data-elicitation-id={item.elicitationId ?? undefined}
+    aria-label={t('sessions.acpUrlTitle', { tool: toolName })}>
+    <div className={cardStyles.cardHead}>
+      <strong className={cardStyles.cardTitle}><Icon name="link" size={13} />{t('sessions.acpUrlTitle', { tool: toolName })}</strong>
+      <span className={cardStyles.cardTag}>{t('sessions.acpCardUrl')}</span>
+    </div>
+    {item.message && <p className={cardStyles.plainText}>{visibleControls(item.message)}</p>}
+    <ul className={cardStyles.plainText}>
+      <li>{t('sessions.acpUrlSite')}：<span data-url-site="">{item.site ?? t('sessions.acpUrlSiteUnknown')}</span></li>
+      <li>{t('sessions.acpUrlAddress')}：<code data-url-address="">{visibleControls(item.url ?? '')}</code></li>
+      <li>{t('sessions.acpUrlAction')}：{t('sessions.acpUrlActionHint')}</li>
+    </ul>
+    {state && <p className={cardStyles.plainText} data-url-state={state}>
+      {t(state === 'accepted' ? 'sessions.acpUrlWaiting'
+        : state === 'completed' ? 'sessions.acpUrlDone'
+          : 'sessions.acpUrlOpenFailed')}
+    </p>}
+    {item.detail && <p className={styles.error} role="alert">{visibleControls(item.detail)}</p>}
+    {failure && <p className={styles.error} role="alert">{failure}</p>}
+    <div className={cardStyles.cardActions}>
+      {pending && <>
+        <button type="button" className={cardStyles.action} data-variant="primary" disabled={!!busy} onClick={() => void respond('accept')}>{t('sessions.acpUrlAccept')}</button>
+        <button type="button" className={cardStyles.action} disabled={!!busy} onClick={() => void respond('decline')}>{t('sessions.acpUrlDecline')}</button>
+        <button type="button" className={cardStyles.action} data-variant="quiet" disabled={!!busy} onClick={() => void respond('cancel')}>{t('sessions.acpFormCancel')}</button>
+      </>}
+      {item.decision === 'open_failed' && onOpen && item.elicitationId &&
+        <button type="button" className={cardStyles.action} disabled={!!busy} onClick={() => void reopen()}>{t('sessions.acpUrlReopen')}</button>}
+    </div>
+  </section>;
+}
+
 function inputType(field: AcpElicitationField): string {
   if (field.type === 'number' || field.type === 'integer') return 'number';
   switch (field.format) {
@@ -25,11 +96,15 @@ function inputType(field: AcpElicitationField): string {
  * that does not fit is marked and nothing is sent. Decline and cancel each send
  * their own answer. The answer is sent once; the card closes when the host confirms.
  */
-export function AcpElicitationForm({ item, toolName, answerable, onRespond }: {
+export function AcpElicitationForm({ item, toolName, answerable, onRespond, onRespondUrl, onOpenUrl }: {
   item: AcpElicitation;
   toolName: string;
   answerable: boolean;
   onRespond: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
+  /** url mode: accept/decline/cancel, answered by its own request id. */
+  onRespondUrl?: (requestId: string, action: ElicitationAction) => Promise<void>;
+  /** url mode: try opening the accepted page again. */
+  onOpenUrl?: (elicitationId: string) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const formId = useId();
@@ -64,6 +139,11 @@ export function AcpElicitationForm({ item, toolName, answerable, onRespond }: {
   }
 
   const errorCount = Object.keys(errors).length;
+
+  // A url request has no fields: it shows where the page leads and answers once.
+  if (item.mode === 'url') {
+    return <UrlElicitationCard item={item} toolName={toolName} answerable={answerable} onRespond={onRespondUrl} onOpen={onOpenUrl} />;
+  }
 
   function fieldView(name: string, field: AcpElicitationField) {
     const id = `${formId}-${name}`;

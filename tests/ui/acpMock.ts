@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import type { AcpNativeSession, AcpSessionSnapshot } from '../../src/types/acp';
+import type { AcpEndpointSettings, AcpEndpointSummary, EndpointTest, AcpNativeSession, AcpSessionSnapshot } from '../../src/types/acp';
 
 /**
  * Synthetic native IPC for the ACP conversation surface. Nothing here spawns a CLI,
@@ -29,8 +29,18 @@ type Config = {
   yoloAvailable?: boolean;
   /** acp_authenticate rejects with this reason. */
   failAuth?: string | null;
+  /** Accepting or reopening a url elicitation fails with this reason. */
+  failUrlOpen?: string | null;
+  /** Fields the interactive-login preview reports instead of the defaults. */
+  loginPreview?: Partial<{ program: string; args: string[]; directory: string; host: string; account: string | null }>;
+  /** acp_outgoing_requests answers these; a cancelled one must be listed here. */
+  outgoing?: Array<{ id: number; method: string }>;
   /** acp_list_files answers from these relative paths (substring match). */
   files?: string[];
+  /** acp_list_files reports more paths than it returned. */
+  filesTruncated?: boolean;
+  /** acp_list_files rejects with this reason while set. */
+  failFiles?: string | null;
   /** acp_read_image answers: a path maps to its image or to a refusal reason; any
    *  other path is refused. */
   images?: Record<string, { name?: string; mimeType: string; dataBase64: string; size?: number } | string>;
@@ -38,8 +48,16 @@ type Config = {
   nativeSessions?: AcpNativeSession[][];
   /** acp_native_sessions rejects with this reason (an agent without session/list). */
   nativeSessionsError?: string | null;
+  /** acp_media answers these payloads: a media record id maps to its base64 data. */
+  mediaData?: Record<string, string>;
   /** The app theme the bootstrap reports; the terminal theme follows it. */
   theme?: 'light' | 'dark';
+  /** acp_endpoints answers these rows. */
+  endpoints?: AcpEndpointSummary[];
+  /** acp_test_endpoint answers this result. */
+  endpointTest?: EndpointTest;
+  /** acp_save_endpoint rejects with this reason while set. */
+  failEndpointSave?: string | null;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -64,17 +82,50 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       authentications: [] as Array<[string, string]>,
       failAuth: config.failAuth ?? null,
       elicitationAnswers: [] as Array<[string, string, string, unknown]>,
+      /** acp_respond_url_elicitation: accept/decline/cancel per request id. */
+      urlElicitationAnswers: [] as Array<[string, string, string]>,
+      /** acp_open_elicitation_url: a second attempt at opening an accepted page. */
+      urlElicitationOpens: [] as Array<[string, string]>,
+      /** While set, accepting or reopening a link request fails with this reason. */
+      failUrlOpen: config.failUrlOpen ?? null,
+      /** acp_logout: the method id, or null for whatever the agent holds. */
+      logouts: [] as Array<[string, string | null]>,
+      /** acp_cancel_work_item: session, kind (tool/terminal/session), target and the
+       *  child the tool call belongs to (null for the conversation's own). */
+      workItemCancels: [] as Array<[string, string, string, string | null]>,
+      /** acp_cancel_request: the request id the client withdrew. */
+      requestCancels: [] as Array<[string, number | string]>,
+      /** acp_outgoing_requests: the requests still waiting for the agent. */
+      outgoing: (config.outgoing ?? []) as Array<{ id: number; method: string }>,
+      /** preview_launch requests, so a test sees what the confirmation was built from. */
+      previews: [] as Array<Record<string, unknown>>,
       fileQueries: [] as Array<[string, string, number]>,
+      /** acp_list_files refuses with this reason while set (tests set it at run time). */
+      failFiles: config.failFiles ?? null as string | null,
+      /** acp_native_sessions waits for window.__acpReleaseHistory() while set. */
+      holdHistory: false,
       imageReads: [] as Array<[string, string]>,
+      /** acp_media answers from here: a media id maps to its base64 payload. */
+      mediaReads: [] as Array<[string, string]>,
+      mediaData: (config.mediaData ?? {}) as Record<string, string>,
       /** acp_read_image waits for window.__acpReleaseImage() while set. */
       holdImage: false,
       /** acp_list_files waits for window.__acpReleaseFiles() while set. */
       holdFiles: false,
+      /** The answer of the one request a hold is waiting for; released by the window
+       *  hooks below, which exist before any request does so a release that arrives
+       *  while the caller is still typing is not lost. */
+      releaseFiles: null as null | (() => void),
+      releaseImage: null as null | (() => void),
+      releaseHistory: null as null | ((reason?: string) => void),
       historyQueries: [] as Array<[string, string | null]>,
       deletions: [] as Array<[string, string]>,
       modes: [] as Array<[string, string]>,
       configs: [] as Array<[string, string, unknown]>,
       failSetting: null as string | null,
+      /** acp_set_mode/acp_set_config wait for window.__acpReleaseSetting() while set. */
+      holdSetting: false,
+      releaseSetting: null as null | (() => void),
       /** acp_prompt rejects with this reason while set (tests set it at run time). */
       failPrompt: null as string | null,
       /** acp_prompt waits for window.__acpReleasePrompt(reason?) while set. */
@@ -89,10 +140,31 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       opens: [] as Array<[string, string]>,
       closes: [] as string[],
       sessions: (config.sessions ?? []) as Array<Record<string, unknown>>,
+      /** acp_endpoints answers from here; a save appends one row. */
+      endpoints: (config.endpoints ?? []) as AcpEndpointSummary[],
+      endpointSaves: [] as AcpEndpointSettings[],
+      endpointDeletes: [] as string[],
+      endpointTests: [] as string[],
+      endpointStarts: [] as Array<[string, string | null]>,
+      failEndpointSave: config.failEndpointSave ?? null,
+      endpointTest: (config.endpointTest ?? null) as EndpointTest | null,
+      /** acp_reconnect: the sessions a new connection generation was opened for. */
+      reconnects: [] as string[],
+      /** acp_resume_session: the endpoint sessions asked to replay their history. */
+      resumes: [] as string[],
     };
+    // What the host publishes before the workbench has subscribed waits for the
+    // subscription, in order: a test that pushes an event right after the first render
+    // must not race the asynchronous listen (a lost terminal record, a card without
+    // its record). Other channels keep the plain "nobody listens, nothing happens".
+    const early: Record<string, unknown[]> = {};
+    const queued = (name: string) => name === 'cliora:acp-event';
     const emit = (name: string, payload: unknown) => {
       const index = bridge.listens[name];
-      if (index === undefined) return;
+      if (index === undefined) {
+        if (queued(name)) (early[name] ??= []).push(payload);
+        return;
+      }
       bridge.handlers[index]?.({ payload });
     };
     // Published on the descriptor exactly like the registry does, entry included.
@@ -118,7 +190,25 @@ export async function installAcpMock(page: Page, config: Config = {}) {
     Object.assign(window, {
       isTauri: true,
       __acpTest: state,
-      __acpEvent: (event: Record<string, unknown>) => emit('cliora:acp-event', event),
+      /** Let the one held answer through (or reject it). Defined from the start, so a
+       *  release typed before the request was made still ends the hold. */
+      __acpReleaseFiles: () => { const done = state.releaseFiles; state.releaseFiles = null; state.holdFiles = false; done?.(); },
+      __acpReleaseImage: () => { const done = state.releaseImage; state.releaseImage = null; state.holdImage = false; done?.(); },
+      __acpReleaseHistory: (reason?: string) => { const done = state.releaseHistory; state.releaseHistory = null; state.holdHistory = false; done?.(reason); },
+      __acpReleaseSetting: () => { const done = state.releaseSetting; state.releaseSetting = null; state.holdSetting = false; done?.(); },
+      __acpEvent: (event: Record<string, unknown>) => {
+        // The mock is the host side: what it publishes stays readable afterwards, so a
+        // media record announced by an event answers a later acp_media read for it.
+        const snapshot = find(String(event.sessionId ?? ''));
+        const record = event.record as { id?: string } | undefined;
+        if (snapshot && event.kind === 'media' && record?.id) {
+          const media = (snapshot.media ??= []) as Array<{ id: string }>;
+          const at = media.findIndex((item) => item.id === record.id);
+          if (at < 0) media.push(record as { id: string });
+          else media[at] = record as { id: string };
+        }
+        emit('cliora:acp-event', event);
+      },
       /** A native (desktop) drop: the webview delivers paths at a physical position. */
       __acpDrop: (paths: string[], position: { x: number; y: number }) => emit('tauri://drag-drop', { type: 'drop', paths, position }),
       __acpSessionState: (id: string, patch: Record<string, unknown>) => {
@@ -189,12 +279,43 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             return null;
           }
           if (command === 'acp_respond_elicitation') { state.elicitationAnswers.push([args.sessionId, args.requestId, args.action, args.content ?? null]); return null; }
+          if (command === 'acp_respond_url_elicitation') {
+            state.urlElicitationAnswers.push([args.sessionId, args.requestId, args.action]);
+            if (state.failUrlOpen && args.action === 'accept') throw { message: state.failUrlOpen };
+            return null;
+          }
+          if (command === 'acp_open_elicitation_url') {
+            state.urlElicitationOpens.push([args.sessionId, args.elicitationId]);
+            if (state.failUrlOpen) throw { message: state.failUrlOpen };
+            return null;
+          }
+          if (command === 'acp_logout') { state.logouts.push([args.sessionId, args.methodId ?? null]); return null; }
+          if (command === 'acp_cancel_work_item') { state.workItemCancels.push([args.sessionId, args.kind, args.target, args.subagent ?? null]); return null; }
+          if (command === 'acp_cancel_request') { state.requestCancels.push([args.sessionId, args.requestId]); return null; }
+          if (command === 'acp_outgoing_requests') return state.outgoing;
+          if (command === 'preview_launch') {
+            const request = (args.request ?? {}) as Record<string, unknown>;
+            state.previews.push(request);
+            const preview = {
+              toolId: String(request.toolId ?? 'codex'),
+              interaction: 'terminal',
+              terminal: 'workbench',
+              program: '/usr/local/bin/kimi',
+              args: request.acpTerminalLogin ? ['acp', '--login'] : [],
+              directory: String(request.directory ?? 'C:/work'),
+              host: 'local',
+              login: request.acpTerminalLogin === true,
+              account: null,
+            };
+            return config.loginPreview ? { ...preview, ...config.loginPreview } : preview;
+          }
           if (command === 'acp_list_files') {
             state.fileQueries.push([args.sessionId, args.query ?? '', args.limit ?? 50]);
+            if (state.failFiles) throw { message: state.failFiles };
             const query = String(args.query ?? '').toLowerCase();
             const files = (config.files ?? []).filter((path) => path.toLowerCase().includes(query)).slice(0, Number(args.limit ?? 50));
-            const answer = { files, truncated: false, source: 'git' };
-            if (state.holdFiles) return new Promise((resolve) => { (window as any).__acpReleaseFiles = () => { state.holdFiles = false; resolve(answer); }; });
+            const answer = { files, truncated: !!config.filesTruncated, source: 'git' };
+            if (state.holdFiles) return new Promise((resolve) => { state.releaseFiles = () => resolve(answer); });
             return answer;
           }
           if (command === 'acp_read_image') {
@@ -208,17 +329,37 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             };
             if (state.holdImage) {
               return new Promise((resolve, reject) => {
-                (window as any).__acpReleaseImage = () => { state.holdImage = false; try { resolve(answer()); } catch (error) { reject(error); } };
+                state.releaseImage = () => { try { resolve(answer()); } catch (error) { reject(error); } };
               });
             }
             return answer();
           }
+          if (command === 'acp_media') {
+            state.mediaReads.push([args.sessionId, args.mediaId]);
+            const snapshot = find(args.sessionId);
+            const record = snapshot?.media?.find((item) => item.id === args.mediaId);
+            if (!record) throw { message: '该媒体不属于这个会话' };
+            if (!record.available || !state.mediaData[args.mediaId]) throw { message: '该媒体原始数据未随会话提供' };
+            return { mimeType: record.mimeType, size: record.size, dataBase64: state.mediaData[args.mediaId] };
+          }
           if (command === 'acp_native_sessions') {
             state.historyQueries.push([args.sessionId, args.cursor ?? null]);
-            if (config.nativeSessionsError) throw { message: config.nativeSessionsError };
-            const pages = config.nativeSessions ?? [[]];
-            const index = args.cursor ? Number(String(args.cursor).replace('page-', '')) : 0;
-            return { sessions: pages[index] ?? [], nextCursor: index + 1 < pages.length ? `page-${index + 1}` : null };
+            const answer = () => {
+              if (config.nativeSessionsError) throw { message: config.nativeSessionsError };
+              const pages = config.nativeSessions ?? [[]];
+              const index = args.cursor ? Number(String(args.cursor).replace('page-', '')) : 0;
+              return { sessions: pages[index] ?? [], nextCursor: index + 1 < pages.length ? `page-${index + 1}` : null };
+            };
+            // A slow read: the dialog must stay usable and cancellable meanwhile.
+            if (state.holdHistory) {
+              return new Promise((resolve, reject) => {
+                state.releaseHistory = (reason?: string) => {
+                  if (reason) { reject({ message: reason }); return; }
+                  resolve(answer());
+                };
+              });
+            }
+            return answer();
           }
           if (command === 'acp_delete_native_session') { state.deletions.push([args.sessionId, args.nativeId]); return null; }
           if (command === 'acp_cancel') { state.cancels.push(args.sessionId); return null; }
@@ -234,11 +375,14 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'acp_set_mode') {
             state.modes.push([args.sessionId, args.modeId]);
             if (state.failSetting) throw { message: state.failSetting };
+            // A change on its way: the selector must keep the keyboard meanwhile.
+            if (state.holdSetting) return new Promise((resolve) => { state.releaseSetting = () => resolve(null); });
             return null;
           }
           if (command === 'acp_set_config') {
             state.configs.push([args.sessionId, args.configId, args.value]);
             if (state.failSetting) throw { message: state.failSetting };
+            if (state.holdSetting) return new Promise((resolve) => { state.releaseSetting = () => resolve(null); });
             return null;
           }
           if (command === 'acp_close') {
@@ -246,6 +390,67 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             const index = conversations.findIndex((item) => item.id === args.sessionId);
             if (index >= 0) conversations.splice(index, 1);
             return null;
+          }
+          if (command === 'acp_endpoints') return state.endpoints;
+          if (command === 'acp_save_endpoint') {
+            if (state.failEndpointSave) throw { message: state.failEndpointSave };
+            const settings = args.settings as AcpEndpointSettings;
+            state.endpointSaves.push(settings);
+            const url = new URL(settings.url);
+            const row: AcpEndpointSummary = {
+              id: settings.id || `endpoint-${state.endpoints.length + 1}`,
+              name: settings.name,
+              kind: settings.kind,
+              url: settings.url,
+              host: url.host,
+              scheme: url.protocol === 'wss:' || url.protocol === 'https:' ? 'wss' : 'ws',
+              secure: url.protocol === 'https:' || url.protocol === 'wss:',
+              loopback: url.hostname === '127.0.0.1' || url.hostname === 'localhost',
+              auth: settings.auth,
+              credentialReference: settings.credentialReference,
+              http2PriorKnowledge: settings.http2PriorKnowledge,
+            };
+            const index = state.endpoints.findIndex((item) => item.id === row.id);
+            if (index >= 0) state.endpoints[index] = row;
+            else state.endpoints.push(row);
+            return row;
+          }
+          if (command === 'acp_delete_endpoint') {
+            state.endpointDeletes.push(args.endpointId);
+            state.endpoints = state.endpoints.filter((item) => item.id !== args.endpointId);
+            return null;
+          }
+          if (command === 'acp_test_endpoint') {
+            state.endpointTests.push(args.endpointId);
+            return state.endpointTest ?? {
+              ok: true,
+              transport: { kind: 'http', target: 'endpoint', name: null, host: 'agent.example.com', scheme: 'wss', secure: true, auth: 'none', generation: 1, phase: 'ready', error: null },
+              agent: 'fixture-agent',
+              protocolVersion: 1,
+              services: { kind: 'endpoint', fs: false, terminal: false, files: false, reason: 'endpointTransportNoTargetAccess' },
+              error: null,
+              certificate: null,
+            };
+          }
+          if (command === 'acp_start_endpoint') {
+            state.endpointStarts.push([args.endpointId, args.initialPrompt ?? null]);
+            const base = conversations[0];
+            if (!base) throw { message: 'mock: an endpoint session needs one conversation fixture' };
+            const started = { ...base, id: `endpoint-${conversations.length + 1}`, toolId: 'endpoint', projectId: null, directory: '', state: 'ready' as const };
+            conversations.unshift(started);
+            return started;
+          }
+          if (command === 'acp_reconnect') {
+            state.reconnects.push(args.sessionId);
+            const found = find(args.sessionId);
+            if (!found) throw { message: 'ACP 会话不存在或已结束' };
+            return found;
+          }
+          if (command === 'acp_resume_session') {
+            state.resumes.push(args.sessionId);
+            const found = find(args.sessionId);
+            if (!found) throw { message: 'ACP 会话不存在或已结束' };
+            return found;
           }
           if (command === 'launch_cli') {
             const request = args.request as Record<string, unknown>;
@@ -261,15 +466,34 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               id, toolId: String(request.toolId), projectId: (request.projectId as string | null) ?? null, directory: 'C:/work',
               mode: request.mode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp', state: 'running', nativeSessionId: (request.resumeNativeId as string | null) ?? 'native-1', resume: request.resumeNativeId ? 'resumed' : 'none', authError: null,
               timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: 'first prompt', truncated: false, turnId: 'turn-0', subagent: null }],
-              pending: [], grants: [], terminals: [], omittedTerminalIds: [], plan: [], commands: [], config: { modes: null, options: [], models: null },
+              pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [], config: { modes: null, options: [], models: null },
               info: { title: null, updatedAt: null, usage: null },
-              agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [] },
-              diagnostics: [], lastTurnReason: '', seq: 1,
+              agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false }, logout: false },
+              connection: { preference: (request.protocol as 'v1' | 'auto' | null) ?? 'v1', requested: request.protocol === 'auto' ? 2 : 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: request.protocol === 'auto' ? { code: -32022, requested: 2, supported: [1], message: 'unsupported protocol version' } : null, limits: [] },
+              foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: 'turn-0-user', idempotencyKey: null } },
+              background: { known: false, items: [] },
+              media: [],
+              diagnostics: [], lastTurnReason: '', endReason: '', seq: 1,
+              services: String(request.projectId ?? '').startsWith('remote:')
+                ? { kind: 'remote', fs: false, terminal: false, files: false, reason: 'sshTargetChannelUnverified' }
+                : { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+              transport: String(request.projectId ?? '').startsWith('remote:')
+                ? { kind: 'sshStdio', target: 'remote', name: null, host: 'ssh-fixture', scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null }
+                : { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
             };
             if (!find(id)) conversations.push(snapshot);
             return { toolId: request.toolId, projectId: request.projectId ?? null, mode: snapshot.mode, terminal: 'workbench', interaction: 'acp', status: 'acp_started', sessionId: id };
           }
-          if (command === 'plugin:event|listen') { bridge.listens[args.event] = args.handler; return args.handler; }
+          if (command === 'plugin:event|listen') {
+            bridge.listens[args.event] = args.handler;
+            const waiting = early[args.event];
+            if (waiting?.length) {
+              delete early[args.event];
+              // After listen resolves, as a real event would arrive.
+              setTimeout(() => { for (const payload of waiting) emit(args.event, payload); }, 0);
+            }
+            return args.handler;
+          }
           if (command === 'plugin:event|unlisten') return null;
           return null;
         },
@@ -281,10 +505,16 @@ export async function installAcpMock(page: Page, config: Config = {}) {
 export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapshot {
   return {
     toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', interaction: 'acp', state: 'ready',
-    nativeSessionId: 'native-1', resume: 'none', authError: null, timeline: [], pending: [], grants: [], terminals: [], omittedTerminalIds: [], plan: [], commands: [],
+    nativeSessionId: 'native-1', resume: 'none', authError: null, timeline: [], pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [],
     config: { modes: null, options: [], models: null }, info: { title: null, updatedAt: null, usage: null },
-    agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [] },
-    diagnostics: [], lastTurnReason: '', seq: 1,
+    agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
+    connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+    foreground: { state: 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } },
+    background: { known: false, items: [] },
+    media: [],
+    diagnostics: [], lastTurnReason: '', endReason: '', seq: 1,
+    services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+    transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     ...overrides,
   };
 }
@@ -296,7 +526,7 @@ export function agentMessage(id: string, text: string, extra: Record<string, unk
 
 /** One tool call as the host publishes it, merged in place by its id. */
 export function toolCall(callId: string, extra: Record<string, unknown> = {}) {
-  return { id: `tool:${callId}`, callId, title: callId, toolKind: 'other', status: 'pending', content: [], locations: [], rawInput: null, turnId: 'turn-1', subagent: null, permission: null, ...extra };
+  return { id: `tool:${callId}`, callId, title: callId, toolKind: 'other', status: 'pending', content: [], locations: [], rawInput: null, capabilities: [], turnId: 'turn-1', subagent: null, permission: null, ...extra };
 }
 
 /** Opens an entry of the selected session's "⋯" menu in the stage bar. */
@@ -313,4 +543,9 @@ export async function openWorkbench(page: Page) {
 /** One tool call as a timeline entry of a snapshot. */
 export function toolItem(callId: string, extra: Record<string, unknown> = {}) {
   return { kind: 'tool' as const, ...toolCall(callId, extra) };
+}
+
+/** One plan as its own timeline entry (v2 keys plans by id). */
+export function planItem(planId: string, entries: Array<{ content: string; priority: 'high' | 'medium' | 'low'; status: 'pending' | 'in_progress' | 'completed' }>, extra: Record<string, unknown> = {}) {
+  return { kind: 'plan' as const, id: `plan:${planId}`, planId, entries, markdown: null, turnId: 'turn-1', subagent: null, ...extra };
 }

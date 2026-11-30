@@ -61,11 +61,17 @@ pub mod access;
 pub mod capabilities;
 pub mod client_fs;
 pub mod elicitation;
+pub mod endpoints;
 pub mod files;
 pub mod history;
+pub mod media;
 pub mod prompt;
+pub mod protocol;
+pub mod services;
+pub mod target;
 pub mod terminal;
 pub mod timeline;
+pub mod transport;
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -75,6 +81,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use serde::Serialize;
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
@@ -85,16 +92,24 @@ use crate::launch::LaunchPlan;
 pub use capabilities::{
     AcpAgentDescriptor, AcpAuthMethod, AcpAvailableCommand, AcpConfigChoice, AcpConfigOption, AcpCost,
     AcpImplementation, AcpMode, AcpModel, AcpModels, AcpModes, AcpPlanEntry, AcpPromptCapabilities,
-    AcpSessionCapabilities, AcpSessionConfig, AcpSessionInfo, AcpUsage, LEGACY_MODEL_CONFIG_ID,
+    AcpSessionCapabilities, AcpSessionConfig, AcpSessionInfo, AcpSystemPromptSupport, AcpUsage, LEGACY_MODEL_CONFIG_ID,
 };
 pub use access::{AccessAnswer, AccessKind};
 pub use files::AcpFileList;
 pub use history::{AcpNativeSession, AcpNativeSessionPage};
+pub use media::{AcpMediaBlob, AcpMediaRecord};
+pub use protocol::{
+    AcpConnectionDescriptor, AcpDowngradeReason, McpServerSpec, McpTransportKind, ProtocolPreference, SessionEnvironment,
+    SystemPromptMode, SystemPromptSpec, WireVersion,
+};
 pub use prompt::{AcpAttachment, AcpImageFile};
+pub use services::AcpClientServices;
+pub use transport::{AcpEndpointSettings, EndpointAuthMode, EndpointKind, EndpointSummary, TransportError, TransportStatus};
 pub use terminal::{AcpTerminal, AcpTerminalExit};
 pub use timeline::{
-    AcpAccess, AcpAttachmentLabel, AcpElicitation, AcpFileDiff, AcpMessage, AcpNotice, AcpPermissionOption,
-    AcpPermissionRequest, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolContent, AcpToolLocation, AcpTurnEnd,
+    AcpAccess, AcpAttachmentLabel, AcpCompaction, AcpElicitation, AcpFileDiff, AcpMessage, AcpNotice,
+    AcpPermissionOption, AcpPermissionRequest, AcpPlanItem, AcpSubagent, AcpTimelineItem, AcpToolCall,
+    AcpToolContent, AcpToolLocation, AcpTurnEnd,
 };
 use timeline::Timeline;
 
@@ -112,6 +127,8 @@ const MAX_DIAGNOSTIC_CHARS: usize = 500;
 pub const UNKNOWN_PERMISSION_KIND: &str = "unknown";
 /// The protocol's "authentication required" error code.
 pub const AUTH_REQUIRED_CODE: i64 = -32000;
+/// The code a request this client withdrew is settled with.
+const REQUEST_CANCELLED_CODE: i64 = -32800;
 /// An `authenticate` request may wait for the user to finish a login the agent
 /// opened (a browser, a device code), so it waits at least this long.
 const AUTH_TIMEOUT_FLOOR: Duration = Duration::from_secs(300);
@@ -125,11 +142,39 @@ pub(crate) struct RpcError {
     /// The agent itself answered with a JSON-RPC error; false for a timeout,
     /// a write failure or an exit, which the host reports on its own.
     pub reply: bool,
+    /// The error's own `data`, kept only for version diagnostics.
+    pub data: Option<Value>,
 }
 
 impl RpcError {
     fn local(message: impl Into<String>) -> Self {
-        Self { code: None, message: message.into(), reply: false }
+        Self { code: None, message: message.into(), reply: false, data: None }
+    }
+}
+
+/// The media records one tool update produced, handed to the timeline in the
+/// order it asks for them: one record per image or audio block that carried
+/// data.
+#[derive(Default)]
+struct ToolMedia {
+    created: Vec<AcpMediaRecord>,
+    cursor: usize,
+}
+
+impl ToolMedia {
+    fn take(&mut self, _kind: &str, _mime_type: &str) -> Option<String> {
+        let id = self.created.get(self.cursor).map(|record| record.id.clone());
+        if id.is_some() {
+            self.cursor += 1;
+        }
+        id
+    }
+
+    /// Announce every record the update produced, so a view can ask for it.
+    fn publish(&self, session: &Session) {
+        for record in &self.created {
+            session.emit_update(AcpUpdate::Media { record: record.clone() });
+        }
     }
 }
 
@@ -215,6 +260,21 @@ pub struct AcpStart {
     /// A session mode to switch to once the session exists: the entry's
     /// declared YOLO mode, for a YOLO launch only.
     pub yolo_mode: Option<String>,
+    /// Which protocol versions this connection may negotiate. A launch written
+    /// before this field existed stays v1 only.
+    pub protocol: ProtocolPreference,
+    /// The extra working directories, system prompt and MCP collection of this
+    /// attempt. Every new or resumed session sends the whole set.
+    pub session_environment: SessionEnvironment,
+    /// The endpoint this conversation talks to instead of a local or SSH child
+    /// process. An endpoint conversation has no local program: `command` is the
+    /// adapter's declaration only, and nothing is spawned.
+    pub endpoint: Option<transport::EndpointPlan>,
+    /// The SSH target this conversation runs on, as a read-only copy: a target
+    /// row holds no credential (the password lives in the shared credential
+    /// store), so nothing secret can travel in it. Every target-side operation
+    /// goes through the channel opened from it.
+    pub remote_target: Option<crate::remote::RemoteTarget>,
 }
 
 pub(crate) fn remote_project(project_id: Option<&str>) -> bool {
@@ -264,15 +324,101 @@ impl AcpStart {
                 .map(ToOwned::to_owned),
             resume_native_id: plan.resume_native_id.clone(),
             timeout: Duration::from_secs(120),
+            protocol: plan.protocol,
+            session_environment: plan.session_environment.clone(),
+            endpoint: None,
+            // A target row carries no credential: the password is read from the
+            // shared store by the launch path, never copied here.
+            remote_target: plan.remote_target.clone(),
         })
     }
+
+    /// Which machine this conversation runs on, as far as client services go
+    /// (ADR-7). An endpoint names an agent, not a host, so it is its own case.
+    pub(crate) fn target(&self) -> services::TargetKind {
+        if self.endpoint.is_some() {
+            return services::TargetKind::Endpoint;
+        }
+        if remote_project(self.project_id.as_deref()) {
+            return services::TargetKind::Ssh;
+        }
+        services::TargetKind::Local
+    }
+}
+
+/// How far a submitted prompt got, and what the agent confirmed about it. This
+/// is answered separately from the foreground state: "was my message taken"
+/// is a different question from "is the agent still working".
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpInsertion {
+    /// none (nothing submitted), sent (written, not confirmed), confirmed (the
+    /// agent answered with a message id), failed (refused or errored) or
+    /// unknown (the connection was lost before any answer).
+    pub state: &'static str,
+    /// The timeline message id the prompt was confirmed as: the agent's
+    /// `messageId` in v2, this host's own id in v1.
+    pub message_id: Option<String>,
+    /// The protocol's idempotency key this submission carried, when it carried
+    /// one. Only an explicit retry of the same submission reuses it; a
+    /// reconnected session never resubmits on its own.
+    pub idempotency_key: Option<String>,
+}
+
+/// The v2 foregroound lifecycle: what the agent said about its own turn.
+/// `state` is one of unknown, running, requires_action or idle. In v1 it stays
+/// `unknown` — v1 has no separate signal, so the prompt's own result is the
+/// only settlement there is.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpForeground {
+    pub state: &'static str,
+    /// The reason the agent gave with its idle state, as it sent it.
+    pub stop_reason: Option<String>,
+    /// The prompt submission this foreground belongs to.
+    pub insertion: AcpInsertion,
+}
+
+impl Default for AcpForeground {
+    fn default() -> Self {
+        Self {
+            state: "unknown",
+            stop_reason: None,
+            insertion: AcpInsertion { state: "none", message_id: None, idempotency_key: None },
+        }
+    }
+}
+
+/// One unit of work the agent says is running in the background, apart from the
+/// foreground turn. Its own state settles it; a foreground idle never does.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpBackgroundItem {
+    /// tool, terminal or session.
+    pub kind: &'static str,
+    pub id: String,
+    pub title: String,
+    /// The state the agent reported for it, as it sent it.
+    pub state: String,
+    /// The child session it runs in, when it runs in one.
+    pub session: Option<String>,
+}
+
+/// The agent's background work. `known` is the difference the view must keep:
+/// an agent that never listed its background work has an *unknown* list, which
+/// is not the same as an agent that reported nothing running. `known: false`
+/// with an empty `items` means "not reported", never "nothing running".
+#[derive(Clone, Debug, Serialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpBackground {
+    pub known: bool,
+    pub items: Vec<AcpBackgroundItem>,
 }
 
 /// Full state of one conversation, for a view that mounts later.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AcpSessionSnapshot {
-    pub id: String,
+pub struct AcpSessionSnapshot {    pub id: String,
     pub tool_id: String,
     pub project_id: Option<String>,
     pub directory: String,
@@ -305,7 +451,11 @@ pub struct AcpSessionSnapshot {
     /// call in the timeline may still name: their output was omitted, not
     /// empty. Bounded, and only ids the timeline still names.
     pub omitted_terminal_ids: Vec<String>,
-    /// The agent's current plan; empty when it has none.
+    /// The agent's current plans, in their fixed order; empty when it has none.
+    pub plans: Vec<AcpPlanItem>,
+    /// The agent's current plan; empty when it has none. The legacy v1 field:
+    /// it carries the entries of the newest plan, so a view that knows only one
+    /// plan keeps working.
     pub plan: Vec<AcpPlanEntry>,
     /// The slash commands the agent currently offers.
     pub commands: Vec<AcpAvailableCommand>,
@@ -315,13 +465,39 @@ pub struct AcpSessionSnapshot {
     pub info: AcpSessionInfo,
     /// What the agent declared during initialize.
     pub agent: AcpAgentDescriptor,
+    /// Which protocol version this connection negotiated, why, and what it
+    /// cannot do here. Read by the diagnostics view.
+    pub connection: AcpConnectionDescriptor,
+    /// What the agent said about its own foreground turn, and whether the last
+    /// prompt was confirmed as inserted. Independent of the local session state.
+    pub foreground: AcpForeground,
+    /// The agent's background work, with the difference between "not reported"
+    /// and "nothing running" kept.
+    pub background: AcpBackground,
+    /// Media this conversation holds, by id: images and audio the user sent, the
+    /// agent sent back or a tool returned. Bounded; carries no bytes.
+    pub media: Vec<AcpMediaRecord>,
     pub diagnostics: Vec<String>,
     /// The reason the last turn ended: one of end_turn, limit, refusal,
     /// cancelled, disconnected, failed or unknown. An empty string means no turn
     /// has ended yet; "unknown" means the agent ended the turn without a reason
     /// this host recognizes.
     pub last_turn_reason: &'static str,
+    /// Why the conversation is no longer live: "" while it is; otherwise one of
+    /// closed (the user closed it or the app shut down), exited (the agent process
+    /// or connection ended on its own) or failed (the host could not finish or
+    /// rebuild a connection). Only exited/failed are unexpected.
+    pub end_reason: &'static str,
     pub seq: u64,
+    /// What this host publishes and offers for this conversation's target: a
+    /// local session serves files and terminals, an SSH target serves them
+    /// through its verified channel, and an endpoint — or a target whose channel
+    /// did not verify — publishes neither and says why.
+    pub services: AcpClientServices,
+    /// How the connection is carried: stdio, sshStdio, http or websocket, with
+    /// the host, the authentication mode, the generation and the one error that
+    /// broke it.
+    pub transport: TransportStatus,
 }
 
 /// One ordered event. A chunk carries only the text the agent just appended;
@@ -360,6 +536,9 @@ pub enum AcpUpdate {
     Pending { pending: Vec<String> },
     /// A terminal the agent created; it replaces the view's copy.
     Terminal { terminal: AcpTerminal },
+    /// One media record the conversation now holds; it replaces the view's copy
+    /// of that record. The bytes are read by id, never carried here.
+    Media { record: AcpMediaRecord },
     /// Output appended to a terminal: drop `dropped` UTF-16 code units from the head of (held output + text); exit and release are reported here too.
     TerminalOutput { terminal_id: String, text: String, dropped: usize, truncated: bool, exit_status: Option<AcpTerminalExit>, released: bool },
 }
@@ -440,6 +619,21 @@ struct PendingPermission {
     options: Vec<AcpPermissionOption>,
 }
 
+/// One request this client sent and the agent has not answered yet.
+struct Waiting {
+    /// The method it asked for, so a caller can name the request it cancels.
+    method: String,
+    sender: Sender<Result<Value, RpcError>>,
+}
+
+/// A request of this client still waiting for the agent.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpOutgoingRequest {
+    pub id: u64,
+    pub method: String,
+}
+
 struct Turn {
     id: String,
     cancel_requested: bool,
@@ -487,18 +681,35 @@ pub(crate) struct Session {
     config: Mutex<AcpSessionConfig>,
     info: Mutex<AcpSessionInfo>,
     agent: Mutex<AcpAgentDescriptor>,
+    /// The negotiated protocol version of this connection and its descriptor.
+    /// A v2 request answered with v1 changes it once, before any session.
+    version: Mutex<WireVersion>,
+    connection: Mutex<AcpConnectionDescriptor>,
+    /// The session environment this attempt sends on every new or resumed
+    /// session: additional directories, system prompt and the MCP set.
+    environment: SessionEnvironment,
+    /// What the agent declared about each part of the session environment. A
+    /// part it did not declare is never sent.
+    environment_support: Mutex<protocol::EnvironmentSupport>,
     /// Registered child sessions and the session that owns each (None: the
     /// conversation itself).
     children: Mutex<HashMap<String, Option<String>>>,
     diagnostics: Mutex<Vec<String>>,
     last_turn_reason: Mutex<&'static str>,
+    /// Why the conversation stopped being live (see the snapshot field). Written
+    /// once, by the end that happened first: a deliberate close and a process
+    /// that died at almost the same moment must not turn into each other.
+    end_reason: Mutex<&'static str>,
     seq: AtomicU64,
+    /// An attempt that will be retried on a fresh transport stays silent: its
+    /// failure is not a conversation the view ever shows.
+    silent: AtomicBool,
     /// Orders state changes, their seq and their events (see `order`).
     order: Order,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     #[allow(clippy::type_complexity)]
     shutdown: Mutex<Option<Box<dyn FnMut() + Send>>>,
-    requests: Mutex<HashMap<u64, Sender<Result<Value, RpcError>>>>,
+    requests: Mutex<HashMap<u64, Waiting>>,
     next_request: AtomicU64,
     /// Why the session still needs a login (see the snapshot field).
     auth_error: Mutex<Option<String>>,
@@ -513,8 +724,26 @@ pub(crate) struct Session {
     /// A session/load is replaying history: chunks without a message id are
     /// distinct history messages, not increments of the latest one.
     replaying: AtomicBool,
+    /// What the agent last said about its foreground turn and the prompt it
+    /// belongs to.
+    foreground: Mutex<AcpForeground>,
+    /// The agent's background list, if it ever published one.
+    background: Mutex<AcpBackground>,
+    /// Media records of this conversation (images, audio), bounded.
+    media: Mutex<media::Media>,
+    /// The stable words the agent used for its own notices, bounded.
+    agent_notice_codes: Mutex<Vec<&'static str>>,
+    /// The idempotency key the next submission carries: set only when the user
+    /// explicitly retries one submission, and spent by that one submission.
+    next_idempotency_key: Mutex<Option<String>>,
     /// Elicitation forms still waiting for an answer.
     elicitations: Mutex<Vec<elicitation::PendingElicitation>>,
+    /// Url elicitations still waiting for an answer, keyed by the connection's
+    /// own `elicitationId` as well as by their JSON-RPC id.
+    url_elicitations: Mutex<Vec<elicitation::PendingUrl>>,
+    /// Pages the browser refused to open, kept reopenable by `elicitationId`.
+    /// The address lives here only, never in the timeline.
+    url_reopen: Mutex<Vec<elicitation::Reopenable>>,
     /// The project files offered to `@` references, briefly cached.
     files: Mutex<Option<files::FileIndex>>,
     turn: Mutex<Option<Turn>>,
@@ -534,18 +763,110 @@ pub(crate) struct Session {
     terminal_changed: Condvar,
     /// The environment a terminal command receives: the agent's own.
     terminal_environment: ChildEnvironment,
+    /// Which machine this conversation runs on, and what the host may honestly
+    /// do there (ADR-7).
+    target: services::TargetKind,
+    services: AcpClientServices,
+    /// How this connection is carried: stdio, sshStdio, http or websocket, with
+    /// the host, the authentication mode and the one failure that broke it.
+    transport_status: Arc<Mutex<TransportStatus>>,
+    /// The endpoint this conversation talks to, kept in memory so a reconnect
+    /// can open a *new* generation. A local or SSH session has none.
+    endpoint: Option<transport::EndpointLink>,
+    /// The connection generation every frame and write of this session belongs
+    /// to. A reconnect advances it; a frame of an older generation is dropped.
+    generation: transport::Generation,
+    /// Tells an endpoint connection which protocol session it now speaks, so that
+    /// session's responses travel on its own stream. Replaced with each new
+    /// connection generation.
+    bind: Mutex<Option<transport::EndpointBind>>,
+    /// The verified channel to the SSH target, when this conversation runs on
+    /// one. Every target-side file and terminal operation goes through it.
+    channel: Option<Arc<target::TargetChannel>>,
+}
+
+/// How one connection attempt starts: the version it asks for, its generation
+/// and the rejection the previous attempt answered (a v1 retry only).
+pub(crate) struct ConnectionStart {
+    pub version: WireVersion,
+    pub generation: u64,
+    pub downgrade: Option<AcpDowngradeReason>,
+}
+
+/// How one attempt is carried: the live status the diagnostics view shows and,
+/// for an endpoint, the plan and credential a reconnect opens a new generation
+/// with. A local or SSH session has no endpoint link.
+pub(crate) struct SessionTransport {
+    pub status: Arc<Mutex<TransportStatus>>,
+    pub endpoint: Option<transport::EndpointLink>,
+    /// Binds the protocol session this transport speaks (an endpoint only).
+    pub bind: Option<transport::EndpointBind>,
+    /// The verified SSH target channel of this attempt, or the reason one could
+    /// not be opened.
+    pub channel: Option<Result<Arc<target::TargetChannel>, String>>,
+}
+
+impl SessionTransport {
+    fn for_local(remote: bool, generation: u64) -> Self {
+        Self { status: Arc::new(Mutex::new(TransportStatus::stdio(remote, generation))), endpoint: None, bind: None, channel: None }
+    }
+}
+
+/// What one connection attempt produced, before a session owns it.
+pub(crate) struct Connected {
+    pub io: AcpIo,
+    pub secret_session: Option<crate::secrets::session::LocalSession>,
+    pub transport: SessionTransport,
 }
 
 impl Session {
     fn remote(&self) -> bool { remote_project(self.project_id.as_deref()) }
 
+    /// The machine this conversation runs on. Client services are decided from
+    /// it, never from the agent's name or the transport's shape.
+    fn target(&self) -> services::TargetKind {
+        self.target
+    }
+
+    fn services(&self) -> AcpClientServices {
+        self.services.clone()
+    }
+
+    /// Whether this conversation's files and terminals are the ones on *this*
+    /// machine. A remote target and an endpoint both answer no: a local path
+    /// check would validate the wrong machine (or a machine an endpoint never
+    /// named).
+    fn is_local(&self) -> bool {
+        self.target() == services::TargetKind::Local
+    }
+
+    /// The verified channel to the SSH target, or none when this conversation
+    /// runs here or over an endpoint.
+    fn channel(&self) -> Option<Arc<target::TargetChannel>> {
+        self.channel.clone()
+    }
+
+    /// Record the protocol session this conversation now speaks. An endpoint
+    /// connection learns it here, never by reading a frame.
+    fn set_native(&self, native: Option<String>) {
+        *guard(&self.native_session_id) = native.clone();
+        let bind = self.bind.lock().unwrap_or_else(|error| error.into_inner()).clone();
+        if let Some(bind) = bind {
+            bind(native);
+        }
+    }
+
     fn new(
         id: String,
         spec: &AcpStart,
+        start: ConnectionStart,
         writer: Box<dyn Write + Send>,
         shutdown: Option<Box<dyn FnMut() + Send>>,
         secret_session: Option<crate::secrets::session::LocalSession>,
+        session_transport: SessionTransport,
     ) -> Self {
+        let target = spec.target();
+        let ConnectionStart { version, generation, downgrade } = start;
         Self {
             id,
             tool_id: spec.tool_id.clone(),
@@ -562,10 +883,27 @@ impl Session {
             config: Mutex::new(AcpSessionConfig::default()),
             info: Mutex::new(AcpSessionInfo::default()),
             agent: Mutex::new(AcpAgentDescriptor::default()),
+            version: Mutex::new(version),
+            connection: Mutex::new(AcpConnectionDescriptor::new(
+                spec.protocol,
+                version,
+                generation,
+                match target {
+                    services::TargetKind::Local => "stdio",
+                    services::TargetKind::Ssh => "sshStdio",
+                    services::TargetKind::Endpoint => spec.endpoint.as_ref().map_or("http", |plan| plan.kind.key()),
+                },
+                target.key(),
+                downgrade,
+            )),
+            environment: spec.session_environment.clone(),
+            environment_support: Mutex::new(protocol::EnvironmentSupport::default()),
             children: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(Vec::new()),
             last_turn_reason: Mutex::new(""),
+            end_reason: Mutex::new(""),
             seq: AtomicU64::new(0),
+            silent: AtomicBool::new(false),
             order: Order::default(),
             writer: Mutex::new(Some(writer)),
             shutdown: Mutex::new(shutdown),
@@ -576,7 +914,14 @@ impl Session {
             initial_prompt: Mutex::new(spec.initial_prompt.clone()),
             yolo_mode: spec.yolo_mode.clone(),
             replaying: AtomicBool::new(false),
+            foreground: Mutex::new(AcpForeground::default()),
+            background: Mutex::new(AcpBackground::default()),
+            media: Mutex::new(media::Media::default()),
+            agent_notice_codes: Mutex::new(Vec::new()),
+            next_idempotency_key: Mutex::new(None),
             elicitations: Mutex::new(Vec::new()),
+            url_elicitations: Mutex::new(Vec::new()),
+            url_reopen: Mutex::new(Vec::new()),
             files: Mutex::new(None),
             turn: Mutex::new(None),
             timeout: spec.timeout,
@@ -587,6 +932,20 @@ impl Session {
             terminals: Mutex::new(terminal::Terminals::default()),
             terminal_changed: Condvar::new(),
             terminal_environment: child_environment(spec),
+            target,
+            // An SSH conversation publishes the v1 file and terminal services
+            // only once its target channel answered for this attempt; anything
+            // less is stated as unavailable with its reason. An endpoint never
+            // publishes them.
+            services: match (&session_transport.channel, target) {
+                (Some(Ok(_)), services::TargetKind::Ssh) => AcpClientServices::for_ssh(),
+                _ => AcpClientServices::for_target(target),
+            },
+            channel: session_transport.channel.and_then(Result::ok),
+            transport_status: session_transport.status,
+            endpoint: session_transport.endpoint,
+            generation: transport::Generation::new(generation),
+            bind: Mutex::new(session_transport.bind),
         }
     }
 
@@ -607,18 +966,28 @@ impl Session {
         let mut snapshot = self.snapshot();
         let seq = self.next_seq();
         snapshot.seq = seq;
-        emit(AcpEvent { session_id: self.id.clone(), seq, update: AcpUpdate::Snapshot { snapshot: Box::new(snapshot) } });
+        if !self.silent.load(Ordering::SeqCst) {
+            emit(AcpEvent { session_id: self.id.clone(), seq, update: AcpUpdate::Snapshot { snapshot: Box::new(snapshot) } });
+        }
     }
 
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Stop publishing this attempt: it is replaced by a retried connection.
+    fn silence(&self) {
+        self.silent.store(true, Ordering::SeqCst);
+    }
+
     /// Emit one delta. The caller that changed state for it holds `order()`
     /// across the change and this call.
     fn emit_update(&self, update: AcpUpdate) {
         let _order = self.order();
-        emit(AcpEvent { session_id: self.id.clone(), seq: self.next_seq(), update });
+        let seq = self.next_seq();
+        if !self.silent.load(Ordering::SeqCst) {
+            emit(AcpEvent { session_id: self.id.clone(), seq, update });
+        }
     }
 
     fn pending_ids(&self) -> Vec<String> {
@@ -626,6 +995,7 @@ impl Session {
             guard(&self.permissions).iter().map(|pending| pending.request_id.clone()).collect();
         ids.extend(self.access_pending_ids());
         ids.extend(self.elicitation_pending_ids());
+        ids.extend(self.url_pending_ids());
         ids
     }
 
@@ -643,6 +1013,13 @@ impl Session {
             let terminals = guard(&self.terminals);
             (terminals.states(), terminals.omitted_ids())
         };
+        // The timeline is read once: two guards of it in the literal below would
+        // wait on each other (a temporary in a struct literal lives to the end of
+        // the statement).
+        let (timeline, plans) = {
+            let items = guard(&self.timeline);
+            (items.items().to_vec(), items.plans())
+        };
         AcpSessionSnapshot {
             id: self.id.clone(),
             tool_id: self.tool_id.clone(),
@@ -654,19 +1031,29 @@ impl Session {
             native_session_id: guard(&self.native_session_id).clone(),
             resume: *guard(&self.resume),
             auth_error: guard(&self.auth_error).clone(),
-            timeline: guard(&self.timeline).items().to_vec(),
+            timeline,
             pending: self.pending_ids(),
             grants: guard(&self.grants).list(),
             terminals,
             omitted_terminal_ids,
             plan: guard(&self.plan).clone(),
+            plans,
             commands: guard(&self.commands).clone(),
             config: guard(&self.config).clone(),
             info: guard(&self.info).clone(),
             agent: guard(&self.agent).clone(),
+            connection: guard(&self.connection).clone(),
+            foreground: guard(&self.foreground).clone(),
+            background: guard(&self.background).clone(),
+            media: guard(&self.media).states(),
             diagnostics: guard(&self.diagnostics).clone(),
             last_turn_reason: *guard(&self.last_turn_reason),
+            end_reason: *guard(&self.end_reason),
             seq: self.seq.load(Ordering::SeqCst),
+            // What this host may do for the agent here, and how the session is
+            // carried: two statements the view shows before the user acts.
+            services: self.services(),
+            transport: guard(&self.transport_status).clone(),
         }
     }
 
@@ -700,7 +1087,8 @@ impl Session {
         // an idle session stays ready.
         let waiting = !guard(&self.permissions).is_empty()
             || self.agent_access_waiting()
-            || !guard(&self.elicitations).is_empty();
+            || !guard(&self.elicitations).is_empty()
+            || !guard(&self.url_elicitations).is_empty();
         let running = guard(&self.turn).is_some();
         *guard(&self.state) = if waiting {
             "waiting_permission"
@@ -733,18 +1121,34 @@ impl Session {
     }
 
     /// A host notice enters the timeline, so a view that mounts later still
-    /// reads it in its place.
+    /// reads it in its place. `code` is the stable word the view uses; a notice
+    /// the agent announced keeps `source: "agent"` so it never reads as this
+    /// host's own report.
     fn notice(&self, level: &'static str, code: &'static str, text: impl Into<String>) {
+        self.push_notice("host", level, code, text.into(), None);
+    }
+
+    /// One notice, from the host or from the agent, in its turn's place.
+    fn push_notice(&self, source: &'static str, level: &'static str, code: &'static str, text: String, subagent: Option<&str>) -> AcpTimelineItem {
         let turn_id = self.current_turn_id();
         let _order = self.order();
         let item = {
             let mut timeline = guard(&self.timeline);
             let id = timeline.auto_id("notice");
-            let item = AcpTimelineItem::Notice(AcpNotice { id, level, code, text: text.into(), turn_id });
+            let item = AcpTimelineItem::Notice(AcpNotice {
+                id,
+                level,
+                code,
+                text,
+                turn_id,
+                source,
+                subagent: subagent.map(ToOwned::to_owned),
+            });
             timeline.upsert(item.clone());
             item
         };
-        self.emit_update(AcpUpdate::Item { item });
+        self.emit_update(AcpUpdate::Item { item: item.clone() });
+        item
     }
 
     /// Drop the oldest finished history once the timeline is over budget, and
@@ -795,7 +1199,7 @@ impl Session {
     ) -> Result<(u64, std::sync::mpsc::Receiver<Result<Value, RpcError>>), String> {
         let id = self.next_request.fetch_add(1, Ordering::SeqCst) + 1;
         let (sender, receiver) = std::sync::mpsc::channel();
-        guard(&self.requests).insert(id, sender);
+        guard(&self.requests).insert(id, Waiting { method: method.to_owned(), sender });
         let frame = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
         if let Err(error) = self.write_value(&frame) {
             guard(&self.requests).remove(&id);
@@ -836,9 +1240,56 @@ impl Session {
     }
 
     fn resolve_response(&self, id: u64, result: Result<Value, RpcError>) {
-        if let Some(sender) = guard(&self.requests).remove(&id) {
-            let _ = sender.send(result);
+        if let Some(waiting) = guard(&self.requests).remove(&id) {
+            let _ = waiting.sender.send(result);
         }
+    }
+
+    /// Withdraw one request this client sent (`$/cancel_request`). The agent is
+    /// told the numeric id it received, and the waiting caller is unblocked with
+    /// a cancellation instead of waiting for the deadline. A request that
+    /// already finished — or never existed — is refused, so a late press cannot
+    /// cancel somebody else's work.
+    fn cancel_outgoing(&self, request_id: &Value) -> Result<(), String> {
+        let number = normalize_request_id(request_id).ok_or("请求编号无效")?;
+        if !guard(&self.requests).contains_key(&number) {
+            return Err("该请求已结束或不存在".into());
+        }
+        self.write_value(&json!({
+            "jsonrpc": "2.0",
+            "method": "$/cancel_request",
+            "params": { "requestId": number },
+        }))?;
+        self.resolve_response(
+            number,
+            Err(RpcError { code: Some(REQUEST_CANCELLED_CODE), message: "请求已取消".into(), reply: false, data: None }),
+        );
+        Ok(())
+    }
+
+    /// The requests this client is still waiting on, oldest first. A caller that
+    /// wants to withdraw one (a history list, a long read) reads its id here and
+    /// passes it back to `cancel_outgoing`.
+    fn outgoing(&self) -> Vec<AcpOutgoingRequest> {
+        let mut list: Vec<AcpOutgoingRequest> = guard(&self.requests)
+            .iter()
+            .map(|(id, waiting)| AcpOutgoingRequest { id: *id, method: waiting.method.clone() })
+            .collect();
+        list.sort_by_key(|request| request.id);
+        list
+    }
+
+    /// One frame of the connection generation it belongs to. A frame that
+    /// arrives from a generation this session no longer runs (a reconnected
+    /// endpoint, a late read of a previous stream) is dropped without touching
+    /// the state: it is not a duplicate to be merged, it is a different
+    /// connection's traffic.
+    fn handle_frame(self: &Arc<Self>, generation: u64, line: &[u8]) {
+        if generation != self.generation.current() {
+            self.diagnostic("已丢弃上一个连接世代的协议帧");
+            return;
+        }
+        self.handle_line(line);
     }
 
     fn handle_line(self: &Arc<Self>, line: &[u8]) {
@@ -868,7 +1319,8 @@ impl Session {
                         .and_then(Value::as_str)
                         .unwrap_or("agent 拒绝了该请求");
                     let code = error.get("code").and_then(Value::as_i64);
-                    self.resolve_response(number, Err(RpcError { code, message: redact(message), reply: true }));
+                    let data = error.get("data").cloned().filter(|value| !value.is_null());
+                    self.resolve_response(number, Err(RpcError { code, message: redact(message), reply: true, data }));
                 } else {
                     self.resolve_response(number, Ok(value.get("result").cloned().unwrap_or(Value::Null)));
                 }
@@ -906,7 +1358,21 @@ impl Session {
     fn handle_request(self: &Arc<Self>, method: &str, id: Value, params: Value) {
         match method {
             "session/request_permission" => self.open_permission(id, params),
-            "elicitation/create" => self.open_elicitation(id, params),
+            "elicitation/create" => {
+                // The two modes are validated and registered separately: a url
+                // request never becomes a form, and each keeps its own pending.
+                if params.get("mode").and_then(Value::as_str) == Some("url") {
+                    self.open_url_elicitation(id, params);
+                } else {
+                    self.open_elicitation(id, params);
+                }
+            }
+            // Some agents send the completion as a request: it is the same
+            // completion, acknowledged with an empty result.
+            "elicitation/complete" => {
+                self.complete_url_elicitation(&params);
+                self.answer_result(&id, json!({}));
+            }
             "fs/read_text_file" | "fs/write_text_file" | "terminal/create" | "terminal/output"
             | "terminal/wait_for_exit" | "terminal/kill" | "terminal/release" => self.serve_client(method, id, params),
             // Only advertised capabilities are served; anything else is refused
@@ -926,8 +1392,8 @@ impl Session {
     /// approval card or a wait for exit must never stall the protocol reader.
     /// Each request is answered exactly once, with its result or an error.
     fn serve_client(self: &Arc<Self>, method: &str, id: Value, params: Value) {
-        if self.remote() {
-            self.answer_error(&id, -32601, "远程 ACP 会话不提供本机文件和终端能力");
+        if let Some(reason) = self.services().refuse() {
+            self.answer_error(&id, -32601, &reason);
             return;
         }
         let subagent = match self.scope_of(&params) {
@@ -941,12 +1407,13 @@ impl Session {
         };
         let session = Arc::clone(self);
         let method = method.to_owned();
+        let rpc_id = id.clone();
         std::thread::spawn(move || {
             let child = subagent.as_deref();
             let result = match method.as_str() {
-                "fs/read_text_file" => session.read_text_file(child, &params),
-                "fs/write_text_file" => session.write_text_file(child, &params),
-                "terminal/create" => session.create_terminal(child, &params),
+                "fs/read_text_file" => session.read_text_file(child, &params, Some(&rpc_id)),
+                "fs/write_text_file" => session.write_text_file(child, &params, Some(&rpc_id)),
+                "terminal/create" => session.create_terminal(child, &params, Some(&rpc_id)),
                 "terminal/output" => session.terminal_output(&params),
                 "terminal/wait_for_exit" => session.wait_for_exit(&params),
                 "terminal/kill" => params
@@ -1023,6 +1490,13 @@ impl Session {
             self.notice("warning", "permission_cancelled", "本轮已停止，新的授权请求已取消");
             return;
         }
+        // A request that arrives while history is replaying belongs to that
+        // history: it was answerable when it happened, never now.
+        if self.replaying.load(Ordering::SeqCst) {
+            let _ = self.answer_permission(&id, cancelled_outcome);
+            self.diagnostic("回放中的授权请求不可再答，已取消");
+            return;
+        }
         // The conversation's own request needs a live turn. A child's request
         // is accepted without one, because a child keeps working after its
         // parent's turn ended; such a request carries no turn and stays open
@@ -1041,6 +1515,11 @@ impl Session {
         if tool.get("toolCallId").and_then(Value::as_str).is_none() {
             tool["toolCallId"] = Value::String(format!("permission-{request_id}"));
         }
+        // v2 states the title, the description and the object the request is
+        // about at the top level. They are applied to that tool or terminal
+        // first, so the card shows one object with one title rather than a
+        // second, unlabelled row.
+        apply_permission_subject(&mut tool, &params);
         // YOLO picks an allow-once option at once and records the decision.
         // A request without one (only allow-always, only rejections) still
         // reaches the user: an "always" rule could outlive this session.
@@ -1067,6 +1546,12 @@ impl Session {
             }
         }
         let order = self.order();
+        let description = params
+            .get("description")
+            .and_then(Value::as_str)
+            .or_else(|| params.get("subject").and_then(|subject| subject.get("description")).and_then(Value::as_str))
+            .map(|text| timeline::cap(text, timeline::MAX_MESSAGE_CHARS).0);
+        let subject = permission_subject(&params);
         let call = {
             let mut timeline = guard(&self.timeline);
             timeline
@@ -1079,6 +1564,8 @@ impl Session {
                             request_id: request_id.clone(),
                             turn_id: turn_id.clone(),
                             options: options.clone(),
+                            description: description.clone(),
+                            subject: subject.clone(),
                         }),
                     )
                 })
@@ -1116,7 +1603,53 @@ impl Session {
     fn handle_notification(&self, method: &str, params: Value) {
         match method {
             "session/update" => self.apply_update(params),
+            "elicitation/complete" => self.complete_url_elicitation(&params),
+            "$/cancel_request" => self.cancel_client_request(&params),
             _ => self.diagnostic(&format!("未处理的通知：{method}")),
+        }
+    }
+
+    /// The agent withdrew one of its own pending requests (`$/cancel_request`).
+    /// Only that request is settled — the other cards of the same turn and of
+    /// the same category stay answerable — and the agent receives the cancel its
+    /// own request expects.
+    fn cancel_client_request(&self, params: &Value) {
+        let Some(requested) = params.get("requestId") else {
+            self.diagnostic("取消请求缺少 requestId，已忽略");
+            return;
+        };
+        let mut settled = false;
+        // Permission cards: the JSON-RPC id is the card's id.
+        let permission = {
+            let mut permissions = guard(&self.permissions);
+            permissions.iter().position(|pending| same_request_id(&pending.id, requested)).map(|index| permissions.remove(index))
+        };
+        if let Some(pending) = permission {
+            self.withdraw(pending);
+            settled = true;
+        }
+        // Forms: the JSON-RPC id is kept with the pending form.
+        let form = {
+            let mut forms = guard(&self.elicitations);
+            forms.iter().position(|form| same_request_id(&form.id, requested)).map(|index| forms.remove(index))
+        };
+        if let Some(pending) = form {
+            let _ = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": { "action": "cancel" } }));
+            self.settle_form(&pending.item_id, "cancelled");
+            settled = true;
+        }
+        if self.cancel_url_request(requested) {
+            settled = true;
+        }
+        if self.cancel_access_request(requested) {
+            settled = true;
+        }
+        if settled {
+            self.emit_pending();
+            self.settle_state();
+            self.diagnostic("agent 撤回了它自己的一个待答请求");
+        } else {
+            self.diagnostic("取消请求指向已结束或不存在的请求，已忽略");
         }
     }
 
@@ -1143,17 +1676,28 @@ impl Session {
             "session_message_chunk" => self.append_chunk("session", &update, child),
             "session_message" => self.session_message(&update, child),
             "tool_call" | "tool_call_update" => self.upsert_tool(&update, child),
+            "tool_call_content_chunk" => self.append_tool_content(&update, child),
+            // The v2 foreground: the only signal that settles a v2 turn.
+            "state_update" => self.apply_state_update(&update, child),
+            // The replay ended. It ends the replay only: no turn end, no idle.
+            "replay_complete" => self.replay_complete(),
             "subagent_update" => self.register_subagent(&update, child),
+            "plan_update" | "plan_removed" | "compaction_update" | "compaction_summary_chunk" => {
+                self.apply_plan_or_compaction(kind, &update, child)
+            }
+            "notice" => self.apply_agent_notice(&update, child),
+            // v2 display terminals: shown, never executed here.
+            "terminal_update" | "terminal_output_chunk" => self.apply_display_terminal(kind, &update, child),
             // A child's own plan, commands, settings, title and usage describe
             // the child, not this conversation; its commands must never be
             // offered as input.
             "plan" | "available_commands_update" | "current_mode_update" | "config_option_update"
             | "session_info_update" | "usage_update"
-                if child.is_some() => {}
+                if child.is_some() => self.apply_child_update(kind, &update, child),
             "plan" => {
-                let entries = capabilities::parse_plan(&update);
-                *guard(&self.plan) = entries.clone();
-                self.emit_update(AcpUpdate::Plan { entries });
+                // A v1 plan has no id: it replaces the one plan of its session,
+                // in place, and its entries are what the legacy field carries.
+                self.apply_plan_or_compaction("plan", &update, child);
             }
             "available_commands_update" => {
                 let commands = capabilities::parse_commands(&update);
@@ -1181,12 +1725,20 @@ impl Session {
                 self.emit_update(AcpUpdate::Config { config });
             }
             "config_option_update" => {
-                let config = {
-                    let mut config = guard(&self.config);
-                    config.options =
-                        capabilities::parse_config_options(update.get("configOptions").unwrap_or(&Value::Null));
-                    config.clone()
+                let value = update.get("configOptions").unwrap_or(&Value::Null);
+                let diagnostics = {
+                    let _order = self.order();
+                    let (options, diagnostics) = match self.version() {
+                        WireVersion::V1 => (protocol::v1::config_options(value), Vec::new()),
+                        WireVersion::V2 => protocol::v2::config_options(value),
+                    };
+                    guard(&self.config).options = options;
+                    diagnostics
                 };
+                for line in diagnostics {
+                    self.diagnostic(&line);
+                }
+                let config = guard(&self.config).clone();
                 self.emit_update(AcpUpdate::Config { config });
             }
             "session_info_update" => {
@@ -1214,9 +1766,32 @@ impl Session {
     }
 
     fn append_chunk(&self, role: &'static str, update: &Value, subagent: Option<&str>) {
-        let Some(text) = update.get("content").and_then(timeline::block_text) else { return };
-        if text.is_empty() {
+        // Inbound media is kept as a bounded record, never in the message text:
+        // the text only says what arrived, and the record holds what it was.
+        let mut inbound: Vec<(&'static str, String, Option<String>)> = Vec::new();
+        if let Some(block) = update.get("content") {
+            if let Some(kind @ ("image" | "audio")) = block.get("type").and_then(Value::as_str) {
+                let mime = block.get("mimeType").and_then(Value::as_str).unwrap_or(kind);
+                inbound.push((
+                    if kind == "image" { "image" } else { "audio" },
+                    mime.to_owned(),
+                    block.get("data").and_then(Value::as_str).map(ToOwned::to_owned),
+                ));
+            }
+        }
+        let mut text = update.get("content").and_then(timeline::block_text).unwrap_or_default();
+        if text.is_empty() && inbound.is_empty() {
             return;
+        }
+        if !inbound.is_empty() {
+            let kinds: Vec<String> = inbound
+                .iter()
+                .map(|(kind, mime, _)| format!("{}（{mime}）", if *kind == "image" { "图片" } else { "音频" }))
+                .collect();
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&kinds.join("、"));
         }
         let turn_id = self.current_turn_id();
         let outcome = {
@@ -1233,6 +1808,21 @@ impl Session {
             let message_id = update.get("messageId").and_then(Value::as_str).or(replayed.as_deref());
             timeline.append_chunk(role, message_id, subagent, &turn_id, &text)
         };
+        for (kind, mime, data) in inbound {
+            let bytes = data.as_deref().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
+            match bytes {
+                Some(bytes) => {
+                    let record = guard(&self.media).add(kind, &mime, "inbound", Some(bytes), Some(&outcome.id), None);
+                    // The record is advertised so a view can ask for its bytes.
+                    self.emit_update(AcpUpdate::Media { record });
+                }
+                None => {
+                    let record = guard(&self.media).add_unavailable(kind, &mime, "inbound", "undecodable", Some(&outcome.id), None);
+                    self.diagnostic("入站媒体数据无法解码，已保留记录与原因");
+                    self.emit_update(AcpUpdate::Media { record });
+                }
+            }
+        }
         if outcome.text.is_empty() {
             return;
         }
@@ -1248,30 +1838,71 @@ impl Session {
     }
 
     /// A message another session sent, as it appears in this transcript. Its
-    /// content replaces whatever the message held.
+    /// content replaces whatever the message held; its sender and recipient are
+    /// kept as the protocol named them, so two sessions that reuse one message
+    /// id are never tied together by that id alone.
     fn session_message(&self, update: &Value, subagent: Option<&str>) {
         let Some(message_id) = update.get("messageId").and_then(Value::as_str) else {
             self.diagnostic("会话消息缺少消息编号，已忽略");
             return;
         };
         let Some(content) = update.get("content") else { return };
-        let text = content
-            .as_array()
-            .map(|blocks| blocks.iter().filter_map(timeline::block_text).collect::<Vec<_>>().join("\n"))
-            .unwrap_or_default();
+        let text = match content {
+            Value::Null => None,
+            other => Some(
+                other
+                    .as_array()
+                    .map(|blocks| blocks.iter().filter_map(timeline::block_text).collect::<Vec<_>>().join("\n"))
+                    .unwrap_or_default(),
+            ),
+        };
+        let sender = update
+            .get("senderSessionId")
+            .or_else(|| update.get("fromSessionId"))
+            .and_then(Value::as_str);
+        let recipient = update
+            .get("recipientSessionId")
+            .or_else(|| update.get("toSessionId"))
+            .and_then(Value::as_str);
         let turn_id = self.current_turn_id();
-        let item = guard(&self.timeline).set_message("session", message_id, subagent, &turn_id, &text);
+        let relayed = sender.zip(recipient);
+        let item = guard(&self.timeline).set_message(
+            "session",
+            message_id,
+            subagent,
+            &turn_id,
+            text.as_deref(),
+            relayed,
+        );
         self.emit_update(AcpUpdate::Item { item });
         self.trim_timeline();
     }
 
     fn upsert_tool(&self, update: &Value, subagent: Option<&str>) {
         let turn_id = self.current_turn_id();
-        let call = guard(&self.timeline).upsert_tool(subagent, &turn_id, update, "工具调用");
+        let call_id = update.get("toolCallId").and_then(Value::as_str);
+        // v2 tool results can address their images and audio by media id, so those
+        // bytes are kept. A v1 result has no such address in the timeline: keeping
+        // its bytes would spend the bounded media budget on something nothing can
+        // ever show again, so v1 keeps the type only, as before.
+        let mut media = match self.version() {
+            WireVersion::V2 => self.record_tool_media(update, call_id),
+            WireVersion::V1 => ToolMedia::default(),
+        };
+        let call = match self.version() {
+            // v2 tool updates are upserts with three cases: omitted keeps,
+            // `null` clears, a value replaces.
+            WireVersion::V2 => {
+                let mut timeline = guard(&self.timeline);
+                timeline.upsert_tool_v2(subagent, &turn_id, update, "工具调用", &mut |kind, mime| media.take(kind, mime))
+            }
+            WireVersion::V1 => guard(&self.timeline).upsert_tool(subagent, &turn_id, update, "工具调用"),
+        };
         let Some(call) = call else {
             self.diagnostic("工具更新缺少调用编号，已忽略");
             return;
         };
+        media.publish(self);
         // A command the agent ran itself, reported through `_meta`: its terminal
         // record goes out before the card that embeds it.
         self.observe_agent_terminal(update, &call, subagent);
@@ -1279,9 +1910,494 @@ impl Session {
         self.trim_timeline();
     }
 
+    /// One v2 `tool_call_content_chunk`: another piece of a tool's output,
+    /// appended to the call it names. A chunk that arrives before the call's
+    /// first update creates the call rather than being dropped.
+    fn append_tool_content(&self, update: &Value, subagent: Option<&str>) {
+        let turn_id = self.current_turn_id();
+        let call_id = update.get("toolCallId").and_then(Value::as_str);
+        // The variant is v2's; a v1 peer that sends it gets the same handling but
+        // no media budget, since a v1 tool result cannot address a record.
+        let mut media = match self.version() {
+            WireVersion::V2 => self.record_tool_media(update, call_id),
+            WireVersion::V1 => ToolMedia::default(),
+        };
+        let call = {
+            let mut timeline = guard(&self.timeline);
+            timeline.append_tool_content(subagent, &turn_id, update, &mut |kind, mime| media.take(kind, mime))
+        };
+        let Some(call) = call else {
+            self.diagnostic("工具内容片段缺少调用编号，已忽略");
+            return;
+        };
+        media.publish(self);
+        let _order = self.order();
+        self.emit_update(AcpUpdate::Tool { call });
+        self.trim_timeline();
+    }
+
+    /// The media records one tool update needs, in the order the timeline asks
+    /// for them. Only a block that carries data becomes a record; a block that
+    /// names nothing keeps its type and no id.
+    fn record_tool_media(&self, update: &Value, call_id: Option<&str>) -> ToolMedia {
+        let mut media = ToolMedia::default();
+        let block = update.get("content");
+        let blocks: Vec<&Value> = match block {
+            Some(Value::Array(items)) => items.iter().collect(),
+            Some(value @ Value::Object(_)) => vec![value],
+            _ => Vec::new(),
+        };
+        for entry in blocks {
+            let block = match entry.get("type").and_then(Value::as_str) {
+                Some("content") => entry.get("content").unwrap_or(&Value::Null),
+                _ => entry,
+            };
+            let kind = match block.get("type").and_then(Value::as_str) {
+                Some("image") => "image",
+                Some("audio") => "audio",
+                _ => continue,
+            };
+            let mime_type = block.get("mimeType").and_then(Value::as_str).unwrap_or(kind);
+            let bytes = block
+                .get("data")
+                .and_then(Value::as_str)
+                .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
+            let record = match bytes {
+                Some(bytes) => guard(&self.media).add(kind, mime_type, "tool", Some(bytes), None, call_id),
+                None => guard(&self.media).add_unavailable(kind, mime_type, "tool", "not-reported", None, call_id),
+            };
+            media.created.push(record);
+        }
+        media
+    }
+
+    /// The v2 foreground state. It is the only signal that settles a v2 turn:
+    /// the prompt's own answer only confirms the user's message was inserted.
+    /// A child session's state is the child's own and never drives this turn.
+    fn apply_state_update(&self, update: &Value, subagent: Option<&str>) {
+        let (state, stop) = match update.get("state") {
+            Some(Value::String(state)) => (
+                Some(state.as_str()),
+                update.get("stopReason").and_then(Value::as_str),
+            ),
+            Some(other) => (
+                other.get("state").and_then(Value::as_str),
+                other.get("stopReason").and_then(Value::as_str),
+            ),
+            None => (None, None),
+        };
+        let Some(state) = state else {
+            self.diagnostic("前台状态更新缺少状态，已忽略");
+            return;
+        };
+        // The closed set of states the host acts on. Anything else is reported as
+        // unknown and settles nothing: a state this host does not understand is
+        // not evidence that the turn ended.
+        let state = match state {
+            "running" => "running",
+            "requires_action" | "requiresAction" => "requires_action",
+            "idle" => "idle",
+            "cancelled" | "canceled" => "cancelled",
+            "error" | "failed" => "failed",
+            _ => "unknown",
+        };
+        if let Some(child) = subagent {
+            let owner = guard(&self.children).get(child).cloned().flatten();
+            let turn_id = self.current_turn_id();
+            // The child's own stop reason belongs to the child's record.
+            let mut patch = json!({ "state": state });
+            if let Some(stop) = stop {
+                patch["stopReason"] = Value::String(timeline::cap(stop, 100).0);
+            }
+            let item = {
+                let mut timeline = guard(&self.timeline);
+                let entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &patch);
+                AcpTimelineItem::Subagent(entry)
+            };
+            self.emit_update(AcpUpdate::Item { item });
+            return;
+        }
+        {
+            let mut foreground = guard(&self.foreground);
+            foreground.state = state;
+            if state == "running" {
+                foreground.stop_reason = None;
+            } else if let Some(stop) = stop {
+                foreground.stop_reason = Some(timeline::cap(stop, 100).0);
+            }
+        }
+        self.apply_background(update);
+        self.publish();
+        // Only an explicit terminal state of the agent ends a v2 turn: idle with
+        // its own reason, cancelled, or error. `running`, `requires_action` and
+        // every unknown state leave the turn open, its cards answerable and the
+        // session unable to accept a second prompt — which is the truth: the
+        // agent has not said it is done.
+        let reason = match state {
+            "idle" => Some(stop_reason(guard(&self.foreground).stop_reason.as_deref())),
+            "cancelled" => Some("cancelled"),
+            "failed" => Some("failed"),
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            let open = {
+                let turn = guard(&self.turn);
+                turn.as_ref().filter(|turn| turn.phase == TurnPhase::Sent).map(|turn| turn.id.clone())
+            };
+            if let Some(turn_id) = open {
+                self.finish_turn(&turn_id, reason);
+                return;
+            }
+        }
+        // Nothing was settled: the session's own state may still change (a card
+        // answered meanwhile, or a stop that is still waiting for its result).
+        self.settle_state();
+    }
+
+    /// The agent's background list, when it published one. An update that omits
+    /// it leaves the previous report alone; an empty array is a report that
+    /// nothing is running, which is not the same as never having reported.
+    fn apply_background(&self, update: &Value) {
+        let Some(list) = update.get("background") else { return };
+        let mut items = Vec::new();
+        for item in list.as_array().into_iter().flatten().take(timeline::MAX_BACKGROUND_ITEMS) {
+            let kind = match item.get("kind").and_then(Value::as_str) {
+                Some("tool") => "tool",
+                Some("terminal") => "terminal",
+                Some("session") => "session",
+                _ => "other",
+            };
+            let id = item
+                .get("id")
+                .or_else(|| item.get("toolCallId"))
+                .or_else(|| item.get("terminalId"))
+                .or_else(|| item.get("sessionId"))
+                .and_then(Value::as_str)
+                .map(|id| timeline::cap(id, 200).0)
+                .unwrap_or_default();
+            items.push(AcpBackgroundItem {
+                kind,
+                id,
+                title: item.get("title").and_then(Value::as_str).map(|title| timeline::cap(title, 300).0).unwrap_or_default(),
+                state: item.get("state").and_then(Value::as_str).map(|state| timeline::cap(state, 100).0).unwrap_or_default(),
+                session: item.get("sessionId").and_then(Value::as_str).map(|id| timeline::cap(id, 200).0),
+            });
+        }
+        let mut background = guard(&self.background);
+        background.known = true;
+        background.items = items;
+    }
+
+    /// `replay_complete` closes the replay it belongs to and nothing else: it
+    /// is not an idle state and does not end a turn. Items that arrived during
+    /// the replay already merged with the live ones by their entity key.
+    fn replay_complete(&self) {
+        if !self.replaying.swap(false, Ordering::SeqCst) {
+            self.diagnostic("收到重复的回放完成通知，已忽略");
+            return;
+        }
+        *guard(&self.resume) = "resumed";
+        *guard(&self.foreground) = AcpForeground::default();
+        self.settle_state();
+    }
+
+    /// Plans and compactions, keyed by their own id inside their session.
+    fn apply_plan_or_compaction(&self, kind: &str, update: &Value, subagent: Option<&str>) {
+        let turn_id = self.current_turn_id();
+        let plan_id = update.get("planId").and_then(Value::as_str).unwrap_or_default();
+        match kind {
+            // A v1 plan has no id: it replaces the one plan of its session, and
+            // the pinned panel is where it shows. It gets no timeline entry, so
+            // the same plan is never drawn twice.
+            "plan" => {
+                let entries = capabilities::parse_plan(update);
+                if subagent.is_none() {
+                    *guard(&self.plan) = entries.clone();
+                    self.emit_update(AcpUpdate::Plan { entries });
+                }
+            }
+            "plan_update" => {
+                let entries = capabilities::parse_plan(update);
+                // An update that omits `markdown` keeps what the plan had; `null`
+                // clears it; a string replaces it.
+                let markdown = patch_text(update, "markdown");
+                let item = guard(&self.timeline).upsert_plan(subagent, &turn_id, plan_id, entries.clone(), markdown);
+                if subagent.is_none() {
+                    // The legacy one-plan field follows the newest plan; the
+                    // event that carries the change is the plan item itself.
+                    *guard(&self.plan) = entries;
+                }
+                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Plan(item) });
+            }
+            "plan_removed" => {
+                if plan_id.is_empty() {
+                    self.diagnostic("计划移除缺少计划编号，已忽略");
+                    return;
+                }
+                let removed = guard(&self.timeline).remove_plan(subagent, plan_id);
+                if removed.is_none() {
+                    self.diagnostic("计划移除指向未知计划，已忽略");
+                    return;
+                }
+                if subagent.is_none() {
+                    let entries: Vec<AcpPlanEntry> = guard(&self.timeline)
+                        .plans()
+                        .into_iter()
+                        .filter(|plan| plan.subagent.is_none())
+                        .flat_map(|plan| plan.entries)
+                        .collect();
+                    *guard(&self.plan) = entries.clone();
+                    self.emit_update(AcpUpdate::Plan { entries });
+                }
+                // The item is gone; a snapshot is what removes it from a view.
+                self.publish();
+            }
+            _ => {
+                let Some(compaction_id) = update.get("compactionId").and_then(Value::as_str) else {
+                    self.diagnostic("压缩更新缺少标识，已忽略");
+                    return;
+                };
+                let status = update.get("status").and_then(Value::as_str);
+                let summary = if kind == "compaction_summary_chunk" {
+                    update.get("content").and_then(|content| match content {
+                        Value::String(text) => Some(text.as_str()),
+                        other => other.get("text").and_then(Value::as_str),
+                    })
+                } else {
+                    update.get("summary").and_then(Value::as_str)
+                };
+                let progress = update.get("progress").and_then(Value::as_u64);
+                let item = guard(&self.timeline).upsert_compaction(subagent, &turn_id, compaction_id, status, summary, progress);
+                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
+            }
+        }
+        self.trim_timeline();
+    }
+
+    /// A notice the agent itself announced. It keeps `source: "agent"` so the
+    /// view never words it as this host's own report.
+    fn apply_agent_notice(&self, update: &Value, subagent: Option<&str>) {
+        let text = update
+            .get("text")
+            .or_else(|| update.get("message"))
+            .and_then(Value::as_str)
+            .map(|text| timeline::cap(text, 4_000).0);
+        let Some(text) = text.filter(|text| !text.trim().is_empty()) else {
+            self.diagnostic("会话通知缺少正文，已忽略");
+            return;
+        };
+        let level = match update.get("level").and_then(Value::as_str) {
+            Some("warning") => "warning",
+            Some("error") => "error",
+            _ => "info",
+        };
+        let code = match update.get("code").and_then(Value::as_str) {
+            Some(code) if code.chars().count() <= 60 => Some(code),
+            _ => None,
+        };
+        // A notice the agent sent while replaying history is history: it was
+        // shown once when it happened and is not shown again.
+        if self.replaying.load(Ordering::SeqCst) {
+            self.diagnostic("回放中的会话通知不回放");
+            return;
+        }
+        let code = code.map(|code| self.intern_notice_code(code)).unwrap_or("");
+        self.push_notice("agent", level, code, text, subagent);
+        self.trim_timeline();
+    }
+
+    /// Keep one of the agent's own notice codes as a stable word. The set is
+    /// bounded: once full, a new code is reported as free text instead.
+    fn intern_notice_code(&self, code: &str) -> &'static str {
+        let mut known = guard(&self.agent_notice_codes);
+        if let Some(found) = known.iter().copied().find(|known| *known == code) {
+            return found;
+        }
+        if known.len() >= timeline::MAX_AGENT_NOTICE_CODES {
+            return "";
+        }
+        let leaked: &'static str = Box::leak(code.to_owned().into_boxed_str());
+        known.push(leaked);
+        leaked
+    }
+
+    /// A v2 display terminal: `terminal_update` opens or patches the record,
+    /// `terminal_output_chunk` appends bytes. Nothing is executed, no file is
+    /// written and no process exists here — this is an agent-owned record shown
+    /// read-only, exactly like one described through `_meta`.
+    fn apply_display_terminal(&self, kind: &str, update: &Value, subagent: Option<&str>) {
+        let Some(id) = update
+            .get("terminalId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.trim().is_empty())
+            .map(|id| timeline::cap(id, 200).0)
+        else {
+            self.diagnostic("终端更新缺少终端编号，已忽略");
+            return;
+        };
+        let _order = self.order();
+        let opened = {
+            let mut terminals = guard(&self.terminals);
+            let command = update.get("command").and_then(Value::as_str).unwrap_or_default();
+            let cwd = update
+                .get("cwd")
+                .and_then(Value::as_str)
+                .filter(|cwd| !cwd.is_empty())
+                .map(ToOwned::to_owned)
+                .unwrap_or_else(|| crate::safe_fs::display(&self.directory));
+            terminals.open_display(&id, command, &cwd, subagent)
+        };
+        let terminal = match opened {
+            Ok(terminal) => terminal,
+            Err(()) => {
+                self.diagnostic("终端更新指向本机启动的终端，已忽略");
+                return;
+            }
+        };
+        self.emit_update(AcpUpdate::Terminal { terminal });
+        // Only a terminal object that published `cancel` may be stopped by the
+        // user; a later update that withdraws it takes the action away.
+        if let Some(cancel) = timeline::capabilities_of(update) {
+            let cancel = cancel.iter().any(|name| name == "cancel");
+            if let Some(terminal) = guard(&self.terminals).set_cancel(&id, cancel) {
+                self.emit_update(AcpUpdate::Terminal { terminal });
+            }
+        }
+        if kind == "terminal_output_chunk" {
+            let bytes = match update.get("dataBase64").and_then(Value::as_str) {
+                Some(encoded) => match base64::engine::general_purpose::STANDARD.decode(encoded) {
+                    Ok(bytes) => bytes,
+                    Err(_) => {
+                        self.diagnostic("终端输出片段不是有效的 base64，已忽略");
+                        return;
+                    }
+                },
+                None => update.get("data").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec(),
+            };
+            if let Some((text, dropped, truncated)) = guard(&self.terminals).display_output(&id, &bytes) {
+                if !text.is_empty() || dropped > 0 {
+                    self.emit_update(AcpUpdate::TerminalOutput {
+                        terminal_id: id.clone(),
+                        text,
+                        dropped,
+                        truncated,
+                        exit_status: None,
+                        released: false,
+                    });
+                }
+            }
+        }
+        let exit = update.get("exitStatus").or_else(|| update.get("exit"));
+        let released = update.get("released").and_then(Value::as_bool).unwrap_or(false);
+        if let Some(report) = exit.filter(|value| !value.is_null()) {
+            let status = AcpTerminalExit {
+                exit_code: report.get("exitCode").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok()),
+                signal: report.get("signal").and_then(Value::as_str).map(|signal| timeline::cap(signal, 100).0),
+            };
+            if let Some(terminal) = guard(&self.terminals).display_exit(&id, status, true) {
+                self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
+                self.emit_update(AcpUpdate::TerminalOutput {
+                    terminal_id: id.clone(),
+                    text: String::new(),
+                    dropped: 0,
+                    truncated: terminal.truncated,
+                    exit_status: terminal.exit_status.clone(),
+                    released: terminal.released,
+                });
+            }
+        } else if released {
+            if let Some(terminal) = guard(&self.terminals).release_display(&id) {
+                self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
+                self.emit_update(AcpUpdate::TerminalOutput {
+                    terminal_id: id.clone(),
+                    text: String::new(),
+                    dropped: 0,
+                    truncated: terminal.truncated,
+                    exit_status: terminal.exit_status.clone(),
+                    released: true,
+                });
+            }
+        }
+    }
+
+    /// Updates that describe a child session itself rather than the
+    /// conversation: its plan, commands, settings, title and usage stay with the
+    /// child. Its commands are never offered as this conversation's input.
+    fn apply_child_update(&self, kind: &str, update: &Value, child: Option<&str>) {
+        let Some(child) = child else { return };
+        match kind {
+            "plan" => {
+                let entries = capabilities::parse_plan(update);
+                let owner = guard(&self.children).get(child).cloned().flatten();
+                let turn_id = self.current_turn_id();
+                let (item, child_item) = {
+                    let mut timeline = guard(&self.timeline);
+                    let plan = timeline.upsert_plan(Some(child), &turn_id, "", entries.clone(), None);
+                    // The child's own record carries its plan, so a view that
+                    // opens the child reads it there and not in the parent's.
+                    let mut entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &json!({}));
+                    entry.plan = entries;
+                    timeline.upsert(AcpTimelineItem::Subagent(entry.clone()));
+                    (AcpTimelineItem::Plan(plan), AcpTimelineItem::Subagent(entry))
+                };
+                self.emit_update(AcpUpdate::Item { item });
+                self.emit_update(AcpUpdate::Item { item: child_item });
+            }
+            "usage_update" => {
+                let Some(usage) = capabilities::parse_usage(update) else {
+                    self.diagnostic("子会话用量更新缺少字段，已忽略");
+                    return;
+                };
+                let owner = guard(&self.children).get(child).cloned().flatten();
+                let turn_id = self.current_turn_id();
+                let item = {
+                    let mut timeline = guard(&self.timeline);
+                    let mut entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &json!({}));
+                    entry.usage = Some(usage);
+                    timeline.upsert(AcpTimelineItem::Subagent(entry.clone()));
+                    AcpTimelineItem::Subagent(entry)
+                };
+                self.emit_update(AcpUpdate::Item { item });
+            }
+            "config_option_update" => {
+                let value = update.get("configOptions").unwrap_or(&Value::Null);
+                let (options, diagnostics) = match self.version() {
+                    WireVersion::V1 => (protocol::v1::config_options(value), Vec::new()),
+                    WireVersion::V2 => protocol::v2::config_options(value),
+                };
+                for line in diagnostics {
+                    self.diagnostic(&line);
+                }
+                let owner = guard(&self.children).get(child).cloned().flatten();
+                let turn_id = self.current_turn_id();
+                let item = {
+                    let mut timeline = guard(&self.timeline);
+                    let mut entry = timeline.patch_subagent(child, owner.as_deref(), &turn_id, &json!({}));
+                    // The child's configuration belongs to the child: it never
+                    // replaces this conversation's own controls.
+                    entry.config = options;
+                    timeline.upsert(AcpTimelineItem::Subagent(entry.clone()));
+                    AcpTimelineItem::Subagent(entry)
+                };
+                self.emit_update(AcpUpdate::Item { item });
+            }
+            "available_commands_update" | "current_mode_update" | "session_info_update" => {
+                // Kept out of this conversation's own settings on purpose: a
+                // child's commands are not the parent's, and the parent's input
+                // must never offer them.
+                self.diagnostic("子会话的命令与标题更新不进入父会话");
+            }
+            _ => {}
+        }
+    }
+
     /// Register or patch a child session. The first announcement fixes the
     /// child's owner; a later update cannot move it, and the conversation can
     /// never become its own child.
+    /// Register or patch a child session. The first announcement fixes the
+    /// child's owner; a later update patches only the fields it names, and can
+    /// never move the child under another parent, make it its own parent or
+    /// point it at the conversation itself.
     fn register_subagent(&self, update: &Value, owner: Option<&str>) {
         let Some(child) = update.get("sessionId").and_then(Value::as_str) else {
             self.diagnostic("子会话更新缺少会话编号，已忽略");
@@ -1302,37 +2418,7 @@ impl Session {
         let turn_id = self.current_turn_id();
         let item = {
             let mut timeline = guard(&self.timeline);
-            let id = timeline::subagent_item_id(child);
-            let mut entry = match timeline.get(&id) {
-                Some(AcpTimelineItem::Subagent(existing)) => existing.clone(),
-                _ => AcpSubagent {
-                    id,
-                    session_id: child.to_owned(),
-                    parent,
-                    title: None,
-                    description: None,
-                    state: None,
-                    stop_reason: None,
-                    summary: String::new(),
-                    turn_id,
-                },
-            };
-            let text = |value: &Value| value.as_str().map(|text| timeline::cap(text, 1_000).0);
-            if let Some(title) = update.get("title") {
-                entry.title = text(title);
-            }
-            if let Some(description) = update.get("description") {
-                entry.description = text(description);
-            }
-            if let Some(state) = update.get("state") {
-                entry.state = state.get("state").and_then(Value::as_str).map(|value| timeline::cap(value, 100).0);
-                entry.stop_reason =
-                    state.get("stopReason").and_then(Value::as_str).map(|value| timeline::cap(value, 100).0);
-            }
-            entry.summary = timeline.subagent_summary(child);
-            let item = AcpTimelineItem::Subagent(entry);
-            timeline.upsert(item.clone());
-            item
+            AcpTimelineItem::Subagent(timeline.patch_subagent(child, parent.as_deref(), &turn_id, update))
         };
         self.emit_update(AcpUpdate::Item { item });
     }
@@ -1340,10 +2426,16 @@ impl Session {
     /// Start one turn. Only one turn may run at a time; a failure to send is
     /// reported to the caller instead of becoming a silent gap. The turn has no
     /// deadline: it ends with the agent's answer, its exit or the user's stop.
-    fn begin_turn(self: &Arc<Self>, text: &str, attachments: &[AcpAttachment]) -> Result<(), String> {
+    fn begin_turn(self: &Arc<Self>, text: &str, attachments: &[AcpAttachment], idempotency_key: Option<&str>) -> Result<(), String> {
         if matches!(*guard(&self.state), "starting" | "auth_required") {
             return Err("会话尚未建立，请先完成登录或等待连接".into());
         }
+        // A key belongs to one submission: it is kept for this attempt only and
+        // spent by the prompt below.
+        *guard(&self.next_idempotency_key) = idempotency_key.map(|key| timeline::cap(key, 200).0);
+        // A prompt is real-time by definition: whatever the replay still had to
+        // deliver has been overtaken by this submission.
+        self.replaying.store(false, Ordering::SeqCst);
         // Images are checked before a turn exists: a refused attachment never
         // opens a turn the agent will not see.
         self.check_attachments(attachments)?;
@@ -1370,6 +2462,8 @@ impl Session {
                 turn_id: turn_id.clone(),
                 subagent: None,
                 attachments: labels,
+                sender: None,
+                recipient: None,
             })
         };
         let provisional: Vec<AcpAttachmentLabel> = attachments
@@ -1377,6 +2471,9 @@ impl Session {
             .map(|attachment| match attachment {
                 AcpAttachment::Image { mime_type, .. } => {
                     AcpAttachmentLabel { kind: "image", name: mime_type.clone(), delivery: None }
+                }
+                AcpAttachment::Audio { mime_type, .. } => {
+                    AcpAttachmentLabel { kind: "audio", name: mime_type.clone(), delivery: None }
                 }
                 AcpAttachment::File { path } => {
                     AcpAttachmentLabel { kind: "file", name: path.replace('\\', "/"), delivery: None }
@@ -1418,17 +2515,47 @@ impl Session {
         };
         guard(&self.timeline).upsert(user_message(labels));
         self.settle_state();
+        // Images and recordings the user attached are held as media of this
+        // conversation before they leave, and bound to the message: a later
+        // snapshot or replay then shows the picture with its own message instead
+        // of guessing by arrival order (R25).
+        for attachment in attachments {
+            let (kind, mime_type, data_base64) = match attachment {
+                AcpAttachment::Image { mime_type, data_base64 } => ("image", mime_type, data_base64),
+                AcpAttachment::Audio { mime_type, data_base64 } => ("audio", mime_type, data_base64),
+                AcpAttachment::File { .. } => continue,
+            };
+            let bytes = base64::engine::general_purpose::STANDARD.decode(data_base64).ok();
+            let record = match bytes {
+                Some(bytes) => guard(&self.media).add(kind, mime_type, "user", Some(bytes), Some(&message_id), None),
+                None => guard(&self.media).add_unavailable(kind, mime_type, "user", "undecodable", Some(&message_id), None),
+            };
+            self.emit_update(AcpUpdate::Media { record });
+        }
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
-        let params = json!({
-            "sessionId": native,
-            "prompt": blocks,
-        });
+        // A key only ever belongs to one submission: it is sent with the retry
+        // the user asked for, and never with a fresh prompt of its own.
+        let idempotency = guard(&self.next_idempotency_key).take();
+        let params = match self.version() {
+            WireVersion::V1 => protocol::v1::prompt(&native, &blocks),
+            WireVersion::V2 => protocol::v2::prompt(&native, &blocks, idempotency.as_deref()),
+        };
+        // The submission is on its way: until the agent answers, nothing is known
+        // about whether it was inserted. The state rides on the publish the turn
+        // start already causes, so a prompt does not cost an extra snapshot.
+        {
+            let mut foreground = guard(&self.foreground);
+            foreground.insertion.state = "sent";
+            foreground.insertion.message_id = Some(message_id.clone());
+            foreground.insertion.idempotency_key = idempotency.clone();
+        }
         // The prompt must be written before this returns: a stop or a second
         // turn issued right after must never overtake it on the wire.
         let (_, receiver) = match self.send_request("session/prompt", params) {
             Ok(pair) => pair,
             Err(error) => {
                 *guard(&self.turn) = None;
+                guard(&self.foreground).insertion.state = "failed";
                 self.settle_state();
                 return Err(error);
             }
@@ -1446,11 +2573,11 @@ impl Session {
             }
         };
         if stop_requested {
-            let _ = self.write_value(&json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
-                "params": { "sessionId": native },
-            }));
+            let params = match self.version() {
+                WireVersion::V1 => protocol::v1::cancel(&native),
+                WireVersion::V2 => protocol::v2::cancel(&native),
+            };
+            let _ = self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
         }
         let session = Arc::clone(self);
         std::thread::spawn(move || {
@@ -1459,9 +2586,10 @@ impl Session {
             // is a lost connection. The agent's own error reply ends the turn
             // as failed and the session stays usable; an auth_required reply
             // waits for a login instead, keeping the protocol session.
-            let reason = match receiver.recv() {
+            let reply = receiver.recv();
+            let reason = match &reply {
                 Ok(Ok(result)) => stop_reason(result.get("stopReason").and_then(Value::as_str)),
-                Ok(Err(error)) if error.reply && session.needs_login(&error, false) => {
+                Ok(Err(error)) if error.reply && session.needs_login(error, false) => {
                     // Waiting for the login first: the turn's end then
                     // settles into auth_required, never briefly into ready.
                     session.require_auth(redact(&error.message));
@@ -1472,14 +2600,63 @@ impl Session {
                     "failed"
                 }
                 Ok(Err(error)) => {
-                    session.notice("error", "", error.message);
+                    session.notice("error", "", error.message.clone());
                     "disconnected"
                 }
                 Err(_) => "disconnected",
             };
+            // v2: the prompt's answer confirms insertion only. The turn itself is
+            // settled by the agent's own `state_update` — never by this answer and
+            // never by a timer. Only an explicit terminal signal ends it here: the
+            // agent's own error answer, or the loss of the connection. v1 has no
+            // separate signal, so its prompt result is the settlement.
+            if session.version() == WireVersion::V2 {
+                session.finish_insertion(&message_id, &reply);
+                if matches!(reason, "failed" | "disconnected") {
+                    session.finish_turn(&turn_id, reason);
+                }
+                return;
+            }
             session.finish_turn(&turn_id, reason);
         });
         Ok(())
+    }
+
+    /// What the agent's answer to a v2 prompt says about the user's message:
+    /// the id it was inserted as, or that it was refused. The foreground state
+    /// is untouched here — it is the agent's own report.
+    fn finish_insertion(&self, local_id: &str, reply: &Result<Result<Value, RpcError>, std::sync::mpsc::RecvError>) {
+        let (state, message_id) = match reply {
+            Ok(Ok(result)) => {
+                let confirmed = result.get("messageId").and_then(Value::as_str);
+                ("confirmed", confirmed.map(|id| timeline::cap(id, 200).0))
+            }
+            Ok(Err(error)) if error.reply => ("failed", None),
+            _ => ("unknown", None),
+        };
+        // The agent's own id becomes the message's id, so a later echo of the
+        // same message merges into this one instead of appearing twice.
+        let rebound = message_id.as_deref().and_then(|id| {
+            let renamed = guard(&self.timeline).rekey(local_id, id);
+            if renamed != local_id {
+                // The pictures the user attached belong to the message the agent
+                // confirmed, not to this host's provisional id.
+                guard(&self.media).rebind_message(local_id, &renamed);
+                Some(renamed)
+            } else {
+                None
+            }
+        });
+        {
+            let mut foreground = guard(&self.foreground);
+            foreground.insertion.state = state;
+            if let Some(id) = rebound.or(message_id) {
+                foreground.insertion.message_id = Some(id);
+            } else if state == "failed" {
+                foreground.insertion.message_id = None;
+            }
+        }
+        self.publish();
     }
 
     fn finish_turn(&self, turn_id: &str, reason: &'static str) {
@@ -1506,6 +2683,7 @@ impl Session {
         }
         withdrew |= self.withdraw_accesses(|pending| pending.turn_id == turn_id);
         withdrew |= self.withdraw_elicitations(|pending| pending.turn_id == turn_id);
+        withdrew |= self.withdraw_urls(|pending| pending.turn_id == turn_id);
         if withdrew {
             self.emit_pending();
         }
@@ -1543,25 +2721,15 @@ impl Session {
         }
         withdrew |= self.withdraw_accesses(|_| true);
         withdrew |= self.withdraw_elicitations(|_| true);
+        withdrew |= self.withdraw_urls(|_| true);
         if withdrew {
             self.emit_pending();
         }
-        // Only a prompt on the wire is cancelled through the protocol. One
-        // still being prepared never reaches the agent (its thread ends the
-        // turn), and one being written is cancelled by its own thread right
-        // after it.
-        if phase == TurnPhase::Sent {
-            self.write_value(&json!({
-                "jsonrpc": "2.0",
-                "method": "session/cancel",
-                "params": { "sessionId": native },
-            }))?;
-        }
-        // The turn stays open until the agent reports its own result: a stop
-        // request is not a stop confirmation, so the session shows stopping.
-        // That holds only while this same turn is still open: a turn that
-        // already ended (or never sent its prompt and ended above) has
-        // settled, and stopping would never be cleared.
+        // Mark the session stopping before writing `session/cancel` to the wire:
+        // once all cards are withdrawn the session must never remain in
+        // `waiting_permission`, and a fast agent reply settling the turn during
+        // `write_value` must transition `stopping -> ready` cleanly rather than
+        // racing past the state update.
         {
             let _order = self.order();
             let open = guard(&self.turn).as_ref().is_some_and(|turn| turn.id == turn_id);
@@ -1569,6 +2737,17 @@ impl Session {
                 *guard(&self.state) = "stopping";
             }
             self.publish();
+        }
+        // Only a prompt on the wire is cancelled through the protocol. One
+        // still being prepared never reaches the agent (its thread ends the
+        // turn), and one being written is cancelled by its own thread right
+        // after it.
+        if phase == TurnPhase::Sent {
+            let params = match self.version() {
+                WireVersion::V1 => protocol::v1::cancel(&native),
+                WireVersion::V2 => protocol::v2::cancel(&native),
+            };
+            self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }))?;
         }
         Ok(())
     }
@@ -1610,6 +2789,11 @@ impl Session {
     /// refused switch keeps the previous mode, and the unchanged snapshot is
     /// published so a view that already showed the new value returns to it.
     fn set_mode(&self, mode_id: &str) -> Result<(), String> {
+        // v2 removed session modes: they are configuration options there, and a
+        // mode id would be an unread field.
+        if self.version() == WireVersion::V2 {
+            return Err("v2 不提供会话模式，请改用配置项切换".into());
+        }
         let declared = guard(&self.config)
             .modes
             .as_ref()
@@ -1620,7 +2804,7 @@ impl Session {
             Some(true) => {}
         }
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
-        if let Err(error) = self.request("session/set_mode", json!({ "sessionId": native, "modeId": mode_id })) {
+        if let Err(error) = self.request("session/set_mode", protocol::v1::set_mode(&native, mode_id)) {
             self.publish();
             return Err(format!("切换模式失败：{error}"));
         }
@@ -1636,11 +2820,12 @@ impl Session {
         Ok(())
     }
 
-    /// Set one configuration option (or the legacy model). The value must fit
-    /// the option the agent declared. A refused change keeps the previous
-    /// value and republishes it.
+    /// Set one configuration option (or, under v1, the legacy model). The value
+    /// must fit the option the agent declared. A refused change keeps the
+    /// previous value and republishes it.
     fn set_config(&self, config_id: &str, value: &Value) -> Result<(), String> {
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
+        let version = self.version();
         let (method, params) = {
             let config = guard(&self.config);
             if let Some(option) = config.options.iter().find(|option| option.id == config_id) {
@@ -1649,25 +2834,28 @@ impl Session {
                         let Some(flag) = value.as_bool() else {
                             return Err("该配置项只接受开或关".into());
                         };
-                        (
-                            "session/set_config_option",
-                            json!({ "sessionId": native, "configId": config_id, "type": "boolean", "value": flag }),
-                        )
+                        let params = match version {
+                            WireVersion::V1 => protocol::v1::set_config(&native, config_id, "boolean", &Value::Bool(flag)),
+                            WireVersion::V2 => protocol::v2::set_config(&native, config_id, "boolean", &Value::Bool(flag)),
+                        };
+                        ("session/set_config_option", params)
                     }
-                    _ => {
+                    kind => {
                         let Some(choice) = value.as_str() else {
                             return Err("该配置项需要选择一个取值".into());
                         };
                         if !option.options.iter().any(|item| item.value == choice) {
                             return Err("该取值不在 agent 声明的选项中".into());
                         }
-                        (
-                            "session/set_config_option",
-                            json!({ "sessionId": native, "configId": config_id, "value": choice }),
-                        )
+                        let value = Value::String(choice.to_owned());
+                        let params = match version {
+                            WireVersion::V1 => protocol::v1::set_config(&native, config_id, kind, &value),
+                            WireVersion::V2 => protocol::v2::set_config(&native, config_id, kind, &value),
+                        };
+                        ("session/set_config_option", params)
                     }
                 }
-            } else if config_id == LEGACY_MODEL_CONFIG_ID && config.models.is_some() {
+            } else if version == WireVersion::V1 && config_id == LEGACY_MODEL_CONFIG_ID && config.models.is_some() {
                 let Some(model) = value.as_str() else {
                     return Err("模型需要选择一个取值".into());
                 };
@@ -1678,7 +2866,7 @@ impl Session {
                 if !known {
                     return Err("该模型不在 agent 声明的模型中".into());
                 }
-                ("session/set_model", json!({ "sessionId": native, "modelId": model }))
+                ("session/set_model", protocol::v1::legacy_set_model(&native, model))
             } else {
                 return Err("该 agent 没有声明这个配置项".into());
             }
@@ -1699,7 +2887,16 @@ impl Session {
                 }
             } else if let Some(options) = result.get("configOptions").filter(|value| value.is_array()) {
                 // The answer carries the full set: other options may have moved too.
-                config.options = capabilities::parse_config_options(options);
+                match version {
+                    WireVersion::V1 => config.options = protocol::v1::config_options(options),
+                    WireVersion::V2 => {
+                        let (parsed, unknown) = protocol::v2::config_options(options);
+                        config.options = parsed;
+                        for line in unknown {
+                            self.diagnostic(&line);
+                        }
+                    }
+                }
             } else if let Some(option) = config.options.iter_mut().find(|option| option.id == config_id) {
                 option.current_value = value.clone();
             }
@@ -1709,17 +2906,79 @@ impl Session {
         Ok(())
     }
 
+    /// Tell the agent this conversation is over before the local session goes
+    /// away: v2 always closes the session, v1 does it when the agent declared
+    /// `session/close`. A turn still running is cancelled first, so the agent
+    /// does not keep working for a session the user closed. Closing a tab and
+    /// deleting a session from the agent's history stay separate operations.
+    fn close_protocol(&self) {
+        if matches!(*guard(&self.state), "failed" | "closed") {
+            return;
+        }
+        let Some(native) = guard(&self.native_session_id).clone() else { return };
+        let version = self.version();
+        // Requests still waiting for the user are answered first: nothing may
+        // stay open in a session that is being closed, and each agent request
+        // receives its own cancel before the close.
+        let dropped: Vec<PendingPermission> = std::mem::take(&mut *guard(&self.permissions));
+        let mut withdrew = !dropped.is_empty();
+        for pending in dropped {
+            self.withdraw(pending);
+        }
+        withdrew |= self.withdraw_accesses(|_| true);
+        withdrew |= self.withdraw_elicitations(|_| true);
+        withdrew |= self.withdraw_urls(|_| true);
+        if withdrew {
+            self.emit_pending();
+        }
+        if guard(&self.turn).is_some() {
+            let params = match version {
+                WireVersion::V1 => protocol::v1::cancel(&native),
+                WireVersion::V2 => protocol::v2::cancel(&native),
+            };
+            let _ = self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
+        }
+        let declared = match version {
+            // `capabilities.session` publishes the close baseline in v2.
+            WireVersion::V2 => true,
+            WireVersion::V1 => guard(&self.agent).session_capabilities.close,
+        };
+        if !declared {
+            self.diagnostic("该 agent 未声明 session/close；关闭只清理本机会话与恢复记录");
+            return;
+        }
+        let params = match version {
+            WireVersion::V1 => protocol::v1::session_close(&native),
+            WireVersion::V2 => protocol::v2::session_close(&native),
+        };
+        // Closing a tab never blocks on the agent: the request is written and
+        // the conversation ends locally. A late answer finds no session and is
+        // dropped like any other frame of a closed connection; a write failure
+        // is the only thing worth reporting.
+        match self.send_request("session/close", params) {
+            Ok((_id, _receiver)) => self.diagnostic("已请求 agent 关闭会话（不等待确认）"),
+            Err(error) => self.diagnostic(&format!("无法请求 agent 关闭会话：{error}")),
+        }
+    }
+
     /// Final cleanup. Content stays for the view; the connection, its waiting
-    /// requests and its authorization cards do not.
-    fn exited(&self, exit_code: Option<i32>) {
+    /// requests and its authorization cards do not. `end_reason` says who ended
+    /// the conversation (see the snapshot field); the first end keeps it, so a
+    /// process that also dies while the user closes it stays a close.
+    fn exited(&self, exit_code: Option<i32>, end_reason: &'static str) {
         // An open form is answered with a cancel while the connection may
         // still carry it; after this nothing can answer it.
         self.withdraw_elicitations(|_| true);
+        self.withdraw_urls(|_| true);
+        guard(&self.url_reopen).clear();
         guard(&self.writer).take();
         if let Some(mut shutdown) = guard(&self.shutdown).take() {
             shutdown();
         }
         guard(&self.secret_session).take();
+        // Media belongs to a live conversation: its bytes are released with the
+        // session, never held by a closed one (R12/R25).
+        guard(&self.media).clear();
         *guard(&self.turn) = None;
         // Approval cards are refused and every command the agent started ends
         // with the session: nothing it ran outlives the conversation.
@@ -1739,6 +2998,15 @@ impl Session {
         if *guard(&self.state) != "failed" {
             *guard(&self.state) = "closed";
         }
+        {
+            // The first end is the one that happened: a read that ends while the
+            // user closes the session must not make a deliberate close look
+            // unexpected, nor the reverse.
+            let mut reason = guard(&self.end_reason);
+            if reason.is_empty() {
+                *reason = end_reason;
+            }
+        }
         if (*guard(&self.last_turn_reason)).is_empty() {
             *guard(&self.last_turn_reason) = "disconnected";
         }
@@ -1752,9 +3020,174 @@ impl Session {
     fn fail(&self, message: &str) {
         *guard(&self.state) = "failed";
         *guard(&self.last_turn_reason) = "failed";
+        // A failure is the host's own end: it stays one even when the process
+        // that failed is wound down afterwards.
+        *guard(&self.end_reason) = "failed";
         self.diagnostic(message);
         self.notice("error", "", message.to_owned());
         self.publish();
+    }
+
+    /// Open a *new* connection generation for an endpoint conversation
+    /// (ADR-7). Nothing is replayed: every write the previous generation did
+    /// not confirm stays unknown, and the protocol session is only continued by
+    /// an explicit resume/replay the user asks for afterwards. A late frame of
+    /// the retired generation is dropped by the generation check, never applied
+    /// to the new connection.
+    fn reconnect(self: &Arc<Self>) -> Result<AcpSessionSnapshot, String> {
+        let Some(link) = self.endpoint.clone() else {
+            return Err("只有 HTTP/WebSocket 端点会话可以建立新的连接世代".into());
+        };
+        if matches!(*guard(&self.state), "running" | "stopping") {
+            return Err("会话正在运行，请先停止当前轮次再重新连接".into());
+        }
+        // The previous generation ends here: its writer, its streams and its
+        // queue are closed before the next one exists.
+        if let Some(mut shutdown) = guard(&self.shutdown).take() {
+            shutdown();
+        }
+        *guard(&self.writer) = None;
+        let generation = self.generation.advance();
+        {
+            let mut status = guard(&self.transport_status);
+            status.phase = "reconnecting";
+            status.error = None;
+            status.generation = generation;
+        }
+        let attempt = match transport::open_endpoint(&link, generation) {
+            Ok(attempt) => attempt,
+            Err(error) => {
+                let mut status = guard(&self.transport_status);
+                status.phase = "failed";
+                status.error = Some(TransportError::new("endpointUnreachable", error.clone()));
+                drop(status);
+                self.publish();
+                return Err(error);
+            }
+        };
+        let transport::EndpointTransport { io, status: attempt_status, bind: attempt_bind } = attempt;
+        // The new generation owns the binding from here: a stream is opened on
+        // the new connection, never on the retired one.
+        *guard(&self.bind) = Some(attempt_bind);
+        let AcpIo { reader, writer, shutdown, diagnostics } = io;
+        *guard(&self.writer) = Some(writer);
+        *guard(&self.shutdown) = shutdown;
+        // A reconnected transport is usable for the next write: the HTTP
+        // streams open on that write, and a WebSocket is already open. Nothing
+        // is pending, and nothing was replayed.
+        let mut fresh = guard(&attempt_status).clone();
+        fresh.phase = "ready";
+        fresh.error = None;
+        fresh.generation = generation;
+        *guard(&self.transport_status) = fresh;
+        {
+            let mut connection = guard(&self.connection);
+            connection.generation = generation;
+        }
+        let reader_session = Arc::clone(self);
+        std::thread::spawn(move || read_frames(reader_session, reader, generation));
+        if let Some(diagnostics) = diagnostics {
+            let diagnostic_session = Arc::clone(self);
+            std::thread::spawn(move || read_diagnostics(diagnostic_session, diagnostics));
+        }
+        // A new connection is a new protocol connection: the agent is asked to
+        // initialize again, speaking the version this conversation already
+        // negotiated. This creates no session and writes nothing to it.
+        let version = self.version();
+        let params = match version {
+            WireVersion::V1 => protocol::v1::initialize(&self.services()),
+            WireVersion::V2 => protocol::v2::initialize(),
+        };
+        let initialized = self.request_raw("initialize", params, self.timeout).and_then(|result| {
+            match protocol::interpret_initialize(version, &result) {
+                protocol::Negotiation::Accepted(agreed) => {
+                    self.adopt_version(agreed, &result);
+                    Ok(())
+                }
+                protocol::Negotiation::NoCommonVersion { supported, message } => {
+                    let supported = if supported.is_empty() { "未声明".to_owned() } else { supported.iter().map(u64::to_string).collect::<Vec<_>>().join("、") };
+                    Err(RpcError::local(format!("新连接请求版本 {} 与 agent 支持的版本 {supported} 没有共同版本：{message}", version.number())))
+                }
+            }
+        });
+        if let Err(error) = initialized {
+            let message = format!("新连接无法完成协议初始化：{}", error.message);
+            self.fail(&message);
+            self.publish();
+            return Err(message);
+        }
+        // The conversation's protocol session, if it has one, gets its stream on
+        // this connection: a resume's answer must travel on it.
+        let known = guard(&self.native_session_id).clone();
+        if let Some(native) = known {
+            self.set_native(Some(native));
+        }
+        // A reconnected transport is usable for the next write: the HTTP
+        // streams open on that write, and a WebSocket is already open. Nothing
+        // is pending, and nothing was replayed.
+        let mut fresh = guard(&attempt_status).clone();
+        fresh.phase = "ready";
+        fresh.error = None;
+        fresh.generation = generation;
+        *guard(&self.transport_status) = fresh;
+        {
+            let mut connection = guard(&self.connection);
+            connection.generation = generation;
+        }
+        // A reconnected transport carries a live connection but no protocol
+        // session: the agent knows nothing about the conversation until the
+        // user resumes it.
+        *guard(&self.state) = "ready";
+        // Live again, so the snapshot's own rule holds: end_reason stays "" while
+        // the conversation is. The end that led here was already published, and
+        // the next unexpected one must remind like the first.
+        *guard(&self.end_reason) = "";
+        self.notice(
+            "info",
+            "transportReconnected",
+            format!("已建立第 {generation} 代连接；上一个连接未确认的写入没有重放，继续历史请在对话中显式恢复"),
+        );
+        self.diagnostic(&format!("端点连接已切换到第 {generation} 代"));
+        self.publish();
+        Ok(self.snapshot())
+    }
+
+    /// Continue the protocol session on the connection that replaced the one it
+    /// was created on: `session/resume` with a replay from the start (v2), or
+    /// v1's declared resume/load. Only this explicit action asks for the
+    /// history — a reconnect on its own never resends a write and never asks
+    /// the agent to guess what happened.
+    fn resume_after_reconnect(self: &Arc<Self>) -> Result<AcpSessionSnapshot, String> {
+        if self.endpoint.is_none() {
+            return Err("只有 HTTP/WebSocket 端点会话需要在新连接上恢复历史".into());
+        }
+        if matches!(*guard(&self.state), "running" | "stopping") {
+            return Err("会话正在运行，请先停止当前轮次再恢复历史".into());
+        }
+        let known = guard(&self.native_session_id).clone();
+        let Some(native) = known else {
+            return Err("该会话没有可恢复的协议会话编号，无法恢复历史".into());
+        };
+        match self.establish_with(Some(native)) {
+            Ok(true) => {
+                *guard(&self.state) = "ready";
+                self.notice("info", "transportResumed", "已在新连接上恢复原协议会话并重放历史");
+                self.diagnostic("连接世代恢复：session/resume（含历史重放）");
+                self.publish();
+                Ok(self.snapshot())
+            }
+            // `establish` only answers false when it opened a fresh session; that
+            // never happens on an explicit resume.
+            Ok(false) => Err("端点没有按原会话恢复，原记录已保留；请重新选择会话".into()),
+            Err(SetupError::AuthRequired(reason)) => {
+                self.require_auth(reason);
+                Ok(self.snapshot())
+            }
+            Err(SetupError::Failed(message)) => {
+                self.publish();
+                Err(message)
+            }
+        }
     }
 }
 
@@ -1762,6 +3195,74 @@ impl Session {
 /// own outcome: the turn did end, but claiming it ended normally would tell the
 /// user the agent finished the work when it may have stopped for a reason this
 /// host does not know.
+/// One field of a patch: absent keeps the value, `null` clears it, a string
+/// replaces it. The outer `None` is "not named by this update".
+/// v2 states what an authorization request is about beside the options: a
+/// top-level `title`, a `description` and a `subject` naming the object (an
+/// object with `kind`/`id`, or a bare id). They are folded into the tool call
+/// this request addresses, so the view shows the tool or terminal the agent
+/// already reported instead of a second, differently named row.
+fn apply_permission_subject(tool: &mut Value, params: &Value) {
+    let subject = params.get("subject").filter(|value| !value.is_null());
+    let subject_id = subject
+        .and_then(|subject| {
+            subject
+                .as_str()
+                .or_else(|| subject.get("toolCallId").and_then(Value::as_str))
+                .or_else(|| subject.get("subjectId").and_then(Value::as_str))
+                .or_else(|| subject.get("id").and_then(Value::as_str))
+                .or_else(|| subject.get("terminalId").and_then(Value::as_str))
+        })
+        .or_else(|| params.get("toolCallId").and_then(Value::as_str));
+    if tool.get("toolCallId").and_then(Value::as_str).is_some_and(|id| id.starts_with("permission-")) {
+        if let Some(id) = subject_id {
+            tool["toolCallId"] = Value::String(timeline::cap(id, 500).0);
+        }
+    }
+    let title = params
+        .get("title")
+        .and_then(Value::as_str)
+        .or_else(|| subject.and_then(|subject| subject.get("title")).and_then(Value::as_str));
+    if let Some(title) = title {
+        tool["title"] = Value::String(timeline::cap(title, 1_000).0);
+    }
+    // A subject typed as a terminal is executed by the agent, so the card reads
+    // as an execution rather than an untyped "other" call.
+    let kind = subject.and_then(|subject| subject.get("kind").or_else(|| subject.get("type")).and_then(Value::as_str));
+    if let Some(kind) = kind.filter(|_| tool.get("kind").is_none()) {
+        let kind = match kind {
+            "tool_call" | "toolCall" => "other",
+            "terminal" => "execute",
+            other => other,
+        };
+        tool["kind"] = Value::String(kind.to_owned());
+    }
+}
+
+/// The label v2 gives the object an authorization request is about: a bare
+/// string, or the name/title/id of the object it names. Bounded and never
+/// invented when the request did not carry one.
+fn permission_subject(params: &Value) -> Option<String> {
+    let subject = params.get("subject").filter(|value| !value.is_null())?;
+    let text = subject
+        .as_str()
+        .or_else(|| subject.get("title").and_then(Value::as_str))
+        .or_else(|| subject.get("name").and_then(Value::as_str))
+        .or_else(|| subject.get("path").and_then(Value::as_str))
+        .or_else(|| subject.get("id").and_then(Value::as_str))
+        .or_else(|| subject.get("toolCallId").and_then(Value::as_str))
+        .or_else(|| subject.get("terminalId").and_then(Value::as_str))?;
+    Some(timeline::cap(text, 500).0)
+}
+
+fn patch_text(update: &Value, key: &str) -> Option<Option<String>> {
+    match update.get(key) {
+        None => None,
+        Some(Value::Null) => Some(None),
+        Some(value) => Some(value.as_str().map(|text| timeline::cap(text, timeline::MAX_MESSAGE_CHARS).0)),
+    }
+}
+
 fn stop_reason(reason: Option<&str>) -> &'static str {
     match reason {
         Some("end_turn") => "end_turn",
@@ -1817,16 +3318,24 @@ pub fn list() -> Vec<AcpSessionSnapshot> {
 /// Route repository operations by live host identity without cloning a transcript.
 pub(crate) fn local_directory(id: &str) -> Result<Option<PathBuf>, String> {
     let session = lookup(id)?;
-    Ok((!session.remote()).then(|| session.directory.clone()))
+    Ok((session.target() == services::TargetKind::Local).then(|| session.directory.clone()))
 }
 
 pub(crate) fn running_local_directories() -> Vec<(String, PathBuf)> {
-    sessions().values().filter(|s| !s.remote() && !matches!(*guard(&s.state), "failed" | "closed"))
+    sessions().values().filter(|s| s.target() == services::TargetKind::Local && !matches!(*guard(&s.state), "failed" | "closed"))
         .map(|s| (s.id.clone(), s.directory.clone())).collect()
 }
 
 pub fn snapshot(id: &str) -> Result<AcpSessionSnapshot, String> {
     Ok(lookup(id)?.snapshot())
+}
+
+/// Add one host notice to a live conversation. The restore path uses it to say
+/// what it could not bring back, instead of pretending the session is complete.
+pub(crate) fn host_notice(id: &str, level: &'static str, code: &'static str, text: &str) {
+    if let Ok(session) = lookup(id) {
+        session.notice(level, code, text.to_owned());
+    }
 }
 
 pub fn native_session_id(id: &str) -> Option<String> {
@@ -1842,17 +3351,22 @@ pub fn list_ids() -> Vec<String> {
 
 /// Submit one turn of plain text.
 pub fn prompt(id: &str, text: &str) -> Result<(), String> {
-    prompt_with(id, text, &[])
+    prompt_with(id, text, &[], None)
 }
 
 /// Submit one turn: the text and its attachments. An image needs the agent's
 /// image capability; a file inside the session directory is embedded or
 /// linked, one outside it needs the user's approval first.
-pub fn prompt_with(id: &str, text: &str, attachments: &[AcpAttachment]) -> Result<(), String> {
+pub fn prompt_with(
+    id: &str,
+    text: &str,
+    attachments: &[AcpAttachment],
+    idempotency_key: Option<&str>,
+) -> Result<(), String> {
     if text.trim().is_empty() && attachments.is_empty() {
         return Err("提示词为空".into());
     }
-    lookup(id)?.begin_turn(text, attachments)
+    lookup(id)?.begin_turn(text, attachments, idempotency_key)
 }
 
 /// Log in with one of the methods the agent declared, then create (or
@@ -1860,6 +3374,33 @@ pub fn prompt_with(id: &str, text: &str, attachments: &[AcpAttachment]) -> Resul
 /// login and records why, so the user can retry.
 pub fn authenticate(id: &str, method_id: &str) -> Result<(), String> {
     lookup(id)?.authenticate(method_id)
+}
+
+/// Sign out with a declared method (v1 `logout`, v2 `auth/logout`). The agent
+/// must publish the capability; only this conversation's login is affected.
+pub fn logout(id: &str, method_id: Option<&str>) -> Result<(), String> {
+    lookup(id)?.logout(method_id)
+}
+
+/// Answer an open url elicitation once: accept (validate again and open the
+/// page), decline or cancel. Opening failure is kept apart from "waiting for
+/// the agent's completion".
+pub fn respond_url_elicitation(id: &str, request_id: &str, action: &str) -> Result<(), String> {
+    lookup(id)?.respond_url_elicitation(request_id, action)
+}
+
+/// Try to open an accepted url elicitation again; the request itself is
+/// already answered and the agent hears nothing new.
+pub fn open_elicitation_url(id: &str, elicitation_id: &str) -> Result<(), String> {
+    lookup(id)?.open_elicitation_url(elicitation_id)
+}
+
+/// Ask the agent to stop one work item it published a `cancel` capability for:
+/// a tool call or terminal (v2 requests), or a child session (`session/cancel`,
+/// both versions). `scope` is the child a tool call belongs to; a call whose id
+/// is not unique without it is refused rather than guessed.
+pub fn cancel_work_item(id: &str, kind: &str, target: &str, scope: Option<&str>) -> Result<(), String> {
+    lookup(id)?.cancel_work_item(kind, target, scope)
 }
 
 /// Answer an open elicitation form once: accept (with content), decline or
@@ -1871,7 +3412,7 @@ pub fn respond_elicitation(id: &str, request_id: &str, action: &str, content: Op
 /// Files inside the session directory, as relative paths, for `@` references.
 pub fn list_files(id: &str, query: &str, limit: usize) -> Result<AcpFileList, String> {
     let session = lookup(id)?;
-    if session.remote() { return Err("远程 ACP 不索引本机文件".into()); }
+    if let Some(reason) = session.services().files_refusal() { return Err(reason); }
     session.list_files(query, limit)
 }
 
@@ -1882,6 +3423,30 @@ pub fn list_files(id: &str, query: &str, limit: usize) -> Result<AcpFileList, St
 /// is wrong, or the file is over the limit.
 pub fn read_image(id: &str, path: &str) -> Result<AcpImageFile, String> {
     lookup(id)?.read_image(path)
+}
+
+/// The bytes of one media record of a conversation, for a preview that shows
+/// the real picture (R25). The record is addressed by its own id; its bytes are
+/// never part of a snapshot, an event or a log.
+pub fn media_blob(id: &str, media_id: &str) -> Result<AcpMediaBlob, String> {
+    let session = lookup(id)?;
+    let blob = guard(&session.media).blob(media_id);
+    if let Some(blob) = blob {
+        return Ok(blob);
+    }
+    let reason = guard(&session.media)
+        .states()
+        .into_iter()
+        .find(|record| record.id == media_id)
+        .and_then(|record| record.reason);
+    Err(match reason {
+        Some("oversize") => "该媒体超过保留上限，原图未随会话提供".to_string(),
+        Some("unsupported") => "该媒体格式无法预览".to_string(),
+        Some("undecodable") => "该媒体数据无法解码".to_string(),
+        Some("empty") => "该媒体数据为空".to_string(),
+        Some(_) => "该媒体原始数据未随会话提供".to_string(),
+        None => "该媒体不属于这个会话".to_string(),
+    })
 }
 
 /// One page of the agent's own session history for this directory.
@@ -1943,17 +3508,152 @@ pub fn set_config(id: &str, config_id: &str, value: &Value) -> Result<(), String
 pub fn close(id: &str) -> Result<(), String> {
     let session = sessions().remove(id);
     if let Some(session) = session {
+        session.close_protocol();
         crate::session_baseline::forget(id);
-        session.exited(None);
+        session.exited(None, "closed");
     }
     Ok(())
+}
+
+/// Establish a new connection generation for an endpoint conversation. A
+/// local or SSH session answers that it has no generation to rebuild: its
+/// process is the connection, and a retry is a new launch.
+pub fn reconnect(id: &str) -> Result<AcpSessionSnapshot, String> {
+    lookup(id)?.reconnect()
+}
+
+/// Continue the conversation on the connection that replaced the disconnected
+/// one. This is the only call that asks the agent to replay: a reconnect alone
+/// never resends anything.
+pub fn resume_after_reconnect(id: &str) -> Result<AcpSessionSnapshot, String> {
+    lookup(id)?.resume_after_reconnect()
+}
+
+/// What a connection test found. `ok` is false with the reason when the
+/// endpoint could not be reached or refused this client; a certificate or host
+/// identity problem is named instead of being retried without verification.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EndpointTest {
+    pub ok: bool,
+    pub transport: Option<TransportStatus>,
+    pub agent: Option<String>,
+    pub protocol_version: Option<u64>,
+    pub services: Option<AcpClientServices>,
+    /// The failure as the view shows it, already redacted.
+    pub error: Option<String>,
+    /// untrusted, hostname or handshake when a certificate or identity check
+    /// failed. Never "verified off".
+    pub certificate: Option<&'static str>,
+}
+
+/// Open a real conversation over one stored endpoint, report what it negotiated
+/// and close it again. Nothing is left running: a test must not leave a live
+/// session, a tab or an agent behind.
+/// The kernel start an endpoint conversation uses: no local program, no local
+/// directory and no client services. A connection test and a conversation start
+/// differ only in what happens after the handshake.
+fn endpoint_spec() -> AcpStart {
+    AcpStart {
+        tool_id: "endpoint".into(),
+        project_id: None,
+        directory: PathBuf::new(),
+        mode: LaunchMode::Normal,
+        command: AcpCommand {
+            program: PathBuf::new(),
+            args: Vec::new(),
+            environment: Vec::new(),
+            remove_environment: Vec::new(),
+            origin: "bridge",
+            yolo: None,
+            yolo_mode: None,
+        },
+        environment: Vec::new(),
+        remove_environment: Vec::new(),
+        credential: None,
+        session_markers: &[],
+        initial_prompt: None,
+        resume_native_id: None,
+        timeout: Duration::from_secs(30),
+        yolo_mode: None,
+        protocol: ProtocolPreference::Auto,
+        session_environment: SessionEnvironment::default(),
+        endpoint: None,
+        remote_target: None,
+    }
+}
+
+/// Start a real conversation over one stored endpoint. The transport is the same
+/// one a connection test uses; nothing here re-implements it. The credential is
+/// read from the shared store and travels with this connection only.
+pub fn start_stored_endpoint(settings: &transport::AcpEndpointSettings, credential: Option<String>) -> Result<AcpSessionSnapshot, String> {
+    let plan = transport::plan_endpoint(settings)?;
+    if plan.auth == EndpointAuthMode::Bearer && credential.is_none() {
+        return Err("端点需要凭据认证，但共享凭据库没有提供该引用".into());
+    }
+    let link = transport::EndpointLink::new(plan, credential.map(transport::EndpointCredential));
+    start_endpoint(endpoint_spec(), link, None)
+}
+
+pub fn test_endpoint(settings: &transport::AcpEndpointSettings, credential: Option<String>) -> EndpointTest {
+    let plan = match transport::plan_endpoint(settings) {
+        Ok(plan) => plan,
+        Err(error) => return EndpointTest { ok: false, transport: None, agent: None, protocol_version: None, services: None, error: Some(error), certificate: None },
+    };
+    if plan.auth == EndpointAuthMode::Bearer && credential.is_none() {
+        return EndpointTest {
+            ok: false,
+            transport: Some(TransportStatus::endpoint(&plan, 1)),
+            agent: None,
+            protocol_version: None,
+            services: None,
+            error: Some("端点需要凭据认证，但共享凭据库没有提供该引用".into()),
+            certificate: None,
+        };
+    }
+    let link = transport::EndpointLink::new(plan, credential.map(transport::EndpointCredential));
+    let spec = endpoint_spec();
+    match start_endpoint(spec, link, None) {
+        Ok(snapshot) => {
+            let name = snapshot
+                .agent
+                .agent_info
+                .as_ref()
+                .map(|info| info.title.clone().unwrap_or_else(|| info.name.clone()));
+            let result = EndpointTest {
+                ok: true,
+                transport: Some(snapshot.transport.clone()),
+                agent: name,
+                protocol_version: Some(snapshot.connection.version),
+                services: Some(snapshot.services.clone()),
+                error: None,
+                certificate: None,
+            };
+            let _ = close(&snapshot.id);
+            result
+        }
+        Err(error) => {
+            let certificate = transport::tls_failure(&error);
+            EndpointTest {
+                ok: false,
+                transport: None,
+                agent: None,
+                protocol_version: None,
+                services: None,
+                error: Some(redact(&error)),
+                certificate,
+            }
+        }
+    }
 }
 
 pub fn shutdown() {
     let all: Vec<Arc<Session>> = sessions().drain().map(|(_, session)| session).collect();
     for session in all {
+        session.close_protocol();
         crate::session_baseline::forget(&session.id);
-        session.exited(None);
+        // The app is going away: nobody is left to be reminded.
+        session.exited(None, "closed");
     }
 }
 
@@ -1961,12 +3661,47 @@ fn lookup(id: &str) -> Result<Arc<Session>, String> {
     sessions().get(id).cloned().ok_or_else(|| "ACP 会话不存在或已结束".to_string())
 }
 
+/// Why one connection attempt did not finish.
+enum OpenFailure {
+    /// The agent cannot speak the requested version and nothing was created: a
+    /// fresh connection may retry v1 (ADR-1 rule 2).
+    Retry(protocol::VersionRejection),
+    Failed(String),
+}
+
+/// The streams one attempt talks to. A retry gets a brand-new pair, so no
+/// reader, writer, late response or event of the first attempt can reach the
+/// second connection.
+type Connector<'a> = dyn FnMut(u64) -> Result<Connected, String> + 'a;
+
 /// Start a real conversation: spawn the agent, then run the shared handshake.
 pub(crate) fn start(spec: AcpStart, credential: Option<(String, String)>, restored: Option<Option<crate::session_baseline::SessionBaseline>>) -> Result<AcpSessionSnapshot, String> {
     let mut spec = spec;
     spec.credential = credential;
-    let (io, secret_session) = spawn_io(&spec)?;
-    open_with(spec, io, secret_session, restored)
+    let mut connect = |generation: u64| spawn_connected(&spec, generation);
+    open_negotiating(&spec, &mut connect, restored)
+}
+
+/// Start a conversation over a configured HTTP or WebSocket endpoint. Nothing
+/// is spawned and no local secret-broker session is created: the endpoint gets
+/// its own credential (resolved from the shared store before this call) and
+/// nothing else.
+pub(crate) fn start_endpoint(
+    mut spec: AcpStart,
+    link: transport::EndpointLink,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+) -> Result<AcpSessionSnapshot, String> {
+    spec.endpoint = Some(link.plan.clone());
+    spec.credential = None;
+    let mut connect = |generation: u64| {
+        let attempt = transport::open_endpoint(&link, generation)?;
+        Ok(Connected {
+            io: attempt.io,
+            secret_session: None,
+            transport: SessionTransport { status: attempt.status, endpoint: Some(link.clone()), bind: Some(Arc::clone(&attempt.bind)), channel: None },
+        })
+    };
+    open_negotiating(&spec, &mut connect, restored)
 }
 
 /// Start from an already connected stream pair: the tests use this, and the
@@ -1976,65 +3711,225 @@ pub(crate) fn open(spec: AcpStart, io: AcpIo) -> Result<AcpSessionSnapshot, Stri
     open_with(spec, io, None, None)
 }
 
-/// The one start path. A session that cannot finish its handshake — or whose
-/// first turn cannot be submitted — is failed and then removed: a launcher that
-/// shows an error must not leave a registered session or a live agent behind.
+/// A test start that supplies a fresh stream pair per connection generation, so
+/// a v1 retry after a version rejection is exercised end to end.
+#[cfg(test)]
+pub(crate) fn open_negotiating_with(
+    spec: AcpStart,
+    mut connect: impl FnMut(u64) -> Result<AcpIo, String>,
+) -> Result<AcpSessionSnapshot, String> {
+    let mut connect = |generation: u64| {
+        let io = connect(generation)?;
+        let remote = remote_project(spec.project_id.as_deref());
+        Ok(Connected { io, secret_session: None, transport: SessionTransport::for_local(remote, generation) })
+    };
+    open_negotiating(&spec, &mut connect, None)
+}
+
+/// One attempt on one already connected pair: the tests own the only transport,
+/// so a version rejection that would need a retry has nowhere to go.
+#[cfg(test)]
 fn open_with(
     spec: AcpStart,
     io: AcpIo,
     secret_session: Option<crate::secrets::session::LocalSession>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
-    if !remote_project(spec.project_id.as_deref()) && !spec.directory.is_dir() {
-        return Err("工作目录不存在，无法在选定的目录创建 ACP 会话".into());
+    let remote = remote_project(spec.project_id.as_deref());
+    let mut slot = Some(Connected { io, secret_session, transport: SessionTransport::for_local(remote, 1) });
+    let mut connect = move |_generation: u64| slot.take().ok_or_else(|| "测试连接没有第二个 transport".to_string());
+    open_negotiating(&spec, &mut connect, restored)
+}
+
+/// Whether a rejection leaves v1 as a possible common version. A v2-only (or
+/// newer) agent that answered another version has nothing to retry; a `-32022`
+/// that lists v1, and a pre-v2 initialize that could not read the request, do.
+fn may_retry_v1(rejection: &protocol::VersionRejection) -> bool {
+    rejection.supported.is_empty() || rejection.supported.contains(&1)
+}
+
+/// Negotiate the version for this connection, then run one attempt.
+///
+/// An `Auto` launch asks for v2 first. When the agent answers v1 on the same
+/// connection, that connection speaks v1 from there on. Only a proved version
+/// rejection — `-32022`, or an initialize that could not read the requested
+/// version — closes the attempt with nothing created and starts a fresh
+/// transport/process that asks for v1. Authentication, business errors and any
+/// error after initialization never retry.
+fn open_negotiating(
+    spec: &AcpStart,
+    connect: &mut Connector<'_>,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+) -> Result<AcpSessionSnapshot, String> {
+    let requested = WireVersion::requested(spec.protocol);
+    let first = connect(1)?;
+    match open_attempt(spec, first, restored.clone(), requested, 1, None) {
+        Ok(snapshot) => Ok(snapshot),
+        Err(OpenFailure::Retry(rejection)) => {
+            if spec.protocol != ProtocolPreference::Auto || requested != WireVersion::V2 || !may_retry_v1(&rejection) {
+                return Err(no_common_version_message(&rejection));
+            }
+            // A fresh transport and process: the failed attempt is gone and
+            // nothing was created on it.
+            let second = connect(2)?;
+            match open_attempt(spec, second, restored, WireVersion::V1, 2, Some(rejection.reason())) {
+                Ok(snapshot) => Ok(snapshot),
+                Err(OpenFailure::Retry(rejection)) => Err(no_common_version_message(&rejection)),
+                Err(OpenFailure::Failed(message)) => Err(message),
+            }
+        }
+        Err(OpenFailure::Failed(message)) => Err(message),
+    }
+}
+
+/// The readable no-common-version diagnostic, with both sides stated.
+fn no_common_version_message(rejection: &protocol::VersionRejection) -> String {
+    let supported = if rejection.supported.is_empty() {
+        "未声明".to_owned()
+    } else {
+        rejection.supported.iter().map(u64::to_string).collect::<Vec<_>>().join("、")
+    };
+    let message = format!(
+        "本次请求的版本 {} 与 agent 支持的版本 {} 没有共同版本，无法建立对话",
+        rejection.requested, supported
+    );
+    // The agent's own wording is added only when it says something else.
+    if rejection.message.is_empty() || rejection.message.contains("没有共同版本") {
+        message
+    } else {
+        format!("{message}。agent 的说明：{}", rejection.message)
+    }
+}
+
+/// The one attempt path. A session that cannot finish its handshake — or whose
+/// first turn cannot be submitted — is failed and never registered: a launcher
+/// that shows an error must not leave a live session or agent behind, and a v1
+/// retry must not leave a failed tab from the attempt it replaced.
+fn open_attempt(
+    spec: &AcpStart,
+    connected: Connected,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+    requested: WireVersion,
+    generation: u64,
+    downgrade: Option<AcpDowngradeReason>,
+) -> Result<AcpSessionSnapshot, OpenFailure> {
+    let Connected { io, secret_session, transport: mut session_transport } = connected;
+    let local = spec.target() == services::TargetKind::Local;
+    if local && !spec.directory.is_dir() {
+        return Err(OpenFailure::Failed("工作目录不存在，无法在选定的目录创建 ACP 会话".into()));
+    }
+    // An SSH conversation verifies its target channel before anything is
+    // published: the directories are resolved *there*, and a target that cannot
+    // answer leaves the file and terminal services unavailable with a reason —
+    // the conversation itself still starts, and nothing falls back to this
+    // machine.
+    if local {
+        // no channel: a local conversation serves the local file system
+    } else if let Some(target) = spec.remote_target.clone() {
+        let additional = spec.session_environment.additional_directories.clone();
+        session_transport.channel = Some(
+            target::TargetChannel::open(target, &spec.directory.display().to_string(), &additional)
+                .map(Arc::new),
+        );
     }
     let id = uuid::Uuid::new_v4().to_string();
-    if !remote_project(spec.project_id.as_deref()) {
+    if local {
         match restored {
             Some(original) => crate::session_baseline::restore(&id, original),
             None => crate::session_baseline::capture(&id, &spec.directory),
         }
     }
     let AcpIo { reader, writer, diagnostics, shutdown } = io;
-    let session = Arc::new(Session::new(id.clone(), &spec, writer, shutdown, secret_session));
-    sessions().insert(id.clone(), Arc::clone(&session));
+    let session = Arc::new(Session::new(
+        id.clone(),
+        spec,
+        ConnectionStart { version: requested, generation, downgrade },
+        writer,
+        shutdown,
+        secret_session,
+        session_transport,
+    ));
+    // A retried connection says what the first one answered, so the view can
+    // explain the downgrade instead of silently showing version 1.
+    if let Some(reason) = guard(&session.connection).downgrade.clone() {
+        session.diagnostic(&format!(
+            "上一个连接请求版本 {} 被拒绝（{}），已用新的 transport 重试版本 1",
+            reason.requested, reason.message
+        ));
+    }
+    // What the target answered about this conversation's directories: the
+    // services the agent may use are decided from it, and the view can say why.
+    match session.channel() {
+        Some(channel) => session.diagnostic(&format!(
+            "SSH 目标通道已验证：{}@{}，会话目录 {}",
+            channel.target().user,
+            channel.target().host,
+            channel.root()
+        )),
+        None if spec.target() == services::TargetKind::Ssh => {
+            session.diagnostic("SSH 目标通道未能验证：文件与终端能力不发布，也不会回退到本机")
+        }
+        None => {}
+    }
 
     let reader_session = Arc::clone(&session);
-    std::thread::spawn(move || read_frames(reader_session, reader));
+    std::thread::spawn(move || read_frames(reader_session, reader, generation));
     if let Some(diagnostics) = diagnostics {
         let diagnostic_session = Arc::clone(&session);
         std::thread::spawn(move || read_diagnostics(diagnostic_session, diagnostics));
     }
 
-    let handshake = (|| -> Result<(), String> {
-        let result = session.request(
-            "initialize",
-            json!({
-                "protocolVersion": capabilities::PROTOCOL_VERSION,
-                "clientInfo": capabilities::client_info(),
-                "clientCapabilities": capabilities::client_capabilities(session.remote()),
-            }),
-        )?;
-        capabilities::check_protocol(&result)?;
-        let agent = capabilities::agent_descriptor(&result);
-        if !agent.auth_methods.is_empty() {
-            let names: Vec<&str> = agent.auth_methods.iter().map(|method| method.id.as_str()).collect();
-            session.diagnostic(&format!("该 agent 声明了认证方式：{}", names.join(", ")));
+    let handshake = (|| -> Result<VersionReply, OpenFailure> {
+        let params = match requested {
+            WireVersion::V1 => protocol::v1::initialize(&session.services()),
+            WireVersion::V2 => protocol::v2::initialize(),
+        };
+        let result = session.request_raw("initialize", params, session.timeout).map_err(|error| {
+            match protocol::version_rejection(requested, error.code, &error.message, error.data.as_ref()) {
+                Some(rejection) => {
+                    session.diagnostic(&format!("agent 拒绝了版本 {} 的初始化：{}", requested.number(), error.message));
+                    OpenFailure::Retry(rejection)
+                }
+                None => OpenFailure::Failed(error.message),
+            }
+        })?;
+        match protocol::interpret_initialize(requested, &result) {
+            protocol::Negotiation::Accepted(version) => Ok(VersionReply { version, result }),
+            protocol::Negotiation::NoCommonVersion { supported, message } => {
+                Err(OpenFailure::Retry(protocol::VersionRejection {
+                    code: None,
+                    requested: requested.number(),
+                    supported,
+                    message,
+                }))
+            }
         }
-        *guard(&session.agent) = agent;
-        Ok(())
     })();
-    if let Err(error) = handshake {
-        session.fail(&error);
-        abandon(&session);
-        return Err(error);
-    }
+    let reply = match handshake {
+        Ok(reply) => reply,
+        Err(failure) => {
+            let end_reason = if let OpenFailure::Failed(message) = &failure {
+                session.fail(message);
+                "failed"
+            } else {
+                // This attempt is replaced by a retried connection, so it never
+                // becomes a conversation the view could show.
+                session.silence();
+                "exited"
+            };
+            crate::session_baseline::forget(&id);
+            session.exited(None, end_reason);
+            return Err(failure);
+        }
+    };
+    session.adopt_version(reply.version, &reply.result);
     match session.establish() {
         Ok(resumed) => {
             if let Err(error) = session.become_ready(resumed) {
                 session.fail(&error);
-                abandon(&session);
-                return Err(error);
+                crate::session_baseline::forget(&id);
+                session.exited(None, "failed");
+                return Err(OpenFailure::Failed(error));
             }
         }
         // The agent wants a login first. That is not a failed start: the
@@ -2042,14 +3937,105 @@ fn open_with(
         Err(SetupError::AuthRequired(reason)) => session.require_auth(reason),
         Err(SetupError::Failed(error)) => {
             session.fail(&error);
-            abandon(&session);
-            return Err(error);
+            crate::session_baseline::forget(&id);
+            session.exited(None, "failed");
+            return Err(OpenFailure::Failed(error));
         }
     }
+    sessions().insert(id, Arc::clone(&session));
     Ok(session.snapshot())
 }
 
+/// What a successful initialize answered: the version this connection speaks
+/// plus the raw result both version parsers read.
+struct VersionReply {
+    version: WireVersion,
+    result: Value,
+}
+
 impl Session {
+    /// The protocol version this connection actually speaks.
+    pub(super) fn version(&self) -> WireVersion {
+        *guard(&self.version)
+    }
+
+    /// The connection descriptor for one negotiated version, keeping how this
+    /// connection is carried and which machine it runs on.
+    fn descriptor_for(&self, version: WireVersion) -> AcpConnectionDescriptor {
+        let held = guard(&self.connection);
+        AcpConnectionDescriptor::new(held.preference, version, held.generation, held.transport, held.target, held.downgrade.clone())
+    }
+
+    /// Whether the agent is replaying history right now: a card or a notice that
+    /// arrives meanwhile belongs to that history.
+    pub(super) fn is_replaying(&self) -> bool {
+        self.replaying.load(Ordering::SeqCst)
+    }
+
+    /// Take the version the initialize answer selected and the agent's
+    /// declaration. A v2 request answered with v1 keeps this connection and
+    /// speaks v1 from here on; the descriptor records what really happened.
+    fn adopt_version(&self, version: WireVersion, result: &Value) {
+        let declared = match version {
+            WireVersion::V1 => {
+                // v1 sends the historical session/new fields and has no
+                // standard system prompt channel.
+                *guard(&self.environment_support) = protocol::EnvironmentSupport::v1();
+                capabilities::agent_descriptor(result)
+            }
+            WireVersion::V2 => {
+                let (agent, support) = protocol::v2::agent_descriptor(result);
+                *guard(&self.environment_support) = support;
+                agent
+            }
+        };
+        if !declared.auth_methods.is_empty() {
+            let names: Vec<&str> = declared.auth_methods.iter().map(|method| method.id.as_str()).collect();
+            self.diagnostic(&format!("该 agent 声明了认证方式：{}", names.join(", ")));
+        }
+        {
+            let mut current = guard(&self.version);
+            *current = version;
+            let rebuilt = self.descriptor_for(version);
+            *guard(&self.connection) = rebuilt;
+        }
+        *guard(&self.agent) = declared;
+        let limits = guard(&self.connection).limits.clone();
+        for limit in limits {
+            self.diagnostic(&format!("连接限制：{limit}"));
+        }
+    }
+
+    /// Gate the session environment on the target, the version and what the
+    /// agent declared. A value it did not declare is left out and named; an
+    /// invalid value keeps the user's input and stops the launch.
+    fn environment_plan(&self) -> protocol::EnvironmentPlan {
+        protocol::plan_environment(
+            &self.environment,
+            self.version(),
+            &self.directory,
+            *guard(&self.environment_support),
+        )
+    }
+
+    /// The session/new parameters of the negotiated version.
+    fn new_session_params(&self, cwd: &str, wire: &protocol::WireEnvironment) -> Value {
+        match self.version() {
+            WireVersion::V1 => protocol::v1::session_new(cwd, wire),
+            WireVersion::V2 => protocol::v2::session_new(cwd, wire),
+        }
+    }
+
+    /// The session/resume parameters of the negotiated version. v2 never sends
+    /// `session/load`: a restore resumes and asks for the whole replay with
+    /// `{ "type": "start" }`.
+    fn resume_session_params(&self, native: &str, cwd: &str, wire: &protocol::WireEnvironment, replay: bool) -> Value {
+        match self.version() {
+            WireVersion::V1 => protocol::v1::session_resume(native, cwd, wire),
+            WireVersion::V2 => protocol::v2::session_resume(native, cwd, wire, replay),
+        }
+    }
+
     /// Whether a failed session request means "log in first": the protocol's
     /// auth_required code, or a legacy session/new reply explicitly asking for login.
     fn needs_login(&self, error: &RpcError, allow_legacy: bool) -> bool {
@@ -2061,62 +4047,88 @@ impl Session {
     }
 
     /// Create the protocol session, or continue the one the launch named.
-    /// `session/resume` (no replay) is preferred when the agent declares it,
-    /// then `session/load` (history replay). A resume that cannot happen falls
-    /// back to a new session and says so. Returns whether the requested
-    /// session was continued.
+    ///
+    /// v1 prefers `session/resume` (no replay) when the agent declares it, then
+    /// `session/load` (history replay). v2 always resumes and never sends
+    /// `session/load`. A resume that cannot happen is a failure that keeps the
+    /// original record and the reason: a fresh session is only ever opened by
+    /// the user, and the launch's first prompt is never resent into it.
+    /// Returns whether the requested session was continued.
     fn establish(&self) -> Result<bool, SetupError> {
+        self.establish_with(self.resume_target.clone())
+    }
+
+    /// `establish` with the protocol session to continue named explicitly: a
+    /// reconnect resumes the one it already had, and nothing else is resent.
+    fn establish_with(&self, resume: Option<String>) -> Result<bool, SetupError> {
         let cwd = crate::launch::terminal_path(&self.directory).map_err(SetupError::Failed)?;
-        let agent = guard(&self.agent).clone();
-        if let Some(native) = self.resume_target.as_deref() {
-            let method = if agent.session_capabilities.resume {
-                Some(("session/resume", "resumed"))
-            } else if agent.load_session {
-                Some(("session/load", "loaded"))
-            } else {
-                None
+        // One plan per attempt: it decides what may be sent, what blocks the
+        // launch and what the agent did not declare. An undeclared part is left
+        // out and named; the user's input stays where they typed it.
+        let plan = self.environment_plan();
+        if plan.failed() {
+            let message = plan.blocking.iter().map(protocol::EnvironmentIssue::text).collect::<Vec<_>>().join("；");
+            return Err(SetupError::Failed(format!("会话环境无法发送：{message}")));
+        }
+        for issue in &plan.skipped {
+            self.diagnostic(&issue.text());
+        }
+        if let Some(text) = plan.skipped_text() {
+            self.notice("warning", "environment_not_applied", format!("部分会话环境未发送：{text}"));
+        }
+        if let Some(native) = resume {
+            let method = self.resume_method();
+            let Some((method, outcome)) = method else {
+                *guard(&self.resume) = "unsupported";
+                let reason = match self.version() {
+                    WireVersion::V1 => "该 agent 不支持恢复原会话（未声明 session/resume 或 session/load），原记录已保留；请明确新建会话",
+                    WireVersion::V2 => "该 agent 未发布会话基线，无法恢复原会话，原记录已保留；请明确新建会话",
+                };
+                self.diagnostic(reason);
+                return Err(SetupError::Failed(reason.to_owned()));
             };
-            match method {
-                Some((method, outcome)) => {
-                    // The replay that answers a load names this session: the
-                    // id is known before the first replayed update arrives, so
-                    // another session's frames are still told apart.
-                    *guard(&self.native_session_id) = Some(native.to_owned());
-                    self.replaying.store(method == "session/load", Ordering::SeqCst);
-                    let result = self.request_raw(
-                        method,
-                        json!({ "sessionId": native, "cwd": cwd, "mcpServers": [] }),
-                        self.timeout,
-                    );
-                    self.replaying.store(false, Ordering::SeqCst);
-                    match result {
-                        Ok(result) => {
-                            capabilities::apply_session_setup(&mut guard(&self.config), &result);
-                            *guard(&self.resume) = outcome;
-                            return Ok(true);
-                        }
-                        Err(error) => {
-                            *guard(&self.native_session_id) = None;
-                            if self.needs_login(&error, false) {
-                                return Err(SetupError::AuthRequired(error.message));
-                            }
-                            *guard(&self.resume) = "failed";
-                            self.diagnostic(&format!("恢复原会话失败：{}", error.message));
-                            self.notice(
-                                "warning",
-                                "resume_failed",
-                                "无法恢复原会话，已新建一段会话；首条提示不会自动重发",
-                            );
-                        }
+            // The replay that answers a load or resume names this session: the
+            // id is known before the first replayed update arrives, so another
+            // session's frames are still told apart.
+            self.set_native(Some(native.clone()));
+            // v1 `session/load` replays inside its own answer; a v2 resume asks
+            // for a replay that streams afterwards, so its replay state lasts
+            // until `replay_complete`.
+            let asks_replay = method == "session/load" || self.version() == WireVersion::V2;
+            self.replaying.store(asks_replay, Ordering::SeqCst);
+            let params = match method {
+                "session/load" => protocol::v1::session_load(&native, &cwd, &plan.wire),
+                _ => self.resume_session_params(&native, &cwd, &plan.wire, true),
+            };
+            let result = self.request_raw(method, params, self.timeout);
+            self.replaying.store(false, Ordering::SeqCst);
+            match result {
+                Ok(result) => {
+                    self.apply_session_setup(&result);
+                    *guard(&self.resume) = outcome;
+                    if asks_replay && self.version() == WireVersion::V2 {
+                        // The replayed updates are on their way; the first prompt
+                        // of this session also ends the state (see begin_turn).
+                        self.replaying.store(true, Ordering::SeqCst);
                     }
+                    return Ok(true);
                 }
-                None => {
-                    *guard(&self.resume) = "unsupported";
-                    self.notice("info", "resume_unsupported", "该 agent 不支持恢复原会话，已新建一段会话");
+                Err(error) => {
+                    self.set_native(None);
+                    if self.needs_login(&error, false) {
+                        return Err(SetupError::AuthRequired(error.message));
+                    }
+                    *guard(&self.resume) = "failed";
+                    let reason = format!(
+                        "无法恢复原会话（{method}）：{}。原记录与环境已保留；如需新会话请明确新建，首条提示不会自动重发",
+                        error.message
+                    );
+                    self.diagnostic(&reason);
+                    return Err(SetupError::Failed(reason));
                 }
             }
         }
-        let result = match self.request_raw("session/new", json!({ "cwd": cwd, "mcpServers": [] }), self.timeout) {
+        let result = match self.request_raw("session/new", self.new_session_params(&cwd, &plan.wire), self.timeout) {
             Ok(result) => result,
             Err(error) if self.needs_login(&error, true) => return Err(SetupError::AuthRequired(error.message)),
             Err(error) => return Err(SetupError::Failed(error.message)),
@@ -2126,10 +4138,49 @@ impl Session {
             .and_then(Value::as_str)
             .ok_or_else(|| SetupError::Failed("agent 未返回会话编号，无法继续对话".into()))?
             .to_owned();
-        capabilities::apply_session_setup(&mut guard(&self.config), &result);
-        *guard(&self.native_session_id) = Some(native);
+        self.apply_session_setup(&result);
+        self.set_native(Some(native));
         Ok(false)
     }
+
+    /// The resume method this version may use, or none when the agent declared
+    /// no way to continue a session. A restore wants the history: v1 prefers
+    /// the replaying `session/load` and only then `session/resume` (which keeps
+    /// the conversation but replays nothing); v2 always resumes and asks for the
+    /// replay with `replayFrom: { "type": "start" }`.
+    fn resume_method(&self) -> Option<(&'static str, &'static str)> {
+        let agent = guard(&self.agent);
+        match self.version() {
+            // v2 removed session/load: resume is the baseline.
+            WireVersion::V2 => agent.session_capabilities.resume.then_some(("session/resume", "resumed")),
+            WireVersion::V1 => {
+                if agent.load_session {
+                    Some(("session/load", "loaded"))
+                } else if agent.session_capabilities.resume {
+                    Some(("session/resume", "resumed"))
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    /// Apply a session answer the way the negotiated version reports it, keeping
+    /// any unknown-configuration diagnostic for the view. The answer replaces
+    /// the whole option and command set; the snapshot a view reads afterwards
+    /// carries it.
+    fn apply_session_setup(&self, result: &Value) {
+        match self.version() {
+            WireVersion::V1 => protocol::v1::apply_session_setup(&mut guard(&self.config), &mut guard(&self.commands), result),
+            WireVersion::V2 => {
+                let diagnostics = protocol::v2::apply_session_setup(&mut guard(&self.config), &mut guard(&self.commands), result);
+                for line in diagnostics {
+                    self.diagnostic(&line);
+                }
+            }
+        }
+    }
+
 
     /// The session exists: it accepts prompts. A declared YOLO mode is
     /// switched to, then the launch's first prompt is submitted — unless the
@@ -2161,7 +4212,7 @@ impl Session {
             self.notice("info", "prompt_not_sent", "原会话没有恢复，首条提示没有发送");
             return Ok(());
         }
-        self.begin_turn(&prompt, &[])
+        self.begin_turn(&prompt, &[], None)
     }
 
     /// Wait for a login. The snapshot lists the agent's methods; the reason is
@@ -2181,8 +4232,13 @@ impl Session {
     /// session the launch wanted. Only an `agent` method is answered through
     /// the protocol; a terminal method runs in a terminal instead.
     fn authenticate(self: &Arc<Self>, method_id: &str) -> Result<(), String> {
-        let method = guard(&self.agent)
-            .auth_methods
+        let methods = guard(&self.agent).auth_methods.clone();
+        // An agent that declared no way to log in is never asked to: a call it
+        // cannot honour would only look like a login failure.
+        if methods.is_empty() {
+            return Err("该 agent 未声明任何登录方式，无法执行协议登录".into());
+        }
+        let method = methods
             .iter()
             .find(|method| method.id == method_id)
             .cloned()
@@ -2199,7 +4255,12 @@ impl Session {
         }
         self.publish();
         let timeout = self.timeout.max(AUTH_TIMEOUT_FLOOR);
-        if let Err(error) = self.request_raw("authenticate", json!({ "methodId": method_id }), timeout) {
+        let (rpc_method, params) = match self.version() {
+            WireVersion::V1 => ("authenticate", protocol::v1::authenticate(method_id)),
+            // v2 renamed the method; the declared method id still identifies it.
+            WireVersion::V2 => ("auth/login", protocol::v2::authenticate(method_id)),
+        };
+        if let Err(error) = self.request_raw(rpc_method, params, timeout) {
             return Err(self.auth_failed(format!("登录失败：{}", error.message)));
         }
         // A turn asked for the login: the protocol session already exists and
@@ -2246,20 +4307,184 @@ impl Session {
         self.publish();
         reason
     }
+
+    /// Sign out through the agent's declared method. Only this connection's
+    /// login ends: the confirm text the view shows names the program, the
+    /// target and the account, and nothing here touches another host or
+    /// account. A method the agent did not declare is refused instead of
+    /// guessed, and an agent that published no logout method is left alone.
+    fn logout(self: &Arc<Self>, method_id: Option<&str>) -> Result<(), String> {
+        let agent = guard(&self.agent).clone();
+        if agent.auth_methods.is_empty() {
+            return Err("该 agent 未声明任何登录方式，无法执行退出".into());
+        }
+        if !agent.logout {
+            return Err("该 agent 未声明退出登录能力".into());
+        }
+        if let Some(method_id) = method_id.filter(|id| !id.is_empty()) {
+            if !agent.auth_methods.iter().any(|method| method.id == method_id) {
+                return Err("该登录方式不在 agent 声明的方式中".into());
+            }
+        }
+        let timeout = self.timeout.max(AUTH_TIMEOUT_FLOOR);
+        let (rpc_method, params) = match self.version() {
+            WireVersion::V1 => ("logout", protocol::v1::logout(method_id)),
+            WireVersion::V2 => ("auth/logout", protocol::v2::logout(method_id)),
+        };
+        if let Err(error) = self.request_raw(rpc_method, params, timeout) {
+            return Err(format!("退出登录失败：{}", error.message));
+        }
+        // The agent signed out: this conversation can no longer talk to it
+        // without a login, and it says so instead of pretending to be ready.
+        *guard(&self.auth_error) = Some("已退出登录，需要重新登录".into());
+        {
+            let _order = self.order();
+            let mut state = guard(&self.state);
+            if !matches!(*state, "closed" | "failed") {
+                *state = "auth_required";
+            }
+        }
+        self.notice("info", "logged_out", "已退出登录；只影响本次会话使用的登录");
+        self.publish();
+        Ok(())
+    }
+
+    /// Ask the agent to stop one of its own work items (v2 only). The object
+    /// itself must publish `cancel`: this host never offers a stop the agent
+    /// did not say it accepts, and a withdrawn capability removes it at once.
+    /// Stop one work item. `scope` is the child session a tool call was reported
+    /// under, when the view knows it: the same `toolCallId` can exist in the
+    /// conversation and in several children, so a call that cannot be resolved
+    /// to exactly one session is refused rather than stopping the wrong one.
+    ///
+    /// A tool call and a terminal are stopped through the v2 requests
+    /// `tool_call/cancel` / `terminal/cancel`; a child session is stopped through
+    /// `session/cancel`, which both versions define, so a v1 child can be
+    /// stopped on its own. Every path needs the object's own `cancel`
+    /// capability: a withdrawal removes the action.
+    fn cancel_work_item(&self, kind: &str, target: &str, scope: Option<&str>) -> Result<(), String> {
+        let version = self.version();
+        let native = guard(&self.native_session_id).clone().unwrap_or_default();
+        match kind {
+            "tool" => {
+                if version != WireVersion::V2 {
+                    return Err("该协议版本不提供按工具取消，请停止整个轮次".into());
+                }
+                let call = self.resolve_tool(target, scope)?;
+                if !call.capabilities.iter().any(|name| name == "cancel") {
+                    return Err("该工具调用没有声明可以取消".into());
+                }
+                // A child's tool call is cancelled in that child's session, so a
+                // parent and a child that report the same id never interfere.
+                let session = call.subagent.clone().unwrap_or_else(|| native.clone());
+                self.request_raw("tool_call/cancel", protocol::v2::tool_cancel(&session, target), self.timeout)
+                    .map(|_| ())
+                    .map_err(|error| format!("取消该工具调用失败：{}", error.message))
+            }
+            "terminal" => {
+                if version != WireVersion::V2 {
+                    return Err("该协议版本不提供按终端取消，请停止整个轮次".into());
+                }
+                if !guard(&self.terminals).may_cancel(target) {
+                    return Err("该终端没有声明可以取消".into());
+                }
+                self.request_raw("terminal/cancel", protocol::v2::terminal_cancel(&native, target), self.timeout)
+                    .map(|_| ())
+                    .map_err(|error| format!("取消该终端失败：{}", error.message))
+            }
+            "session" => {
+                // A child session is stopped through session/cancel, which v1 and
+                // v2 both define, and only when that child published the
+                // capability itself.
+                let child = match guard(&self.timeline).items().iter().find_map(|item| match item {
+                    AcpTimelineItem::Subagent(child) if child.session_id == target => Some(child.clone()),
+                    _ => None,
+                }) {
+                    Some(child) => child,
+                    None => return Err("该子会话不在本会话中".into()),
+                };
+                if !child.capabilities.iter().any(|name| name == "cancel") {
+                    return Err("该子会话没有声明可以取消".into());
+                }
+                if matches!(*guard(&self.state), "closed" | "failed") {
+                    return Err("会话已结束".into());
+                }
+                self.write_value(&json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/cancel",
+                    "params": { "sessionId": target },
+                }))?;
+                self.notice("info", "subagent_cancelled", format!("已请求取消子会话：{}", child.summary));
+                Ok(())
+            }
+            _ => Err("未知的工作项类型".into()),
+        }
+    }
+
+    /// The one tool call `call_id` names. With a scope it must be that child's
+    /// call; without one the id must be unique across the conversation and every
+    /// child, or nothing is stopped.
+    fn resolve_tool(&self, call_id: &str, scope: Option<&str>) -> Result<AcpToolCall, String> {
+        let matches: Vec<AcpToolCall> = guard(&self.timeline)
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Tool(call) if call.call_id == call_id => Some(call.clone()),
+                _ => None,
+            })
+            .collect();
+        if let Some(scope) = scope {
+            let wanted = if scope.is_empty() { None } else { Some(scope) };
+            let mut scoped = matches.into_iter().filter(|call| call.subagent.as_deref() == wanted);
+            let first = scoped.next().ok_or("该工具调用不属于指定的会话")?;
+            if scoped.next().is_some() {
+                return Err("该工具调用在指定会话中出现多次，无法唯一确定".into());
+            }
+            return Ok(first);
+        }
+        match matches.len() {
+            0 => Err("该工具调用不在本会话中".into()),
+            1 => Ok(matches.into_iter().next().unwrap()),
+            // A parent and a child may report the same toolCallId: stopping
+            // "the" call would be a guess, so nothing is stopped.
+            _ => Err("同一 toolCallId 同时出现在多个会话中，请从所属子会话取消".into()),
+        }
+    }
 }
 
-/// Give up on a session that never became usable: drop it from the registry,
-/// close its streams and terminate the agent. The failure stays on the snapshot
-/// the caller already received through its events, but nothing stays reachable
-/// by id, so a retry starts from a clean state instead of colliding with a
-/// half-started session.
-fn abandon(session: &Arc<Session>) {
-    crate::session_baseline::forget(&session.id);
-    sessions().remove(&session.id);
-    session.exited(None);
+/// A JSON-RPC id as a number. The wire allows a number or a string, and an agent
+/// may echo one form for the other, so both are read the same way.
+pub(crate) fn normalize_request_id(value: &Value) -> Option<u64> {
+    match value {
+        Value::Number(number) => number.as_u64().or_else(|| number.as_i64().and_then(|value| u64::try_from(value).ok())),
+        Value::String(text) => text.trim().parse::<u64>().ok(),
+        _ => None,
+    }
 }
 
-fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
+/// Whether two request ids name the same request. A number and the same digits
+/// as a string are one id; anything else is compared exactly.
+pub(crate) fn same_request_id(left: &Value, right: &Value) -> bool {
+    match (normalize_request_id(left), normalize_request_id(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+/// Ask the agent to withdraw one of the requests this client sent (the history
+/// list, a long read). The id is the one the agent received; the caller waiting
+/// on it is unblocked with a cancellation.
+pub fn cancel_request(id: &str, request_id: &Value) -> Result<(), String> {
+    lookup(id)?.cancel_outgoing(request_id)
+}
+
+/// The requests this client is still waiting on: a caller can withdraw one by
+/// its id instead of waiting for the deadline.
+pub fn outgoing_requests(id: &str) -> Result<Vec<AcpOutgoingRequest>, String> {
+    Ok(lookup(id)?.outgoing())
+}
+
+fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generation: u64) {
     let mut buffer: Vec<u8> = Vec::new();
     let mut chunk = [0u8; 8 * 1024];
     loop {
@@ -2269,7 +4494,7 @@ fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
                 buffer.extend_from_slice(&chunk[..read]);
                 while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
                     let line: Vec<u8> = buffer.drain(..=position).collect();
-                    session.handle_line(&line[..line.len().saturating_sub(1)]);
+                    session.handle_frame(generation, &line[..line.len().saturating_sub(1)]);
                 }
                 if buffer.len() > MAX_FRAME_BYTES {
                     session.fail("协议帧超过大小上限，已断开");
@@ -2282,8 +4507,14 @@ fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
             }
         }
     }
+    // A retired generation's end says nothing about the connection that
+    // replaced it.
+    if generation != session.generation.current() {
+        return;
+    }
     if *guard(&session.state) != "failed" {
-        session.exited(None);
+        // The agent's own connection ended: nobody asked it to.
+        session.exited(None, "exited");
     }
 }
 
@@ -2314,6 +4545,7 @@ fn read_diagnostics(session: Arc<Session>, mut reader: Box<dyn Read + Send>) {
 /// the plan's, the selected account's and the stored connection key. The
 /// caller's own environment is never copied wholesale, and a removed name is
 /// never set again.
+#[derive(Clone, Default)]
 pub(crate) struct ChildEnvironment {
     pub set: Vec<(String, String)>,
     pub remove: Vec<String>,
@@ -2348,6 +4580,15 @@ pub(crate) fn child_environment(spec: &AcpStart) -> ChildEnvironment {
 /// guard is returned with the streams because dropping it revokes the session:
 /// the conversation keeps it for as long as the agent runs, exactly like the
 /// terminal launch, and a prompt body still only carries a reference.
+/// One stdio connection attempt: the child process, its broker session and the
+/// transport status the view reads. A local retry spawns a new child; nothing
+/// of the previous one survives.
+fn spawn_connected(spec: &AcpStart, generation: u64) -> Result<Connected, String> {
+    let (io, secret_session) = spawn_io(spec)?;
+    let remote = remote_project(spec.project_id.as_deref());
+    Ok(Connected { io, secret_session, transport: SessionTransport::for_local(remote, generation) })
+}
+
 fn spawn_io(spec: &AcpStart) -> Result<(AcpIo, Option<crate::secrets::session::LocalSession>), String> {
     let program = &spec.command.program;
     let remote = remote_project(spec.project_id.as_deref());
@@ -2474,6 +4715,26 @@ mod client_tests;
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_session_ops.rs"]
 mod session_ops_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_protocol.rs"]
+mod protocol_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_v2_events.rs"]
+mod v2_event_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_interaction.rs"]
+mod interaction_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_transport.rs"]
+mod transport_tests;
+
+#[cfg(test)]
+#[path = "../../../tests/launch/acp_services.rs"]
+mod services_tests;
 
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_live.rs"]

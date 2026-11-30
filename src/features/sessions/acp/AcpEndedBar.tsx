@@ -46,13 +46,17 @@ export function AcpEndedBar({
   const [error, setError] = useState('');
 
   const failed = snapshot.state === 'failed';
-  const disconnected = !failed && snapshot.lastTurnReason === 'disconnected';
+  // Why the conversation ended, not how the last turn did: 'exited' and 'failed' ended
+  // it on their own, while a close is what the person asked for. lastTurnReason is the
+  // older signal a snapshot recorded before the host published an endReason.
+  const unexpectedEnd = snapshot.endReason === 'exited' || snapshot.endReason === 'failed';
+  const disconnected = !failed && (unexpectedEnd || snapshot.lastTurnReason === 'disconnected');
   const failureReason = failed ? latestFailureDetail(snapshot) : '';
   const title = t(failed ? 'sessions.acpFailedTitle' : 'sessions.acpEndedTitle');
   const detail = failureReason
     ? visibleControls(failureReason)
-    : snapshot.lastTurnReason === 'disconnected'
-      ? t('sessions.acpTurnDisconnected')
+    : disconnected
+      ? t('sessions.acpEndedDisconnected')
       : t('sessions.acpEndedHint');
   const disabled = busy || !!action;
 

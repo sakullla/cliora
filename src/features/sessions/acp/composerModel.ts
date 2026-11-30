@@ -189,6 +189,291 @@ export function settingLabel(setting: AcpSetting, value: string | boolean): stri
   return setting.options.find((option) => option.value === value)?.name ?? String(value);
 }
 
+/* ---------- Selector listbox (R19) ---------- */
+
+/** One character-level match of a filter inside a label, for the highlight. */
+export type MatchRun = { text: string; hit: boolean };
+
+/**
+ * Fuzzy match of a filter inside a label: every filter character must appear in
+ * order. A hit that starts a word (after `/`, `.`, `-`, `_` or a blank), a run of
+ * adjacent hits and a hit at the end of the label (the model or version) score
+ * higher, so `4.5` and `opus` both find the model they name. Null when the filter's
+ * characters are not all there, or when the filter is empty (callers treat that as
+ * "everything matches").
+ */
+export function fuzzyMatch(text: string, filter: string): { score: number; runs: MatchRun[] } | null {
+  const needle = filter.trim().toLowerCase();
+  if (!needle) return { score: 0, runs: [{ text, hit: false }] };
+  const lower = text.toLowerCase();
+  const hits = new Array<boolean>(text.length).fill(false);
+  let at = -1;
+  let score = 0;
+  let previous = -2;
+  for (const char of needle) {
+    if (/\s/.test(char)) continue;
+    const found = lower.indexOf(char, at + 1);
+    if (found < 0) return null;
+    hits[found] = true;
+    const boundary = found === 0 || /[/.\-_\s]/.test(lower[found - 1] ?? '');
+    score += boundary ? 4 : 1;
+    if (found === previous + 1) score += 2;
+    if (found === lower.length - 1) score += 2;
+    score -= Math.min(found - at - 1, 24) * 0.05;
+    previous = found;
+    at = found;
+  }
+  return { score, runs: runsOf(text, hits) };
+}
+
+function runsOf(text: string, hits: readonly boolean[]): MatchRun[] {
+  const runs: MatchRun[] = [];
+  for (let index = 0; index < text.length; index += 1) {
+    const last = runs[runs.length - 1];
+    if (last && last.hit === hits[index]) last.text += text[index];
+    else runs.push({ text: text[index], hit: hits[index] });
+  }
+  return runs;
+}
+
+/** The shortest unique tail of each name, in the order given: what a selector must
+ *  keep when its width only fits a part, so Opus 4.5 and Opus 5.5 stay distinguishable
+ *  instead of both reading as a truncated common prefix. At least the last two words are
+ *  kept, so a bare version ("4.5") or a bare "One" never stands alone. */
+export function distinguishingLabels(names: readonly string[]): string[] {
+  // One name needs no tail: there is nothing to tell it apart from.
+  if (names.length < 2) return names.map((name) => name.trim());
+  const tokens = names.map((name) => name.trim().split(/\s+/).filter(Boolean));
+  return names.map((name, index) => {
+    const own = tokens[index];
+    if (!own.length) return name;
+    let length = Math.min(2, own.length);
+    for (; length < own.length; length += 1) {
+      const tail = own.slice(own.length - length).join(' ').toLowerCase();
+      const unique = tokens.every((other, otherIndex) => otherIndex === index || other.slice(other.length - length).join(' ').toLowerCase() !== tail);
+      if (unique) break;
+    }
+    return own.slice(own.length - length).join(' ');
+  });
+}
+
+export type SettingRow = {
+  /** An option, or a group heading (never selectable). */
+  kind: 'option' | 'group';
+  /** The option value, or the group's own key. */
+  value: string;
+  label: string;
+  description: string | null;
+  group: string | null;
+  current: boolean;
+  runs: MatchRun[];
+};
+
+/**
+ * The rows of one selector's open list: option rows in declared order, with a group
+ * heading whenever the group changes, kept to those matching the typed filter. An
+ * option's description is searched too, and an ungrouped option gets no heading. A
+ * filter ranks the matches inside each group and keeps the groups in their declared
+ * order, so a heading is emitted once and never leaves an empty group behind.
+ */
+export function settingRows(setting: AcpSetting, value: string | boolean, filter: string): SettingRow[] {
+  const query = filter.trim();
+  const groupIndex = new Map<string, number>();
+  const matched = setting.options.flatMap((option, position) => {
+    const name = fuzzyMatch(option.name, query);
+    if (name) {
+      if (option.group && !groupIndex.has(option.group)) groupIndex.set(option.group, position);
+      return [{ option, score: name.score + 1, runs: name.runs, position }];
+    }
+    if (query && option.description && fuzzyMatch(option.description, query)) {
+      if (option.group && !groupIndex.has(option.group)) groupIndex.set(option.group, position);
+      return [{ option, score: 0, runs: [{ text: option.name, hit: false }], position }];
+    }
+    return [];
+  });
+  const ordered = query
+    ? [...matched].sort((a, b) => (a.option.group ? groupIndex.get(a.option.group)! : a.position)
+      - (b.option.group ? groupIndex.get(b.option.group)! : b.position) || b.score - a.score)
+    : matched;
+  const rows: SettingRow[] = [];
+  let group: string | null = null;
+  for (const { option, runs } of ordered) {
+    if (option.group !== group) {
+      group = option.group;
+      if (group) rows.push({ kind: 'group', value: `group:${group}`, label: group, description: null, group, current: false, runs: [{ text: group, hit: false }] });
+    }
+    rows.push({ kind: 'option', value: option.value, label: option.name, description: option.description, group: option.group, current: option.value === value, runs });
+  }
+  return rows;
+}
+
+/** The rows a keyboard may land on: headings are skipped. */
+export function selectableRows(rows: readonly SettingRow[]): number[] {
+  const indexes: number[] = [];
+  rows.forEach((row, index) => { if (row.kind === 'option') indexes.push(index); });
+  return indexes;
+}
+
+/** Where a first-letter press moves to: the next option whose name starts with it,
+ *  wrapping at the end. -1 when no option does. */
+export function typeaheadRow(rows: readonly SettingRow[], from: number, letter: string): number {
+  const needle = letter.toLowerCase();
+  if (!needle) return -1;
+  const options = selectableRows(rows);
+  if (!options.length) return -1;
+  const start = options.indexOf(from);
+  const order = start < 0 ? options : [...options.slice(start + 1), ...options.slice(0, start + 1)];
+  for (const index of order) if (rows[index].label.toLowerCase().startsWith(needle)) return index;
+  return -1;
+}
+
+/**
+ * Where an open list goes and how tall it may become: below its button when that
+ * fits, otherwise above it (near the bottom of the window it flips), and the height
+ * is limited to the room it has, so it never leaves the window and never covers more
+ * than the space between the button and the window edge.
+ */
+export function listboxPlacement(input: {
+  anchor: { top: number; bottom: number; left: number };
+  /** The list's preferred width and its full height, before limiting. */
+  popup: { width: number; height: number };
+  viewport: { width: number; height: number };
+  /** Space kept between the list and its button, and between it and the window edge. */
+  gap?: number;
+  margin?: number;
+  /** The least height a list may be squeezed to; below this it flips instead. */
+  minHeight?: number;
+}): { top: number; left: number; placement: 'below' | 'above'; maxHeight: number; width: number } {
+  const gap = input.gap ?? 4;
+  const margin = input.margin ?? 8;
+  const minHeight = input.minHeight ?? 120;
+  const viewportWidth = Math.max(0, input.viewport.width);
+  const viewportHeight = Math.max(0, input.viewport.height);
+  const width = Math.min(input.popup.width, Math.max(0, viewportWidth - margin * 2));
+  const left = Math.min(Math.max(margin, input.anchor.left), Math.max(margin, viewportWidth - width - margin));
+  const below = viewportHeight - input.anchor.bottom - gap - margin;
+  const above = input.anchor.top - gap - margin;
+  const fitsBelow = input.popup.height <= below || below >= above || above < minHeight;
+  const room = Math.max(minHeight, fitsBelow ? below : above);
+  const maxHeight = Math.min(input.popup.height, room);
+  const top = fitsBelow ? input.anchor.bottom + gap : Math.max(margin, input.anchor.top - gap - maxHeight);
+  return { top, left, placement: fitsBelow ? 'below' : 'above', maxHeight, width };
+}
+
+/** The setting's value as its button shows it: the distinguishing tail of the
+ *  declared names, so a narrow button still tells two similar models apart. */
+export function settingTriggerLabel(setting: AcpSetting, value: string | boolean): string {
+  if (setting.type === 'boolean') return String(value);
+  const index = setting.options.findIndex((option) => option.value === value);
+  if (index < 0) return String(value);
+  return distinguishingLabels(setting.options.map((option) => option.name))[index] || setting.options[index].name;
+}
+
+/* ---------- `@` file references (R20) ---------- */
+
+export type MentionKind = 'file' | 'directory';
+
+/** One row of the `@` list: a file to reference, or a directory to open. */
+export type MentionOption = {
+  path: string;
+  kind: MentionKind;
+  /** The label's runs, with the typed characters marked. */
+  runs: MatchRun[];
+  /** How the list scores it; higher first. */
+  score: number;
+  /** Chosen earlier in this session, so it comes before equally good names. */
+  recent: boolean;
+};
+
+/**
+ * The `@` list for what is typed: files the host returned that match, and the
+ * directories the matched files sit in, so a repository can be browsed a segment at a
+ * time. A directory row is offered only when the listed files really live under it and
+ * its own name matches what was typed — never guessed — and choosing it narrows the
+ * query instead of attaching it. Without a filter only the top level is listed, so a
+ * tree is walked one segment at a time; with a filter every path is searched, nested
+ * files included, and the files chosen earlier in this session come first.
+ */
+export function mentionOptions(files: readonly string[], query: string, recent: readonly string[] = []): MentionOption[] {
+  const trimmed = query.trim();
+  const slash = trimmed.lastIndexOf('/');
+  const dirQuery = slash >= 0 ? trimmed.slice(0, slash + 1) : '';
+  const baseQuery = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  const recentSet = new Set(recent);
+  const directories = new Map<string, { score: number; runs: MatchRun[] }>();
+  const entries: MentionOption[] = [];
+  for (const path of files) {
+    if (dirQuery && !path.startsWith(dirQuery)) continue;
+    const rest = path.slice(dirQuery.length);
+    if (!rest) continue;
+    const match = fuzzyMatch(rest, baseQuery);
+    if (!match) continue;
+    const cut = rest.indexOf('/');
+    // The label is the whole path, so the narrowed prefix stays readable ahead of the
+    // highlighted runs.
+    const runs = dirQuery ? [{ text: dirQuery, hit: false }, ...match.runs] : match.runs;
+    if (cut >= 0) {
+      // The folder the path opens with, when that name also matches what was typed.
+      const segment = rest.slice(0, cut);
+      const named = fuzzyMatch(segment, baseQuery);
+      if (named) {
+        const directory = `${dirQuery}${segment}/`;
+        const kept = directories.get(directory);
+        // The label is the path the row stands for, trailing slash included, so the row
+        // reads "src/" (a folder to open) and not "src" (a file to attach).
+        const runs: MatchRun[] = [
+          ...(dirQuery ? [{ text: dirQuery, hit: false }] : []),
+          ...named.runs,
+          { text: '/', hit: false },
+        ];
+        if (!kept || named.score > kept.score) directories.set(directory, { score: named.score, runs });
+      }
+    }
+    // Under no filter, a folder is listed once as itself (above) and the browsing goes on
+    // inside it: listing every nested file would flood the list before the reader typed.
+    if (cut >= 0 && !baseQuery) continue;
+    entries.push({ path, kind: 'file', runs, score: match.score, recent: recentSet.has(path) });
+  }
+  const rows: MentionOption[] = [...directories.entries()]
+    .map(([directory, match]) => ({ path: directory, kind: 'directory' as const, runs: match.runs, score: match.score, recent: recentSet.has(directory) }))
+    .sort((a, b) => Number(b.recent) - Number(a.recent) || b.score - a.score || a.path.localeCompare(b.path));
+  const ranked = [...entries].sort((a, b) => Number(b.recent) - Number(a.recent) || b.score - a.score || a.path.localeCompare(b.path));
+  return [...rows, ...ranked].slice(0, 200);
+}
+
+/** The `@path` references a draft currently holds, in order, with the text span each
+ *  one covers: the composer shows them as removable chips. */
+export function draftReferences(draft: string): Array<{ path: string; start: number; end: number }> {
+  const found: Array<{ path: string; start: number; end: number }> = [];
+  const pattern = /(^|[\s])@(?:"([^"\n]+)"|([^\s"@]+))/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(draft)) !== null) {
+    const raw = match[2] ?? match[3] ?? '';
+    if (!raw) continue;
+    const start = match.index + match[1].length;
+    found.push({ path: raw, start, end: match.index + match[0].length });
+  }
+  return found;
+}
+
+/** The draft without one reference: the chip's own removal action. */
+export function removeReference(draft: string, reference: { start: number; end: number }): { text: string; caret: number } {
+  const before = draft.slice(0, reference.start).replace(/\s+$/, '');
+  const after = draft.slice(reference.end).replace(/^\s+/, '');
+  const join = before && after ? ' ' : '';
+  const text = `${before}${join}${after}`;
+  return { text, caret: before.length + join.length };
+}
+
+/** Why `@` cannot list files on this target, said instead of an empty local list. */
+export function filesUnavailableKey(reason: 'sshTargetChannelUnverified' | 'endpointTransportNoTargetAccess' | null | undefined): string {
+  switch (reason) {
+    case 'sshTargetChannelUnverified': return 'sessions.acpFilesTargetUnverified';
+    case 'endpointTransportNoTargetAccess': return 'sessions.acpFilesTargetEndpoint';
+    default: return 'sessions.acpFilesTargetLocal';
+  }
+}
+
 /* ---------- Elicitation forms ---------- */
 
 export type FormValue = string | boolean | string[];

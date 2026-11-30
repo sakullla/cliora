@@ -289,11 +289,28 @@ export function sendAcpEntryNext(sessionId: string, entryId: string) {
   });
 }
 
-/** Takes an entry out of the queue (to edit, delete or send it). */
+/** Moves an entry out of the queue (to edit, delete or send it). */
 export function takeAcpEntry(sessionId: string, entryId: string): QueuedPrompt | null {
   const entry = readAcpQueue(sessionId).items.find((item) => item.id === entryId) ?? null;
   if (entry) update(sessionId, (current) => ({ ...current, items: current.items.filter((item) => item.id !== entryId) }));
   return entry;
+}
+
+/**
+ * Moves one waiting prompt earlier (-1) or later (+1), so the person sets the order
+ * the queue sends in; the ends of the list stay where they are. The "send now" mark
+ * stays on the head it belongs to, whichever way the entries move.
+ */
+export function moveAcpEntry(sessionId: string, entryId: string, delta: -1 | 1) {
+  update(sessionId, (current) => {
+    const index = current.items.findIndex((item) => item.id === entryId);
+    const target = index + delta;
+    if (index < 0 || target < 0 || target >= current.items.length) return current;
+    const items = [...current.items];
+    const [entry] = items.splice(index, 1);
+    items.splice(target, 0, entry);
+    return { ...current, items };
+  });
 }
 
 /** Puts a prompt whose send failed back at the front, paused with the reason. */

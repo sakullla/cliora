@@ -3789,7 +3789,7 @@ test('a new worktree shows its base and is created without blocking other sessio
   await expect(dialog.locator('code').filter({ hasText: 'c0ffee1' })).toBeVisible();
   // Base, branch and the setup command are the folded advanced options; the summary above keeps
   // the base readable while they are closed.
-  await dialog.getByRole('button', { name: '高级选项' }).click();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   // Base and branch are values edited in place; the default creation needs neither.
   await expect(dialog.getByLabel('基点 ref')).toHaveCount(0);
   await dialog.getByRole('button', { name: '更改基点' }).click();
@@ -3983,7 +3983,7 @@ test('the dialog shows the branch it will create and edits it in place', async (
   await expect(dialog.getByLabel('分支名', { exact: true })).toHaveCount(0);
   await expect(dialog.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
   // Base, branch and setup command are the advanced values; they appear when those options open.
-  await dialog.getByRole('button', { name: '高级选项' }).click();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const branch = dialog.locator('code[data-source]');
   await expect(branch).toBeVisible();
   await expect(branch).toHaveText('shop');
@@ -4968,7 +4968,7 @@ test('the new-session dialog leads with the task and keeps folded drafts', async
   await task.fill('feat: 结算流程');
   await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
-  const advanced = dialog.getByRole('button', { name: '高级选项' });
+  const advanced = dialog.getByRole('button', { name: /^高级设置/ });
   // Launching in the folder itself has nothing to fold, so no empty toggle is offered.
   await expect(advanced).toHaveCount(0);
   // The launch place and its base stay readable while the details are folded.

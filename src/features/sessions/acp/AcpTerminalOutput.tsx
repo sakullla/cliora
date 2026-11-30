@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpTerminal } from '../../../types/acp';
@@ -6,26 +6,6 @@ import { AcpCopyButton } from './AcpCopyButton';
 import { splitMatchRuns } from './acpSearch';
 import { terminalText, visibleControls } from './acpView';
 import styles from './acp.module.css';
-
-/** How often streamed output repaints. */
-const REPAINT_MS = 100;
-
-/** `value`, updated at most once per `interval`; the last value always lands. */
-function useThrottled<T>(value: T, interval: number): T {
-  const [shown, setShown] = useState(value);
-  const last = useRef(0);
-  useEffect(() => {
-    const wait = last.current + interval - Date.now();
-    if (wait <= 0) {
-      last.current = Date.now();
-      setShown(value);
-      return;
-    }
-    const timer = window.setTimeout(() => { last.current = Date.now(); setShown(value); }, wait);
-    return () => window.clearTimeout(timer);
-  }, [value, interval]);
-  return shown;
-}
 
 function renderRuns(text: string, query: string, caseSensitive: boolean) {
   if (!query.trim()) return text;
@@ -44,7 +24,7 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
  * (`active`: the tool call is pending or in progress), or that the host dropped
  * the record past its retention bound (`omitted`) — never "no output" then.
  */
-export function AcpTerminalOutput({ terminalId, terminal, live, active = false, omitted = false, onKill, searchQuery = '', searchCase = false }: {
+export function AcpTerminalOutput({ terminalId, terminal, live, active = false, omitted = false, onKill, onCancel, searchQuery = '', searchCase = false }: {
   terminalId: string;
   terminal: AcpTerminal | null;
   live: boolean;
@@ -53,14 +33,18 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   /** The host dropped this terminal's record; its output was omitted, not empty. */
   omitted?: boolean;
   onKill: (terminalId: string) => Promise<void>;
+  /** Stops this terminal through the agent; present only where it published `cancel`. */
+  onCancel?: (terminalId: string) => Promise<void>;
   searchQuery?: string;
   searchCase?: boolean;
 }) {
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const output = useThrottled(terminal?.output ?? '', REPAINT_MS);
-  const text = terminalText(output);
+  // Every arriving line is drawn in the frame it arrives (R24): the text is read once per
+  // output value, so a growing command costs a string read and a text update, not a rescan.
+  const output = terminal?.output ?? '';
+  const text = useMemo(() => terminalText(output), [output]);
   const outputRef = useRef<HTMLPreElement | null>(null);
   const followRef = useRef(true);
   useLayoutEffect(() => {
@@ -96,6 +80,15 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
           .catch((value) => setError(String((value as { message?: string })?.message ?? value)))
           .finally(() => setBusy(false));
       }}><Icon name="square" size={11} />{t('sessions.acpTerminalKill')}</button>}
+      {/* An agent-owned terminal can only be stopped when the object itself published
+          `cancel`; a withdrawal removes the button with the next snapshot. */}
+      {running && live && terminal.agentOwned && terminal.cancel && onCancel && <button type="button" className={styles.action} data-variant="danger" data-work-cancel="terminal" disabled={busy} onClick={() => {
+        setBusy(true);
+        setError('');
+        void onCancel(terminalId)
+          .catch((value) => setError(String((value as { message?: string })?.message ?? value)))
+          .finally(() => setBusy(false));
+      }}><Icon name="square" size={11} />{t('sessions.acpCancelItem')}</button>}
     </div>
     {terminal.truncated && <p className={styles.truncatedNote}>{t('sessions.acpTerminalTruncated')}</p>}
     <pre ref={outputRef} className={styles.terminalOutput} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {

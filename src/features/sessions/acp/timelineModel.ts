@@ -297,8 +297,19 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     const last = lastTool >= 0 ? timeline[lastTool] : null;
     const interrupted = ended && (reason === 'cancelled' || reason === 'disconnected' || (last?.kind === 'tool' && toolActive(last)));
 
+    // Thoughts right after the last tool call (before any reply text) are still the
+    // work: they join the process instead of standing apart under it, so the process
+    // does not change shape when the reply starts or the turn ends.
+    let processEnd = lastTool;
+    if (lastTool >= 0) {
+      for (let index = lastTool + 1; index < end; index += 1) {
+        const item = timeline[index];
+        if (!member(item) || item.kind !== 'message' || item.role !== 'thought') break;
+        processEnd = index;
+      }
+    }
     let lastProcessed: ProcessItem | null = null;
-    for (let index = start + 1; index <= lastTool; index += 1) {
+    for (let index = start + 1; index <= processEnd; index += 1) {
       const item = timeline[index];
       if (!member(item)) continue;
       const processable = (item.kind === 'message' && (item.role === 'agent' || item.role === 'thought'))

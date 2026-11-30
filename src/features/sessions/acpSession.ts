@@ -99,11 +99,23 @@ function upsertItem(timeline: AcpTimelineItem[], item: AcpTimelineItem, draft: D
   return position < 0 ? append(timeline, item, draft) : replaceAt(timeline, position, item, draft);
 }
 
-type ChunkUpdate = Extract<AcpUpdate, { kind: 'chunk' }>;
+type ChunkEvent = AcpEvent & { kind: 'chunk' };
+
+/** The message each snapshot last received a chunk for. A view throttles exactly the
+ *  reply that is still arriving, even when a tool call of another turn has already been
+ *  placed below it: what streams is decided by the events, never guessed from the row
+ *  position. Only a hint for how often the body repaints, so a snapshot that replaces
+ *  the conversation simply has none.*/
+const streamingIn = new WeakMap<AcpSessionSnapshot, string>();
+
+/** The message a snapshot was last streaming into, or null. */
+export function streamingMessageId(snapshot: AcpSessionSnapshot): string | null {
+  return streamingIn.get(snapshot) ?? null;
+}
 
 /** Append a chunk to exactly one message. A message id the view does not hold yet
  *  starts a new message at the end, exactly where the host placed it. */
-function appendChunk(timeline: AcpTimelineItem[], chunk: ChunkUpdate, draft: Draft | null): AcpTimelineItem[] {
+function appendChunk(timeline: AcpTimelineItem[], chunk: ChunkEvent, draft: Draft | null): AcpTimelineItem[] {
   const position = locate(timeline, chunk.messageId);
   if (position < 0) {
     return append(timeline, {
@@ -173,68 +185,152 @@ function applyEvent(current: AcpConversation | undefined, event: AcpEvent, draft
     return { snapshot };
   }
   if (!current) return null;
-  const snapshot = current.snapshot;
-  if (event.seq <= snapshot.seq) return current;
+  const previous = current.snapshot;
+  if (event.seq <= previous.seq) return current;
+  const next = update(previous, event, draft);
+  if (next === previous) return current;
+  // Whatever this event was, the message the batch is streaming into keeps streaming: a
+  // tool call arriving after a chunk in the same frame does not end the reply's stream.
+  const streaming = streamingIn.get(previous);
+  if (streaming && !streamingIn.has(next)) streamingIn.set(next, streaming);
+  return { snapshot: next };
+}
+
+/** One event applied to a snapshot; the same snapshot when it carries nothing this view
+ *  can place. */
+function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | null): AcpSessionSnapshot {
   const base = { ...snapshot, seq: event.seq };
   switch (event.kind) {
     case 'chunk': {
-      if (typeof event.messageId !== 'string' || typeof event.text !== 'string') return current;
+      if (typeof event.messageId !== 'string' || typeof event.text !== 'string') return snapshot;
       const role = event.role ?? 'agent';
-      return { snapshot: { ...base, timeline: appendChunk(snapshot.timeline, { ...event, role }, draft) } };
+      const next = { ...base, timeline: appendChunk(snapshot.timeline, { ...event, role }, draft) };
+      streamingIn.set(next, event.messageId);
+      return next;
     }
     case 'tool': {
-      if (!event.call || typeof event.call.id !== 'string') return current;
-      return { snapshot: { ...base, timeline: upsertItem(snapshot.timeline, { kind: 'tool', ...event.call }, draft) } };
+      if (!event.call || typeof event.call.id !== 'string') return snapshot;
+      return { ...base, timeline: upsertItem(snapshot.timeline, { kind: 'tool', ...event.call }, draft) };
     }
     case 'item': {
-      if (!validItem(event.item)) return current;
-      return { snapshot: { ...base, timeline: upsertItem(snapshot.timeline, event.item, draft) } };
+      if (!validItem(event.item)) return snapshot;
+      return { ...base, timeline: upsertItem(snapshot.timeline, event.item, draft) };
     }
     case 'plan': {
-      if (!Array.isArray(event.entries)) return current;
-      return { snapshot: { ...base, plan: event.entries } };
+      if (!Array.isArray(event.entries)) return snapshot;
+      return { ...base, plan: event.entries };
     }
     case 'commands': {
-      if (!Array.isArray(event.commands)) return current;
-      return { snapshot: { ...base, commands: event.commands } };
+      if (!Array.isArray(event.commands)) return snapshot;
+      return { ...base, commands: event.commands };
     }
     case 'config': {
-      if (!event.config || !Array.isArray(event.config.options)) return current;
-      return { snapshot: { ...base, config: event.config } };
+      if (!event.config || !Array.isArray(event.config.options)) return snapshot;
+      return { ...base, config: event.config };
     }
     case 'info': {
-      if (!event.info) return current;
-      return { snapshot: { ...base, info: event.info } };
+      if (!event.info) return snapshot;
+      return { ...base, info: event.info };
     }
     case 'pending': {
-      if (!Array.isArray(event.pending)) return current;
+      if (!Array.isArray(event.pending)) return snapshot;
       // A withdrawn request is no longer answerable; the turn state stays whatever
       // the host last reported, so a stop still reads as stopping until it answers.
-      return { snapshot: { ...base, pending: event.pending } };
+      return { ...base, pending: event.pending };
     }
     case 'terminal': {
-      if (!event.terminal || typeof event.terminal.terminalId !== 'string') return current;
-      return { snapshot: { ...base, terminals: upsertTerminal(snapshot.terminals ?? [], event.terminal) } };
+      if (!event.terminal || typeof event.terminal.terminalId !== 'string') return snapshot;
+      return { ...base, terminals: upsertTerminal(snapshot.terminals ?? [], event.terminal) };
     }
     case 'terminalOutput': {
-      if (typeof event.terminalId !== 'string') return current;
+      if (typeof event.terminalId !== 'string') return snapshot;
       // Output for a terminal the view never saw cannot be placed; the next snapshot
       // carries it whole.
       const terminals = applyTerminalOutput(snapshot.terminals ?? [], event);
-      return terminals ? { snapshot: { ...base, terminals } } : { snapshot: base };
+      return terminals ? { ...base, terminals } : base;
+    }
+    case 'media': {
+      if (!event.record || typeof event.record.id !== 'string') return snapshot;
+      // One record replaces its own entry; a new one is appended. Its bytes are read
+      // by id when a preview asks, never carried here.
+      const media = snapshot.media ?? [];
+      const index = media.findIndex((entry) => entry.id === event.record.id);
+      const next = index < 0 ? [...media, event.record] : media.map((entry, at) => (at === index ? event.record : entry));
+      return { ...base, media: next };
     }
     default:
-      return current;
+      return snapshot;
   }
+}
+
+/** Whether a terminal output update changes only the text, so consecutive ones for one
+ *  terminal compose into a single append. A dropped prefix, a truncation flag, an exit
+ *  status or a release each change what applying the update means, so they end the run. */
+function plainOutput(event: AcpEvent | null | undefined): event is AcpEvent & TerminalOutputUpdate {
+  return !!event && event.kind === 'terminalOutput'
+    && typeof event.terminalId === 'string' && typeof event.text === 'string'
+    && !event.dropped && !event.truncated && !event.released && event.exitStatus == null;
 }
 
 /** Fold an ordered batch; used when several events arrived before one render. The
  *  result equals folding them one by one, but the timeline is copied once per batch
- *  instead of once per event. */
+ *  instead of once per event, and a run of chunks into one message or of output into one
+ *  terminal is joined and applied once (R24). An event the sequence guard would drop never
+ *  joins a run that is applied, so a late duplicate cannot be smuggled back in. */
 export function applyAcpEvents(current: AcpConversation | undefined, events: AcpEvent[]): AcpConversation | null {
   const draft: Draft = new WeakSet();
   let next = current ?? null;
-  for (const event of events) next = applyEvent(next ?? undefined, event, draft) ?? next;
+  /** A run of chunks into one message, waiting to be applied as one append. The texts are
+   *  kept apart and joined once: a burst of chunks into the same reply joins thousands of
+   *  pieces, and appending to one growing string would copy each of them again. */
+  let head: { event: ChunkEvent; parts: string[]; accepted: boolean } | null = null;
+  /** A run of output into one terminal, joined the same way: a host that stopped reporting
+   *  and then delivers its backlog sends thousands of updates for one command, and each of
+   *  them would copy the whole output the terminal already holds. */
+  let output: { event: AcpEvent & TerminalOutputUpdate; parts: string[]; accepted: boolean } | null = null;
+  const flush = () => {
+    const run = head;
+    const parts = run?.parts;
+    head = null;
+    if (run && parts) next = applyEvent(next ?? undefined, parts.length > 1 ? { ...run.event, text: parts.join('') } : run.event, draft) ?? next;
+    const stream = output;
+    const texts = stream?.parts;
+    output = null;
+    if (stream && texts) next = applyEvent(next ?? undefined, texts.length > 1 ? { ...stream.event, text: texts.join('') } : stream.event, draft) ?? next;
+  };
+  for (const event of events) {
+    if (plainOutput(event)) {
+      if (output && output.accepted && event.seq > output.event.seq
+        && output.event.sessionId === event.sessionId && output.event.terminalId === event.terminalId) {
+        output.parts.push(event.text);
+        output.event = { ...output.event, seq: event.seq };
+        continue;
+      }
+      flush();
+      output = { event, parts: [event.text], accepted: !!next && event.seq > next.snapshot.seq };
+      continue;
+    }
+    if (!event || event.kind !== 'chunk') {
+      flush();
+      next = applyEvent(next ?? undefined, event, draft) ?? next;
+      continue;
+    }
+    const role = event.role ?? 'agent';
+    if (head && head.accepted && event.seq > head.event.seq && head.event.sessionId === event.sessionId
+      && head.event.messageId === event.messageId && head.event.role === role
+      && head.event.turnId === event.turnId && head.event.subagent === event.subagent) {
+      head.parts.push(event.text);
+      head.event = { ...head.event, seq: event.seq, truncated: !!head.event.truncated || !!event.truncated };
+      continue;
+    }
+    flush();
+    head = {
+      event: { ...event, role },
+      parts: [event.text],
+      accepted: !!next && typeof event.messageId === 'string' && typeof event.text === 'string' && event.seq > next.snapshot.seq,
+    };
+  }
+  flush();
   return next;
 }
 

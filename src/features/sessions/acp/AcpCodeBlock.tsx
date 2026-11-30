@@ -55,11 +55,13 @@ export const AcpCodeBlock = memo(function AcpCodeBlock({
     return () => { live = false; };
   }, [sessionId, code, language]);
   const current = cached ?? (runs && runs.code === code && runs.language === language ? runs.runs : null);
+  const lineCount = code ? code.split('\n').length : 0;
   const wrapLabel = t('sessions.acpCodeWrap');
   const wrapTitle = wrap ? t('sessions.acpCodeNoWrap') : wrapLabel;
   return <div className={styles.codeBlock} data-acp-code="" data-language={language ?? undefined} data-wrap={wrap || undefined}>
     <div className={styles.codeHead}>
       <span className={styles.codeLanguage}>{language || t('sessions.acpCodePlain')}</span>
+      {lineCount > 1 && <span className={styles.codeLines}>{t('sessions.acpCodeLines', { count: lineCount })}</span>}
       <span className={styles.codeActions}>
         <button
           type="button"

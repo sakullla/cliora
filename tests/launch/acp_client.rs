@@ -75,6 +75,121 @@ fn initialize_declares_the_file_and_terminal_capabilities() {
     worker.join().unwrap();
 }
 
+/// A target-bound row whose fixed scripts the fixture runs on this machine: the
+/// production channel-open path is exercised without an SSH server.
+fn ssh_target(id: &str) -> crate::remote::RemoteTarget {
+    crate::remote::RemoteTarget {
+        id: id.into(),
+        name: format!("fixture-{id}"),
+        host: format!("fixture-{id}.invalid"),
+        port: 22,
+        user: "fixture".into(),
+        auth_method: "key".into(),
+        identity_file: None,
+        ssh_config: None,
+        default_path: None,
+        enabled: true,
+        created_at: 1,
+        updated_at: 1,
+    }
+}
+
+#[test]
+fn a_verified_ssh_channel_serves_the_file_and_terminal_requests_it_published() {
+    let fixture = ssh_target("published-services");
+    crate::remote::with_fixture_target(&fixture, |home| {
+        let root = Path::new(home).join("project");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("notes.txt"), "远端内容\n").unwrap();
+        // The same name on this machine, in another directory: a different file
+        // that must never be read for the target.
+        let decoy_dir = temp_dir();
+        let decoy = decoy_dir.path().join("notes.txt");
+        std::fs::write(&decoy, "本机内容\n").unwrap();
+        let (io, mut agent) = pair();
+
+        let (done_tx, done_rx) = channel();
+        let home = home.to_owned();
+        let worker = std::thread::spawn(move || {
+            let initialize = agent.handshake(false);
+            // What initialize declares and what the request gate serves agree.
+            assert_eq!(initialize["params"]["clientCapabilities"]["fs"]["readTextFile"], true);
+            assert_eq!(initialize["params"]["clientCapabilities"]["terminal"], true);
+            // A relative path is resolved *on the target*; a local session
+            // refuses one, so this answer can only come from the target.
+            let read = call(&mut agent, 20, "fs/read_text_file", json!({ "sessionId": "session-1", "path": "notes.txt" }));
+            assert_eq!(read["result"]["content"], "远端内容\n", "{read}");
+            let write = call(&mut agent, 21, "fs/write_text_file", json!({ "sessionId": "session-1", "path": "notes.txt", "content": "目标写入" }));
+            assert_eq!(write["result"], json!({}), "{write}");
+            // A terminal runs through the target's own wrapper: its HOME is the
+            // target's, not this machine's.
+            let created = call(&mut agent, 22, "terminal/create", json!({
+                "sessionId": "session-1",
+                "command": "sh",
+                "args": ["-c", "printf '%s' \"$HOME\""],
+            }));
+            let terminal = created["result"]["terminalId"].as_str().expect("终端应当启动").to_owned();
+            let exit = call(&mut agent, 23, "terminal/wait_for_exit", json!({ "sessionId": "session-1", "terminalId": terminal }));
+            assert_eq!(exit["result"]["exitCode"], 0, "{exit}");
+            let output = call(&mut agent, 24, "terminal/output", json!({ "sessionId": "session-1", "terminalId": terminal }));
+            assert_eq!(output["result"]["output"], home, "命令必须在目标的封装里运行：{output}");
+            let _ = done_tx.send(());
+            agent.stay_connected();
+        });
+
+        // The same fields the launch plan produces for an SSH project.
+        let mut start = spec(&root);
+        start.project_id = Some(format!("remote:{}", fixture.id));
+        start.remote_target = Some(fixture.clone());
+        let snapshot = open(start, io).expect("通道已验证的 SSH 会话应当建立");
+        assert_eq!(snapshot.services.kind, "remote");
+        assert!(snapshot.services.fs && snapshot.services.terminal && snapshot.services.files);
+        assert_eq!(snapshot.services.reason, None);
+        done_rx.recv_timeout(Duration::from_secs(30)).expect("目标侧请求必须被应答");
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+        // The target's file changed; the same-named local file did not.
+        assert_eq!(std::fs::read_to_string(root.join("notes.txt")).unwrap(), "目标写入");
+        assert_eq!(std::fs::read_to_string(&decoy).unwrap(), "本机内容\n");
+    });
+}
+
+#[test]
+fn an_ssh_session_without_a_verified_channel_refuses_its_file_requests() {
+    // A target that cannot answer never becomes a channel: nothing is
+    // published, and the request is refused with that reason instead of being
+    // served on this machine.
+    let mut unusable = ssh_target("no-channel");
+    unusable.name = String::new();
+    let directory = temp_dir();
+    let local_file = directory.path().join("notes.txt");
+    std::fs::write(&local_file, "本机内容").unwrap();
+    let local_text = path_text(&local_file);
+    let (io, mut agent) = pair();
+    let (error_tx, error_rx) = channel();
+    let worker = std::thread::spawn(move || {
+        let initialize = agent.handshake(false);
+        // No capability is declared, so the agent is never told one exists.
+        assert!(initialize["params"]["clientCapabilities"].get("fs").is_none(), "{initialize}");
+        let read = call(&mut agent, 30, "fs/read_text_file", json!({ "sessionId": "session-1", "path": local_text }));
+        let _ = error_tx.send(read);
+        agent.stay_connected();
+    });
+    let mut start = spec(directory.path());
+    start.project_id = Some("remote:no-channel".into());
+    start.remote_target = Some(unusable);
+    let snapshot = open(start, io).expect("通道失败不应阻止会话建立");
+    assert_eq!(snapshot.services.kind, "remote");
+    assert!(!snapshot.services.fs && !snapshot.services.terminal && !snapshot.services.files);
+    assert_eq!(snapshot.services.reason, Some(super::services::REASON_SSH_UNVERIFIED));
+    let read = error_rx.recv_timeout(Duration::from_secs(30)).expect("请求必须被应答");
+    assert_eq!(read["error"]["code"], -32601, "{read}");
+    assert!(read["error"]["message"].as_str().unwrap().contains("目标侧"), "{read}");
+    assert_eq!(std::fs::read_to_string(&local_file).unwrap(), "本机内容", "本机文件不得作为目标答案");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
 #[test]
 fn inside_the_directory_reads_are_served_and_writes_are_recorded_with_a_diff() {
     let directory = temp_dir();

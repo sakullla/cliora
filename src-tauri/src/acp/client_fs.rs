@@ -28,6 +28,32 @@ fn param_path(params: &Value) -> Result<PathBuf, String> {
         .ok_or_else(|| "缺少参数 path".to_string())
 }
 
+/// The requested path exactly as the agent sent it. A target path is the
+/// target's own string: it is never parsed as a path on this machine.
+fn param_path_text(params: &Value) -> Result<String, String> {
+    params
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .map(ToOwned::to_owned)
+        .ok_or_else(|| "缺少参数 path".to_string())
+}
+
+/// The 1-based `line`/`limit` window of a whole text, as v1 defines it.
+fn window(text: &str, params: &Value) -> String {
+    let line = params.get("line").and_then(Value::as_u64);
+    let limit = params.get("limit").and_then(Value::as_u64);
+    if line.is_none() && limit.is_none() {
+        return text.to_owned();
+    }
+    let start = line.unwrap_or(1).max(1) as usize - 1;
+    text.lines()
+        .skip(start)
+        .take(limit.map_or(usize::MAX, |count| count as usize))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 impl Session {
     /// Classify a requested path and, when it is outside the session
     /// directory, obtain the user's (or YOLO's, or a grant's) consent. The path
@@ -40,8 +66,9 @@ impl Session {
         expect: Expect,
         subagent: Option<&str>,
         requested: &Path,
+        rpc_id: Option<&Value>,
     ) -> Result<(PathBuf, Option<String>), String> {
-        self.approve(expect, requested, |path| self.authorize_outside(kind, subagent, path, None))
+        self.approve(expect, requested, |path| self.authorize_outside(kind, subagent, path, None, rpc_id))
     }
 
     /// `approve_path` for the user's own action (a dropped image): YOLO or an
@@ -78,24 +105,77 @@ impl Session {
     }
 
     /// fs/read_text_file: the text, optionally from a 1-based line and for a
-    /// number of lines.
-    pub(super) fn read_text_file(&self, subagent: Option<&str>, params: &Value) -> Result<Value, String> {
-        let requested = param_path(params)?;
+    /// number of lines. On an SSH target the path is resolved and read *there*,
+    /// through the target's own script; a local `safe_fs` call is never used to
+    /// stand in for it.
+    pub(super) fn read_text_file(&self, subagent: Option<&str>, params: &Value, rpc_id: Option<&Value>) -> Result<Value, String> {
         let line = params.get("line").and_then(Value::as_u64);
         let limit = params.get("limit").and_then(Value::as_u64);
-        let (path, _) = self.approve_path(AccessKind::Read, Expect::File, subagent, &requested)?;
+        if let Some(channel) = self.channel() {
+            let requested = param_path_text(params)?;
+            let resolved = channel.resolve(&requested)?;
+            if !resolved.inside {
+                self.authorize_outside(AccessKind::Read, subagent, &resolved.path, None, rpc_id)?;
+                let again = channel.resolve(&requested)?;
+                if again.path != resolved.path {
+                    return Err("审批期间路径指向发生变化，已拒绝".into());
+                }
+            }
+            let (text, _truncated) = channel.read_text(&resolved.path)?;
+            let _ = (line, limit);
+            return Ok(json!({ "content": window(&text, params) }));
+        }
+        let requested = param_path(params)?;
+        let (path, _) = self.approve_path(AccessKind::Read, Expect::File, subagent, &requested, rpc_id)?;
         let content = safe_fs::read_text(&path, line, limit, safe_fs::MAX_READ_BYTES)?;
         Ok(json!({ "content": content }))
     }
 
-    /// fs/write_text_file: an atomic replacement, recorded with its diff.
-    pub(super) fn write_text_file(&self, subagent: Option<&str>, params: &Value) -> Result<Value, String> {
-        let requested = param_path(params)?;
+    /// fs/write_text_file: an atomic replacement, recorded with its diff. On an
+    /// SSH target the replacement happens *there* and the old content is read
+    /// from the target for the diff.
+    pub(super) fn write_text_file(&self, subagent: Option<&str>, params: &Value, rpc_id: Option<&Value>) -> Result<Value, String> {
         let content = params.get("content").and_then(Value::as_str).ok_or("缺少参数 content")?;
         if content.len() > MAX_WRITE_BYTES {
             return Err(format!("写入内容超过 {} MiB 上限", MAX_WRITE_BYTES / (1024 * 1024)));
         }
-        let (path, record) = self.approve_path(AccessKind::Write, Expect::FileOrNew, subagent, &requested)?;
+        if let Some(channel) = self.channel() {
+            let requested = param_path_text(params)?;
+            let resolved = channel.resolve(&requested)?;
+            let record = if resolved.inside {
+                self.record_inside(AccessKind::Write, subagent, &resolved.path, None)
+            } else {
+                self.authorize_outside(AccessKind::Write, subagent, &resolved.path, None, rpc_id)?;
+                let again = channel.resolve(&requested)?;
+                if again.path != resolved.path {
+                    return Err("审批期间路径指向发生变化，已拒绝".into());
+                }
+                resolved.path.clone()
+            };
+            let previous = channel.read_text(&resolved.path).ok().map(|(text, _)| text);
+            channel.write_text(&resolved.path, content)?;
+            let (old_text, old_cut) = match previous.as_deref() {
+                Some(old) => {
+                    let (text, cut) = cap(old, MAX_DIFF_CHARS);
+                    (Some(text), cut)
+                }
+                None => (None, false),
+            };
+            let (new_text, new_cut) = cap(content, MAX_DIFF_CHARS);
+            self.attach_diff(
+                &record,
+                AcpFileDiff {
+                    path: resolved.path,
+                    old_text,
+                    new_text,
+                    truncated: old_cut || new_cut,
+                    previous_omitted: previous.is_none(),
+                },
+            );
+            return Ok(json!({}));
+        }
+        let requested = param_path(params)?;
+        let (path, record) = self.approve_path(AccessKind::Write, Expect::FileOrNew, subagent, &requested, rpc_id)?;
         let outcome = safe_fs::write_text_atomic(&path, content)?;
         let display = safe_fs::display(&path);
         let record = match record {

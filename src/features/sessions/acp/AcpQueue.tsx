@@ -2,7 +2,7 @@ import { useCallback, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { AcpCopyButton } from './AcpCopyButton';
-import { acpQueueSending, queueCopyText, queuePreview, readAcpQueue, subscribeAcpQueue, takeAcpEntry, type AcpQueueState, type QueuedPrompt } from './acpQueue.ts';
+import { acpQueueSending, moveAcpEntry, queueCopyText, queuePreview, readAcpQueue, subscribeAcpQueue, takeAcpEntry, type AcpQueueState, type QueuedPrompt } from './acpQueue.ts';
 import styles from './acpComposer.module.css';
 
 /** The queue of one session, re-rendered only when that queue changes. */
@@ -25,9 +25,10 @@ const FOLD_LINES = 6;
 
 /**
  * The prompts waiting for the running turn to end, above the input card: one row each
- * with its preview and attachment count; each can go back into the input, be deleted
- * or be sent now (which stops the running turn first). A paused queue says so, with the
- * reason a send failed, and waits for "continue sending".
+ * with its preview and attachment count; each can go back into the input, be deleted,
+ * moved earlier or later, or be sent now (which stops the running turn first). The head
+ * of the list is what the queue sends next, after this turn ends, and the heading says
+ * so. A paused queue says why a send failed and waits for "continue sending".
  */
 export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
   sessionId: string;
@@ -49,15 +50,27 @@ export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
         <Icon name="play" size={12} />{t('sessions.acpQueueResume')}
       </button>
     </div>}
+    <div className={styles.queueHead}>
+      <p className={styles.queueHint} data-acp-queue-hint="">{t('sessions.acpQueueAfterTurn')}</p>
+      <span className={styles.queueCount} aria-hidden="true">{queue.items.length}</span>
+    </div>
     <ol className={styles.queueList}>
-      {queue.items.map((entry) => {
+      {queue.items.map((entry, index) => {
         const preview = queuePreview(entry.text) || t('sessions.acpQueueNoText');
+        const first = index === 0;
+        const last = index === queue.items.length - 1;
         return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-immediate={entry.immediate || undefined}>
           <Icon name={entry.immediate ? 'arrowUp' : 'clock'} size={12} className={styles.queueGlyph} />
           <span className={styles.queueText} title={entry.text}>{preview}</span>
           {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
           {entry.immediate && <span className={styles.queueMeta}>{t('sessions.acpQueueNext')}</span>}
           <span className={styles.queueActions}>
+            <button type="button" className={styles.trayRemove} data-acp-queue-up="" disabled={first} aria-label={t('sessions.acpQueueMoveUp', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => moveAcpEntry(sessionId, entry.id, -1)}>
+              <Icon name="arrowUp" size={11} />
+            </button>
+            <button type="button" className={styles.trayRemove} data-acp-queue-down="" disabled={last} aria-label={t('sessions.acpQueueMoveDown', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => moveAcpEntry(sessionId, entry.id, 1)}>
+              <Icon name="arrowDown" size={11} />
+            </button>
             <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditHint')} onClick={() => onEdit(entry)}>
               <Icon name="pencil" size={11} />
             </button>
@@ -65,7 +78,7 @@ export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
               <Icon name="trash" size={11} />
             </button>
             {!entry.immediate && <button type="button" className={styles.trayRemove} data-acp-queue-now="" aria-label={t('sessions.acpQueueSendNow', { text: preview })} title={t('sessions.acpQueueSendNowHint')} onClick={() => onSendNow(entry)}>
-              <Icon name="arrowUp" size={11} />
+              <Icon name="play" size={11} />
             </button>}
           </span>
         </li>;
@@ -99,15 +112,17 @@ export function AcpUnsentQueue({ sessionId }: { sessionId: string }) {
       {queue.items.map((entry) => {
         const folded = folds(entry.text) && !expanded.has(entry.id);
         return <li key={entry.id} className={styles.unsentItem} data-acp-unsent-item="" data-folded={folded || undefined}>
-          <p className={styles.unsentText}>{entry.text || t('sessions.acpQueueNoText')}</p>
-          <div className={styles.unsentMeta}>
-            {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
-            {folds(entry.text) && <button type="button" className={styles.button} data-variant="quiet" aria-expanded={!folded} onClick={() => setExpanded((current) => {
-              const next = new Set(current);
-              if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id);
-              return next;
-            })}>{folded ? t('sessions.acpQueueExpand') : t('sessions.acpQueueCollapse')}</button>}
-            <AcpCopyButton text={entry.text} label={t('sessions.acpQueueCopy')} />
+          <div className={styles.unsentRow}>
+            <p className={styles.unsentText}>{entry.text || t('sessions.acpQueueNoText')}</p>
+            <div className={styles.unsentMeta}>
+              {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
+              {folds(entry.text) && <button type="button" className={styles.button} data-variant="quiet" aria-expanded={!folded} onClick={() => setExpanded((current) => {
+                const next = new Set(current);
+                if (next.has(entry.id)) next.delete(entry.id); else next.add(entry.id);
+                return next;
+              })}>{folded ? t('sessions.acpQueueExpand') : t('sessions.acpQueueCollapse')}</button>}
+              <AcpCopyButton text={entry.text} label={t('sessions.acpQueueCopy')} />
+            </div>
           </div>
         </li>;
       })}

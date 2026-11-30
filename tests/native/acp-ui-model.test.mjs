@@ -18,9 +18,34 @@ import {
   searchAcpTimeline,
   splitMatchRuns,
 } from '../../src/features/sessions/acp/acpSearch.ts';
-import { acpSettings, composerPlaceholder, settingLabel } from '../../src/features/sessions/acp/composerModel.ts';
-import { formatTokens, usageLevel } from '../../src/features/sessions/acp/acpView.ts';
+import {
+  acpSettings, composerPlaceholder, distinguishingLabels, draftReferences, filesUnavailableKey, fuzzyMatch,
+  listboxPlacement, mentionOptions, removeReference, selectableRows, settingLabel, settingRows, settingTriggerLabel,
+  typeaheadRow,
+} from '../../src/features/sessions/acp/composerModel.ts';
+import { ACP_WAITED_AFTER_MS, acpRunPhase, formatTokens, usageLevel, waitedSpan } from '../../src/features/sessions/acp/acpView.ts';
 import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
+
+// 显示设置 (R16): one preference, two kinds of session. These cases fix the numbers the
+// pane reads and the reminders it may sound, without a browser or a native host.
+import {
+  ACP_NOTICE_MIN_GAP_MS,
+  ACP_READING_LINE_HEIGHT,
+  acpDisplayVars,
+  acpFontTokens,
+  acpNoticeAllowed,
+  acpNoticeChime,
+  acpNoticeEdge,
+  acpScrollFactor,
+  acpWheelOffset,
+  acpZoomAction,
+  appearanceKeys,
+} from '../../src/features/sessions/acp/acpDisplay.ts';
+import {
+  TERMINAL_FONT_SIZE_DEFAULT,
+  TERMINAL_FONT_SIZE_MAX,
+  TERMINAL_FONT_SIZE_MIN,
+} from '../../src/lib/terminalPreferences.ts';
 
 function toolItem(id, overrides = {}) {
   return {
@@ -83,6 +108,7 @@ function makeSnapshot(timeline, extra = {}) {
     },
     diagnostics: [],
     lastTurnReason: '',
+    endReason: '',
     seq: 1,
     ...extra,
   };
@@ -420,7 +446,7 @@ test('buildSegments folds startup messages only before a first prompt', () => {
   assert.deepEqual(shape(buildSegments([messageItem('t1', 'in a turn'), s1, user('u1')])), ['t1', 'startup[s1]', 'u1']);
 });
 
-test('buildSegments makes the work up to the last tool call a process and leaves the reply after it', () => {
+test('buildSegments makes the work up to the last tool call (and the thoughts right after it) a process and leaves the reply after it', () => {
   const timeline = [
     user('u1'),
     thought('th1'),
@@ -432,7 +458,7 @@ test('buildSegments makes the work up to the last tool call a process and leaves
     turnEnd('turn-1'),
   ];
   const segments = buildSegments(timeline);
-  assert.deepEqual(shape(segments), ['u1', 'process[th1,tool:x1,note,tool:r1]', 'th2', 'reply', 'turn-1-end']);
+  assert.deepEqual(shape(segments), ['u1', 'process[th1,tool:x1,note,tool:r1,th2]', 'reply', 'turn-1-end']);
   const process = segments[1];
   assert.equal(process.id, 'process:th1');
   assert.equal(process.ended, true);
@@ -440,7 +466,7 @@ test('buildSegments makes the work up to the last tool call a process and leaves
   assert.equal(process.reason, 'end_turn');
   assert.equal(process.tail, true);
   assert.equal(process.activity, null);
-  assert.deepEqual(process.summary, { steps: 3, kinds: [{ kind: 'execute', count: 1 }, { kind: 'read', count: 1 }, { kind: 'thought', count: 1 }], failed: 0, files: 0 });
+  assert.deepEqual(process.summary, { steps: 4, kinds: [{ kind: 'execute', count: 1 }, { kind: 'read', count: 1 }, { kind: 'thought', count: 2 }], failed: 0, files: 0 });
   assert.deepEqual(flatten(segments), timeline.map((item) => item.id));
 
   // A turn without any tool call has no process.
@@ -837,14 +863,14 @@ test('acpSettings falls back to modes and the legacy models without config optio
 });
 
 test('composerPlaceholder names only what the agent and the session offer', () => {
-  const labels = { base: '输入消息', command: '/ 使用命令', file: '@ 引用文件', image: '可粘贴图片', lead: '；', separator: '，' };
+  const labels = { base: '输入消息', command: '/ 使用命令', file: '@ 引用文件', image: '可粘贴图片', lead: '，', separator: '、' };
   assert.equal(composerPlaceholder({ commands: false, files: false, image: false }, labels), '输入消息');
   const plain = composerPlaceholder({ commands: false, files: true, image: false }, labels);
-  assert.equal(plain, '输入消息；@ 引用文件');
+  assert.equal(plain, '输入消息，@ 引用文件');
   assert.ok(!plain.includes('/'));
   assert.ok(!plain.includes('图片'));
-  assert.equal(composerPlaceholder({ commands: true, files: true, image: true }, labels), '输入消息；/ 使用命令，@ 引用文件，可粘贴图片');
-  assert.equal(composerPlaceholder({ commands: true, files: false, image: false }, labels), '输入消息；/ 使用命令');
+  assert.equal(composerPlaceholder({ commands: true, files: true, image: true }, labels), '输入消息，/ 使用命令、@ 引用文件、可粘贴图片');
+  assert.equal(composerPlaceholder({ commands: true, files: false, image: false }, labels), '输入消息，/ 使用命令');
 });
 
 test('formatTokens uses K/M/B in every language and usageLevel marks 80% and above', () => {
@@ -884,4 +910,354 @@ test('toolBodySnapshotEqual ignores output streaming into another call and sees 
   assert.equal(toolBodyPropsEqual(props, { ...props, snapshot: otherOutput }), true);
   assert.equal(toolBodyPropsEqual(props, { ...props, searchQuery: 'a' }), false);
   assert.equal(toolBodyPropsEqual(props, { ...props, call: { ...edit } }), false);
+});
+
+test('toolBodySnapshotEqual redraws a tool picture when its media record arrives, and only then', () => {
+  const picture = (mediaId) => toolItem('i1', { toolKind: 'other', content: [{ type: 'image', mimeType: 'image/png', mediaId }] });
+  const noMedia = { state: 'running', directory: 'C:/p', terminals: [], omittedTerminalIds: [], media: [] };
+  const record = { id: 'm1', kind: 'image', mimeType: 'image/png', size: 68, messageId: null, toolCallId: 'i1', source: 'tool', available: true, reason: null };
+  const withRecord = { ...noMedia, media: [record] };
+  const call = picture('m1');
+  // The step was already on screen; the picture appears when its record does (R25).
+  assert.equal(toolBodySnapshotEqual(call, noMedia, withRecord), false);
+  // A second snapshot carrying the same record, or a picture without a record id,
+  // changes nothing the body draws.
+  assert.equal(toolBodySnapshotEqual(call, withRecord, { ...withRecord }), true);
+  assert.equal(toolBodySnapshotEqual(picture(null), noMedia, withRecord), true);
+  const other = { ...record, id: 'm2' };
+  assert.equal(toolBodySnapshotEqual(call, withRecord, { ...noMedia, media: [other] }), false);
+  // Streaming into a terminal still leaves a picture-only body alone.
+  const run = toolItem('r1', { toolKind: 'execute', content: [{ type: 'terminal', terminalId: 'term-own' }] });
+  assert.equal(toolBodySnapshotEqual(run, withRecord, { ...withRecord, media: [] }), true);
+  // A picture that stops being available is a different record, so its reason is drawn.
+  assert.equal(toolBodySnapshotEqual(call, withRecord, { ...noMedia, media: [{ ...record, available: false, reason: 'oversize' }] }), false);
+});
+
+test('ACP font tokens keep code and meta below the body at every size the panel offers', () => {
+  for (let size = TERMINAL_FONT_SIZE_MIN; size <= TERMINAL_FONT_SIZE_MAX; size += 1) {
+    const tokens = acpFontTokens(size);
+    assert.equal(tokens.base, size);
+    assert.ok(tokens.code < tokens.base, `${size}px: code ${tokens.code} must stay below the body`);
+    assert.ok(tokens.meta < tokens.code, `${size}px: meta ${tokens.meta} must stay below code`);
+    assert.ok(tokens.meta >= 10);
+  }
+  // Out-of-range and missing values fall back instead of shrinking the hierarchy.
+  assert.deepEqual(acpFontTokens(4), { base: TERMINAL_FONT_SIZE_MIN, code: 11, meta: 10 });
+  assert.deepEqual(acpFontTokens(64), { base: TERMINAL_FONT_SIZE_MAX, code: 19, meta: 18 });
+  assert.equal(acpFontTokens(Number.NaN).base, TERMINAL_FONT_SIZE_DEFAULT);
+});
+
+test('acpDisplayVars publishes the size, the reading line height and a column scale', () => {
+  const standard = acpDisplayVars(TERMINAL_FONT_SIZE_DEFAULT, 'standard');
+  assert.equal(standard['--acp-fs-base'], '14px');
+  assert.equal(standard['--acp-fs-code'], '13px');
+  assert.equal(standard['--acp-fs-meta'], '12px');
+  assert.equal(standard['--acp-font-scale'], '1');
+  assert.equal(standard['--acp-line-height'], String(ACP_READING_LINE_HEIGHT.standard));
+  // A larger size widens the reading column so the characters per line stay put.
+  assert.equal(acpDisplayVars(20, 'standard')['--acp-font-scale'], '1.429');
+  assert.ok(ACP_READING_LINE_HEIGHT.compact < ACP_READING_LINE_HEIGHT.standard);
+  assert.ok(ACP_READING_LINE_HEIGHT.standard < ACP_READING_LINE_HEIGHT.relaxed);
+  assert.equal(acpDisplayVars(14, 'compact')['--acp-line-height'], String(ACP_READING_LINE_HEIGHT.compact));
+});
+
+test('the scroll speed reads as a factor of 标准 and only overrides when it differs', () => {
+  assert.equal(acpScrollFactor('standard'), 1);
+  assert.ok(acpScrollFactor('slow') < 1);
+  assert.ok(acpScrollFactor('fast') > 1);
+  const event = { deltaY: 120, deltaMode: 0 };
+  assert.equal(acpWheelOffset(event, { speed: 'standard', lineHeight: 20, pageHeight: 600 }), null);
+  assert.equal(acpWheelOffset({ deltaY: 0, deltaMode: 0 }, { speed: 'fast', lineHeight: 20, pageHeight: 600 }), null);
+  assert.equal(acpWheelOffset(event, { speed: 'fast', lineHeight: 20, pageHeight: 600 }), 120 * acpScrollFactor('fast'));
+  // Line and page deltas are measured in the surface's own units.
+  assert.equal(acpWheelOffset({ deltaY: 3, deltaMode: 1 }, { speed: 'slow', lineHeight: 22, pageHeight: 600 }), 3 * 22 * acpScrollFactor('slow'));
+  assert.equal(acpWheelOffset({ deltaY: 1, deltaMode: 2 }, { speed: 'fast', lineHeight: 22, pageHeight: 600 }), 600 * acpScrollFactor('fast'));
+});
+
+test('the terminal zoom keys also reach a conversation, with the same modifier', () => {
+  const key = (value, extra = {}) => ({ key: value, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false, ...extra });
+  assert.equal(acpZoomAction(key('=', { metaKey: true }), { mac: true }), 'in');
+  assert.equal(acpZoomAction(key('+', { metaKey: true, shiftKey: true }), { mac: true }), 'in');
+  assert.equal(acpZoomAction(key('-', { metaKey: true }), { mac: true }), 'out');
+  assert.equal(acpZoomAction(key('0', { metaKey: true }), { mac: true }), 'reset');
+  assert.equal(acpZoomAction(key('=', { ctrlKey: true }), { mac: false }), 'in');
+  assert.equal(acpZoomAction(key('0', { ctrlKey: true }), { mac: false }), 'reset');
+  // The other platform's modifier, Alt, Shift and a plain key stay with the composer.
+  assert.equal(acpZoomAction(key('=', { ctrlKey: true }), { mac: true }), null);
+  assert.equal(acpZoomAction(key('=', { metaKey: true }), { mac: false }), null);
+  assert.equal(acpZoomAction(key('=', { metaKey: true, altKey: true }), { mac: true }), null);
+  assert.equal(acpZoomAction(key('=', {}), { mac: true }), null);
+  assert.equal(acpZoomAction(key('a', { metaKey: true }), { mac: true }), null);
+});
+
+test('the appearance panel words itself for the session kind and only offers a cursor where one exists', () => {
+  const pty = appearanceKeys('terminal');
+  const acp = appearanceKeys('acp');
+  assert.notEqual(pty.title, acp.title);
+  assert.notEqual(pty.fontSize, acp.fontSize);
+  assert.notEqual(pty.colors, acp.colors);
+  assert.equal(acp.cursorBlink, false, '对话没有终端光标');
+  assert.equal(pty.cursorBlink, true);
+  assert.equal(pty.note, null);
+  assert.equal(acp.note, 'sessions.acpDisplayNote');
+  // The colour choices name what the panel describes: a conversation has no terminal
+  // in it, so it does not offer "深色终端 / 浅色终端".
+  assert.equal(pty.themeDark, 'sessions.termThemeDark');
+  assert.equal(pty.themeLight, 'sessions.termThemeLight');
+  assert.equal(acp.themeDark, 'sessions.acpThemeDark');
+  assert.equal(acp.themeLight, 'sessions.acpThemeLight');
+  // The shared controls (行距, 滚动速度, 提示音) keep one wording for both kinds.
+  assert.equal(acp.title, 'sessions.displaySettingsAcp');
+});
+
+const noticeState = (state, pendingCount = 0, endReason = '') => ({ state, pendingCount, endReason });
+
+test('a reminder is an edge: a finished turn, a new request or an unexpected disconnect', () => {
+  assert.equal(acpNoticeEdge(null, noticeState('ready')), null, '首次登记只是基线');
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('ready')), null);
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('running')), null, '输出流不是提醒');
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('ready')), 'turn');
+  assert.equal(acpNoticeEdge(noticeState('stopping'), noticeState('ready')), 'turn');
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('waiting_permission', 1)), 'waiting');
+  assert.equal(acpNoticeEdge(noticeState('waiting_permission', 1), noticeState('waiting_permission', 1)), null);
+  assert.equal(acpNoticeEdge(noticeState('waiting_permission', 1), noticeState('waiting_permission', 2)), 'waiting', '第二个请求也要提醒');
+  // 回合进行中被断开仍是断开，而不是“回合结束”。
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('closed', 0, 'exited')), 'disconnected');
+  assert.equal(acpNoticeEdge(noticeState('closed', 0, 'exited'), noticeState('closed', 0, 'exited')), null, '断线只说一次');
+  assert.equal(acpNoticeEdge(noticeState('starting'), noticeState('failed', 0, 'failed')), 'disconnected');
+  // 已完成回合后的空闲断开：这一条曾因以“上一回合原因”为判据而永久静音。
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('closed', 0, 'exited')), 'disconnected');
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('failed', 0, 'failed')), 'disconnected', 'fail() 结束也要提醒');
+  // 用户主动关闭或退出应用不是意外，保持静音。
+  assert.equal(acpNoticeEdge(noticeState('ready'), noticeState('closed', 0, 'closed')), null);
+  assert.equal(acpNoticeEdge(noticeState('running'), noticeState('closed', 0, 'closed')), null);
+  // 首次登记即使已经是结束状态也只是基线。
+  assert.equal(acpNoticeEdge(null, noticeState('closed', 0, 'exited')), null);
+  // 结束原因只写一次：再次发布同一结束原因不再提醒。
+  assert.equal(acpNoticeEdge(noticeState('ready', 0, ''), noticeState('closed', 0, 'exited')), 'disconnected');
+  assert.equal(acpNoticeEdge(noticeState('closed', 0, 'exited'), noticeState('failed', 0, 'failed')), null);
+  assert.equal(acpNoticeChime('disconnected'), 'exit');
+  assert.equal(acpNoticeChime('turn'), 'bell');
+  assert.equal(acpNoticeChime('waiting'), 'bell');
+});
+
+test('the reminder waits for a background session and never repeats for the one being read', () => {
+  const base = { soundEnabled: true, viewing: false, windowFocused: false, now: 10_000, lastAt: 0 };
+  assert.equal(acpNoticeAllowed(base), true, '后台会话在任意标签页都要提醒');
+  assert.equal(acpNoticeAllowed({ ...base, viewing: true, windowFocused: false }), true, '窗口失焦时仍提醒');
+  assert.equal(acpNoticeAllowed({ ...base, viewing: true, windowFocused: true }), false, '正在看着这个会话就不重复提醒');
+  assert.equal(acpNoticeAllowed({ ...base, viewing: false, windowFocused: true }), true);
+  assert.equal(acpNoticeAllowed({ ...base, soundEnabled: false }), false);
+  assert.equal(acpNoticeAllowed({ ...base, lastAt: 10_000 - 100 }), false, '同一个会话按间隔节流');
+  assert.equal(acpNoticeAllowed({ ...base, lastAt: 10_000 - ACP_NOTICE_MIN_GAP_MS }), true);
+});
+
+/* ---------- Selector listbox, `@` files, queue and phase models (R19–R21) ---------- */
+
+const setting = (options, extra = {}) => ({
+  key: 'model', target: { kind: 'config', configId: '_model' }, name: '模型',
+  description: null, category: 'model', type: 'select', value: 'opus-5.5', options, ...extra,
+});
+
+const MODELS = [
+  { value: 'opus-4.5', name: 'Claude Opus 4.5', description: '上一代', group: 'Anthropic' },
+  { value: 'opus-5.5', name: 'Claude Opus 5.5', description: '最新', group: 'Anthropic' },
+  { value: 'sonnet-4.5', name: 'Claude Sonnet 4.5', description: '更快', group: 'Anthropic' },
+  { value: 'gpt-5', name: 'GPT-5', description: '通用', group: 'OpenAI' },
+];
+
+const labels = (rows) => rows.map((row) => (row.kind === 'group' ? `[${row.label}]` : row.label));
+
+test('a filter matches characters in order, keeps the label whole and marks what it hit', () => {
+  const all = fuzzyMatch('Claude Opus 4.5', '');
+  assert.equal(all.score, 0);
+  assert.deepEqual(all.runs, [{ text: 'Claude Opus 4.5', hit: false }]);
+
+  const opus = fuzzyMatch('Claude Opus 4.5', 'OPUS');
+  assert.ok(opus);
+  assert.equal(opus.runs.map((run) => run.text).join(''), 'Claude Opus 4.5', '高亮只切分标签，不改字');
+  assert.deepEqual(opus.runs.filter((run) => run.hit).map((run) => run.text), ['Opus']);
+  // The version at the end of the name is what tells two models apart.
+  const version = fuzzyMatch('Claude Opus 4.5', '4.5');
+  assert.ok(version);
+  assert.deepEqual(version.runs.filter((run) => run.hit).map((run) => run.text), ['4.5']);
+  assert.ok(version.score > fuzzyMatch('Claude Opus 4.5', '45').score, '连着的字符比跳着的高');
+  // Out of order or missing: no match at all.
+  assert.equal(fuzzyMatch('Claude Opus 4.5', '5o'), null);
+  assert.equal(fuzzyMatch('Claude Opus 4.5', 'xyz'), null);
+  assert.equal(fuzzyMatch('GPT-5', 'g5').runs.filter((run) => run.hit).map((run) => run.text).join(''), 'G5');
+});
+
+test('a narrow selector still tells two versions apart', () => {
+  assert.deepEqual(distinguishingLabels(['Claude Opus 4.5', 'Claude Opus 5.5', 'Claude Sonnet 4.5']),
+    ['Opus 4.5', 'Opus 5.5', 'Sonnet 4.5']);
+  // At least two words are kept, so the family a tail belongs to stays readable.
+  assert.deepEqual(distinguishingLabels(['gpt-5 low', 'gpt-5 high']), ['gpt-5 low', 'gpt-5 high']);
+  assert.deepEqual(distinguishingLabels(['Model One', 'Model Two']), ['Model One', 'Model Two']);
+  assert.deepEqual(distinguishingLabels(['a 4.5', 'b 4.5']), ['a 4.5', 'b 4.5'], '相同的结尾要靠更多字区分');
+  assert.deepEqual(distinguishingLabels(['Only one']), ['Only one']);
+  assert.deepEqual(distinguishingLabels([]), []);
+  assert.equal(settingTriggerLabel(setting(MODELS), 'sonnet-4.5'), 'Sonnet 4.5');
+  assert.equal(settingTriggerLabel(setting(MODELS), 'gpt-5'), 'GPT-5');
+  assert.equal(settingTriggerLabel(setting(MODELS), 'gone'), 'gone', '未知值原样显示，不假装是某个选项');
+  assert.equal(settingTriggerLabel(setting([], { type: 'boolean', value: true }), true), 'true');
+});
+
+test('the open selector lists groups once, marks the current option and keeps a filter from leaving empty groups', () => {
+  const rows = settingRows(setting(MODELS), 'opus-5.5', '');
+  assert.deepEqual(labels(rows), ['[Anthropic]', 'Claude Opus 4.5', 'Claude Opus 5.5', 'Claude Sonnet 4.5', '[OpenAI]', 'GPT-5']);
+  assert.deepEqual(rows.filter((row) => row.current).map((row) => row.value), ['opus-5.5']);
+  assert.deepEqual(selectableRows(rows), [1, 2, 3, 5], '分组标题不能被键盘选中');
+
+  // A filter ranks inside each group and never repeats a heading.
+  const opus = settingRows(setting(MODELS), 'opus-5.5', 'opus');
+  assert.deepEqual(labels(opus), ['[Anthropic]', 'Claude Opus 4.5', 'Claude Opus 5.5']);
+  assert.deepEqual(opus.filter((row) => row.current).map((row) => row.value), ['opus-5.5']);
+  // A description matches too, unhighlighted: the name stays readable as one piece.
+  const latest = settingRows(setting(MODELS), 'opus-5.5', '最新');
+  assert.deepEqual(labels(latest), ['[Anthropic]', 'Claude Opus 5.5']);
+  assert.deepEqual(latest[1].runs, [{ text: 'Claude Opus 5.5', hit: false }]);
+  // Nothing matches: no rows at all, and no heading left behind.
+  assert.deepEqual(settingRows(setting(MODELS), 'opus-5.5', 'zzz'), []);
+  // An ungrouped option gets no heading.
+  assert.deepEqual(labels(settingRows(setting([{ value: 'a', name: 'A', description: null, group: null }]), 'a', '')), ['A']);
+});
+
+test('one letter jumps to the next matching option and wraps; no key lands on a heading', () => {
+  const rows = settingRows(setting(MODELS), 'opus-5.5', '');
+  assert.equal(typeaheadRow(rows, 1, 'g'), 5);
+  assert.equal(typeaheadRow(rows, 5, 'c'), 1, '结尾回到开头');
+  assert.equal(typeaheadRow(rows, 5, 'G'), 5, '再按同一个字母回到自己（唯一的 G）');
+  assert.equal(typeaheadRow(rows, 1, 's'), -1, '只按开头的字母跳，名字中间的字母不跳');
+  assert.equal(typeaheadRow(rows, 1, 'x'), -1);
+  assert.equal(typeaheadRow(rows, 1, ''), -1);
+  assert.equal(typeaheadRow([], 0, 'a'), -1);
+  // Landing on a heading position still finds the first option after it.
+  assert.equal(typeaheadRow(rows, 0, 'g'), 5);
+});
+
+test('the open list stays inside the window: it flips above near the bottom and takes the room it has', () => {
+  const viewport = { width: 1360, height: 800 };
+  const popup = { width: 260, height: 400 };
+  const mid = listboxPlacement({ anchor: { top: 200, bottom: 228, left: 100 }, popup, viewport });
+  assert.deepEqual(mid, { top: 232, left: 100, placement: 'below', maxHeight: 400, width: 260 });
+
+  const low = listboxPlacement({ anchor: { top: 700, bottom: 728, left: 100 }, popup, viewport });
+  assert.equal(low.placement, 'above');
+  assert.equal(low.top, 296, '翻转后仍从按钮上方贴住');
+  assert.equal(low.maxHeight, 400);
+
+  // Neither side has room for everything: the list flips and is cut to the room above.
+  const tight = listboxPlacement({ anchor: { top: 300, bottom: 328, left: 100 }, popup, viewport: { width: 1360, height: 700 } });
+  assert.equal(tight.placement, 'below');
+  assert.equal(tight.maxHeight, 360, '高度被限制在窗内可用空间');
+  assert.ok(tight.top + tight.maxHeight <= 700 - 8);
+
+  // Near the bottom with a short window above: it keeps a usable height rather than a sliver.
+  const sliver = listboxPlacement({ anchor: { top: 120, bottom: 148, left: 100 }, popup, viewport: { width: 1360, height: 200 } });
+  assert.equal(sliver.placement, 'below');
+  assert.equal(sliver.maxHeight, 120);
+
+  // A list wider than the window is cut and pushed to the margin, not off screen.
+  const wide = listboxPlacement({ anchor: { top: 200, bottom: 228, left: 1300 }, popup: { width: 1400, height: 200 }, viewport });
+  assert.equal(wide.width, 1344);
+  assert.equal(wide.left, 8);
+  const edge = listboxPlacement({ anchor: { top: 200, bottom: 228, left: 1300 }, popup, viewport });
+  assert.equal(edge.left, 1092);
+});
+
+const FILES = ['src/lib/native.ts', 'src/lib/other.ts', 'src/main.ts', 'README.md', 'docs/guide.md'];
+
+test('the @ list offers real folders to open, real files to attach, and marks the typed characters', () => {
+  assert.deepEqual(mentionOptions(FILES, '').map((row) => [row.kind, row.path]), [
+    ['directory', 'docs/'], ['directory', 'src/'], ['file', 'README.md'],
+  ], '目录在前，且只列真实存在的目录');
+  // A folder row reads as the path it opens, trailing slash included, so it never
+  // looks like a file to attach.
+  assert.deepEqual(mentionOptions(FILES, '').map((row) => row.runs.map((run) => run.text).join('')), ['docs/', 'src/', 'README.md']);
+
+  const native = mentionOptions(FILES, 'nat');
+  assert.deepEqual(native.map((row) => row.path), ['src/lib/native.ts']);
+  assert.deepEqual(native[0].runs.filter((run) => run.hit).map((run) => run.text).join(''), 'nat');
+  assert.equal(native[0].runs.map((run) => run.text).join(''), 'src/lib/native.ts');
+
+  // A directory narrows the query instead of attaching: its own name must match too.
+  assert.deepEqual(mentionOptions(FILES, 'src/').map((row) => [row.kind, row.path]), [
+    ['directory', 'src/lib/'], ['file', 'src/main.ts'],
+  ]);
+  assert.deepEqual(mentionOptions(FILES, 'src/').map((row) => row.runs.map((run) => run.text).join('')), ['src/lib/', 'src/main.ts']);
+  assert.deepEqual(mentionOptions(FILES, 'src/lib/n').map((row) => row.path), ['src/lib/native.ts']);
+  // A folder whose name does not match is never offered for that query.
+  assert.deepEqual(mentionOptions(FILES, 'guide').map((row) => [row.kind, row.path]), [['file', 'docs/guide.md']]);
+  assert.deepEqual(mentionOptions(FILES, 'zzz'), []);
+});
+
+test('files used earlier in the session come first, and a huge repository list is cut', () => {
+  const rows = mentionOptions(['b.ts', 'a.ts'], '', ['b.ts']);
+  assert.deepEqual(rows.map((row) => [row.path, row.recent]), [['b.ts', true], ['a.ts', false]]);
+  const many = Array.from({ length: 260 }, (_, index) => `file-${index}.ts`);
+  assert.equal(mentionOptions(many, '').length, 200);
+});
+
+test('a draft shows its @ references as removable chips, and only a real reference counts', () => {
+  const refs = draftReferences('看下 @src/main.ts 和 @README.md');
+  assert.deepEqual(refs.map((ref) => ref.path), ['src/main.ts', 'README.md']);
+  assert.equal('看下 @src/main.ts 和 @README.md'.slice(refs[0].start, refs[0].end), '@src/main.ts');
+  assert.deepEqual(draftReferences('@"docs/my file.md" 在这').map((ref) => ref.path), ['docs/my file.md']);
+  assert.deepEqual(draftReferences('a@b.com 不是引用'), []);
+  assert.deepEqual(draftReferences('没有引用'), []);
+
+  const removed = removeReference('看下 @src/main.ts 和 @README.md', refs[0]);
+  assert.equal(removed.text, '看下 和 @README.md');
+  const last = removeReference('看下 @src/main.ts', draftReferences('看下 @src/main.ts')[0]);
+  assert.deepEqual(last, { text: '看下', caret: 2 });
+  const only = removeReference('@src/main.ts', draftReferences('@src/main.ts')[0]);
+  assert.deepEqual(only, { text: '', caret: 0 });
+});
+
+test('an unavailable target says why instead of showing an empty local list', () => {
+  assert.equal(filesUnavailableKey('sshTargetChannelUnverified'), 'sessions.acpFilesTargetUnverified');
+  assert.equal(filesUnavailableKey('endpointTransportNoTargetAccess'), 'sessions.acpFilesTargetEndpoint');
+  assert.equal(filesUnavailableKey(null), 'sessions.acpFilesTargetLocal');
+  assert.equal(filesUnavailableKey(undefined), 'sessions.acpFilesTargetLocal');
+});
+
+const accessRequest = (id, requestId, decision = 'pending') => ({
+  kind: 'access', id, requestId, decision, category: 'read', path: '/etc/hosts', turnId: 't1', subagent: null, userPath: null,
+});
+const formRequest = (id, requestId, decision = 'pending') => ({
+  kind: 'elicitation', id, requestId, decision, message: '怎么继续？', schema: null, turnId: 't1', subagent: null,
+});
+const phaseOf = (state, pending = [], timeline = []) => acpRunPhase({ state, pending, timeline });
+
+test('the five states come from one snapshot: output, waiting for an answer, waiting for approval, idle, disconnected', () => {
+  assert.deepEqual(phaseOf('ready'), { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send', waitingFor: null, asksQuestion: false });
+  const output = phaseOf('running');
+  assert.deepEqual([output.phase, output.labelKey, output.action, output.waitingFor], ['output', 'sessions.stateStreaming', 'stop', 'agent']);
+  // A form is a question; a card that authorizes something is an approval.
+  const question = phaseOf('running', ['r1'], [formRequest('e1', 'r1')]);
+  assert.deepEqual([question.phase, question.labelKey, question.action, question.asksQuestion], ['waiting_answer', 'sessions.taskNeedsAnswer', 'stop', true]);
+  const approval = phaseOf('waiting_permission', ['r1'], [accessRequest('a1', 'r1')]);
+  assert.deepEqual([approval.phase, approval.labelKey, approval.action], ['waiting_permission', 'sessions.taskNeedsApproval', 'stop']);
+  // A state with nothing to answer still says the turn is stoppable.
+  const silent = phaseOf('waiting_permission');
+  assert.deepEqual([silent.phase, silent.labelKey, silent.action, silent.waitingFor], ['waiting_permission', 'sessions.acpStateWaiting', 'stop', 'approval']);
+  // Ended conversations own no action: the ended bar leads from there.
+  for (const state of ['closed', 'failed']) {
+    const ended = phaseOf(state, ['r1'], [accessRequest('a1', 'r1')]);
+    assert.deepEqual([ended.phase, ended.action, ended.waitingFor], ['disconnected', 'none', null], state);
+  }
+  assert.equal(phaseOf('failed').labelKey, 'sessions.acpStateFailed');
+  assert.equal(phaseOf('auth_required').phase, 'login');
+  assert.deepEqual([phaseOf('starting').action, phaseOf('stopping').action, phaseOf('stopping').waitingFor], ['stop', 'stop', 'agent']);
+});
+
+test('a long wait reads in seconds and then in minutes, and a short one says nothing', () => {
+  assert.equal(waitedSpan(0), null);
+  assert.equal(waitedSpan(ACP_WAITED_AFTER_MS - 1), null);
+  assert.deepEqual(waitedSpan(ACP_WAITED_AFTER_MS), { minutes: 0, seconds: 10 });
+  assert.deepEqual(waitedSpan(65_400), { minutes: 1, seconds: 5 });
+  assert.deepEqual(waitedSpan(600_000), { minutes: 10, seconds: 0 });
+  assert.equal(waitedSpan(Number.NaN), null);
+  assert.equal(waitedSpan(Number.POSITIVE_INFINITY), null);
 });

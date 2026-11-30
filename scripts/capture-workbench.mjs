@@ -103,6 +103,18 @@ const chromeAgents = {
   macos: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15',
 };
 
+/** R21: the timeline items the five phase scenes publish, so the stage title, the line
+ *  under the timeline and the main button can be checked against one another. */
+const acpPhaseItems = {
+  user: { kind: 'message', id: 'ph-u1', role: 'user', text: '对照共享令牌，把工具栏间距改成令牌相加，并跑一次检查。', truncated: false, turnId: 'turn-1', subagent: null },
+  agent: { kind: 'message', id: 'ph-m1', role: 'agent', text: '我先读工具栏样式与令牌定义，再改间距。', truncated: false, turnId: 'turn-1', subagent: null },
+  form: { kind: 'elicitation', id: 'ph-el1', message: '发布前请补充版本信息。', toolCallId: null, decision: 'pending', requestId: 'ph-answer', turnId: 'turn-1', subagent: null,
+    requestedSchema: { type: 'object', required: ['version'], properties: { version: { type: 'string', title: '版本号' } } } },
+  approval: { kind: 'tool', id: 'tool:ph-1', callId: 'ph-1', title: '运行 npm run verify', toolKind: 'execute', status: 'pending', content: [], locations: [], rawInput: '{"command":"npm run verify"}', turnId: 'turn-1', subagent: null,
+    permission: { requestId: 'ph-approval', turnId: 'turn-1', options: [{ optionId: 'once', name: '允许一次', kind: 'allow_once' }] } },
+  end: { kind: 'turn', id: 'ph-end', turnId: 'turn-1', reason: 'end_turn' },
+};
+
 /** Window metadata makes the app detect a desktop window; macOS gets painted stand-ins for its lights. */
 async function installWindowChrome(page, chrome) {
   await page.addInitScript((platform) => {
@@ -202,7 +214,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
     const acpPerf = acpMode === 'large-perf' || acpMode === 'large-perf-2x' || acpMode === 'large-perf-ref';
     const acpLargeScene = acpLargeRounds > 0 || acpPerf;
     const acpState = acpMode === 'starting' ? 'starting' : acpMode === 'stopping' ? 'stopping' : acpMode === 'permission' || acpMode === 'form' || acpMode === 'access' ? 'waiting_permission' : acpMode === 'login' ? 'auth_required'
-      : acpMode === 'disconnected' ? 'closed' : acpMode === 'tools' || acpMode === 'process' || acpMode === 'queue' || acpLargeScene ? 'running' : 'ready';
+      : acpMode === 'disconnected' ? 'closed' : acpMode === 'tools' || acpMode === 'process' || acpMode === 'queue' || acpMode === 'waited' || acpLargeScene ? 'running' : 'ready';
     const acpNativeId = acpMode === 'login' ? null : 'native-acp-1';
     const acpAuthError = acpMode === 'login' ? 'agent 要求先登录：没有找到有效的凭据' : null;
     const acpEnd = (turnId, reason = 'end_turn') => ({ kind: 'turn', id: turnId + '-end', turnId, reason });
@@ -343,13 +355,51 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       acpTurnMessage('i1', 'agent', '截图里按钮之间的间距是 6px，和令牌不一致。我改成 `--space-1_5`。', 'turn-0'),
       acpEnd('turn-0'),
     ];
+    // R19: twenty models over four suppliers — enough that an open list carries group
+    // headings, a filter field, a scrolled body and one current value to mark. The same
+    // shape tests/ui/acpMock.ts gives the browser tests, so both read one list.
+    const acpModels = [
+      { value: 'opus-4-5', name: 'Claude Opus 4.5', description: '上一代旗舰', group: 'Anthropic' },
+      { value: 'opus-5-5', name: 'Claude Opus 5.5', description: '当前旗舰', group: 'Anthropic' },
+      { value: 'sonnet-4-5', name: 'Claude Sonnet 4.5', description: '速度与质量平衡', group: 'Anthropic' },
+      { value: 'haiku-4', name: 'Claude Haiku 4', description: '最便宜', group: 'Anthropic' },
+      { value: 'gpt-5', name: 'GPT-5', description: '通用', group: 'OpenAI' },
+      { value: 'gpt-5-mini', name: 'GPT-5 mini', description: '便宜', group: 'OpenAI' },
+      { value: 'gpt-5-codex', name: 'GPT-5 Codex', description: '写代码', group: 'OpenAI' },
+      { value: 'gpt-4-1', name: 'GPT-4.1', description: '上一代', group: 'OpenAI' },
+      { value: 'o3', name: 'o3', description: '推理', group: 'OpenAI' },
+      { value: 'o4-mini', name: 'o4-mini', description: '快速推理', group: 'OpenAI' },
+      { value: 'gemini-2-5-pro', name: 'Gemini 2.5 Pro', description: '长上下文', group: 'Google' },
+      { value: 'gemini-2-5-flash', name: 'Gemini 2.5 Flash', description: '低延迟', group: 'Google' },
+      { value: 'gemini-2-0-pro', name: 'Gemini 2.0 Pro', description: '稳定', group: 'Google' },
+      { value: 'gemini-1-5-pro', name: 'Gemini 1.5 Pro', description: '旧版', group: 'Google' },
+      { value: 'glm-4-6', name: 'GLM 4.6', description: '本地可用', group: 'Others' },
+      { value: 'qwen-3', name: 'Qwen 3', description: '开源', group: 'Others' },
+      { value: 'kimi-k2', name: 'Kimi K2', description: '长文', group: 'Others' },
+      { value: 'deepseek-v3', name: 'DeepSeek V3', description: '便宜推理', group: 'Others' },
+      { value: 'mistral-large', name: 'Mistral Large', description: '欧洲', group: 'Others' },
+      { value: 'llama-4', name: 'Llama 4', description: '自托管', group: 'Others' },
+    ];
+    const acpSettingsConfig = {
+      modes: null,
+      options: [
+        { id: 'model', name: 'Model', description: '这一轮使用的模型', category: 'model', type: 'select', currentValue: 'opus-5-5', options: acpModels },
+        { id: 'effort', name: '思考强度', description: null, category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'low', name: '低', description: null, group: null }, { value: 'medium', name: '中', description: null, group: null }, { value: 'high', name: '高', description: null, group: null }] },
+        { id: 'web', name: '联网搜索', description: null, category: null, type: 'boolean', currentValue: true, options: [] },
+      ],
+      models: null,
+    };
     const acpTimeline = acpMode === 'empty' || acpMode === 'starting' ? [] : acpLargeScene ? acpLarge(acpLargeRounds) : acpMode === 'long' ? acpLong() : acpMode === 'startup' ? acpStartup()
       : acpMode === 'process' || acpMode === 'process-done' || acpMode === 'queue' ? acpProcess(acpMode === 'process-done') : acpMode === 'tools' ? acpTools() : acpMode === 'yolo' ? acpYolo() : acpMode === 'disconnected' ? acpDisconnected() : acpMode === 'access' ? acpAccess()
-        : acpMode === 'images' ? acpImages() : null;
+        : acpMode === 'images' ? acpImages() : acpMode === 'waited' ? [acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'), acpMessage('m2', 'agent', '我先读工具栏样式和令牌定义，确认间距现在来自哪里。')]
+          : acpMode === 'resume' ? [acpMessage('m1', 'user', '继续上次的改动。'), acpMessage('m2', 'agent', '上次停在这里：工具栏间距已经改成令牌相加。'), acpEnd('turn-1')] : null;
+    // The ternary's other arms stay literal so the contract test can read the fixture's
+    // top-level keys; a bare identifier would be parsed as a key of the snapshot.
+    const acpConfig = () => acpMode === 'settings' ? acpSettingsConfig : { modes: null, options: [], models: null };
     const acpFixture = acpMode ? [{
       id: 'acp1', toolId: 'codex', projectId: 'cliora', directory: 'C:\\Projects\\cliora', mode: acpMode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp',
       state: acpState,
-      nativeSessionId: acpNativeId, resume: 'none', authError: acpAuthError,
+      nativeSessionId: acpNativeId, resume: acpMode === 'resume' ? 'loaded' : 'none', authError: acpAuthError,
       timeline: acpTimeline ?? [
         acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'),
         acpMessage('m2', 'thought', '先确认工具栏当前的间距来源，再改令牌，避免再写死像素值。'),
@@ -386,6 +436,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       grants: acpMode === 'access' ? ['write'] : [],
       terminals: acpLargeScene ? acpLargeTerminals(acpLargeRounds) : acpTerminals,
       omittedTerminalIds: acpLargeScene ? acpLargeOmitted(acpLargeRounds) : [],
+      plans: [],
       plan: acpLargeScene || acpMode === 'empty' || acpMode === 'starting' || acpMode === 'long' || acpMode === 'yolo' || acpMode === 'startup' || acpMode === 'process' || acpMode === 'process-done' || acpMode === 'queue' || acpMode === 'images' ? [] : acpMode === 'tools' ? [
         { content: '读取工具栏样式与令牌', priority: 'high', status: 'completed' },
         { content: '把固定像素换成令牌相加', priority: 'high', status: 'completed' },
@@ -413,57 +464,108 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           { id: 'web', name: '联网搜索', description: null, category: null, type: 'boolean', currentValue: true, options: [] },
         ],
         models: { currentModelId: 'gpt-5-codex', availableModels: [{ modelId: 'gpt-5-codex', name: 'GPT-5 Codex', description: null }, { modelId: 'gpt-5-mini', name: 'GPT-5 mini', description: null }] },
-      } : { modes: null, options: [], models: null },
+      } : acpConfig(),
       info: acpMode === 'empty' ? { title: null, updatedAt: null, usage: null }
         : { title: '工具栏间距改用令牌', updatedAt: null, usage: acpMode === 'tools' || acpMode === 'long' ? { used: 48200, size: 200000, cost: acpMode === 'tools' ? { amount: 0.0412, currency: 'USD' } : null } : null },
       agent: {
         protocolVersion: 1, agentInfo: { name: 'codex-acp', title: 'Codex', version: '0.1.0' },
         promptCapabilities: { image: acpMode === 'composer' || acpMode === 'images', audio: false, embeddedContext: acpMode === 'composer' },
-        sessionCapabilities: { list: acpMode === 'composer', resume: acpMode === 'composer', delete: acpMode === 'composer', close: false }, loadSession: false,
+        sessionCapabilities: { list: acpMode === 'composer' || acpMode === 'history', resume: acpMode === 'composer' || acpMode === 'history', delete: acpMode === 'composer' || acpMode === 'history', close: false }, loadSession: false,
         authMethods: acpMode === 'login' ? [
           { id: 'chatgpt', name: 'ChatGPT 账号', description: '在浏览器里完成登录', type: 'agent' },
           { id: 'api-key', name: 'API 密钥', description: '设置 OPENAI_API_KEY 后重试', type: 'env_var' },
         ] : [],
+        systemPrompt: { append: false, override: false },
       },
+      connection: {
+        preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null,
+        limits: ['v1ClientServices'],
+      },
+      foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: 'm1', idempotencyKey: null } },
+      background: { known: false, items: [] },
+      media: [],
       diagnostics: acpMode === 'stopping' ? ['agent 标准错误：正在结束本轮（已脱敏）'] : acpMode === 'disconnected' ? ['agent 标准错误：unexpected EOF on stdin（已脱敏）'] : [],
-      lastTurnReason: acpLargeScene || acpMode === 'starting' || acpMode === 'stopping' || acpMode === 'empty' || acpMode === 'tools' || acpMode === 'permission' || acpMode === 'access' || acpMode === 'process' || acpMode === 'queue' ? '' : acpMode === 'disconnected' ? 'disconnected' : 'end_turn',
+      lastTurnReason: acpLargeScene || acpMode === 'starting' || acpMode === 'stopping' || acpMode === 'empty' || acpMode === 'tools' || acpMode === 'permission' || acpMode === 'access' || acpMode === 'process' || acpMode === 'queue' || acpMode === 'waited' ? '' : acpMode === 'disconnected' ? 'disconnected' : 'end_turn',
+      endReason: acpMode === 'disconnected' ? 'exited' : '',
       seq: 24,
+      services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+      transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     }, ...(acpMode === 'split' ? [{
       id: 'acp2', toolId: 'claude_code', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'yolo', interaction: 'acp',
       state: 'ready', nativeSessionId: 'native-acp-2', resume: 'none', authError: null,
-      timeline: acpYolo(), pending: [], grants: [], terminals: [], plan: [], commands: [],
+      timeline: acpYolo(), pending: [], grants: [], terminals: [], plans: [], plan: [], commands: [],
       config: { modes: null, options: [], models: null },
       info: { title: '分屏 YOLO 对比会话', updatedAt: null, usage: { used: 24100, size: 200000, cost: null } },
       agent: {
         protocolVersion: 1, agentInfo: { name: 'claude-acp', title: 'Claude Code', version: '0.2.0' },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [],
+        systemPrompt: { append: false, override: false },
       },
-      diagnostics: [], lastTurnReason: 'end_turn', seq: 12,
+      connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+      foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: null, idempotencyKey: null } },
+      background: { known: false, items: [] },
+      media: [],
+      diagnostics: [], lastTurnReason: 'end_turn', endReason: '', seq: 12,
+      services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+      transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     }] : []), ...(acpPerf ? ['acp2', 'acp3'].map((id, index) => ({
       id, toolId: index ? 'claude_code' : 'pi', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'normal', interaction: 'acp',
       state: 'running', nativeSessionId: 'native-' + id, resume: 'none', authError: null,
       timeline: [acpTurnMessage(id + '-u', 'user', '后台会话：持续输出。', 'turn-1'), acpTurnMessage('bg-live', 'agent', '后台输出：', 'turn-1')],
-      pending: [], grants: [], terminals: [], omittedTerminalIds: [], plan: [], commands: [],
+      pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [],
       config: { modes: null, options: [], models: null },
       info: { title: '后台会话 ' + (index + 1), updatedAt: null, usage: null },
       agent: {
         protocolVersion: 1, agentInfo: { name: 'bridge-acp', title: 'Bridge', version: '0.2.0' },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
         sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [],
+        systemPrompt: { append: false, override: false },
       },
-      diagnostics: [], lastTurnReason: '', seq: 2,
+      connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+      foreground: { state: 'running', stopReason: null, insertion: { state: 'sent', messageId: null, idempotencyKey: null } },
+      background: { known: false, items: [] },
+      media: [],
+      diagnostics: [], lastTurnReason: '', endReason: '', seq: 2,
+      services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+      transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     })) : [])] : null;
     if (acpMode) {
       localStorage.setItem('cliora:workbench-selected', acpPerf ? 'acp2' : 'acp1');
       localStorage.setItem('cliora:remote-target', 'local');
     }
+    // R20/R21 knobs for the capture scenes, under the same names and meanings the UI
+    // mock gives the browser tests (tests/ui/acpMock.ts): a read can be held, failed or
+    // answered later, and `__acpReleaseFiles`/`__acpReleaseHistory` publish the answer.
+    const acpFiles = { fail: null, truncated: false, hold: false, release: null };
+    const acpHistory = { hold: false, fail: null, release: null };
+    const acpLog = { prompts: [], cancels: [], fileQueries: [], historyReads: 0 };
+    const acpFilePaths = [
+      'src/main.ts', 'src/lib/native.ts', 'src/lib/other.ts', 'src/features/sessions/AcpConversation.tsx',
+      'src/features/sessions/SessionWorkbench.tsx', 'src/features/sessions/acp/AcpComposer.tsx',
+      'src/features/sessions/acp/AcpSettings.tsx', 'docs/guide.md', 'docs/verification/test-suite-performance.md', 'README.md',
+    ];
     Object.assign(window, {
       isTauri: true,
       __releaseRestore: null,
       __promptFixture: promptFixture,
       __directoryFixture: directoryFixture,
       __failRemotePrompts: () => { promptFixture.fail = true; clockOffset += 31000; },
+      /** R19–R21 scene knobs, named as in tests/ui/acpMock.ts. */
+      __acpFiles: acpFiles,
+      __acpHistory: acpHistory,
+      __acpLog: acpLog,
+      __acpReleaseFiles: () => { const done = acpFiles.release; acpFiles.release = null; acpFiles.hold = false; done?.(); },
+      __acpReleaseHistory: (reason) => { const done = acpHistory.release; acpHistory.release = null; acpHistory.hold = false; done?.(reason); },
+      /** Moves the fixture's clock, so a long wait can be shown without waiting it out. */
+      __acpAdvanceClock: (ms) => { clockOffset += Number(ms) || 0; },
+      /** Replaces fields of one conversation and publishes it (the tests' own hook name). */
+      __acpSessionState: (sessionId, patch = {}) => {
+        const conversation = acpFixture?.find((item) => item.id === sessionId) ?? null;
+        if (!conversation) return;
+        Object.assign(conversation, patch, { seq: conversation.seq + 1 });
+        bridge.handlers[bridge.listens['cliora:acp-event']]?.({ payload: { sessionId: conversation.id, seq: conversation.seq, kind: 'snapshot', snapshot: JSON.parse(JSON.stringify(conversation)) } });
+      },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
         transformCallback: (callback) => { bridge.handlers.push(callback); return bridge.handlers.length - 1; },
@@ -512,18 +614,76 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
             if (index >= 0) acpFixture.splice(index, 1);
             return null;
           }
-          if (command === 'acp_prompt' || command === 'acp_cancel' || command === 'acp_respond_permission' || command === 'acp_respond_access' || command === 'acp_revoke_grants' || command === 'acp_kill_terminal' || command === 'acp_set_mode' || command === 'acp_set_config' || command === 'acp_close'
-            || command === 'acp_authenticate' || command === 'acp_respond_elicitation' || command === 'acp_delete_native_session') return null;
+          // What the scenes sent or stopped, so a screenshot can be checked against the
+          // commands it claims to have produced (the queue's remaining entries, R20).
+          if (command === 'acp_prompt') { acpLog.prompts.push([args.sessionId, String(args.text ?? '')]); return null; }
+          if (command === 'acp_cancel') { acpLog.cancels.push(args.sessionId); return null; }
+          if (command === 'acp_respond_permission' || command === 'acp_respond_access' || command === 'acp_revoke_grants' || command === 'acp_kill_terminal' || command === 'acp_set_mode' || command === 'acp_set_config' || command === 'acp_close'
+            || command === 'acp_authenticate' || command === 'acp_respond_elicitation' || command === 'acp_delete_native_session'
+            || command === 'acp_respond_url_elicitation' || command === 'acp_open_elicitation_url' || command === 'acp_logout'
+            || command === 'acp_cancel_work_item' || command === 'acp_cancel_request') return null;
+          if (command === 'acp_outgoing_requests') return [];
           // A dropped picture: a tiny PNG the tray previews; one named "reading" stays
           // in the host's hands so the tray's reading state can be captured.
           if (command === 'acp_read_image' && String(args.path).includes('reading')) return new Promise(() => {});
           if (command === 'acp_read_image') return { name: String(args.path).split(/[\\/]/).pop(), mimeType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', size: 70 };
-          if (command === 'acp_list_files') return { files: ['src/features/sessions/SessionWorkbench.module.css', 'src/features/sessions/AcpConversation.tsx'], truncated: false, source: 'git' };
-          if (command === 'acp_native_sessions') return acpMode === 'composer' ? { sessions: [
-            { nativeId: 'native-acp-1', title: '工具栏间距改用令牌', updatedAt: '2026-11-27T08:00:00Z', cwd: 'C:\\Projects\\cliora', current: true },
-            { nativeId: 'native-acp-0', title: '修复登录后的恢复提示', updatedAt: '2026-11-26T09:30:00Z', cwd: 'C:\\Projects\\cliora', current: false },
-            { nativeId: 'native-acp-x', title: null, updatedAt: '2026-11-20T16:05:00Z', cwd: 'C:\\Projects\\cliora', current: false },
-          ], nextCursor: 'page-1' } : { sessions: [], nextCursor: null };
+          if (command === 'acp_media') return { mimeType: 'image/png', size: 70, dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
+          // The file list answers the whole directory; the input narrows it as it is typed.
+          // A read can be held, failed or cut short, so the list's own states are visible.
+          if (command === 'acp_list_files') {
+            acpLog.fileQueries.push([args.sessionId, args.query ?? '']);
+            const answer = { files: acpFilePaths, truncated: acpFiles.truncated, source: 'git' };
+            if (acpFiles.fail) throw { message: acpFiles.fail };
+            if (acpFiles.hold) return new Promise((resolve) => { acpFiles.release = () => resolve(answer); });
+            return answer;
+          }
+          // A stored endpoint row: the settings screen shows host, transport and
+          // the credential reference, never a credential value.
+          if (command === 'acp_endpoints') return [{
+            id: 'endpoint-1',
+            name: '团队网关',
+            kind: 'http',
+            url: 'https://agent.example.com/acp',
+            host: 'agent.example.com',
+            scheme: 'wss',
+            secure: true,
+            loopback: false,
+            auth: 'bearer',
+            credentialReference: 'connection-00000000-0000-4000-8000-000000000000',
+            http2PriorKnowledge: false,
+          }];
+          if (command === 'acp_save_endpoint' || command === 'acp_delete_endpoint') return null;
+          if (command === 'acp_test_endpoint') return {
+            ok: false,
+            transport: null,
+            agent: null,
+            protocolVersion: null,
+            services: null,
+            error: '端点证书不受系统信任，连接已中止',
+            certificate: 'untrusted',
+          };
+          if (command === 'acp_start_endpoint') {
+            const base = acpFixture?.[0];
+            return base ? { ...base, id: 'endpoint-session', toolId: 'endpoint', projectId: null, directory: '', state: 'ready' } : null;
+          }
+          if (command === 'acp_reconnect') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
+          if (command === 'acp_resume_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
+          // A history read that can be held, failed and answered later: the dialog's own
+          // reading, cancelled and failed states (R21) come from this one answer.
+          if (command === 'acp_native_sessions') {
+            acpLog.historyReads++;
+            const listable = acpMode === 'composer' || acpMode === 'history';
+            const answer = () => ({ sessions: listable ? [
+              { nativeId: 'native-acp-1', title: '工具栏间距改用令牌', updatedAt: '2026-11-27T08:00:00Z', cwd: 'C:\\Projects\\cliora', current: true },
+              { nativeId: 'native-acp-0', title: '修复登录后的恢复提示', updatedAt: '2026-11-26T09:30:00Z', cwd: 'C:\\Projects\\cliora', current: false },
+              { nativeId: 'native-acp-x', title: null, updatedAt: '2026-11-20T16:05:00Z', cwd: 'C:\\Projects\\cliora', current: false },
+            ] : [], nextCursor: listable ? 'page-1' : null });
+            if (acpHistory.fail) throw { message: acpHistory.fail };
+            if (acpHistory.hold) return new Promise((resolve, reject) => {
+              acpHistory.release = (reason) => { if (reason) reject({ message: reason }); else resolve(answer()); };
+            });
+            return answer();
+          }
           if (command === 'get_tray_status') return { available: false, error: null };
           if (command === 'list_workbench_sessions') return sessions.map((item) => ({ ...item }));
           // Saved records for the per-record restore scenes; absent means "nothing to restore".
@@ -653,6 +813,14 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
   }, blank: empty, language: english ? 'en' : 'zh', remoteState, promptFailure, directoryMode, writeRecovery, acpMode });
 }
 
+/** The page's cumulative main-thread times, as CDP counts them (seconds). The difference
+ *  across one measurement is what the client spent handling its events: script, layout and
+ *  style work, including whatever the harness's dispatch cost inside the same tasks. */
+async function mainThread(cdp) {
+  const { metrics } = await cdp.send('Performance.getMetrics');
+  return Object.fromEntries(metrics.map((item) => [item.name, item.value]));
+}
+
 /** Characters a timeline holds against the host's budget, counted as
  *  src-tauri/src/acp/timeline.rs `weight()` does (Unicode scalar values). */
 function hostTimelineChars(timeline) {
@@ -671,15 +839,62 @@ function hostTimelineChars(timeline) {
 }
 
 /**
- * The long-conversation measurement (R13), on the synthetic host only. The large
- * conversation starts hidden behind a small one. Recorded: the GC'd heap and DOM after
- * loading; how long switching to the large conversation takes until its latest entry is
- * laid out in view (and one more frame); the DOM and rendered entries then, after its
- * open turn's diff and live terminal are opened the way a reader would; long tasks
- * while it streams 200 reply chunks and 200 terminal lines, one of each every 16ms when
- * the page keeps up, with two background conversations streaming a chunk each as often;
- * and the GC'd heap after closing it. Browser observations of a preview build, not
- * native WebView2 or long-duration leak acceptance.
+ * The tool input the measurement streams (R24): a large write parameter, sized like the
+ * largest the host keeps (MAX_RAW_INPUT_CHARS = 4 000 characters in
+ * src-tauri/src/acp/timeline.rs). It arrives in fragments, each update carrying the input
+ * accumulated so far, the way a host that replaces a call's input sends it.
+ */
+function syntheticWriteInput(rounds) {
+  const rows = Array.from({ length: 44 }, (_, index) => '  { id: ' + index + ', label: \'行 ' + index + '\', spacing: \'var(--space-1)\' }');
+  return JSON.stringify({ path: 'src/features/module-' + (rounds + 1) + '/Widget.tsx', mode: 'overwrite', content: 'export const rows = [\n' + rows.join(',\n') + ',\n];\n' });
+}
+/** How many updates the streamed write input arrives in. */
+const WRITE_FRAGMENTS = 40;
+/** A substring only the streamed write input holds, for counting it in the page. */
+const WRITE_MARKER = '"mode":"overwrite"';
+/**
+ * The backlog scenarios (R24). The paced stream never queues more than one round, so
+ * neither build shows a long task there; these two deliver a whole burst with no frame
+ * between the events, which is what a host that stops and then reports a backlog costs.
+ *
+ * `FLOOD_ROUNDS` output updates for one finished command whose terminal is not the one on
+ * screen: the frame that receives the backlog appends all of it and draws none of it, so
+ * what is measured is the fold alone. Neither build reports a long task here: appending to
+ * a terminal's output is a cons string, not a copy, so the backlog costs what its batches
+ * cost, not what its text weighs.
+ */
+const FLOOD_ROUNDS = 3000;
+/** The command the flood belongs to: a finished turn's terminal, off screen. */
+const FLOOD_TERMINAL = 'term-600';
+/** What each flooded update starts with; the round number follows it in parentheses. */
+const FLOOD_TOKEN = '积压 (';
+/** The reply chunk delivered after the flood: seeing it means the flood was folded. */
+const FLOOD_MARKER = '〔积压完成〕';
+/**
+ * `TEXT_BURST_ROUNDS` of a reply chunk, a terminal line and a background chunk each: the
+ * frame that receives the backlog also draws a body that grew by all of it, so this one
+ * measures how far a bounded fold can go when the drawing itself is what is large.
+ */
+const TEXT_BURST_ROUNDS = 2000;
+
+/**
+ * The long-conversation measurement (R13, extended for R24), on the synthetic host only.
+ * The large conversation starts hidden behind a small one. Recorded: the GC'd heap and
+ * DOM after loading; how long switching to the large conversation takes until its latest
+ * entry is laid out in view (and one more frame); the DOM and rendered entries then,
+ * after its open turn's diff and live terminal are opened the way a reader would; the
+ * latency from each of a sample of streamed events to the frame that shows it, and the
+ * long tasks while it streams 200 reply chunks, 200 terminal lines and a large write
+ * parameter in 40 fragments, one round every 16ms when the page keeps up, with two
+ * background conversations streaming a chunk each as often; then the same four events per
+ * round delivered with no frame between the events, and a backlog of one finished command's
+ * output delivered the same way, in the three backlog scenarios above, each ended by a marker
+ * that shows when the page had folded it; the main-thread task and
+ * script time that streaming cost, apart from the harness's own dispatch time; whether
+ * the final reply text, terminal lines and tool input are complete and appear once; and
+ * the GC'd heap after closing it. Browser observations of a preview build, not native
+ * WebView2 or long-duration leak acceptance; nothing here runs an agent, so inference,
+ * network and disk time are absent by construction rather than measured as zero.
  */
 async function measureLargeConversation(page, rounds) {
   const cdp = await page.context().newCDPSession(page);
@@ -733,28 +948,272 @@ async function measureLargeConversation(page, rounds) {
     diffLines: document.querySelectorAll('[data-pane-session="acp1"] [data-item-id="tool:live-edit"] [data-op]').length,
     terminalText: document.querySelector('[data-pane-session="acp1"] [data-item-id="tool:live-run"]')?.textContent?.includes('build:module') ?? false,
   }));
-  const stream = await page.evaluate(async () => {
+  const writeInput = syntheticWriteInput(rounds);
+  const mainThreadBefore = await mainThread(cdp);
+  const stream = await page.evaluate(async ({ writeInput: input, fragments, marker, burstRounds }) => {
     const tasks = [];
     const observer = new PerformanceObserver((list) => { for (const entry of list.getEntries()) tasks.push(entry.duration); });
     observer.observe({ type: 'longtask' });
     const seq = { acp1: 1000, acp2: 1000, acp3: 1000 };
     const started = performance.now();
     let events = 0;
+    let dispatchMs = 0;
+    /** What the streaming write row holds in the middle of the stream. */
+    let writeWhileStreaming = null;
+    const latencies = { reply: [], terminal: [] };
+    // How evenly the page kept its frames while all of that arrived: a reader notices the
+    // pauses between frames before any single task passes 50ms.
+    const frameGaps = [];
+    let lastFrame = performance.now();
+    let watching = true;
+    const watchFrames = () => {
+      const now = performance.now();
+      frameGaps.push(now - lastFrame);
+      lastFrame = now;
+      if (watching) requestAnimationFrame(watchFrames);
+    };
+    requestAnimationFrame(watchFrames);
+    const pending = [];
+    const panel = () => document.querySelector('[data-pane-session="acp1"]');
+    // Whether one entry of the large conversation shows a piece of text: the node's own
+    // tail, so checking costs the same whatever the conversation holds.
+    const shownIn = (id, token) => {
+      const text = panel()?.querySelector('[data-item-id="' + id + '"]')?.textContent;
+      return !!text && text.slice(-4096).includes(token);
+    };
+    // The frame that shows a just-sent event's text, counted from sending it. Reading the
+    // node each frame is the measurement's own work and is the same in every build.
+    const untilShown = (id, token, sentAt) => new Promise((resolve) => {
+      const step = () => {
+        if (shownIn(id, token)) { resolve(Math.round((performance.now() - sentAt) * 10) / 10); return; }
+        requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+    });
+    // A tool update whose row leaves nothing to look for cannot be timed from outside:
+    // whether a build draws the input or reports its progress is recorded separately
+    // (writeWhileStreaming) and the input itself is checked once the call settles.
+    const send = (event, latency) => {
+      const at = performance.now();
+      window.__acpEvent(event);
+      dispatchMs += performance.now() - at;
+      if (!latency) return;
+      pending.push(untilShown(latency.id, latency.token, at).then((ms) => latencies[latency.kind].push(ms)));
+    };
+    const step = Math.ceil(input.length / fragments);
     // A fixed workload, so every build receives the same events: 200 rounds of a reply
     // chunk and a terminal line for the large conversation and a chunk for each
-    // background one, one round every 16ms (about 60 per second) when it keeps up.
+    // background one, one round every 16ms (about 60 per second) when it keeps up, plus a
+    // large write parameter that arrives in `fragments` updates over the first 42 rounds.
     for (let round = 0; round < 200; round += 1) {
-      window.__acpEvent({ sessionId: 'acp1', seq: seq.acp1++, kind: 'chunk', messageId: 'live', role: 'agent', text: '流式输出的一段文字，含 `code` 与 **强调**。', truncated: false, turnId: 'turn-open', subagent: null });
-      window.__acpEvent({ sessionId: 'acp1', seq: seq.acp1++, kind: 'terminalOutput', terminalId: 'term-live', text: 'transforming (' + (round + 1) + ') src/features/module-live/part-' + round + '.tsx\n', dropped: 0, truncated: false, exitStatus: null, released: false });
-      for (const id of ['acp2', 'acp3']) window.__acpEvent({ sessionId: id, seq: seq[id]++, kind: 'chunk', messageId: 'bg-live', role: 'agent', text: '后台输出。', truncated: false, turnId: 'turn-1', subagent: null });
-      events += 4;
+      const reply = '流式输出的一段文字，含 `code` 与 **强调**。〔r' + round + '〕';
+      send({ sessionId: 'acp1', seq: seq.acp1++, kind: 'chunk', messageId: 'live', role: 'agent', text: reply, truncated: false, turnId: 'turn-open', subagent: null },
+        round % 10 === 0 ? { id: 'live', token: '〔r' + round + '〕', kind: 'reply' } : null);
+      send({ sessionId: 'acp1', seq: seq.acp1++, kind: 'terminalOutput', terminalId: 'term-live', text: 'transforming (' + (round + 1) + ') src/features/module-live/part-' + round + '.tsx\n', dropped: 0, truncated: false, exitStatus: null, released: false },
+        round % 10 === 0 ? { id: 'tool:live-run', token: 'part-' + round + '.tsx', kind: 'terminal' } : null);
+      for (const id of ['acp2', 'acp3']) send({ sessionId: id, seq: seq[id]++, kind: 'chunk', messageId: 'bg-live', role: 'agent', text: '后台输出。', truncated: false, turnId: 'turn-1', subagent: null });
+      // The write parameter of another turn lives on its own: it is not folded into the
+      // open turn's process, so the streaming reply keeps its place as the last reply. The
+      // reader leaves its input folded: what a build draws for a write still arriving is
+      // recorded, not forced open.
+      if (round < fragments + 1) {
+        const end = round === fragments ? input.length : Math.min(input.length, (round + 1) * step);
+        send({
+          sessionId: 'acp1', seq: seq.acp1++, kind: 'tool',
+          call: {
+            kind: 'tool', id: 'tool:live-write', callId: 'live-write', title: '写入 src/features/module-live/Widget.tsx', toolKind: 'edit',
+            status: 'in_progress', content: [], locations: [], rawInput: input.slice(0, end), capabilities: [],
+            turnId: 'turn-write', subagent: null, permission: null,
+          },
+        });
+        if (round === 20) {
+          const row = panel()?.querySelector('[data-item-id="tool:live-write"]');
+          const text = row?.textContent ?? '';
+          writeWhileStreaming = { jsonDrawn: text.includes(marker), rowChars: text.length, progress: !!row?.querySelector('[data-acp-raw-progress]') };
+        }
+      }
+      events += 4 + (round < fragments + 1 ? 1 : 0);
       await new Promise((resolve) => setTimeout(resolve, 16));
     }
+    // The call settles: what it wrote is complete and shown once.
+    send({
+      sessionId: 'acp1', seq: seq.acp1++, kind: 'tool',
+      call: {
+        kind: 'tool', id: 'tool:live-write', callId: 'live-write', title: '写入 src/features/module-live/Widget.tsx', toolKind: 'edit',
+        status: 'completed', content: [], locations: [], rawInput: input, capabilities: [], turnId: 'turn-write', subagent: null, permission: null,
+      },
+    });
+    events += 1;
     await new Promise((resolve) => setTimeout(resolve, 500));
+    await Promise.all(pending);
     observer.disconnect();
+    watching = false;
     const total = tasks.reduce((sum, value) => sum + value, 0);
-    return { seconds: Math.round((performance.now() - started) / 100) / 10, events, eventsPerSecond: Math.round(events / ((performance.now() - started) / 1000)), longTasks: tasks.length, over50ms: tasks.filter((value) => value > 50).length, longestMs: Math.round(Math.max(0, ...tasks)), totalLongMs: Math.round(total) };
-  });
+    const gaps = frameGaps.slice(1);
+    const spread = (values) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      const at = (fraction) => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))] * 10) / 10 : null;
+      return { count: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
+    };
+    const pacedTasks = tasks;
+    return {
+      seconds: Math.round((performance.now() - started) / 100) / 10, events, eventsPerSecond: Math.round(events / ((performance.now() - started) / 1000)),
+      longTasks: pacedTasks.length, over50ms: pacedTasks.filter((value) => value > 50).length, longestMs: Math.round(Math.max(0, ...pacedTasks)), totalLongMs: Math.round(pacedTasks.reduce((sum, value) => sum + value, 0)),
+      frames: { count: gaps.length, over32ms: gaps.filter((value) => value > 32).length, p95: spread(gaps).p95, max: Math.round(Math.max(0, ...gaps)) },
+      harnessDispatchMs: Math.round(dispatchMs), latency: { reply: spread(latencies.reply), terminal: spread(latencies.terminal) },
+      writeWhileStreaming,
+    };
+  }, { writeInput, fragments: WRITE_FRAGMENTS, marker: WRITE_MARKER });
+  const mainThreadAfter = await mainThread(cdp);
+  // ---- the backlog scenario (R24): every round of the same four events, no frame between
+  // them, so one frame holds the whole backlog to fold. Measured on its own, with its own
+  // main-thread reading, because a paced stream never queues more than one round.
+  const burstBefore = await mainThread(cdp);
+  const burst = await page.evaluate(async ({ floodRounds, floodTerminal, floodMarker, floodToken, textRounds }) => {
+    const panel = () => document.querySelector('[data-pane-session="acp1"]');
+    const bodyOf = (id) => panel()?.querySelector('[data-item-id="' + id + '"]')?.textContent ?? '';
+    /** Long tasks and frame gaps for one phase, from just before its dispatch. */
+    const watch = () => {
+      const state = { tasks: [], gaps: [], last: performance.now(), watching: true };
+      const observer = new PerformanceObserver((list) => { for (const entry of list.getEntries()) state.tasks.push(entry.duration); });
+      observer.observe({ type: 'longtask' });
+      const step = () => {
+        const now = performance.now();
+        state.gaps.push(now - state.last);
+        state.last = now;
+        if (state.watching) requestAnimationFrame(step);
+      };
+      requestAnimationFrame(step);
+      return () => { observer.disconnect(); state.watching = false; return state; };
+    };
+    const spread = (values) => {
+      const sorted = [...values].sort((a, b) => a - b);
+      const at = (fraction) => sorted.length ? Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * fraction))] * 10) / 10 : null;
+      return { count: sorted.length, p50: at(0.5), p95: at(0.95), max: at(1) };
+    };
+    /** Deliver every event of `rounds` with no frame between, then wait for the page to
+     *  show all of it: until then the backlog is not folded. */
+    const phase = async (rounds, perRound, send, drained, done) => {
+      const stop = watch();
+      const dispatchedAt = performance.now();
+      for (let round = 0; round < rounds; round += 1) send(round);
+      if (done) done();
+      const dispatchMs = performance.now() - dispatchedAt;
+      const drainStartedAt = performance.now();
+      await new Promise((resolve) => {
+        const step = () => {
+          if (drained()) { resolve(); return; }
+          requestAnimationFrame(step);
+        };
+        requestAnimationFrame(step);
+      });
+      const drainMs = performance.now() - drainStartedAt;
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const state = stop();
+      const gaps = state.gaps.slice(1);
+      return {
+        rounds, events: rounds * perRound, dispatchMs: Math.round(dispatchMs), drainMs: Math.round(drainMs),
+        longTasks: state.tasks.length, over50ms: state.tasks.filter((value) => value > 50).length,
+        longestMs: Math.round(Math.max(0, ...state.tasks)), totalLongMs: Math.round(state.tasks.reduce((sum, value) => sum + value, 0)),
+        frames: { count: gaps.length, over32ms: gaps.filter((value) => value > 32).length, p95: spread(gaps).p95, max: Math.round(Math.max(0, ...gaps)) },
+      };
+    };
+    // Sequence numbers well above the paced ones, so the order guard accepts every event.
+    let seq = 90000;
+    // A host that stopped reporting and then delivered the backlog of one command: every
+    // update goes to a terminal of a finished turn, which no visible row draws. Folding
+    // each update appends to the output the terminal already holds; drawing nothing is what
+    // makes this the fold alone. A reply chunk after the flood marks that it was folded.
+    const flood = await phase(floodRounds, 1,
+      (round) => {
+        window.__acpEvent({ sessionId: 'acp1', seq: seq++, kind: 'terminalOutput', terminalId: floodTerminal, text: floodToken + (round + 1) + ') src/features/module-600/part-' + (round % 97) + '.tsx\n', dropped: 0, truncated: false, exitStatus: null, released: false });
+      }, () => bodyOf('live').includes(floodMarker),
+      () => {
+        window.__acpEvent({ sessionId: 'acp1', seq: seq++, kind: 'chunk', messageId: 'live', role: 'agent', text: floodMarker, truncated: false, turnId: 'turn-open', subagent: null });
+      });
+    // Text as well as folding: every round adds markdown and a terminal line, so the frame
+    // that receives the backlog also draws a body that grew by all of it.
+    const lastTextToken = '〔b' + (textRounds - 1) + '〕';
+    const text = await phase(textRounds, 4,
+      (round) => {
+        window.__acpEvent({ sessionId: 'acp1', seq: seq++, kind: 'chunk', messageId: 'live', role: 'agent', text: '突发到达的一段文字，含 `code` 与 **强调**。〔b' + round + '〕', truncated: false, turnId: 'turn-open', subagent: null });
+        window.__acpEvent({ sessionId: 'acp1', seq: seq++, kind: 'terminalOutput', terminalId: 'term-live', text: 'burst (' + (round + 1) + ') src/features/module-live/line-' + round + '.tsx\n', dropped: 0, truncated: false, exitStatus: null, released: false });
+        for (const id of ['acp2', 'acp3']) window.__acpEvent({ sessionId: id, seq: seq++, kind: 'chunk', messageId: 'bg-live', role: 'agent', text: '后台输出。', truncated: false, turnId: 'turn-1', subagent: null });
+      }, () => bodyOf('live').slice(-65536).includes(lastTextToken));
+    return { flood, text };
+  }, { floodRounds: FLOOD_ROUNDS, floodTerminal: FLOOD_TERMINAL, floodMarker: FLOOD_MARKER, floodToken: FLOOD_TOKEN, textRounds: TEXT_BURST_ROUNDS });
+  const burstAfter = await mainThread(cdp);
+  burst.mainThread = {
+    taskMs: Math.round((burstAfter.TaskDuration - burstBefore.TaskDuration) * 1000),
+    scriptMs: Math.round((burstAfter.ScriptDuration - burstBefore.ScriptDuration) * 1000),
+    layoutMs: Math.round((burstAfter.LayoutDuration - burstBefore.LayoutDuration) * 1000),
+    styleMs: Math.round((burstAfter.RecalcStyleDuration - burstBefore.RecalcStyleDuration) * 1000),
+  };
+  // The final text and tool input: open the settled write the way a reader would and read
+  // back what the page holds. The reply and the terminal are read where they stand.
+  const writeRow = page.locator('[data-pane-session="acp1"] [data-item-id="tool:live-write"]');
+  const writeToggle = writeRow.locator('button[aria-expanded]').first();
+  if (await writeToggle.getAttribute('aria-expanded') === 'false') await writeToggle.click();
+  const rawToggle = writeRow.locator('[data-acp-raw-input] button').first();
+  if (await rawToggle.count() && await rawToggle.getAttribute('aria-expanded') === 'false') await rawToggle.click();
+  const content = await page.evaluate(({ expected, rounds: total, marker, burstRounds: burstCount, floodMarker, floodToken }) => {
+    const panel = document.querySelector('[data-pane-session="acp1"]');
+    const text = (id) => panel?.querySelector('[data-item-id="' + id + '"]')?.textContent ?? '';
+    const count = (hay, needle) => hay.split(needle).length - 1;
+    const reply = text('live');
+    const terminal = text('tool:live-run');
+    let replyOnce = true;
+    let replyInOrder = true;
+    let previous = -1;
+    for (let round = 0; round < total; round += 1) {
+      const token = '〔r' + round + '〕';
+      if (count(reply, token) !== 1) replyOnce = false;
+      const at = reply.indexOf(token);
+      if (at > previous) previous = at; else replyInOrder = false;
+    }
+    let terminalOnce = true;
+    for (let round = 0; round < total; round += 1) if (count(terminal, 'part-' + round + '.tsx') !== 1) terminalOnce = false;
+    // The burst wrote into the same two bodies: each of its tokens is there once, after the
+    // paced ones and in the order it was sent.
+    let burstOnce = true;
+    let burstInOrder = true;
+    for (let round = 0; round < burstCount; round += 1) {
+      const token = '〔b' + round + '〕';
+      if (count(reply, token) !== 1) burstOnce = false;
+      const at = reply.indexOf(token);
+      if (at > previous) previous = at; else burstInOrder = false;
+    }
+    let burstTerminalOnce = true;
+    for (let round = 0; round < burstCount; round += 1) if (count(terminal, 'line-' + round + '.tsx') !== 1) burstTerminalOnce = false;
+    // The flood folded into a terminal, never into the reply; the chunk sent after it
+    // arrived once, which is also what told the phase the backlog was folded.
+    const floodMarkerOnce = count(reply, floodMarker) === 1;
+    const floodInReply = count(reply, floodToken);
+    const pre = panel?.querySelector('[data-item-id="tool:live-write"] pre');
+    return {
+      replyEntries: total, replyOnce, replyInOrder, replyChars: reply.length,
+      terminalOnce, terminalChars: terminal.length,
+      burstEntries: burstCount, burstOnce, burstInOrder, burstTerminalOnce, floodMarkerOnce, floodInReply,
+      writeExact: !!pre && pre.textContent === expected,
+      writeChars: pre?.textContent?.length ?? 0, writeExpectedChars: expected.length,
+      writeOccurrences: count(panel?.textContent ?? '', marker), writeLines: count(pre?.textContent ?? '', '\n'),
+    };
+  }, { expected: writeInput, rounds: 200, marker: WRITE_MARKER, burstRounds: TEXT_BURST_ROUNDS, floodMarker: FLOOD_MARKER, floodToken: FLOOD_TOKEN });
+  // The oldest entries are unchanged by what streams into the newest: scroll back to the
+  // first finished round and read its reply whole.
+  let early = null;
+  if (rounds > 0) {
+    const log = page.locator('[data-pane-session="acp1"] [role="log"]');
+    await log.evaluate((node) => { node.scrollTop = 0; });
+    await page.locator('[data-pane-session="acp1"] [data-item-id="a1"]').first().waitFor({ timeout: 30000 });
+    early = await page.evaluate(() => {
+      const reply = document.querySelector('[data-pane-session="acp1"] [data-item-id="a1"]')?.textContent ?? '';
+      const phrase = '保持每一处都使用共享令牌。';
+      return { firstReplyChars: reply.length, firstReplyPhraseCount: reply.split(phrase).length - 1 };
+    });
+    await log.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  }
+  const afterStream = await sample();
   const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
   await stage.getByRole('button', { name: copy('结束此会话', 'End this session'), exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: copy('结束进程', 'End process'), exact: true }).click();
@@ -762,8 +1221,11 @@ async function measureLargeConversation(page, rounds) {
   await page.waitForTimeout(500);
   const afterClose = await sample();
   await cdp.detach();
-  return { synthetic: true, kind: 'browser-acp-large-conversation', rounds, entries: timelineEntries, timelineChars, terminalsRetained, terminalsOmitted, afterLoad, switchMs, shown, openedBodies, stream, afterClose,
-    nativePlatform: 'unverified', note: 'Browser preview with synthetic IPC; not native WebView2, CPU/memory or long-duration leak acceptance.' };
+  return { synthetic: true, kind: 'browser-acp-large-conversation', rounds, entries: timelineEntries, timelineChars, terminalsRetained, terminalsOmitted, afterLoad, switchMs, shown, openedBodies, stream, burst,
+    mainThread: { taskMs: Math.round((mainThreadAfter.TaskDuration - mainThreadBefore.TaskDuration) * 1000), scriptMs: Math.round((mainThreadAfter.ScriptDuration - mainThreadBefore.ScriptDuration) * 1000), layoutMs: Math.round((mainThreadAfter.LayoutDuration - mainThreadBefore.LayoutDuration) * 1000), styleMs: Math.round((mainThreadAfter.RecalcStyleDuration - mainThreadBefore.RecalcStyleDuration) * 1000) },
+    content, early, afterStream, afterClose,
+    nativePlatform: 'unverified', agentMs: 'not measured: the synthetic host runs no agent, no network and no disk',
+    note: 'Browser preview with synthetic IPC; not native WebView2, CPU/memory or long-duration leak acceptance.' };
 }
 
 const manifest = [];
@@ -866,8 +1328,17 @@ if (!widths.length || widths.some((width) => ![1360, 900, 720, 640].includes(wid
 const themes = themeOption === 'all' ? ['light', 'dark'] : [themeOption];
 // Routine desktop review: one example of each distinct primary surface. The
 // exhaustive platform/error/large-list variants remain opt-in via --full/--only.
-const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-tools', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
+// R19–R21 (the conversation's controls) are part of that review: each named state they
+// were asked for is one scene, and the pairs (failed/retried, reading/loaded,
+// restored/faded, closed/open) are the reproduction-and-fix evidence R22 asks for.
+const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-tools', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
   'workbench-task-dialog', 'workbench-task-states', 'workbench-restore-mixed',
+  'workbench-acp-settings-closed', 'workbench-acp-settings-menu', 'workbench-acp-settings-open', 'workbench-acp-settings-filter',
+  'workbench-acp-files-match', 'workbench-acp-files-empty', 'workbench-acp-files-truncated', 'workbench-acp-files-failed', 'workbench-acp-files-retried', 'workbench-acp-reference',
+  'workbench-acp-queue-actions', 'workbench-acp-queue-remaining', 'workbench-acp-primary-size',
+  'workbench-acp-history-reading', 'workbench-acp-history-cancelled', 'workbench-acp-history-failed',
+  'workbench-acp-resume-note', 'workbench-acp-resume-faded',
+  'workbench-acp-phase-output', 'workbench-acp-phase-answer', 'workbench-acp-phase-approval', 'workbench-acp-phase-idle', 'workbench-acp-phase-disconnected', 'workbench-acp-waited',
   'workbench-remote-disconnected', 'workbench-empty'];
 const curated = !process.argv.includes('--full') && !process.argv.includes('--only');
 const onlyPatterns = option('--only', '*').split(',').map((pattern) => new RegExp('^' + pattern.split('*').map(part => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('.*') + '$'));
@@ -1097,12 +1568,27 @@ for (const width of widths) {
   // menu, an attached image with the `@` file menu, the login panel, a form and history.
   const acpPanel = (page) => page.locator('[data-acp="true"][data-pane-session="acp1"]');
   const acpInput = (page) => acpPanel(page).getByRole('textbox', { name: copy('给 Codex 的消息', 'Message to Codex'), exact: true });
+  await shot('workbench-endpoint-source-' + theme + '-' + width, theme, width, async (page) => {
+    await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
+    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).click();
+    await dialog.getByLabel(copy('连接来源', 'Connection source'), { exact: true }).selectOption('endpoint-1');
+    await dialog.locator('[data-endpoint-source-hint]').waitFor();
+  }, false, null, null, null, false, null, 'conversation');
   await shot('workbench-acp-composer-' + theme + '-' + width, theme, width, async (page) => {
     if (width <= 720) {
       await acpPanel(page).getByRole('button', { name: copy('会话设置', 'Session settings'), exact: true }).click();
       await acpPanel(page).getByRole('combobox', { name: copy('模式', 'Mode'), exact: true }).waitFor();
     }
   }, false, null, null, null, false, null, 'composer');
+  // 显示设置 for a conversation (R16): the panel names the kind of session it describes,
+  // states that 光标闪烁 belongs to terminals, and offers the size the reply and the
+  // draft share — one preference, applied live without reopening the session.
+  await shot('workbench-acp-display-' + theme + '-' + width, theme, width, async (page) => {
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    await stage.locator('footer').getByRole('button', { name: copy('会话显示', 'Conversation appearance'), exact: true }).click();
+    await page.getByRole('dialog', { name: copy('会话显示', 'Conversation appearance') }).waitFor();
+  }, false, null, null, null, false, null, 'conversation');
   await shot('workbench-acp-slash-' + theme + '-' + width, theme, width, async (page) => {
     await acpInput(page).click();
     await acpInput(page).pressSequentially('/');
@@ -1157,7 +1643,7 @@ for (const width of widths) {
   }, false, null, null, null, false, null, 'queue');
   await shot('workbench-acp-queue-unsent-' + theme + '-' + width, theme, width, async (page) => {
     await queuePrompts(page, [copy('构建通过后，把 R13 的验收也补进测试计划。', 'Once the build passes, add the R13 acceptance to the test plan.'), copy('顺便检查一下 720px 下的输入卡。', 'Also check the input card at 720px.')]);
-    await page.evaluate(() => window.__acpPush({ state: 'closed', lastTurnReason: 'disconnected' }));
+    await page.evaluate(() => window.__acpPush({ state: 'closed', endReason: 'exited' }));
     await acpPanel(page).locator('[data-acp-unsent]').waitFor();
     await acpPanel(page).locator('[data-acp-ended]').waitFor();
   }, false, null, null, null, false, null, 'queue');
@@ -1214,6 +1700,436 @@ for (const width of widths) {
     await openAcpHistory(page);
     await page.locator('[data-acp-history-unsupported]').waitFor();
   }, false, null, null, null, false, null, 'conversation');
+  /** The compact menu at 720px, then the model list from it; a wide pane opens the same
+   *  list straight from its own button. */
+  const openAcpSettingList = async (page) => {
+    const panel = acpPanel(page);
+    if (width <= 720) {
+      await panel.getByRole('button', { name: copy('会话设置', 'Session settings'), exact: true }).click();
+      await panel.getByRole('group', { name: copy('会话设置', 'Session settings'), exact: true }).waitFor();
+    }
+    await panel.getByRole('button', { name: copy('模型', 'Model'), exact: true }).click();
+    const picker = panel.locator('[data-acp-picker="config:model"]');
+    const list = panel.getByRole('listbox', { name: copy('模型', 'Model'), exact: true });
+    await picker.waitFor();
+    await list.getByRole('option').first().waitFor();
+    return { picker, list };
+  };
+  // R19, closed: the value buttons the pane shows at rest. What the old control was is the
+  // reproduction — a system <select>, whose highlight and popup the page cannot theme; the
+  // fixed state is the app's own buttons and list, so this scene counts the selects and
+  // reads the part of each name a narrow button keeps.
+  await shot('workbench-acp-settings-closed-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    await panel.locator('[data-acp-settings]').waitFor();
+    const observation = await panel.evaluate((node) => {
+      const root = node.querySelector('[data-acp-settings]');
+      const triggers = [...root.querySelectorAll('button[data-setting]')].map((button) => ({
+        setting: button.getAttribute('data-setting'),
+        value: button.getAttribute('data-value'),
+        shown: button.querySelector('span')?.textContent?.trim() ?? '',
+        full: button.getAttribute('title'),
+      }));
+      const summary = root.querySelector('[data-summary]');
+      return {
+        shape: root.getAttribute('data-acp-settings'),
+        systemSelects: node.querySelectorAll('select').length,
+        triggers,
+        summary: summary ? { label: summary.getAttribute('aria-label'), title: summary.getAttribute('title'), text: summary.textContent.trim() } : null,
+      };
+    });
+    if (observation.systemSelects) throw new Error('A selector fell back to a system select: ' + JSON.stringify(observation));
+    if (width > 720 && observation.triggers.length < 2) throw new Error('A wide pane shows its selectors inline: ' + JSON.stringify(observation));
+    if (width <= 720 && !observation.summary) throw new Error('A narrow pane folds the selectors into one named menu: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'settings');
+  // R19, the folded menu (720px): one named button, and the rows it opens.
+  if (width <= 720) await shot('workbench-acp-settings-menu-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const root = panel.locator('[data-acp-settings="menu"]');
+    await root.waitFor();
+    const more = panel.getByRole('button', { name: copy('会话设置', 'Session settings'), exact: true });
+    await more.click();
+    const menu = panel.getByRole('group', { name: copy('会话设置', 'Session settings'), exact: true });
+    await menu.waitFor();
+    const rows = [...new Set(await menu.locator('[data-setting]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-setting'))))];
+    if (rows.length < 3) throw new Error('The menu names every setting: ' + JSON.stringify(rows));
+    return { expanded: await more.getAttribute('aria-expanded'), shape: await root.getAttribute('data-acp-settings'), rows, summary: await more.getAttribute('aria-label') };
+  }, false, null, null, null, false, null, 'settings');
+  // R19, open: twenty models in four supplier groups, the current one marked, a filter, and
+  // a list that is placed inside the window and scrolls in its own room instead of leaving it.
+  await shot('workbench-acp-settings-open-' + theme + '-' + width, theme, width, async (page) => {
+    const { picker, list } = await openAcpSettingList(page);
+    await list.getByRole('option').nth(19).waitFor();
+    const observation = await picker.evaluate((node) => {
+      const list = node.querySelector('[role="listbox"]');
+      const box = node.getBoundingClientRect();
+      const options = [...node.querySelectorAll('[role="option"]')];
+      return {
+        placement: node.getAttribute('data-placement'),
+        options: options.length,
+        groups: [...node.querySelectorAll('p[role="presentation"]')].map((item) => item.textContent.trim()),
+        current: options.filter((option) => option.getAttribute('aria-selected') === 'true').map((option) => option.textContent.trim()),
+        filterable: !!node.querySelector('input[role="combobox"]'),
+        maxHeight: node.style.maxHeight,
+        insideWindow: box.left >= 0 && box.top >= 0 && box.right <= window.innerWidth + 1 && box.bottom <= window.innerHeight + 1,
+        box: { width: Math.round(box.width), height: Math.round(box.height) },
+        scrolls: list.scrollHeight > list.clientHeight + 1,
+        systemSelects: document.querySelectorAll('[data-acp="true"] select').length,
+      };
+    });
+    if (observation.options !== 20) throw new Error('The list holds every declared model: ' + JSON.stringify(observation));
+    if (observation.groups.length !== 4) throw new Error('The list groups by the declared supplier: ' + JSON.stringify(observation.groups));
+    if (observation.current.length !== 1) throw new Error('Exactly one option is marked current: ' + JSON.stringify(observation.current));
+    if (!observation.filterable) throw new Error('Twenty options come with a filter');
+    if (!observation.insideWindow) throw new Error('The list must stay inside the window: ' + JSON.stringify(observation));
+    if (!observation.scrolls) throw new Error('Twenty options must scroll inside their own room: ' + JSON.stringify(observation));
+    if (observation.systemSelects) throw new Error('The list is not a system select: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'settings');
+  // R19, filtered: typing narrows at once and marks what matched; a name that matches
+  // nothing says so, and the filter itself is where the text goes.
+  await shot('workbench-acp-settings-filter-' + theme + '-' + width, theme, width, async (page) => {
+    const { picker, list } = await openAcpSettingList(page);
+    const filter = picker.getByRole('combobox', { name: copy('筛选模型', 'Filter Model'), exact: true });
+    await filter.fill('son');
+    const sonnet = list.getByRole('option').filter({ hasText: 'Claude Sonnet 4.5' });
+    await sonnet.waitFor();
+    const observation = {
+      filtered: await list.getByRole('option').count(),
+      mark: await sonnet.locator('mark').textContent(),
+      empty: '',
+    };
+    await filter.fill('zzz');
+    const empty = picker.getByRole('status');
+    await empty.waitFor();
+    observation.empty = (await empty.textContent()).trim();
+    // Back to the match for the picture: the mark is the state worth reviewing.
+    await filter.fill('son');
+    await sonnet.waitFor();
+    if (observation.filtered !== 1 || observation.mark !== 'Son') throw new Error('The filter narrows to one marked row: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'settings');
+  // R20: the `@` list answers as it is typed — folders to walk and files to attach, with the
+  // typed characters marked. The list is the app's own, above the input and inside the pane.
+  const acpFileMenu = async (page, text) => {
+    const input = acpInput(page);
+    await acpPanel(page).locator('[data-acp-composer]').waitFor();
+    await input.click();
+    await input.fill(text);
+    const menu = acpPanel(page).locator('[data-acp-menu="files"]');
+    await menu.waitFor();
+    return menu;
+  };
+  const acpFileRows = (menu) => menu.evaluate((node) => ({
+    rows: [...node.querySelectorAll('[role="option"]')].map((row) => ({
+      label: row.textContent.trim(), kind: row.getAttribute('data-mention-kind'), path: row.getAttribute('title'),
+      mark: row.querySelector('mark')?.textContent ?? null,
+    })),
+    head: node.querySelector('p')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
+    systemSelects: document.querySelectorAll('[data-acp="true"] select').length,
+  }));
+  await shot('workbench-acp-files-match-' + theme + '-' + width, theme, width, async (page) => {
+    const menu = await acpFileMenu(page, '看看 @src/li');
+    await menu.getByRole('option').first().waitFor();
+    const observation = await acpFileRows(menu);
+    if (!observation.rows.some((row) => row.kind === 'directory') || !observation.rows.some((row) => row.kind === 'file')) {
+      throw new Error('Files and folders are told apart: ' + JSON.stringify(observation.rows));
+    }
+    if (!observation.rows.some((row) => row.mark)) throw new Error('The typed characters are marked: ' + JSON.stringify(observation.rows));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20: no match is a state with a way forward, and the draft it was typed into stays put.
+  await shot('workbench-acp-files-empty-' + theme + '-' + width, theme, width, async (page) => {
+    const menu = await acpFileMenu(page, '看看 @zzzz');
+    const empty = menu.locator('[data-acp-files-empty]');
+    await empty.waitFor();
+    const observation = { text: (await empty.textContent()).replace(/\s+/g, ' ').trim(), draft: await acpInput(page).inputValue() };
+    if (!observation.text) throw new Error('The empty list says why it is empty');
+    if (!observation.draft.includes('@zzzz')) throw new Error('A failed lookup keeps the draft: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20: a host that only listed part of a large directory says so, in the head and in the
+  // empty row, instead of pretending the directory holds nothing.
+  await shot('workbench-acp-files-truncated-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpFiles.truncated = true; });
+    const menu = await acpFileMenu(page, '看看 @src/zzzz');
+    const empty = menu.locator('[data-acp-files-empty]');
+    await empty.waitFor();
+    const observation = await acpFileRows(menu);
+    observation.empty = (await empty.textContent()).replace(/\s+/g, ' ').trim();
+    if (!observation.head.includes(copy('文件较多', 'Many files')) || !observation.empty.includes(copy('文件较多', 'Many files'))) {
+      throw new Error('A cut-short listing says it listed only part: ' + JSON.stringify(observation));
+    }
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20, reproduced then fixed: a read that fails (the case the report showed as a list that
+  // simply stayed empty) names the reason and offers a retry that keeps the query.
+  await shot('workbench-acp-files-failed-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpFiles.fail = '目录不可读：权限不足'; });
+    const menu = await acpFileMenu(page, '看看 @src/main');
+    const alert = menu.getByRole('alert');
+    await alert.waitFor();
+    const retry = menu.getByRole('button', { name: copy('重试', 'Retry'), exact: true });
+    await retry.waitFor();
+    const observation = { alert: (await alert.textContent()).replace(/\s+/g, ' ').trim(), retry: (await retry.textContent()).trim(), draft: await acpInput(page).inputValue(), rows: await menu.getByRole('option').count() };
+    if (observation.rows) throw new Error('A failed read lists nothing rather than stale rows: ' + JSON.stringify(observation));
+    if (!observation.draft.includes('@src/main')) throw new Error('The failed read keeps the query it was retrying: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  await shot('workbench-acp-files-retried-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpFiles.fail = '目录不可读：权限不足'; });
+    const menu = await acpFileMenu(page, '看看 @src/main');
+    const retry = menu.getByRole('button', { name: copy('重试', 'Retry'), exact: true });
+    await retry.waitFor();
+    // The host recovers, and the same retry button reads the list again.
+    await page.evaluate(() => { window.__acpFiles.fail = null; });
+    await retry.click();
+    await menu.getByRole('option').first().waitFor();
+    const observation = await acpFileRows(menu);
+    observation.draft = await acpInput(page).inputValue();
+    observation.reads = await page.evaluate(() => window.__acpLog.fileQueries.length);
+    if (!observation.rows.length) throw new Error('The retry lists what the read now returns: ' + JSON.stringify(observation));
+    if (!observation.draft.includes('@src/main')) throw new Error('The retry keeps the query: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20: a chosen file is a reference in the draft and an attachment on the prompt; taking the
+  // attachment back leaves a chip in the input that can be removed on its own.
+  await shot('workbench-acp-reference-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const menu = await acpFileMenu(page, '看看 @src/li');
+    await menu.getByRole('option', { name: 'src/lib/native.ts', exact: true }).click();
+    await panel.locator('[data-attachment="file"]').waitFor();
+    await panel.getByRole('button', { name: copy('移除附件 src/lib/native.ts', 'Remove attachment src/lib/native.ts'), exact: true }).click();
+    const chip = panel.locator('[data-acp-references] [data-reference]').first();
+    await chip.waitFor();
+    const observation = {
+      draft: await acpInput(page).inputValue(),
+      chips: await panel.locator('[data-acp-references] [data-reference]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-reference'))),
+      remove: await chip.getByRole('button').getAttribute('aria-label'),
+    };
+    if (observation.draft !== '看看 @src/lib/native.ts ') throw new Error('The reference is inserted with a trailing blank: ' + JSON.stringify(observation));
+    if (!observation.remove.includes('src/lib/native.ts')) throw new Error('The chip names the file it removes: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'files');
+  // R20: a prompt typed while the turn runs waits in one ordered list, and every entry can be
+  // moved, edited, deleted or sent now; the first and last entries say where they cannot go.
+  await shot('workbench-acp-queue-actions-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const input = acpInput(page);
+    await panel.locator('[data-acp-composer]').waitFor();
+    for (const text of ['第一件：把间距改成令牌。', '第二件：补一条样式检查。', '第三件：整理截图。']) {
+      await input.fill(text);
+      await input.press('Enter');
+    }
+    const queue = panel.locator('[data-acp-queue]');
+    await queue.locator('[data-acp-queue-item]').nth(2).waitFor();
+    const observation = await queue.evaluate((node) => ({
+      hint: node.querySelector('[data-acp-queue-hint]')?.textContent?.trim() ?? '',
+      items: [...node.querySelectorAll('[data-acp-queue-item]')].map((item) => ({
+        text: item.querySelector('[title]')?.getAttribute('title') ?? '',
+        actions: [...item.querySelectorAll('button')].map((button) => ({ name: button.getAttribute('aria-label') ?? '', disabled: button.disabled })),
+      })),
+    }));
+    if (observation.items.length !== 3) throw new Error('Every queued prompt keeps its own row: ' + JSON.stringify(observation));
+    for (const item of observation.items) {
+      const names = item.actions.map((action) => action.name).join(' | ');
+      for (const verb of [copy('前移：', 'Move up: '), copy('后移：', 'Move down: '), copy('编辑：', 'Edit: '), copy('删除：', 'Delete: '), copy('立即发送：', 'Send now: ')]) {
+        if (!names.includes(verb)) throw new Error('A queue row offers ' + verb + ': ' + names);
+      }
+    }
+    if (!observation.items[0].actions.find((action) => action.name.startsWith(copy('前移：', 'Move up: ')))?.disabled) throw new Error('The first row cannot move up');
+    if (!observation.items[2].actions.find((action) => action.name.startsWith(copy('后移：', 'Move down: ')))?.disabled) throw new Error('The last row cannot move down');
+    return observation;
+  }, false, null, null, null, false, null, 'queue');
+  // R20: "send now" stops the running turn and sends that one entry; the rest stay queued.
+  await shot('workbench-acp-queue-remaining-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const input = acpInput(page);
+    await panel.locator('[data-acp-composer]').waitFor();
+    for (const text of ['先补样式检查。', '这条要立刻发送。']) {
+      await input.fill(text);
+      await input.press('Enter');
+    }
+    const queue = panel.locator('[data-acp-queue]');
+    await queue.locator('[data-acp-queue-item]').nth(1).waitFor();
+    await queue.getByRole('button', { name: copy('立即发送：这条要立刻发送。', 'Send now: 这条要立刻发送。'), exact: true }).click();
+    await page.waitForFunction(() => (window.__acpLog?.cancels ?? []).length > 0);
+    // The stopped turn ends: exactly the marked entry goes out, once.
+    await page.evaluate(() => window.__acpPush({ state: 'ready', lastTurnReason: 'cancelled' }, [{ kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'cancelled' }]));
+    await page.waitForFunction(() => (window.__acpLog?.prompts ?? []).length > 0);
+    const observation = {
+      prompts: await page.evaluate(() => window.__acpLog.prompts.map(([, text]) => text)),
+      waiting: await queue.locator('[data-acp-queue-item]').evaluateAll((nodes) => nodes.map((node) => node.querySelector('[title]')?.getAttribute('title') ?? '')),
+      hint: await queue.locator('[data-acp-queue-hint]').textContent(),
+    };
+    if (observation.prompts.length !== 1 || observation.prompts[0] !== '这条要立刻发送。') throw new Error('Only the marked entry is sent: ' + JSON.stringify(observation));
+    if (observation.waiting.length !== 1 || observation.waiting[0] !== '先补样式检查。') throw new Error('The rest stay queued: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'queue');
+  // R20: Stop and Send are one target — the same width, height and place in the card — so the
+  // button does not have to be recognised by its icon. Both are measured on one page.
+  await shot('workbench-acp-primary-size-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const primary = panel.locator('[data-acp-primary]');
+    await primary.waitFor();
+    const stop = await primary.locator('button').first().boundingBox();
+    const stopPhase = await primary.getAttribute('data-phase');
+    await page.evaluate(() => window.__acpSessionState('acp1', { state: 'ready', pending: [], lastTurnReason: 'end_turn' }));
+    await expect(primary).toHaveAttribute('data-phase', 'idle');
+    const send = await primary.locator('button').first().boundingBox();
+    // Back to the working turn for the picture: the pair was measured, not posed.
+    await page.evaluate(() => window.__acpSessionState('acp1', { state: 'running', pending: [], lastTurnReason: '' }));
+    await expect(primary).toHaveAttribute('data-phase', 'output');
+    const same = Math.abs(stop.height - send.height) <= 1 && Math.abs(stop.width - send.width) <= 2;
+    if (!same || Math.abs(stop.x - send.x) > 2) throw new Error('Stop and Send must be one target: ' + JSON.stringify({ stop, send }));
+    return { stop: { w: Math.round(stop.width), h: Math.round(stop.height) }, send: { w: Math.round(send.width), h: Math.round(send.height) }, stopPhase, same };
+  }, false, null, null, null, false, null, 'queue');
+  // R21: a history read that is slow shows list-shaped placeholder rows, names the agent and
+  // the host it is reading from, and can be given up on. The reproduced problem was a dialog
+  // that only said "正在读取…" and jumped to a full list when the answer landed.
+  await shot('workbench-acp-history-reading-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpHistory.hold = true; });
+    await openAcpHistory(page);
+    const dialog = page.getByRole('dialog', { name: copy('Codex 的历史会话', 'Codex session history') });
+    const reading = dialog.locator('[data-acp-history-reading]');
+    await reading.waitFor();
+    const rows = dialog.locator('[data-acp-history-skeleton] li');
+    await rows.first().waitFor();
+    const observation = {
+      note: (await reading.textContent()).replace(/\s+/g, ' ').trim(),
+      rows: await rows.count(),
+      cancel: (await reading.getByRole('button', { name: copy('取消读取', 'Cancel reading'), exact: true }).textContent()).trim(),
+      listReady: await dialog.locator('[data-native-id]').count(),
+      conversationState: await acpPanel(page).locator('[data-acp-state]').getAttribute('data-acp-state'),
+    };
+    if (observation.rows < 3) throw new Error('Reading shows rows shaped like the list that is coming: ' + JSON.stringify(observation));
+    if (observation.listReady) throw new Error('A held read shows no rows yet: ' + JSON.stringify(observation));
+    if (!observation.note.includes('Codex') || !observation.note.includes(copy('本机', 'this machine'))) throw new Error('The read names the agent and the host: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'history');
+  // R21: giving up on a slow read leaves the conversation alone, and the late answer is dropped.
+  await shot('workbench-acp-history-cancelled-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpHistory.hold = true; });
+    await openAcpHistory(page);
+    const dialog = page.getByRole('dialog', { name: copy('Codex 的历史会话', 'Codex session history') });
+    const reading = dialog.locator('[data-acp-history-reading]');
+    await reading.waitFor();
+    await reading.getByRole('button', { name: copy('取消读取', 'Cancel reading'), exact: true }).click();
+    const cancelled = dialog.locator('[data-acp-history-cancelled]');
+    await cancelled.waitFor();
+    await page.evaluate(() => window.__acpReleaseHistory());
+    const observation = {
+      note: (await cancelled.textContent()).replace(/\s+/g, ' ').trim(),
+      rows: await dialog.locator('[data-native-id]').count(),
+      retry: (await cancelled.getByRole('button', { name: copy('重试', 'Retry'), exact: true }).textContent()).trim(),
+      conversationState: await acpPanel(page).locator('[data-acp-state]').getAttribute('data-acp-state'),
+    };
+    if (observation.rows) throw new Error('The late answer must not fill a cancelled dialog: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'history');
+  // R21: a read that fails names the reason and offers the same retry, without closing.
+  await shot('workbench-acp-history-failed-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate(() => { window.__acpHistory.hold = true; });
+    await openAcpHistory(page);
+    const dialog = page.getByRole('dialog', { name: copy('Codex 的历史会话', 'Codex session history') });
+    await dialog.locator('[data-acp-history-reading]').waitFor();
+    await page.evaluate(() => window.__acpReleaseHistory('读取本机会话超时'));
+    const alert = dialog.getByRole('alert');
+    await alert.waitFor();
+    const observation = { alert: (await alert.textContent()).replace(/\s+/g, ' ').trim(), retry: (await alert.getByRole('button', { name: copy('重试', 'Retry'), exact: true }).textContent()).trim() };
+    if (!observation.alert.includes('读取本机会话超时')) throw new Error('The failure keeps the host\'s reason: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'history');
+  // R21: the one-shot restore note reads with the conversation, above the input card — and
+  // the next state shows it gone once the conversation moves on, so it is not a fixture of
+  // the composer.
+  await shot('workbench-acp-resume-note-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const note = panel.locator('[data-resume="loaded"]');
+    await note.waitFor();
+    const noteBox = await note.boundingBox();
+    const cardBox = await panel.locator('[data-acp-composer-card]').boundingBox();
+    const observation = {
+      text: (await note.textContent()).replace(/\s+/g, ' ').trim(),
+      aboveInput: noteBox.y + noteBox.height <= cardBox.y + 1,
+      dismiss: (await note.locator('[data-acp-resume-dismiss]').getAttribute('aria-label') ?? ''),
+    };
+    if (!observation.aboveInput) throw new Error('The restore note sits above the input card, not inside it: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'resume');
+  await shot('workbench-acp-resume-faded-' + theme + '-' + width, theme, width, async (page) => {
+    const note = acpPanel(page).locator('[data-resume="loaded"]');
+    await note.waitFor();
+    await page.evaluate(() => window.__acpPush({ state: 'running' }, [{ kind: 'message', id: 'm3', role: 'agent', text: '继续做：先把样式检查跑一遍。', truncated: false, turnId: 'turn-2', subagent: null }]));
+    await note.waitFor({ state: 'detached', timeout: 5000 });
+    return { faded: true, note: await acpPanel(page).locator('[data-resume]').count() };
+  }, false, null, null, null, false, null, 'resume');
+  // R21: one phase per moment, worded the same at the top, under the timeline and on the
+  // main button, so no surface can contradict another.
+  const acpPhaseCheck = async (page, expected) => {
+    const panel = acpPanel(page);
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    const primary = panel.locator('[data-acp-primary]');
+    const status = panel.locator('[data-acp-status]');
+    await expect(stage).toContainText(expected.stage);
+    const observation = {
+      stage: expected.stage,
+      phase: await primary.count() ? await primary.getAttribute('data-phase') : null,
+      line: await status.count() ? (await status.textContent()).replace(/\s+/g, ' ').trim() : null,
+      linePhase: await status.count() ? await status.getAttribute('data-acp-status') : null,
+      button: await primary.count() ? ((await primary.locator('button').first().textContent()) ?? '').trim() : null,
+    };
+    if (observation.phase !== expected.phase) throw new Error('The main button must act on ' + expected.phase + ': ' + JSON.stringify(observation));
+    if (expected.linePhase !== undefined && observation.linePhase !== expected.linePhase) throw new Error('The timeline line must read ' + expected.linePhase + ': ' + JSON.stringify(observation));
+    if (!observation.button.includes(expected.button)) throw new Error('The main button must read ' + expected.button + ': ' + JSON.stringify(observation));
+    return observation;
+  };
+  await shot('workbench-acp-phase-output-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'running', pending: [], lastTurnReason: '', timeline: [items.user, items.agent] }), acpPhaseItems);
+    return acpPhaseCheck(page, { stage: copy('正在输出', 'Output active'), phase: 'output', linePhase: 'output', button: copy('停止', 'Stop') });
+  }, false, null, null, null, false, null, 'phases');
+  await shot('workbench-acp-phase-answer-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'waiting_permission', pending: [items.form.requestId], lastTurnReason: '', timeline: [items.user, items.form] }), acpPhaseItems);
+    return acpPhaseCheck(page, { stage: copy('等待回答', 'Waiting for your answer'), phase: 'waiting_answer', linePhase: 'waiting_answer', button: copy('停止', 'Stop') });
+  }, false, null, null, null, false, null, 'phases');
+  await shot('workbench-acp-phase-approval-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'waiting_permission', pending: [items.approval.permission.requestId], lastTurnReason: '', timeline: [items.user, items.approval] }), acpPhaseItems);
+    return acpPhaseCheck(page, { stage: copy('等待批准', 'Waiting for approval'), phase: 'waiting_permission', linePhase: 'waiting_permission', button: copy('停止', 'Stop') });
+  }, false, null, null, null, false, null, 'phases');
+  await shot('workbench-acp-phase-idle-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'ready', pending: [], lastTurnReason: 'end_turn', timeline: [items.user, items.agent, items.end] }), acpPhaseItems);
+    return acpPhaseCheck(page, { stage: copy('等待输入', 'Idle'), phase: 'idle', linePhase: undefined, button: copy('发送', 'Send') });
+  }, false, null, null, null, false, null, 'phases');
+  await shot('workbench-acp-phase-disconnected-' + theme + '-' + width, theme, width, async (page) => {
+    await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'closed', endReason: 'exited', pending: [], lastTurnReason: 'disconnected', timeline: [items.user, items.agent] }), acpPhaseItems);
+    const panel = acpPanel(page);
+    await panel.locator('[data-acp-ended]').waitFor();
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    await expect(stage).toContainText(copy('已结束', 'Ended'));
+    const observation = {
+      stage: copy('已结束', 'Ended'),
+      phase: await panel.locator('[data-acp-primary]').count(),
+      line: await panel.locator('[data-acp-status]').count(),
+      ended: (await panel.locator('[data-acp-ended]').textContent()).replace(/\s+/g, ' ').trim().slice(0, 80),
+    };
+    if (observation.phase || observation.line) throw new Error('An ended conversation has no live controls to contradict it: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'phases');
+  // R21: a wait that lasts says how long it has waited (the fixture's clock moves so the
+  // figure is reachable without waiting a minute for the picture).
+  await shot('workbench-acp-waited-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = acpPanel(page);
+    const status = panel.locator('[data-acp-status]');
+    await status.waitFor();
+    await expect(status).toHaveAttribute('data-acp-status', 'output');
+    await page.evaluate(() => window.__acpAdvanceClock(62_000));
+    const waited = panel.locator('[data-acp-waited]');
+    await waited.waitFor({ timeout: 5000 });
+    const observation = { line: (await status.textContent()).replace(/\s+/g, ' ').trim(), waited: (await waited.textContent()).trim() };
+    if (!/(1\s*分|1m)/.test(observation.waited)) throw new Error('A long wait names the minutes it has waited: ' + JSON.stringify(observation));
+    return observation;
+  }, false, null, null, null, false, null, 'waited');
   // The task comes first; the context it will use is a compact summary under it, and the
   // worktree base, branch and setup command stay folded until they are needed.
   await shot('workbench-task-dialog-' + theme + '-' + width, theme, width, async (page) => {
@@ -1223,7 +2139,7 @@ for (const width of widths) {
     await page.getByRole('option', { name: /栖点/ }).click();
     await dialog.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill('feat: 结算流程');
     await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
-    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级选项', 'Advanced options')) }).waitFor();
+    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).waitFor();
   });
   // Four task states from real evidence: an approval screen, a marked round, background work
   // and a row the user moved out of the way. Nothing here is a completion claim.
@@ -1266,7 +2182,7 @@ for (const width of widths) {
     await page.getByRole('option', { name: /栖点/ }).click();
     await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
     // The base, branch and setup command are the folded advanced options now.
-    await dialog.getByRole('button', { name: copy('高级选项', 'Advanced options'), exact: true }).click();
+    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).click();
     await dialog.locator('#new-session-advanced').waitFor({ state: 'visible' });
     return dialog;
   };
@@ -1708,7 +2624,7 @@ fs.writeFileSync(out + '/README.md', [
   '',
   '[浏览图片画廊](index.html) · [机器可读清单](capture-workbench-manifest.json)',
   '',
-  '捕获工作台的长标题会话栏、Git 分支与工作树切换菜单、live/idle 活动图标对照、分屏与精简栏、终端画布与滚动条、显示偏好、快捷输入与查找、已结束提示、新建会话对话框、远程主机与远程文件夹选择器（长路径、权限失败、读取中、未决创建回执）和空状态。workbench-ended 场景同时记录标题截断宽度、工具条裁切、对比度与已结束会话的恢复入口。覆盖浅色与深色主题、1360 / 900 / 640 三档宽度，并以减少动效检查静态形状差异。',
+  '捕获工作台的长标题会话栏、Git 分支与工作树切换菜单、live/idle 活动图标对照、分屏与精简栏、终端画布与滚动条、显示偏好、快捷输入与查找、已结束提示、新建会话对话框、远程主机与远程文件夹选择器（长路径、权限失败、读取中、未决创建回执）和空状态。workbench-ended 场景同时记录标题截断宽度、工具条裁切、对比度与已结束会话的恢复入口。覆盖浅色与深色主题、1360 / 900 / 640 三档宽度，并以减少动效检查静态形状差异。ACP 会话设置（`workbench-acp-settings-*`）、`@` 文件引用与队列（`workbench-acp-files-*`、`workbench-acp-reference-*`、`workbench-acp-queue-*`、`workbench-acp-primary-size`）、历史读取与恢复提示及五态状态一致性（`workbench-acp-history-*`、`workbench-acp-resume-*`、`workbench-acp-phase-*`、`workbench-acp-waited`）的场景各自记录一份界面观察：系统 `<select>` 的数量、列表的放置与限高、过滤后的唯一匹配、失败与重试的往返、引用 chip 与队列剩余条目、占位行的形态、五态下顶部／时间线／按钮的同一取值，以及长等待的时长文案。',
   '',
   '执行：',
   '',
@@ -1716,7 +2632,7 @@ fs.writeFileSync(out + '/README.md', [
   'CLIORA_PREVIEW_URL=http://127.0.0.1:14736 node scripts/capture-workbench.mjs',
   '```',
   '',
-  '`--theme all|light|dark`、`--size all|1360,900,720`（640 需显式指定或 CLIORA_CAPTURE_640=1）和 `--only "workbench-remote-*"` 可缩小范围；`CLIORA_CAPTURE_OUT` 指定输出目录，`CLIORA_CAPTURE_LOCALE=en-US` 捕获英文界面并写入独立目录。预览服务器需运行当前 frontend build。远程连接状态覆盖连接中、已连接、断开、未知和远端结束；`--only "workbench-remote-prompts-*"` 捕获快捷输入与新建会话提示词读取失败、旧成功陈旧标记及重试入口，保留输入草稿；`--performance` 仅在首个主题/尺寸执行一次 stream 压力场景，在三会话持续输出和切换后记录 GC 后 heap、DOM/listener、CPU task duration 等浏览器观察，并对长 ACP 对话（600 与 1200 轮，含 diff 与终端输出，2× 约 1.92M 宿主字符；另有只含进行中一轮的参照场景，`workbench-acp-large-perf*`）记录 DOM、切换后首次渲染时间、流式期间长任务与关闭后的 GC 后 heap；均不构成原生或长时间泄漏验收。',
+  '`--theme all|light|dark`、`--size all|1360,900,720`（640 需显式指定或 CLIORA_CAPTURE_640=1）和 `--only "workbench-remote-*"` 可缩小范围；`CLIORA_CAPTURE_OUT` 指定输出目录，`CLIORA_CAPTURE_LOCALE=en-US` 捕获英文界面并写入独立目录。预览服务器需运行当前 frontend build。远程连接状态覆盖连接中、已连接、断开、未知和远端结束；`--only "workbench-remote-prompts-*"` 捕获快捷输入与新建会话提示词读取失败、旧成功陈旧标记及重试入口，保留输入草稿；`--performance` 仅在首个主题/尺寸执行一次 stream 压力场景，在三会话持续输出和切换后记录 GC 后 heap、DOM/listener、CPU task duration 等浏览器观察，并对长 ACP 对话（600 与 1200 轮，含 diff 与终端输出，2× 约 1.92M 宿主字符；另有只含进行中一轮的参照场景，`workbench-acp-large-perf*`）记录 DOM、切换后首次渲染时间、流式期间长任务、事件到最新内容可见的帧延迟、主线程 task/script/layout 时间、大段写入参数的工具流与关闭后的 GC 后 heap，并核对最终回复、终端行与工具输入逐字完整且仅出现一次；均不构成原生或长时间泄漏验收。',
   '',
   '终端文本、项目与提示词均为合成数据。' + acceptanceNote + '真实登录与计费也未验证。',
   '',

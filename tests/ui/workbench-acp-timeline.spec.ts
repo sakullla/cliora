@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
-import { expect, test } from './sharedPage';
-import { agentMessage, installAcpMock, openWorkbench, snapshot, toolCall, toolItem } from './acpMock';
+import { expect, freshPage, test } from './sharedPage';
+import { agentMessage, installAcpMock, openWorkbench, planItem, snapshot, toolCall, toolItem } from './acpMock';
 
 /**
  * The conversation body (T4): rich replies, tool cards, plan and session bar,
@@ -134,6 +134,345 @@ test('scrolling up stops following, counts new items and returns on "back to lat
   const cursor = panel.getByRole('img', { name: '正在输出' });
   await expect(cursor).toBeVisible();
   expect(await cursor.evaluate((node) => getComputedStyle(node).animationName)).toBe('none');
+});
+
+/** A running turn with a long diff and a long interim note, both opened, so its row is
+ *  far taller than any row estimate the virtualizer could start from. */
+function longDiffTurn() {
+  const oldText = Array.from({ length: 400 }, (_, index) => `const before${index} = ${index};`).join('\n');
+  const newText = Array.from({ length: 420 }, (_, index) => `const after${index} = ${index};`).join('\n');
+  const note = `${'中间的说明文字，描述这一步的改动。\n'.repeat(400)}`;
+  const steps = [
+    ...Array.from({ length: 8 }, (_, index) => toolItem(`s${index}`, { title: `读取 src/f${index}.ts`, toolKind: 'read', status: 'completed', locations: [{ path: `src/f${index}.ts`, line: null }] })),
+    toolItem('long-diff', { title: '编辑 src/app.ts', toolKind: 'edit', status: 'completed',
+      content: [{ type: 'diff', path: 'src/app.ts', oldText, newText, truncated: false }] }),
+    thoughtItem('long-thought', note),
+    toolItem('s8', { title: '读取 src/f8.ts', toolKind: 'read', status: 'completed', locations: [{ path: 'src/f8.ts', line: null }] }),
+    toolItem('s9', { title: '读取 src/f9.ts', toolKind: 'read', status: 'completed', locations: [{ path: 'src/f9.ts', line: null }] }),
+  ];
+  return { steps };
+}
+
+const longHistory = Array.from({ length: 200 }, (_, index) => agentMessage(`h${index}`, `第 ${index} 段较长的历史回复，用来撑满对话区域。`.repeat(3), { turnId: 'turn-0' }));
+
+/** Opens the long diff and the long note inside the process: the row grows by thousands of pixels. */
+const openLongSteps = async (panel: ReturnType<typeof panelOf>) => {
+  const step = panel.locator('[data-item-id="tool:long-diff"]');
+  await expect(step).toBeVisible();
+  await step.getByRole('button', { name: /编辑 src\/app\.ts/ }).click();
+  const diff = step.locator('[data-content="diff"]');
+  await expect(diff).toBeVisible();
+  // 400 diff rows are drawn, each of them a line the row estimate knew nothing about.
+  await expect(diff.locator('[data-op]')).toHaveCount(400);
+  // A thought step opened in place is as tall as its lines: nothing clamps it.
+  const note = panel.locator('[data-item-id="long-thought"]');
+  await expect(note).toBeVisible();
+  await note.getByRole('button').first().click();
+  await expect(note).toHaveAttribute('data-open', 'true');
+  const height = await panel.locator('[role="log"] [data-acp-row]').evaluateAll((rows) => Math.max(...rows.map((row) => row.getBoundingClientRect().height)));
+  // At least one row is now far taller than the 334px a process row is estimated at.
+  expect(height).toBeGreaterThan(3000);
+};
+
+const scrollToTop = async (log: ReturnType<ReturnType<typeof panelOf>['getByRole']>) => log.evaluate((node) => {
+  node.scrollTop = 0;
+  node.dispatchEvent(new Event('scroll'));
+});
+
+test('"back to latest" reaches the real bottom with a long diff open in the running process', async ({ page }) => {
+  const { steps } = longDiffTurn();
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running',
+    timeline: [userMessage('u0', '先看一下项目'), ...longHistory, userMessage('u1', '把工具卡片补齐'), ...steps] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await openLongSteps(panel);
+  // The long rows are measured; the reader still sits at the bottom.
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+
+  // The reader goes back to the top and new output arrives while they are away.
+  await scrollToTop(log);
+  const jump = panel.locator('[data-acp-jump]');
+  await expect(jump).toBeVisible();
+  let seq = 2;
+  for (let index = 0; index < 4; index += 1) {
+    await send(page, { sessionId: 'a1', seq: seq++, kind: 'tool', call: toolCall(`n${index}`, { title: `新工具 ${index}`, toolKind: 'read', status: 'completed' }) });
+  }
+  await expect(jump).toContainText('4');
+  await expect.poll(() => log.evaluate((node) => node.scrollTop)).toBe(0);
+
+  // One click must bring the last row into the viewport, not just near an estimate of it.
+  await jump.click();
+  await expect.poll(distance, { timeout: 5000 }).toBeLessThanOrEqual(2);
+  await expect(panel.locator('[data-item-id="tool:n3"]')).toBeInViewport();
+  await expect(panel.locator('[data-acp-activity]')).toBeInViewport();
+  await expect(jump).toHaveCount(0);
+
+  // Output that arrives right after the click stays followed, without the button returning.
+  await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'tail', role: 'agent', text: '继续输出。'.repeat(30), truncated: false, turnId: 'turn-1', subagent: null });
+  await expect(panel.locator('[data-item-id="tail"]')).toBeVisible();
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+});
+
+test('the keyboard "back to latest" lands the same way and output arriving during the jump is followed', async ({ page }) => {
+  const { steps } = longDiffTurn();
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running',
+    timeline: [userMessage('u0', '先看一下项目'), ...longHistory, userMessage('u1', '把工具卡片补齐'), ...steps] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await openLongSteps(panel);
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await scrollToTop(log);
+  const jump = panel.locator('[data-acp-jump]');
+  await expect(jump).toBeVisible();
+  let seq = 2;
+  await send(page, { sessionId: 'a1', seq: seq++, kind: 'tool', call: toolCall('before', { title: '跳到之前', toolKind: 'read', status: 'completed' }) });
+  await expect(jump).toContainText('1');
+  // Enter on the focused button, with output arriving in the same instant.
+  await jump.focus();
+  await page.keyboard.press('Enter');
+  for (let index = 0; index < 3; index += 1) {
+    await send(page, { sessionId: 'a1', seq: seq++, kind: 'tool', call: toolCall(`during${index}`, { title: `同时到达 ${index}`, toolKind: 'read', status: 'completed' }) });
+  }
+  await expect.poll(distance, { timeout: 5000 }).toBeLessThanOrEqual(2);
+  await expect(panel.locator('[data-item-id="tool:during2"]')).toBeInViewport();
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+  await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'tail', role: 'agent', text: '之后的输出。'.repeat(20), truncated: false, turnId: 'turn-1', subagent: null });
+  await expect(panel.locator('[data-item-id="tail"]')).toBeVisible();
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+});
+
+test('"back to latest" also lands when the browser animates scrolling', freshPage('the smooth-scroll path runs only with motion enabled'), async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  const { steps } = longDiffTurn();
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running',
+    timeline: [userMessage('u0', '先看一下项目'), ...longHistory, userMessage('u1', '把工具卡片补齐'), ...steps] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await openLongSteps(panel);
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await scrollToTop(log);
+  const jump = panel.locator('[data-acp-jump]');
+  await expect(jump).toBeVisible();
+  let seq = 2;
+  for (let index = 0; index < 3; index += 1) {
+    await send(page, { sessionId: 'a1', seq: seq++, kind: 'tool', call: toolCall(`n${index}`, { title: `新工具 ${index}`, toolKind: 'read', status: 'completed' }) });
+  }
+  await expect(jump).toContainText('3');
+  await jump.click();
+  await expect.poll(distance, { timeout: 6000 }).toBeLessThanOrEqual(2);
+  await expect(panel.locator('[data-item-id="tool:n2"]')).toBeInViewport();
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+  await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'tail', role: 'agent', text: '继续输出。'.repeat(30), truncated: false, turnId: 'turn-1', subagent: null });
+  await expect(panel.locator('[data-item-id="tail"]')).toBeVisible();
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+});
+
+test('"back to latest" is a bar under the column, so no line being read hides behind it', async ({ page }) => {
+  const history = Array.from({ length: 40 }, (_, index) => agentMessage(`h${index}`, `第 ${index} 段较长的历史回复，用来撑满对话区域。`.repeat(3)));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: history })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await expect(panel.locator('[data-item-id="h39"]')).toBeVisible();
+  await log.evaluate((node) => { node.scrollTop = Math.round(node.scrollHeight / 2); node.dispatchEvent(new Event('scroll')); });
+  const jump = panel.locator('[data-acp-jump]');
+  await expect(jump).toBeVisible();
+
+  // It takes its own row under the reading column: no text of the conversation sits behind it.
+  const logBox = (await log.boundingBox())!;
+  const jumpBox = (await jump.boundingBox())!;
+  expect(jumpBox.y).toBeGreaterThanOrEqual(logBox.y + logBox.height - 1);
+
+  await jump.click();
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(jump).toHaveCount(0);
+  // The newest rows are inside the reading area, not under a floating control.
+  const inside = await panel.locator('[data-item-id="h39"]').evaluate((node) => {
+    const log = node.closest('[role="log"]')!;
+    const row = node.getBoundingClientRect();
+    const box = log.getBoundingClientRect();
+    return { below: row.bottom <= box.bottom + 1, above: row.top >= box.top - 1 };
+  });
+  expect(inside).toEqual({ below: true, above: true });
+});
+
+test('a step shows its structured result first, names a path once and keeps the raw input folded', async ({ page }) => {
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.assign(window, { __copied: copied });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { copied.push(value); } } });
+  });
+  const raw = JSON.stringify({ command: 'npm run build', cwd: 'C:/work', env: { CI: '1' } }, null, 2);
+  const command = `npm run build --workspace src-tauri --features ${'very-long-feature-'.repeat(4)}`;
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', directory: 'C:/work', timeline: [
+    userMessage('u1', '跑一下构建'),
+    toolItem('t1', {
+      title: command, toolKind: 'execute', status: 'in_progress', rawInput: raw,
+      content: [{ type: 'diff', path: 'src/a.ts', oldText: 'one\ntwo\n', newText: 'one\n2\n', truncated: false }],
+      // The same place reported three times, and once without a line: the diff names it.
+      locations: [{ path: 'src/a.ts', line: null }, { path: 'src/a.ts', line: 2 }, { path: 'src/a.ts', line: 2 }],
+    }),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const step = panel.locator('[data-item-id="tool:t1"]');
+  const toggle = step.getByRole('button', { name: new RegExp(command.slice(0, 20)) });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  // The step line stays one line and cuts the long command instead of wrapping it.
+  const line = await toggle.locator('[data-mono]').evaluate((node) => ({ cut: node.scrollWidth > node.clientWidth + 1, one: node.getBoundingClientRect().height < 20, text: node.textContent }));
+  expect({ cut: line.cut, one: line.one }).toEqual({ cut: true, one: true });
+  expect(line.text).toBe(command);
+
+  // Opening it: the structured result comes first, the whole command is there and copies.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const title = step.locator('[data-acp-tool-title]');
+  await expect(title.locator('code')).toHaveText(command);
+  await title.getByRole('button', { name: '复制命令', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe(command);
+  await expect(step.locator('[data-content="diff"]')).toBeVisible();
+  // A path appears once: `src/a.ts:2` under the diff that already says `修改 src/a.ts`.
+  const locations = step.getByRole('list', { name: '涉及的位置' });
+  await expect(locations.getByRole('button')).toHaveCount(1);
+  await expect(locations).toContainText('src/a.ts:2');
+  await expect(locations).not.toContainText(/src\/a\.ts$/);
+
+  // The agent's own input stays folded, and only rendering it when asked costs nothing before.
+  const rawInput = step.locator('[data-acp-raw-input]');
+  const rawToggle = rawInput.getByRole('button', { name: '原始输入', exact: true });
+  await expect(rawToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(rawInput.locator('pre')).toHaveCount(0);
+  await rawToggle.click();
+  await expect(rawToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(rawInput.locator('pre')).toHaveText(raw);
+  await rawInput.getByRole('button', { name: '复制原始输入', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe(raw);
+});
+
+test('a step says how long it ran, counting while it runs and keeping the number once it ends', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [
+    userMessage('u1', '跑测试'),
+    toolItem('t1', { title: 'npm test', toolKind: 'execute', status: 'in_progress' }),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const took = panel.locator('[data-item-id="tool:t1"] [data-acp-took]');
+  await expect(took).toBeVisible();
+  // A running call counts up; it does not claim a number it cannot know.
+  await expect.poll(async () => Number(await took.getAttribute('data-acp-took')), { timeout: 6000 }).toBeGreaterThanOrEqual(1);
+  await expect(took).toHaveText(/^\d+s$/);
+  await send(page, { sessionId: 'a1', seq: 2, kind: 'tool', call: toolCall('t1', { title: 'npm test', toolKind: 'execute', status: 'completed' }) });
+  await expect(panel.locator('[data-item-id="tool:t1"]')).toHaveAttribute('data-step-status', 'completed');
+  const settled = await took.getAttribute('data-acp-took');
+  expect(Number(settled)).toBeGreaterThanOrEqual(1);
+  expect(await took.getAttribute('title')).toContain('耗时');
+  // A deliberate window: a settled call must not keep counting after it ended.
+  await page.waitForTimeout(1500);
+  await expect(took).toHaveAttribute('data-acp-took', settled!);
+});
+
+test('the work-process summary jumps to the step and the file it counted', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'ready', directory: 'C:/work', lastTurnReason: 'end_turn', timeline: [
+    userMessage('u1', '改样式再跑测试'),
+    thoughtItem('th0', '先看样式'),
+    toolItem('r0', { title: '读取 src/a.css', toolKind: 'read', status: 'completed', locations: [{ path: 'src/a.css', line: 1 }] }),
+    toolItem('e1', { title: '编辑 src/a.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'src/a.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
+    toolItem('e2', { title: '编辑 b.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'D:/elsewhere/b.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
+    agentMessage('m1', '改好了。'),
+    turnItem('turn-1', 'end_turn'),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const work = panel.locator('[data-acp-process]');
+  const toggle = work.locator(':scope > button[aria-expanded]');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  const jumps = work.locator('[data-acp-process-jumps]');
+  await expect(jumps).toBeVisible();
+
+  // A kind jumps to the first step of that kind, and that step is where the reader then is.
+  await jumps.locator('[data-acp-process-jump="read"]').click();
+  const read = work.locator('[data-item-id="tool:r0"]');
+  await expect(read).toHaveAttribute('data-located', 'true');
+  await expect(read).toBeInViewport();
+  await expect(read.getByRole('button').first()).toBeFocused();
+  await expect(work.locator('[data-item-id="tool:e1"]')).not.toHaveAttribute('data-located', 'true');
+
+  // A changed file inside the session opens the file itself.
+  await jumps.locator('[data-acp-process-file="src/a.css"]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.opens)).toEqual([['a1', 'src/a.css']]);
+  // One outside the session cannot be opened from here: it brings its diff into view instead.
+  await jumps.locator('[data-acp-process-file="D:/elsewhere/b.css"]').click();
+  await expect(work.locator('[data-item-id="tool:e2"]')).toHaveAttribute('data-located', 'true');
+  await expect(work.locator('[data-item-id="tool:e2"]')).toBeInViewport();
+});
+
+test('opening the earlier steps keeps the lines being read where they are', async ({ page }) => {
+  const history = Array.from({ length: 40 }, (_, index) => agentMessage(`h${index}`, `第 ${index} 段较长的历史回复，用来撑满对话区域。`.repeat(3), { turnId: 'turn-0' }));
+  const note = '这一步的判断说明，交代为什么先改样式。\n'.repeat(30);
+  const steps = [
+    ...Array.from({ length: 13 }, (_, index) => toolItem(`s${index}`, { title: `读取 src/f${index}.ts`, toolKind: 'read', status: 'completed', locations: [{ path: `src/f${index}.ts`, line: 1 }] })),
+    { kind: 'message' as const, id: 'note', role: 'thought' as const, text: note, truncated: false, turnId: 'turn-1', subagent: null },
+    ...Array.from({ length: 7 }, (_, index) => toolItem(`s${index + 13}`, { title: `读取 src/g${index}.ts`, toolKind: 'read', status: 'completed', locations: [{ path: `src/g${index}.ts`, line: 1 }] })),
+  ];
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [userMessage('u0', '整理历史'), ...history, userMessage('u1', '看这些文件'), ...steps] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const work = panel.locator('[data-acp-process]');
+  // The long note is opened, so the part below the earlier line is taller than the viewport.
+  const noteStep = work.locator('[data-item-id="note"]');
+  await noteStep.getByRole('button').first().click();
+  await expect(noteStep).toHaveAttribute('data-open', 'true');
+  const earlier = work.getByRole('button', { name: '更早的 13 步' });
+  await expect(earlier).toBeVisible();
+  // Scroll so the earlier line sits near the top: what is being read is the steps below it.
+  const buttonBox = (await earlier.boundingBox())!;
+  const logBox = (await log.boundingBox())!;
+  await log.evaluate((node, delta) => { node.scrollTop += delta; node.dispatchEvent(new Event('scroll')); }, buttonBox.y - logBox.y - 16);
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+  const lastStep = work.locator('[data-item-id="tool:s19"]');
+  const before = (await lastStep.boundingBox())!;
+
+  await earlier.click();
+  await expect(work.locator('[data-item-id]')).toHaveCount(21);
+  // The inserted steps take the room above; the line that was under the eyes stays put.
+  const after = (await lastStep.boundingBox())!;
+  expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+  // And it was the compensation, not the bottom pin: the reader was not following.
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+});
+
+test('a diff heading takes the focus ring only from the keyboard', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', directory: 'C:/work', timeline: [
+    userMessage('u1', '改一下 a.ts'),
+    toolItem('t1', { title: '编辑 src/a.ts', toolKind: 'edit', status: 'in_progress', content: [{ type: 'diff', path: 'src/a.ts', oldText: 'one\n', newText: 'two\n', truncated: false }] }),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const step = panel.locator('[data-item-id="tool:t1"]');
+  await step.getByRole('button', { name: /编辑 src\/a\.ts/ }).click();
+  const heading = step.locator('[data-content="diff"]').getByRole('button', { name: /修改 src\/a\.ts/ });
+  const ring = () => heading.evaluate((node) => { const style = getComputedStyle(node); return { style: style.outlineStyle, width: parseFloat(style.outlineWidth) }; });
+  // Reduced motion settles transitions at once; the click leaves no ring behind.
+  await heading.click();
+  await expect(heading).toBeFocused();
+  await expect.poll(async () => (await ring()).style).toBe('none');
+  // From the keyboard the same heading gets a thin, visible line.
+  await page.keyboard.press('Tab');
+  await expect(heading).not.toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await expect(heading).toBeFocused();
+  await expect.poll(ring).toEqual({ style: 'solid', width: 2 });
 });
 
 test('every tool kind has its glyph and words, completed calls fold, diffs, terminals and locations work', async ({ page }) => {
@@ -584,7 +923,9 @@ test('code wrap toggle, diff copy/line-numbers/incremental expand, thought previ
           status: 'in_progress',
           content: [{ type: 'diff', path: 'src/large.ts', oldText: null, newText: manyLines, truncated: false }],
         }),
-        // After the turn's last tool call: a thought and the reply, outside the process.
+        // After the reply has started: a thought and the rest of the reply, outside the
+        // process (a thought right after the last tool call would join the process).
+        agentMessage('m0', '先看一下现有写法。'),
         { kind: 'message', id: 'th1', role: 'thought', text: '先检查现有 token\n再替换像素值', truncated: false, turnId: 'turn-1', subagent: null },
         agentMessage('m1', '```ts\nconst veryLongVariableName = "hello world";\n```'),
       ],
@@ -763,7 +1104,10 @@ test('a running turn shows its work as compact steps and folds into a summary wh
   expect(await step.locator('[data-mono]').evaluate((node) => getComputedStyle(node).fontFamily)).toMatch(/mono|consol|courier/i);
   await expect(work.locator('[data-active]')).toHaveCount(1);
   await expect(work.locator('[data-item-id="tool:x5"] [data-active]')).toContainText('执行中');
-  await expect(work.locator('[data-acp-activity="running"]')).toHaveText('正在执行 npm run build');
+  // What the turn does now is said once, in the status line above the input.
+  await expect(work.locator('[data-acp-activity]')).toHaveCount(0);
+  await expect(panel.locator('[data-acp-status] [data-acp-activity="running"]')).toHaveText('正在执行 npm run build');
+  await expect(panel.locator('[data-acp-status]')).not.toContainText('等待 Codex 回复');
   // The interim note is a plain line of the process, without the agent's name.
   await expect(work.locator('[data-item-id="note"]')).toHaveText('Now I\'ll add R13 to the requirement.');
   await expect(log.locator('[data-acp-agent-head]')).toHaveCount(1);
@@ -775,7 +1119,7 @@ test('a running turn shows its work as compact steps and folds into a summary wh
   // The turn ends: the last call completes, the reply streams, the turn ends normally.
   await send(page, { sessionId: 'a1', seq: 2, kind: 'tool', call: toolCall('x5', { title: 'npm run build', toolKind: 'execute', status: 'completed' }) });
   await send(page, { sessionId: 'a1', seq: 3, kind: 'chunk', messageId: 'reply', role: 'agent', text: 'R13 已补进需求，检查和构建都通过了。', truncated: false, turnId: 'turn-1', subagent: null });
-  await expect(work.locator('[data-acp-activity="replying"]')).toHaveText('正在回复');
+  await expect(panel.locator('[data-acp-activity="replying"]')).toHaveText('正在回复');
   await send(page, { sessionId: 'a1', seq: 4, kind: 'item', item: turnItem('turn-1', 'end_turn') });
   // The host's own snapshot of the ended turn arrives too.
   const ended = [...timeline.slice(0, -1), toolItem('x5', { title: 'npm run build', toolKind: 'execute', status: 'completed' }), agentMessage('reply', 'R13 已补进需求，检查和构建都通过了。'), turnItem('turn-1', 'end_turn')];
@@ -784,7 +1128,7 @@ test('a running turn shows its work as compact steps and folds into a summary wh
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toHaveText('工作过程 · 12 步：执行 6 · 读取 1 · 思考 5');
   await expect(work.locator('[data-item-id]')).toHaveCount(0);
-  await expect(work.locator('[data-acp-activity]')).toHaveCount(0);
+  await expect(panel.locator('[data-acp-activity]')).toHaveCount(0);
   const reply = panel.locator('[data-item-id="reply"]');
   await expect(reply).toContainText('R13 已补进需求');
   await expect(reply.locator('[data-acp-agent-head]')).toHaveCount(0);
@@ -838,7 +1182,9 @@ test('a waiting authorization card stays outside the running process and answers
   await expect(work.locator('[data-item-id="tool:c2"]')).toHaveCount(0);
   const card = panel.locator('[data-item-id="tool:c2"]').getByRole('group', { name: '写入 src/a.ts' });
   await expect(card).toBeVisible();
-  await expect(panel.locator('[data-acp-activity="waiting"]')).toHaveText('等你处理');
+  // The status line keeps the approval's own word; the pending bar counts what waits.
+  await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+  await expect(panel.locator('[data-acp-pending]')).toContainText('1 项等你处理');
   // The pending bar brings it into view and focuses its first answer; Enter answers it.
   await panel.locator('[data-acp-pending]').getByRole('button', { name: '定位' }).click();
   await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
@@ -877,4 +1223,43 @@ test('finding a command inside a folded process opens it and highlights the step
   await search.press('Escape');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('a plan with its own id shows once, in the timeline, not twice', async ({ page }) => {
+  const entries = [
+    { content: '读代码', priority: 'high' as const, status: 'completed' as const },
+    { content: '改代码', priority: 'medium' as const, status: 'in_progress' as const },
+  ];
+  const plan = planItem('p1', entries);
+  // v2 keys plans by id: the plan is a timeline entry, and the pinned panel stays
+  // out of the way so the same plan is never drawn twice.
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1',
+    timeline: [userMessage('u1', '按计划改'), plan, agentMessage('m1', '已完成第一步。')] as any,
+    plans: [plan] as any,
+    plan: entries,
+  })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
+  const item = panel.locator('[data-plan-id="p1"]');
+  await expect(item).toHaveCount(1);
+  await expect(item.locator('[data-acp-plan]')).toHaveCount(1);
+  // The pinned panel, a direct child of the body outside the timeline, is gone.
+  await expect(panel.locator('[data-acp-body] > [data-acp-plan]')).toHaveCount(0);
+});
+
+test('a v1 plan keeps the pinned panel and adds no timeline entry', async ({ page }) => {
+  const entries = [{ content: '读代码', priority: 'high' as const, status: 'in_progress' as const }];
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1',
+    timeline: [userMessage('u1', '按计划改'), agentMessage('m1', '第一步。')] as any,
+    plans: [],
+    plan: entries,
+  })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
+  await expect(panel.locator('[data-acp-body] > [data-acp-plan]')).toHaveCount(1);
+  await expect(panel.locator('[data-plan-id]')).toHaveCount(0);
 });

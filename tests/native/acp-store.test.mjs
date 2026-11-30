@@ -13,7 +13,7 @@ function snapshot(id, overrides = {}) {
       protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false },
       sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [],
     },
-    diagnostics: [], lastTurnReason: '', seq: 1, ...overrides,
+    diagnostics: [], lastTurnReason: '', endReason: '', seq: 1, ...overrides,
   };
 }
 
@@ -104,7 +104,11 @@ test('only the subscribers of an updated session are notified', () => {
   assert.equal(one.count, 1);
   assert.equal(summaries, 1);
   assert.notEqual(store.summaries(), before);
-  assert.deepEqual(store.summaries().get('a2'), { id: 'a2', toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', state: 'ready', pendingCount: 1, title: '修复登录' });
+  assert.deepEqual(store.summaries().get('a2'), {
+    id: 'a2', toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', state: 'ready', pendingCount: 1, title: '修复登录',
+    // The summary carries the one phase every surface words the same way (R21).
+    phase: { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send' },
+  });
   assert.equal(store.summaries().get('a1'), before.get('a1'), '其他会话的摘要对象沿用');
 });
 

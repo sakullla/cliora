@@ -9,7 +9,7 @@ import { test } from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
-const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history']
+const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media']
   .map((name) => read(`src-tauri/src/acp/${name}.rs`)).join('\n');
 const commandsRs = read('src-tauri/src/commands.rs');
 const libRs = read('src-tauri/src/lib.rs');
@@ -228,6 +228,66 @@ test('the launch request carries resumeNativeId in Rust and TypeScript', () => {
   const launchTs = read('src/types/launch.ts');
   assert.match(block(launchRs, 'pub struct LaunchEnvelope {'), /pub resume_native_id: Option<String>/);
   assert.match(launchTs, /resumeNativeId\?: string \| null/);
+});
+
+test('the launch request carries the ACP version preference and session environment', () => {
+  const launchRs = read('src-tauri/src/launch.rs');
+  const launchTs = read('src/types/launch.ts');
+  const envelope = block(launchRs, 'pub struct LaunchEnvelope {');
+  for (const field of ['protocol', 'additional_directories', 'system_prompt', 'mcp_servers']) {
+    assert.match(envelope, new RegExp(`pub ${field}:`), `LaunchEnvelope lacks ${field}`);
+    assert.match(launchTs, new RegExp(`${camel(field)}\\?:`), `LaunchRequest lacks ${camel(field)}`);
+  }
+  // A conversation plan keeps them for the host and the restore record.
+  const plan = block(launchRs, 'pub struct LaunchPlan {');
+  assert.match(plan, /pub protocol: crate::acp::ProtocolPreference/);
+  assert.match(plan, /pub session_environment: crate::acp::SessionEnvironment/);
+  // A restored conversation re-applies the version and the environment it started with.
+  const saved = block(read('src-tauri/src/workbench_restore.rs'), 'pub struct SavedSession {');
+  assert.match(saved, /pub protocol: crate::acp::ProtocolPreference/);
+  assert.match(saved, /pub additional_directories: Vec<String>/);
+  assert.match(saved, /pub system_prompt: Option<crate::acp::SystemPromptSpec>/);
+  // A restore record keeps MCP identity only: the values live nowhere.
+  assert.match(saved, /pub mcp_servers: Vec<SavedMcpServer>/);
+  const savedServer = block(read('src-tauri/src/workbench_restore.rs'), 'pub struct SavedMcpServer {');
+  assert.doesNotMatch(savedServer, /pub (environment|headers):/, 'SavedMcpServer 不得保留值字段');
+  assert.match(savedServer, /pub credentials_omitted: bool/);
+});
+
+test('every protocol revision is encoded in its own module and never in shared code', () => {
+  const v1 = read('src-tauri/src/acp/protocol/v1.rs');
+  const v2 = read('src-tauri/src/acp/protocol/v2.rs');
+  assert.match(v1, /pub fn initialize\(services: &crate::acp::AcpClientServices\)/);
+  assert.match(v1, /"session\/load"|fn session_load/);
+  assert.match(read('src-tauri/src/acp/protocol/mod.rs'), /"sse"/);
+  assert.match(v2, /"protocolVersion": WireVersion::V2\.number\(\)/);
+  // v2 removed session/load and the client file-system/terminal services.
+  assert.doesNotMatch(v2, /fn session_load/);
+  assert.doesNotMatch(v2, /"session\/load"/);
+  assert.doesNotMatch(v2, /"fs"\s*:/);
+  assert.doesNotMatch(v2, /"terminal"\s*:\s*true/);
+  // Official v2 shapes, not a local invention.
+  assert.match(v2, /fn session_resume\([^)]*replay: bool/);
+  assert.match(v2, /"replayFrom"\] = json!\(\{ "type": "start" \}\)/, '省略即不回放，整段回放发 {type:start}');
+  assert.match(v2, /"auth": \{ "terminal": \{\} \}/);
+  assert.doesNotMatch(v2, /"subagents"\s*:/);
+  // Prompt capabilities come from capabilities.session.prompt.
+  assert.match(v2, /let prompt_marks = session\.get\("prompt"\)/);
+  assert.match(v2, /marker\(&prompt_marks, &\["image"\]\)/);
+  assert.match(v2, /"configId"/);
+  assert.match(v2, /\{groupId, name, options\}/);
+  assert.match(v2, /if kind == "boolean" \{ "boolean" \} else \{ "id" \}/);
+  // The session environment is gated by each declaration the agent publishes.
+  assert.match(v2, /marker\(&session, &\["mcp", "stdio"\]\)/);
+  assert.match(v2, /marker\(&session, &\["mcp", "http"\]\)/);
+  assert.match(v2, /marker\(&session, &\["additionalDirectories"\]\)/);
+  assert.match(v2, /session\.get\("systemPrompt"\)/);
+  // The shared file publishes the official system prompt frame and the version
+  // type the host and UI read.
+  const shared = read('src-tauri/src/acp/protocol/mod.rs');
+  assert.match(shared, /"content": \[\{ "type": "text", "text": prompt\.text\.trim\(\) \}\]/);
+  assert.match(shared, /pub struct AcpConnectionDescriptor/);
+  assert.match(shared, /VERSION_REJECTED_CODE: i64 = -32022/);
 });
 
 test('the mock and the capture fixture build snapshots with exactly the host fields', () => {

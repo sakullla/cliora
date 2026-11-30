@@ -9,10 +9,6 @@
 use serde::Serialize;
 use serde_json::{json, Value};
 
-/// JSON-RPC protocol revision this host speaks. The check is exact: an agent
-/// that answers with another revision is refused with a stated reason.
-pub const PROTOCOL_VERSION: u64 = 1;
-
 /// The configuration id under which the legacy `models` selector is addressed.
 /// It cannot collide with an agent's own option id because the agent's options
 /// are matched first and this id is only honoured when legacy models exist.
@@ -47,33 +43,22 @@ pub fn client_info() -> Value {
 /// published once the host serves it. File reads and writes go through
 /// `client_fs` (shared `safe_fs`, approvals outside the session directory),
 /// terminals through `terminal` (no shell, process trees ended with the
-/// session). Elicitation is served in form mode only (`elicitation`): a form
-/// card in the timeline, answered once. URL mode would open external pages,
-/// which this client does not do, so it is not advertised. Subagents are
-/// served: a child session is registered, its updates and requests are
-/// attributed to it, and nothing is ever sent for a child.
-pub fn client_capabilities(remote: bool) -> Value {
-    if remote { return json!({"elicitation": {"form": {}}, "subagents": {}}); }
+/// session). Elicitation is served in both modes: a form card in the timeline
+/// answered once, and a url request whose address is validated before the
+/// desktop browser opens it and whose completion is matched by
+/// `elicitationId`. Subagents are served: a child session is registered, its
+/// updates and requests are attributed to it, and nothing is ever sent for a
+/// child.
+pub fn client_capabilities(services: &crate::acp::AcpClientServices) -> Value {
+    if !services.fs && !services.terminal {
+        return json!({"elicitation": {"form": {}, "url": {}}, "subagents": {}});
+    }
     json!({
-        "fs": { "readTextFile": true, "writeTextFile": true },
-        "terminal": true,
-        "elicitation": { "form": {} },
+        "fs": { "readTextFile": services.fs, "writeTextFile": services.fs },
+        "terminal": services.terminal,
+        "elicitation": { "form": {}, "url": {} },
         "subagents": {},
     })
-}
-
-/// Refuse an agent that negotiated another protocol revision. A missing version
-/// is not a match either: the field is required.
-pub fn check_protocol(result: &Value) -> Result<(), String> {
-    match result.get("protocolVersion").and_then(Value::as_u64) {
-        Some(PROTOCOL_VERSION) => Ok(()),
-        Some(other) => Err(format!(
-            "agent 使用 ACP 协议版本 {other}，Cliora 只支持版本 {PROTOCOL_VERSION}，无法建立对话"
-        )),
-        None => Err(format!(
-            "agent 没有返回 ACP 协议版本，Cliora 只支持版本 {PROTOCOL_VERSION}，无法建立对话"
-        )),
-    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq)]
@@ -103,6 +88,17 @@ pub struct AcpSessionCapabilities {
     pub close: bool,
 }
 
+/// The system prompt modes the agent declared. v2 publishes them under
+/// `capabilities.session.systemPrompt`; v1 has no standard channel, so both stay
+/// false there and an undeclared mode is kept in the input, never sent.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSystemPromptSupport {
+    pub append: bool,
+    #[serde(rename = "override")]
+    pub override_mode: bool,
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpAuthMethod {
@@ -124,6 +120,11 @@ pub struct AcpAgentDescriptor {
     pub session_capabilities: AcpSessionCapabilities,
     pub load_session: bool,
     pub auth_methods: Vec<AcpAuthMethod>,
+    pub system_prompt: AcpSystemPromptSupport,
+    /// Whether the agent declared a sign-out method. Without it no logout is
+    /// offered: this host never claims an agent can be signed out because its
+    /// name suggests it.
+    pub logout: bool,
 }
 
 fn present(value: Option<&Value>) -> bool {
@@ -156,6 +157,10 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
             close: present(session.get("close")),
         },
         load_session: flag(&capabilities, "loadSession"),
+        // v1 has no standard system prompt channel: never advertise one.
+        system_prompt: AcpSystemPromptSupport::default(),
+        // v1 publishes the sign-out method under its authentication marker.
+        logout: present(capabilities.get("logout")),
         auth_methods: result
             .get("authMethods")
             .and_then(Value::as_array)

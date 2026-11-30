@@ -1014,3 +1014,60 @@ test('an empty host and a removed remembered session keep fallback inside the se
   await expect(sessionTab(page, 'host-1-1')).toHaveAttribute('aria-selected', 'true');
   await expect(sessionTab(page, 'host-1-2')).toHaveCount(0);
 });
+
+/**
+ * An ACP endpoint row in Settings: the transport, the host and the credential
+ * reference are shown, and a test states the real failure with its certificate
+ * reason. The credential value itself is never on screen.
+ */
+test('the settings screen shows ACP endpoints with their transport, host and certificate failure', async ({ page }) => {
+  await page.addInitScript(() => {
+    const row = {
+      id: 'endpoint-1', name: '团队网关', kind: 'http', url: 'https://agent.example.com/acp', host: 'agent.example.com',
+      scheme: 'wss', secure: true, loopback: false, auth: 'bearer',
+      credentialReference: 'connection-00000000-0000-4000-8000-000000000000', http2PriorKnowledge: false,
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 1,
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: [], theme: 'light', remote_ssh_enabled: true }, tools: [] };
+          if (command === 'list_cli_adapters') return { registered: [], managedIds: [], preservedUnknown: [] };
+          if (command === 'list_remote_targets') return [];
+          if (command === 'list_workbench_sessions' || command === 'list_projects') return [];
+          if (command === 'acp_endpoints') return [row];
+          if (command === 'acp_test_endpoint') {
+            (window as unknown as { __testedEndpoint?: string }).__testedEndpoint = String(args.endpointId);
+            return {
+              ok: false, transport: null, agent: null, protocolVersion: null, services: null,
+              error: '端点证书不受系统信任，连接已中止', certificate: 'untrusted',
+            };
+          }
+          if (command === 'plugin:event|listen') return args.handler ?? 0;
+          if (command === 'plugin:event|unlisten') return null;
+          return [];
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  // Endpoints sit with the other connection settings, not with a specific host.
+  await page.getByRole('tab', { name: '远程主机' }).click();
+  const panel = page.locator('#acp-endpoint-settings');
+  await expect(panel.getByRole('heading', { name: 'ACP 端点' })).toBeVisible();
+  const row = panel.getByRole('listitem').filter({ hasText: '团队网关' });
+  await expect(row).toContainText('HTTP · agent.example.com');
+  await expect(row).toContainText('Streamable HTTP');
+  await expect(row).toContainText('凭据引用');
+  await expect(row).toContainText('已加密');
+  // The credential reference travels by reference; its value is never returned.
+  await expect(row).not.toContainText('00000000-0000-4000-8000-000000000000');
+  await row.getByRole('button', { name: '测试连接' }).click();
+  await expect(row.getByRole('status')).toContainText('端点证书不受系统信任');
+  await expect(row.getByRole('status')).toContainText('不会跳过校验');
+  expect(await page.evaluate(() => (window as unknown as { __testedEndpoint?: string }).__testedEndpoint)).toBe('endpoint-1');
+});

@@ -12,8 +12,8 @@ import type { AccountCapability, AccountImpact, AccountReapplyRequest, AuthAccou
 import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequest, PluginSnapshot, PluginResult, PluginContents, PluginFile } from '../types/resources';
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
-import type { InteractionMode, LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpEvent, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../types/acp';
+import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand } from '../types/launch';
+import type { AcpAccessKind, AcpAttachment, AcpEndpointSettings, AcpEndpointSummary, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
 import type { McpDefinition, McpDraft, McpDraftPreview, McpDraftTargetRequest, McpCommitResult, McpPlacement, McpTargetRequest, McpTargetResult, NativeMcpStore, NativeRuleFile, RuleTarget, RulePreview, RuleApplyResult, RulePlacement, RuleClientSelection, RuleSyncResult, SkillPackage, SkillImportPreview, SkillInstallation, SkillTargetResult, NativeSkillDocument, NativeSkillEntry, SkillTargetPreview, SkillRecoveryIssue, SkillManifest, SkillFileListing, SkillFilePreview } from '../types/resources';
@@ -657,6 +657,17 @@ export const native = {
   setCustomTerminal: (program: string, args: string[]) => command<LaunchSettings>('set_custom_terminal', { program, args }).then((next) => { notifyLaunchSettings(next); return next; }),
   setDefaultLaunchMode: (target: 'cli' | 'project', mode: LaunchMode) => command<LaunchSettings>('set_default_launch_mode', { target, mode }).then((next) => { notifyLaunchSettings(next); return next; }),
   setWorktreeLaunch: (mode: 'direct' | 'worktree') => command<LaunchSettings>('set_worktree_launch', { mode }).then((next) => { notifyLaunchSettings(next); return next; }),
+  /** What this launch will run, without starting it. The confirmation dialog for an
+   *  interactive login reads the program, arguments, directory and target here; the
+   *  same planner builds the launch, so what is shown is what runs. */
+  previewLaunch: async (request: LaunchRequest, options?: RemoteOperationOptions) => {
+    if (request.projectId?.startsWith('remote:')) {
+      const projects = await command<RemoteProject[]>('list_remote_projects', { targetId: null });
+      const targetId = projects.find(item => `remote:${item.id}` === request.projectId)?.targetId ?? '';
+      return remoteCommand<LaunchPreview>('preview_launch', { request, targetId }, 'read', options);
+    }
+    return command<LaunchPreview>('preview_launch', { request });
+  },
   launchCli: async (request: LaunchRequest, options?: RemoteOperationOptions) => {
     let result: LaunchResult;
     if (request.projectId?.startsWith('remote:')) {
@@ -833,8 +844,10 @@ export const acp = {
   session: (sessionId: string) => command<AcpSessionSnapshot>('acp_session', { sessionId }),
   /** Submit one turn. Attachments: images only when the agent declared the image
    *  capability; a file outside the session directory waits for its approval card,
-   *  so the call resolves once that card is answered. */
-  prompt: (sessionId: string, text: string, attachments: AcpAttachment[] = []) => command<void>('acp_prompt', { sessionId, text, attachments }),
+   *  so the call resolves once that card is answered. `idempotencyKey` is set only
+   *  when the user explicitly retries one submission. */
+  prompt: (sessionId: string, text: string, attachments: AcpAttachment[] = [], idempotencyKey: string | null = null) =>
+    command<void>('acp_prompt', { sessionId, text, attachments, idempotencyKey }),
   /** Log in with one of snapshot.agent.authMethods (type 'agent' only; a terminal
    *  method runs in a terminal). Rejects with the reason and leaves the session
    *  waiting for a login. */
@@ -843,6 +856,31 @@ export const acp = {
    *  schema again; a refusal keeps the form open. */
   respondElicitation: (sessionId: string, requestId: string, action: 'accept' | 'decline' | 'cancel', content: Record<string, unknown> | null = null) =>
     command<void>('acp_respond_elicitation', { sessionId, requestId, action, content }),
+  /** Answer a url elicitation once: `accept` validates the address again and opens
+   *  it in the desktop browser; the agent hears the same action either way, and a
+   *  failed opening stays visible on the card. */
+  respondUrlElicitation: (sessionId: string, requestId: string, action: 'accept' | 'decline' | 'cancel') =>
+    command<void>('acp_respond_url_elicitation', { sessionId, requestId, action }),
+  /** Try to open an accepted url request again after the browser refused it. */
+  openElicitationUrl: (sessionId: string, elicitationId: string) =>
+    command<void>('acp_open_elicitation_url', { sessionId, elicitationId }),
+  /** Sign out with a declared method (v1 `logout`, v2 `auth/logout`). The agent
+   *  must have published the capability; only this conversation's login ends. */
+  logout: (sessionId: string, methodId: string | null = null) =>
+    command<void>('acp_logout', { sessionId, methodId }),
+  /** Ask the agent to stop one work item it published `cancel` for: a tool call,
+   *  an agent-owned terminal or a child conversation. A tool call that is not
+   *  unique without its `subagent` is refused by the host, never guessed. */
+  cancelWorkItem: (sessionId: string, kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null = null) =>
+    command<void>('acp_cancel_work_item', { sessionId, kind, target, subagent }),
+  /** Withdraw one request this client sent: the agent receives `$/cancel_request`
+   *  with that id and the caller waiting on it resolves as cancelled. */
+  cancelRequest: (sessionId: string, requestId: number | string) =>
+    command<void>('acp_cancel_request', { sessionId, requestId }),
+  /** The requests this conversation is still waiting on, so a caller can name the
+   *  one it withdraws (a history list the user closed). */
+  outgoingRequests: (sessionId: string) =>
+    command<AcpOutgoingRequest[]>('acp_outgoing_requests', { sessionId }),
   /** Files inside the session directory for `@` references (relative paths only). */
   listFiles: (sessionId: string, query = '', limit = 50) => command<AcpFileList>('acp_list_files', { sessionId, query, limit }),
   /** Read an image file dropped on the composer (a desktop drop delivers paths):
@@ -850,6 +888,9 @@ export const acp = {
    *  image limit. A file outside the session directory waits for its approval card.
    *  Rejects with the reason. */
   readImage: (sessionId: string, path: string) => command<AcpImageFile>('acp_read_image', { sessionId, path }),
+  /** The bytes of one media record, for a preview that shows the real picture.
+   *  Rejects with the reason the record could not be kept. */
+  media: (sessionId: string, mediaId: string) => command<AcpMediaBlob>('acp_media', { sessionId, mediaId }),
   /** One page of the agent's own session history; rejects with the reason when the
    *  agent did not declare session listing. */
   nativeSessions: (sessionId: string, cursor: string | null = null) => command<AcpNativeSessionPage>('acp_native_sessions', { sessionId, cursor }),
@@ -874,6 +915,25 @@ export const acp = {
   /** End a terminal's whole process tree; its output stays readable. */
   killTerminal: (sessionId: string, terminalId: string) => command<void>('acp_kill_terminal', { sessionId, terminalId }),
   close: (sessionId: string) => command<void>('acp_close', { sessionId }),
+  /** The stored HTTP/WebSocket endpoints. A row carries the host, the transport
+   *  and the credential reference; never a credential value. */
+  endpoints: () => command<AcpEndpointSummary[]>('acp_endpoints'),
+  saveEndpoint: (settings: AcpEndpointSettings) => command<AcpEndpointSummary>('acp_save_endpoint', { settings }),
+  deleteEndpoint: (endpointId: string) => command<void>('acp_delete_endpoint', { endpointId }),
+  /** Open a real conversation over one endpoint, report what it negotiated and
+   *  close it again. The failure is stated, and a certificate problem is named. */
+  testEndpoint: (endpointId: string) => command<EndpointTest>('acp_test_endpoint', { endpointId }),
+  /** Start a real conversation over one saved endpoint. The first prompt, when
+   *  present, is submitted after the handshake and the returned snapshot is the
+   *  agent's own state; the endpoint is never silently replaced by a local tool. */
+  startEndpoint: (endpointId: string, initialPrompt: string | null = null) =>
+    command<AcpSessionSnapshot>('acp_start_endpoint', { endpointId, initialPrompt }),
+  /** Open a new connection generation for an endpoint conversation. Nothing the
+   *  previous generation did not confirm is replayed. */
+  reconnect: (sessionId: string) => command<AcpSessionSnapshot>('acp_reconnect', { sessionId }),
+  /** Continue an endpoint conversation on the connection that replaced the one
+   *  it started on: the agent resumes the session and replays its history. */
+  resumeSession: (sessionId: string) => command<AcpSessionSnapshot>('acp_resume_session', { sessionId }),
 };
 
 /** How a local new session starts. Independent of the terminal type and of YOLO. */

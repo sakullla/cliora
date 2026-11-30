@@ -346,7 +346,9 @@ test('favorite repositories lead the list and the new-session directory picker',
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   await page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
   // Repositories fold under their project: the heading shows the count and opens with a click.
-  const options = page.getByRole('option');
+  // Read this listbox itself: the dialog's connection-source picker is a native <select>, whose
+  // <option> rows are the first role=option matches on the page.
+  const options = page.getByRole('listbox', { name: '工作目录 / 项目' }).getByRole('option');
   const heading = options.nth(1);
   await expect(heading).toContainText('电商平台');
   await expect(heading).toHaveAttribute('aria-expanded', 'false');

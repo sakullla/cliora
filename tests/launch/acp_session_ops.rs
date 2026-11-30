@@ -381,7 +381,11 @@ fn an_elicitation_form_is_answered_once_validated_and_withdrawn_on_stop_turn_end
     });
     let snapshot = open(spec(directory.path()), io).unwrap();
     let declared = init_rx.recv_timeout(Duration::from_secs(8)).unwrap();
-    assert_eq!(declared["params"]["clientCapabilities"]["elicitation"], json!({ "form": {} }), "只声明表单形式");
+    assert_eq!(
+        declared["params"]["clientCapabilities"]["elicitation"],
+        json!({ "form": {}, "url": {} }),
+        "只声明已实现的表单和链接两种形式"
+    );
     let id = snapshot.id.clone();
     prompt(&id, "需要问你点事").unwrap();
 
@@ -504,13 +508,13 @@ fn files_inside_are_embedded_or_linked_and_files_outside_need_approval() {
     let id = snapshot.id.clone();
 
     // No image capability: refused before a turn exists.
-    let refused = prompt_with(&id, "看图", &[image("image/png", png())]).unwrap_err();
+    let refused = prompt_with(&id, "看图", &[image("image/png", png())], None).unwrap_err();
     assert!(refused.contains("图片"), "{refused}");
     assert!(messages(&snapshot_of(&id)).is_empty(), "被拒绝的提示不进入时间线");
     assert_eq!(snapshot_of(&id).state, "ready");
 
     let big = directory.join("big.log").display().to_string();
-    prompt_with(&id, "看看这些", &[file("notes.md"), file(big), file("binary.bin")]).unwrap();
+    prompt_with(&id, "看看这些", &[file("notes.md"), file(big), file("binary.bin")], None).unwrap();
     let sent = prompts_rx.recv_timeout(Duration::from_secs(8)).unwrap();
     let blocks = sent["params"]["prompt"].as_array().unwrap().clone();
     assert_eq!(blocks.len(), 4, "{blocks:?}");
@@ -542,7 +546,7 @@ fn files_inside_are_embedded_or_linked_and_files_outside_need_approval() {
     let session = id.clone();
     let path = outside_text.clone();
     std::thread::spawn(move || {
-        let _ = done_tx.send(prompt_with(&session, "", &[file(path)]));
+        let _ = done_tx.send(prompt_with(&session, "", &[file(path)], None));
     });
     let card = wait_for(|| snapshot_of(&id).pending.first().cloned(), "目录外附件的审批卡");
     respond_access(&id, &card, "once").unwrap();
@@ -557,7 +561,7 @@ fn files_inside_are_embedded_or_linked_and_files_outside_need_approval() {
     let (done_tx, done_rx) = channel();
     let session = id.clone();
     std::thread::spawn(move || {
-        let _ = done_tx.send(prompt_with(&session, "再看一次", &[file(outside_text)]));
+        let _ = done_tx.send(prompt_with(&session, "再看一次", &[file(outside_text)], None));
     });
     let card = wait_for(|| snapshot_of(&id).pending.first().cloned(), "第二张审批卡");
     respond_access(&id, &card, "deny").unwrap();
@@ -598,7 +602,7 @@ fn a_stop_while_an_attachment_waits_for_approval_ends_the_turn_and_sends_nothing
         let session = id.clone();
         let path = outside.clone();
         std::thread::spawn(move || {
-            let _ = done_tx.send(prompt_with(&session, "看看外面", &[file(path)]));
+            let _ = done_tx.send(prompt_with(&session, "看看外面", &[file(path)], None));
         });
         let card = wait_for(|| snapshot_of(&id).pending.first().cloned(), "目录外附件的审批卡");
         if round == 0 {
@@ -654,14 +658,14 @@ fn images_need_the_capability_and_stay_within_count_type_and_size() {
     let snapshot = open(spec(directory.path()), io).unwrap();
     let id = snapshot.id.clone();
     let nine: Vec<AcpAttachment> = (0..9).map(|_| image("image/png", png())).collect();
-    assert!(prompt_with(&id, "", &nine).unwrap_err().contains('8'));
-    assert!(prompt_with(&id, "", &[image("image/bmp", png())]).is_err());
+    assert!(prompt_with(&id, "", &nine, None).unwrap_err().contains('8'));
+    assert!(prompt_with(&id, "", &[image("image/bmp", png())], None).is_err());
     let huge = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 6 * 1024 * 1024]);
-    assert!(prompt_with(&id, "", &[image("image/png", huge)]).unwrap_err().contains("MiB"));
-    assert!(prompt_with(&id, "", &[image("image/png", "不是 base64".into())]).is_err());
-    assert!(prompt_with(&id, "  ", &[]).is_err());
+    assert!(prompt_with(&id, "", &[image("image/png", huge)], None).unwrap_err().contains("MiB"));
+    assert!(prompt_with(&id, "", &[image("image/png", "不是 base64".into())], None).is_err());
+    assert!(prompt_with(&id, "  ", &[], None).is_err());
 
-    prompt_with(&id, "看图", &[image("image/png", png()), file("notes.md")]).unwrap();
+    prompt_with(&id, "看图", &[image("image/png", png()), file("notes.md")], None).unwrap();
     wait_until_idle(&id, Duration::from_secs(8)).unwrap();
     let user = messages(&snapshot_of(&id)).into_iter().find(|message| message.role == "user").unwrap();
     assert_eq!(user.attachments[0].kind, "image");
@@ -1105,8 +1109,9 @@ fn native_sessions_are_listed_page_by_page_and_deleted_only_when_declared() {
 }
 
 #[test]
-fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt() {
-    // session/resume is preferred over load, and the first prompt follows.
+fn a_restore_prefers_the_replaying_load_and_a_failed_one_never_sends_the_first_prompt() {
+    // An explicit restore wants the history, so the replaying session/load wins
+    // over a resume that replays nothing; the first prompt follows it.
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -1115,7 +1120,7 @@ fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt
             json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "resume": {} } } }),
         );
         let resume = agent.next_line();
-        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["method"], "session/load");
         assert_eq!(resume["params"]["sessionId"], "previous-1");
         assert_eq!(resume["params"]["mcpServers"], json!([]));
         reply(&agent, &resume, json!({ "modes": { "currentModeId": "ask", "availableModes": [{ "id": "ask", "name": "询问" }] } }));
@@ -1128,14 +1133,16 @@ fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt
     start.resume_native_id = Some("previous-1".into());
     start.initial_prompt = Some("继续".into());
     let snapshot = open(start, io).unwrap();
-    assert_eq!(snapshot.resume, "resumed");
+    assert_eq!(snapshot.resume, "loaded");
     assert_eq!(snapshot.native_session_id.as_deref(), Some("previous-1"));
     assert_eq!(snapshot.config.modes.as_ref().unwrap().current_mode_id, "ask");
     wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 
-    // The load fails: a new session, and the first prompt is not sent.
+    // The load fails: the launch reports the reason and creates nothing. A new
+    // conversation is only opened when the user explicitly asks for one, and
+    // the first prompt is never resent.
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -1143,21 +1150,21 @@ fn a_resume_prefers_session_resume_and_a_failed_one_never_sends_the_first_prompt
         let load = agent.next_line();
         assert_eq!(load["method"], "session/load");
         refuse(&agent, &load, -32002, "unknown session");
-        create(&mut agent, "fresh-1");
         drain(&mut agent)
     });
     let mut start = spec(directory.path());
     start.resume_native_id = Some("previous-2".into());
     start.initial_prompt = Some("不要发到新会话".into());
-    let snapshot = open(start, io).unwrap();
-    assert_eq!(snapshot.resume, "failed");
-    assert_eq!(snapshot.native_session_id.as_deref(), Some("fresh-1"));
-    assert!(messages(&snapshot).is_empty());
-    let codes = notices(&snapshot);
-    assert!(codes.contains(&"resume_failed") && codes.contains(&"prompt_not_sent"), "{codes:?}");
-    close(&snapshot.id).unwrap();
+    let error = open(start, io).expect_err("恢复失败时不能自动新建会话");
+    assert!(error.contains("原记录与环境已保留") && error.contains("明确新建"), "{error}");
+    assert!(error.contains("unknown session"), "原因必须保留：{error}");
     let rest = worker.join().unwrap();
+    assert!(rest.iter().all(|frame| frame["method"] != "session/new"), "恢复失败时不自动新建会话");
     assert!(rest.iter().all(|frame| frame["method"] != "session/prompt"), "恢复失败时不重发提示");
+    assert!(
+        list().iter().all(|item| item.directory != directory.path().display().to_string()),
+        "恢复失败不留下会话"
+    );
 }
 
 #[test]
@@ -1232,6 +1239,10 @@ fn saved(id: &str, directory: &Path) -> crate::workbench_restore::SavedSession {
         stopped_at: None,
         native_id: Some("session-1".into()),
         program_resume_cleared: false,
+        protocol: Default::default(),
+        additional_directories: Vec::new(),
+        system_prompt: None,
+        mcp_servers: Vec::new(),
         account_id: None,
         context_id: None,
     }

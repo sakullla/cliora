@@ -1,7 +1,9 @@
 import { memo, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import type { AcpMediaRecord } from '../../../types/acp';
 import { AcpMessage } from './AcpMessage';
+import { carriesInboundImage } from './acpMediaModel';
 import { useViewMemory } from './acpRenderCache';
 import type { AcpMessageItem } from './timelineModel';
 import { visibleControls } from './acpView';
@@ -27,6 +29,7 @@ function previewOf(items: readonly AcpMessageItem[]): string {
 export const AcpStartupGroup = memo(function AcpStartupGroup({
   id,
   items,
+  media = [],
   toolName,
   renderMarkdown,
   forceOpen = false,
@@ -37,6 +40,9 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
 }: {
   id: string;
   items: readonly AcpMessageItem[];
+  /** The conversation's media records, so a picture the agent sent back before the
+   *  first prompt still shows with its message (R25). */
+  media?: readonly AcpMediaRecord[];
   toolName: string;
   renderMarkdown: boolean;
   forceOpen?: boolean;
@@ -79,6 +85,7 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
           searchCase={searchCase}
           findActive={isFindActive}
           located={isLocated}
+          media={carriesInboundImage(media, item.id) ? media : undefined}
         />;
       })}
     </div>}

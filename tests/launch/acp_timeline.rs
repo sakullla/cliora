@@ -42,6 +42,8 @@ fn kinds(snapshot: &AcpSessionSnapshot) -> Vec<String> {
             AcpTimelineItem::Subagent(child) => format!("subagent:{}", child.session_id),
             AcpTimelineItem::Access(access) => format!("access:{}", access.access_kind),
             AcpTimelineItem::Elicitation(form) => format!("elicitation:{}", form.decision),
+            AcpTimelineItem::Plan(plan) => format!("plan:{}", plan.plan_id),
+            AcpTimelineItem::Compaction(compaction) => format!("compaction:{}", compaction.status),
         })
         .collect()
 }
@@ -59,6 +61,7 @@ fn event_kind(event: &AcpEvent) -> &'static str {
         AcpUpdate::Pending { .. } => "pending",
         AcpUpdate::Terminal { .. } => "terminal",
         AcpUpdate::TerminalOutput { .. } => "terminalOutput",
+        AcpUpdate::Media { .. } => "media",
     }
 }
 
@@ -212,6 +215,10 @@ fn tool_content_keeps_kind_locations_input_diff_terminal_and_image() {
             old_text: Some("fn main() {}".into()),
             new_text: "fn main() { run(); }".into(),
             truncated: false,
+            change: "modify",
+            old_path: None,
+            is_binary: false,
+            partial: false,
         }
     );
     match &edit.content[2] {
@@ -223,7 +230,7 @@ fn tool_content_keeps_kind_locations_input_diff_terminal_and_image() {
         other => panic!("expected a diff, got {other:?}"),
     }
     assert_eq!(edit.content[3], AcpToolContent::Terminal { terminal_id: "term-7".into() });
-    assert_eq!(edit.content[4], AcpToolContent::Image { mime_type: "image/png".into() });
+    assert_eq!(edit.content[4], AcpToolContent::Image { mime_type: "image/png".into(), media_id: None });
     assert_eq!(edit.content[5], AcpToolContent::Text { text: "资源文本".into(), truncated: false });
     let serialized = serde_json::to_string(&current).unwrap();
     assert!(!serialized.contains("iVBORw0KGgo="), "图片只保留占位，不保留数据");
@@ -304,7 +311,11 @@ fn notices_and_turn_ends_enter_the_timeline() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
-        agent.handshake(false);
+        let initialize = agent.next_line();
+        reply(&agent, &initialize, json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "resume": {} } } }));
+        let resume = agent.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        reply(&agent, &resume, json!({}));
         let first = agent.next_line();
         reply(&agent, &first, json!({ "stopReason": "max_tokens" }));
         let second = agent.next_line();
@@ -312,7 +323,7 @@ fn notices_and_turn_ends_enter_the_timeline() {
         agent.stay_connected();
     });
     let mut start = spec(directory.path());
-    // Not negotiated: the host says so in the timeline.
+    // Negotiated: the resume continues the session and adds no notice.
     start.resume_native_id = Some("previous".into());
     let snapshot = open(start, io).unwrap();
     prompt(&snapshot.id, "一").unwrap();
@@ -322,7 +333,7 @@ fn notices_and_turn_ends_enter_the_timeline() {
     let current = snapshot_of(&snapshot.id);
     assert_eq!(
         kinds(&current),
-        vec!["notice:resume_unsupported", "message:user", "turn:limit", "message:user", "turn:refusal"]
+        vec!["message:user", "turn:limit", "message:user", "turn:refusal"]
     );
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
@@ -635,7 +646,7 @@ fn initialize_publishes_client_info_and_only_honoured_capabilities_and_keeps_the
     assert_eq!(declared["fs"]["readTextFile"], true, "已实现的文件能力必须声明");
     assert_eq!(declared["fs"]["writeTextFile"], true);
     assert_eq!(declared["terminal"], true);
-    assert_eq!(declared["elicitation"], json!({ "form": {} }), "elicitation 只声明已实现的表单形式");
+    assert_eq!(declared["elicitation"], json!({ "form": {}, "url": {} }), "elicitation 声明已实现的表单与链接两种形式");
     assert_eq!(declared["subagents"], json!({}));
     assert_eq!(created["params"]["mcpServers"], json!([]));
 
@@ -674,8 +685,8 @@ fn another_protocol_version_fails_with_a_stated_reason() {
         reply(&agent, &initialize, json!({ "protocolVersion": 2, "agentCapabilities": {} }));
     });
     let error = open(spec(directory.path()), io).expect_err("协议版本不为 1 时必须失败");
-    assert!(error.contains("协议版本 2"), "{error}");
-    assert!(error.contains("版本 1"), "{error}");
+    assert!(error.contains("请求的版本 1") && error.contains("支持的版本 2"), "{error}");
+    assert!(error.contains("没有共同版本"), "{error}");
     let leaked = list()
         .into_iter()
         .filter(|session| session.directory == directory.path().display().to_string())

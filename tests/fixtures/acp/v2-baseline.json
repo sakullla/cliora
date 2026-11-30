@@ -1,0 +1,56 @@
+{
+  "//": "The v2 stable baseline this host encodes (official ACP v2, read 2026-11-29). tests/launch/acp_protocol.rs asserts the encoders produce exactly these frames, so a wire change is a deliberate fixture change. Only the stable baseline is encoded; unstable draft methods are not.",
+  "initialize": {
+    "protocolVersion": 2,
+    "info": { "name": "Cliora", "title": "Cliora", "version": "<package>" },
+    "capabilities": {
+      "elicitation": { "form": {} },
+      "auth": { "terminal": {} }
+    }
+  },
+  "initializeResult": {
+    "protocolVersion": 2,
+    "info": { "name": "fixture-v2", "title": "Fixture v2", "version": "2.0.0" },
+    "capabilities": {
+      "session": {
+        "prompt": { "image": {}, "embeddedContext": {} },
+        "delete": {},
+        "additionalDirectories": {},
+        "mcp": { "stdio": {}, "http": {} },
+        "systemPrompt": { "mode": { "override": {} } }
+      },
+      "auth": { "methods": [{ "methodId": "login", "name": "浏览器登录", "type": "agent" }] }
+    }
+  },
+  "sessionNew": {
+    "cwd": "/work",
+    "additionalDirectories": ["/work/docs"],
+    "systemPrompt": { "mode": "append", "content": [{ "type": "text", "text": "只用中文回答" }] },
+    "mcpServers": [
+      { "name": "files", "type": "stdio", "command": "mcp-files", "args": ["--root", "/work"], "env": {} },
+      { "name": "search", "type": "http", "url": "https://example.test/mcp", "headers": {} }
+    ]
+  },
+  "sessionResume": {
+    "sessionId": "native-1",
+    "cwd": "/work",
+    "mcpServers": [],
+    "replayFrom": { "type": "start" }
+  },
+  "v1SessionNew": {
+    "cwd": "/work",
+    "additionalDirectories": ["/work/docs"],
+    "mcpServers": [{ "name": "legacy", "type": "sse", "url": "https://example.test/sse", "headers": {} }]
+  },
+  "v2ConfigOption": {
+    "configId": "model",
+    "type": "select",
+    "name": "模型",
+    "currentValue": "m1",
+    "options": [
+      { "groupId": "anthropic", "name": "Anthropic", "options": [{ "value": "m1", "name": "模型一" }] },
+      { "groupId": "openai", "name": "OpenAI", "options": [{ "value": "m2", "name": "模型二" }] }
+    ]
+  },
+  "setConfig": { "sessionId": "native-1", "configId": "model", "type": "id", "value": "m2" }
+}

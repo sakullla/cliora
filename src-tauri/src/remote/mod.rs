@@ -3931,6 +3931,136 @@ fn wait_for_output(
     wait_for_output_with_stdin(command, deadline, None)
 }
 
+fn ssh_command(target: &RemoteTarget, binary: &str) -> Command {
+    let mut command = Command::new(binary);
+    hide_console_window(&mut command);
+    command.args(connection_args(target));
+    password::apply(target, &mut command);
+    command
+}
+
+/// R6-isolated `ssh` process that runs `command_line` on the target. The ACP
+/// terminal service uses it so the only local process a remote command starts
+/// is the transport itself; the wrapper it carries is built from quoted data.
+pub(crate) fn terminal_command(target: &RemoteTarget, command_line: &str) -> Command {
+    let mut command = ssh_command(
+        target,
+        &std::env::var("CLIORA_SSH_BINARY").unwrap_or_else(|_| "ssh".into()),
+    );
+    command.arg(command_line);
+    command
+}
+
+/// R6-isolated test-only local stand-in for ACP remote terminal commands.
+#[cfg(test)]
+pub(crate) fn local_terminal_command(target: &RemoteTarget, command_line: &str) -> Option<Command> {
+    tests::local_terminal_command(target, command_line)
+}
+
+/// R6-isolated test-only fixture transport for ACP remote SSH service tests.
+#[cfg(test)]
+pub(crate) fn with_fixture_target(target: &RemoteTarget, body: impl FnOnce(&str)) {
+    tests::with_acp_fixture_transport(target, body)
+}
+
+fn ensure_remote_command(command_line: &str) -> Result<(), RemoteError> {
+    if valid_text(command_line, 32_000) {
+        Ok(())
+    } else {
+        Err(RemoteError::Transport {
+            stage: "command",
+            detail: "远程命令过长".into(),
+        })
+    }
+}
+
+fn acp_command_output(
+    target: &RemoteTarget,
+    command_line: &str,
+    stdin_payload: Option<&[u8]>,
+) -> Result<std::process::Output, RemoteError> {
+    validate_target(target)?;
+    ensure_remote_command(command_line)?;
+    #[cfg(test)]
+    if let Some(output) = tests::local_acp_transport(target, command_line, stdin_payload) {
+        return Ok(output);
+    }
+    let context = operations::current()
+        .unwrap_or_else(|| operations::Context::local(operations::Kind::Read, SSH_COMMAND_DEADLINE));
+    context.bind(target)?;
+    let _slot = operations::acquire(target, &context)?;
+    let command_line = format!("printf '%s\\n' '__CLIORA_REMOTE_STARTED__' >&2; {command_line}");
+    let mut command = ssh_command(
+        target,
+        &std::env::var("CLIORA_SSH_BINARY").unwrap_or_else(|_| "ssh".into()),
+    );
+    command.arg(&command_line);
+    let payload = stdin_payload.map(|bytes| bytes.to_vec());
+    operations::scoped(context, || {
+        wait_for_output_with_stdin(&mut command, SSH_COMMAND_DEADLINE, payload)
+    })
+}
+
+fn acp_command_result(
+    target: &RemoteTarget,
+    output: std::process::Output,
+) -> Result<RemoteCommandResult, RemoteError> {
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    let exit_code = output.status.code().unwrap_or(255);
+    if !output.status.success() {
+        return Err(RemoteError::Transport {
+            stage: classify_ssh_failure(&stderr, output.status.code()),
+            detail: stderr.trim().chars().take(500).collect(),
+        });
+    }
+    Ok(RemoteCommandResult {
+        target_id: target.id.clone(),
+        exit_code,
+        stdout,
+        stderr,
+    })
+}
+
+/// R6-isolated ACP remote command runner (used exclusively by `acp::target`).
+pub(crate) fn run_command(
+    target: &RemoteTarget,
+    command_line: &str,
+) -> Result<RemoteCommandResult, RemoteError> {
+    let output = acp_command_output(target, command_line, None)?;
+    acp_command_result(target, output)
+}
+
+/// R6-isolated ACP remote binary command runner (used exclusively by `acp::target`).
+pub(crate) fn run_command_bytes(
+    target: &RemoteTarget,
+    command_line: &str,
+) -> Result<Vec<u8>, RemoteError> {
+    let context = operations::current()
+        .unwrap_or_else(|| operations::Context::local(operations::Kind::Read, SSH_COMMAND_DEADLINE));
+    operations::scoped(context, || {
+        let output = acp_command_output(target, command_line, None)?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            return Err(RemoteError::Transport {
+                stage: classify_ssh_failure(&stderr, output.status.code()),
+                detail: stderr.trim().chars().take(500).collect(),
+            });
+        }
+        Ok(output.stdout)
+    })
+}
+
+/// R6-isolated ACP remote stdin command runner (used exclusively by `acp::target`).
+pub(crate) fn run_command_with_stdin(
+    target: &RemoteTarget,
+    command_line: &str,
+    stdin_payload: &[u8],
+) -> Result<RemoteCommandResult, RemoteError> {
+    let output = acp_command_output(target, command_line, Some(stdin_payload))?;
+    acp_command_result(target, output)
+}
+
 /// R6-isolated lightweight version probe used exclusively by
 /// `launch::remote_acp_plan` when an ACP entry declares a `version_range`.
 /// Intentionally bypasses `agent_pool` and `agent_store` so ACP launch never
@@ -4283,6 +4413,145 @@ pub(crate) mod tests {
             std::sync::Mutex<BTreeMap<String, Arc<agent_pool::AgentPool>>>,
         > = std::sync::OnceLock::new();
         POOLS.get_or_init(Default::default)
+    }
+
+    // R6-isolated local POSIX fixture transport for ACP remote SSH service tests.
+    fn local_homes() -> &'static std::sync::Mutex<BTreeMap<String, String>> {
+        static HOMES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, String>>> =
+            std::sync::OnceLock::new();
+        HOMES.get_or_init(Default::default)
+    }
+
+    pub(crate) fn local_terminal_command(
+        target: &RemoteTarget,
+        command_line: &str,
+    ) -> Option<Command> {
+        let home = local_homes()
+            .lock()
+            .unwrap()
+            .get(&operations::target_identity(target))
+            .cloned()?;
+        let mut command = Command::new("sh");
+        command
+            .env_clear()
+            .env("HOME", &home)
+            .env(
+                "PATH",
+                format!("{home}/.local/bin:{home}/bin:/usr/local/bin:/usr/bin:/bin"),
+            )
+            .arg("-c")
+            .arg(format!("export HOME={}\n{command_line}", shell_quote(&home)));
+        Some(command)
+    }
+
+    fn posix_output(script: &str) -> std::process::Output {
+        let mut command = if cfg!(windows) {
+            let mut command = Command::new("wsl.exe");
+            command.args(["--exec", "sh", "-s"]);
+            command
+        } else {
+            let mut command = Command::new("sh");
+            command.arg("-s");
+            command
+        };
+        hide_console_window(&mut command);
+        let mut child = command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("local POSIX transport");
+        let sent = child.stdin.take().unwrap().write_all(script.as_bytes());
+        let mut output = child.wait_with_output().unwrap();
+        if let Err(error) = sent {
+            assert_eq!(
+                error.kind(),
+                std::io::ErrorKind::BrokenPipe,
+                "fixture stdin failed: {error}; exit {:?}; {}",
+                output.status.code(),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            output
+                .stderr
+                .extend_from_slice(b"\nfixture stdin closed early; child exit and output preserved\n");
+            assert!(
+                !output.status.success(),
+                "fixture stdin incomplete despite exit 0; stdout: {}; stderr: {}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        output
+    }
+
+    pub(super) fn local_acp_transport(
+        target: &RemoteTarget,
+        command: &str,
+        stdin: Option<&[u8]>,
+    ) -> Option<std::process::Output> {
+        let home = local_homes()
+            .lock()
+            .unwrap()
+            .get(&operations::target_identity(target))
+            .cloned();
+        home.map(|home| {
+            let script = if let Some(bytes) = stdin {
+                assert_eq!(command, "sh -s");
+                String::from_utf8(bytes.to_vec()).unwrap()
+            } else {
+                command.to_owned()
+            };
+            posix_output(&format!(
+                "export HOME={}\nexport PATH=\"$HOME/.local/bin:$HOME/bin:$PATH\"\n{script}",
+                shell_quote(&home)
+            ))
+        })
+    }
+
+    pub(super) fn with_acp_fixture_transport(target: &RemoteTarget, run: impl FnOnce(&str)) {
+        let result = posix_output("mktemp -d /tmp/cliora-local-transport-XXXXXX");
+        assert!(result.status.success());
+        let home = String::from_utf8(result.stdout).unwrap().trim().to_owned();
+        assert!(
+            home.starts_with("/tmp/cliora-local-transport-")
+                && home
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+        );
+        struct Cleanup(String, String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                local_homes().lock().unwrap().remove(&self.1);
+                assert!(
+                    posix_output(&format!("rm -rf -- {}", shell_quote(&self.0)))
+                        .status
+                        .success()
+                );
+            }
+        }
+        let identity = operations::target_identity(target);
+        let _cleanup = Cleanup(home.clone(), identity.clone());
+        assert!(local_homes().lock().unwrap().insert(identity, home.clone()).is_none());
+        run(&home);
+    }
+
+    #[test]
+    fn local_transport_early_stdin_exit_retains_failure_and_rejects_partial_success() {
+        let padding = "# fixture padding\n".repeat(100_000);
+        let failed = posix_output(&format!("exit 70\n{padding}"));
+        assert_eq!(failed.status.code(), Some(70));
+        assert!(
+            String::from_utf8_lossy(&failed.stderr)
+                .contains("child exit and output preserved")
+        );
+        let partial = std::panic::catch_unwind(|| posix_output(&format!("exit 0\n{padding}")));
+        assert!(
+            partial.is_err(),
+            "incomplete successful-exit scripts must not become successful fixture operations"
+        );
     }
 
     pub(super) fn local_pool(target: &RemoteTarget) -> Option<Arc<agent_pool::AgentPool>> {

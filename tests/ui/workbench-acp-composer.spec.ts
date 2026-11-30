@@ -162,7 +162,7 @@ test('/ opens the declared commands with keyboard completion, plain / stays text
   await expect(input).toBeVisible();
 
   // No declared commands: `/` is an ordinary character, and the placeholder does not offer it.
-  await expect(input).toHaveAttribute('placeholder', '输入消息；@ 引用文件');
+  await expect(input).toHaveAttribute('placeholder', '输入消息，@ 引用文件');
   await input.pressSequentially('/tmp');
   await expect(panel.getByRole('listbox')).toHaveCount(0);
   await expect(input).toHaveValue('/tmp');
@@ -172,7 +172,7 @@ test('/ opens the declared commands with keyboard completion, plain / stays text
     { name: 'review', description: '审查当前改动', hint: null },
     { name: 'init', description: '生成 AGENTS.md', hint: '目录' },
   ] }));
-  await expect(input).toHaveAttribute('placeholder', '输入消息；/ 使用命令，@ 引用文件');
+  await expect(input).toHaveAttribute('placeholder', '输入消息，/ 使用命令、@ 引用文件');
   await input.pressSequentially('/');
   const commands = panel.getByRole('listbox', { name: '命令', exact: true });
   await expect(commands).toBeVisible();
@@ -301,52 +301,63 @@ test('config options alone get value-only selectors named by category that send,
   const panel = panelOf(page);
   await expect(panel.locator('[data-item-id="m1"]')).toBeVisible();
   const composer = panel.locator('[data-acp-composer]');
-  await expect(composer.getByRole('combobox')).toHaveCount(2);
-  const model = composer.getByRole('combobox', { name: '模型', exact: true });
-  const effort = composer.getByRole('combobox', { name: '思考强度', exact: true });
+  const triggers = composer.locator('[data-acp-settings] button[aria-haspopup="listbox"]');
+  await expect(triggers).toHaveCount(2);
+  const model = composer.getByRole('button', { name: '模型', exact: true });
+  const effort = composer.getByRole('button', { name: '思考强度', exact: true });
   // The model comes first, then the thought level; each shows only its value.
-  expect(await composer.getByRole('combobox').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')))).toEqual(['模型', '思考强度']);
-  await expect(model).toHaveValue('m1');
-  await expect(effort).toHaveValue('low');
+  expect(await triggers.evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label')))).toEqual(['模型', '思考强度']);
+  await expect(model).toHaveAttribute('data-value', 'm1');
+  await expect(effort).toHaveAttribute('data-value', 'low');
+  await expect(model.locator('span').first()).toHaveText('Model One');
+  await expect(effort.locator('span').first()).toHaveText('低');
   await expect(panel.locator('[data-acp-settings]')).not.toContainText('Thinking');
   await expect(panel.locator('[data-acp-settings]')).not.toContainText('模式');
-  // The names are not shown as text, only as labels and hover text.
-  expect(await panel.locator('[data-acp-settings]').evaluate((node) => [...node.querySelectorAll('span')].map((span) => span.childNodes.length ? [...span.childNodes].filter((child) => child.nodeType === Node.TEXT_NODE).map((child) => child.textContent).join('') : '').join(''))).toBe('');
   await expect(model).toHaveAttribute('title', '模型：Model One');
-  // The open list is headed by the setting's name.
-  await expect(effort.locator('optgroup')).toHaveAttribute('label', '思考强度');
+  // The list is the app's own, headed by the setting's name: no system select anywhere.
+  await expect(composer.locator('select')).toHaveCount(0);
+  await model.click();
+  const modelPicker = composer.locator('[data-acp-picker="config:model"]');
+  await expect(modelPicker.getByText('模型', { exact: true })).toBeVisible();
+  const modelList = composer.getByRole('listbox', { name: '模型', exact: true });
+  await expect(modelList).toBeVisible();
+  await expect(modelList.getByRole('option')).toHaveCount(2);
+  await expect(modelList.getByRole('option', { name: 'Model One', exact: true })).toHaveAttribute('aria-selected', 'true');
 
-  await model.selectOption('m2');
+  await modelList.getByRole('option', { name: 'Model Two', exact: true }).click();
   await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'm2']]);
-  await expect(model).toHaveValue('m2');
+  await expect(model).toHaveAttribute('data-value', 'm2');
+  await expect(modelList).toHaveCount(0);
   expect((await testState(page)).modes).toEqual([]);
 
   // A refusal returns to the value it had and names the reason.
   await page.evaluate(() => { (window as any).__acpTest.failSetting = 'agent 拒绝切换思考强度'; });
-  await effort.selectOption('high');
+  await effort.click();
+  await composer.getByRole('listbox', { name: '思考强度', exact: true }).getByRole('option', { name: '高', exact: true }).click();
   await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'model', 'm2'], ['a1', 'effort', 'high']]);
-  await expect(effort).toHaveValue('low');
+  await expect(effort).toHaveAttribute('data-value', 'low');
   await expect(panel.getByRole('alert').filter({ hasText: '思考强度 没有切换，已恢复原值：agent 拒绝切换思考强度' })).toBeVisible();
   await page.evaluate(() => { (window as any).__acpTest.failSetting = null; });
 
   // The host's own config update is what stays.
   await page.evaluate((config) => (window as any).__acpEvent({ sessionId: 'a1', seq: 4, kind: 'config', config: { ...config, options: [config.options[0], { ...config.options[1], currentValue: 'm1' }] } }), config);
-  await expect(model).toHaveValue('m1');
+  await expect(model).toHaveAttribute('data-value', 'm1');
 
   // A conversation that declared nothing shows no selector.
   await page.locator('[data-session-id="a2"]').first().click();
   await expect(panelOf(page, 'a2')).toBeVisible();
   await expect(panelOf(page, 'a2').locator('[data-acp-settings]')).toHaveCount(0);
-  await expect(panelOf(page, 'a2').getByRole('combobox')).toHaveCount(0);
 
   // Modes alone: one selector named 模式, which switches the mode.
   await page.locator('[data-session-id="a3"]').first().click();
   const third = panelOf(page, 'a3');
   await expect(third.locator('[data-item-id="m3"]')).toBeVisible();
-  await expect(third.locator('[data-acp-composer]').getByRole('combobox')).toHaveCount(1);
-  const mode = third.getByRole('combobox', { name: '模式', exact: true });
-  await expect(mode).toHaveValue('ask');
-  await mode.selectOption('code');
+  await expect(third.locator('[data-acp-settings] [data-setting]')).toHaveCount(1);
+  const mode = third.getByRole('button', { name: '模式', exact: true });
+  await expect(mode).toHaveAttribute('data-value', 'ask');
+  await mode.click();
+  // An option's accessible name includes its description, so the mode reads with its reason.
+  await third.getByRole('listbox', { name: '模式', exact: true }).getByRole('option', { name: '写代码 可以改文件', exact: true }).click();
   await expect.poll(async () => (await testState(page)).modes).toEqual([['a3', 'code']]);
 
   // A narrow pane folds the selectors into a menu, one named row per setting.
@@ -355,16 +366,15 @@ test('config options alone get value-only selectors named by category that send,
   await page.setViewportSize({ width: 720, height: 720 });
   const settings = panel.locator('[data-acp-settings]');
   await expect(settings).toHaveAttribute('data-acp-settings', 'menu');
-  await expect(model).toHaveCount(0);
   const more = panel.getByRole('button', { name: '会话设置', exact: true });
   await more.click();
   await expect(more).toHaveAttribute('aria-expanded', 'true');
-  await expect(model).toBeVisible();
   const menu = panel.getByRole('group', { name: '会话设置', exact: true });
   await expect(menu).toContainText('模型');
   await expect(menu).toContainText('思考强度');
-  await expect(menu.getByRole('combobox')).toHaveCount(2);
-  await model.selectOption('m2');
+  await expect(menu.locator('button[aria-haspopup="listbox"]')).toHaveCount(2);
+  await menu.getByRole('button', { name: '模型', exact: true }).click();
+  await panel.getByRole('listbox', { name: '模型', exact: true }).getByRole('option', { name: 'Model Two', exact: true }).click();
   await expect.poll(async () => (await testState(page)).configs.at(-1)).toEqual(['a1', 'model', 'm2']);
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
@@ -405,6 +415,11 @@ test('the terminal login starts a terminal session in the conversation directory
   const login = panelOf(page).getByRole('region', { name: 'Codex 需要登录', exact: true });
   await expect(login).toContainText('Codex 没有声明可以在对话里完成的登录方式');
   await login.getByRole('button', { name: '用终端登录', exact: true }).click();
+  // The program, arguments and directory are confirmed before anything opens (R6).
+  const confirm = page.locator('dialog.confirmation-dialog');
+  await expect(confirm).toBeVisible();
+  await expect(confirm.locator('#confirmation-message')).toContainText('C:/work/app');
+  await confirm.getByRole('button', { name: '打开终端并登录', exact: true }).click();
   await expect.poll(async () => (await testState(page)).launches.at(-1)).toMatchObject({ toolId: 'codex', interaction: 'terminal', acpTerminalLogin: true, directory: 'C:/work/app', sessionId: null });
   await expect(page.locator('[data-pane-session="t1"] textarea')).toBeVisible();
   await expect(page.locator('[data-pane-session="t1"] textarea')).toBeEnabled();
@@ -786,8 +801,16 @@ test('a form select is as wide as the text field above it', async ({ page }) => 
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', timeline: [form] as any, pending: ['q1'] })] });
   await openWorkbench(page);
   const card = panelOf(page).locator('[data-item-id="e1"]');
-  const text = await card.getByRole('textbox', { name: '名称' }).boundingBox();
-  const select = await card.getByRole('combobox', { name: '颜色' }).boundingBox();
+  const textField = card.getByRole('textbox', { name: '名称' });
+  const selectField = card.getByRole('combobox', { name: '颜色' });
+  await expect(textField).toBeVisible();
+  await expect(selectField).toBeVisible();
+  await expect.poll(async () => {
+    const [text, select] = await Promise.all([textField.boundingBox(), selectField.boundingBox()]);
+    if (!text || !select) return null;
+    return { dw: Math.abs(text.width - select.width), dx: Math.abs(text.x - select.x) };
+  }).toEqual({ dw: expect.any(Number), dx: expect.any(Number) });
+  const [text, select] = await Promise.all([textField.boundingBox(), selectField.boundingBox()]);
   expect(Math.abs(text!.width - select!.width)).toBeLessThanOrEqual(1);
   expect(Math.abs(text!.x - select!.x)).toBeLessThanOrEqual(1);
 });
