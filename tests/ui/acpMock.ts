@@ -153,9 +153,18 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       /** acp_resume_session: the endpoint sessions asked to replay their history. */
       resumes: [] as string[],
     };
+    // What the host publishes before the workbench has subscribed waits for the
+    // subscription, in order: a test that pushes an event right after the first render
+    // must not race the asynchronous listen (a lost terminal record, a card without
+    // its record). Other channels keep the plain "nobody listens, nothing happens".
+    const early: Record<string, unknown[]> = {};
+    const queued = (name: string) => name === 'cliora:acp-event';
     const emit = (name: string, payload: unknown) => {
       const index = bridge.listens[name];
-      if (index === undefined) return;
+      if (index === undefined) {
+        if (queued(name)) (early[name] ??= []).push(payload);
+        return;
+      }
       bridge.handlers[index]?.({ payload });
     };
     // Published on the descriptor exactly like the registry does, entry included.
@@ -475,7 +484,16 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             if (!find(id)) conversations.push(snapshot);
             return { toolId: request.toolId, projectId: request.projectId ?? null, mode: snapshot.mode, terminal: 'workbench', interaction: 'acp', status: 'acp_started', sessionId: id };
           }
-          if (command === 'plugin:event|listen') { bridge.listens[args.event] = args.handler; return args.handler; }
+          if (command === 'plugin:event|listen') {
+            bridge.listens[args.event] = args.handler;
+            const waiting = early[args.event];
+            if (waiting?.length) {
+              delete early[args.event];
+              // After listen resolves, as a real event would arrive.
+              setTimeout(() => { for (const payload of waiting) emit(args.event, payload); }, 0);
+            }
+            return args.handler;
+          }
           if (command === 'plugin:event|unlisten') return null;
           return null;
         },

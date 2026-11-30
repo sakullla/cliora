@@ -571,7 +571,6 @@ impl Session {
             Action::Decline => json!({ "action": "decline" }),
             Action::Cancel => json!({ "action": "cancel" }),
         };
-        let written = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": answer }));
         let (decision, detail) = match opened {
             Some(Ok(())) => ("accepted", None),
             Some(Err(reason)) => ("open_failed", Some(cap(&reason, 300).0)),
@@ -587,7 +586,12 @@ impl Session {
                 url: pending.url.clone(),
             });
         }
+        // The entry is settled before the agent hears the answer: an agent may send
+        // `elicitation/complete` the moment it reads it, and that callback must find
+        // an `accepted` (or `open_failed`) entry to finish instead of a still-pending
+        // one it would ignore as a repeat.
         self.settle_url(&pending.item_id, decision, detail.clone());
+        let written = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": answer }));
         if let Some(reason) = detail {
             self.notice("warning", "url_open_failed", format!("浏览器没有打开该链接：{reason}"));
         }
