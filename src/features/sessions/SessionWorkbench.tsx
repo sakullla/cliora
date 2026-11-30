@@ -611,6 +611,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** How the next local session talks to its CLI. A stored value that cannot be
    *  recognized reads as the terminal, exactly as the settings row does. */
   const savedInteraction: 'terminal' | 'acp' = launchSettings?.interactionError ? 'terminal' : launchSettings?.interaction === 'acp' ? 'acp' : 'terminal';
+  /** The new-session dialog's own choice for this launch (advanced settings). Each
+   *  opening starts from the saved start mode; the choice is never written back. */
+  const [interactionChoice, setInteractionChoice] = useState<'terminal' | 'acp' | null>(null);
+  const dialogInteraction: 'terminal' | 'acp' = interactionChoice ?? savedInteraction;
   const [selectedId, setSelectedId] = useState<string | null>(focusSessionId);
   const pendingSelectionId = useRef<string | null>(focusSessionId);
   const selectionTarget = useRef(activeTargetId);
@@ -1384,11 +1388,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [selectedLaunchTool]);
   /** The saved start mode is a conversation this tool cannot open; the dialog says so
    *  and offers the terminal instead of sending a launch the host would refuse. */
-  const acpUnavailable = savedInteraction === 'acp' && !launchAcp.usable;
+  const acpUnavailable = dialogInteraction === 'acp' && !launchAcp.usable;
   /** YOLO for this launch: a conversation reads the ACP entry's own YOLO declaration
    *  (every registered entry approves on the client side), a terminal the adapter's
    *  YOLO arguments. */
-  const dialogYolo = useMemo(() => launchYoloSupport(selectedLaunchTool, savedInteraction), [selectedLaunchTool, savedInteraction]);
+  const dialogYolo = useMemo(() => launchYoloSupport(selectedLaunchTool, dialogInteraction), [selectedLaunchTool, dialogInteraction]);
   const selected = scopedSessions.find((item) => item.id === selectedId) ?? null;
   // Refresh the cheap branch hint while visible; enumerate checkouts only in the open menu.
   // A newly created worktree is read on each opening and while that menu remains visible.
@@ -2034,8 +2038,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // must declare a YOLO form, a terminal launch needs the adapter's YOLO arguments.
     if (!dialogYolo.available && launchMode === 'yolo') setLaunchMode('normal');
     if (!selectedLaunchTool?.resumeLatestAvailable && resumeLatest) setResumeLatest(false);
-    if (savedInteraction === 'acp' && resumeLatest) setResumeLatest(false);
-  }, [selectedLaunchTool, launchMode, resumeLatest, savedInteraction, dialogYolo]);
+    if (dialogInteraction === 'acp' && resumeLatest) setResumeLatest(false);
+  }, [selectedLaunchTool, launchMode, resumeLatest, dialogInteraction, dialogYolo]);
 
   useEffect(() => {
     const previousId = findSessionRef.current;
@@ -2601,6 +2605,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpPrompt('');
     setAcpPromptMode('append');
     setAcpServers([]);
+    setInteractionChoice(null);
     setNewDialogOpen(true);
   }
 
@@ -2795,7 +2800,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setNotice('');
     try {
       if (activeTargetId !== 'local' && !activeRemoteTarget) throw new Error(t('sessions.workspaceUnavailable', { path: activeTargetId }));
-      if (!fallback && savedInteraction === 'acp' && !await ensureAcpDependency(selectedLaunchTool, activeTargetId, () => {
+      if (!fallback && dialogInteraction === 'acp' && !await ensureAcpDependency(selectedLaunchTool, activeTargetId, () => {
         const latest = launchSelection.current;
         return latest.open && latest.tool === effectiveLaunchToolId && latest.host === activeTargetId && latest.workspace === workspaceValue;
       })) return;
@@ -2884,13 +2889,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         ...(promptText ? { initialPrompt: promptText } : {}),
         ...(resume ? { resumeLatest: true } : {}),
         worktreeIntent,
-        // Only an ACP conversation or a retry that explicitly fell back to a terminal
-        // needs the field: a plain terminal launch keeps its historical request shape.
-        ...(fallback || savedInteraction === 'acp' ? { interaction: fallback ?? savedInteraction } : {}),
+        // Only an ACP conversation, a retry that explicitly fell back to a terminal, or a
+        // terminal chosen over a saved conversation mode needs the field (the host would
+        // otherwise apply the saved mode): a plain terminal launch keeps its historical
+        // request shape.
+        ...(fallback || dialogInteraction === 'acp' || savedInteraction === 'acp' ? { interaction: fallback ?? dialogInteraction } : {}),
         ...(!remoteLaunch && !resume && useWorkbench && taskLine ? { taskText: taskLine } : {}),
         // The conversation's own version and environment. A terminal retry never
         // carries them: the host refuses them for a terminal launch.
-        ...(!fallback && savedInteraction === 'acp' ? {
+        ...(!fallback && dialogInteraction === 'acp' ? {
           protocol: acpProtocol,
           ...(acpDirectories.length ? { additionalDirectories: acpDirectories } : {}),
           ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
@@ -4996,7 +5003,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           {/* Right-click on a conversation: what acts on the text in view, then the session menu. */}
           {menu.selection ? <>
             <button role="menuitem" data-acp-menu-copy="" onClick={() => void writeClipboard(menu.selection).then((ok) => { if (!ok) setActionError(t('sessions.acpCopyFailed')); })}><Icon name="copy" size={14} /><span>{t('sessions.copySelection')}</span><kbd>{modLabel}+C</kbd></button>
-            {acpLive(session.id) && <button role="menuitem" data-acp-menu-quote="" onClick={() => { selectSession(session.id, false); acpHandles.current.get(session.id)?.quoteIntoDraft(menu.selection); }}><Icon name="pencil" size={14} /><span>{t('sessions.acpQuoteSelection')}</span></button>}
+            {acpLive(session.id) && <button role="menuitem" data-acp-menu-quote="" onClick={() => { selectSession(session.id, false); acpHandles.current.get(session.id)?.quoteIntoDraft(menu.selection); }}><Icon name="quote" size={14} /><span>{t('sessions.acpQuoteSelection')}</span></button>}
             <button role="menuitem" onClick={() => { setFindQuery(menu.selection.replace(/\s+/g, ' ').trim().slice(0, 120)); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: menu.selection.replace(/\s+/g, ' ').trim().slice(0, 40) })}</span></button>
           </> : <>
             <button role="menuitem" onClick={openFind}><Icon name="search" size={14} /><span>{t('sessions.acpFindConversation')}</span><kbd>{modLabel}+Shift+F</kbd></button>
@@ -5078,16 +5085,23 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // task. Where it runs and how much it may do sit on one strip below the task. Every
       // protocol detail (endpoint source, ACP version, extra directories, system prompt,
       // MCP servers) and the worktree details fold into one "advanced settings" section.
-      const conversation = !endpointId && savedInteraction === 'acp';
+      const conversation = !endpointId && dialogInteraction === 'acp';
       const showPlace = !endpointId && !activeRemoteTarget && !resumeLatest;
       const worktreeOptions = showPlace && dialogPlace === 'worktree' && !!dialogPrepareDirectory();
-      const resumeOption = !endpointId && !!selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget;
+      // Resuming the CLI's latest session is a terminal flag; a conversation resumes
+      // from its own history dialog instead.
+      const resumeOption = !endpointId && !!selectedLaunchTool?.resumeLatestAvailable && !activeRemoteTarget && dialogInteraction === 'terminal';
       const acpOptions = conversation && launchAcp.usable;
+      // How this launch reaches the CLI: offered whenever there is a choice — the tool
+      // declares an ACP entry, or the saved mode is a conversation this tool cannot
+      // hold and the terminal is the way back.
+      const accessOption = !endpointId && (launchAcp.usable || dialogInteraction === 'acp');
       const endpointOption = endpointRows.length > 0 || !!endpointId;
       const advancedSections = [
+        // The access mode names itself first; the ACP options belong to it.
+        accessOption ? t(dialogInteraction === 'acp' ? 'sessions.advancedSectionAcp' : 'sessions.advancedSectionTerminal') : acpOptions ? t('sessions.advancedSectionAcp') : null,
         worktreeOptions ? t('sessions.advancedSectionWorktree') : null,
         resumeOption ? t('sessions.advancedSectionResume') : null,
-        acpOptions ? t('sessions.advancedSectionAcp') : null,
         endpointOption ? t('sessions.advancedSectionEndpoint') : null,
       ].filter((item): item is string => !!item);
       const activeEndpoint = endpointId ? endpointRows.find((item) => item.id === endpointId) ?? null : null;
@@ -5214,6 +5228,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         </div>}
         {/* Advanced settings fold away; every edited value stays in the dialog's own state. */}
         {advancedOpen && advancedSections.length > 0 && <div id="new-session-advanced" className={styles.advancedPanel}>
+          {accessOption && <section className={styles.advancedSection} data-launch-access="" aria-label={t('sessions.launchAccessLabel')}>
+            {/* One labelled row like the conversation's own settings below, so the hint
+                lines up under the switch. */}
+            <div className={styles.baseRow}>
+              <span className={styles.baseLabel} aria-hidden="true">{t('sessions.launchAccessLabel')}</span>
+              <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.launchAccessLabel')}>
+                <button type="button" role="radio" aria-checked={dialogInteraction === 'terminal'} data-launch-access-option="terminal" className={styles.placeOption} onClick={() => { setInteractionChoice('terminal'); setDialogError(''); }}><Icon name="terminal" size={14} /><span>{t('sessions.launchAccessTerminal')}</span></button>
+                <button type="button" role="radio" aria-checked={dialogInteraction === 'acp'} data-launch-access-option="acp" className={styles.placeOption} disabled={!launchAcp.usable} title={launchAcp.usable ? undefined : launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: toolLabel })} onClick={() => { setInteractionChoice('acp'); setDialogError(''); }}><Icon name="command" size={14} /><span>{t('sessions.launchAccessAcp')}</span></button>
+              </div>
+            </div>
+            <span className={styles.baseHint} data-launch-access-hint="">
+              {t(dialogInteraction === 'acp' ? 'sessions.launchAccessAcpHint' : 'sessions.launchAccessTerminalHint', { tool: toolLabel })}
+              {' '}{dialogInteraction === savedInteraction ? t('sessions.launchAccessDefault') : t('sessions.launchAccessOnce')}
+            </span>
+          </section>}
           {(worktreeOptions || resumeOption) && <section className={styles.advancedSection} aria-label={t('sessions.advancedSectionWorktree')}>
             <h3 className={styles.advancedHeading}>{worktreeOptions ? t('sessions.advancedSectionWorktree') : t('sessions.advancedSectionResume')}</h3>
             {!activeRemoteTarget && !resumeLatest && dialogPlace === 'worktree' && (() => {

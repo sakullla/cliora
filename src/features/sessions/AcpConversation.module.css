@@ -4,6 +4,15 @@
    the terminal theme together. The timeline's own parts live in acp/acp.module.css. */
 .acpBody {
   container: acp-body / inline-size;
+  /* One reading column for the timeline, the plan, the status row and the input card.
+     It is 860px at the default size and widens with the conversation's font size, so a
+     line holds about as many characters at every size. A wide pane (a 1440p or 4K
+     window, a maximised stage) widens it further with the pane — 60% of its width — up
+     to 1.6 times that, so the conversation does not sit in a narrow strip between two
+     empty fields, while prose never runs into lines too long to read. The units resolve
+     where the column is used, against this body. */
+  --acp-column-base: min(calc(860px * var(--acp-font-scale, 1)), 1120px);
+  --acp-column: clamp(var(--acp-column-base), 60cqi, calc(var(--acp-column-base) * 1.6));
   position: relative;
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
   gap: var(--space-2); padding: var(--space-2_5) var(--space-4) var(--space-3_5);
@@ -11,7 +20,7 @@
 }
 .acpFooter {
   display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
-  width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
+  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
 }
 .acpResume {
   display: flex; align-items: center; gap: var(--space-1_5); margin: 0; min-width: 0;
@@ -64,7 +73,7 @@
 .acpDiagnosticsCopy { flex: none; }
 
 .acpError {
-  width: 100%; max-width: 860px; margin: 0 auto;
+  width: 100%; max-width: var(--acp-column, 860px); margin: 0 auto;
   color: var(--term-danger); font-size: var(--fs-caption); overflow-wrap: anywhere;
 }
 

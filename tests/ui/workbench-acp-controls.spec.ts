@@ -789,9 +789,10 @@ test('the history dialog shows list-shaped rows while it reads, names the agent 
   await dialog.getByRole('button', { name: '重试', exact: true }).click();
   await expect(dialog.locator('[data-native-id="n1"]')).toBeVisible();
 
-  // Closing mid-read cancels it and leaves the conversation usable.
+  // Closing mid-read cancels it and leaves the conversation usable. A loaded list is
+  // read again with 刷新列表.
   await page.evaluate(() => { (window as any).__acpTest.holdHistory = true; });
-  await dialog.getByRole('button', { name: '重试', exact: true }).click();
+  await dialog.getByRole('button', { name: '刷新列表', exact: true }).click();
   await expect(dialog.locator('[data-acp-history-reading]')).toBeVisible();
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(dialog).toHaveCount(0);

@@ -196,6 +196,45 @@ test('the dark theme keeps the same width at both ends of the supported range', 
   }
 });
 
+test('the reading column widens with a wide window, and the timeline and input card share it', async ({ page }) => {
+  await openConversation(page);
+  const column = () => panelOf(page).evaluate((panel) => {
+    const width = (selector: string) => Math.round(panel.querySelector(selector)!.getBoundingClientRect().width);
+    const left = (selector: string) => Math.round(panel.querySelector(selector)!.getBoundingClientRect().left);
+    return {
+      timeline: width('[role="log"] > div'), composer: width('[data-acp-composer]'),
+      offset: Math.abs(left('[role="log"] > div') - left('[data-acp-composer]')),
+    };
+  });
+  // An ordinary window keeps the 860px column.
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await expect.poll(async () => (await column()).timeline).toBeLessThanOrEqual(862);
+  // A 1440p-class window gives the conversation more of its width, bounded for reading.
+  for (const width of [2560, 3840]) {
+    await page.setViewportSize({ width, height: 1400 });
+    // Measured once the resize has settled: the column is 60% of the pane, at most 1.6× 860px.
+    const expected = Math.min(1376, Math.round((await panelOf(page).locator('[role="log"]').evaluate((node) => node.getBoundingClientRect().width)) * 0.6));
+    await expect.poll(async () => (await column()).timeline).toBeGreaterThanOrEqual(expected - 2);
+    const measured = await column();
+    expect(measured.timeline).toBeGreaterThan(1200);
+    expect(measured.timeline).toBeLessThanOrEqual(1377);
+    // One column: the input card lines up with the replies.
+    expect(Math.abs(measured.composer - measured.timeline)).toBeLessThanOrEqual(1);
+    expect(measured.offset).toBeLessThanOrEqual(1);
+  }
+});
+
+test('a short stage title keeps its state chip beside it at every width, with no reserved gap before the directory', async ({ page }) => {
+  await openConversation(page);
+  // The conversation has no title of its own: the stage names it by its CLI, which is short.
+  const row = stageOf(page).locator('header [data-short]');
+  for (const width of [1360, 720]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(row).toBeVisible();
+    await expect.poll(() => row.evaluate((node) => node.getBoundingClientRect().right - node.lastElementChild!.getBoundingClientRect().right)).toBeLessThanOrEqual(1);
+  }
+});
+
 test('the panel is keyboard reachable, named, and free of decorative motion', async ({ page }) => {
   await openConversation(page);
   const trigger = displayButton(page);

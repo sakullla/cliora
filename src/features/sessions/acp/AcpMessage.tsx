@@ -118,6 +118,19 @@ export const AcpMessage = memo(function AcpMessage({
     if (forceOpen) setThoughtOpen(true);
   }
 
+  // Called on every render, before the per-role returns below, so the hook order
+  // never depends on the message's role.
+  const markdownHighlight = useMemo(
+    () => (searchQuery.trim() ? { query: searchQuery, caseSensitive: searchCase } : undefined),
+    [searchQuery, searchCase],
+  );
+  const renderCode = useMemo(
+    () => (code: string, language: string | null) => (
+      <AcpCodeBlock code={code} language={language} searchQuery={searchQuery} searchCase={searchCase} />
+    ),
+    [searchQuery, searchCase],
+  );
+
   const role = message.role;
   const roleLabel = role === 'user' ? t('sessions.acpRoleUser')
     : role === 'thought' ? t('sessions.acpRoleThought')
@@ -199,17 +212,6 @@ export const AcpMessage = memo(function AcpMessage({
     </div>;
   }
 
-  const markdownHighlight = useMemo(
-    () => (searchQuery.trim() ? { query: searchQuery, caseSensitive: searchCase } : undefined),
-    [searchQuery, searchCase],
-  );
-  const renderCode = useMemo(
-    () => (code: string, language: string | null) => (
-      <AcpCodeBlock code={code} language={language} searchQuery={searchQuery} searchCase={searchCase} />
-    ),
-    [searchQuery, searchCase],
-  );
-
   const showQuote = role === 'agent' && canReuse && !!onQuote && !streaming && message.text.trim().length > 0;
   const quote = showQuote ? <button
     type="button"
@@ -219,7 +221,7 @@ export const AcpMessage = memo(function AcpMessage({
     title={t('sessions.acpQuoteSelection')}
     onClick={() => onQuote(message.text)}
   >
-    <Icon name="arrowLeft" size={12} />
+    <Icon name="quote" size={12} />
   </button> : null;
   const replyTools = (copy || quote) ? <>{quote}{copy}</> : null;
 

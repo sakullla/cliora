@@ -46,6 +46,15 @@ export function WorkbenchShortcuts({ open, onToggle, onClose }: { open: boolean;
       { keys: [['Shift', t('sessions.kbWheel')]], label: t('sessions.kbHistory') },
       { keys: [[modLabel, t('sessions.kbClick')]], label: t('sessions.kbLink') },
     ] },
+    // An ACP conversation's input card: the keys its composer answers to.
+    { title: t('sessions.kbGroupConversation'), items: [
+      { keys: [['Enter']], label: t('sessions.kbAcpSend') },
+      { keys: [[modLabel, 'Enter']], label: t('sessions.kbAcpSendNow') },
+      { keys: [['↑']], label: t('sessions.kbAcpRecall') },
+      { keys: [['Esc']], label: t('sessions.kbAcpStop') },
+      { keys: [['@']], label: t('sessions.kbAcpMention') },
+      { keys: [['/']], label: t('sessions.kbAcpCommand') },
+    ] },
     { title: t('sessions.kbGroupView'), items: [
       { keys: [[modLabel, '+'], [modLabel, '−']], label: t('sessions.kbZoom') },
       { keys: [[modLabel, '0']], label: t('sessions.kbZoomReset') },

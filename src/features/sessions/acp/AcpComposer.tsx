@@ -14,6 +14,7 @@ import { AcpImagePreview } from './AcpImagePreview';
 // case-insensitive file system from resolving one for the other.
 import { AcpQueue, useAcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
 import { AcpSettings } from './AcpSettings';
+import { AcpOutputRate } from './AcpOutputRate';
 import { AcpUsageMeter } from './AcpUsageMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
 import {
@@ -768,6 +769,16 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       setNotices([]);
       return;
     }
+    // Escape interrupts the running turn, as it does in the agents' own terminals. The
+    // draft stays where it is; only the stop button's own rule (busy, already stopping)
+    // can refuse it.
+    if (event.key === 'Escape' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+      && live && phase.action === 'stop' && !busy && snapshot.state !== 'stopping') {
+      event.preventDefault();
+      event.stopPropagation();
+      stopTurn();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
       event.preventDefault();
       if (starting && live) {
@@ -1007,6 +1018,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           <AcpSettings config={snapshot.config} compact={compact} disabled={!live || snapshot.state === 'starting'} onSetMode={onSetMode} onSetConfig={onSetConfig} />
         </div>
         <div className={styles.actionsRight}>
+          {live && <AcpOutputRate snapshot={snapshot} />}
           <AcpUsageMeter usage={snapshot.info.usage} compact={compact} />
           <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
           {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
@@ -1023,9 +1035,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               ? hasDraft && canSend
                 ? <>
                     <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</button>
-                    <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStop')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
+                    <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
                   </>
-                : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
+                : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
               : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} title={sendHint} onClick={() => submit()}><Icon name="arrowUp" size={13} />{sending ? t('sessions.acpSending') : t('sessions.acpSend')}</button>}
           </span>
         </div>

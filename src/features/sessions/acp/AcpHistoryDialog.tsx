@@ -204,20 +204,21 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
                   <Button size="sm" variant="danger" disabled={!!busy} onClick={() => void remove(item)}>{t('sessions.acpHistoryDeleteConfirm')}</Button>
                   <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => setConfirm(null)}>{t('sessions.acpHistoryDeleteCancel')}</Button>
                 </> : <>
-                  <Button size="sm" variant="primary" disabled={!!busy || item.current} title={item.current ? t('sessions.acpHistoryCurrent') : undefined} onClick={() => void resume(item)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryResume')}</Button>
+                  {/* The conversation this dialog was opened from is already here: its
+                      badge says so, and no disabled primary button competes with the rows
+                      that can really be resumed. */}
+                  {!item.current && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void resume(item)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryResume')}</Button>}
                   {deletable && !item.current && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => setConfirm(item.nativeId)} icon={<Icon name="trash" size={12} />}>{t('sessions.acpHistoryDelete')}</Button>}
                 </>}
               </div>
             </li>;
           })}
         </ul>}
-        {cursor && !loading && !loadError && <div className={styles.historyMore}>
-          <Button size="sm" variant="secondary" onClick={() => void load(cursor)}>{t('sessions.acpHistoryMore')}</Button>
-        </div>}
-        {/* The list can be read again without closing and reopening the dialog: the
-            agent's history may have grown since it was opened. */}
-        {sessions.length > 0 && !loading && <div className={styles.historyMore}>
-          <Button size="sm" variant="ghost" data-acp-history-retry="" disabled={!!busy} onClick={() => void load(null)}>{t('sessions.acpHistoryRetry')}</Button>
+        {/* One footer: the next page, and a fresh read of the whole list without closing
+            and reopening the dialog (the agent's history may have grown since it opened). */}
+        {!loading && (sessions.length > 0 || (cursor && !loadError)) && <div className={styles.historyMore}>
+          {cursor && !loadError && <Button size="sm" variant="secondary" onClick={() => void load(cursor)}>{t('sessions.acpHistoryMore')}</Button>}
+          {sessions.length > 0 && <Button size="sm" variant="ghost" data-acp-history-retry="" disabled={!!busy} onClick={() => void load(null)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryRefresh')}</Button>}
         </div>}
       </>}
     </div>

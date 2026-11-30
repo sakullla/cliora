@@ -105,7 +105,7 @@ details[open] > summary > .disclosure,
 
 /* Plan: an airy, softly tinted strip; the active step and the progress read first. */
 .plan {
-  flex: none; width: 100%; max-width: 860px; max-height: 26%; margin-inline: auto; min-width: 0; overflow: auto;
+  flex: none; width: 100%; max-width: var(--acp-column, 860px); max-height: 26%; margin-inline: auto; min-width: 0; overflow: auto;
   padding: var(--space-1_5) var(--space-3); border: 1px solid var(--term-line); border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--term-well) 58%, var(--term-bg)); font-size: var(--fs-micro);
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
@@ -138,7 +138,7 @@ details[open] > summary > .disclosure,
 
 /* A plan that is its own timeline entry (v2 keys plans by id) keeps its place in
    the conversation; the panel itself is the same as the pinned one. */
-.planItem { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; max-width: 860px; margin-inline: auto; min-width: 0; }
+.planItem { display: flex; flex-direction: column; gap: var(--space-1); width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0; }
 .planItem .plan { max-height: none; }
 .planMarkdown {
   margin: 0; padding: var(--space-1_5) var(--space-2_5); overflow-x: auto;
@@ -181,7 +181,7 @@ details[open] > summary > .disclosure,
 .timelineInner {
   display: flex; flex: 1 0 auto; flex-direction: column; gap: var(--space-3);
   /* A wider column at a larger size keeps the same line length in a maximised window. */
-  width: 100%; max-width: min(calc(860px * var(--acp-font-scale, 1)), 1120px); margin-inline: auto; min-width: 0;
+  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   /* The paddings stand for the rows not rendered: they change in one step. (Reduced
      motion shortens every transition to .01ms, which would still lag them a frame.) */
   transition: none;
@@ -222,7 +222,9 @@ details[open] > summary > .disclosure,
 .emptyFailedDot { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-danger) 12%, var(--term-raise)); color: var(--term-danger); }
 .emptyEndedDot { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-pill); background: var(--term-raise); color: var(--term-text-2); }
 .emptyTitle { color: var(--term-fg); font-size: calc(var(--fs-body) + 4px); font-weight: var(--fw-semibold); line-height: 1.35; letter-spacing: -.012em; }
-.emptyHint { max-width: 44ch; text-wrap: pretty; margin: 0; color: var(--term-text-2); font-size: var(--fs-caption); line-height: 1.65; overflow-wrap: anywhere; }
+/* Measured in em, not ch: a CJK glyph is twice a '0', and 44ch broke a short Chinese
+   sentence before its last character. Balanced lines keep a two-line hint even. */
+.emptyHint { max-width: min(100%, 30em); text-wrap: balance; margin: 0; color: var(--term-text-2); font-size: var(--fs-caption); line-height: 1.65; overflow-wrap: anywhere; }
 .emptyDir {
   display: inline-flex; align-items: center; gap: var(--space-1_5); max-width: 100%; min-height: 26px; margin: 0;
   padding: var(--space-0_75) var(--space-2_5); border: 1px solid transparent; border-radius: var(--radius-pill);
@@ -344,6 +346,9 @@ details[open] > summary > .disclosure,
 .thoughtPreview { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-text-3); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; }
 .thoughtBody { margin: var(--space-1_5) 0 0; color: var(--term-text-2); font-size: var(--fs-caption); line-height: var(--acp-line-height, 1.55); white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* Long outputs (code, tool text, diffs, terminal output) scroll inside their own
+   boxes. The boxes keep their heights in an ordinary window and grow with a tall one
+   (1440p, 4K), so a high screen shows more of a file than a laptop does. */
 /* Code blocks: language label, line count, wrap toggle and exact-source copy button. */
 .codeBlock { margin: var(--space-3) 0; min-width: 0; overflow: hidden; border: 1px solid var(--term-line); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--term-well) 65%, var(--term-bg)); }
 .codeHead { display: flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: 0 var(--space-2) 0 var(--space-3); border-bottom: 1px solid var(--term-line); background: color-mix(in srgb, var(--term-well) 65%, var(--term-bg)); color: var(--term-text-3); font-size: var(--fs-micro); }
@@ -358,7 +363,7 @@ details[open] > summary > .disclosure,
 }
 .codeToggle:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); }
 .codeToggle[aria-pressed='true'] { border-color: color-mix(in srgb, var(--term-accent) 45%, var(--term-line)); background: color-mix(in srgb, var(--term-accent) 12%, transparent); color: var(--term-accent); }
-.codeBody { max-height: 440px; margin: 0; padding: var(--space-3); overflow: auto; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: var(--acp-line-height, 1.55); white-space: pre; tab-size: 2; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+.codeBody { max-height: max(440px, 42vh); margin: 0; padding: var(--space-3); overflow: auto; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: var(--acp-line-height, 1.55); white-space: pre; tab-size: 2; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .codeBody[data-wrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .codeBody code { font: inherit; color: inherit; background: none; box-shadow: none; padding: 0; }
 .codeBody :global(.tok-keyword), .codeBody :global(.tok-operatorKeyword), .codeBody :global(.tok-modifier) { color: var(--term-accent); }
@@ -510,7 +515,7 @@ details[open] > summary > .disclosure,
 .tool[data-status='in_progress'] .toolStatus { color: var(--term-accent); }
 .toolBody { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-0_5) 0 var(--space-1) calc(var(--space-5) + var(--space-1)); }
 .toolText { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
-.toolPre { max-height: 320px; margin: 0; padding: var(--space-2) var(--space-2_5); overflow: auto; border: 1px solid var(--term-line); border-radius: var(--radius-sm); background: var(--term-well); color: var(--term-text-2); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+.toolPre { max-height: max(320px, 32vh); margin: 0; padding: var(--space-2) var(--space-2_5); overflow: auto; border: 1px solid var(--term-line); border-radius: var(--radius-sm); background: var(--term-well); color: var(--term-text-2); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .toolPre[data-folded] { max-height: calc(var(--acp-line-height, 1.55) * 6em); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 65%, transparent); mask-image: linear-gradient(to bottom, #000 65%, transparent); }
 .contentNote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; color: var(--term-text-2); font-family: var(--font-mono); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .locations { display: flex; flex-direction: column; gap: var(--space-0_5); margin: 0; padding: 0; list-style: none; font-family: var(--font-mono); font-size: var(--fs-micro); }
@@ -535,7 +540,7 @@ details[open] > summary > .disclosure,
 .diffRemoved { padding: 0 var(--space-1_5); border-radius: var(--radius-xs); background: color-mix(in srgb, var(--term-danger) 12%, transparent); color: var(--term-danger); line-height: 1.5; }
 .diffBody { min-width: 0; }
 .diffBody > .note, .diffBody > .truncatedNote, .diffBody > .error { padding: var(--space-1_5) var(--space-2_5); border-top: 1px solid var(--term-line); }
-.diffRows { max-height: 380px; overflow: auto; border-top: 1px solid var(--term-line); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+.diffRows { max-height: max(380px, 38vh); overflow: auto; border-top: 1px solid var(--term-line); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .diffRow { display: flex; min-width: 0; }
 .diffRow[data-op='insert'] { background: color-mix(in srgb, var(--term-success) 10%, transparent); }
 .diffRow[data-op='delete'] { background: color-mix(in srgb, var(--term-danger) 10%, transparent); }
@@ -565,7 +570,7 @@ details[open] > summary > .disclosure,
 .terminalStatus { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-accent) 12%, transparent); color: var(--term-accent); font-weight: var(--fw-medium); line-height: 1.55; }
 .terminal:not([data-running]) .terminalStatus { background: color-mix(in srgb, var(--term-success) 12%, transparent); color: var(--term-success); }
 .terminal .terminalStatus[data-failed] { background: color-mix(in srgb, var(--term-danger) 14%, transparent); color: var(--term-danger); }
-.terminalOutput { max-height: 240px; margin: 0; padding: var(--space-2) var(--space-2_5); overflow: auto; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+.terminalOutput { max-height: max(240px, 24vh); margin: 0; padding: var(--space-2) var(--space-2_5); overflow: auto; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 
 /* Interactive cards differentiated by semantic role (R4): one hairline frame, a faint
    tint of the role colour and the role glyph; no side bars, no heavy shadow. */
@@ -664,7 +669,7 @@ details[open] > summary > .disclosure,
    right. Two facts, one line, instead of two stacked bars. */
 .statusDock {
   display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2);
-  width: 100%; max-width: 860px; min-height: 28px; margin-inline: auto; min-width: 0; padding-inline: var(--space-1);
+  width: 100%; max-width: var(--acp-column, 860px); min-height: 28px; margin-inline: auto; min-width: 0; padding-inline: var(--space-1);
   margin-bottom: calc(var(--space-1) * -1);
 }
 .statusDock:empty { display: none; }

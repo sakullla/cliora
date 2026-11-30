@@ -208,6 +208,9 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
         }
       }}
     >
+      {/* A thought level is often one character (低 / 中 / 高): inline, the glyph the
+          timeline gives thinking says what the value is about. The compact menu names it. */}
+      {!compact && setting.category === 'thought_level' && <Icon name="sparkle" size={11} className={styles.settingGlyph} />}
       <span className={styles.settingValue}>{compactLabel}</span>
       <Icon name="chevronDown" size={11} className={styles.settingChevron} />
       <span className={styles.srOnly}>{settingLabel(setting, value)}</span>

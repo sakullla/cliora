@@ -2,6 +2,7 @@ import type { AcpEvent, AcpSessionSnapshot } from '../../types/acp';
 import { acpPendingCount, applyAcpEvents, type AcpConversation } from './acpSession.ts';
 import { acpRunPhase, type AcpRunPhase } from './acp/acpView.ts';
 import { clearAcpRenderCache } from './acp/acpRenderCache.ts';
+import { clearAcpRate } from './acp/acpRate.ts';
 
 /** What the workbench frame (rail, titles, tones, menus) reads of a conversation.
  *  It changes only when one of these fields does, never on a streamed chunk. */
@@ -235,6 +236,7 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
       retiredIds.add(id);
       buffer.delete(id);
       clearAcpRenderCache(id);
+      clearAcpRate(id);
       if (!conversations.delete(id) && !summaryMap.has(id)) return;
       commit([id]);
     },

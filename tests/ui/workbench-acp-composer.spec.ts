@@ -154,6 +154,79 @@ test('a prompt that waits for an approval stays stoppable, and a stop keeps the 
   await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '读一下 D:/outside/notes.md']]);
 });
 
+test('Escape in the input stops a running turn and keeps the draft, but an open list takes it first and an idle or stopping turn ignores it', async ({ page }) => {
+  const commands = [{ name: 'review', description: '审查当前改动', hint: null }];
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', commands, timeline: [agentMessage('m0', '读完了。')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  // Idle: Escape has nothing to stop.
+  await input.click();
+  await input.press('Escape');
+  expect((await testState(page)).cancels).toEqual([]);
+
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'running', seq: 2 }));
+  const stop = panel.getByRole('button', { name: '停止', exact: true });
+  await expect(stop).toHaveAttribute('title', '停止本轮（Esc）');
+
+  // An open command list closes on Escape; the turn keeps running.
+  await input.pressSequentially('/rev');
+  const list = panel.getByRole('listbox', { name: '命令', exact: true });
+  await expect(list).toBeVisible();
+  await input.press('Escape');
+  await expect(list).toHaveCount(0);
+  expect((await testState(page)).cancels).toEqual([]);
+
+  // The next Escape stops the turn; what was typed stays in the input.
+  await input.press('Escape');
+  await expect.poll(async () => (await testState(page)).cancels).toEqual(['a1']);
+  await expect(input).toHaveValue('/rev');
+
+  // A turn already stopping is not asked again.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'stopping', seq: 3 }));
+  await expect(panel.getByRole('button', { name: '正在停止…', exact: true })).toBeDisabled();
+  await input.press('Escape');
+  expect((await testState(page)).cancels).toEqual(['a1']);
+
+  // The workbench's shortcut list names the conversation's keys.
+  await page.getByRole('button', { name: '键盘快捷键', exact: true }).click();
+  const shortcuts = page.getByRole('dialog', { name: '键盘快捷键' });
+  await expect(shortcuts.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
+  await expect(shortcuts).toContainText('停止正在进行的一轮');
+  await expect(shortcuts).toContainText('取回上一条消息');
+});
+
+test('the output speed shows beside the context meter while the agent writes, settles to the turn average, and says it is an estimate', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [userMessage('u1', '写一段说明')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(inputOf(panel)).toBeVisible();
+  const rate = panel.locator('[data-acp-rate]');
+  // Nothing has been written yet: no figure.
+  await expect(rate).toHaveCount(0);
+
+  // 40 characters every 100 ms: about 100 tokens per second.
+  await page.evaluate(async () => {
+    for (let index = 0; index < 16; index += 1) {
+      (window as any).__acpEvent({ sessionId: 'a1', seq: 2 + index, kind: 'chunk', messageId: 'm1', role: 'agent', text: 'x'.repeat(40), truncated: false });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  });
+  await expect(rate).toHaveAttribute('data-acp-rate', 'live');
+  const figure = async () => Number((await rate.innerText()).match(/≈([\d.]+) tok\/s/)?.[1]);
+  const shown = await figure();
+  expect(shown).toBeGreaterThan(40);
+  expect(shown).toBeLessThan(250);
+  await expect(rate).toHaveAttribute('aria-label', /当前输出约 [\d.]+ token\/秒.*本轮平均约.*估算/);
+
+  // With no new output the live figure becomes the turn's average, still in place.
+  await expect(rate).toHaveAttribute('data-acp-rate', 'average', { timeout: 5000 });
+  await expect(rate).toHaveAttribute('aria-label', /本轮平均约 [\d.]+ token\/秒/);
+  await expect(rate).not.toHaveAttribute('aria-label', /当前输出/);
+});
+
 test('/ opens the declared commands with keyboard completion, plain / stays text, and @ attaches a file from the session directory', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', files: ['src/main.ts', 'src/lib/native.ts', 'README.md'], conversations: [snapshot({ id: 'a1' })] });
   await openWorkbench(page);
@@ -518,9 +591,9 @@ test('the history dialog lists, pages, resumes in a new pane and deletes only af
   await second.getByRole('button', { name: '确认删除', exact: true }).click();
   await expect.poll(async () => (await testState(page)).deletions).toEqual([['c1', 'n2']]);
   await expect(dialog.locator('[data-native-id="n2"]')).toHaveCount(0);
-  // The current conversation cannot be deleted or resumed from here.
+  // The current conversation cannot be deleted or resumed from here: its row offers neither.
   await expect(rows.first().getByRole('button', { name: '删除', exact: true })).toHaveCount(0);
-  await expect(rows.first().getByRole('button', { name: '恢复', exact: true })).toBeDisabled();
+  await expect(rows.first().getByRole('button', { name: '恢复', exact: true })).toHaveCount(0);
 
   // Resume opens a new pane that continues the chosen native session.
   await dialog.locator('[data-native-id="n3"]').getByRole('button', { name: '恢复', exact: true }).click();

@@ -8,7 +8,7 @@
 /* Unified composer card centered to the reading column (R2, R5). */
 .composer {
   position: relative; display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
-  width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
+  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
 }
 .composer[hidden] { display: none; }
 /* The input is the one raised surface of the pane: it lifts off the conversation with
@@ -157,6 +157,16 @@
   visibility: hidden; opacity: 0; pointer-events: none; transition: opacity var(--fast) var(--ease);
 }
 .usage:hover .usageTip, .usage:focus-visible .usageTip { visibility: visible; opacity: 1; }
+/* Output speed: the same quiet figure as the context meter. While output streams it reads
+   in the body color with an accent dot; between stretches the dot dims and the figure
+   (now the turn's average) returns to the meta color. Its width holds two to four digits
+   so the stop button beside it does not move while the number changes. */
+.rate { justify-content: flex-end; min-width: 9ch; }
+.rate[data-acp-rate='live'] { color: var(--term-text-2); }
+.rateDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--term-line); transition: background-color var(--fast) var(--ease); }
+.rate[data-acp-rate='live'] .rateDot { background: var(--term-accent); }
+/* The rate's tip: one fact per line. */
+.rateTip { max-width: min(280px, 70vw); white-space: pre-line; }
 
 /* Session grants: one small shield per kind, each revoking itself. */
 .grants { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
@@ -278,6 +288,8 @@
 .settingTrigger:disabled, .settingTrigger[aria-disabled='true'] { opacity: .55; cursor: not-allowed; }
 .settingValue { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .settingChevron { flex: none; color: var(--term-text-3); }
+.settingGlyph { flex: none; color: var(--term-text-3); }
+.settingTrigger:hover:not(:disabled) .settingGlyph, .settingTrigger[aria-expanded='true'] .settingGlyph { color: var(--term-accent); }
 .settingRow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); width: 100%; min-width: 0; }
 /* In the narrow pane's menu each setting shows its own bordered button. */
 .settingRow .settingTrigger { border-color: var(--term-line); background: var(--term-bg); max-width: 16em; }
@@ -385,7 +397,7 @@
 /* Login panel, in place of the input: the composer's own shape with a faint lock tint (R4). */
 .auth {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2_5);
-  width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
+  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-3_5) var(--space-4);
   border: 1px solid color-mix(in srgb, var(--term-warning) 30%, var(--term-line)); border-radius: var(--radius-xl);
   background: color-mix(in srgb, var(--term-warning) 4%, var(--term-raise)); color: var(--term-fg);
@@ -410,7 +422,7 @@
 /* Ended / failed / disconnected recovery banner, aligned with composer card elevation (R7). */
 .endedBar {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
-  width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
+  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-3) var(--space-3) var(--space-3) var(--space-3_5);
   border: 1px solid var(--term-frame); border-radius: var(--radius-xl);
   background: var(--term-raise); color: var(--term-text-2);
@@ -483,7 +495,7 @@
 /* The queue an ended conversation still held: read in full and copied, never sent. */
 .unsent {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
-  width: 100%; max-width: 860px; margin-inline: auto; min-width: 0;
+  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-2_5) var(--space-3_5);
   border: 1px solid var(--term-line); border-radius: var(--radius-xl); background: var(--term-raise);
 }
@@ -538,7 +550,7 @@
 .historyBadge { padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent); font-weight: var(--fw-semibold); }
 .historyAsk { color: var(--danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .historyActions { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-1); }
-.historyMore { display: flex; justify-content: center; }
+.historyMore { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
 /* Loading rows keep the shape of the list that is coming (R21): a title bar and a
    meta bar beside the two action buttons, no motion of their own. */
 .skeletonBar { display: block; height: 10px; border-radius: var(--radius-xs); background: var(--surface-2); }

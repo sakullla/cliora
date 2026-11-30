@@ -1988,7 +1988,7 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-tight] .stageBar { gap: var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-2_5); }
 .root[data-tight] .stageLead { gap: var(--space-2); }
 .root[data-tight] .identityText { gap: var(--space-2); }
-.root[data-tight] .identityTitleRow { min-width: min(110px, 100%); }
+.root[data-tight] .identityTitleRow:not([data-short]) { min-width: min(110px, 100%); }
 .root[data-tight] .identitySub { padding-left: var(--space-2); }
 .root[data-tight] .stageTail { gap: var(--space-1_5); }
 .root[data-tight] .actionGroup + .actionGroup { --group-space: var(--space-1); }
