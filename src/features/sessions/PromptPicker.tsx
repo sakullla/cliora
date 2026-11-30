@@ -2,7 +2,8 @@ import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 're
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { native } from '../../lib/native';
-import { formatFailure } from '../../lib/feedback';
+import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { useRemoteIdentity } from '../../lib/remoteReads';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
@@ -62,6 +63,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
   const [selected, setSelected] = useState<PromptDocument | null>(null);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
+  const [actionAgentError, setActionAgentError] = useState<unknown>(null);
   const [notice, setNotice] = useState('');
   const remoteIdentity = useRemoteIdentity(context?.targetId ?? null);
   const key = `${context ? promptContextKey(context) : 'unknown'}:${sourceKey}:${remoteIdentity}`;
@@ -72,7 +74,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
   const emptyContext: PromptContext = { targetId: null };
   const quick = usePromptQuery(context ?? emptyContext, { limit: 3 }, active && !compact && !!context, key);
   const results = usePromptQuery(context ?? emptyContext, { search, tags: tag.trim() ? [tag.trim()] : [], favoritesOnly: mode === 'favorites', recentOnly: mode === 'recent', includeOtherScopes: includeOther, offset, limit: 30 }, active && open && !!context, key, { keepPrevious: true });
-  useEffect(() => { setSelected(null); setReading(false); setError(''); setNotice(''); setSearch(''); setTag(''); setOffset(0); setIncludeOther(false); readSequence.current++; abortRead.current?.abort(); }, [key]);
+  useEffect(() => { setSelected(null); setReading(false); setError(''); setActionAgentError(null); setNotice(''); setSearch(''); setTag(''); setOffset(0); setIncludeOther(false); readSequence.current++; abortRead.current?.abort(); }, [key]);
   useEffect(() => () => { readSequence.current++; abortRead.current?.abort(); }, []);
   useEffect(() => { if (disabled && open) close(); }, [disabled, open]);
   function openPicker() {
@@ -80,22 +82,28 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
     setRestoreFocus(true);
     setOpen(true);
     setError('');
+    setActionAgentError(null);
   }
   useImperativeHandle(ref, () => ({ open: openPicker }), [context, disabled]);
-  function close() { setOpen(false); setSelected(null); setReading(false); readSequence.current++; abortRead.current?.abort(); }
-  function changeFilters(change: () => void) { change(); setOffset(0); setSelected(null); setError(''); readSequence.current++; abortRead.current?.abort(); }
-  function pageTo(next: number) { setOffset(next); setSelected(null); setError(''); setReading(false); readSequence.current++; abortRead.current?.abort(); }
+  function close() { setOpen(false); setSelected(null); setReading(false); setActionAgentError(null); readSequence.current++; abortRead.current?.abort(); }
+  function changeFilters(change: () => void) { change(); setOffset(0); setSelected(null); setError(''); setActionAgentError(null); readSequence.current++; abortRead.current?.abort(); }
+  function pageTo(next: number) { setOffset(next); setSelected(null); setError(''); setActionAgentError(null); setReading(false); readSequence.current++; abortRead.current?.abort(); }
   async function read(item: Pick<PromptSummary, 'id' | 'version'>, insert = false) {
     if (!context) return;
     const request = ++readSequence.current; const identity = key;
     abortRead.current?.abort(); const controller = new AbortController(); abortRead.current = controller;
-    setReading(true); setError('');
+    setReading(true); setError(''); setActionAgentError(null);
     try {
       const document = await native.getPrompt(context, item.id, item.version, { signal: controller.signal });
       if (controller.signal.aborted || request !== readSequence.current || latest.current !== identity) return;
       if (!document || typeof document.body !== 'string') throw new Error(t('prompts.readFailed'));
       if (insert) insertDocument(document, identity); else setSelected(document);
-    } catch (value) { if (!controller.signal.aborted && request === readSequence.current && latest.current === identity) setError(formatFailure(value, t('prompts.readFailed'), t('prompts.retry'))); }
+    } catch (value) {
+      if (!controller.signal.aborted && request === readSequence.current && latest.current === identity) {
+        setError(formatFailure(value, t('prompts.readFailed'), t('prompts.retry')));
+        setActionAgentError(extractRemoteAgentFailure(value) ? value : null);
+      }
+    }
     finally { if (request === readSequence.current && latest.current === identity) setReading(false); }
   }
   function insertDocument(document: PromptDocument, identity = key) {
@@ -105,9 +113,14 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
     void native.recordPromptUsage(context, document.id, null, true).then(notifyPromptsChanged).catch(() => { if (latest.current === identity) setNotice(t('prompts.usageFailed')); });
   }
   async function favorite(item: PromptSummary) {
-    if (!context) return; const identity = key;
+    if (!context) return; const identity = key; setActionAgentError(null);
     try { await native.recordPromptUsage(context, item.id, !item.favorite, false); if (latest.current === identity) notifyPromptsChanged(); }
-    catch (value) { if (latest.current === identity) setError(formatFailure(value, t('prompts.readFailed'), t('prompts.retry'))); }
+    catch (value) {
+      if (latest.current === identity) {
+        setError(formatFailure(value, t('prompts.readFailed'), t('prompts.retry')));
+        setActionAgentError(extractRemoteAgentFailure(value) ? value : null);
+      }
+    }
   }
   // While a new scope or filter loads, the previous rows stay in place (disabled) instead of
   // blanking the list; tags follow the last settled page the same way.
@@ -122,6 +135,8 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
     return t('prompts.global');
   })();
   const filtered = !!search.trim() || !!tag || mode !== 'all';
+  const dialogAgentError = actionAgentError ?? (extractRemoteAgentFailure(results.rawError) ? results.rawError : null);
+  const barAgentError = !open ? (actionAgentError ?? (extractRemoteAgentFailure(quick.rawError) ? quick.rawError : null)) : null;
   const dialog = <GuideDialog open={open} restoreFocus={restoreFocus} title={t('prompts.open')} hint={t('prompts.keepDraft')} wide onClose={close}>
       <div className={styles.picker} onKeyDown={event => {
         if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && !event.nativeEvent.isComposing && selected && !reading) { event.preventDefault(); event.stopPropagation(); void read(selected, true); }
@@ -143,7 +158,15 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
         </div>
         <div className={styles.browser}>
           <div className={styles.searchPane}>
-            {(results.error || error) && <div className={styles.error} role="alert"><span>{results.error || error}</span><Button size="sm" onClick={results.reload}>{t('prompts.retry')}</Button></div>}
+            <RemoteRevalidatingNotice active={results.revalidating && !results.stale} />
+            {dialogAgentError ? (
+              <RemoteAgentRecovery
+                compact
+                error={dialogAgentError}
+                onRetry={() => { setActionAgentError(null); setError(''); results.reload(); quick.reload(); }}
+                onDismiss={actionAgentError && !extractRemoteAgentFailure(results.rawError) ? () => setActionAgentError(null) : undefined}
+              />
+            ) : (results.error || error) && <div className={styles.error} role="alert"><span>{results.error || error}</span><Button size="sm" onClick={results.reload}>{t('prompts.retry')}</Button></div>}
             {/* One fixed frame for every state: switching scope or filters swaps its content in place,
                 so the dialog never collapses to a loading line and grows back. */}
             <div className={styles.listFrame} data-prompt-results aria-busy={results.loading || undefined}>
@@ -214,7 +237,15 @@ export const PromptPicker = forwardRef<PromptPickerHandle, {
     {quick.page.items.map(item => <Button key={item.id} className={styles.pill} size="sm" variant="ghost" title={`${item.title} · ${scopeLabel(item.scope, workspaces, t)}`} disabled={reading || quick.loading} icon={item.favorite ? <Icon name="star" size={11} className={styles.pillStar} /> : undefined} onClick={() => void read(item, true)}>{item.title}</Button>)}
     <Button size="sm" variant="ghost" data-select-trigger="true" aria-haspopup="dialog" aria-expanded={open} disabled={disabled || !context} title={!context ? t('prompts.unknownHost') : t('prompts.keepDraft')} icon={<Icon name="search" size={13} />} onClick={openPicker}>{t('prompts.open')}</Button>
     {/* Stale prompts are still usable, so the row says so in a word and keeps the detail in the tooltip. */}
-    {(quick.error || (!open && error)) && (() => {
+    <RemoteRevalidatingNotice active={quick.revalidating && !quick.stale} />
+    {barAgentError ? (
+      <RemoteAgentRecovery
+        compact
+        error={barAgentError}
+        onRetry={() => { setActionAgentError(null); setError(''); quick.reload(); }}
+        onDismiss={actionAgentError && !extractRemoteAgentFailure(quick.rawError) ? () => setActionAgentError(null) : undefined}
+      />
+    ) : (quick.error || (!open && error)) && (() => {
       const message = quick.error ? t(quick.stale ? 'sessions.promptsStale' : 'sessions.promptsFailed') : error;
       return <span role="alert" className={styles.pickerAlert} data-stale={quick.error && quick.stale ? '' : undefined} title={message}><Icon name="alert" size={12} /><span>{quick.error && quick.stale ? t('sessions.promptsStaleShort') : message}</span><Button size="sm" variant="ghost" onClick={quick.reload}>{t('sessions.retryPrompts')}</Button></span>;
     })()}

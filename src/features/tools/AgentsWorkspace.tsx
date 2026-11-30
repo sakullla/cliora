@@ -65,14 +65,31 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   const opened = !creating && selected && filtered.some(item => item.id === selected.id) ? selected : null;
   useEffect(() => { onDirtyChange(dirty); return () => onDirtyChange(false); }, [dirty, onDirtyChange]);
   useEffect(() => {
-    const id = ++generation.current;
-    const storeKey = JSON.stringify([remoteReads.identity, toolId]);
+    generation.current += 1;
     remoteStoreRef.current = null;
-    setBusy(true); setSnapshot(null); setError(''); setAgentError(null); setMode('read'); setCreating(false); setSelected(null); setLast(null);
+    setBusy(false);
+    setSnapshot(null);
+    setError('');
+    setAgentError(null);
+    setMode('read');
+    setCreating(false);
+    setSelected(null);
+    setLast(null);
+  }, [target, remoteTargetId, remoteReads.identity]);
+
+  useEffect(() => {
+    if (!remoteReads.active) return;
+    const id = generation.current;
+    let live = true;
+    const storeKey = JSON.stringify([remoteReads.identity, toolId]);
+    setBusy(true);
+    setError('');
+    setAgentError(null);
     const fallbackSnapshot = (): AgentSnapshot => ({ target, capability: { version: 'remote', supported: false, format: 'text' as const, detail: i18n.t('tools.agents.remoteSourceLabel'), template: '' }, entries: [], baseline: 'remote', detail: '' });
     if (remoteTargetId) {
+      // Inventory updates never replace the independently edited document.
       const applyRemote = (raw: unknown) => {
-        if (generation.current !== id) return;
+        if (!live || generation.current !== id) return;
         const store = (raw ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown };
         remoteStoreRef.current = { key: storeKey, store };
         setSnapshot(store.snapshot ?? fallbackSnapshot());
@@ -83,50 +100,21 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         swr: true,
         onRevalidated: applyRemote,
         onRevalidateError: value => {
-          if (generation.current !== id) return;
+          if (!live || generation.current !== id) return;
           setError(message(value));
           setAgentError(extractRemoteAgentFailure(value) ? value : null);
         },
       }).then(applyRemote)
-        .catch(value => { if (generation.current === id) { setError(message(value)); setAgentError(extractRemoteAgentFailure(value) ? value : null); } })
-        .finally(() => { if (generation.current === id) setBusy(false); });
-      return () => { generation.current += 1; };
+        .catch(value => { if (live && generation.current === id) { setError(message(value)); setAgentError(extractRemoteAgentFailure(value) ? value : null); } })
+        .finally(() => { if (live && generation.current === id) setBusy(false); });
+      return () => { live = false; };
     }
-    void native.scanNativeAgents(target).then(value => { if (generation.current === id) setSnapshot(value); }).catch(value => { if (generation.current === id) setError(message(value)); }).finally(() => { if (generation.current === id) setBusy(false); });
-    return () => { generation.current += 1; };
-  }, [target, remoteTargetId, remoteReads.identity, native]);
-
-  const wasVisible = useRef(remoteReads.active);
-  useEffect(() => {
-    const reopened = remoteReads.active && !wasVisible.current; wasVisible.current = remoteReads.active;
-    if (!reopened || !remoteTargetId) return;
-    const id = generation.current; let live = true;
-    const storeKey = JSON.stringify([remoteReads.identity, toolId]);
-    setBusy(true);
-    const applyReopened = (raw: unknown) => {
-      const store = (raw ?? {}) as { snapshot?: AgentSnapshot; [key: string]: unknown };
-      if (!live || id !== generation.current) return;
-      remoteStoreRef.current = { key: storeKey, store };
-      if (store.snapshot) { setSnapshot(store.snapshot); setError(''); setAgentError(null); }
-    };
-    // Inventory updates never replace the independently edited document.
-    void native.getRemoteResourceStore(remoteTargetId, toolId, 'agents', {
-      swr: true,
-      onRevalidated: applyReopened,
-      onRevalidateError: failure => {
-        if (live && id === generation.current) {
-          setError(message(failure));
-          setAgentError(extractRemoteAgentFailure(failure) ? failure : null);
-        }
-      },
-    }).then(applyReopened).catch(failure => {
-      if (live && id === generation.current) {
-        setError(message(failure));
-        setAgentError(extractRemoteAgentFailure(failure) ? failure : null);
-      }
-    }).finally(() => { if (live && id === generation.current) setBusy(false); });
+    void native.scanNativeAgents(target)
+      .then(value => { if (live && generation.current === id) setSnapshot(value); })
+      .catch(value => { if (live && generation.current === id) setError(message(value)); })
+      .finally(() => { if (live && generation.current === id) setBusy(false); });
     return () => { live = false; };
-  }, [remoteReads.active]);
+  }, [target, remoteTargetId, remoteReads.identity, remoteReads.active, native]);
 
   function applyEntry(entry: AgentEntry | null) {
     setSelected(entry);

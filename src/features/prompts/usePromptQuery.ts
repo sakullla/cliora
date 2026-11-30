@@ -44,6 +44,7 @@ export function usePromptQuery(context: PromptContext, query: PromptQuery, activ
       const fresh = generation !== refreshed.current; refreshed.current = generation;
       let stale = false;
       let revalidating = false;
+      let revalidateSettled = false;
       let revalidateError: unknown = null;
       const rememberPage = (page: PromptPage) => {
         snapshots.delete(snapshotKey); snapshots.set(snapshotKey, page);
@@ -63,6 +64,7 @@ export function usePromptQuery(context: PromptContext, query: PromptQuery, activ
         onRevalidated: page => {
           if (controller.signal.aborted || sequence.current !== request) return;
           if (!page || !Array.isArray(page.items) || typeof page.total !== 'number') return;
+          revalidateSettled = true;
           revalidateError = null;
           rememberPage(page);
           setResult({ key, scopeKey, familyKey, page });
@@ -71,6 +73,7 @@ export function usePromptQuery(context: PromptContext, query: PromptQuery, activ
         },
         onRevalidateError: value => {
           if (controller.signal.aborted || sequence.current !== request) return;
+          revalidateSettled = true;
           revalidateError = value;
           setRevalidatingKey('');
           setError({ key, text: t('prompts.stale'), raw: value });
@@ -78,6 +81,7 @@ export function usePromptQuery(context: PromptContext, query: PromptQuery, activ
       }).then(page => {
         if (controller.signal.aborted || sequence.current !== request) return;
         if (!page || !Array.isArray(page.items) || typeof page.total !== 'number') throw new Error(t('prompts.readFailed'));
+        if (revalidateSettled) return;
         rememberPage(page);
         setResult({ key, scopeKey, familyKey, page });
         setError(stale ? { key, text: t('prompts.stale'), ...(revalidateError ? { raw: revalidateError } : {}) } : null);

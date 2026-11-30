@@ -258,10 +258,10 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         previous?.abort();
         const [probe, store] = await pending;
         if (!alive.current || request !== loadSequence.current) return null;
-        latestProbe = probe;
-        latestStore = store;
-        remoteStoreRef.current = { key: storeKey, probe, store };
-        const value = makeRemoteWorkspace(probe, store, nextScope);
+        latestProbe ??= probe;
+        latestStore ??= store;
+        remoteStoreRef.current = { key: storeKey, probe: latestProbe, store: latestStore };
+        const value = makeRemoteWorkspace(latestProbe, latestStore, nextScope);
         setWorkspace(value);
         setScopedContext({ key: JSON.stringify([nextTool, nextScope, nextProject]), value: { effectiveContextId: null, nativeContextError: null } });
         setCustomPath('');
@@ -445,7 +445,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     if (target && (target.toolId !== toolId || !target.scope || target.scope === 'project' && !target.projectPath)) { setError(t('tools.workspace.scopeChanged')); return; }
     const nextScope = target?.scope ?? scope; const nextPath = target?.projectPath ?? projectPath; const original = currentContext.current; const navigation = epoch.current;
     const value = isRemote
-      ? await native.getRemoteToolStore(remoteTargetId, toolId, scope, scope === 'project' ? projectPath : null).then(store => makeRemoteWorkspace({ targetId: remoteTargetId, toolId, executable: '', installed: true, version: null, detail: null }, store, scope)).catch(failure => { setError(errorText(failure)); return null; })
+      ? await native.getRemoteToolStore(remoteTargetId, toolId, scope, scope === 'project' ? projectPath : null).then(store => makeRemoteWorkspace({ targetId: remoteTargetId, toolId, executable: '', installed: true, version: null, detail: null }, store, scope)).catch(failure => { if (extractRemoteAgentFailure(failure)) setRemoteAgentError(failure); setError(errorText(failure)); return null; })
       : await native.getRegisteredToolWorkspace(toolId, nextScope, nextPath, false, true).catch(failure => { setError(errorText(failure)); return null; });
     if (!alive.current || original !== currentContext.current || navigation !== epoch.current || !value) return;
     const profile = value.profiles.find(item => item.id === profileId);
@@ -524,7 +524,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         await native.saveRemoteToolStore(remoteTargetId, toolId, { ...store, currentFiles: profile.files, profiles: store.profiles.map(item => item.id === profile.id ? profile : item) }, scope, scope === 'project' ? projectPath : null);
       } else await native.applyRegisteredNativeProfile(toolId, profile.id, scope, projectPath || undefined, false);
       if (identity !== currentContext.current || !alive.current) return; await reload(toolId, scope, projectPath, true); setNotice(t('tools.workspace.applied')); }
-    catch (failure) { if (identity !== currentContext.current || !alive.current) return; setError(errorText(failure)); try { const value = await native.compareRegisteredApplication(profile.id, scope, projectPath); if (identity === currentContext.current) { setCompareError(''); setComparison(value); } } catch {} }
+    catch (failure) { if (identity !== currentContext.current || !alive.current) return; if (extractRemoteAgentFailure(failure)) setRemoteAgentError(failure); setError(errorText(failure)); try { const value = await native.compareRegisteredApplication(profile.id, scope, projectPath); if (identity === currentContext.current) { setCompareError(''); setComparison(value); } } catch {} }
     finally { if (identity === currentContext.current) setApplying(null); }
   }
   function closeComparison() { setComparison(null); setCompareError(''); }
@@ -545,7 +545,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   }
   async function duplicate(profile: RegisteredProfile) { if (!await mayLeave()) return; const copy = structuredClone(profile); copy.id = ''; copy.version = 0; delete copy.revision; copy.name += t('tools.workspace.copySuffix'); await openFrame('profile', copy, true, t('tools.workspace.frameCopy', { name: profile.name })); }
   async function remove(profile: RegisteredProfile) {
-    remoteReads.beginWriteAction(); const identity = currentContext.current; if (!await confirmAction(t('tools.workspace.confirmDelete', { name: profile.name }), () => alive.current && identity === currentContext.current, { title: t('tools.workspace.deleteTitle'), confirmLabel: t('tools.agents.delete'), destructive: true })) return; setBusy(true); try { if (isRemote) await native.deleteRemoteToolProfile(remoteTargetId, toolId, profile.id); else await native.deleteNativeProfile(profile.id, profile.version, profile.revision ?? ''); if (identity === currentContext.current) await reload(toolId, scope, projectPath, true); } catch (failure) { setError(errorText(failure)); } finally { if (identity === currentContext.current) setBusy(false); } }
+    remoteReads.beginWriteAction(); const identity = currentContext.current; if (!await confirmAction(t('tools.workspace.confirmDelete', { name: profile.name }), () => alive.current && identity === currentContext.current, { title: t('tools.workspace.deleteTitle'), confirmLabel: t('tools.agents.delete'), destructive: true })) return; setBusy(true); try { if (isRemote) await native.deleteRemoteToolProfile(remoteTargetId, toolId, profile.id); else await native.deleteNativeProfile(profile.id, profile.version, profile.revision ?? ''); if (identity === currentContext.current) await reload(toolId, scope, projectPath, true); } catch (failure) { if (identity === currentContext.current && alive.current && extractRemoteAgentFailure(failure)) setRemoteAgentError(failure); setError(errorText(failure)); } finally { if (identity === currentContext.current) setBusy(false); } }
   function stored(result: ConfigurationSaveResult) { if (result.profile) setWorkspace(value => value ? { ...value, profiles: [...value.profiles.filter(profile => profile.id !== result.profile!.id), result.profile!] } : value); if (result.common) setWorkspace(value => value ? { ...value, common: result.common } : value); }
   function changed(_draft: ConfigurationDraft) { epoch.current++; }
   function cancelMaintenance() {
@@ -570,7 +570,10 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
         : await native.maintainRegisteredCli(toolId, action, source, lineVersion);
       if (alive.current) setMaintenance(previous => previous ? { ...previous, running: false, cancelling: false, output: result.output, version: result.version, finishedAt: Date.now() } : previous);
     } catch (failure) {
-      if (alive.current) setMaintenance(previous => previous ? { ...previous, running: false, cancelling: false, error: errorText(failure), finishedAt: Date.now() } : previous);
+      if (alive.current) {
+        if (extractRemoteAgentFailure(failure)) setRemoteAgentError(failure);
+        setMaintenance(previous => previous ? { ...previous, running: false, cancelling: false, error: errorText(failure), finishedAt: Date.now() } : previous);
+      }
     } finally {
       stop?.();
       if (alive.current) {

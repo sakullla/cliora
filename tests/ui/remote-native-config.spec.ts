@@ -29,10 +29,21 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
     localStorage.setItem('cliora:remote-target', host.id);
     const calls: Array<Record<string, unknown>> = [];
     const probeState = { probe: options.probe ?? null, failure: options.probeFailure ?? null, calls: 0 };
-    const storeState = { profileName: '网关', delayStore: false, saveError: null as unknown, offset: 0, imported: [] as string[] };
+    const storeState = {
+      profileName: '网关',
+      delayStore: false,
+      saveError: null as unknown,
+      offset: 0,
+      imported: [] as string[],
+      delayResource: false,
+      agentTitle: 'remote-reviewer',
+      pluginName: 'remote-kit',
+      resourceCalls: [] as Array<{ kind: string; refresh?: boolean }>,
+    };
     const realNow = Date.now;
     Date.now = () => realNow() + storeState.offset;
     let releaseStore = () => {};
+    let releaseResource = () => {};
     const makeProfile = () => ({
       id: 'remote-profile',
       tool: 'claude_code',
@@ -51,6 +62,7 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
       __remoteProbeState: probeState,
       __remoteStoreState: storeState,
       __releaseRemoteStore: () => { storeState.delayStore = false; releaseStore(); },
+      __releaseRemoteResource: () => { storeState.delayResource = false; releaseResource(); },
       __TAURI_INTERNALS__: {
         transformCallback: () => 1,
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
@@ -91,6 +103,59 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
           if (command === 'get_remote_tool_store') {
             if (storeState.delayStore) await new Promise<void>(resolve => { releaseStore = resolve; });
             return { profiles: [makeProfile()], common: null, currentFiles: { settings } };
+          }
+          if (command === 'get_remote_resource_store') {
+            const kind = String(args.kind ?? '');
+            const op = (args.operation ?? {}) as { refresh?: boolean };
+            storeState.resourceCalls.push({ kind, refresh: op.refresh });
+            if (storeState.delayResource) await new Promise<void>(resolve => { releaseResource = resolve; });
+            if (kind === 'agents') {
+              return {
+                snapshot: {
+                  target: { toolId: 'claude_code', scope: 'global', projectPath: null, contextId: null },
+                  capability: { version: 'remote', supported: true, format: 'markdown', detail: '远程', template: '# reviewer\n' },
+                  entries: [{
+                    id: 'remote:reviewer',
+                    name: storeState.agentTitle,
+                    description: '远端代码审查',
+                    path: '/root/.claude/agents/reviewer.md',
+                    format: 'markdown',
+                    content: '# reviewer\nInspect changes.',
+                    enabled: true,
+                    readOnly: false,
+                    builtin: false,
+                    owner: 'remote',
+                    detail: '',
+                  }],
+                  baseline: 'remote',
+                  detail: '',
+                },
+              };
+            }
+            if (kind === 'plugins') {
+              return {
+                snapshot: {
+                  target: { toolId: 'claude_code', scope: 'global', projectPath: null, contextId: null },
+                  capability: { version: 'remote', sources: '', actions: [], project: false, detail: '远程' },
+                  entries: [{
+                    id: 'remote-plugin',
+                    name: storeState.pluginName,
+                    source: '/root/.claude/plugins/remote-kit',
+                    scope: 'user',
+                    state: 'installed',
+                    enabled: true,
+                    readOnly: true,
+                    policy: 'AVAILABLE',
+                    version: '1.0.0',
+                    root: '/root/.claude/plugins/remote-kit',
+                    resources: [],
+                  }],
+                  baseline: 'remote',
+                  detail: '',
+                },
+              };
+            }
+            return {};
           }
           if (command === 'save_remote_tool_store') {
             if (storeState.saveError) throw storeState.saveError;
@@ -248,4 +313,68 @@ test('remote tool workspace renders agent_download_failed inline recovery and re
   await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
   await expect(recovery).toHaveCount(0);
   expect(await page.evaluate(() => (window as unknown as { __remoteStoreState: { imported: string[] } }).__remoteStoreState.imported)).toEqual(['/tmp/cliora-remote-agent-x86_64-unknown-linux-musl.tar.gz']);
+});
+
+test('remote Agents and Plugins tabs preserve selection across page switches, avoid false cancel alerts, and revalidate once via SWR', async ({ page }) => {
+  await install(page);
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: '页面' });
+  await nav.getByRole('button', { name: '工具' }).click();
+  await expect(page.getByRole('button', { name: '网关', exact: true })).toBeVisible();
+
+  // Agents tab: open an Agent document, leave Tools, advance past TTL, return and verify SWR + preserved selection.
+  await page.locator('#tools-agents-tab').click();
+  const agentsPanel = page.locator('#tools-agents-panel');
+  await expect(agentsPanel.getByRole('button', { name: /remote-reviewer/ })).toBeVisible();
+  await agentsPanel.getByRole('button', { name: /remote-reviewer/ }).click();
+  await expect(agentsPanel.getByRole('article', { name: 'remote-reviewer' })).toBeVisible();
+
+  const agentCallsBeforeLeave = await page.evaluate(() => (window as any).__remoteStoreState.resourceCalls.filter((c: any) => c.kind === 'agents').length);
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  // Leaving the page must not fire a new read or raise a cancellation alert.
+  expect(await page.evaluate(() => (window as any).__remoteStoreState.resourceCalls.filter((c: any) => c.kind === 'agents').length)).toBe(agentCallsBeforeLeave);
+
+  await page.evaluate(() => {
+    const state = (window as any).__remoteStoreState;
+    state.offset += 31_000;
+    state.agentTitle = 'remote-reviewer-v2';
+    state.delayResource = true;
+  });
+  await nav.getByRole('button', { name: '工具', exact: true }).click();
+  await expect(agentsPanel.locator('[role="alert"]')).toHaveCount(0);
+  await expect(agentsPanel.getByRole('button', { name: /remote-reviewer/ })).toBeVisible();
+  await expect(agentsPanel.getByRole('article', { name: 'remote-reviewer' })).toBeVisible();
+  await expect(agentsPanel.locator('[data-remote-revalidating="true"]')).toBeVisible();
+  // Exactly one background revalidation call (no duplicate fetch from a second visibility effect).
+  expect(await page.evaluate(() => (window as any).__remoteStoreState.resourceCalls.filter((c: any) => c.kind === 'agents').length)).toBe(agentCallsBeforeLeave + 1);
+  await page.evaluate(() => (window as any).__releaseRemoteResource());
+  await expect(agentsPanel.getByRole('button', { name: /remote-reviewer-v2/ })).toBeVisible();
+  await expect(agentsPanel.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
+
+  // Plugins tab: select a plugin, leave Tools, advance past TTL, return and verify SWR + preserved selection.
+  await page.locator('#tools-plugins-tab').click();
+  const pluginsPanel = page.locator('#tools-plugins-panel');
+  await expect(pluginsPanel.getByRole('button', { name: /remote-kit/ })).toBeVisible();
+  await pluginsPanel.getByRole('button', { name: /remote-kit/ }).click();
+  await expect(pluginsPanel.getByRole('button', { name: /remote-kit/ })).toHaveAttribute('aria-current', 'true');
+
+  const pluginCallsBeforeLeave = await page.evaluate(() => (window as any).__remoteStoreState.resourceCalls.filter((c: any) => c.kind === 'plugins').length);
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  expect(await page.evaluate(() => (window as any).__remoteStoreState.resourceCalls.filter((c: any) => c.kind === 'plugins').length)).toBe(pluginCallsBeforeLeave);
+
+  await page.evaluate(() => {
+    const state = (window as any).__remoteStoreState;
+    state.offset += 31_000;
+    state.pluginName = 'remote-kit-v2';
+    state.delayResource = true;
+  });
+  await nav.getByRole('button', { name: '工具', exact: true }).click();
+  await expect(pluginsPanel.locator('[role="alert"]')).toHaveCount(0);
+  await expect(pluginsPanel.getByRole('button', { name: /remote-kit/ })).toBeVisible();
+  await expect(pluginsPanel.getByRole('button', { name: /remote-kit/ })).toHaveAttribute('aria-current', 'true');
+  await expect(pluginsPanel.locator('[data-remote-revalidating="true"]')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__remoteStoreState.resourceCalls.filter((c: any) => c.kind === 'plugins').length)).toBe(pluginCallsBeforeLeave + 1);
+  await page.evaluate(() => (window as any).__releaseRemoteResource());
+  await expect(pluginsPanel.getByRole('button', { name: /remote-kit-v2/ })).toBeVisible();
+  await expect(pluginsPanel.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
 });

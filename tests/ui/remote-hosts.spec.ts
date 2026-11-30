@@ -11,6 +11,7 @@ async function install(page: Page) {
       dialogPath: null as string | null,
       importReject: '' as string,
       testFailure: null as Record<string, unknown> | null,
+      dirFailure: null as Record<string, unknown> | null,
       openedUrls: [] as string[],
     };
     const savedHost = localStorage.getItem('fixture:replaced-host');
@@ -49,6 +50,7 @@ async function install(page: Page) {
             localStorage.setItem('fixture:directory-receipts', JSON.stringify([...stored.filter(item => item.id !== receipt.id), receipt]));
             return null;
           }
+          if (command === 'list_remote_directories' && state.dirFailure) throw state.dirFailure;
           if (command === 'list_remote_directories' && state.response === 'missing') throw { message: 'Directory does not exist', remote: { reason: 'directory_missing' } };
           if (command === 'list_remote_directories') return state.response === 'invalid' ? [] : { parent: args.parent, items: state.response === 'empty' ? [] : [`${args.parent}/${state.generation}child`, ...state.writes], truncated: state.response === 'truncated' };
           if (command === 'list_local_remote_agents') return state.localAgents.map(item => ({ ...item }));
@@ -59,6 +61,7 @@ async function install(page: Page) {
             const imported = { version: '0.4.189', protocol: 1, target: 'x86_64-unknown-linux-musl', sha256: '4fe57748658d6b9cbee5533af5dffb27b9c334451887186a477115daddc2e0d3', sizeBytes: 2_621_440, cachedPath: String(args.path ?? ''), source: 'manual', verified: true };
             state.localAgents = [...state.localAgents.filter(item => item.target !== imported.target), imported];
             if (state.testFailure && (state.testFailure.remote as { stage?: string } | undefined)?.stage === 'agent_download_failed') state.testFailure = null;
+            if (state.dirFailure && (state.dirFailure.remote as { stage?: string } | undefined)?.stage === 'agent_download_failed') state.dirFailure = null;
             return imported;
           }
           if (command === 'test_remote_target') {
@@ -802,6 +805,7 @@ test('host test renders inline recovery for agent_download_failed and clear diag
           outcome: 'failed',
           retryable: stage === 'agent_handshake_failed',
           exitCode: null,
+          releaseUrl: stage === 'agent_unsupported_platform' ? 'https://github.com/example/cliora/releases/latest' : undefined,
         },
       };
     }, stage);
@@ -812,6 +816,44 @@ test('host test renders inline recovery for agent_download_failed and clear diag
     await expect(stageBanner).toContainText('不会降级到旧按次 SSH');
     if (stage === 'agent_unsupported_platform') {
       await expect(stageBanner.getByRole('button', { name: '重试下载' })).toHaveCount(0);
+      await expect(stageBanner.getByRole('button')).toHaveCount(0);
     }
   }
+});
+
+test('RemoteFolderPicker surfaces compact agent_download_failed recovery and recovers after local import', async ({ page }) => {
+  await install(page); await page.goto('/');
+  await page.evaluate(() => {
+    const state = (window as any).__remoteFixture;
+    state.dirFailure = {
+      code: 'remote_agent_download_failed',
+      message: '无法从 GitHub Release 下载远端 Agent',
+      action: '请重试下载或手动导入本地 Agent。',
+      remote: {
+        code: 'remote_agent_download_failed',
+        stage: 'agent_download_failed',
+        reason: 'agent_download_failed',
+        message: '无法从 GitHub Release 下载远端 Agent',
+        action: '请重试下载或手动导入本地 Agent。',
+        requestId: null,
+        targetId: 'host-0',
+        targetRevision: 1,
+        outcome: 'failed',
+        retryable: true,
+        exitCode: null,
+        agentTarget: 'x86_64-unknown-linux-musl',
+        releaseUrl: 'https://github.com/example/cliora/releases/tag/v0.4.189',
+      },
+    };
+    state.dialogPath = '/tmp/cliora-remote-agent_0.4.189_x86_64-unknown-linux-musl.tar.gz';
+  });
+  const dialog = await directory(page);
+  const recovery = dialog.locator('[data-agent-recovery="agent_download_failed"]');
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toHaveAttribute('data-compact', 'true');
+  await expect(recovery.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
+  await expect(recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true })).toBeVisible();
+  await recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
+  await expect(folders(dialog).getByRole('option', { name: 'child' })).toBeVisible();
+  await expect(recovery).toHaveCount(0);
 });

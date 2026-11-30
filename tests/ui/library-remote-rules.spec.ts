@@ -41,7 +41,7 @@ async function installRemoteRules(page: Page, options: { bound?: boolean; delay?
       management: { accounts: false, mcp: true, skills: true, agents: false, plugins: false, projectPlugins: false, rules: { global: true, project: false, catalog: false, globalReason: '', projectReason: '' } },
     }));
     const calls: Array<Record<string, unknown>> = [];
-    const state = { bound: options.bound ?? false, delay: options.delay ?? false, delayList: false, delaySave: false, delaySync: false, fail: options.fail ?? false, failAfterSync: false, listFails: false, agentFail: false, listFailsAfterSave: false, saves: 0, fileVersion: 'old', attempts: [] as string[], reads: 0, delayReceipts: false, receiptLoads: 0, inspections: 0, offset: 0 };
+    const state = { bound: options.bound ?? false, delay: options.delay ?? false, delayList: false, delayPrompt: false, delaySave: false, delaySync: false, fail: options.fail ?? false, failAfterSync: false, listFails: false, agentFail: false, listFailsAfterSave: false, saves: 0, fileVersion: 'old', attempts: [] as string[], reads: 0, delayReceipts: false, receiptLoads: 0, inspections: 0, offset: 0, promptTitle: '远端提示词', imported: [] as string[] };
     const realNow = Date.now;
     Date.now = () => realNow() + state.offset;
     let receipt = { id: '7ae443eb-0ac1-4d44-b720-2e519f8f9665', targetId: host.id, targetRevision: host.updatedAt, identity: 'fixture', outcome: 'committing', items: [{ path: '$HOME/.cliora/library.json', state: 'applying', before: 'a'.repeat(64), after: 'b'.repeat(64), observed: null as string | null }] };
@@ -51,6 +51,7 @@ async function installRemoteRules(page: Page, options: { bound?: boolean; delay?
     const snapshots = new Map<string, Record<string, string>>();
     const releases: Array<() => void> = [];
     const listReleases: Array<() => void> = [];
+    const promptReleases: Array<() => void> = [];
     const saveReleases: Array<() => void> = [];
     const syncReleases: Array<() => void> = [];
     const savedDrafts: Array<Record<string, unknown>> = [];
@@ -66,6 +67,7 @@ async function installRemoteRules(page: Page, options: { bound?: boolean; delay?
       __releaseReceiptInspection: () => inspectionReleases.splice(0).forEach(release => release()),
       __releaseRulePlacements: () => { state.delay = false; releases.splice(0).forEach(release => release()); },
       __releaseRuleList: () => { state.delayList = false; listReleases.splice(0).forEach(release => release()); },
+      __releasePromptList: () => { state.delayPrompt = false; promptReleases.splice(0).forEach(release => release()); },
       __releaseRuleSave: () => { state.delaySave = false; saveReleases.splice(0).forEach(release => release()); },
       __releaseRuleSync: () => { state.delaySync = false; syncReleases.splice(0).forEach(release => release()); },
       __TAURI_INTERNALS__: {
@@ -93,6 +95,7 @@ async function installRemoteRules(page: Page, options: { bound?: boolean; delay?
           if (command === 'list_remote_library_items') {
             state.reads++;
             if (state.delayList && args.kind === 'rule') await new Promise<void>(resolve => listReleases.push(resolve));
+            if (state.delayPrompt && args.kind === 'prompt') await new Promise<void>(resolve => promptReleases.push(resolve));
             if (state.agentFail) {
               throw {
                 code: 'remote_error',
@@ -112,7 +115,14 @@ async function installRemoteRules(page: Page, options: { bound?: boolean; delay?
             }
             if (state.listFails) throw { message: 'fixture remote list denied' };
             if (options.versions) snapshots.set(args.operation.requestId, { '/root/.cliora/library.json': state.fileVersion });
+            if (args.kind === 'prompt') return [{ id: 'remote-prompt-1', kind: 'prompt', title: state.promptTitle, body: 'prompt body', category: '', projectId: null, version: 1, updatedAt: 1 }];
             return args.kind === 'rule' ? [{ ...savedRule }] : [];
+          }
+          if (command === 'plugin:dialog|open') return '/tmp/cliora-remote-agent-x86_64-unknown-linux-musl.tar.gz';
+          if (command === 'import_local_remote_agent') {
+            state.imported.push(String(args.path ?? ''));
+            state.agentFail = false;
+            return { version: '0.4.189', protocol: 1, target: 'x86_64-unknown-linux-musl', sha256: 'a'.repeat(64), sizeBytes: 2_000_000, cachedPath: String(args.path ?? ''), source: 'manual', verified: true };
           }
           if (command === 'list_remote_rule_placements') {
             const rows = placements();
@@ -478,4 +488,40 @@ test('remote rules SWR shows cached rules after TTL expiry while revalidating an
   await expect(recovery).toBeVisible();
   await expect(recovery.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
   await expect(recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true })).toBeVisible();
+  await recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
+  await expect(recovery).toHaveCount(0);
+  await page.getByRole('tab', { name: /提示词/ }).click();
+  await expect(page.locator('#library-prompt-panel').getByRole('button', { name: '远端提示词', exact: true })).toBeVisible();
+});
+
+test('default Library Prompts tab surfaces agent_download_failed recovery, recovers after local import, and revalidates via SWR', async ({ page }) => {
+  await installRemoteRules(page);
+  await page.addInitScript(() => { (window as any).__ruleState.agentFail = true; });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+  const promptPanel = page.locator('#library-prompt-panel');
+  const recoveries = page.locator('[data-agent-recovery="agent_download_failed"]');
+  await expect(recoveries).toHaveCount(1);
+  await expect(promptPanel.locator('[data-agent-recovery="agent_download_failed"]')).toBeVisible();
+  await expect(promptPanel.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
+  await expect(promptPanel.getByRole('button', { name: '手动导入本地 Agent', exact: true })).toBeVisible();
+
+  await promptPanel.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
+  await expect(promptPanel.getByRole('button', { name: '远端提示词', exact: true })).toBeVisible();
+  await expect(recoveries).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__ruleState.imported)).toEqual(['/tmp/cliora-remote-agent-x86_64-unknown-linux-musl.tar.gz']);
+
+  await page.evaluate(() => {
+    const state = (window as any).__ruleState;
+    state.offset += 31_000;
+    state.delayPrompt = true;
+    state.promptTitle = '远端提示词 v2';
+  });
+  await page.getByRole('tab', { name: /长期规则/ }).click();
+  await page.getByRole('tab', { name: /提示词/ }).click();
+  await expect(promptPanel.getByRole('button', { name: '远端提示词', exact: true })).toBeVisible();
+  await expect(promptPanel.locator('[data-remote-revalidating="true"]')).toBeVisible();
+  await page.evaluate(() => (window as any).__releasePromptList());
+  await expect(promptPanel.getByRole('button', { name: '远端提示词 v2', exact: true })).toBeVisible();
+  await expect(promptPanel.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
 });

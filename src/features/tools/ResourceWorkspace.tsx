@@ -329,7 +329,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       }
       const item = await native.importSkillLocal(source, preview.digest, preview.existingDigest);
       await place(item, !!preview.existingDigest);
-    } catch (value) { setError(errorText(value)); }
+    } catch (value) { setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
   async function archive(source: string, localZip: boolean, chosen?: string) {
@@ -436,7 +436,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       // Remote hosts only carry SKILL.md documents; attachments are local only.
       if (!remoteTargetId) void loadAttachments(entry.path, request);
     } catch (value) {
-      if (skillRequest.current === request) setError(errorText(value));
+      if (skillRequest.current === request) { setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     } finally {
       if (skillRequest.current === request) setSkillLoading(false);
     }
@@ -519,7 +519,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       await loadNativeSkills();
       setResult({ toolId, scope, projectPath: project, path: saved.path, status: 'installed', detail: t('tools.skills.saved') });
     } catch (value) {
-      if (skillRequest.current === request) setError(errorText(value));
+      if (skillRequest.current === request) { setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     } finally {
       if (skillRequest.current === request) setBusy(false);
     }
@@ -573,7 +573,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       setRecoveryIssues(await native.listSkillRecoveryIssues());
       if (outcome.status !== 'failed' && remove) resetDocument();
       else if (outcome.status !== 'failed') setAdding(false);
-    } catch (value) { setError(errorText(value)); }
+    } catch (value) { setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
   async function toggleSkill(next: boolean) {
@@ -604,7 +604,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         if (!remembered || enabled || found.some(item => item.path === remembered.path)) return visible;
         return [...visible, remembered];
       });
-    } catch (value) { setError(errorText(value)); }
+    } catch (value) { setError(errorText(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
   async function toggleObserved(next: boolean) {

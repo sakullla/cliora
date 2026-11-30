@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEve
 import { useTranslation } from 'react-i18next';
 import { getRemoteHostPlatform, native, rememberRemoteHostPlatform } from '../../lib/native';
 import { RemoteReadStatus, useRemoteReads } from '../../lib/remoteReads';
+import { extractRemoteAgentFailure } from '../../lib/feedback';
+import { RemoteAgentRecovery, RemoteRevalidatingNotice } from './RemoteAgentRecovery';
 import type { RemoteDirectoryListing, RemoteHostPlatform, RemotePathStyle, RemoteProject, RemoteTarget } from '../../types/remote';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
@@ -100,7 +102,8 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   const [creating, setCreating] = useState(false);
   const [folderName, setFolderName] = useState('');
   const [listing, setListing] = useState<{ key: string; value: RemoteDirectoryListing } | null>(null);
-  const [failure, setFailure] = useState<{ key: string; text: string; missing: boolean } | null>(null);
+  const [failure, setFailure] = useState<{ key: string; text: string; missing: boolean; raw?: unknown } | null>(null);
+  const [actionAgentError, setActionAgentError] = useState<{ key: string; raw: unknown } | null>(null);
   const [busy, setBusy] = useState<'list' | 'mkdir' | ''>('');
   const [message, setMessage] = useState('');
   const receipts = useDirectoryReceipts();
@@ -255,10 +258,28 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   async function loadDirectories(fresh = false) {
     if (!target || !cwd) return;
     const request = begin();
-    setBusy('list'); setMessage('');
+    const isLatestRequest = () => current.current === request.key && serial.current === request.serial;
+    setBusy('list'); setMessage(''); setActionAgentError(null);
     try {
       await loadDirectoryReceipts(fresh).then(() => setReceiptsReady(true), (error) => { if (request.isCurrent()) setMessage(errorText(error)); });
-      const value = await reads.native.listRemoteDirectories(targetId, cwd, { fresh, signal: request.controller.signal });
+      const value = await reads.native.listRemoteDirectories(targetId, cwd, {
+        fresh,
+        swr: !fresh,
+        signal: request.controller.signal,
+        onRevalidated: (nextValue) => {
+          if (!isLatestRequest()) return;
+          guessedPosixStart.current = false;
+          const observed = getRemoteHostPlatform(targetId);
+          if (observed) setPlatform(observed);
+          setListing({ key: request.key, value: nextValue });
+          setFailure(null);
+          setActionAgentError(null);
+        },
+        onRevalidateError: (error) => {
+          if (!isLatestRequest()) return;
+          setFailure({ key: request.key, text: errorText(error), missing: missing(error), raw: error });
+        },
+      });
       if (!request.isCurrent()) return;
       guessedPosixStart.current = false;
       const observed = getRemoteHostPlatform(targetId);
@@ -279,7 +300,7 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
           }
         } catch { /* fall through to original failure */ }
       }
-      if (request.isCurrent()) setFailure({ key: request.key, text: errorText(error), missing: missing(error) });
+      if (request.isCurrent()) setFailure({ key: request.key, text: errorText(error), missing: missing(error), raw: error });
     } finally { if (request.isCurrent()) { setBusy(''); operation.current = null; } }
   }
 
@@ -458,6 +479,7 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
       const value = await reads.native.listRemoteDirectories(targetId, cwd, { fresh: true, signal: request.controller.signal });
       if (request.isCurrent()) { setListing({ key: request.key, value }); setFailure(null); if (untouched) setSelected(next); }
     } catch (error) {
+      if (request.isCurrent() && extractRemoteAgentFailure(error)) setActionAgentError({ key: request.key, raw: error });
       if (!created && receipt) {
         const remoteOutcome = (error as { remote?: { outcome?: string } })?.remote?.outcome;
         await updateDirectoryReceipt(receipt.id, { outcome: dispatched && remoteOutcome !== 'failed' ? 'unknown' : 'failed', detail: errorText(error) });
@@ -483,6 +505,7 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
       await native.listRemoteDirectories(receipt.target.id, receipt.path, { fresh: true, targetRevision: receipt.target.updatedAt, signal: controller.signal });
       await updateDirectoryReceipt(receipt.id, { inspection: { state: 'exists', detail: t('home.remote.receiptExists') } }, isCurrent);
     } catch (error) {
+      if (extractRemoteAgentFailure(error)) setActionAgentError({ key: current.current, raw: error });
       await updateDirectoryReceipt(receipt.id, { inspection: { state: missing(error) ? 'missing' : 'failed', detail: missing(error) ? t('home.remote.receiptMissing') : errorText(error) } }, isCurrent);
     } finally { inspections.current.delete(controller); inspectingIds.current.delete(receipt.id); }
   }
@@ -626,6 +649,8 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
   }
 
   const loading = busy === 'list' && !shownListing;
+  const failedAgentError = failed?.raw && extractRemoteAgentFailure(failed.raw) ? failed.raw : null;
+  const activeAgentError = failedAgentError ?? (actionAgentError?.key === context ? actionAgentError.raw : null);
   const hostLine = target ? `${target.user}@${target.host}${target.port !== 22 ? `:${target.port}` : ''}` : '';
   const places = target ? (
     pathStyle === 'windows'
@@ -692,8 +717,16 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
               <button type="button" className={styles.hiddenToggle} aria-pressed={showHidden} title={t('home.remote.picker.showHidden')} onClick={toggleHidden}><Icon name={showHidden ? 'eye' : 'eyeOff'} size={13} /><span>{t('home.remote.picker.hiddenCount', { count: hiddenCount })}</span></button>
             </div>
             <RemoteReadStatus state={reads} />
+            <RemoteRevalidatingNotice active={reads.status.revalidating && !reads.status.stale} />
+            <RemoteAgentRecovery
+              compact
+              error={activeAgentError}
+              busy={busy !== ''}
+              onRetry={() => { setActionAgentError(null); void loadDirectories(true); }}
+              onDismiss={!failedAgentError ? () => setActionAgentError(null) : undefined}
+            />
             {message && <p className={styles.message} role="status">{message}</p>}
-            {failed && <div className={styles.failure} role="status"><Icon name="alert" size={15} /><span>{failed.missing ? t('home.remote.picker.missing', { path: cwd }) : failed.text}</span><Button size="sm" variant="ghost" onClick={() => void loadDirectories(true)}>{t('home.remote.picker.retry')}</Button></div>}
+            {failed && !failedAgentError && <div className={styles.failure} role="status"><Icon name="alert" size={15} /><span>{failed.missing ? t('home.remote.picker.missing', { path: cwd }) : failed.text}</span><Button size="sm" variant="ghost" onClick={() => void loadDirectories(true)}>{t('home.remote.picker.retry')}</Button></div>}
             <div ref={listRef} className={styles.list} role="listbox" tabIndex={0} aria-label={t('home.remote.savedDirectory')} aria-busy={busy === 'list' || undefined} aria-activedescendant={undefined} onKeyDown={onListKey} onClick={(event) => { if (event.target === event.currentTarget) setSelected(null); }} onContextMenu={(event) => { if (isEditableTarget(event.target) || (event.target instanceof Element && event.target.closest('form'))) return; setSelected(null); openMenuFromEvent(event, 'blank', cwd); }}>
               {creating && <form className={styles.createRow} onSubmit={(event) => { event.preventDefault(); void createFolder(); }}>
                 <Icon name="folder" size={16} />

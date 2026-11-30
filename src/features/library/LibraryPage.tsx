@@ -1,4 +1,5 @@
 import { PromptLibrary } from '../prompts/PromptLibrary';
+import { notifyPromptsChanged } from '../prompts/usePromptQuery';
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { StatusBanner } from '../../components/StatusBanner';
 import { CodeEditor } from '../../components/CodeEditor';
@@ -509,7 +510,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
       if (report && !(ruleReportSettled(report) && report.readback === 'ok')) return;
       setDraft(null); setSavedText(''); clearDialogResult();
       showNotice(report ? report.rows.length ? t('library.page.ruleSavedTargets', { count: report.rows.length }) : t('library.page.ruleSaved') : savedMessage);
-    } catch (value) { showDialogError(formatFailure(value, t('library.page.saveFailed'), t('library.page.saveFailedNext'))); }
+    } catch (value) { if (extractRemoteAgentFailure(value)) setAgentError(value); showDialogError(formatFailure(value, t('library.page.saveFailed'), t('library.page.saveFailedNext'))); }
     finally { setBusy(false); }
   }
   function globalTargets(placements: RulePlacement[], ruleId: string) {
@@ -605,7 +606,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
       try { await reloadRulePlacements(true); }
       catch { showError(t('library.page.bindingsAfterWrite')); return; }
       showNotice(next.includes(toolId) ? t('library.page.written', { where, tool: toolName }) : t('library.page.removed', { where, tool: toolName }));
-    } catch (value) { showError(ruleFailure(value, t('library.page.ruleFailedRetryIcon'))); }
+    } catch (value) { if (extractRemoteAgentFailure(value)) setAgentError(value); showError(ruleFailure(value, t('library.page.ruleFailedRetryIcon'))); }
     finally { setBusy(false); }
   }
   /** YOLO for a launch from the library: a conversation follows its ACP entry's own
@@ -712,7 +713,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
       try { await refresh(); }
       catch { keepSaved(saved); }
       showNotice(t('library.resources.duplicated', { name: saved.title }));
-    } catch (value) { showError(formatFailure(value, t('library.page.saveFailed'), t('library.page.saveFailedNext'))); }
+    } catch (value) { if (extractRemoteAgentFailure(value)) setAgentError(value); showError(formatFailure(value, t('library.page.saveFailed'), t('library.page.saveFailedNext'))); }
     finally { setBusy(false); }
   }
   async function removeItem(item: LibraryItem) {
@@ -729,7 +730,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
         return;
       }
       showNotice(t(remoteTargetId === 'local' ? 'library.page.deleted' : 'library.page.remoteDeleted'));
-    } catch (value) { showError(formatFailure(value, t('library.page.deleteFailed'), t('library.page.deleteFailedNext'))); }
+    } catch (value) { if (extractRemoteAgentFailure(value)) setAgentError(value); showError(formatFailure(value, t('library.page.deleteFailed'), t('library.page.deleteFailedNext'))); }
     finally { setBusy(false); }
   }
   async function remove() {
@@ -746,7 +747,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
         return;
       }
       showNotice(t(remoteTargetId === 'local' ? 'library.page.deleted' : 'library.page.remoteDeleted'));
-    } catch (value) { showDialogError(formatFailure(value, t('library.page.deleteFailed'), t('library.page.deleteFailedNext'))); }
+    } catch (value) { if (extractRemoteAgentFailure(value)) setAgentError(value); showDialogError(formatFailure(value, t('library.page.deleteFailed'), t('library.page.deleteFailedNext'))); }
     finally { setBusy(false); }
   }
   async function copy(text: string, surface: 'page' | 'dialog' = 'page', itemId: string | null = null) {
@@ -838,7 +839,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     if (!shown.length) return <EmptyState icon="search" title={t('library.page.noResults', { kind: kindName(kind) })} action={filtering ? <Button onClick={clearFilters}>{t('library.page.clearFilters')}</Button> : undefined} />;
     return null;
   }
-  return <section className={styles.page} aria-label={t('library.page.label')} data-host-target={remoteTargetId}>{!listStale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={(remoteReads.status.revalidating || hostReads.status.revalidating) && !remoteReads.status.stale && !listStale} /><RemoteAgentRecovery error={agentError} onRetry={() => { retryList(); void reloadRulePlacements(true).catch(() => {}); setCountStamp((value) => value + 1); }} />
+  return <section className={styles.page} aria-label={t('library.page.label')} data-host-target={remoteTargetId}>{!listStale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={section === 'rule' && (remoteReads.status.revalidating || hostReads.status.revalidating) && !remoteReads.status.stale && !listStale} />{section === 'rule' && <RemoteAgentRecovery error={agentError} onRetry={() => { retryList(); void reloadRulePlacements(true).catch(() => {}); setCountStamp((value) => value + 1); notifyPromptsChanged(); }} />}
     <Toolbar className={styles.libraryBar} role="group" primary={section === 'skill' && remoteTargetId !== 'local' && !scopedTools.some(tool => tool.remoteResources ? !!tool.remoteResources.skillRoot : tool.management?.skills === true) ? undefined : <Button variant="primary" icon={<Icon name="plus" size={14} />} onClick={() => { if (section === 'rule') start(kind); else setCreateSignal((value) => value + 1); }}>{section === 'mcp' ? t('library.resources.newMcp') : section === 'skill' ? t('tools.skills.add') : t('library.page.new', { kind: kindName(kind) })}</Button>}>
       <div className="tabs" role="tablist" aria-label={t('library.page.typesAria')} onKeyDown={navigateChoices}>
         {sectionTabs.map(([id, icon, label]) => <button key={id} type="button" role="tab" id={`library-${id}-tab`} aria-controls={`library-${id}-panel`} className={section === id ? 'active' : undefined} aria-selected={section === id} tabIndex={section === id ? 0 : -1} onClick={() => void openSection(id)}>
@@ -850,7 +851,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     </Toolbar>
     {section === 'mcp' && <div id="library-mcp-panel" role="tabpanel" aria-labelledby="library-mcp-tab" className={styles.tabPanel}><LibraryMcp active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'mcp' ? mcpSpotlight : null} onOpenConnections={mcpSpotlight?.source === 'connections' ? onOpenConnections : undefined} createSignal={createSignal} onCountChange={(count) => childCount('mcp', count)} /></div>}
     {section === 'skill' && <div id="library-skill-panel" role="tabpanel" aria-labelledby="library-skill-tab" className={styles.tabPanel}><LibraryResources active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} createSignal={createSignal} onCountChange={(count) => childCount('skill', count)} /></div>}
-    {section === 'prompt' && <div id="library-prompt-panel" role="tabpanel" aria-labelledby="library-prompt-tab" className={styles.tabPanel} ><PromptLibrary context={{ targetId: remoteTargetId === 'local' ? null : remoteTargetId }} active={active && section === 'prompt'} createSignal={createSignal} discardSignal={promptDiscard} spotlight={spotlight?.kind === 'prompt' ? spotlight : null} onDirtyChange={setPromptDirty} onCountChange={count => childCount('prompt', count)} onRetryCounts={() => setCountStamp(value => value + 1)} onLaunch={openLaunch} /></div>}
+    {section === 'prompt' && <div id="library-prompt-panel" role="tabpanel" aria-labelledby="library-prompt-tab" className={styles.tabPanel} ><PromptLibrary context={{ targetId: remoteTargetId === 'local' ? null : remoteTargetId }} active={active && section === 'prompt'} createSignal={createSignal} discardSignal={promptDiscard} spotlight={spotlight?.kind === 'prompt' ? spotlight : null} onDirtyChange={setPromptDirty} onCountChange={count => childCount('prompt', count)} onRetryCounts={() => { setAgentError(null); void reloadRulePlacements(true).catch(() => {}); setCountStamp(value => value + 1); }} onLaunch={openLaunch} /></div>}
     {section === 'rule' && <div id={`library-${section}-panel`} role="tabpanel" aria-labelledby={`library-${section}-tab`} className={styles.tabPanel}>
     {section === 'rule' && bindingFeedback()}
     {/* 修改当前 CLI 规则 reaches the native per-file rule editors. The entry

@@ -367,7 +367,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
         setNotice(t('library.resources.saved'));
       }
       setError('');
-    } catch (value) { setDialogError(failure(value)); }
+    } catch (value) { setDialogError(failure(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
 
@@ -404,7 +404,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       if (failed) setError(failed.detail || t('library.resources.cannotWrite', { tool: toolName }));
       else setNotice(t('library.page.removed', { where, tool: toolName }));
       await refreshPlacements();
-    } catch (value) { setError(failure(value)); }
+    } catch (value) { setError(failure(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
 
@@ -422,7 +422,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
       if (failed) setError(failed.detail || t('library.resources.cannotWrite', { tool: toolName }));
       else setNotice(t('library.page.written', { where, tool: toolName }));
       await refreshPlacements();
-    } catch (value) { setError(failure(value)); }
+    } catch (value) { setError(failure(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
 
@@ -487,7 +487,7 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
         else setNotice(t('library.page.written', { where, tool: toolName }));
       }
       await refreshPlacements();
-    } catch (value) { setError(failure(value)); }
+    } catch (value) { setError(failure(value)); if (extractRemoteAgentFailure(value)) setAgentError(value); }
     finally { setBusy(false); }
   }
 

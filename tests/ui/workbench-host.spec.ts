@@ -380,7 +380,7 @@ test('remote composer prompt SWR shows cached prompts immediately after TTL expi
   await page.addInitScript((host) => {
     localStorage.setItem('cliora:remote-target', host.id);
     const sessions = [{ id: 'remote-1', toolId: 'codex', projectId: 'remote:proj-1', directory: '/srv/project', mode: 'normal', running: true, exitCode: null, startedAt: 1 }];
-    const state = { title: '远端提示', hold: false };
+    const state = { title: '远端提示', hold: false, agentFail: false };
     let release = () => {};
     const actualNow = Date.now; let advance = 0; Date.now = () => actualNow() + advance;
     const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } = { handlers: [], listens: {} };
@@ -401,7 +401,29 @@ test('remote composer prompt SWR shows cached prompts immediately after TTL expi
           if (command === 'list_workbench_sessions') return sessions.map((item) => ({ ...item }));
           if (command === 'list_remote_library_items') {
             if (state.hold) await new Promise<void>(resolve => { release = resolve; });
+            if (state.agentFail) {
+              throw {
+                code: 'remote_agent_download_failed',
+                message: 'agent download failed in prompt picker',
+                remote: {
+                  code: 'remote_agent_download_failed',
+                  stage: 'agent_download_failed',
+                  reason: 'agent_download_failed',
+                  message: 'agent download failed in prompt picker',
+                  action: '请重试下载或手动导入本地 Agent。',
+                  agentTarget: 'x86_64-unknown-linux-musl',
+                  releaseUrl: 'https://github.com/example/cliora/releases/latest',
+                  outcome: 'failed',
+                  retryable: true,
+                },
+              };
+            }
             return args.targetId === host.id && args.kind === 'prompt' ? [{ id: 'remote-prompt', kind: 'prompt', title: state.title, body: 'remote-only-body', category: '', projectId: null, version: 1, updatedAt: 1 }] : [];
+          }
+          if (command === 'plugin:dialog|open') return '/tmp/cliora-remote-agent-x86_64-unknown-linux-musl.tar.gz';
+          if (command === 'import_local_remote_agent') {
+            state.agentFail = false;
+            return { version: '0.4.189', protocol: 1, target: 'x86_64-unknown-linux-musl', sha256: 'a'.repeat(64), sizeBytes: 2_000_000, cachedPath: String(args.path ?? ''), source: 'manual', verified: true };
           }
           if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal' };
           if (command === 'get_tray_status') return { available: false, error: null };
@@ -431,7 +453,24 @@ test('remote composer prompt SWR shows cached prompts immediately after TTL expi
   await nav.getByRole('button', { name: '首页', exact: true }).click();
   await nav.getByRole('button', { name: '工作台', exact: true }).click();
   await expect(composer.getByRole('button', { name: '远端提示' })).toBeVisible();
+  await expect(composer.locator('[data-remote-revalidating="true"]')).toBeVisible();
   await page.evaluate(() => (window as any).__releaseSwrPrompts());
+  await expect(composer.getByRole('button', { name: '远端提示 v2' })).toBeVisible();
+  await expect(composer.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
+
+  // When PromptPicker hits agent_download_failed, compact inline recovery offers Retry + Manual Import.
+  await page.evaluate(() => {
+    const state = (window as any).__swrPromptState;
+    state.agentFail = true;
+    (window as any).__expireSwrPrompts();
+  });
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await nav.getByRole('button', { name: '工作台', exact: true }).click();
+  const recovery = composer.locator('[data-agent-recovery="agent_download_failed"]');
+  await expect(recovery).toBeVisible();
+  await expect(recovery).toHaveAttribute('data-compact', 'true');
+  await recovery.getByRole('button', { name: '手动导入本地 Agent', exact: true }).click();
+  await expect(recovery).toHaveCount(0);
   await expect(composer.getByRole('button', { name: '远端提示 v2' })).toBeVisible();
 });
 

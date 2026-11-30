@@ -57,6 +57,7 @@ export function RemoteAgentRecovery({
   const isVerifyFailed = failure.stage === 'agent_verify_failed';
   const showImport = nativeAvailable && (isDownloadFailed || isVerifyFailed);
   const showRetry = Boolean(onRetry) && failure.stage !== 'agent_unsupported_platform';
+  const showRelease = Boolean(failure.releaseUrl) && nativeAvailable && (isDownloadFailed || isVerifyFailed);
   const title = t(`common.remoteAgent.stages.${failure.stage}.title`);
   const guide = t(`common.remoteAgent.stages.${failure.stage}.guide`);
 
@@ -133,7 +134,7 @@ export function RemoteAgentRecovery({
         </div>
       )}
 
-      {(showRetry || showImport || (failure.releaseUrl && nativeAvailable)) && (
+      {(showRetry || showImport || showRelease) && (
         <div className={styles.actions}>
           {showRetry && (
             <Button
@@ -157,7 +158,7 @@ export function RemoteAgentRecovery({
               {importing ? t('common.remoteAgent.importing') : t('common.remoteAgent.importLocal')}
             </Button>
           )}
-          {failure.releaseUrl && nativeAvailable && (isDownloadFailed || isVerifyFailed) && (
+          {showRelease && (
             <Button
               size="sm"
               variant="ghost"

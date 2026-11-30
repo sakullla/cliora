@@ -147,10 +147,35 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
   const jumpTab = (kind: string) => { const tab = tabFor(kind); return tab && onOpenItem && openTabs.includes(tab) ? tab : null; };
 
   useEffect(() => {
-    const id = ++generation.current;
-    setSnapshot(null); setError(''); setAgentError(null); setNotice(''); setBusy(true); setDoctorBusy(false); setStale(false); setSelectedKey(null); setOperations([]); setTrusted(false); setContents({}); setPreview(null); setInstallOpen(false);
+    generation.current += 1;
+    setSnapshot(null);
+    setError('');
+    setAgentError(null);
+    setNotice('');
+    setBusy(false);
+    setDoctorBusy(false);
+    setStale(false);
+    setSelectedKey(null);
+    setOperations([]);
+    setTrusted(false);
+    setContents({});
+    setPreview(null);
+    setInstallOpen(false);
+  }, [target, remoteTargetId, remoteReads.identity]);
+
+  useEffect(() => {
+    if (!remoteReads.active) return;
+    const id = generation.current;
+    let live = true;
     const cached = !remoteTargetId ? remembered.get(cacheKey) : undefined;
-    if (cached && Date.now() - cached.at < 30_000) { setSnapshot(cached.snapshot); setBusy(false); return () => { generation.current++; }; }
+    if (cached && Date.now() - cached.at < 30_000) {
+      setSnapshot(cached.snapshot);
+      setBusy(false);
+      return () => { live = false; };
+    }
+    setBusy(true);
+    setError('');
+    setAgentError(null);
     // Retain a previous inventory while revalidating; operations still scan
     // again before applying a mutation.
     if (cached) setSnapshot(cached.snapshot);
@@ -160,7 +185,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     const readRemote = () => native.getRemoteResourceStore(remoteTargetId!, toolId, 'plugins', {
       swr: true,
       onRevalidated: value => {
-        if (id !== generation.current) return;
+        if (!live || id !== generation.current) return;
         const next = parseRemote(value);
         remember(cacheKey, next);
         setSnapshot(next);
@@ -168,17 +193,20 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
         setAgentError(null);
       },
       onRevalidateError: value => {
-        if (id !== generation.current) return;
+        if (!live || id !== generation.current) return;
         remembered.delete(cacheKey);
         setStale(true);
         setAgentError(extractRemoteAgentFailure(value) ? value : null);
         setError(message(value));
       },
     }).then(parseRemote);
-    if (!remoteTargetId && !cached) void native.previewNativePlugins(target).then(value => { if (value && !completed && id === generation.current) setSnapshot(value); }).catch(() => { /* The authoritative scan reports errors; preview is optional. */ });
-    void (remoteTargetId ? readRemote() : scanOnce(target)).then(value => { if (id === generation.current) { remember(cacheKey, value); setSnapshot(value); setStale(false); setAgentError(null); } }).catch(value => { if (id === generation.current) { remembered.delete(cacheKey); setStale(true); setAgentError(extractRemoteAgentFailure(value) ? value : null); setError(message(value)); } }).finally(() => { completed = true; if (id === generation.current) setBusy(false); });
-    return () => { generation.current++; };
-  }, [target, remoteTargetId, remoteReads.identity, native]);
+    if (!remoteTargetId && !cached) void native.previewNativePlugins(target).then(value => { if (value && !completed && live && id === generation.current) setSnapshot(value); }).catch(() => { /* The authoritative scan reports errors; preview is optional. */ });
+    void (remoteTargetId ? readRemote() : scanOnce(target))
+      .then(value => { if (live && id === generation.current) { remember(cacheKey, value); setSnapshot(value); setStale(false); setAgentError(null); } })
+      .catch(value => { if (live && id === generation.current) { remembered.delete(cacheKey); setStale(true); setAgentError(extractRemoteAgentFailure(value) ? value : null); setError(message(value)); } })
+      .finally(() => { completed = true; if (live && id === generation.current) setBusy(false); });
+    return () => { live = false; };
+  }, [target, remoteTargetId, remoteReads.identity, remoteReads.active, native, cacheKey]);
 
   useEffect(() => {
     // Remote plugin inventory is currently read-only. Never fall through to
@@ -236,12 +264,6 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
       }
     })();
   }, [operations, target, doctorBusy]);
-
-  const wasVisible = useRef(remoteReads.active);
-  useEffect(() => {
-    const reopened = remoteReads.active && !wasVisible.current; wasVisible.current = remoteReads.active;
-    if (reopened && remoteTargetId) void refresh(false);
-  }, [remoteReads.active]);
 
   async function refresh(fresh = true) {
     if (refreshing.current || busy || working || doctorBusy) return;
