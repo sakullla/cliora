@@ -496,6 +496,24 @@
 @media (hover: none) { .queueActions { opacity: 1; } }
 .queueActions .trayRemove { width: 22px; height: 22px; color: var(--term-text-2); }
 .queueActions .trayRemove:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+/* A queued prompt edited in place: the row opens into a small editor of its own, in
+   its place in the order, with save / cancel beside the keys that do the same. */
+.queueItem[data-editing] { align-items: flex-start; padding-block: var(--space-1); background: var(--term-hover); color: var(--term-fg); }
+.queueItem[data-editing] > .queueGlyph { margin-top: var(--space-2); color: var(--term-accent); }
+.queueEditor { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.queueEditorInput {
+  display: block; width: 100%; min-height: 30px; max-height: 140px; margin: 0; padding: var(--space-1) var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--term-accent) 55%, var(--term-line)); border-radius: var(--radius-sm);
+  background: var(--term-bg); color: var(--term-fg); font: inherit; font-size: var(--fs-caption); line-height: 1.5;
+  resize: none; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+}
+.queueEditorInput:focus { outline: none; border-color: var(--term-accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--term-accent) 18%, transparent); }
+.queueEditorBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); min-width: 0; }
+.queueEditorHint { flex: 1 1 auto; min-width: 0; margin-right: auto; overflow: hidden; color: var(--term-text-3); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
+.queueEditorBar > .queueMeta { order: -1; }
+.queueEditorBar .button { min-height: 24px; padding: 0 var(--space-2); font-size: var(--fs-micro); }
+/* An open editor gets the room it needs; the list scrolls past it as before. */
+.queue > .queueList:has([data-editing]) { max-height: min(260px, max(150px, 100vh - 520px)); }
 /* The queue an ended conversation still held: read in full and copied, never sent. */
 .unsent {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);

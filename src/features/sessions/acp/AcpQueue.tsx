@@ -1,8 +1,8 @@
-import { useCallback, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { AcpCopyButton } from './AcpCopyButton';
-import { acpQueueSending, moveAcpEntry, queueCopyText, queuePreview, readAcpQueue, subscribeAcpQueue, takeAcpEntry, type AcpQueueState, type QueuedPrompt } from './acpQueue.ts';
+import { acpQueueSending, editAcpEntry, moveAcpEntry, queueCopyText, queuePreview, readAcpQueue, subscribeAcpQueue, takeAcpEntry, updateAcpEntry, type AcpQueueState, type QueuedPrompt } from './acpQueue.ts';
 import styles from './acpComposer.module.css';
 
 /** The queue of one session, re-rendered only when that queue changes. */
@@ -23,22 +23,107 @@ export function useAcpQueueSending(sessionId: string): boolean {
 const FOLD_CHARS = 280;
 const FOLD_LINES = 6;
 
+/** The tallest an entry's editor grows before it scrolls. */
+const EDITOR_MAX_HEIGHT = 140;
+
+/**
+ * One queued prompt edited where it stands: it keeps its place in the order and its
+ * attachments, and the queue waits at it (see nextQueueAction) until it is saved or put
+ * back. Enter saves, Shift+Enter adds a line, Escape keeps the text it had. Taking it
+ * into the input instead (for its attachments, or a longer rewrite) is one more action.
+ */
+function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
+  entry: QueuedPrompt;
+  onSave: (text: string) => void;
+  onCancel: () => void;
+  onMoveToInput: () => void;
+}) {
+  const { t } = useTranslation();
+  const [text, setText] = useState(entry.text);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const composing = useRef(false);
+  const savable = text.trim().length > 0 || entry.attachments.length > 0;
+  useEffect(() => {
+    const node = inputRef.current;
+    if (!node) return;
+    node.focus({ preventScroll: true });
+    node.setSelectionRange(node.value.length, node.value.length);
+    node.closest('[data-acp-queue-item]')?.scrollIntoView({ block: 'nearest' });
+  }, []);
+  // The box grows with its text up to a few lines, then scrolls.
+  useLayoutEffect(() => {
+    const node = inputRef.current;
+    if (!node) return;
+    node.style.height = 'auto';
+    node.style.height = `${Math.min(node.scrollHeight, EDITOR_MAX_HEIGHT)}px`;
+  }, [text]);
+  function save() {
+    if (savable) onSave(text.trim());
+  }
+  return <div className={styles.queueEditor} data-acp-queue-editor="">
+    <textarea
+      ref={inputRef}
+      className={styles.queueEditorInput}
+      rows={1}
+      value={text}
+      aria-label={t('sessions.acpQueueEditLabel')}
+      onChange={(event) => setText(event.target.value)}
+      onCompositionStart={() => { composing.current = true; }}
+      onCompositionEnd={() => { composing.current = false; }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || composing.current || event.keyCode === 229) return;
+        if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+          event.preventDefault();
+          save();
+        } else if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel();
+        }
+      }}
+    />
+    <div className={styles.queueEditorBar}>
+      {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
+      <span className={styles.queueEditorHint} aria-hidden="true">{t('sessions.acpQueueEditKeys')}</span>
+      <button type="button" className={styles.button} data-variant="quiet" data-acp-queue-to-input="" title={t('sessions.acpQueueEditHint')} onClick={onMoveToInput}>{t('sessions.acpQueueToInput')}</button>
+      <button type="button" className={styles.button} data-variant="quiet" data-acp-queue-cancel="" onClick={onCancel}>{t('sessions.acpQueueEditCancel')}</button>
+      <button type="button" className={styles.button} data-variant="primary" data-acp-queue-save="" disabled={!savable} onClick={save}>{t('sessions.acpQueueEditSave')}</button>
+    </div>
+  </div>;
+}
+
 /**
  * The prompts waiting for the running turn to end, above the input card: one row each
- * with its preview and attachment count; each can go back into the input, be deleted,
- * moved earlier or later, or be sent now (which stops the running turn first). The head
- * of the list is what the queue sends next, after this turn ends, and the heading says
- * so. A paused queue says why a send failed and waits for "continue sending".
+ * with its preview and attachment count; each can be edited in place (or taken back into
+ * the input), deleted, moved earlier or later, or sent now (which stops the running turn
+ * first). The head of the list is what the queue sends next, after this turn ends, and
+ * the heading says so. A paused queue says why a send failed and waits for "continue
+ * sending".
  */
 export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
   sessionId: string;
+  /** Takes the entry out of the queue into the input. */
   onEdit: (entry: QueuedPrompt) => void;
   onSendNow: (entry: QueuedPrompt) => void;
   onResume: () => void;
 }) {
   const { t } = useTranslation();
   const queue = useAcpQueue(sessionId);
+  const listRef = useRef<HTMLOListElement | null>(null);
+  // The editor closed: the keyboard goes back to that row's edit button.
+  const refocus = useRef<string | null>(null);
+  useEffect(() => {
+    const id = refocus.current;
+    if (!id || queue.items.some((item) => item.editing)) return;
+    refocus.current = null;
+    listRef.current?.querySelector<HTMLButtonElement>(`[data-entry-id="${CSS.escape(id)}"] [data-acp-queue-edit]`)?.focus();
+  }, [queue]);
   if (!queue.items.length) return null;
+  const closeEditor = (entry: QueuedPrompt, text?: string) => {
+    refocus.current = entry.id;
+    if (text === undefined) editAcpEntry(sessionId, null);
+    else updateAcpEntry(sessionId, entry.id, text);
+  };
   return <section className={styles.queue} aria-label={t('sessions.acpQueueLabel', { count: queue.items.length })} data-acp-queue="" data-paused={queue.paused || undefined}>
     {queue.paused && <div className={styles.queuePaused} role="status" data-acp-queue-paused="">
       <Icon name="info" size={12} />
@@ -54,14 +139,25 @@ export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
       <p className={styles.queueHint} data-acp-queue-hint="">{t('sessions.acpQueueAfterTurn')}</p>
       <span className={styles.queueCount} aria-hidden="true">{queue.items.length}</span>
     </div>
-    <ol className={styles.queueList}>
+    <ol ref={listRef} className={styles.queueList}>
       {queue.items.map((entry, index) => {
         const preview = queuePreview(entry.text) || t('sessions.acpQueueNoText');
         const first = index === 0;
         const last = index === queue.items.length - 1;
-        return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-immediate={entry.immediate || undefined}>
+        if (entry.editing) {
+          return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-editing="">
+            <Icon name="pencil" size={12} className={styles.queueGlyph} />
+            <QueueEditor
+              entry={entry}
+              onSave={(text) => closeEditor(entry, text)}
+              onCancel={() => closeEditor(entry)}
+              onMoveToInput={() => onEdit(entry)}
+            />
+          </li>;
+        }
+        return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-immediate={entry.immediate || undefined}>
           <Icon name={entry.immediate ? 'arrowUp' : 'clock'} size={12} className={styles.queueGlyph} />
-          <span className={styles.queueText} title={entry.text} onDoubleClick={() => onEdit(entry)}>{preview}</span>
+          <span className={styles.queueText} title={entry.text} onDoubleClick={() => editAcpEntry(sessionId, entry.id)}>{preview}</span>
           {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
           {entry.immediate && <span className={styles.queueMeta}>{t('sessions.acpQueueNext')}</span>}
           <span className={styles.queueActions}>
@@ -71,7 +167,7 @@ export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
             <button type="button" className={styles.trayRemove} data-acp-queue-down="" disabled={last} aria-label={t('sessions.acpQueueMoveDown', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => moveAcpEntry(sessionId, entry.id, 1)}>
               <Icon name="arrowDown" size={11} />
             </button>
-            <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditHint')} onClick={() => onEdit(entry)}>
+            <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => editAcpEntry(sessionId, entry.id)}>
               <Icon name="pencil" size={11} />
             </button>
             <button type="button" className={styles.trayRemove} data-acp-queue-delete="" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => { takeAcpEntry(sessionId, entry.id); }}>

@@ -15,6 +15,9 @@ export type QueuedPrompt = {
   attachments: ComposerAttachment[];
   /** "Send now": the running turn is being stopped so this prompt goes next. */
   immediate?: boolean;
+  /** Being edited in its row: it keeps its place, and the queue waits at it rather
+   *  than send a half-edited prompt or skip past it. */
+  editing?: boolean;
 };
 
 export type AcpQueueState = {
@@ -48,7 +51,7 @@ export type QueueAction =
  *   paused nor about to be sent.
  */
 export function nextQueueAction(input: {
-  items: readonly Pick<QueuedPrompt, 'immediate'>[];
+  items: readonly Pick<QueuedPrompt, 'immediate' | 'editing'>[];
   paused: boolean;
   turnEnd: AcpTurnReason | null;
   /** No turn is running and the session accepts a prompt. */
@@ -67,6 +70,8 @@ export function nextQueueAction(input: {
     return paused ? { kind: 'none' } : { kind: 'pause', reason: turnEnd };
   }
   if (inFlight || !idle) return { kind: 'none' };
+  // The head is open in its editor: it goes out once it is saved or put back.
+  if (items[0].editing) return { kind: 'none' };
   return paused && !immediate ? { kind: 'none' } : { kind: 'send' };
 }
 
@@ -199,7 +204,7 @@ export async function dispatchAcpHead(
   reason: (error: unknown) => string,
 ): Promise<boolean> {
   const head = readAcpQueue(sessionId).items[0];
-  if (!head || !beginAcpSend(sessionId, turns)) return false;
+  if (!head || head.editing || !beginAcpSend(sessionId, turns)) return false;
   takeAcpEntry(sessionId, head.id);
   try {
     await deliver(head);
@@ -285,15 +290,47 @@ export function sendAcpEntryNext(sessionId: string, entryId: string) {
   update(sessionId, (current) => {
     const entry = current.items.find((item) => item.id === entryId);
     if (!entry) return current;
-    return { ...current, items: [{ ...entry, immediate: true }, ...current.items.filter((item) => item.id !== entryId).map(withoutImmediate)] };
+    return { ...current, items: [{ ...withoutEditing(entry), immediate: true }, ...current.items.filter((item) => item.id !== entryId).map(withoutImmediate)] };
   });
+}
+
+/**
+ * Opens (or closes) one entry's editor in place. One entry is edited at a time: opening
+ * another closes the first without changing it.
+ */
+export function editAcpEntry(sessionId: string, entryId: string | null) {
+  update(sessionId, (current) => {
+    let changed = false;
+    const items = current.items.map((item) => {
+      const open = item.id === entryId;
+      if (!!item.editing === open) return item;
+      changed = true;
+      return open ? { ...item, editing: true } : withoutEditing(item);
+    });
+    return changed ? { ...current, items } : current;
+  });
+}
+
+/** Saves an edited entry's text where it stands: same place, same attachments. */
+export function updateAcpEntry(sessionId: string, entryId: string, text: string) {
+  update(sessionId, (current) => {
+    if (!current.items.some((item) => item.id === entryId)) return current;
+    return { ...current, items: current.items.map((item) => item.id === entryId ? { ...withoutEditing(item), text } : item) };
+  });
+}
+
+function withoutEditing(item: QueuedPrompt): QueuedPrompt {
+  if (!item.editing) return item;
+  const rest = { ...item };
+  delete rest.editing;
+  return rest;
 }
 
 /** Moves an entry out of the queue (to edit, delete or send it). */
 export function takeAcpEntry(sessionId: string, entryId: string): QueuedPrompt | null {
-  const entry = readAcpQueue(sessionId).items.find((item) => item.id === entryId) ?? null;
-  if (entry) update(sessionId, (current) => ({ ...current, items: current.items.filter((item) => item.id !== entryId) }));
-  return entry;
+  const found = readAcpQueue(sessionId).items.find((item) => item.id === entryId) ?? null;
+  if (found) update(sessionId, (current) => ({ ...current, items: current.items.filter((item) => item.id !== entryId) }));
+  return found ? withoutEditing(found) : null;
 }
 
 /**

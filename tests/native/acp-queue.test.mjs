@@ -4,7 +4,7 @@ import i18next from 'i18next';
 import {
   acpQueueSending, beginAcpSend, clearAcpQueue, dispatchAcpHead, endAcpSend, enqueueAcpPrompt, failAcpEntry, moveAcpEntry, nextQueueAction, pauseAcpQueue,
   queueCopyText, queuePreview, readAcpQueue, readAcpQueueSchedule, resumeAcpQueue, sendAcpEntryNext, stepAcpQueue, subscribeAcpQueue,
-  takeAcpEntry, trackAcpQueue, turnEndsAfter,
+  editAcpEntry, takeAcpEntry, trackAcpQueue, turnEndsAfter, updateAcpEntry,
 } from '../../src/features/sessions/acp/acpQueue.ts';
 import { imageFileName, userMessageIds } from '../../src/features/sessions/acp/acpImageCache.ts';
 import { translationResources } from '../../src/i18n/catalog.ts';
@@ -321,4 +321,36 @@ test('English process counts use singular and plural forms; Chinese reads the sa
   await i18n.changeLanguage('zh');
   assert.equal(i18n.t('sessions.acpProcessSummary', { count: 1 }), '工作过程 · 1 步');
   assert.equal(i18n.t('sessions.acpProcessFiles', { count: 2 }), '改动 2 个文件');
+});
+
+test('an entry edited in place keeps its place and attachments, and the queue waits at it until it is saved', async () => {
+  const id = 'edit-in-place';
+  clearAcpQueue(id);
+  const picture = { id: 'img', type: 'image', name: 'shot.png', mimeType: 'image/png', dataBase64: 'AA==' };
+  const first = enqueueAcpPrompt(id, { text: '甲', attachments: [picture] });
+  const second = enqueueAcpPrompt(id, { text: '乙', attachments: [] });
+  editAcpEntry(id, first.id);
+  assert.equal(readAcpQueue(id).items[0].editing, true);
+  // Opening another closes the first without changing it.
+  editAcpEntry(id, second.id);
+  assert.deepEqual(readAcpQueue(id).items.map((item) => [item.text, !!item.editing]), [['甲', false], ['乙', true]]);
+  editAcpEntry(id, first.id);
+  // A head being edited is neither sent nor skipped.
+  assert.deepEqual(nextQueueAction({ ...base, items: readAcpQueue(id).items, turnEnd: 'end_turn' }), { kind: 'none' });
+  assert.equal(await dispatchAcpHead(id, [], async () => { throw new Error('must not send'); }, String), false);
+  assert.equal(readAcpQueue(id).items.length, 2);
+  // A pausing end still pauses while the head is edited.
+  assert.deepEqual(nextQueueAction({ ...base, items: readAcpQueue(id).items, turnEnd: 'failed' }), { kind: 'pause', reason: 'failed' });
+  // Saving keeps the place, the id and the attachments; the head can go out again.
+  updateAcpEntry(id, first.id, '甲（改）');
+  const items = readAcpQueue(id).items;
+  assert.deepEqual(items.map((item) => item.text), ['甲（改）', '乙']);
+  assert.equal(items[0].id, first.id);
+  assert.deepEqual(items[0].attachments, [picture]);
+  assert.equal(items[0].editing, undefined);
+  assert.deepEqual(nextQueueAction({ ...base, items, turnEnd: 'end_turn' }), { kind: 'send' });
+  // Taking an entry out (into the input) closes its editor.
+  editAcpEntry(id, second.id);
+  assert.equal(takeAcpEntry(id, second.id)?.editing, undefined);
+  clearAcpQueue(id);
 });

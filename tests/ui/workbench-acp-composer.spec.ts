@@ -90,6 +90,7 @@ test('Enter waits for the input method, Shift+Enter adds a line, a running turn 
   await expect(panel.locator('[data-acp-queue-paused]')).toBeVisible();
   expect((await testState(page)).prompts).toHaveLength(2);
   await panel.locator('[data-acp-queue-edit]').click();
+  await panel.locator('[data-acp-queue-to-input]').click();
   await expect(input).toHaveValue('下一步：跑单测');
   await expect(panel.locator('[data-acp-queue]')).toHaveCount(0);
 
@@ -1375,7 +1376,7 @@ test('ten queued and ten unsent prompts scroll inside their own areas at 720px; 
   expect(overflow).toBeLessThanOrEqual(1);
 });
 
-test('deleting and editing queued prompts changes exactly what is sent', async ({ page }) => {
+test('deleting and editing queued prompts changes exactly what is sent, and an edit keeps its place', async ({ page }) => {
   const { panel, input, timeline, queue } = await runningConversation(page);
   for (const text of ['甲', '乙', '丙']) {
     await input.fill(text);
@@ -1384,26 +1385,45 @@ test('deleting and editing queued prompts changes exactly what is sent', async (
   await expect(queue).toHaveCount(3);
   await queue.filter({ hasText: '乙' }).locator('[data-acp-queue-delete]').click();
   await expect(queue).toHaveCount(2);
-  // Editing takes it out of the queue and into the input; Enter queues the new text at the end.
+  // Editing opens the row in place: the prompt keeps its place, nothing moves into the input.
   await queue.filter({ hasText: '甲' }).locator('[data-acp-queue-edit]').click();
-  await expect(input).toHaveValue('甲');
-  await expect(queue).toHaveCount(1);
-  await input.press('End');
-  await input.pressSequentially('（改）');
-  await input.press('Enter');
+  const editor = panel.getByRole('textbox', { name: '编辑排队的消息', exact: true });
+  await expect(editor).toBeFocused();
+  await expect(editor).toHaveValue('甲');
+  await expect(input).toHaveValue('');
   await expect(queue).toHaveCount(2);
-  await expect(queue.nth(0)).toContainText('丙');
-  await expect(queue.nth(1)).toContainText('甲（改）');
 
+  // While the head is open in its editor the queue waits at it instead of sending it or
+  // skipping past it.
   timeline.push(turnEnd('turn-1', 'end_turn'));
   await hostState(page, { state: 'ready', timeline, seq: 2 });
-  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '丙']]);
-  timeline.push(userTurn('turn-2', '丙'));
+  await expect(panel.getByRole('button', { name: '发送', exact: true })).toBeVisible();
+  // A deliberate window: nothing may go out while the head is being edited.
+  await page.waitForTimeout(300);
+  expect((await testState(page)).prompts).toEqual([]);
+
+  // Escape keeps the old text: the head goes out as it was, first, once the editor closes.
+  await editor.press('End');
+  await editor.pressSequentially('（草稿）');
+  await editor.press('Escape');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '甲']]);
+  // The second entry is edited while the first one's turn runs, and is sent after it.
+  timeline.push(userTurn('turn-2', '甲'));
   await hostState(page, { state: 'running', timeline, seq: 3 });
   await expect(panel.locator('[data-item-id="turn-2-user"]')).toBeVisible();
+  await queue.filter({ hasText: '丙' }).getByText('丙', { exact: true }).dblclick();
+  await expect(editor).toHaveValue('丙');
+  await editor.press('End');
+  await editor.pressSequentially('（改）');
+  await editor.press('Enter');
+  await expect(editor).toHaveCount(0);
+  await expect(queue).toHaveCount(1);
+  await expect(queue.nth(0)).toContainText('丙（改）');
+  // The keyboard returns to the row it edited.
+  await expect(queue.nth(0).locator('[data-acp-queue-edit]')).toBeFocused();
   timeline.push(turnEnd('turn-2', 'end_turn'));
   await hostState(page, { state: 'ready', timeline, seq: 4 });
-  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '丙'], ['a1', '甲（改）']]);
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '甲'], ['a1', '丙（改）']]);
 });
 
 test('a login pauses the queue; after it the queue is back, still paused, until the person continues', async ({ page }) => {
@@ -1564,12 +1584,15 @@ test('composer tray image opens full-size preview and double-clicking a queued p
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
 
-  // Enqueue a prompt while the turn runs, then double-click its text to pull it back into the input.
+  // Enqueue a prompt while the turn runs, double-click its text to edit it in place, then
+  // take it back into the input from its editor.
   await input.fill('稍后检查深色主题');
   await input.press('Enter');
   const queued = panel.locator('[data-acp-queue-item]').first();
   await expect(queued).toContainText('稍后检查深色主题');
   await queued.getByText('稍后检查深色主题').dblclick();
+  await expect(queued.getByRole('textbox', { name: '编辑排队的消息', exact: true })).toHaveValue('稍后检查深色主题');
+  await queued.getByRole('button', { name: '放回输入框', exact: true }).click();
   await expect(panel.locator('[data-acp-queue-item]')).toHaveCount(0);
   await expect(input).toHaveValue('稍后检查深色主题');
 });

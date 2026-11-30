@@ -685,13 +685,15 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
   await expect(queue.getByRole('button', { name: '前移：第三件', exact: true })).toBeDisabled();
   await expect(queue.getByRole('button', { name: '后移：第二件', exact: true })).toBeDisabled();
 
-  // Editing puts one entry back into the input; the queue loses it and the input holds it.
+  // Editing opens the entry in place: it keeps its place in the order, the input stays empty.
   await queue.getByRole('button', { name: '编辑：第一件', exact: true }).click();
-  await expect(input).toHaveValue('第一件');
-  await expect(items()).toHaveCount(2);
-  await input.fill('第一件改过');
-  await input.press('Enter');
-  expect(await texts()).toEqual(['第三件', '第二件', '第一件改过']);
+  const editor = queue.getByRole('textbox', { name: '编辑排队的消息', exact: true });
+  await expect(editor).toHaveValue('第一件');
+  await expect(input).toHaveValue('');
+  await editor.fill('第一件改过');
+  await queue.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(editor).toHaveCount(0);
+  expect(await texts()).toEqual(['第三件', '第一件改过', '第二件']);
 
   // Deleting removes exactly one entry.
   await queue.getByRole('button', { name: '删除：第一件改过', exact: true }).click();
