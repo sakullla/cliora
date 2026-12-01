@@ -323,7 +323,12 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
   useEffect(() => {
     const option = listRef.current?.querySelector<HTMLElement>('[data-active="true"]');
     option?.scrollIntoView({ block: 'nearest' });
-  }, [active, state.filter]);
+  }, [setting.key, state.filter]);
+
+  function moveActive(index: number) {
+    onActive(index);
+    listRef.current?.querySelector<HTMLElement>(`[id="${optionIds(index)}"]`)?.scrollIntoView({ block: 'nearest' });
+  }
 
   function key(event: ReactKeyboardEvent<HTMLElement>) {
     // A key pressed while an input method composes belongs to that composition, not to
@@ -354,7 +359,7 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
       const step = event.key === 'ArrowDown' ? 1 : -1;
       const at = selectable.indexOf(active);
       const next = selectable[(Math.max(0, at) + step + selectable.length) % selectable.length];
-      onActive(next);
+      moveActive(next);
       return;
     }
     if (event.key === 'Home' || event.key === 'End') {
@@ -363,7 +368,7 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
       if (fromField) return;
       if (!selectable.length) return;
       event.preventDefault();
-      onActive(event.key === 'Home' ? selectable[0] : selectable[selectable.length - 1]);
+      moveActive(event.key === 'Home' ? selectable[0] : selectable[selectable.length - 1]);
       return;
     }
     if (event.key === 'Enter') {
@@ -378,7 +383,7 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
       const next = typeaheadRow(rows, active, event.key);
       if (next >= 0) {
         event.preventDefault();
-        onActive(next);
+        moveActive(next);
       }
     }
   }

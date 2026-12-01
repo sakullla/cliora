@@ -33,7 +33,7 @@ test('tokens are estimated per CJK character and per four other characters', () 
   assert.equal(estimateTokens('你好abcd'), 3);
 });
 
-test('only what follows the person’s last message counts, from the main agent, tool inputs included, tool inputs included, and a growing reply is counted by its new text', () => {
+test('only reply and thought text from the current main turn count', () => {
   const cache = new Map();
   const timeline = [
     user('u0', 't0'), reply('a0', 't0', 'x'.repeat(400)),
@@ -45,9 +45,11 @@ test('only what follows the person’s last message counts, from the main agent,
   ];
   const first = turnOutput(timeline, cache);
   assert.equal(first.turnId, 'u1');
-  assert.equal(first.tokens, 10 + 10 + 20);
+  assert.equal(first.tokens, 10 + 20);
   const grown = [...timeline.slice(0, -1), reply('a1', 't1', 'x'.repeat(80) + '你好')];
-  assert.equal(turnOutput(grown, cache).tokens, 42);
+  assert.equal(turnOutput(grown, cache).tokens, 32);
+  const replaced = [...timeline.slice(0, -1), reply('a1', 't1', '好'.repeat(82))];
+  assert.equal(turnOutput(replaced, cache).tokens, 92);
 });
 
 test('a steady stream reads as its speed, live while it streams and as the turn average after it pauses', () => {
@@ -91,8 +93,8 @@ test('replayed history, a single burst and a fresh session show no rate', () => 
   // A reply that arrives in one piece has no measured time.
   const burst = createRateTracker();
   observeRate(burst, { seq: 1, state: 'running', timeline: [user('u', 't1')] }, 0);
-  observeRate(burst, { seq: 2, state: 'running', timeline: [user('u', 't1'), reply('a', 't1', 'x'.repeat(4000))] }, 5000);
-  assert.equal(readRate(burst, 5000), null);
+  observeRate(burst, { seq: 2, state: 'running', timeline: [user('u', 't1'), reply('a', 't1', 'x'.repeat(4000))] }, 1200);
+  assert.equal(readRate(burst, 1200), null);
 });
 
 test('a new turn starts its own count and shows the last turn’s average until it has one', () => {

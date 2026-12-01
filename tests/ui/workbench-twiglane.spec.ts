@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
+import { agentMessage, snapshot } from './acpMock';
 
 const BASE = '4f3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0';
 const NEXT = '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d';
@@ -10,8 +11,8 @@ const NEXT = '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d';
  * reviewId rules as the Rust registry (only the latest review of a session is
  * accepted) and records every call the tests assert on.
  */
-async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair' | 'remote'; tool?: 'claude_code' | 'codex'; replay?: string; ended?: boolean; resume?: 'available' | 'unsupported'; remotePath?: string; coldReview?: { reviewId: string; sessionId: string; headOid: string } } = {}) {
-  await page.addInitScript(({ base, pairing, tool, replay, ended, resume, remotePath, coldReview }) => {
+async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair' | 'remote'; tool?: 'claude_code' | 'codex'; replay?: string; ended?: boolean; resume?: 'available' | 'unsupported'; remotePath?: string; coldReview?: { reviewId: string; sessionId: string; headOid: string }; conversations?: ReturnType<typeof snapshot>[] } = {}) {
+  await page.addInitScript(({ base, pairing, tool, replay, ended, resume, remotePath, coldReview, conversations }) => {
     type Review = {
       reviewId: string;
       sessionId: string;
@@ -111,6 +112,7 @@ async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair
           if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal' };
           if (command === 'get_tray_status') return { available: false, error: null };
           if (command === 'list_workbench_sessions') return harness.sessionClosed ? [] : sessions.map((item) => ({ ...item }));
+          if (command === 'list_acp_sessions') return conversations;
           if (command === 'launch_cli') throw { code: 'unexpected_launch', message: 'the review link must never start a session' };
           if (command === 'replay_workbench_session') return btoa(String.fromCharCode(...new TextEncoder().encode(harness.replayText)));
           // feedback-v1 接收只产生预览：这里同步记录它没有启动会话、没有写终端、没有写 Git。
@@ -264,7 +266,7 @@ async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair
         },
       },
     });
-  }, { base: BASE, pairing: options.sessions ?? 'single', tool: options.tool ?? 'claude_code', replay: options.replay ?? 'ready', ended: options.ended === true, resume: options.resume ?? 'available', remotePath: options.remotePath ?? '/srv/alpha', coldReview: options.coldReview ?? null });
+  }, { base: BASE, pairing: options.sessions ?? 'single', tool: options.tool ?? 'claude_code', replay: options.replay ?? 'ready', ended: options.ended === true, resume: options.resume ?? 'available', remotePath: options.remotePath ?? '/srv/alpha', coldReview: options.coldReview ?? null, conversations: options.conversations ?? [] });
 }
 
 async function openWorkbench(page: Page) {
@@ -1051,6 +1053,33 @@ test('an ended session whose CLI cannot resume is never pointed at a missing res
   expect(state.feedbackSends).toEqual([]);
   expect(state.restoreCalls).toEqual([]);
   await expectNoSessionOrGitWrite(page);
+});
+
+test('review feedback returns to the original local ACP conversation and stays off the remote pane', async ({ page }) => {
+  await installDesktop(page, {
+    sessions: 'remote',
+    conversations: [snapshot({ id: 'other-local' }), snapshot({ id: 'local-review', directory: 'C:/work/alpha', timeline: [agentMessage('reply', '原本地 ACP 对话')] })],
+  });
+  await openWorkbench(page);
+  const host = page.locator('.sidebar-host').getByRole('button', { name: /运行位置/ });
+  await expect(host).toHaveAccessibleName('运行位置：Build box');
+  await page.evaluate(({ preview, url }) => {
+    const app = window as unknown as { __setFeedback: (value: unknown) => void; __emitDeepLink: (value: string) => void };
+    app.__setFeedback(preview);
+    app.__emitDeepLink(url);
+  }, { preview: feedbackPreview({ sessionId: 'local-review' }), url: FEEDBACK_LINK.replace('sessionId=s1', 'sessionId=local-review') });
+  const panel = page.getByRole('region', { name: 'Twiglane 审阅意见' });
+  await expect(host).toHaveAccessibleName('运行位置：本机');
+  await expect(page.getByText('原本地 ACP 对话', { exact: true })).toBeVisible();
+  await expect(panel).toContainText('src/lib/api.ts:13');
+
+  await host.click();
+  await page.getByRole('menuitemradio', { name: 'Build box' }).click();
+  await expect(host).toHaveAccessibleName('运行位置：Build box');
+  await expect(panel).toHaveCount(0);
+  await host.click();
+  await page.getByRole('menuitemradio', { name: '本机' }).click();
+  await expect(panel).toBeVisible();
 });
 
 test('a remote session only offers a copy with the reason, never a native send', async ({ page }) => {

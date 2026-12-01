@@ -3,11 +3,10 @@ import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 /**
  * How fast the agent is writing, in tokens per second.
  *
- * ACP reports the context window (`usage_update`) but not the tokens a turn generates,
- * so the rate is estimated here from what streams into the current turn: the main
- * agent's reply and thoughts and the tool inputs it writes (a file it is creating is
- * output too). Characters become tokens by a fixed rule — one per CJK character, one
- * per four other characters — so every figure is an estimate and is shown as one.
+ * The estimate uses the main agent's reply and thought text. Tool inputs can
+ * arrive as complete parameter objects, so their serialized size is excluded.
+ * Characters become tokens by a fixed rule: one per CJK character, one per four
+ * other characters.
  *
  * Only time spent writing counts. A pause longer than IDLE_GAP_MS (a tool running, an
  * approval waiting) is neither time nor tokens: the chunk that ends it is the first of a
@@ -32,12 +31,11 @@ export function estimateTokens(text: string): number {
   return cjk + (text.length - cjk) / 4;
 }
 
-type Counted = { length: number; tokens: number };
+type Counted = { text: string; tokens: number };
 
 /** The text of one item that the main agent generated, or null. */
 function generated(item: AcpTimelineItem): string | null {
   if (item.kind === 'message') return (item.role === 'agent' || item.role === 'thought') && !item.subagent ? item.text : null;
-  if (item.kind === 'tool') return item.subagent ? null : item.rawInput;
   return null;
 }
 
@@ -57,9 +55,9 @@ export function turnOutput(timeline: readonly AcpTimelineItem[], cache: Map<stri
     const key = `${item.kind}:${item.id}`;
     const known = cache.get(key);
     let counted: Counted;
-    if (known && known.length === text.length) counted = known;
-    else if (known && known.length < text.length) counted = { length: text.length, tokens: known.tokens + estimateTokens(text.slice(known.length)) };
-    else counted = { length: text.length, tokens: estimateTokens(text) };
+    if (known?.text === text) counted = known;
+    else if (known && text.startsWith(known.text)) counted = { text, tokens: known.tokens + estimateTokens(text.slice(known.text.length)) };
+    else counted = { text, tokens: estimateTokens(text) };
     cache.set(key, counted);
     tokens += counted.tokens;
   }
@@ -91,7 +89,7 @@ export function createRateTracker(): AcpRateTracker {
 
 /** Whether this state can be writing a turn's output. */
 function writing(state: AcpSessionSnapshot['state']): boolean {
-  return state === 'running' || state === 'stopping' || state === 'waiting_permission';
+  return state === 'running' || state === 'stopping';
 }
 
 /**
@@ -114,22 +112,26 @@ export function observeRate(tracker: AcpRateTracker, snapshot: Pick<AcpSessionSn
     tracker.window = [];
     tracker.activeTokens = 0;
     tracker.activeMs = 0;
-    if (!writing(snapshot.state)) return;
     // A turn that opens with output already in it (a chunk folded with its start) has no
     // measured time yet: that output is the baseline.
-    tracker.grewAt = now;
+    if (writing(snapshot.state) && output.tokens > 0) tracker.grewAt = now;
     return;
   }
   const delta = output.tokens - tracker.tokens;
   tracker.tokens = output.tokens;
-  if (!(delta > 0)) return;
   if (!writing(snapshot.state)) {
     tracker.grewAt = null;
+    tracker.window = [];
     return;
   }
+  if (!(delta > 0)) return;
   const since = tracker.grewAt == null ? Infinity : now - tracker.grewAt;
   tracker.grewAt = now;
-  if (since > IDLE_GAP_MS || since <= 0) return;
+  if (since > IDLE_GAP_MS) {
+    tracker.window = [];
+    return;
+  }
+  if (since <= 0) return;
   tracker.window.push({ at: now, tokens: delta, ms: since });
   tracker.activeTokens += delta;
   tracker.activeMs += since;

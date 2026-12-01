@@ -612,7 +612,6 @@ export default {
   acpRatePreviousAverage: 'The last turn averaged about {{rate}} tokens/s',
   acpRateTurnTokens: 'About {{tokens}} tokens written this turn',
   acpRatePreviousTokens: 'About {{tokens}} tokens written last turn',
-  acpRateEstimate: 'Estimated from the streamed text, leaving out time spent running tools or waiting; the agent does not report its token counts',
   acpDiagnosticsTitle: 'Diagnostics of {{tool}}',
   acpDiagnosticsAgent: 'Agent: {{agent}}',
   acpDiagnosticsAgentUnknown: 'The agent reported no name or version',

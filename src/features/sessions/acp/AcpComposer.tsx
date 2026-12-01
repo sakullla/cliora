@@ -282,12 +282,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The draft's `@` references, shown as removable chips under the input. */
   const references = useMemo(() => draftReferences(draft), [draft]);
 
-  // Keep the keyboard-selected option visible as the reader moves through long lists.
+  // Reveal the active option when the list opens or its results change.
   useEffect(() => {
     if (!menuOpen || !menuItems) return;
     const option = menuListRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
     option?.scrollIntoView({ block: 'nearest' });
-  }, [menuOpen, menuItems, activeIndex, slashKey, mentionKey, fileState.query]);
+  }, [menuOpen, menuItems, slashKey, mentionKey, fileState.query]);
 
   // Look up files for the `@` being typed; a stale answer never replaces a newer one.
   const mentionText = mentionOpen ? mention!.query : null;
@@ -748,7 +748,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         if (!menuItems) return;
         event.preventDefault();
         const step = event.key === 'ArrowDown' ? 1 : -1;
-        setMenuIndex((activeIndex + step + menuItems) % menuItems);
+        const next = (activeIndex + step + menuItems) % menuItems;
+        setMenuIndex(next);
+        menuListRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]?.scrollIntoView({ block: 'nearest' });
         return;
       }
       if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {

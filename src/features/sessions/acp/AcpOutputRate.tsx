@@ -15,7 +15,7 @@ function formatRate(rate: number): string {
 /**
  * The agent's writing speed beside the context meter: "≈48 tok/s" while output streams,
  * then, quieter, the turn's average until the next turn writes. Hovering or focusing it
- * says what it measures and that it is an estimate (see acpRate.ts). Nothing is shown
+ * shows the turn's measured average and estimated text count. Nothing is shown
  * until something was measured.
  */
 export function AcpOutputRate({ snapshot }: { snapshot: Pick<AcpSessionSnapshot, 'id' | 'seq' | 'state' | 'timeline'> }) {
@@ -42,7 +42,6 @@ export function AcpOutputRate({ snapshot }: { snapshot: Pick<AcpSessionSnapshot,
     live ? t('sessions.acpRateLive', { rate: formatRate(rate.live!) }) : '',
     rate.average != null ? t(rate.current ? 'sessions.acpRateTurnAverage' : 'sessions.acpRatePreviousAverage', { rate: formatRate(rate.average) }) : '',
     t(rate.current ? 'sessions.acpRateTurnTokens' : 'sessions.acpRatePreviousTokens', { tokens }),
-    t('sessions.acpRateEstimate'),
   ].filter(Boolean);
   const detail = lines.join(' · ');
   return <span

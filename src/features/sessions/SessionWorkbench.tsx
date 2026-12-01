@@ -4642,7 +4642,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           // 反馈面板归属：属于本窗口列表里的会话时只在选中它时出现；属于别的主机（远程会话）
           // 或已经离开工作台的会话时保留只读副本，否则一次切换就把意见正文弄丢了。
           const feedbackPanelTarget = feedback ? sessions.find(item => item.id === feedback.sessionId) ?? conversationRows.find(item => item.id === feedback.sessionId) ?? null : null;
-          const feedbackPanelHere = !!feedback && (current?.id === feedback.sessionId || !scopedSessions.some((item) => item.id === feedback.sessionId));
+          const feedbackPanelHere = !!feedback && (current?.id === feedback.sessionId
+            || (activeTargetId === 'local' && !scopedSessions.some((item) => item.id === feedback.sessionId)));
           return <div className={styles.window} hidden={!current && !feedbackPanelHere} data-split={split ? 'true' : undefined} data-tone={tone}>
             {current && <header className={styles.stageBar} data-window-titlebar={windowChrome ?? undefined} data-tauri-drag-region={windowChrome ? 'deep' : undefined} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop

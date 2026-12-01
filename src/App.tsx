@@ -818,11 +818,16 @@ export default function App() {
   // `host` lets an inbound link name the host the session actually lives on: the focus it sets
   // survives a refused switch, so the batch is still found on the next visit.
   function openWorkbenchSession(sessionId: string, host?: string) {
-    setWorkbenchFailure(null);
-    setWorkbenchFocus(sessionId);
-    setWorkbenchToken((value) => value + 1);
-    if (host) void transitionRef.current('sessions', host);
-    else void go('sessions');
+    const focus = () => {
+      setWorkbenchFailure(null);
+      setWorkbenchFocus(sessionId);
+      setWorkbenchToken((value) => value + 1);
+    };
+    if (host) void transitionRef.current('sessions', host).then(focus);
+    else {
+      focus();
+      void go('sessions');
+    }
   }
 
   function openWorkbenchFailure(failure: WorkbenchFailure) {

@@ -220,7 +220,7 @@ test('the output speed shows beside the context meter while the agent writes, se
   const shown = await figure();
   expect(shown).toBeGreaterThan(40);
   expect(shown).toBeLessThan(250);
-  await expect(rate).toHaveAttribute('aria-label', /当前输出约 [\d.]+ token\/秒.*本轮平均约.*估算/);
+  await expect(rate).toHaveAttribute('aria-label', /当前输出约 [\d.]+ token\/秒.*本轮平均约.*本轮已输出约/);
 
   // With no new output the live figure becomes the turn's average, still in place.
   await expect(rate).toHaveAttribute('data-acp-rate', 'average', { timeout: 5000 });

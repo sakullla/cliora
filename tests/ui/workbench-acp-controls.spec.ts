@@ -249,6 +249,27 @@ test('a list with no room below opens upward at the window edge, inside the wind
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
 });
 
+test('hovering a clipped setting leaves the list scroll position alone', async ({ page }) => {
+  const { picker } = await openModelList(page, 'light');
+  const list = picker.getByRole('listbox');
+  const scroll = await list.evaluate((node) => {
+    node.scrollTop = node.scrollHeight - node.clientHeight - 20;
+    return node.scrollTop;
+  });
+  const last = list.getByRole('option', { name: /Llama 4/ });
+  const row = (await last.boundingBox())!;
+  const bounds = (await list.boundingBox())!;
+  expect(row.y).toBeLessThan(bounds.y + bounds.height);
+  expect(row.y + row.height).toBeGreaterThan(bounds.y + bounds.height);
+  await page.mouse.move(row.x + 20, (row.y + bounds.y + bounds.height) / 2);
+  await expect(last).toHaveAttribute('data-active', 'true');
+  expect(await list.evaluate((node) => node.scrollTop)).toBe(scroll);
+
+  await page.keyboard.press('ArrowDown');
+  await expect(list.getByRole('option').first()).toHaveAttribute('data-active', 'true');
+  expect(await list.evaluate((node) => node.scrollTop)).toBeLessThan(scroll);
+});
+
 test('a three-option list with no filter is driven from the keyboard: focus enters it, arrows, Home and End move, a letter jumps, Enter chooses and Escape gives the button back', async ({ page }) => {
   const panel = await openShortList(page, { width: 1360, height: 820 });
   const trigger = panel.getByRole('button', { name: '模型', exact: true });

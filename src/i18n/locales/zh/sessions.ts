@@ -612,7 +612,6 @@ export default {
   acpRatePreviousAverage: '上一轮平均约 {{rate}} token/秒',
   acpRateTurnTokens: '本轮已输出约 {{tokens}} token',
   acpRatePreviousTokens: '上一轮输出约 {{tokens}} token',
-  acpRateEstimate: '按流式输出的文字估算，不计工具运行和等待的时间；agent 未报告实际 token 数',
   acpDiagnosticsTitle: '{{tool}} 的诊断信息',
   acpDiagnosticsAgent: 'Agent：{{agent}}',
   acpDiagnosticsAgentUnknown: 'Agent 没有报告名称与版本',
