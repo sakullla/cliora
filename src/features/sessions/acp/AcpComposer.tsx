@@ -195,6 +195,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const { t } = useTranslation();
   const listId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const toolIconsRef = useRef<HTMLDivElement | null>(null);
+  const rightMetaRef = useRef<HTMLSpanElement | null>(null);
+  const primaryRef = useRef<HTMLSpanElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const menuListRef = useRef<HTMLDivElement | null>(null);
@@ -243,10 +246,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const awaitingRef = useRef<{ text: string; items: ComposerAttachment[]; before: Set<string> } | null>(null);
   /** Synchronously reserved image slots while FileReader / decode validation runs (prevents concurrent paste races, R9). */
   const inFlightImagesRef = useRef(0);
+  const [inFlightImages, setInFlightImages] = useState(0);
   /** Monotonic 1-based sequence counter for numbered image attachments in the current draft (R9). */
   const imageSeqRef = useRef(0);
   const [compact, setCompact] = useState(false);
   const [composerWidth, setComposerWidth] = useState<number | null>(null);
+  const [rowMetrics, setRowMetrics] = useState<{ tools: number; rightCore: number }>({ tools: 0, rightCore: 0 });
   const sessionId = snapshot.id;
   const queue = useAcpQueue(sessionId);
   /** A send of this session waits for the host. Kept with the queue, not in this view,
@@ -281,13 +286,22 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     if (!node || typeof ResizeObserver === 'undefined') return;
     const measure = () => {
       if (node.clientWidth > 0) {
-        setComposerWidth(node.clientWidth);
-        setCompact(node.clientWidth < COMPACT_WIDTH || window.innerWidth <= COMPACT_WINDOW);
+        const width = Math.round(node.clientWidth);
+        const tools = Math.round(toolIconsRef.current?.offsetWidth ?? 0);
+        const meta = Math.round(rightMetaRef.current?.offsetWidth ?? 0);
+        const primary = Math.round(primaryRef.current?.offsetWidth ?? 0);
+        const rightCore = meta + primary + (meta > 0 && primary > 0 ? 6 : 0);
+        setComposerWidth((prev) => (prev === width ? prev : width));
+        setRowMetrics((prev) => (prev.tools === tools && prev.rightCore === rightCore ? prev : { tools, rightCore }));
+        setCompact(width < COMPACT_WIDTH || window.innerWidth <= COMPACT_WINDOW);
       }
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
+    if (toolIconsRef.current) observer.observe(toolIconsRef.current);
+    if (rightMetaRef.current) observer.observe(rightMetaRef.current);
+    if (primaryRef.current) observer.observe(primaryRef.current);
     return () => observer.disconnect();
   }, []);
 
@@ -295,13 +309,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   // A reason clears once it no longer holds.
   const starting = snapshot.state === 'starting';
+  const imagesBusy = reading.length > 0 || inFlightImages > 0;
   useEffect(() => {
     setBlocked((current) => {
       if (current === 'starting') return turnBusy && live ? current : null;
-      if (current === 'reading') return reading.length ? current : null;
+      if (current === 'reading') return imagesBusy ? current : null;
       return current;
     });
-  }, [turnBusy, live, reading.length]);
+  }, [turnBusy, live, imagesBusy]);
 
   const slash = commands.length ? slashQuery(draft, caret) : null;
   const slashMatches = useMemo(() => (slash == null ? [] : matchCommands(commands, slash)), [commands, slash]);
@@ -415,6 +430,16 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     resetImageSeqIfEmpty(remaining);
   }
 
+  function adjustInFlightImages(delta: number) {
+    const next = Math.max(0, inFlightImagesRef.current + delta);
+    inFlightImagesRef.current = next;
+    setInFlightImages(next);
+  }
+
+  function imagesBusyNow(): boolean {
+    return readingRef.current.length > 0 || inFlightImagesRef.current > 0;
+  }
+
   async function addFiles(files: File[]) {
     if (!files.length) return;
     const reasons: string[] = [];
@@ -431,7 +456,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (file.size <= 0) { reasons.push(t('sessions.acpImageEmpty', { name: rawName })); continue; }
       if (file.size > ACP_IMAGE_BYTES) { reasons.push(t('sessions.acpImageTooLarge', { name: rawName })); continue; }
       if (imageCount() >= ACP_IMAGE_LIMIT) { tooMany = true; continue; }
-      inFlightImagesRef.current += 1;
+      adjustInFlightImages(1);
       reserved.push({ file, rawName, index: allocateImageIndex() });
     }
     if (tooMany) reasons.push(t('sessions.acpImageTooMany', { count: ACP_IMAGE_LIMIT }));
@@ -440,6 +465,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const added: ComposerAttachment[] = [];
     const insertedIndices: number[] = [];
     for (const entry of reserved) {
+      let accepted = false;
       try {
         const dataBase64 = await readBase64(entry.file);
         if (!dataBase64.trim()) {
@@ -462,16 +488,20 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           index: entry.index,
         });
         insertedIndices.push(entry.index);
+        accepted = true;
       } catch {
         reasons.push(t('sessions.acpImageReadFailed', { name: entry.rawName }));
       } finally {
-        inFlightImagesRef.current = Math.max(0, inFlightImagesRef.current - 1);
+        // Release slot immediately only on rejection/error; accepted slots stay reserved
+        // until atomically committed to `attachmentsRef.current` below.
+        if (!accepted) adjustInFlightImages(-1);
       }
     }
 
     if (added.length) {
       const next = [...attachmentsRef.current, ...added];
       attachmentsRef.current = next;
+      adjustInFlightImages(-added.length);
       setAttachments(next);
       insertImageRefs(insertedIndices);
     } else {
@@ -691,9 +721,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Send, then clear only what was sent: text typed meanwhile stays. */
   async function send(text: string, fromDraft: boolean) {
     const items = attachmentsRef.current;
-    if (!text && !items.length && !readingRef.current.length) return;
-    // A picture still being read would silently miss the prompt.
-    if (readingRef.current.length) {
+    if (!text && !items.length && !imagesBusyNow()) return;
+    // A picture still being read or decoded would silently miss the prompt.
+    if (imagesBusyNow()) {
       if (fromDraft) return;
       throw new Error(t('sessions.acpImageReadingBusy'));
     }
@@ -726,7 +756,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Queues a prompt with the tray's attachments while a turn runs; sent now, it goes
    *  first and the running turn is stopped. The input and tray are cleared. */
   function enqueue(text: string, fromDraft: boolean, immediate: boolean) {
-    if (readingRef.current.length) {
+    if (imagesBusyNow()) {
       if (fromDraft) { setBlocked('reading'); return; }
       throw new Error(t('sessions.acpImageReadingBusy'));
     }
@@ -869,7 +899,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
    *  stops the running turn and sends this prompt next. */
   function submit(now = false) {
     if (!canSend) return;
-    if (readingRef.current.length) {
+    if (imagesBusyNow()) {
       setBlocked('reading');
       return;
     }
@@ -1006,9 +1036,22 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     lead: t('sessions.acpPlaceholderLead'), separator: t('sessions.acpPlaceholderSeparator'),
   });
   const hasDraft = !!draft.trim() || attachments.length > 0;
-  const sendable = canSend && !turnBusy && !sending && !reading.length && hasDraft;
+  const sendable = canSend && !turnBusy && !sending && !imagesBusy && hasDraft;
   const stopDisabled = busy || snapshot.state === 'stopping';
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
+  const declaredSettingCount = (snapshot.config?.options?.length ?? 0) > 0
+    ? snapshot.config.options.filter((option) => option.type === 'boolean' || option.options.length > 0).length
+    : Number((snapshot.config?.modes?.availableModes.length ?? 0) > 0)
+      + Number((snapshot.config?.models?.availableModels.length ?? 0) > 0);
+  const availableForSettings = composerWidth != null
+    ? Math.max(0, composerWidth - rowMetrics.tools - rowMetrics.rightCore - 40)
+    : null;
+  const settingsReserve = declaredSettingCount === 0
+    ? 0
+    : Math.min(declaredSettingCount, 3) * 128 + (declaredSettingCount > 3 ? 96 : 0);
+  const showKeyHint = !compact && live && hasDraft
+    && availableForSettings != null
+    && (availableForSettings - settingsReserve) >= 210;
   const activeId = menuItems ? `${listId}-option-${activeIndex}` : undefined;
   // References the draft holds that are not already a tray attachment: they read as
   // removable chips under the input, and removing one deletes its text. While the `@`
@@ -1180,73 +1223,76 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       <div className={styles.actions} data-acp-actions="">
         <div className={styles.actionsRow}>
           <div className={styles.tools}>
-            <PromptPicker
-              ref={promptPickerRef}
-              compact
-              active={active && !hidden}
-              context={promptContext}
-              sourceKey={snapshot.id}
-              workspaces={workspaces}
-              disabled={!live}
-              triggerClassName={styles.toolButton}
-              triggerLabelClassName={styles.toolLabel}
-              onPick={(prompt) => insertPromptBody(prompt.body)}
-            />
-            {commands.length > 0 && <button
-              type="button"
-              className={styles.toolButton}
-              data-acp-attach-command=""
-              disabled={!live}
-              aria-label={t('sessions.acpAttachCommand')}
-              title={t('sessions.acpAttachCommandHint')}
-              onClick={() => triggerPrefix('/')}
-            >
-              <Icon name="command" size={13} />
-              <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
-            </button>}
-            {localFiles && <button
-              type="button"
-              className={styles.toolButton}
-              data-acp-attach-file=""
-              disabled={!live}
-              aria-label={t('sessions.acpAttachFile')}
-              title={t('sessions.acpAttachFileHint')}
-              onClick={() => triggerPrefix('@')}
-            >
-              <Icon name="file" size={13} />
-              <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachFile')}</span>
-            </button>}
-            {imageAllowed && <>
-              <input
-                ref={imageInputRef}
-                type="file"
-                accept={ACP_IMAGE_TYPES.join(',')}
-                multiple
-                hidden
-                onChange={(event) => {
-                  const files = Array.from(event.currentTarget.files ?? []);
-                  event.currentTarget.value = '';
-                  if (files.length) void addFiles(files);
-                  inputRef.current?.focus();
-                }}
+            <div ref={toolIconsRef} className={styles.toolIcons}>
+              <PromptPicker
+                ref={promptPickerRef}
+                compact
+                active={active && !hidden}
+                context={promptContext}
+                sourceKey={snapshot.id}
+                workspaces={workspaces}
+                disabled={!live}
+                triggerClassName={styles.toolButton}
+                triggerLabelClassName={styles.toolLabel}
+                onPick={(prompt) => insertPromptBody(prompt.body)}
               />
-              <button
+              {commands.length > 0 && <button
                 type="button"
                 className={styles.toolButton}
-                data-acp-attach-image=""
+                data-acp-attach-command=""
                 disabled={!live}
-                aria-label={t('sessions.acpAttachImage')}
-                title={t('sessions.acpAttachImageHint')}
-                onClick={() => imageInputRef.current?.click()}
+                aria-label={t('sessions.acpAttachCommand')}
+                title={t('sessions.acpAttachCommandHint')}
+                onClick={() => triggerPrefix('/')}
               >
-                <Icon name="upload" size={13} />
-                <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachImage')}</span>
-              </button>
-            </>}
+                <Icon name="command" size={13} />
+                <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
+              </button>}
+              {localFiles && <button
+                type="button"
+                className={styles.toolButton}
+                data-acp-attach-file=""
+                disabled={!live}
+                aria-label={t('sessions.acpAttachFile')}
+                title={t('sessions.acpAttachFileHint')}
+                onClick={() => triggerPrefix('@')}
+              >
+                <Icon name="file" size={13} />
+                <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachFile')}</span>
+              </button>}
+              {imageAllowed && <>
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept={ACP_IMAGE_TYPES.join(',')}
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    const files = Array.from(event.currentTarget.files ?? []);
+                    event.currentTarget.value = '';
+                    if (files.length) void addFiles(files);
+                    inputRef.current?.focus();
+                  }}
+                />
+                <button
+                  type="button"
+                  className={styles.toolButton}
+                  data-acp-attach-image=""
+                  disabled={!live}
+                  aria-label={t('sessions.acpAttachImage')}
+                  title={t('sessions.acpAttachImageHint')}
+                  onClick={() => imageInputRef.current?.click()}
+                >
+                  <Icon name="upload" size={13} />
+                  <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachImage')}</span>
+                </button>
+              </>}
+            </div>
             <AcpSettings
               config={snapshot.config}
               compact={compact}
               containerWidth={composerWidth}
+              availableWidth={availableForSettings}
               disabled={!live || snapshot.state === 'starting'}
               onSetMode={onSetMode}
               onSetConfig={onSetConfig}
@@ -1254,21 +1300,23 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             />
           </div>
           <div className={styles.actionsRight}>
-            <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} />
-            <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
-            {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
-            {/* Said once, beside the button, while there is something to send or queue. */}
-            {!compact && live && hasDraft && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">
+            <span ref={rightMetaRef} className={styles.actionsMeta}>
+              <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} />
+              <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
+              {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
+            </span>
+            {/* Said once, beside the button, while there is ample room on the action row. */}
+            {showKeyHint && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">
               <kbd>Enter</kbd> {t('sessions.acpKeySend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}
             </span>}
-            {!compact && live && hasDraft && canSend && phase.action === 'stop' && <span className={styles.keyHint} data-acp-key-hint="queue" aria-hidden="true">
+            {showKeyHint && canSend && phase.action === 'stop' && <span className={styles.keyHint} data-acp-key-hint="queue" aria-hidden="true">
               <kbd>Enter</kbd> {t('sessions.acpKeyQueue')} · <kbd>{modLabel}</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeySendNow')}
             </span>}
             {/* The main control reads the one phase every surface words the same way (R21):
                 Send when the session takes a prompt, Stop (or Queue, with Stop beside it)
                 while it runs. Stop and Send are the same size and the same target, so
                 neither has to be recognized by a small icon (R20). */}
-            <span className={styles.primary} data-acp-primary="" data-phase={phase.phase}>
+            <span ref={primaryRef} className={styles.primary} data-acp-primary="" data-phase={phase.phase}>
               {phase.action === 'stop'
                 ? hasDraft && canSend
                   ? <>

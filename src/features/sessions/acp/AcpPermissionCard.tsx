@@ -27,7 +27,7 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
   /** Compact docked layout inside AcpAskUserDock (omits redundant outer header). */
   docked?: boolean;
   itemId?: string;
-  onAnswer: (requestId: string, optionId: string | null) => void;
+  onAnswer: (requestId: string, optionId: string | null) => void | Promise<void>;
 }) {
   const { t } = useTranslation();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -55,6 +55,10 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
   }
 
   if (request.userQuestion) {
+    const cleanTitle = title.trim();
+    const cleanSubject = request.subject?.trim() ?? '';
+    const distinctTitleAndSubject = docked && !!cleanTitle && !!cleanSubject && cleanTitle.toLowerCase() !== cleanSubject.toLowerCase();
+    const fallbackPrompt = docked && !cleanSubject && !!cleanTitle ? cleanTitle : '';
     return <section
       className={docked ? styles.askDockedForm : cardStyles.card}
       role="group"
@@ -67,7 +71,9 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
       {!docked && <div className={cardStyles.cardHead}>
         <strong className={cardStyles.cardTitle}><Icon name="user" size={13} />{t('sessions.taskNeedsAnswer')}</strong>
       </div>}
-      {request.subject && <p className={styles.askPromptMessage} data-permission-subject="">{visibleControls(request.subject)}</p>}
+      {distinctTitleAndSubject && <p className={styles.askPromptTitle} data-permission-title="">{visibleControls(cleanTitle)}</p>}
+      {cleanSubject && <p className={styles.askPromptMessage} data-permission-subject="">{visibleControls(cleanSubject)}</p>}
+      {fallbackPrompt && <p className={styles.askPromptMessage} data-permission-prompt="">{visibleControls(fallbackPrompt)}</p>}
       {request.description && <p className={styles.fieldHint} data-permission-description="">{visibleControls(request.description)}</p>}
       <div className={styles.choiceList} data-choice-mode="question">
         {request.options.map((option, index) => <button

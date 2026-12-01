@@ -16,7 +16,7 @@ export type AcpAskUserDockProps = {
   toolName: string;
   /** Currently in-flight requestId for tool-based userQuestion permissions. */
   busyKey?: string;
-  onAnswerPermission: (requestId: string, optionId: string | null) => void;
+  onAnswerPermission: (requestId: string, optionId: string | null) => void | Promise<void>;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
@@ -240,7 +240,16 @@ export function AcpAskUserDock({
   function handleAnswerPermission(requestId: string, optionId: string | null) {
     submittedRef.current.add(requestId);
     setExpiredNotice('');
-    onAnswerPermission(requestId, optionId);
+    try {
+      const result = onAnswerPermission(requestId, optionId);
+      if (result && typeof (result as Promise<void>).catch === 'function') {
+        void (result as Promise<void>).catch(() => {
+          submittedRef.current.delete(requestId);
+        });
+      }
+    } catch {
+      submittedRef.current.delete(requestId);
+    }
   }
 
   if (minimized) {

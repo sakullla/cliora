@@ -3,14 +3,37 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionConfig } from '../../../types/acp';
 import {
-  acpSettings, inlineSettingBudget, listboxPlacement, partitionAcpSettings, selectableRows, settingInlineLabel,
-  settingLabel, settingRows, settingTriggerLabel, typeaheadRow,
+  acpSettings, inlineSettingBudget, isPrimarySettingCategory, listboxPlacement, partitionAcpSettings, selectableRows,
+  settingInlineLabel, settingLabel, settingRows, settingTriggerLabel, typeaheadRow,
   type AcpSetting, type SettingRow,
 } from './composerModel';
 import styles from './acpComposer.module.css';
 
 function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
+}
+
+/** Minimum comfortable inline pill width so labels never squash into `✦ H...` or `Bypass permiss...`. */
+const INLINE_PILL_WIDTH = 128;
+/** Reserved width for the "More settings" trigger + gap when settings overflow. */
+const MORE_BUTTON_WIDTH = 96;
+
+function fittedInlineBudget(
+  settings: readonly AcpSetting[],
+  baseBudget: number,
+  availableWidth: number | null | undefined,
+): number {
+  if (baseBudget <= 0 || availableWidth == null || !Number.isFinite(availableWidth)) return baseBudget;
+  const primaryCount = settings.filter((setting) => isPrimarySettingCategory(setting.category)).length;
+  const secondaryCount = settings.length - primaryCount;
+  const noOverflow = primaryCount > 0
+    ? (secondaryCount === 0 && primaryCount <= baseBudget)
+    : (secondaryCount <= Math.min(baseBudget, 2));
+  if (noOverflow && availableWidth >= settings.length * INLINE_PILL_WIDTH) {
+    return baseBudget;
+  }
+  const byRoom = Math.floor(Math.max(0, availableWidth - MORE_BUTTON_WIDTH) / INLINE_PILL_WIDTH);
+  return Math.min(baseBudget, byRoom);
 }
 
 /** From this many options on, the open list carries a filter field. */
@@ -34,11 +57,13 @@ type OpenState = { key: string; filter: string; active: number; anchor: AnchorRe
  *   the setting name inline so no ambiguous unlabeled `Off v` pills appear.
  * - Narrow panes fold all selectors into the compact summary menu trigger.
  */
-export function AcpSettings({ config, compact, containerWidth, disabled, onSetMode, onSetConfig, onError }: {
+export function AcpSettings({ config, compact, containerWidth, availableWidth, disabled, onSetMode, onSetConfig, onError }: {
   config: AcpSessionConfig;
   compact: boolean;
   /** Live composer width used to adapt the inline selector budget. */
   containerWidth?: number | null;
+  /** Measured width remaining for selectors after tool buttons and right-side controls (R8). */
+  availableWidth?: number | null;
   disabled: boolean;
   onSetMode: (modeId: string) => Promise<void>;
   onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
@@ -62,7 +87,7 @@ export function AcpSettings({ config, compact, containerWidth, disabled, onSetMo
   const triggers = useRef(new Map<string, HTMLButtonElement | null>());
 
   const valueOf = (setting: AcpSetting) => (Object.hasOwn(shown, setting.key) ? shown[setting.key] : setting.value);
-  const budget = inlineSettingBudget(containerWidth, compact);
+  const budget = fittedInlineBudget(settings, inlineSettingBudget(containerWidth, compact), availableWidth);
   const { inline, overflow, overflowActiveCount } = partitionAcpSettings(settings, budget, valueOf);
   const menuOnly = compact || inline.length === 0;
   const hasPopover = menuOnly || overflow.length > 0;
