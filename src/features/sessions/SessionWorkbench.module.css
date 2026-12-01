@@ -1728,8 +1728,47 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .hostSwitcher select { max-width: 180px; min-height: 28px; padding: var(--space-0_5) var(--space-6) var(--space-0_5) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text); font: inherit; }
 
 /* Menus, dialog and feedback ---------------------------------------- */
-.contextMenu { min-width: 236px; max-width: 340px; }
-.menuEllipsis { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contextMenu {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 212px;
+  max-width: min(280px, calc(100vw - var(--space-4)));
+  overflow: hidden;
+  padding: var(--space-1);
+  gap: 1px;
+}
+.contextMenu button {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  min-height: 30px;
+  padding: 0 var(--space-2_5);
+  overflow: hidden;
+}
+.contextMenu button > svg { flex: none; }
+.contextMenu button > span:not(.menuCheck):not(.menuCount) {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.contextMenu button > kbd {
+  flex: none;
+  min-width: 0;
+  margin-left: auto;
+  padding: 0 0 0 var(--space-3);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-3);
+  font-family: var(--font-sans);
+  font-size: var(--fs-micro);
+  line-height: 1;
+  white-space: nowrap;
+}
+.menuEllipsis { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menuCheck { display: inline-flex; flex: none; margin-left: auto; color: var(--accent); }
 .menuDivider { display: block; height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--line); }
 .menuCount { margin-left: auto; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-3); font-size: 10px; font-variant-numeric: tabular-nums; line-height: 16px; }

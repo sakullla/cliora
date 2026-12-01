@@ -264,11 +264,19 @@ const RAIL_ARRANGE_KEY = 'cliora:workbench-rail-arrange';
 const RAIL_ORDER_LIMIT = 200;
 
 /** Carry ranks across a restore: each restored session takes its old id's place. A new id
- *  that was already ranked (listed before the report arrived) gives up that later slot. */
+ *  that was already ranked (listed before the report arrived) gives up that later slot only
+ *  when its old id is still present to replace it, so repeated remaps stay idempotent. */
 export function remapArrangement(current: RailArrangement, restored: Record<string, string>): RailArrangement {
-  const fresh = new Set(Object.values(restored));
   const remap = (ids: string[]) => {
-    const mapped = ids.map((id) => restored[id] ?? (fresh.has(id) ? null : id)).filter((id): id is string => id !== null);
+    const present = new Set(ids);
+    const superseded = new Set(
+      Object.entries(restored)
+        .filter(([oldId, newId]) => oldId !== newId && present.has(oldId))
+        .map(([, newId]) => newId),
+    );
+    const mapped = ids
+      .map((id) => restored[id] ?? (superseded.has(id) ? null : id))
+      .filter((id): id is string => id !== null);
     return mapped.filter((id, index) => mapped.indexOf(id) === index);
   };
   return { ...current, pinned: remap(current.pinned), order: remap(current.order), collapsed: remap(current.collapsed), reviewMarks: remap(current.reviewMarks) };
@@ -394,6 +402,15 @@ const WORKTREE_FILTER_MIN = 8;
 const WORKTREE_MENU_LIMIT = 30;
 const LEDGER_FILTER_MIN = 6;
 const LEDGER_PAGE = 60;
+const FIND_SELECTION_PREVIEW_MAX = 16;
+
+function findSelectionPreview(text: string): string {
+  const clean = text.replace(/\s+/g, ' ').trim();
+  const chars = Array.from(clean);
+  return chars.length > FIND_SELECTION_PREVIEW_MAX
+    ? `${chars.slice(0, FIND_SELECTION_PREVIEW_MAX).join('')}…`
+    : clean;
+}
 
 /** Every whitespace-separated term must appear in one of the fields (case-insensitive). */
 function matchesQuery(query: string, ...fields: Array<string | null | undefined>): boolean {
@@ -960,13 +977,23 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** Forget one saved record and its row: the exit every row has, whatever its stage. */
   function forgetRestoreRow(savedId: string) {
     void native.forgetWorkbenchRestore(savedId)
-      .then(() => dropRestoreRow(savedId))
+      .then(() => {
+        dropRestoreRow(savedId);
+        setArrangement((current) => (current.collapsed.includes(savedId) || current.reviewMarks.includes(savedId))
+          ? { ...current, collapsed: current.collapsed.filter((item) => item !== savedId), reviewMarks: current.reviewMarks.filter((item) => item !== savedId) }
+          : current);
+      })
       .catch((value) => setActionError(String(value?.message ?? value)));
   }
   /** Forgets every failed row at once; rows still waiting keep their own exit. */
   function forgetFailedRestoreRows() {
     const failed = restoreRowsRef.current.filter((row) => row.stage === 'failed' && !restoringIds.has(row.saved.id));
-    void Promise.allSettled(failed.map((row) => native.forgetWorkbenchRestore(row.saved.id).then(() => dropRestoreRow(row.saved.id))))
+    void Promise.allSettled(failed.map((row) => native.forgetWorkbenchRestore(row.saved.id).then(() => {
+      dropRestoreRow(row.saved.id);
+      setArrangement((current) => (current.collapsed.includes(row.saved.id) || current.reviewMarks.includes(row.saved.id))
+        ? { ...current, collapsed: current.collapsed.filter((item) => item !== row.saved.id), reviewMarks: current.reviewMarks.filter((item) => item !== row.saved.id) }
+        : current);
+    })))
       .then((results) => {
         const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
         if (rejected) setActionError(String(rejected.reason?.message ?? rejected.reason));
@@ -984,7 +1011,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function applyRestoredSession(savedId: string, snapshot: WorkbenchSession) {
     if (retiredSessionIds.current.has(snapshot.id)) return;
     remapLocalSelection({ [savedId]: snapshot.id });
-    if (savedId !== snapshot.id) { forgetSession(savedId); rebindFeedback({ [savedId]: snapshot.id }); }
+    setArrangement((current) => remapArrangement(current, { [savedId]: snapshot.id }));
+    if (savedId !== snapshot.id) { forgetSession(savedId, { preserveArrangement: true }); rebindFeedback({ [savedId]: snapshot.id }); }
     if (!firstSeenAt.current.has(snapshot.id)) firstSeenAt.current.set(snapshot.id, snapshot.startedAt ?? Date.now());
     pendingRestored.current.set(snapshot.id, snapshot);
     setSessions((current) => {
@@ -995,7 +1023,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return copy;
     });
     dropRestoreRow(savedId);
-    setArrangement((current) => remapArrangement(current, { [savedId]: snapshot.id }));
     liveSessionIds.current.add(snapshot.id);
     setSelectedId((current) => current === savedId ? snapshot.id : current);
     // The workbench already shows a real session: a restore fills a gap, it never takes the
@@ -1015,14 +1042,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     if (!Object.keys(report.restored).length) return;
     remapLocalSelection(report.restored);
+    setArrangement((current) => remapArrangement(current, report.restored));
     // 恢复后的会话是新 id：这批意见跟着新会话继续显示，是否再发仍要用户确认。
     rebindFeedback(report.restored);
     // Reports also replace old tabs when the progress event was not delivered.
     const replaced = new Set(Object.keys(report.restored).filter((id) => id !== report.restored[id]));
-    for (const id of replaced) forgetSession(id);
+    for (const id of replaced) forgetSession(id, { preserveArrangement: true });
     setSessions((current) => current.filter((item) => !replaced.has(item.id)));
     writeRestoreRows(restoreRowsRef.current.filter((row) => !report.restored[row.saved.id]));
-    setArrangement((current) => remapArrangement(current, report.restored));
     // The per-record events already delivered their snapshots. Only a record whose event never
     // arrived (an older bridge) needs one list read as a completeness correction.
     const missing = Object.keys(report.restored).filter((oldId) => !allSessionsRef.current.some((item) => item.id === report.restored[oldId]));
@@ -1208,8 +1235,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (payload.session && typeof payload.session.id === 'string') applyRestoredSession(payload.savedSessionId, payload.session);
         // A restored conversation is not a PTY session: it publishes its own snapshot.
         else if (payload.acpSession && typeof payload.acpSession.id === 'string') {
+          const restoredAcpId = payload.acpSession.id;
           registerConversation(payload.acpSession);
-          remapLocalSelection({ [payload.savedSessionId]: payload.acpSession.id });
+          remapLocalSelection({ [payload.savedSessionId]: restoredAcpId });
+          setArrangement((current) => remapArrangement(current, { [payload.savedSessionId]: restoredAcpId }));
+          if (payload.savedSessionId !== restoredAcpId) {
+            forgetSession(payload.savedSessionId, { preserveArrangement: true });
+            rebindFeedback({ [payload.savedSessionId]: restoredAcpId });
+          }
           dropRestoreRow(payload.savedSessionId);
         }
         else dropRestoreRow(payload.savedSessionId);
@@ -2334,7 +2367,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }));
   }
 
-  function forgetSession(id: string) {
+  function forgetSession(id: string, options?: { preserveArrangement?: boolean }) {
     const retired = retiredSessionIds.current;
     retired.delete(id);
     retired.add(id);
@@ -2352,9 +2385,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAttentionIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
     setSemanticsById((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     setCommandById((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
-    setArrangement((current) => (current.collapsed.includes(id) || current.reviewMarks.includes(id))
-      ? { ...current, collapsed: current.collapsed.filter((item) => item !== id), reviewMarks: current.reviewMarks.filter((item) => item !== id) }
-      : current);
+    if (!options?.preserveArrangement) {
+      setArrangement((current) => (current.collapsed.includes(id) || current.reviewMarks.includes(id))
+        ? { ...current, collapsed: current.collapsed.filter((item) => item !== id), reviewMarks: current.reviewMarks.filter((item) => item !== id) }
+        : current);
+    }
     setUnreadIds((current) => toggleInSet(current, id, false));
     setGitContexts((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     setReviewStates((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
@@ -5008,7 +5043,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           {menu.selection ? <>
             <button role="menuitem" data-acp-menu-copy="" onClick={() => void writeClipboard(menu.selection).then((ok) => { if (!ok) setActionError(t('sessions.acpCopyFailed')); })}><Icon name="copy" size={14} /><span>{t('sessions.copySelection')}</span><kbd>{modLabel}+C</kbd></button>
             {acpLive(session.id) && <button role="menuitem" data-acp-menu-quote="" onClick={() => { selectSession(session.id, false); acpHandles.current.get(session.id)?.quoteIntoDraft(menu.selection); }}><Icon name="quote" size={14} /><span>{t('sessions.acpQuoteSelection')}</span></button>}
-            <button role="menuitem" onClick={() => { setFindQuery(menu.selection.replace(/\s+/g, ' ').trim().slice(0, 120)); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: menu.selection.replace(/\s+/g, ' ').trim().slice(0, 40) })}</span></button>
+            <button role="menuitem" onClick={() => { setFindQuery(menu.selection.replace(/\s+/g, ' ').trim().slice(0, 120)); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: findSelectionPreview(menu.selection) })}</span></button>
           </> : <>
             <button role="menuitem" onClick={openFind}><Icon name="search" size={14} /><span>{t('sessions.acpFindConversation')}</span><kbd>{modLabel}+Shift+F</kbd></button>
             {acpLive(session.id) && <button role="menuitem" onClick={() => { selectSession(session.id, false); acpHandles.current.get(session.id)?.openPromptPicker(); }}><Icon name="library" size={14} /><span>{t('sessions.acpQuickPrompts')}</span></button>}
@@ -5021,7 +5056,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               title-bar menu, so a click while selecting can never end, restart or move the session. */}
           {menu.selection ? <>
             <button role="menuitem" onClick={() => { handle?.copySelection(); handle?.focus(); }}><Icon name="copy" size={14} /><span>{t('sessions.copySelection')}</span><kbd>{modLabel}+C</kbd></button>
-            <button role="menuitem" onClick={() => { setFindQuery(menu.selection); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: menu.selection })}</span></button>
+            <button role="menuitem" onClick={() => { setFindQuery(menu.selection); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: findSelectionPreview(menu.selection) })}</span></button>
             {session.running && <button role="menuitem" onClick={() => { const text = menu.selection; handle?.copySelection(); setComposerDrafts((current) => ({ ...current, [session.id]: current[session.id] ? `${current[session.id]}\n${text}` : text })); toggleComposer(true); }}><Icon name="pencil" size={14} /><span>{t('sessions.quoteSelection')}</span></button>}
           </> : <button role="menuitem" onClick={() => handle?.selectAll()}><Icon name="check" size={14} /><span>{t('sessions.selectAll')}</span></button>}
           {session.running && <button role="menuitem" onClick={() => void pasteIntoSession(session)}><Icon name="clipboard" size={14} /><span>{t('sessions.pasteClipboard')}</span><kbd>{modLabel}+V</kbd></button>}

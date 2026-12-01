@@ -22,10 +22,11 @@
 .wikiLink[data-missing] { color: var(--text-3); text-decoration-style: dotted; cursor: text; }
 .codeBlock { margin: var(--space-3) 0; padding: var(--space-3) calc(var(--space-3) + var(--space-0_5)); overflow: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: 1.7; white-space: pre; cursor: text; -webkit-user-select: text; user-select: text; }
 .codeBlock code { padding: 0; border: 0; background: none; box-shadow: none; color: var(--text); font-size: inherit; }
-.tableScroll { max-width: 100%; margin: var(--space-3) 0; overflow: auto; }
-.tableScroll table { width: 100%; border-collapse: collapse; font-size: var(--fs-caption); }
-.tableScroll th, .tableScroll td { padding: var(--space-1_5) var(--space-2_5); border: 1px solid var(--line); text-align: left; vertical-align: top; cursor: text; -webkit-user-select: text; user-select: text; }
-.tableScroll th { background: var(--surface-2); font-weight: var(--fw-semibold); }
+.tableScroll { max-width: 100%; margin: var(--space-3) 0; overflow-x: auto; overflow-y: hidden; overflow-wrap: normal; }
+.tableScroll table { width: max-content; min-width: 100%; border-collapse: collapse; font-size: var(--fs-caption); }
+.tableScroll th, .tableScroll td { max-width: 42ch; padding: var(--space-1_5) var(--space-2_5); border: 1px solid var(--line); text-align: left; vertical-align: top; overflow-wrap: break-word; word-break: normal; cursor: text; -webkit-user-select: text; user-select: text; }
+.tableScroll th { background: var(--surface-2); font-weight: var(--fw-semibold); white-space: nowrap; }
+.tableScroll code { overflow-wrap: break-word; }
 .imageNote { display: inline-block; padding: var(--space-0_5) var(--space-2); border: 1px dashed var(--line-strong); border-radius: var(--radius-xs); color: var(--text-3); }
 
 /* Local file references: links and path-like inline code that open in the reader. */
@@ -74,11 +75,11 @@
   margin: var(--space-3_5) 0;
   border: 1px solid var(--term-line); border-radius: var(--radius-lg);
   background: color-mix(in srgb, var(--term-well) 28%, var(--term-bg));
-  overflow: auto; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+  overflow-x: auto; overflow-y: hidden; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
-.prose[data-tone='terminal'] .tableScroll table { border-style: hidden; }
-.prose[data-tone='terminal'] .tableScroll th, .prose[data-tone='terminal'] .tableScroll td { padding: var(--space-2) var(--space-3_5); border-color: var(--term-line); overflow-wrap: anywhere; }
-.prose[data-tone='terminal'] .tableScroll th { background: color-mix(in srgb, var(--term-well) 85%, var(--term-bg)); color: var(--term-fg); font-weight: var(--fw-semibold); }
+.prose[data-tone='terminal'] .tableScroll table { width: max-content; min-width: 100%; border-style: hidden; }
+.prose[data-tone='terminal'] .tableScroll th, .prose[data-tone='terminal'] .tableScroll td { padding: var(--space-2) var(--space-3_5); border-color: var(--term-line); overflow-wrap: break-word; }
+.prose[data-tone='terminal'] .tableScroll th { background: color-mix(in srgb, var(--term-well) 85%, var(--term-bg)); color: var(--term-fg); font-weight: var(--fw-semibold); white-space: nowrap; }
 .prose[data-tone='terminal'] .tableScroll tbody tr:nth-child(even) td { background: color-mix(in srgb, var(--term-well) 28%, transparent); }
 .prose[data-tone='terminal'] .tableScroll tbody tr:hover td { background: color-mix(in srgb, var(--term-hover) 72%, transparent); }
 .prose[data-tone='terminal'] .imageNote { border-color: var(--term-line); color: var(--term-text-3); }

@@ -1,5 +1,6 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { expect, test, type Locator, type Page } from '@playwright/test';
+import { agentMessage, installAcpMock, snapshot as acpSnapshot } from './acpMock';
 
 // These existing Control-key cases model the Windows/Linux shortcut contract explicitly,
 // independent of the machine running Chromium. Production macOS behavior is unchanged.
@@ -653,11 +654,16 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
               const event = step.event;
               if (event) {
                 if (event.stage === 'restored') {
-                  const id: string = event.session?.id ?? 'restored-' + event.savedSessionId;
-                  const snapshot = event.session ?? { id, toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() };
-                  if (!sessions.some((item) => item.id === id)) sessions.push(snapshot);
-                  restored[event.savedSessionId] = id;
-                  emit({ ...event, session: snapshot });
+                  if (event.acpSession) {
+                    restored[event.savedSessionId] = event.acpSession.id;
+                    emit({ ...event, session: null, acpSession: event.acpSession });
+                  } else {
+                    const id: string = event.session?.id ?? 'restored-' + event.savedSessionId;
+                    const snapshot = event.session ?? { id, toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() };
+                    if (!sessions.some((item) => item.id === id)) sessions.push(snapshot);
+                    restored[event.savedSessionId] = id;
+                    emit({ ...event, session: snapshot });
+                  }
                 } else if (event.stage === 'failed') {
                   const saved = (harness.__savedRestores ?? []).find((item) => item.id === event.savedSessionId)
                     ?? { id: event.savedSessionId, toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal' };
@@ -5320,4 +5326,218 @@ test.describe('terminal command phases, progress and colours', () => {
     // The command fact stays readable where it does not compete with the task state.
     await expect(row).toHaveAttribute('title', /进度 35%/);
   });
+});
+
+test('restored collapsed PTY and ACP sessions stay in the collapsed group across restarts', async ({ page }) => {
+  const acpRestoredFirst = acpSnapshot({ id: 'acp-restored-1', toolId: 'claude_code', directory: 'C:/acp-repo', state: 'ready' });
+  const acpRestoredSecond = acpSnapshot({ id: 'acp-restored-2', toolId: 'claude_code', directory: 'C:/acp-repo', state: 'ready' });
+  await page.addInitScript(({ acpFirst, acpSecond }) => {
+    const pass = Number(sessionStorage.getItem('collapsed-restore-pass') ?? '0') + 1;
+    sessionStorage.setItem('collapsed-restore-pass', String(pass));
+    if (pass === 1) {
+      localStorage.setItem('cliora:workbench-rail-arrange', JSON.stringify({
+        pinned: [],
+        order: ['old-active', 'old-pty-collapsed', 'old-acp-collapsed'],
+        collapsed: ['old-pty-collapsed', 'old-acp-collapsed'],
+        reviewMarks: ['old-pty-collapsed'],
+      }));
+      Object.assign(window, {
+        __emptySessions: true,
+        __savedRestores: [
+          { id: 'old-active', toolId: 'codex', projectId: null, directory: 'C:/active', mode: 'normal', startedAt: 1, stoppedAt: null, nativeId: null, accountId: null, contextId: null },
+          { id: 'old-pty-collapsed', toolId: 'codex', projectId: null, directory: 'C:/pty-collapsed', mode: 'normal', startedAt: 2, stoppedAt: null, nativeId: null, accountId: null, contextId: null },
+          { id: 'old-acp-collapsed', toolId: 'claude_code', projectId: null, directory: 'C:/acp-repo', mode: 'normal', startedAt: 3, stoppedAt: null, nativeId: null, accountId: null, contextId: null },
+        ],
+        __restoreScript: [
+          { event: { savedSessionId: 'old-active', stage: 'restored', session: { id: 'pty-active-1', toolId: 'codex', projectId: null, directory: 'C:/active', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() } } },
+          { event: { savedSessionId: 'old-pty-collapsed', stage: 'restored', session: { id: 'pty-collapsed-1', toolId: 'codex', projectId: null, directory: 'C:/pty-collapsed', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() } } },
+          { event: { savedSessionId: 'old-acp-collapsed', stage: 'restored', acpSession: acpFirst } },
+        ],
+      });
+    } else {
+      Object.assign(window, {
+        __emptySessions: true,
+        __savedRestores: [
+          { id: 'pty-active-1', toolId: 'codex', projectId: null, directory: 'C:/active', mode: 'normal', startedAt: 1, stoppedAt: null, nativeId: null, accountId: null, contextId: null },
+          { id: 'pty-collapsed-1', toolId: 'codex', projectId: null, directory: 'C:/pty-collapsed', mode: 'normal', startedAt: 2, stoppedAt: null, nativeId: null, accountId: null, contextId: null },
+          { id: 'acp-restored-1', toolId: 'claude_code', projectId: null, directory: 'C:/acp-repo', mode: 'normal', startedAt: 3, stoppedAt: null, nativeId: null, accountId: null, contextId: null },
+        ],
+        __restoreScript: [
+          { event: { savedSessionId: 'pty-active-1', stage: 'restored', session: { id: 'pty-active-2', toolId: 'codex', projectId: null, directory: 'C:/active', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() } } },
+          { event: { savedSessionId: 'pty-collapsed-1', stage: 'restored', session: { id: 'pty-collapsed-2', toolId: 'codex', projectId: null, directory: 'C:/pty-collapsed', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() } } },
+          { event: { savedSessionId: 'acp-restored-1', stage: 'restored', acpSession: acpSecond } },
+        ],
+      });
+    }
+  }, { acpFirst: acpRestoredFirst, acpSecond: acpRestoredSecond });
+  await installWorkbenchMock(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+
+  const rail = page.getByRole('complementary', { name: '会话列表' });
+  await expect(rail.locator('[data-group="working"] [data-drag-id="pty-active-1"]')).toHaveCount(1);
+  // Both collapsed PTY and collapsed ACP sessions remain in the collapsed group, not running.
+  await expect(rail.locator('[data-group="working"] [data-drag-id="pty-collapsed-1"]')).toHaveCount(0);
+  await expect(rail.locator('[data-group="working"] [data-drag-id="acp-restored-1"]')).toHaveCount(0);
+  const collapsed = rail.locator('[data-group="collapsed"]');
+  await expect(collapsed).toBeVisible();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).collapsed)).toEqual(['pty-collapsed-1', 'acp-restored-1']);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).reviewMarks)).toEqual(['pty-collapsed-1']);
+
+  await collapsed.getByRole('button', { name: /已收起/ }).click();
+  await expect(collapsed.locator('[data-drag-id="pty-collapsed-1"]')).toHaveCount(1);
+  await expect(collapsed.locator('[data-drag-id="acp-restored-1"]')).toHaveCount(1);
+
+  // Restore focus to the PTY session, then simulate a second restart: it stays active while ACP stays collapsed.
+  await collapsed.locator('[data-session-id="pty-collapsed-1"]').click({ button: 'right' });
+  await page.getByRole('menu', { name: /会话操作$/ }).getByRole('menuitem', { name: '恢复关注', exact: true }).click();
+  await expect(rail.locator('[data-group="review"] [data-drag-id="pty-collapsed-1"]')).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).collapsed)).toEqual(['acp-restored-1']);
+
+  await page.reload();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(rail.locator('[data-group="working"] [data-drag-id="pty-active-2"]')).toHaveCount(1);
+  await expect(rail.locator('[data-group="review"] [data-drag-id="pty-collapsed-2"]')).toHaveCount(1);
+  await expect(rail.locator('[data-group="working"] [data-drag-id="acp-restored-2"]')).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).collapsed)).toEqual(['acp-restored-2']);
+});
+
+test('report-only restoration preserves collapsed sessions in localStorage and the rail', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { __twoSessions: true, __restoreReport: { restored: { 'old-collapsed': 's2' }, failures: [] } });
+    localStorage.setItem('cliora:workbench-rail-arrange', JSON.stringify({ pinned: [], order: ['old-collapsed'], collapsed: ['old-collapsed'], reviewMarks: [] }));
+  });
+  await installWorkbenchMock(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  const rail = page.getByRole('complementary', { name: '会话列表' });
+  await expect(rail.locator('[data-group="working"] [data-drag-id="s1"]')).toHaveCount(1);
+  await expect(rail.locator('[data-group="working"] [data-drag-id="s2"]')).toHaveCount(0);
+  await expect(rail.locator('[data-group="collapsed"]')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).collapsed)).toEqual(['s2']);
+});
+
+test('conversation right-click menu truncates long selections and keeps shortcuts inside the menu frame', async ({ page }) => {
+  const longText = '这是一段超过六十个汉字的对话正文内容用于验证工作台对话区域右键菜单在长选区场景下能够稳定截断至十六个字符并且快捷键严格右对齐绝不溢出菜单边框边界';
+  await installAcpMock(page, {
+    conversations: [acpSnapshot({ id: 'acp-menu-1', timeline: [agentMessage('m-long', longText)] })],
+  });
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+
+  const reply = page.locator('[data-item-id="m-long"]');
+  await expect(reply).toContainText(longText);
+  let point = { x: 0, y: 0 };
+  await expect.poll(async () => {
+    const read = await reply.evaluate((node) => new Promise<{ text: string; x: number; y: number } | null>((resolve) => {
+      const range = document.createRange();
+      range.selectNodeContents(node.querySelector('p') ?? node);
+      const sel = window.getSelection()!;
+      sel.removeAllRanges();
+      sel.addRange(range);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        const current = window.getSelection();
+        const rect = current && current.rangeCount ? current.getRangeAt(0).getClientRects()[0] : null;
+        resolve(rect ? { text: current!.toString(), x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 } : null);
+      }));
+    }));
+    if (read) point = { x: read.x, y: read.y };
+    return read?.text ?? '';
+  }).toContain(Array.from(longText).slice(0, 20).join(''));
+  await page.mouse.click(point.x, point.y, { button: 'right' });
+
+  const menu = page.getByRole('menu', { name: '对话菜单', exact: true });
+  await expect(menu).toBeVisible();
+  const findItem = menu.getByRole('menuitem', { name: /^查找“/ });
+  await expect(findItem).toHaveText(`查找“${Array.from(longText).slice(0, 16).join('')}…”`);
+
+  const metrics = await menu.evaluate((node) => {
+    const box = node.getBoundingClientRect();
+    const items = [...node.querySelectorAll<HTMLElement>('[role="menuitem"]')].map((item) => {
+      const itemBox = item.getBoundingClientRect();
+      const kbd = item.querySelector('kbd');
+      const kbdBox = kbd ? kbd.getBoundingClientRect() : null;
+      return {
+        rightOverflow: itemBox.right - box.right,
+        kbdRightOverflow: kbdBox ? kbdBox.right - box.right : 0,
+        kbdLeftGap: kbdBox ? kbdBox.left - itemBox.left : 0,
+      };
+    });
+    return {
+      width: box.width,
+      scrollOverflow: node.scrollWidth - node.clientWidth,
+      items,
+    };
+  });
+  expect(metrics.width).toBeLessThanOrEqual(280.5);
+  expect(metrics.scrollOverflow).toBeLessThanOrEqual(1);
+  for (const item of metrics.items) {
+    expect(item.rightOverflow).toBeLessThanOrEqual(1);
+    expect(item.kbdRightOverflow).toBeLessThanOrEqual(1);
+  }
+});
+
+test('markdown tables keep short identifier columns horizontal and scroll wide tables smoothly', async ({ page }) => {
+  const markdown = [
+    '| ID | 需求说明 | 状态 |',
+    '| --- | --- | --- |',
+    '| R1 | 去除卡片套卡片与满屏状态徽章噪音，建立正文优先过程安静的三层视觉权重并保持高对比度阅读体验。 | 已完成 |',
+    '| `R2` | 工作台侧栏已收起会话在应用重启恢复并重新分配会话标识后必须完整保留在已收起分组。 | 已完成 |',
+    '| R1-R4 | 覆盖流式自动跟随、零闪烁时间线、链式鼠标滚动与工作过程收敛等核心体验改进。 | 进行中 |',
+    '',
+    '| ID | 模块 | 路径 | 范围说明 | 验收条件 | 备注 |',
+    '| --- | --- | --- | --- | --- | --- |',
+    '| R10 | 右键菜单与表格 | `src/components/MarkdownView.module.css` | 移除破坏 min-content 的 anywhere 断词并在容器内横向滚动 | 短列水平单行展示且整页无溢出 | https://example.com/very/long/unbroken/reference/path/for/table/overflow/check |',
+  ].join('\n');
+  await installAcpMock(page, {
+    conversations: [acpSnapshot({ id: 'acp-table-1', timeline: [agentMessage('m-table', markdown)] })],
+  });
+  for (const width of [1360, 720]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto('/');
+    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+    const message = page.locator('[data-item-id="m-table"]');
+    await expect(message.locator('table')).toHaveCount(2);
+
+    const layout = await message.evaluate((root) => {
+      const tables = [...root.querySelectorAll('table')];
+      const first = tables[0];
+      const shortCells = [
+        first.querySelector('thead th:first-child'),
+        ...first.querySelectorAll('tbody td:first-child'),
+      ].map((cell) => {
+        const el = cell as HTMLElement;
+        const style = getComputedStyle(el);
+        const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+        const rects: DOMRect[] = [];
+        for (let textNode = walker.nextNode(); textNode; textNode = walker.nextNode()) {
+          if (!textNode.textContent?.trim()) continue;
+          const range = document.createRange();
+          range.selectNodeContents(textNode);
+          rects.push(...[...range.getClientRects()].filter((rect) => rect.width > 0 && rect.height > 0));
+        }
+        const lines = new Set(rects.map((rect) => Math.round(rect.top)));
+        return {
+          text: el.textContent?.trim() ?? '',
+          lineCount: lines.size,
+          overflowWrap: style.overflowWrap,
+        };
+      });
+      const wideScroll = tables[1].parentElement as HTMLElement;
+      return {
+        shortCells,
+        wideCanScroll: wideScroll.scrollWidth > wideScroll.clientWidth,
+        pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      };
+    });
+
+    for (const cell of layout.shortCells) {
+      expect(cell.overflowWrap, cell.text).not.toBe('anywhere');
+      // Single-line horizontal text: never split vertically onto multiple lines.
+      expect(cell.lineCount, `${width}px ${cell.text}`).toBe(1);
+    }
+    if (width === 720) expect(layout.wideCanScroll).toBe(true);
+    expect(layout.pageOverflow).toBeLessThanOrEqual(1);
+  }
 });
