@@ -470,7 +470,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       agent: {
         protocolVersion: 1, agentInfo: { name: 'codex-acp', title: 'Codex', version: '0.1.0' },
         promptCapabilities: { image: acpMode === 'composer' || acpMode === 'images', audio: false, embeddedContext: acpMode === 'composer' },
-        sessionCapabilities: { list: acpMode === 'composer' || acpMode === 'history', resume: acpMode === 'composer' || acpMode === 'history', delete: acpMode === 'composer' || acpMode === 'history', close: false }, loadSession: false,
+        sessionCapabilities: { list: acpMode === 'composer' || acpMode === 'history', resume: acpMode === 'composer' || acpMode === 'history', delete: acpMode === 'composer' || acpMode === 'history', close: false }, loadSession: acpMode === 'phases',
         authMethods: acpMode === 'login' ? [
           { id: 'chatgpt', name: 'ChatGPT 账号', description: '在浏览器里完成登录', type: 'agent' },
           { id: 'api-key', name: 'API 密钥', description: '设置 OPENAI_API_KEY 后重试', type: 'env_var' },
@@ -740,6 +740,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'list_worktree_ledger') return window.__captureLedger ?? [];
           if (command === 'worktree_prepare') return window.__capturePrepare ?? null;
           if (command === 'save_worktree_prepare') { window.__capturePrepare = args.command; return { mainCheckout: args.directory, command: args.command }; }
+          if (command === 'worktree_default_base') return window.__captureDefaultBase ?? null;
+          if (command === 'save_worktree_default_base') { window.__captureDefaultBase = args.reference || null; return { mainCheckout: args.directory, reference: args.reference }; }
           if (command === 'cleanup_worktree') return { removed: false, needsConfirmation: false, detail: '' };
           if (command === 'launch_cli') {
             const request = args.request ?? {};
@@ -2113,6 +2115,7 @@ for (const width of widths) {
     await page.evaluate((items) => window.__acpSessionState('acp1', { state: 'closed', endReason: 'exited', pending: [], lastTurnReason: 'disconnected', timeline: [items.user, items.agent] }), acpPhaseItems);
     const panel = acpPanel(page);
     await panel.locator('[data-acp-ended]').waitFor();
+    await expect(panel.getByRole('button', { name: copy('继续会话', 'Resume session'), exact: true })).toBeVisible();
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
     await expect(stage).toContainText(copy('已结束', 'Ended'));
     const observation = {

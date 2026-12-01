@@ -42,7 +42,7 @@ pub mod transactions;
 pub mod directory_receipts;
 pub mod upload_records;
 pub mod uploads;
-mod plugin_resources;
+pub(crate) mod plugin_resources;
 
 use read_cache::CacheDomain;
 
@@ -439,17 +439,8 @@ pub fn load_scoped_resource_store(
     };
     let os = target_os(target)?;
     if kind == "plugins" {
-        let inventory = plugin_resources::load(target, cli, os, project)?;
-        let mut capability = cli.plugins().expect("plugin inventory port").capability();
-        capability.actions.clear();
         return Ok(serde_json::json!({
-            "snapshot": {
-                "target": resource_target(tool_id, project),
-                "capability": capability,
-                "entries": inventory.plugins,
-                "baseline": "remote",
-                "detail": "来自当前主机的原生插件索引",
-            },
+            "snapshot": plugin_resources::snapshot(target, cli, os, project, false)?,
         }));
     }
     let context = operations::current()
@@ -2764,7 +2755,7 @@ pub fn exec_owned_program(
     ensure_exec_success(result)
 }
 
-fn exec_owned_program_raw(
+pub(crate) fn exec_owned_program_raw(
     target: &RemoteTarget,
     program: &str,
     args: &[&str],
@@ -2988,14 +2979,14 @@ pub fn quote_command_arg(value: &str) -> String {
 /// Shared OpenSSH connection arguments used by interactive terminal PTY,
 /// ACP stdio, and Twiglane bridges (R6).
 pub fn connection_args(target: &RemoteTarget) -> Vec<String> {
-    connection_args_with_pool(target, true)
+    connection_args_with_pool(target, true, true)
 }
 
 pub(crate) fn workbench_connection_args(target: &RemoteTarget) -> Vec<String> {
-    connection_args_with_pool(target, false)
+    connection_args_with_pool(target, false, true)
 }
 
-fn connection_args_with_pool(target: &RemoteTarget, pool: bool) -> Vec<String> {
+fn connection_args_with_pool(target: &RemoteTarget, pool: bool, app_proxy: bool) -> Vec<String> {
     let mut args = vec![
         "-o".into(),
         "StrictHostKeyChecking=yes".into(),
@@ -3067,8 +3058,10 @@ fn connection_args_with_pool(target: &RemoteTarget, pool: bool) -> Vec<String> {
             args.extend(["-o".into(), "ControlPersist=no".into()]);
         }
     }
-    if let Some(option) = proxy::ssh_option(target) {
-        args.extend(["-o".into(), option]);
+    if app_proxy {
+        if let Some(option) = proxy::ssh_option(target) {
+            args.extend(["-o".into(), option]);
+        }
     }
     args.push(format!("{}@{}", target.user, target.host));
     args
@@ -4858,6 +4851,53 @@ pub(crate) mod tests {
             created_at: 0,
             updated_at: 0,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn claude_remote_plugins_use_native_files_and_commands_on_the_selected_host() {
+        let target = gate_target(&format!("claude-plugins-{}.invalid", Uuid::new_v4()));
+        with_local_transport(&target, |home| {
+            let root = format!("{home}/.claude/plugins/review");
+            for folder in [".claude-plugin", "agents", "skills/check", "hooks"] {
+                std::fs::create_dir_all(format!("{root}/{folder}")).unwrap();
+            }
+            std::fs::write(format!("{root}/.claude-plugin/plugin.json"), r#"{"description":"Review tools","author":{"name":"Fixture"}}"#).unwrap();
+            let agent = format!("{root}/agents/reviewer.md");
+            std::fs::write(&agent, "---\nname: reviewer\ndescription: Review changes\n---\nreview body").unwrap();
+            std::fs::write(format!("{root}/skills/check/SKILL.md"), "---\nname: check\n---\ncheck body").unwrap();
+            std::fs::write(format!("{root}/hooks/hooks.json"), r#"{"hooks":{"PostToolUse":[{}]}}"#).unwrap();
+            std::fs::write(format!("{home}/.claude/plugins/installed_plugins.json"), serde_json::json!({
+                "version": 2, "plugins": {"review@market": [{"scope": "user", "installPath": root}]},
+            }).to_string()).unwrap();
+            std::fs::create_dir_all(format!("{home}/.local/bin")).unwrap();
+            write_executable(Path::new(&format!("{home}/.local/bin/claude")), r#"#!/bin/sh
+set -eu
+if [ "$1" = "--version" ]; then printf '2.1.332 (Claude Code)\n'; exit 0; fi
+[ "$PWD" = "$HOME" ]
+[ "$CLAUDE_CONFIG_DIR" = "$HOME/.claude" ]
+[ "$*" = "plugin disable review@market --scope user --json" ]
+printf '{"enabledPlugins":{"review@market":false}}' > "$CLAUDE_CONFIG_DIR/settings.json"
+"#);
+            let snapshot = load_resource_store(&target, "claude_code", "plugins").unwrap();
+            let mut request: crate::resources::plugins::PluginRequest = serde_json::from_value(serde_json::json!({
+                "target": snapshot["snapshot"]["target"], "baseline": snapshot["snapshot"]["baseline"],
+                "action": "disable", "source": "review@market", "trusted": false,
+            })).unwrap();
+            let detail = plugin_resources::inspect(&target, &request.target, "review@market", "user", None).unwrap();
+            assert_eq!(detail["manifest"]["author"], "Fixture");
+            assert_eq!(detail["items"].as_array().unwrap().len(), 3);
+            assert!(detail["items"].as_array().unwrap().iter().any(|item| item["name"] == "PostToolUse"));
+            let file = plugin_resources::inspect(&target, &request.target, "review@market", "user", Some(&agent)).unwrap();
+            assert!(file["content"].as_str().unwrap().ends_with("review body"));
+            assert!(plugin_resources::inspect(&target, &request.target, "review@market", "user", Some("/etc/passwd")).is_err());
+            let result = plugin_resources::operate(&target, &request).unwrap();
+            assert_eq!(result.status, "native_command_completed");
+            assert_eq!(result.snapshot.unwrap().entries[0].enabled, Some(false));
+            assert!(plugin_resources::operate(&target, &request).is_err());
+            request.baseline.clear();
+            assert!(plugin_resources::operate(&target, &request).is_err());
+        });
     }
 
     #[cfg(unix)]

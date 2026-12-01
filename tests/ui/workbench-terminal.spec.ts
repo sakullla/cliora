@@ -572,6 +572,19 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             harness.__prepareCommand = args.command;
             return { mainCheckout: args.directory, command: args.command };
           }
+          if (command === 'worktree_default_base') {
+            const harness = window as unknown as { __defaultBaseReads?: string[]; __defaultBase?: string | null };
+            harness.__defaultBaseReads = [...(harness.__defaultBaseReads ?? []), args.directory];
+            return harness.__defaultBase ?? null;
+          }
+          if (command === 'save_worktree_default_base') {
+            const harness = window as unknown as { __defaultBase?: string | null; __defaultBaseSaves?: unknown[] };
+            harness.__defaultBaseSaves = [...(harness.__defaultBaseSaves ?? []), { directory: args.directory, reference: args.reference }];
+            const reference = String(args.reference ?? '').trim();
+            if (reference === 'origin/missing') throw new Error('基点 origin/missing 不存在或无法解析为提交。');
+            harness.__defaultBase = reference || null;
+            return { mainCheckout: args.directory, reference };
+          }
           if (command === 'cleanup_worktree') {
             const harness = window as unknown as { __cleanups?: unknown[]; __cleanupError?: string; __cleanupNeedsConfirm?: boolean; __cleanupDetail?: string };
             harness.__cleanups = [...(harness.__cleanups ?? []), { path: args.path, confirm: args.confirm }];
@@ -3711,7 +3724,7 @@ test('settings can save one prepare command for a project repository', async ({ 
   await page.getByRole('tab', { name: '工作树', exact: true }).click();
   // Every project's command is read and listed at once; nothing is chosen from a menu first.
   await expect.poll(() => page.evaluate(() => (window as unknown as { __prepareReads?: string[] }).__prepareReads ?? [])).toEqual(expect.arrayContaining(['C:/work', 'C:/docs']));
-  const list = page.getByRole('list', { name: '准备命令' });
+  const list = page.getByRole('list', { name: '仓库设置' });
   const shop = list.getByRole('listitem').filter({ hasText: 'Shop' });
   await expect(shop).toContainText('未设置');
   await shop.getByRole('button', { name: '编辑 Shop 的准备命令' }).click();
@@ -3733,6 +3746,74 @@ test('settings can save one prepare command for a project repository', async ({ 
   await docs.getByRole('textbox', { name: 'Docs 的准备命令' }).press('Enter');
   await expect(docs.getByRole('alert')).toContainText('保存失败');
   await expect(docs.getByRole('textbox', { name: 'Docs 的准备命令' })).toHaveValue('pnpm i');
+});
+
+test('settings can save, refuse and clear a default base for a project repository', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { __projects: [
+      { id: 'p1', name: 'Shop', path: 'C:/work', available: true, preferredTool: null, lastOpened: 2, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} },
+    ] });
+  });
+  await installWorkbenchMock(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  await page.getByRole('tab', { name: '工作树', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __defaultBaseReads?: string[] }).__defaultBaseReads ?? [])).toEqual(['C:/work']);
+  const shop = page.getByRole('list', { name: '仓库设置' }).getByRole('listitem').filter({ hasText: 'Shop' });
+  await expect(shop).toContainText('跟随远程主干');
+  await shop.getByRole('button', { name: '编辑 Shop 的默认基点' }).click();
+  const input = shop.getByRole('textbox', { name: 'Shop 的默认基点' });
+  await expect(input).toBeFocused();
+  // A ref native cannot resolve is refused and the draft stays for correction.
+  await input.fill('origin/missing');
+  await input.press('Enter');
+  await expect(shop.getByRole('alert')).toContainText('origin/missing 不存在');
+  await expect(input).toHaveValue('origin/missing');
+  await input.fill('origin/develop');
+  await shop.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(page.getByRole('status').filter({ hasText: '已将「Shop」的默认基点设为 origin/develop。' })).toBeVisible();
+  await expect(shop.getByRole('textbox')).toHaveCount(0);
+  await expect(shop.getByRole('alert')).toHaveCount(0);
+  await expect(shop).toContainText('origin/develop');
+  // The prepare command line is untouched by a base edit.
+  await expect(shop).toContainText('未设置');
+  await shop.getByRole('button', { name: '编辑 Shop 的默认基点' }).click();
+  await shop.getByRole('textbox', { name: 'Shop 的默认基点' }).fill('');
+  await shop.getByRole('textbox', { name: 'Shop 的默认基点' }).press('Enter');
+  await expect(page.getByRole('status').filter({ hasText: '「Shop」的新工作树已恢复跟随远程主干。' })).toBeVisible();
+  await expect(shop).toContainText('跟随远程主干');
+  expect(await page.evaluate(() => (window as unknown as { __defaultBaseSaves?: unknown[] }).__defaultBaseSaves)).toEqual([
+    { directory: 'C:/work', reference: 'origin/missing' },
+    { directory: 'C:/work', reference: 'origin/develop' },
+    { directory: 'C:/work', reference: '' },
+  ]);
+  expect(await page.evaluate(() => (window as unknown as { __prepareSaves?: unknown[] }).__prepareSaves ?? [])).toEqual([]);
+});
+
+test('the new-session dialog starts from the default base saved in Settings and says so', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __projects: [{ id: 'p1', name: 'Shop', path: 'C:/work', available: true, preferredTool: null, lastOpened: 2, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} }],
+      __basePreview: { reference: 'origin/develop', remote: 'origin', branch: 'develop', configuredDefault: 'origin/develop' },
+    });
+  });
+  await installWorkbenchMock(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
+  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  await page.getByRole('option', { name: /Shop/ }).click();
+  await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: '新建工作树' }).click();
+  await expect(dialog.locator('code').filter({ hasText: 'origin/develop' })).toBeVisible();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const note = dialog.getByText('使用设置中为这个仓库指定的默认基点。');
+  await expect(note).toBeVisible();
+  // Choosing another base for this launch is explicit and the note no longer applies.
+  await dialog.getByRole('button', { name: '更改基点' }).click();
+  await dialog.getByLabel('基点 ref').fill('HEAD');
+  await dialog.getByLabel('基点 ref').press('Enter');
+  await expect(note).toHaveCount(0);
 });
 
 test('settings lists created worktrees, keeps one in use, and removes stale records', async ({ page }) => {
@@ -3796,6 +3877,8 @@ test('a new worktree shows its base and is created without blocking other sessio
   // Base, branch and the setup command are the folded advanced options; the summary above keeps
   // the base readable while they are closed.
   await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  // Without a saved default base the repository trunk is used and no Settings note appears.
+  await expect(dialog.getByText('使用设置中为这个仓库指定的默认基点。')).toHaveCount(0);
   // Base and branch are values edited in place; the default creation needs neither.
   await expect(dialog.getByLabel('基点 ref')).toHaveCount(0);
   await dialog.getByRole('button', { name: '更改基点' }).click();

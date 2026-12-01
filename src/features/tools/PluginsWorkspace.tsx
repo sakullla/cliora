@@ -104,7 +104,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
   const { t } = useTranslation();
   const remoteReads = useRemoteReads(remoteTargetId, JSON.stringify([toolId, scope, projectPath]), true);
   const native = remoteReads.native;
-  const target = useMemo<PluginTarget>(() => ({ toolId, scope, projectPath: scope === 'project' ? projectPath : null, contextId }), [toolId, scope, projectPath, contextId]);
+  const target = useMemo<PluginTarget>(() => ({ toolId, scope, projectPath: scope === 'project' ? projectPath : null, contextId: remoteTargetId ? null : contextId }), [toolId, scope, projectPath, contextId, remoteTargetId]);
   const cacheKey = JSON.stringify([remoteReads.identity, target]);
   const [snapshot, setSnapshot] = useState<PluginSnapshot | null>(null);
   const [source, setSource] = useState('');
@@ -140,7 +140,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
   const filteredInstalledCount = filtered.filter(entry => entry.state !== 'not_installed').length;
   const sourceIssue = sourceProblem(source.trim());
   const canInstall = !!snapshot?.baseline && snapshot.capability.actions.includes('install') && !doctorBusy;
-  const offersInstall = !!snapshot?.capability.actions.includes('install') && !remoteTargetId;
+  const offersInstall = !!snapshot?.capability.actions.includes('install');
   const blockProjectUpdate = uiAdapterFor(toolId).plugins?.projectUpdate === false && scope === 'project';
   const installLabel = uiAdapterFor(toolId).plugins?.installLabel ?? t('tools.plugins.installDefault');
   const working = operations.some(item => item.status === 'queued' || item.status === 'running');
@@ -209,9 +209,6 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
   }, [target, remoteTargetId, remoteReads.identity, remoteReads.active, native, cacheKey]);
 
   useEffect(() => {
-    // Remote plugin inventory is currently read-only. Never fall through to
-    // the native plugin scanner or installer when a remote host is selected.
-    if (remoteTargetId) return;
     if (doctorBusy) return;
     if (operations.some(operation => operation.status === 'running')) return;
     const operation = operations.find(item => item.status === 'queued');
@@ -220,11 +217,13 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     setOperations(current => current.map(item => item.id === operation.id ? { ...item, status: 'running' } : item));
     void (async () => {
       try {
-        const latest = await native.scanNativePlugins(target);
+        const latest = remoteTargetId
+          ? (await native.getRemoteResourceStore(remoteTargetId, toolId, 'plugins', { fresh: true }, target.projectPath) as { snapshot?: PluginSnapshot })?.snapshot
+          : await native.scanNativePlugins(target);
         if (id !== generation.current) return;
+        if (!latest?.baseline || !latest.capability.actions.includes(operation.action)) throw new Error(t('tools.plugins.operationUnavailable'));
         remember(cacheKey, latest);
         setSnapshot(latest); setStale(false);
-        if (!latest.baseline || !latest.capability.actions.includes(operation.action)) throw new Error(t('tools.plugins.operationUnavailable'));
         const entry = operation.entryId ? latest.entries.find(item => item.id === operation.entryId) : null;
         // A writable missing-cache marketplace row is still a valid native
         // uninstall target: its registry row exists even though the package is
@@ -232,7 +231,8 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
         const cleanup = operation.action === 'uninstall' && !!entry && entry.state === 'not_installed' && !entry.readOnly && !!entry.root;
         if (operation.action !== 'install' && (!entry || (entry.state === 'not_installed' && !cleanup))) throw new Error(t('tools.plugins.operationEntryChanged'));
         if (entry?.readOnly || (operation.action === 'update' && blockProjectUpdate)) throw new Error(t('tools.plugins.operationUnavailable'));
-        const result = await native.operateNativePlugin({ target, action: operation.action, source: operation.source, baseline: latest.baseline, trusted: operation.trusted });
+        const request = { target, action: operation.action, source: operation.source, baseline: latest.baseline, trusted: operation.trusted };
+        const result = remoteTargetId ? await native.operateRemotePlugin(remoteTargetId, request) : await native.operateNativePlugin(request);
         if (id !== generation.current) return;
         remembered.delete(cacheKey);
         const nextSnapshot = result.snapshot ?? latest;
@@ -240,7 +240,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
         setSnapshot(nextSnapshot);
         setStale(!result.snapshot);
         // Installed, updated or removed packages change what they bundle.
-        setContents({});
+        setContents({}); setPreview(null); setEdit(null); previewRequest.current++;
         const failed = result.status === 'failed_possible_side_effects';
         setOperations(current => current.map(item => item.id === operation.id ? { ...item, status: failed ? 'failed' : 'succeeded', detail: result.detail } : item));
         if (failed) setError(`${result.detail} ${t('tools.plugins.sideEffects')}`);
@@ -263,7 +263,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
         setStale(true); setError(detail);
       }
     })();
-  }, [operations, target, doctorBusy]);
+  }, [operations, target, doctorBusy, remoteTargetId, native, cacheKey, toolId]);
 
   async function refresh(fresh = true) {
     if (refreshing.current || busy || working || doctorBusy) return;
@@ -380,7 +380,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
   const opened = filtered.find(entry => pluginKey(entry) === selectedKey) ?? null;
   const contentsKey = opened && snapshot ? `${pluginKey(opened)}|${snapshot.baseline}` : '';
   const openedContents = contentsKey ? contents[contentsKey] : undefined;
-  const inspectable = !!opened && !remoteTargetId && opened.state !== 'not_installed' && (!!opened.root || opened.resources.length > 0);
+  const inspectable = !!opened && (!remoteTargetId || snapshot?.baseline !== 'remote') && opened.state !== 'not_installed' && (!!opened.root || opened.resources.length > 0);
   useEffect(() => {
     if (selectedKey || !restoreFocus.current) return;
     const key = restoreFocus.current;
@@ -395,7 +395,10 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     const id = generation.current;
     const key = contentsKey;
     setContents(current => ({ ...current, [key]: { status: 'loading' } }));
-    void native.inspectNativePlugin(target, opened.id)
+    const request = remoteTargetId
+      ? native.inspectRemotePlugin(remoteTargetId, target, opened.id, opened.scope)
+      : native.inspectNativePlugin(target, opened.id);
+    void request
       .then(value => { if (id === generation.current) setContents(current => ({ ...current, [key]: { status: 'ready', value } })); })
       .catch(value => { if (id === generation.current) setContents(current => ({ ...current, [key]: { status: 'error', error: message(value) } })); });
   }, [contentsKey, inspectable, !!openedContents]);
@@ -414,7 +417,9 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     setPreview({ item, file: null, error: '' });
     setEdit(null);
     try {
-      const file = await native.readNativePluginFile(target, opened.id, item.path);
+      const file = remoteTargetId
+        ? await native.readRemotePluginFile(remoteTargetId, target, opened.id, opened.scope, item.path)
+        : await native.readNativePluginFile(target, opened.id, item.path);
       if (request === previewRequest.current) setPreview({ item, file, error: '' });
     } catch (value) {
       if (request === previewRequest.current) setPreview({ item, file: null, error: message(value) });
@@ -516,7 +521,7 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
           <Button size="sm" variant="primary" disabled={edit.saving || edit.text === preview.file?.content} onClick={() => void savePluginFile()}>{edit.saving ? t('tools.plugins.savingFile') : t('tools.plugins.saveFile')}</Button>
           <Button size="sm" disabled={edit.saving} onClick={() => setEdit(null)}>{t('tools.plugins.cancelEdit')}</Button>
         </>}
-        <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.plugins.revealFile')} title={t('tools.plugins.revealFile')} onClick={() => reveal(opened, preview.item.path)} icon={<Icon name="folder" size={15} />} />
+        {!remoteTargetId && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.plugins.revealFile')} title={t('tools.plugins.revealFile')} onClick={() => reveal(opened, preview.item.path)} icon={<Icon name="folder" size={15} />} />}
       </span>
     </div>
     <div className={styles.previewPath}><PathLine path={preview.item.path} /></div>

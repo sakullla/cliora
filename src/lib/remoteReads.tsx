@@ -9,6 +9,8 @@ const readOptions: Record<string, number> = {
   listRemoteRulePlacements: 1, listRemoteLibraryItems: 3, listRemoteDirectories: 2,
   probeRemoteCli: 2, probeRemoteClis: 2, getRemoteToolStore: 4,
   getRemoteResourceStore: 3, listRemoteResourceStores: 3,
+  inspectRemotePlugin: 4, readRemotePluginFile: 5,
+  discoverRemoteNativeLogins: 2,
   listRemoteNativeHistory: 2, listRemoteNativeHistorySnapshot: 2, getRemoteNativeHistory: 2,
 };
 

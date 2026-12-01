@@ -16,6 +16,7 @@ use crate::git_status::find_git;
 
 const LEDGER_TABLE: &str = "worktree_ledger";
 const PREPARE_TABLE: &str = "worktree_prepare";
+const DEFAULT_BASE_TABLE: &str = "worktree_default_base";
 const ENVIRONMENT_UNPREPARED: &str = "unprepared";
 const ENVIRONMENT_PREPARED: &str = "prepared";
 
@@ -68,6 +69,9 @@ pub struct WorktreeBasePreview {
     pub proposed_branch: Option<String>,
     /// Visible reason when the default could not be used unchanged.
     pub degraded: Option<String>,
+    /// The repository's saved default base, when `Default` follows it instead of
+    /// the remote trunk.
+    pub configured_default: Option<String>,
     /// Candidates the user has to choose from when no default is identifiable.
     pub candidates: Vec<String>,
     pub available: bool,
@@ -154,6 +158,14 @@ pub struct PrepareCommand {
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct DefaultBase {
+    pub main_checkout: String,
+    /// Empty when the repository follows its remote trunk.
+    pub reference: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CleanupReport {
     pub removed: bool,
     pub needs_confirmation: bool,
@@ -225,7 +237,7 @@ fn prepare_with(
             }
             commit
         }
-        base => match resolve_base(git, directory, base)? {
+        base => match resolve_base(git, directory, base, default_base_for_main(db, &main)?.as_deref())? {
             BaseResolution::Resolved { commit, .. } => commit,
             BaseResolution::Unavailable { reason, candidates } => {
                 return Err(base_unavailable_message(&reason, &candidates));
@@ -367,6 +379,82 @@ pub fn write_prepare_command(db: &Database, directory: &Path, command: &str) -> 
         Ok(())
     })?;
     Ok(PrepareCommand { main_checkout: key, command: trimmed.to_owned() })
+}
+
+/// The saved default base for the repository that contains `directory`, if any.
+/// A directory that is not a Git checkout has none.
+pub fn read_default_base(db: &Database, directory: &Path) -> Result<Option<String>, String> {
+    let Some(main) = crate::git_context::main_checkout(directory) else {
+        return Ok(None);
+    };
+    let Ok(main) = main.canonicalize() else {
+        return Ok(None);
+    };
+    default_base_for_main(db, &main)
+}
+
+/// Store at most one default base for the repository, keyed by its canonical main
+/// checkout. The ref must resolve to a commit now, so a typo is refused here
+/// instead of surfacing at the next creation. An empty value clears the row and
+/// the repository follows its remote trunk again. Nothing is written into Git.
+pub fn write_default_base(db: &Database, directory: &Path, reference: &str) -> Result<DefaultBase, String> {
+    let trimmed = reference.trim();
+    let main = crate::git_context::main_checkout(directory)
+        .ok_or("这个目录不是 Git 仓库，不能保存默认基点。")?
+        .canonicalize()
+        .map_err(|_| "主检出目录不可用。".to_string())?;
+    if !trimmed.is_empty() {
+        if trimmed.starts_with('-')
+            || trimmed.chars().count() > 255
+            || trimmed.chars().any(|ch| ch.is_whitespace() || ch.is_control())
+        {
+            return Err("默认基点无效。".into());
+        }
+        let git = find_git().ok_or_else(|| "找不到 Git，无法检查默认基点。".to_string())?;
+        if rev_parse_commit(&git, &main, trimmed)?.is_none() {
+            return Err(format!("基点 {trimmed} 不存在或无法解析为提交。"));
+        }
+    }
+    let key = path_key(&main)?;
+    db.with_connection(|conn| {
+        ensure_default_base(conn)?;
+        if trimmed.is_empty() {
+            conn.execute(&format!("DELETE FROM {DEFAULT_BASE_TABLE} WHERE main_checkout = ?1"), [&key])
+                .map_err(|error| error.to_string())?;
+        } else {
+            conn.execute(
+                &format!(
+                    "INSERT INTO {DEFAULT_BASE_TABLE} (main_checkout, reference) VALUES (?1, ?2)
+                     ON CONFLICT(main_checkout) DO UPDATE SET reference = excluded.reference"
+                ),
+                params![key, trimmed],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })?;
+    Ok(DefaultBase { main_checkout: key, reference: trimmed.to_owned() })
+}
+
+fn default_base_for_main(db: &Database, main: &Path) -> Result<Option<String>, String> {
+    let key = path_key(main)?;
+    db.with_connection(|conn| {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [DEFAULT_BASE_TABLE],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if exists == 0 {
+            return Ok(None);
+        }
+        let value: Option<String> = conn
+            .query_row(&format!("SELECT reference FROM {DEFAULT_BASE_TABLE} WHERE main_checkout = ?1"), [key], |row| row.get(0))
+            .optional()
+            .map_err(|error| error.to_string())?;
+        Ok(value.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()))
+    })
 }
 
 /// Remove one ledger worktree. Paths that are not in the ledger, including the
@@ -729,6 +817,16 @@ fn ensure_prepare(conn: &rusqlite::Connection) -> Result<(), String> {
     .map_err(|error| error.to_string())
 }
 
+fn ensure_default_base(conn: &rusqlite::Connection) -> Result<(), String> {
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {DEFAULT_BASE_TABLE} (
+           main_checkout TEXT PRIMARY KEY NOT NULL,
+           reference TEXT NOT NULL
+         );"
+    ))
+    .map_err(|error| error.to_string())
+}
+
 fn branch_names(git: &Path, directory: &Path) -> Result<HashSet<String>, String> {
     let output = git_ok(git, directory, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])?;
     Ok(output.lines().map(str::trim).filter(|line| !line.is_empty()).map(str::to_owned).collect())
@@ -884,25 +982,30 @@ fn command_failure(prefix: &str, stderr: &str, stdout: &str) -> String {
 /// base: the branch proposal then follows an empty task text, exactly what a
 /// creation without a task would use.
 pub fn base_preview(directory: &Path, base: Option<&WorktreeBase>) -> Result<WorktreeBasePreview, String> {
-    base_preview_for(directory, base, None)
+    base_preview_for(directory, base, None, None)
 }
 
 /// The same preview, with the branch a creation would really use for `task_text`.
 ///
 /// The branch is never invented here: it comes from `branch_base` and
 /// `unique_branch`, the pair `prepare_with` uses, so what the dialog shows and
-/// what the creation allocates are the same rule.
+/// what the creation allocates are the same rule. `configured_default` is the
+/// repository's saved default base, the same value the creation reads.
 pub fn base_preview_for(
     directory: &Path,
     base: Option<&WorktreeBase>,
     task_text: Option<&str>,
+    configured_default: Option<&str>,
 ) -> Result<WorktreeBasePreview, String> {
     let git = find_git().ok_or_else(|| "找不到 Git，无法读取工作树基点。".to_string())?;
     let Some(main) = crate::git_context::main_checkout(directory) else {
         return Err("这个目录不是 Git 仓库，不能新建工作树。".into());
     };
     let base = base.cloned().unwrap_or_default();
-    let mut preview = preview_of(&base, resolve_base(&git, directory, &base)?);
+    let mut preview = preview_of(&base, resolve_base(&git, directory, &base, configured_default)?);
+    if base == WorktreeBase::Default {
+        preview.configured_default = configured_default.map(str::to_owned);
+    }
     // A branch list that cannot be read leaves the branch unknown instead of
     // promising a name the creation might not be able to use.
     preview.proposed_branch = branch_names(&git, directory).ok().map(|existing| {
@@ -923,13 +1026,17 @@ fn repository_name(main: &Path) -> Option<&str> {
 /// Refresh only the selected remote branch. Nothing else is fetched and no
 /// reference other than that remote-tracking one is written, so the main
 /// checkout, HEAD and every other base stay exactly as they were.
-pub fn base_update(directory: &Path, base: Option<&WorktreeBase>) -> Result<WorktreeBasePreview, String> {
+pub fn base_update(
+    directory: &Path,
+    base: Option<&WorktreeBase>,
+    configured_default: Option<&str>,
+) -> Result<WorktreeBasePreview, String> {
     let git = find_git().ok_or_else(|| "找不到 Git，无法更新工作树基点。".to_string())?;
     if crate::git_context::main_checkout(directory).is_none() {
         return Err("这个目录不是 Git 仓库，不能更新基点。".into());
     }
     let base = base.cloned().unwrap_or_default();
-    let preview = preview_of(&base, resolve_base(&git, directory, &base)?);
+    let preview = preview_of(&base, resolve_base(&git, directory, &base, configured_default)?);
     let (Some(remote), Some(branch)) = (preview.remote.clone(), preview.branch.clone()) else {
         return Err("只能更新远程分支基点。".into());
     };
@@ -942,7 +1049,11 @@ pub fn base_update(directory: &Path, base: Option<&WorktreeBase>) -> Result<Work
     if !output.status.success() {
         return Err(command_failure(&format!("更新远程基点 {remote}/{branch} 失败"), &output.stderr, &output.stdout));
     }
-    Ok(preview_of(&base, resolve_base(&git, directory, &base)?))
+    let mut preview = preview_of(&base, resolve_base(&git, directory, &base, configured_default)?);
+    if base == WorktreeBase::Default {
+        preview.configured_default = configured_default.map(str::to_owned);
+    }
+    Ok(preview)
 }
 
 fn preview_of(base: &WorktreeBase, resolution: BaseResolution) -> WorktreeBasePreview {
@@ -960,6 +1071,7 @@ fn preview_of(base: &WorktreeBase, resolution: BaseResolution) -> WorktreeBasePr
             remote,
             branch,
             proposed_branch: None,
+            configured_default: None,
             degraded,
             candidates: Vec::new(),
             available: true,
@@ -977,10 +1089,19 @@ fn preview_of(base: &WorktreeBase, resolution: BaseResolution) -> WorktreeBasePr
 
 /// Resolve the base a new worktree starts from. Read-only: no ref, HEAD or
 /// working tree is written. An unidentifiable base is reported together with
-/// the candidates to choose from instead of being guessed.
-fn resolve_base(git: &Path, directory: &Path, base: &WorktreeBase) -> Result<BaseResolution, String> {
+/// the candidates to choose from instead of being guessed. A saved repository
+/// default replaces the remote trunk for `Default`.
+fn resolve_base(
+    git: &Path,
+    directory: &Path,
+    base: &WorktreeBase,
+    configured_default: Option<&str>,
+) -> Result<BaseResolution, String> {
     match base {
-        WorktreeBase::Default => default_base(git, directory),
+        WorktreeBase::Default => match configured_default {
+            Some(reference) => configured_base(git, directory, reference),
+            None => default_base(git, directory),
+        },
         WorktreeBase::Head => Ok(match rev_parse_commit(git, directory, "HEAD")? {
             Some(commit) => BaseResolution::Resolved {
                 reference: "HEAD".into(),
@@ -1053,6 +1174,23 @@ fn default_base(git: &Path, directory: &Path) -> Result<BaseResolution, String> 
         });
     }
     Ok(BaseResolution::Unavailable { reason: "无法确定仓库默认分支，请选择基点。".into(), candidates: locals })
+}
+
+/// The saved default base. One that no longer resolves (a deleted branch, a
+/// remote that was never fetched) is reported with the branches to choose from;
+/// it never falls back to the remote trunk behind the user's back.
+fn configured_base(git: &Path, directory: &Path, reference: &str) -> Result<BaseResolution, String> {
+    if rev_parse_commit(git, directory, reference)?.is_some() {
+        return resolve_tracking(git, directory, reference, None);
+    }
+    let mut candidates = tracking_branches(git, directory)?;
+    if candidates.is_empty() {
+        candidates = git_lines(git, directory, &["for-each-ref", "--format=%(refname:short)", "refs/heads"])?;
+    }
+    Ok(BaseResolution::Unavailable {
+        reason: format!("设置中的默认基点 {reference} 不存在或无法解析为提交，请在设置中修改，或选择一个基点。"),
+        candidates,
+    })
 }
 
 fn resolve_tracking(
@@ -1566,6 +1704,62 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_default_base_replaces_the_remote_trunk_and_a_missing_one_fails_closed() {
+        let (temp, db) = database();
+        let Some(main) = repo_with_origin(temp.path()) else {
+            eprintln!("git unavailable; skipping saved default base test");
+            return;
+        };
+        let head = git_text(&main, &["rev-parse", "HEAD"]);
+        assert_eq!(read_default_base(&db, &main).unwrap(), None);
+        // A ref that does not resolve is refused when saving, and nothing is stored.
+        let error = write_default_base(&db, &main, "origin/missing").unwrap_err();
+        assert!(error.contains("origin/missing"), "{error}");
+        assert!(write_default_base(&db, &main, "--all").is_err());
+        assert_eq!(read_default_base(&db, &main).unwrap(), None);
+
+        let saved = write_default_base(&db, &main, " feature/orders ").unwrap();
+        assert_eq!(saved.reference, "feature/orders");
+        assert_eq!(read_default_base(&db, &main).unwrap().as_deref(), Some("feature/orders"));
+        let configured = read_default_base(&db, &main).unwrap();
+        let preview = base_preview_for(&main, None, None, configured.as_deref()).expect("preview");
+        assert!(preview.available, "{preview:?}");
+        assert_eq!(preview.kind, "default");
+        assert_eq!(preview.reference.as_deref(), Some("feature/orders"));
+        assert_eq!(preview.configured_default.as_deref(), Some("feature/orders"));
+        assert_eq!(preview.remote, None, "本地分支不能当作远程基点");
+        // An explicit choice still wins and does not claim the saved default.
+        let head_preview = base_preview_for(&main, Some(&WorktreeBase::Head), None, configured.as_deref()).expect("preview");
+        assert_eq!(head_preview.configured_default, None);
+        // The creation reads the same saved value.
+        let created = prepare_worktree_with(&db, &main, Some("task"), &explicit(WorktreeBase::Default, None), &mut |_| {})
+            .unwrap()
+            .expect("worktree");
+        assert_eq!(git_text(&created.directory, &["rev-parse", "HEAD"]), head);
+
+        // A saved branch that later disappears never falls back to the trunk.
+        assert!(run_git(&main, &["branch", "-q", "release"]));
+        write_default_base(&db, &main, "release").unwrap();
+        assert!(run_git(&main, &["branch", "-q", "-D", "release"]));
+        let gone = base_preview_for(&main, None, None, Some("release")).expect("preview");
+        assert!(!gone.available);
+        assert!(gone.reason.as_deref().unwrap_or_default().contains("release"), "{gone:?}");
+        assert!(gone.candidates.contains(&"origin/main".to_string()), "{gone:?}");
+        let error = prepare_worktree_with(&db, &main, Some("task"), &explicit(WorktreeBase::Default, None), &mut |_| {})
+            .unwrap_err();
+        assert!(error.contains("release"), "{error}");
+
+        // Clearing follows the remote trunk again.
+        assert_eq!(write_default_base(&db, &main, "").unwrap().reference, "");
+        assert_eq!(read_default_base(&db, &main).unwrap(), None);
+        let trunk = git_text(&main, &["rev-parse", "origin/main"]);
+        let restored = prepare_worktree_with(&db, &main, Some("task"), &explicit(WorktreeBase::Default, None), &mut |_| {})
+            .unwrap()
+            .expect("worktree");
+        assert_eq!(git_text(&restored.directory, &["rev-parse", "HEAD"]), trunk);
+    }
+
+    #[test]
     fn the_head_and_an_explicit_reference_create_at_the_selected_commit() {
         let (temp, db) = database();
         let Some(main) = repo_with_origin(temp.path()) else {
@@ -1620,7 +1814,7 @@ mod tests {
             return;
         };
         let task = Some("feat: hello?\nsecond line");
-        let preview = base_preview_for(&main, Some(&WorktreeBase::Default), task).expect("preview");
+        let preview = base_preview_for(&main, Some(&WorktreeBase::Default), task, None).expect("preview");
         assert!(preview.available, "{preview:?}");
         assert_eq!(preview.proposed_branch.as_deref(), Some("feat-hello"));
         let created = prepare_worktree_with(&db, &main, task, &explicit(WorktreeBase::Default, None), &mut |_| {})
@@ -1631,7 +1825,7 @@ mod tests {
 
         // A taken name is avoided identically in the preview and in the creation.
         assert!(run_git(&main, &["branch", "shop-task"]));
-        let taken = base_preview_for(&main, Some(&WorktreeBase::Default), Some("shop task")).expect("preview");
+        let taken = base_preview_for(&main, Some(&WorktreeBase::Default), Some("shop task"), None).expect("preview");
         assert_eq!(taken.proposed_branch.as_deref(), Some("shop-task-2"), "{taken:?}");
         let second = prepare_worktree_with(&db, &main, Some("shop task"), &explicit(WorktreeBase::Default, None), &mut |_| {})
             .unwrap()
@@ -1639,13 +1833,13 @@ mod tests {
         assert_eq!(second.branch, "shop-task-2");
 
         // No task text falls back to the repository name, the historical default.
-        let empty = base_preview_for(&main, Some(&WorktreeBase::Default), None).expect("preview");
+        let empty = base_preview_for(&main, Some(&WorktreeBase::Default), None, None).expect("preview");
         assert_eq!(empty.proposed_branch.as_deref(), Some("shop"));
         assert_eq!(base_preview(&main, None).expect("preview").proposed_branch, empty.proposed_branch);
 
         // An explicit branch name is what the user sees instead: the proposal keeps
         // following the task, while the creation uses the given name verbatim.
-        let explicit_preview = base_preview_for(&main, Some(&WorktreeBase::Default), task).expect("preview");
+        let explicit_preview = base_preview_for(&main, Some(&WorktreeBase::Default), task, None).expect("preview");
         assert_eq!(explicit_preview.proposed_branch.as_deref(), Some("feat-hello-2"));
         let named = prepare_worktree_with(&db, &main, task, &explicit(WorktreeBase::Default, Some("manual-name")), &mut |_| {})
             .unwrap()
@@ -1696,7 +1890,7 @@ mod tests {
         // remote fetch must not be offered for it.
         assert_eq!(preview.remote, None, "{preview:?}");
         assert_eq!(preview.branch, None, "{preview:?}");
-        let error = base_update(&repo, None).unwrap_err();
+        let error = base_update(&repo, None, None).unwrap_err();
         assert!(error.contains("只能更新远程分支基点"), "{error}");
     }
 
@@ -1720,7 +1914,7 @@ mod tests {
         let pushed = git_text(&other, &["rev-parse", "HEAD"]);
         assert_eq!(base_preview(&main, None).expect("preview").commit, cached.commit, "更新前缓存不变");
 
-        let updated = base_update(&main, None).expect("update");
+        let updated = base_update(&main, None, None).expect("update");
         assert_eq!(updated.reference.as_deref(), Some("origin/main"));
         assert_eq!(updated.commit.as_deref(), Some(pushed.as_str()));
         assert_eq!(git_text(&main, &["rev-parse", "HEAD"]), feature_head, "更新不改写当前 HEAD");
@@ -1729,7 +1923,7 @@ mod tests {
         // A failing update reports Git and leaves the cached base untouched.
         let missing = crate::launch::terminal_path(&temp.path().join("gone.git")).unwrap();
         assert!(run_git(&main, &["remote", "set-url", "origin", &missing]));
-        let error = base_update(&main, None).unwrap_err();
+        let error = base_update(&main, None, None).unwrap_err();
         assert!(error.contains("更新远程基点 origin/main 失败"), "{error}");
         assert_eq!(base_preview(&main, None).expect("preview").commit.as_deref(), Some(pushed.as_str()));
         assert_eq!(git_text(&main, &["rev-parse", "HEAD"]), feature_head);

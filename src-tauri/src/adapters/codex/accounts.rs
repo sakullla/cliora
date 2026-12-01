@@ -44,24 +44,7 @@ impl AccountAdapter for Codex {
             context,
             "account/read",
         )?;
-        let observation = parse_codex(&value);
-        let api_key = value.pointer("/account/type").and_then(Value::as_str) == Some("apiKey");
-        Ok(vec![NativeLogin {
-            provider: self.capability().provider.into(),
-            auth_kind: if api_key { "api_key" } else { "oauth" }.into(),
-            state: if api_key {
-                AccountState::SignedIn
-            } else {
-                observation.state
-            },
-            identity: observation.identity,
-            detail: if api_key {
-                Some("已配置原生 API Key；不是 ChatGPT OAuth 订阅账号，未在线核验。".into())
-            } else {
-                observation.detail
-            },
-            managed_account_id: None,
-        }])
+        Ok(self.native_logins(&value))
     }
     fn remove_environment(&self) -> &'static [&'static str] {
         &[
@@ -358,6 +341,25 @@ fn codex_exchange(
             }
             return quota.ok_or("账号服务缺少结果".into());
         }
+    }
+}
+
+impl Codex {
+    pub(super) fn native_logins(&self, value: &Value) -> Vec<NativeLogin> {
+        let observation = parse_codex(value);
+        let api_key = value.pointer("/account/type").and_then(Value::as_str) == Some("apiKey");
+        vec![NativeLogin {
+            provider: self.capability().provider.into(),
+            auth_kind: if api_key { "api_key" } else { "oauth" }.into(),
+            state: if api_key { AccountState::SignedIn } else { observation.state },
+            identity: observation.identity,
+            detail: if api_key {
+                Some("已配置原生 API Key；不是 ChatGPT OAuth 订阅账号，未在线核验。".into())
+            } else {
+                observation.detail
+            },
+            managed_account_id: None,
+        }]
     }
 }
 

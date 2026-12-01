@@ -35,6 +35,9 @@ export type WorktreeBasePreview = {
   proposedBranch: string | null;
   /** Visible reason when the repository default could not be used unchanged. */
   degraded: string | null;
+  /** The repository's saved default base when a `default` base follows it instead of
+   *  the remote trunk. Absent from older native builds. */
+  configuredDefault?: string | null;
   /** Bases the user has to choose from when no default is identifiable. */
   candidates: string[];
   available: boolean;
@@ -152,6 +155,8 @@ export type WorkbenchWorktree = { name: string; branch: string | null; path: str
 /** `missing`: the directory is gone (usually removed by another tool); removing only forgets it. */
 export type WorktreeLedgerEntry = { mainCheckout: string; worktreePath: string; branch: string; environment: string; missing?: boolean };
 export type WorktreePrepareCommand = { mainCheckout: string; command: string };
+/** A repository's saved default base; an empty reference follows the remote trunk. */
+export type WorktreeDefaultBase = { mainCheckout: string; reference: string };
 export type WorktreeCleanupReport = { removed: boolean; needsConfirmation: boolean; detail: string };
 export type RemoteSessionEndResult = { outcome: 'confirmed_absent' | 'failed' | 'unknown'; stage: string; exitCode: number | null };
 export type WorkbenchSession = { id: string; toolId: string; projectId: string | null; directory: string; mode: LaunchMode; running: boolean; exitCode: number | null; startedAt?: number; connectionState?: 'connecting' | 'connected' | 'disconnected' | 'remote_ended' | 'unknown' | 'closed'; exitReason?: 'running' | 'process_exit' | 'connection_lost' | 'remote_ended' | 'unknown'; reattachable?: boolean; remoteSessionId?: string | null; remoteEndResult?: RemoteSessionEndResult | null; stateRevision?: number };

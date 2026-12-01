@@ -358,6 +358,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     () => getTerminalPreferences().scrollSpeed,
   );
   const live = acpIsLive(snapshot);
+  const resumableId = snapshot.transport?.target !== 'endpoint' &&
+    (snapshot.agent.sessionCapabilities.resume || (snapshot.connection?.version !== 2 && snapshot.agent.loadSession))
+    ? snapshot.nativeSessionId : null;
   const login = acpNeedsLogin(snapshot);
   // Waiting for an answer is still inside the turn: the main button stops it.
   const turnBusy = acpTurnActive(snapshot) || turnWaiting(snapshot);
@@ -624,9 +627,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           <AcpEndedBar
             snapshot={snapshot}
             busy={!!pending}
+            onResume={resumableId ? () => onResumeNative(resumableId) : undefined}
             onNewConversation={onNewConversation}
             onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
-            onHistory={() => setHistoryOpen(true)}
             onClose={onClose}
           />
         </>}

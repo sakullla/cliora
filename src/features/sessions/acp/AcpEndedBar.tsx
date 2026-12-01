@@ -29,21 +29,22 @@ function latestFailureDetail(snapshot: AcpSessionSnapshot): string {
 export function AcpEndedBar({
   snapshot,
   busy = false,
+  onResume,
   onNewConversation,
   onOpenTerminal,
-  onHistory,
   onClose,
 }: {
   snapshot: AcpSessionSnapshot;
   busy?: boolean;
+  onResume?: () => Promise<void>;
   onNewConversation?: () => Promise<void>;
   onOpenTerminal?: () => Promise<void>;
-  onHistory?: () => void;
   onClose: () => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [action, setAction] = useState<'' | 'reopen' | 'terminal' | 'close'>('');
   const [error, setError] = useState('');
+  const primary = onResume ?? onNewConversation;
 
   const failed = snapshot.state === 'failed';
   // Why the conversation ended, not how the last turn did: 'exited' and 'failed' ended
@@ -89,16 +90,18 @@ export function AcpEndedBar({
         <p className={styles.endedDetail}>{detail}</p>
       </div>
       <div className={styles.endedActions}>
-        {onNewConversation && <button
+        {primary && <button
           type="button"
           className={styles.button}
           data-variant="primary"
           disabled={disabled}
           aria-busy={action === 'reopen' || undefined}
-          onClick={() => void runAction('reopen', onNewConversation)}
+          onClick={() => void runAction('reopen', primary)}
         >
           <Icon name="refresh" size={13} />
-          {action === 'reopen' ? t('sessions.acpReopening') : t('sessions.acpRestoreReopen')}
+          {onResume
+            ? t(action === 'reopen' ? 'sessions.reattaching' : 'sessions.reattachShort')
+            : t(action === 'reopen' ? 'sessions.acpReopening' : 'sessions.acpRestoreReopen')}
         </button>}
         {onOpenTerminal && <button
           type="button"
@@ -109,16 +112,6 @@ export function AcpEndedBar({
         >
           <Icon name="terminal" size={13} />
           {action === 'terminal' ? t('sessions.acpOpeningTerminal') : t('sessions.acpOpenTerminalShort')}
-        </button>}
-        {onHistory && <button
-          type="button"
-          className={styles.button}
-          data-variant="quiet"
-          disabled={disabled}
-          onClick={onHistory}
-        >
-          <Icon name="clock" size={13} />
-          {t('sessions.acpHistory')}
         </button>}
         <button
           type="button"

@@ -100,7 +100,7 @@ export function useAccounts(tool: string, active = true, remoteTargetId: string 
     void poll();
     return () => { disposed = true; mounted.current = false; generation.current++; clearTimeout(timer); };
   }, [tool, active, remoteTargetId]);
-  return { accounts, capability, error, refresh, loading, remote: !!remoteTargetId };
+  return { accounts, capability, error, refresh, loading, remote: !!remoteTargetId, remoteTargetId };
 }
 type AccountNavigation = {
   onOpenProfile?: (profileId: string, target?: AccountImpactScope) => void;
@@ -321,18 +321,24 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
   const [nativeError, setNativeError] = useState('');
   const discoverySequence = useRef(0);
   const remote = state.remote;
+  const remoteReads = useRemoteReads(state.remoteTargetId, toolId);
   async function discover() {
     const sequence = ++discoverySequence.current;
     setNativeLoading(true); setNativeError('');
-    try { const value = await readNativeLogins(toolId); if (live.current && discoverySequence.current === sequence) setNativeLogins(value); }
+    try {
+      const value = state.remoteTargetId
+        ? await remoteReads.native.discoverRemoteNativeLogins(state.remoteTargetId, toolId, { fresh: true })
+        : await readNativeLogins(toolId);
+      if (live.current && discoverySequence.current === sequence) setNativeLogins(value);
+    }
     catch (value) { if (live.current && discoverySequence.current === sequence) setNativeError(errorText(value, t('tools.accounts.nativeReadFailed'))); }
     finally { if (live.current && discoverySequence.current === sequence) setNativeLoading(false); }
   }
   useEffect(() => {
     setNativeLogins(null); setNativeError(''); setMessage(''); setError(''); setCreating(false); setLabel(metadata?.defaultLabel ?? t('tools.accounts.newAccount')); setMethod('browser');
-    if (nativeAvailable && !remote) void discover();
+    if (nativeAvailable && remoteReads.active) void discover();
     return () => { discoverySequence.current++; };
-  }, [toolId, remote]);
+  }, [toolId, remoteReads.identity, remoteReads.active]);
   const board = useRef<HTMLElement>(null);
   useFillHeight(board, 'minHeight');
   const isCurrent = () => live.current && currentTool.current === toolId;
@@ -341,11 +347,11 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
     <div className={styles.header}><div><h2>{t('tools.accounts.title')}</h2><p>{metadata?.description ?? t('tools.accounts.defaultDescription')}</p></div>{state.capability?.managedLogin && !remote && <Button variant={creating ? 'secondary' : 'primary'} icon={creating ? undefined : <Icon name="plus" size={14} />} aria-expanded={creating} onClick={() => setCreating(value => !value)}>{creating ? t('tools.accounts.collapseAdd') : t('tools.accounts.add')}</Button>}</div>
     <div className={styles.body}>
     {!nativeAvailable && <p role="alert">{t('tools.accounts.nativeOnly')}</p>}
-    <section className={accountStyles.nativeLogin} aria-label={t('tools.accounts.nativeTitle')}><div className={styles.header}><div><h3>{t('tools.accounts.nativeTitle')}</h3><p>{metadata?.nativeDescription ?? t('tools.accounts.nativeDefaultDescription')}</p></div><div className={styles.actions}><span className={accountStyles.readOnlyTag}>{t('tools.accounts.nativeReadOnly')}</span><Button variant="ghost" size="sm" disabled={remote || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{nativeLoading ? t('tools.accounts.nativeChecking') : t('tools.accounts.nativeCheck')}</Button></div></div>
+    <section className={accountStyles.nativeLogin} aria-label={t('tools.accounts.nativeTitle')}><div className={styles.header}><div><h3>{t('tools.accounts.nativeTitle')}</h3>{!remote && <p>{metadata?.nativeDescription ?? t('tools.accounts.nativeDefaultDescription')}</p>}</div><div className={styles.actions}><span className={accountStyles.readOnlyTag}>{t('tools.accounts.nativeReadOnly')}</span><Button variant="ghost" size="sm" disabled={!remoteReads.active || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{nativeLoading ? t('tools.accounts.nativeChecking') : t('tools.accounts.nativeCheck')}</Button></div></div>
       {nativeLoading && !nativeLogins && <div className={accountStyles.nativeLoading} role="status" aria-label={t('tools.accounts.nativeLoading')}><NativeLoginSkeleton /></div>}
       {nativeError && <p role="alert">{nativeError}</p>}
       {nativeLogins && !nativeLogins.logins.length && (!state.loading && !state.accounts.length
-        ? <EmptyState icon="monitor" title={t('tools.accounts.nativeEmptyTitle')} detail={t('tools.accounts.nativeEmpty')} action={<Button variant="primary" disabled={remote || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{t('tools.accounts.rediscover')}</Button>} />
+        ? <EmptyState icon="monitor" title={t('tools.accounts.nativeEmptyTitle')} detail={t('tools.accounts.nativeEmpty')} action={<Button variant="primary" disabled={!remoteReads.active || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{t('tools.accounts.rediscover')}</Button>} />
         : <p>{t('tools.accounts.nativeEmpty')}</p>)}
       {nativeLogins?.logins.map((login, index) => <div className={accountStyles.nativeRow} data-native-login={login.provider} key={`${login.provider}:${login.authKind}:${login.identity?.subject ?? login.identity?.email ?? ''}:${index}`}><div className={accountStyles.nativeIdentity}><strong>{login.identity?.email ?? login.identity?.subject ?? login.provider}</strong><span>{login.identity ? `${login.provider} · ` : ''}{login.authKind === 'oauth' ? 'OAuth' : 'API Key'}{login.identity?.plan && ` · ${login.identity.plan}`}{!login.identity && login.authKind === 'oauth' && login.state === 'signed_in' ? t('tools.accounts.identityMissing') : ''}</span><p>{login.managedAccountId ? t('tools.accounts.managed', { label: state.accounts.find(account => account.id === login.managedAccountId)?.label ?? t('tools.accounts.existingAccount') }) : login.state === 'signed_in' ? t('tools.accounts.unmanagedNote') : login.detail}</p></div><Badge tone={accountTone(login.state)} dot={login.state === 'signed_in'} data-state={login.state}>{login.state === 'signed_in' ? login.authKind === 'api_key' ? t('tools.accounts.badgeConfigured') : t('tools.accounts.badgeSignedIn') : login.state === 'signed_out' ? t('tools.accounts.badgeSignedOut') : accountStateLabel(login.state)}</Badge>{login.state !== 'signed_out' && <details><summary>{t('tools.accounts.detail')}</summary><p>{login.detail}</p></details>}</div>)}
     </section>

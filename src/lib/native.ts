@@ -12,7 +12,7 @@ import type { AccountCapability, AccountImpact, AccountReapplyRequest, AuthAccou
 import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequest, PluginSnapshot, PluginResult, PluginContents, PluginFile } from '../types/resources';
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
-import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand } from '../types/launch';
+import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
 import type { AcpAccessKind, AcpAttachment, AcpEndpointSettings, AcpEndpointSummary, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
@@ -239,6 +239,10 @@ function writeInvalidationFor(name: string, args: Record<string, unknown>): 'all
         ? [remoteCacheDomain.resources(toolId, kind), remoteCacheDomain.toolStore(toolId)]
         : [remoteCacheDomain.resources(toolId, kind)];
     }
+    case 'operate_remote_plugin': {
+      const toolId = (args.request as { target?: { toolId?: string } } | undefined)?.target?.toolId;
+      return toolId ? ['plugins', 'skills', 'agents'].map(kind => remoteCacheDomain.resources(toolId, kind)) : 'all';
+    }
     case 'import_remote_skill_directory': {
       const toolId = typeof args.toolId === 'string' ? args.toolId : '';
       return toolId ? [remoteCacheDomain.resources(toolId, 'skills')] : 'all';
@@ -464,6 +468,10 @@ export const native = {
   scanNativePlugins: (target: PluginTarget) => command<PluginSnapshot>('scan_native_plugins', { target }),
   previewNativePlugins: (target: PluginTarget) => command<PluginSnapshot | null>('preview_native_plugins', { target }),
   operateNativePlugin: (request: PluginRequest) => command<PluginResult>('operate_native_plugin', { request }),
+  operateRemotePlugin: (targetId: string, request: PluginRequest) => remoteCommand<PluginResult>('operate_remote_plugin', { targetId, request }, 'write', { timeoutMs: 90_000 }),
+  inspectRemotePlugin: (targetId: string, scope: PluginTarget, pluginId: string, installScope: string, options?: RemoteOperationOptions<PluginContents>) => remoteCommand<PluginContents>('inspect_remote_plugin', { targetId, scope, pluginId, installScope, path: null }, 'read', options),
+  discoverRemoteNativeLogins: (targetId: string, toolId: string, options?: RemoteOperationOptions<NativeLoginSnapshot>) => remoteCommand<NativeLoginSnapshot>('discover_remote_native_logins', { targetId, toolId }, 'read', options),
+  readRemotePluginFile: (targetId: string, scope: PluginTarget, pluginId: string, installScope: string, path: string, options?: RemoteOperationOptions<PluginFile>) => remoteCommand<PluginFile>('inspect_remote_plugin', { targetId, scope, pluginId, installScope, path }, 'read', options),
   inspectNativePlugin: (target: PluginTarget, pluginId: string) => command<PluginContents>('inspect_native_plugin', { target, pluginId }),
   readNativePluginFile: (target: PluginTarget, pluginId: string, path: string) => command<PluginFile>('read_native_plugin_file', { target, pluginId, path }),
   revealNativePluginPath: (target: PluginTarget, pluginId: string, path: string | null) => command<void>('reveal_native_plugin_path', { target, pluginId, path }),
@@ -731,6 +739,8 @@ export const native = {
   twiglaneFeedbackDismiss: (feedbackId: string) => command<boolean>('twiglane_feedback_dismiss', { feedbackId }),
   worktreePrepare: (directory: string) => command<string | null>('worktree_prepare', { directory }),
   saveWorktreePrepare: (directory: string, commandText: string) => command<WorktreePrepareCommand>('save_worktree_prepare', { directory, command: commandText }),
+  worktreeDefaultBase: (directory: string) => command<string | null>('worktree_default_base', { directory }),
+  saveWorktreeDefaultBase: (directory: string, reference: string) => command<WorktreeDefaultBase>('save_worktree_default_base', { directory, reference }),
   listWorktreeLedger: () => command<WorktreeLedgerEntry[]>('list_worktree_ledger'),
   cleanupWorktree: (path: string, confirm: boolean) => command<WorktreeCleanupReport>('cleanup_worktree', { path, confirm }),
   setWorkbenchDirectory: (sessionId: string, directory: string) => command<string>('set_workbench_directory', { sessionId, directory }),

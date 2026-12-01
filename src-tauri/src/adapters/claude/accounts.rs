@@ -10,6 +10,38 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(super) const STATUS_ARGS: &[&str] = &["auth", "status", "--json"];
+
+pub(super) fn status_document(stdout: &str) -> Result<Value, String> {
+    let value: Value = serde_json::from_str(stdout).map_err(|_| "原生身份检查响应无效")?;
+    if !value["loggedIn"].is_boolean() {
+        return Err("原生身份检查响应缺少登录状态".into());
+    }
+    Ok(value)
+}
+
+impl Claude {
+    pub(super) fn native_logins(&self, success: bool, value: &Value) -> Result<Vec<NativeLogin>, String> {
+        if !success && value["loggedIn"] != false {
+            return Err("原生身份检查执行失败".into());
+        }
+        let observation = parse_claude(value);
+        let api_key = value["loggedIn"] == true && value["authMethod"] == "api_key";
+        Ok(vec![NativeLogin {
+            provider: self.capability().provider.into(),
+            auth_kind: if api_key { "api_key" } else { "oauth" }.into(),
+            state: if api_key { AccountState::SignedIn } else { observation.state },
+            identity: observation.identity,
+            detail: if api_key {
+                Some("已配置原生 API Key；不是 claude.ai OAuth 订阅账号，未在线核验。".into())
+            } else {
+                observation.detail
+            },
+            managed_account_id: None,
+        }])
+    }
+}
+
 impl AccountAdapter for Claude {
     fn native_environment_keys(&self) -> &'static [&'static str] {
         &["CLAUDE_CONFIG_DIR"]
@@ -33,29 +65,9 @@ impl AccountAdapter for Claude {
         let (success, value) = output(
             executable.ok_or("未找到可核验的 CLI 安装")?,
             context,
-            &["auth", "status", "--json"],
+            STATUS_ARGS,
         )?;
-        if !success && value["loggedIn"] != false {
-            return Err("原生身份检查执行失败".into());
-        }
-        let observation = parse_claude(&value);
-        let api_key = value["loggedIn"] == true && value["authMethod"] == "api_key";
-        Ok(vec![NativeLogin {
-            provider: self.capability().provider.into(),
-            auth_kind: if api_key { "api_key" } else { "oauth" }.into(),
-            state: if api_key {
-                AccountState::SignedIn
-            } else {
-                observation.state
-            },
-            identity: observation.identity,
-            detail: if api_key {
-                Some("已配置原生 API Key；不是 claude.ai OAuth 订阅账号，未在线核验。".into())
-            } else {
-                observation.detail
-            },
-            managed_account_id: None,
-        }])
+        self.native_logins(success, &value)
     }
     fn remove_environment(&self) -> &'static [&'static str] {
         &[
@@ -129,7 +141,7 @@ impl AccountAdapter for Claude {
         Some("node_modules/@anthropic-ai/claude-code/bin/claude.exe")
     }
     fn observe(&self, executable: &Path, context: &NativeContext) -> Result<Observation, String> {
-        let (success, value) = output(executable, context, &["auth", "status", "--json"])?;
+        let (success, value) = output(executable, context, STATUS_ARGS)?;
         if !success && value["loggedIn"] != false {
             return Err("原生身份检查执行失败".into());
         }
