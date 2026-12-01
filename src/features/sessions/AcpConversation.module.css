@@ -14,13 +14,54 @@
   --acp-column-base: min(calc(860px * var(--acp-font-scale, 1)), 1120px);
   --acp-column: clamp(var(--acp-column-base), 60cqi, calc(var(--acp-column-base) * 1.6));
   position: relative;
+  display: flex; flex: 1 1 auto; flex-direction: row; min-height: 0; min-width: 0;
+  color: var(--term-fg);
+}
+.acpMain {
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
   gap: var(--space-2); padding: var(--space-2_5) var(--space-4) var(--space-3);
-  color: var(--term-fg);
 }
 .acpFooter {
   display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
+}
+/* Compact expandable bar for host-reported background tasks (R6). */
+.acpBackground {
+  display: flex; flex: none; flex-direction: column; gap: var(--space-1);
+  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
+  padding: var(--space-0_5) var(--space-1_5);
+  border: 1px solid color-mix(in srgb, var(--term-line) 82%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--term-well) 52%, var(--term-bg));
+  color: var(--term-text-2); font-size: var(--fs-micro);
+}
+.acpBackgroundToggle {
+  appearance: none; box-shadow: none;
+  display: flex; align-items: center; gap: var(--space-1_5); width: 100%; min-width: 0; min-height: 24px;
+  padding: 0 var(--space-1); border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.acpBackgroundToggle:hover { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
+.acpBackgroundToggle:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+.acpBackgroundChevron { flex: none; color: var(--term-text-3); transition: transform var(--fast) var(--ease); }
+.acpBackground[data-open] .acpBackgroundChevron { transform: rotate(90deg); }
+.acpBackgroundDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--term-accent); }
+.acpBackgroundTitle { flex: none; color: var(--term-fg); font-weight: var(--fw-semibold); white-space: nowrap; }
+.acpBackgroundPreview { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-text-3); text-overflow: ellipsis; white-space: nowrap; }
+.acpBackgroundList {
+  display: flex; flex-direction: column; gap: var(--space-0_5);
+  margin: 0; padding: var(--space-1) var(--space-1_5) var(--space-1) var(--space-4);
+  border-top: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent);
+  list-style: none; max-height: 140px; overflow-y: auto;
+  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+}
+.acpBackgroundItem { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 22px; }
+.acpBackgroundGlyph { flex: none; color: var(--term-text-3); }
+.acpBackgroundName { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-fg); text-overflow: ellipsis; white-space: nowrap; }
+.acpBackgroundState {
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-xs);
+  background: var(--term-well); color: var(--term-text-3); font-family: var(--font-mono); white-space: nowrap;
 }
 .acpResume {
   display: flex; align-items: center; gap: var(--space-2); margin: 0; min-width: 0;
@@ -116,13 +157,13 @@
 .dropCard > span:last-child { color: var(--term-text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 
 @container acp-body (max-width: 900px) {
-  .acpFooter, .acpError { max-width: none; }
+  .acpFooter, .acpBackground, .acpError { max-width: none; }
 }
 
 @media (max-width: 760px) {
-  .acpBody { padding: var(--space-1_5) var(--space-2) var(--space-2); }
+  .acpMain { padding: var(--space-1_5) var(--space-2) var(--space-2); }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .acpDiagnosticsChevron { transition: none; }
+  .acpDiagnosticsChevron, .acpBackgroundToggle, .acpBackgroundChevron { transition: none; }
 }

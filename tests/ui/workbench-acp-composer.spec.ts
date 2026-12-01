@@ -96,23 +96,27 @@ test('Enter waits for the input method, Shift+Enter adds a line, a running turn 
 
   // A refused send keeps the draft and its attachment and says why.
   await pasteImages(input, ['shot.png']);
-  await expect(panel.getByRole('img', { name: '图片 shot.png' })).toBeVisible();
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · shot.png' })).toBeVisible();
+  await expect(input).toHaveValue('下一步：跑单测 [图片 1] ');
   await page.evaluate(() => { (window as any).__acpTest.failPrompt = 'agent 拒绝：上一轮还没结束'; });
   await input.press('Enter');
   await expect(panel.getByRole('alert').filter({ hasText: 'agent 拒绝：上一轮还没结束' })).toBeVisible();
-  await expect(input).toHaveValue('下一步：跑单测');
-  await expect(panel.getByRole('img', { name: '图片 shot.png' })).toBeVisible();
+  await expect(input).toHaveValue('下一步：跑单测 [图片 1] ');
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · shot.png' })).toBeVisible();
   await page.evaluate(() => { (window as any).__acpTest.failPrompt = null; });
   await panel.getByRole('button', { name: '发送', exact: true }).click();
-  await expect.poll(async () => (await testState(page)).prompts.at(-1)).toEqual(['a1', '下一步：跑单测']);
+  await expect.poll(async () => (await testState(page)).prompts.at(-1)).toEqual([
+    'a1',
+    '下一步：跑单测 [图片 1]\n\n附图对应：#1 [图片 1] (图片 1 · shot.png)',
+  ]);
   const sent = (await testState(page)).attachments.at(-1);
   expect(sent).toEqual(['a1', [{ type: 'image', mimeType: 'image/png', dataBase64: PNG }]]);
   await expect(input).toHaveValue('');
-  await expect(panel.getByRole('img', { name: '图片 shot.png' })).toHaveCount(0);
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · shot.png' })).toHaveCount(0);
 
   // Up and down on an empty input walk the earlier prompts, newest first, then back to empty.
   await input.press('ArrowUp');
-  await expect(input).toHaveValue('下一步：跑单测');
+  await expect(input).toHaveValue('下一步：跑单测 [图片 1]');
   await input.press('ArrowUp');
   await expect(input).toHaveValue('第一行\n第二行');
   await input.press('ArrowUp');
@@ -149,10 +153,12 @@ test('a prompt that waits for an approval stays stoppable, and a stop keeps the 
   await page.evaluate(() => (window as any).__acpReleasePrompt('本轮已停止，提示词没有发送'));
   await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'ready', seq: 3 }));
   await expect(panel.getByRole('alert').filter({ hasText: '本轮已停止，提示词没有发送' })).toBeVisible();
-  await expect(input).toHaveValue('读一下 D:/outside/notes.md');
-  await expect(panel.getByRole('img', { name: '图片 shot.png' })).toBeVisible();
+  await expect(input).toHaveValue('读一下 D:/outside/notes.md [图片 1] ');
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · shot.png' })).toBeVisible();
   await panel.getByRole('button', { name: '发送', exact: true }).click();
-  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '读一下 D:/outside/notes.md']]);
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([
+    ['a1', '读一下 D:/outside/notes.md [图片 1]\n\n附图对应：#1 [图片 1] (图片 1 · shot.png)'],
+  ]);
 });
 
 test('Escape in the input stops a running turn and keeps the draft, but an open list takes it first and an idle or stopping turn ignores it', async ({ page }) => {
@@ -199,33 +205,48 @@ test('Escape in the input stops a running turn and keeps the draft, but an open 
   await expect(shortcuts).toContainText('取回上一条消息');
 });
 
-test('the output speed shows beside the context meter while the agent writes, settles to the turn average, and says it is an estimate', async ({ page }) => {
-  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [userMessage('u1', '写一段说明')] })] });
+test('the unified telemetry meter fuses live output speed while streaming and clears tok/s when idle, keeping average in details', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      timeline: [userMessage('u1', '写一段说明')],
+      info: { title: null, updatedAt: null, usage: { used: 24000, size: 200000, cost: { amount: 0.015, currency: 'USD' } } },
+    })],
+  });
   await openWorkbench(page);
   const panel = panelOf(page);
   await expect(inputOf(panel)).toBeVisible();
-  const rate = panel.locator('[data-acp-rate]');
-  // Nothing has been written yet: no figure.
-  await expect(rate).toHaveCount(0);
+  const telemetry = panel.locator('[data-acp-telemetry]');
+  await expect(telemetry).toHaveAttribute('data-acp-telemetry', 'idle');
+  await expect(telemetry).not.toContainText('tok/s');
 
-  // 40 characters every 100 ms: about 100 tokens per second.
+  // 40 characters every 100 ms: about 100 tokens per second, fused live inside the single telemetry pill (R8).
   await page.evaluate(async () => {
     for (let index = 0; index < 16; index += 1) {
       (window as any).__acpEvent({ sessionId: 'a1', seq: 2 + index, kind: 'chunk', messageId: 'm1', role: 'agent', text: 'x'.repeat(40), truncated: false });
       await new Promise((resolve) => setTimeout(resolve, 100));
     }
   });
-  await expect(rate).toHaveAttribute('data-acp-rate', 'live');
-  const figure = async () => Number((await rate.innerText()).match(/≈([\d.]+) tok\/s/)?.[1]);
-  const shown = await figure();
+  await expect(telemetry).toHaveAttribute('data-acp-telemetry', 'streaming');
+  await expect(telemetry).toHaveAttribute('data-acp-rate', 'live');
+  const shown = Number((await telemetry.locator('[data-acp-telemetry-rate]').innerText()).match(/≈([\d.]+) tok\/s/)?.[1]);
   expect(shown).toBeGreaterThan(40);
   expect(shown).toBeLessThan(250);
-  await expect(rate).toHaveAttribute('aria-label', /当前输出约 [\d.]+ token\/秒.*本轮平均约.*本轮已输出约/);
 
-  // With no new output the live figure becomes the turn's average, still in place.
-  await expect(rate).toHaveAttribute('data-acp-rate', 'average', { timeout: 5000 });
-  await expect(rate).toHaveAttribute('aria-label', /本轮平均约 [\d.]+ token\/秒/);
-  await expect(rate).not.toHaveAttribute('aria-label', /当前输出/);
+  // Clicking opens the unified detail card showing context share, cost and live/average speed.
+  await telemetry.click();
+  const tip = telemetry.locator('[data-acp-telemetry-tip]');
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText('本轮平均约');
+  await expect(tip).toContainText('0.015');
+
+  // Once the turn finishes (idle), the inline tok/s badge disappears cleanly; details retain turn average.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'ready', seq: 20 }));
+  await expect(telemetry).toHaveAttribute('data-acp-telemetry', 'idle');
+  await expect(telemetry.locator('[data-acp-telemetry-rate]')).toHaveCount(0);
+  await expect(tip).toContainText(/(本轮|上轮)平均约 [\d.]+ token\/秒/);
 });
 
 test('/ opens the declared commands with keyboard completion, plain / stays text, and @ attaches a file from the session directory', async ({ page }) => {
@@ -337,8 +358,8 @@ test('images follow the agent: refused with a reason for a text-only agent, prev
   await pasteImages(input, ['a.png']);
   await dropImage(input, 'b.png');
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(2);
-  await expect(panel.getByRole('img', { name: '图片 a.png' })).toHaveAttribute('src', /^data:image\/png;base64,/);
-  await panel.getByRole('button', { name: '移除附件 a.png', exact: true }).click();
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · a.png' })).toHaveAttribute('src', /^data:image\/png;base64,/);
+  await panel.getByRole('button', { name: '移除附件 图片 1 · a.png', exact: true }).click();
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
   await input.fill('看这张截图');
   await input.press('Enter');
@@ -349,7 +370,7 @@ test('images follow the agent: refused with a reason for a text-only agent, prev
   await pasteImages(input, Array.from({ length: 9 }, (_, index) => `many-${index}.png`));
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(8);
   await expect(notice).toContainText('最多附加 8 张图片');
-  await panel.getByRole('button', { name: '移除附件 many-0.png', exact: true }).click();
+  await panel.getByRole('button', { name: '移除附件 图片 1 · many-0.png', exact: true }).click();
   await pasteImages(input, ['huge.png'], 5 * 1024 * 1024 + 1);
   await expect(notice).toContainText('图片 huge.png 超过 5 MiB 上限');
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(7);
@@ -519,7 +540,12 @@ test('an elicitation form checks its schema, sends nothing invalid, and declines
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', timeline: [form('e1', 'q1'), form('e2', 'q2'), form('e3', 'q3')] as any, pending: ['q1', 'q2', 'q3'] })] });
   await openWorkbench(page);
   const panel = panelOf(page);
-  const first = panel.locator('[data-item-id="e1"]');
+  // Live AskUser forms dock above the composer with lightweight context anchors in the timeline (R7).
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText('待回答（3）');
+  await expect(panel.locator('[data-acp-ask-anchor="q1"]')).toBeVisible();
+  const first = dock.locator('form[data-item-id="e1"]');
   await expect(first).toBeVisible();
 
   await first.getByRole('textbox', { name: '名称' }).fill('a');
@@ -539,7 +565,9 @@ test('an elicitation form checks its schema, sends nothing invalid, and declines
   await first.getByRole('textbox', { name: '名称' }).fill('发布 2.0');
   await first.getByRole('textbox', { name: '邮箱' }).fill('dev@example.com');
   await first.getByRole('spinbutton', { name: '数量' }).fill('3');
-  await first.getByRole('combobox', { name: '颜色' }).selectOption('blue');
+  // Single-choice fields use clickable radio option cards instead of native <select> (R7).
+  await expect(first.locator('select')).toHaveCount(0);
+  await first.getByRole('radiogroup', { name: '颜色' }).getByRole('radio', { name: /蓝/ }).click();
   await first.getByRole('checkbox', { name: 'api' }).check();
   await first.getByRole('checkbox', { name: 'docs' }).check();
   await first.getByRole('button', { name: '提交', exact: true }).click();
@@ -547,12 +575,16 @@ test('an elicitation form checks its schema, sends nothing invalid, and declines
     ['a1', 'q1', 'accept', { name: '发布 2.0', email: 'dev@example.com', count: 3, color: 'blue', tags: ['api', 'docs'], notify: true }],
   ]);
 
-  await panel.locator('[data-item-id="e2"]').getByRole('button', { name: '拒绝回答', exact: true }).click();
-  await panel.locator('[data-item-id="e3"]').getByRole('button', { name: '取消', exact: true }).click();
+  // Switch between queued questions via dock tabs to decline q2 and cancel q3.
+  await dock.locator('[data-ask-tab="q2"]').click();
+  await dock.locator('form[data-item-id="e2"]').getByRole('button', { name: '拒绝回答', exact: true }).click();
+  await dock.locator('[data-ask-tab="q3"]').click();
+  await dock.locator('form[data-item-id="e3"]').getByRole('button', { name: '取消', exact: true }).click();
   await expect.poll(async () => (await testState(page)).elicitationAnswers.slice(1)).toEqual([['a1', 'q2', 'decline', null], ['a1', 'q3', 'cancel', null]]);
 
-  // The host closes an answered form; it then reads as a record.
+  // The host closes an answered form; it settles into a compact timeline record.
   await page.evaluate((item) => (window as any).__acpEvent({ sessionId: 'a1', seq: 5, kind: 'item', item }), { ...form('e2', 'q2'), decision: 'declined', requestId: null });
+  await page.evaluate(() => (window as any).__acpEvent({ sessionId: 'a1', seq: 6, kind: 'pending', pending: ['q1', 'q3'] }));
   await expect(panel.locator('[data-item-id="e2"]')).toContainText('已拒绝回答');
   await expect(panel.locator('[data-item-id="e2"]').getByRole('button')).toHaveCount(0);
 });
@@ -768,7 +800,7 @@ test('a desktop drop of an image path is read by the host, previewed, removable 
   expect((await testState(page)).prompts).toEqual([]);
   await page.evaluate(() => (window as any).__acpReleaseImage());
   await expect(reading).toHaveCount(0);
-  await expect(panel.getByRole('img', { name: '图片 shot.png' })).toHaveAttribute('src', `data:image/png;base64,${PNG}`);
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · shot.png' })).toHaveAttribute('src', `data:image/png;base64,${PNG}`);
   // The same file dropped again is not read twice.
   await dropPaths(page, panel, ['C:/work/shot.png']);
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
@@ -790,7 +822,9 @@ test('a desktop drop of an image path is read by the host, previewed, removable 
 
   // Sent as an image block next to the file.
   await panel.getByRole('button', { name: '发送', exact: true }).click();
-  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '对照这张截图']]);
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([
+    ['a1', '对照这张截图 [图片 1]\n\n附图对应：#1 [图片 1] (图片 1 · shot.png)'],
+  ]);
   expect((await testState(page)).attachments).toEqual([['a1', [{ type: 'file', path: 'C:/work/notes.md' }, { type: 'image', mimeType: 'image/png', dataBase64: PNG }]]]);
   await expect(panel.locator('[data-attachment]')).toHaveCount(0);
 });
@@ -868,27 +902,37 @@ test('the plan keeps the reader\'s fold while the host republishes the same plan
   await expect(first).toBeVisible();
 });
 
-test('a form select is as wide as the text field above it', async ({ page }) => {
+test('single-choice fields render as keyboard-friendly option cards with descriptions instead of native selects', async ({ page }) => {
   const requestedSchema = { type: 'object', properties: {
     name: { type: 'string', title: '名称' },
-    color: { type: 'string', title: '颜色', oneOf: [{ const: 'red', title: '红' }, { const: 'blue', title: '蓝' }] },
+    color: {
+      type: 'string',
+      title: '颜色',
+      oneOf: [
+        { const: 'red', title: '红', description: '高亮警示色' },
+        { const: 'blue', title: '蓝', description: '冷静默认色' },
+      ],
+    },
   } };
   const form = { kind: 'elicitation', id: 'e1', message: '补充信息', requestedSchema, toolCallId: null, decision: 'pending', requestId: 'q1', turnId: 'turn-1', subagent: null };
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', timeline: [form] as any, pending: ['q1'] })] });
   await openWorkbench(page);
-  const card = panelOf(page).locator('[data-item-id="e1"]');
+  const dock = panelOf(page).locator('[data-acp-ask-dock="expanded"]');
+  const card = dock.locator('form[data-item-id="e1"]');
+  await expect(card.locator('select')).toHaveCount(0);
   const textField = card.getByRole('textbox', { name: '名称' });
-  const selectField = card.getByRole('combobox', { name: '颜色' });
+  const group = card.getByRole('radiogroup', { name: '颜色' });
   await expect(textField).toBeVisible();
-  await expect(selectField).toBeVisible();
-  await expect.poll(async () => {
-    const [text, select] = await Promise.all([textField.boundingBox(), selectField.boundingBox()]);
-    if (!text || !select) return null;
-    return { dw: Math.abs(text.width - select.width), dx: Math.abs(text.x - select.x) };
-  }).toEqual({ dw: expect.any(Number), dx: expect.any(Number) });
-  const [text, select] = await Promise.all([textField.boundingBox(), selectField.boundingBox()]);
-  expect(Math.abs(text!.width - select!.width)).toBeLessThanOrEqual(1);
-  expect(Math.abs(text!.x - select!.x)).toBeLessThanOrEqual(1);
+  await expect(group).toBeVisible();
+  await expect(group).toContainText('高亮警示色');
+  await expect(group).toContainText('冷静默认色');
+  const firstRadio = group.getByRole('radio', { name: /红/ });
+  const secondRadio = group.getByRole('radio', { name: /蓝/ });
+  await firstRadio.focus();
+  await firstRadio.press('ArrowDown');
+  await expect(secondRadio).toHaveAttribute('aria-checked', 'true');
+  const [textBox, groupBox] = await Promise.all([textField.boundingBox(), group.boundingBox()]);
+  expect(Math.abs(textBox!.x - groupBox!.x)).toBeLessThanOrEqual(2);
 });
 
 test('a dropped outside image waits on its own card without hiding Stop, offers only once or deny, and removing it withdraws the card', async ({ page }) => {
@@ -1533,7 +1577,9 @@ test('sent pictures show as thumbnails that open full size; without data a named
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(2);
   await input.fill('看这两张图');
   await input.press('Enter');
-  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '看这两张图']]);
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([
+    ['a1', '看这两张图\n\n附图对应：#1 [图片 1] · #2 [图片 2] (图片 2 · photo.jpg)'],
+  ]);
   // The host publishes the message with image labels (media types only) and runs the turn.
   const timeline = [...replayed, userTurn('turn-2', '看这两张图', { attachments: [{ type: 'image', name: 'image/png', delivery: null }, { type: 'image', name: 'image/jpeg', delivery: null }] })];
   await hostState(page, { state: 'running', timeline, seq: 2 });
@@ -1543,15 +1589,15 @@ test('sent pictures show as thumbnails that open full size; without data a named
   await expect(bubble.locator('[data-acp-image-placeholder]')).toHaveCount(0);
   await expect(bubble).not.toContainText('image/png');
   await expect(bubble).not.toContainText('image/jpeg');
-  await expect(thumbs.nth(0).locator('img')).toHaveAttribute('alt', '图片');
-  await expect(thumbs.nth(1).locator('img')).toHaveAttribute('alt', 'photo.jpg');
+  await expect(thumbs.nth(0).locator('img')).toHaveAttribute('alt', '图片 1');
+  await expect(thumbs.nth(1).locator('img')).toHaveAttribute('alt', '图片 2 · photo.jpg');
   const urls = await thumbs.locator('img').evaluateAll((nodes) => nodes.map((node) => (node as HTMLImageElement).src));
   expect(urls.every((url) => url.startsWith('blob:'))).toBe(true);
   await expect.poll(() => thumbs.nth(1).locator('img').evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
   // A thumbnail opens the full picture; Escape closes it and focus returns to the thumbnail.
   await thumbs.nth(1).click();
-  const preview = page.getByRole('dialog', { name: 'photo.jpg' });
+  const preview = page.getByRole('dialog', { name: '图片 2 · photo.jpg' });
   await expect(preview).toBeVisible();
   await expect(preview.locator('[data-acp-image-preview] img')).toHaveAttribute('src', urls[1]);
   await page.keyboard.press('Escape');
@@ -1576,10 +1622,10 @@ test('composer tray image opens full-size preview and double-clicking a queued p
 
   // Paste an image into the composer tray and click its thumbnail to open the preview dialog.
   await pasteImages(input, ['shot.png']);
-  const thumbBtn = panel.locator('[data-attachment="image"] button[aria-label="查看大图：shot.png"]');
+  const thumbBtn = panel.locator('[data-attachment="image"] button[aria-label="查看大图：图片 1 · shot.png"]');
   await expect(thumbBtn).toBeVisible();
   await thumbBtn.click();
-  const dialog = page.getByRole('dialog', { name: 'shot.png' });
+  const dialog = page.getByRole('dialog', { name: '图片 1 · shot.png' });
   await expect(dialog).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -1595,4 +1641,207 @@ test('composer tray image opens full-size preview and double-clicking a queued p
   await queued.getByRole('button', { name: '放回输入框', exact: true }).click();
   await expect(panel.locator('[data-acp-queue-item]')).toHaveCount(0);
   await expect(input).toHaveValue('稍后检查深色主题');
+});
+
+test('bottom-docked AskUser stays pinned during streaming/scrolling, isolates concurrent drafts, minimizes on Esc, localizes bridge copy, and expires gracefully', async ({ page }) => {
+  const history = Array.from({ length: 24 }, (_, index) => agentMessage(`h${index}`, `历史上下文第 ${index} 段。`.repeat(3)));
+  const q1 = {
+    kind: 'elicitation',
+    id: 'e1',
+    message: 'Codex keeps working while you answer. Your answer continues the conversation.\n选择部署策略？',
+    toolCallId: null,
+    decision: 'pending',
+    requestId: 'req-1',
+    turnId: 'turn-1',
+    subagent: null,
+    requestedSchema: {
+      type: 'object',
+      required: ['strategy'],
+      properties: {
+        strategy: {
+          type: 'string',
+          title: '部署策略',
+          oneOf: [
+            { const: 'canary', title: '灰度发布', description: '先放量 10%' },
+            { const: 'full', title: '全量发布', description: '直接全量上线' },
+          ],
+        },
+        note: { type: 'string', title: 'Additional answer or note' },
+      },
+    },
+  };
+  const q2 = {
+    kind: 'elicitation',
+    id: 'e2',
+    message: '确认是否需要生成变更日志？',
+    toolCallId: null,
+    decision: 'pending',
+    requestId: 'req-2',
+    turnId: 'turn-1',
+    subagent: null,
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        changelog: { type: 'string', title: '变更日志说明' },
+      },
+    },
+  };
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'running', timeline: [...history, q1, q2] as any, pending: ['req-1', 'req-2'] })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText('待回答（2）');
+  // Upstream bridge English wrapper copy is localized naturally in zh (R7).
+  await expect(dock).toContainText('对话仍在后台推进，提交后自动继续');
+  await expect(dock).toContainText('补充说明（可选）');
+  await expect(dock).not.toContainText('Additional answer or note');
+  // Main composer & Stop button stay usable (non-blocking dock).
+  await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeEnabled();
+
+  // Fill draft in q1, switch to q2 and fill draft, stream new output and scroll timeline up: dock stays pinned and drafts survive.
+  await dock.getByRole('radio', { name: /灰度发布/ }).click();
+  await dock.getByRole('textbox', { name: /补充说明/ }).fill('保留灰度草稿');
+  await dock.locator('[data-ask-tab="req-2"]').click();
+  await dock.getByRole('textbox', { name: '变更日志说明' }).fill('子任务草稿');
+  await page.evaluate(() => (window as any).__acpEvent({
+    sessionId: 'a1', seq: 2, kind: 'chunk', messageId: 'stream-1', role: 'agent', text: '后台持续输出新内容…', truncated: false,
+  }));
+  await panel.getByRole('log').evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(dock).toBeVisible();
+  await dock.locator('[data-ask-tab="req-1"]').click();
+  await expect(dock.getByRole('radio', { name: /灰度发布/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(dock.getByRole('textbox', { name: /补充说明/ })).toHaveValue('保留灰度草稿');
+
+  // Escape minimizes the dock into a single-line bar without sending cancel/decline, and expanding keeps the draft.
+  await dock.getByRole('textbox', { name: /补充说明/ }).press('Escape');
+  const minimized = panel.locator('[data-acp-ask-dock="minimized"]');
+  await expect(minimized).toBeVisible();
+  expect((await testState(page)).elicitationAnswers).toEqual([]);
+  await minimized.locator('[data-acp-ask-expand]').click();
+  await expect(dock).toBeVisible();
+  await expect(dock.getByRole('textbox', { name: /补充说明/ })).toHaveValue('保留灰度草稿');
+
+  // Viewing context scrolls to the timeline anchor without losing draft.
+  await dock.locator('[data-acp-ask-context]').click();
+  await expect(panel.locator('[data-acp-ask-anchor="req-1"]')).toHaveAttribute('data-located', 'true');
+  await expect(dock.getByRole('textbox', { name: /补充说明/ })).toHaveValue('保留灰度草稿');
+
+  // Asynchronous withdrawal of req-2 removes only req-2 and shows a lightweight expiry notice while preserving req-1's draft.
+  await page.evaluate(() => (window as any).__acpEvent({ sessionId: 'a1', seq: 3, kind: 'pending', pending: ['req-1'] }));
+  await expect(dock).toContainText('待回答（1）');
+  await expect(dock.locator('[data-acp-ask-expired]')).toBeVisible();
+  await expect(dock.getByRole('textbox', { name: /补充说明/ })).toHaveValue('保留灰度草稿');
+});
+
+test('six negotiated ACP options fold extras into More settings, label generic Off values, and keep Send on one row', async ({ page }) => {
+  const choice = (value: string, name: string) => ({ value, name, description: null, group: null });
+  const config = {
+    modes: null,
+    models: null,
+    options: [
+      { id: 'mode', name: '权限模式', description: null, category: 'mode', type: 'select' as const, currentValue: 'code', options: [choice('ask', '提问'), choice('code', '写代码')] },
+      { id: 'model', name: 'Model', description: null, category: 'model', type: 'select' as const, currentValue: 'gpt-5', options: [choice('gpt-5', 'GPT-5 Codex'), choice('gpt-5-mini', 'GPT-5 mini')] },
+      { id: 'effort', name: '思考强度', description: null, category: 'thought_level', type: 'select' as const, currentValue: 'high', options: [choice('low', '低'), choice('high', '高')] },
+      { id: 'fast', name: 'Fast mode', description: null, category: null, type: 'select' as const, currentValue: 'off', options: [choice('off', 'Off'), choice('on', 'On')] },
+      { id: 'ultra', name: 'Ultracode', description: null, category: null, type: 'select' as const, currentValue: 'on', options: [choice('off', 'Off'), choice('on', 'On')] },
+      { id: 'web', name: '联网搜索', description: null, category: null, type: 'boolean' as const, currentValue: true, options: [] },
+    ],
+  };
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      config,
+      info: { title: null, updatedAt: null, usage: { used: 32000, size: 200000, cost: null } },
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const more = panel.locator('[data-acp-settings-more]');
+  await expect(more).toBeVisible();
+  // Active badge reflects non-default enabled overflow options (Ultracode=on, web=true).
+  await expect(more).toHaveAttribute('data-active-count', '2');
+  // No unlabeled generic "Off" pill appears inline.
+  const inlineLabels = await panel.locator('[data-acp-settings-inline] button').allInnerTexts();
+  expect(inlineLabels.some((label) => /^(off|on|default)$/i.test(label.trim()))).toBe(false);
+
+  // Opening More settings shows the folded options with explicit names.
+  await more.click();
+  const popover = panel.locator('[data-acp-settings-popover]');
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText('Fast mode');
+  await expect(popover).toContainText('Ultracode');
+  await expect(popover).toContainText('联网搜索');
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+
+  // Action bar tools, settings, telemetry and Send button share one single row with zero horizontal overflow.
+  const rowAlignment = await panel.evaluate((node) => {
+    const tools = node.querySelector<HTMLElement>('[data-acp-attach-file]') ?? node.querySelector<HTMLElement>('[data-acp-composer-card] button');
+    const send = [...node.querySelectorAll<HTMLButtonElement>('[data-acp-composer-card] button')].find((btn) => btn.textContent?.trim() === '发送');
+    if (!tools || !send) return null;
+    const tRect = tools.getBoundingClientRect();
+    const sRect = send.getBoundingClientRect();
+    return {
+      verticalDiff: Math.abs((tRect.top + tRect.height / 2) - (sRect.top + sRect.height / 2)),
+      overflow: node.scrollWidth - node.clientWidth,
+    };
+  });
+  expect(rowAlignment).not.toBeNull();
+  expect(rowAlignment!.verticalDiff).toBeLessThanOrEqual(8);
+  expect(rowAlignment!.overflow).toBeLessThanOrEqual(1);
+
+  // Also stays single-row with zero horizontal overflow at 720px narrow viewport.
+  await page.setViewportSize({ width: 720, height: 720 });
+  await expect.poll(() => panel.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+});
+
+test('mixed text+image clipboard paste keeps images, auto-numbers generic screenshots, syncs inline [图片 N] refs, and rejects 0-byte images', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', agent: imageAgent })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  // Paste clipboard containing BOTH text/plain and image/png: image is never silently dropped (R9).
+  await input.evaluate((node, data) => {
+    const transfer = new DataTransfer();
+    transfer.setData('text/plain', 'Clipboard caption');
+    const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
+    transfer.items.add(new File([bytes], 'image.png', { type: 'image/png' }));
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  }, PNG);
+  await pasteImages(input, ['image.png']);
+
+  const items = panel.locator('[data-attachment="image"]');
+  await expect(items).toHaveCount(2);
+  // Generic clipboard names auto-number as 图片 1 and 图片 2 instead of repeating image.png.
+  await expect(items.nth(0)).toContainText('图片 1');
+  await expect(items.nth(0)).not.toContainText('image.png');
+  await expect(items.nth(1)).toContainText('图片 2');
+  await expect(input).toHaveValue('[图片 1] [图片 2] ');
+
+  // Removing 图片 1 from the tray cleans [图片 1] from the draft text while keeping 图片 2 intact.
+  await panel.getByRole('button', { name: '移除附件 图片 1', exact: true }).click();
+  await expect(items).toHaveCount(1);
+  await expect(input).toHaveValue('[图片 2] ');
+
+  // Deleting [图片 2] text in the draft keeps 图片 2 in the tray; clicking "插入引用" re-inserts [图片 2].
+  await input.fill('请看截图：');
+  await expect(items).toHaveCount(1);
+  await panel.locator('[data-acp-insert-ref="2"]').click();
+  await expect(input).toHaveValue('请看截图： [图片 2] ');
+
+  // Pasting a 0-byte image is rejected with an explicit notice instead of a broken thumbnail.
+  await input.evaluate((node) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([], 'empty.png', { type: 'image/png' }));
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  });
+  await expect(panel.locator('[data-acp-attach-notice]')).toContainText('内容为空');
+  await expect(items).toHaveCount(1);
 });

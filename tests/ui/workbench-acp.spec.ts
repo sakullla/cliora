@@ -80,7 +80,7 @@ test('a launch opens a conversation, streams one reply, merges its tool call and
   const tool = panel.locator('[data-status]').filter({ hasText: 'read_file' });
   await expect(tool).toHaveCount(1);
   await expect(tool).toHaveAttribute('data-status', 'completed');
-  await expect(tool).toContainText('已完成');
+  await expect(tool.getByRole('img', { name: '已完成' })).toBeVisible();
   await expect(tool).toContainText('src/a.ts');
 
   // An authorization card sits on the tool call that asked and answers exactly its
@@ -945,4 +945,111 @@ test('the endpoint source stays usable at 720px in dark', async ({ page }) => {
   await dialog.getByLabel('连接来源', { exact: true }).selectOption('endpoint-1');
   await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
   await noHorizontalOverflow(page);
+});
+
+test('host-reported background tasks render a compact expandable strip above the status dock', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      timeline: [agentMessage('m1', '正在后台执行测试与索引。')],
+      background: {
+        known: true,
+        items: [
+          { kind: 'terminal', id: 'bg-term-1', title: 'cargo test --workspace', state: 'running', session: null },
+          { kind: 'session', id: 'bg-sub-1', title: '子代理审查样式令牌', state: 'in_progress', session: 'child-1' },
+        ],
+      },
+    })],
+  });
+  await openWorkbench(page);
+  const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
+  const bg = panel.locator('[data-acp-background]');
+  await expect(bg).toBeVisible();
+  await expect(bg).toContainText('后台任务（2）');
+  await expect(bg).toContainText('cargo test --workspace');
+  await expect(bg.locator('[data-acp-background-list]')).toHaveCount(0);
+
+  await bg.locator('[data-acp-background-toggle]').click();
+  await expect(bg.locator('[data-acp-background-list] li')).toHaveCount(2);
+  await expect(bg.locator('[data-background-id="bg-sub-1"]')).toContainText('子代理审查样式令牌');
+  await noHorizontalOverflow(page);
+
+  // Clearing background work hides the bar cleanly.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', {
+    seq: 2,
+    background: { known: true, items: [] },
+  }));
+  await expect(bg).toHaveCount(0);
+});
+
+test('conversation context menu truncates long selection without overflow and markdown tables keep short columns single-line', async ({ page }) => {
+  const longProse = '这是一段超过六十个汉字的超长测试正文用于验证右键菜单查找选中文本项能够截断并单行省略绝对不会撑破或者溢出菜单容器的边界并且快捷键依然保持在右侧对齐显示。';
+  const tableMd = [
+    longProse,
+    '',
+    '| ID | 优先级 | 详细说明与验收要点 |',
+    '| --- | --- | --- |',
+    '| R1 | 高 | 去除卡片套卡片与满屏已完成药丸，建立正文优先过程安静的层次。 |',
+    '| R2 | 高 | 重启恢复时在清理旧 ID 前完成侧栏已收起状态重映射。 |',
+    '| R3 | 高 | 稳定自动跟随底部、消除对话区闪烁与链式鼠标滚动。 |',
+    '| R4 | 中 | 合并重复思考分类、异常步骤默认折叠并支持左侧边框一键收起。 |',
+  ].join('\n');
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      timeline: [agentMessage('m1', tableMd)],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
+  const msg = panel.locator('[data-item-id="m1"]');
+  await expect(msg).toBeVisible();
+
+  // Short columns ("ID", "R1".."R4") stay horizontal single-line without vertical character wrapping.
+  const cellMetrics = await msg.evaluate((node) => {
+    const cells = [...node.querySelectorAll<HTMLElement>('table th, table td')];
+    return cells
+      .filter((cell) => ['ID', 'R1', 'R2', 'R3', 'R4'].includes((cell.textContent ?? '').trim()))
+      .map((cell) => {
+        const rect = cell.getBoundingClientRect();
+        const lineHeight = Number.parseFloat(getComputedStyle(cell).lineHeight) || 20;
+        return { text: (cell.textContent ?? '').trim(), height: rect.height, lineHeight };
+      });
+  });
+  expect(cellMetrics.length).toBe(5);
+  for (const metric of cellMetrics) {
+    expect(metric.height).toBeLessThan(metric.lineHeight * 1.9);
+  }
+  await noHorizontalOverflow(page);
+
+  // Select > 60 CJK chars and open conversation context menu: "查找" truncates cleanly with zero overflow.
+  await msg.evaluate((node) => {
+    const p = node.querySelector('p');
+    if (!p) throw new Error('missing paragraph');
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const sel = window.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(range);
+  });
+  await msg.locator('p').first().click({ button: 'right' });
+  const menu = page.getByRole('menu', { name: '对话菜单' });
+  await expect(menu).toBeVisible();
+  const findItem = menu.getByRole('menuitem', { name: /^查找/ });
+  await expect(findItem).toBeVisible();
+  await expect(findItem).toContainText('…');
+  const overflow = await menu.evaluate((node) => {
+    const menuRect = node.getBoundingClientRect();
+    const items = [...node.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const maxItemRight = Math.max(...items.map((el) => el.getBoundingClientRect().right));
+    return {
+      menuOverflowX: node.scrollWidth - node.clientWidth,
+      itemOverflowRight: maxItemRight - menuRect.right,
+    };
+  });
+  expect(overflow.menuOverflowX).toBeLessThanOrEqual(1);
+  expect(overflow.itemOverflowRight).toBeLessThanOrEqual(1);
 });

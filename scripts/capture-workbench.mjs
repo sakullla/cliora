@@ -1562,6 +1562,14 @@ for (const width of widths) {
     await card.locator('[data-op="insert"]').first().waitFor();
     await card.scrollIntoViewIfNeeded();
   }, false, null, null, null, false, null, 'tools');
+  // R5: built-in Diff preview drawer opens side-by-side on wide panes and overlays at 720px with zero overflow.
+  await shot('workbench-acp-diff-drawer-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    await panel.locator('[data-acp-changed-file]').first().click();
+    const drawer = panel.locator('[data-acp-diff-drawer]');
+    await drawer.waitFor();
+    await drawer.locator('[data-content="diff"]').first().waitFor();
+  }, false, null, null, null, false, null, 'process-done');
   // The conversation keeps its composer and message order at the narrowest supported width.
   if (width <= 720) await shot('workbench-acp-narrow-' + theme + '-' + width, theme, width, null, false, null, null, null, false, null, 'conversation');
   // The input and session controls: selectors (folded into "⋯" when narrow), the `/`
@@ -1578,7 +1586,7 @@ for (const width of widths) {
   await shot('workbench-acp-composer-' + theme + '-' + width, theme, width, async (page) => {
     if (width <= 720) {
       await acpPanel(page).getByRole('button', { name: copy('会话设置', 'Session settings'), exact: true }).click();
-      await acpPanel(page).getByRole('combobox', { name: copy('模式', 'Mode'), exact: true }).waitFor();
+      await acpPanel(page).getByRole('group', { name: copy('会话设置', 'Session settings'), exact: true }).waitFor();
     }
   }, false, null, null, null, false, null, 'composer');
   // 显示设置 for a conversation (R16): the panel names the kind of session it describes,

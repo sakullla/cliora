@@ -2,8 +2,8 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
-import { getTerminalPreferences } from '../../lib/terminalPreferences';
-import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
+import { getTerminalPreferences, subscribeTerminalPreferences } from '../../lib/terminalPreferences';
+import type { AcpAccessKind, AcpAttachment, AcpBackground, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
 import type { PromptContext } from '../../types/prompts';
 import type { LaunchPreview } from '../../types/launch';
 import type { BusinessWorkspace } from '../../types/workspaces';
@@ -12,10 +12,12 @@ import { acpIsLive, acpNeedsLogin, acpResumeKey, acpStateKey, acpTurnActive } fr
 import type { AcpStore } from './acpStore';
 import { acpWheelOffset } from './acp/acpDisplay';
 import type { AccessAnswer } from './acp/AcpAccessCard';
+import { AcpAskUserDock } from './acp/AcpAskUserDock';
 import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
 import { AcpCopyButton } from './acp/AcpCopyButton';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
+import { AcpDiffDrawer } from './acp/AcpDiffDrawer';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
 import { AcpHistoryDialog } from './acp/AcpHistoryDialog';
@@ -26,7 +28,8 @@ import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
-import { pendingItems, pendingRequest } from './acp/acpView';
+import { pendingApprovalItems, pendingRequest, visibleControls } from './acp/acpView';
+import type { ChangedFileEntry } from './acp/changedFilesModel';
 import type { ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
@@ -50,20 +53,81 @@ function turnWaiting(snapshot: AcpSessionSnapshot): boolean {
 }
 
 /**
- * The wheel's own scroll surface: the nearest ancestor inside this pane that scrolls
- * vertically, so a long code block, diff or tool output scrolls itself while the
- * timeline scrolls the conversation. Null when nothing there can scroll.
+ * Direction-aware chained scroll surface (R3): finds the nearest ancestor inside `root`
+ * that can still scroll in `deltaY`'s direction. Once an inner code block, diff or tool
+ * output hits its top/bottom boundary, the walk continues to the timeline instead of
+ * trapping the wheel; isolated panels with `overscroll-behavior-y: contain/none` stop
+ * chaining at their own boundary.
  */
-function acpWheelScroller(target: EventTarget | null, root: HTMLElement): HTMLElement | null {
+function acpWheelScroller(target: EventTarget | null, root: HTMLElement, deltaY: number): HTMLElement | null {
+  if (!deltaY) return null;
   let node = target instanceof HTMLElement ? target : null;
   while (node && node !== root) {
     if (node.scrollHeight - node.clientHeight >= 1) {
-      const overflow = getComputedStyle(node).overflowY;
-      if (overflow === 'auto' || overflow === 'scroll') return node;
+      const style = getComputedStyle(node);
+      const overflow = style.overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') {
+        if (deltaY < 0 && node.scrollTop > 0) return node;
+        if (deltaY > 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1) return node;
+        const overscroll = style.overscrollBehaviorY;
+        if (overscroll === 'contain' || overscroll === 'none') return null;
+      }
     }
     node = node.parentElement;
   }
   return null;
+}
+
+function backgroundKindIcon(kind: AcpBackground['items'][number]['kind']) {
+  switch (kind) {
+    case 'terminal': return 'terminal' as const;
+    case 'session': return 'branch' as const;
+    case 'tool': return 'tool' as const;
+    default: return 'info' as const;
+  }
+}
+
+/** Compact expandable status strip for host-reported background work (R6). */
+function AcpBackgroundBar({ background }: { background?: AcpBackground | null }) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const items = background?.known ? background.items : [];
+  if (!items.length) return null;
+  const first = items[0];
+  const preview = visibleControls(first.title || first.id);
+  return <div
+    className={styles.acpBackground}
+    data-acp-background=""
+    data-open={open || undefined}
+    role="region"
+    aria-label={t('sessions.acpBackgroundTasks', { count: items.length })}
+  >
+    <button
+      type="button"
+      className={styles.acpBackgroundToggle}
+      data-acp-background-toggle=""
+      aria-expanded={open}
+      aria-label={t(open ? 'sessions.acpBackgroundCollapse' : 'sessions.acpBackgroundExpand')}
+      onClick={() => setOpen((current) => !current)}
+    >
+      <Icon name="chevronRight" size={11} className={styles.acpBackgroundChevron} />
+      <span className={styles.acpBackgroundDot} aria-hidden="true" />
+      <span className={styles.acpBackgroundTitle}>{t('sessions.acpBackgroundTasks', { count: items.length })}</span>
+      {!open && preview && <span className={styles.acpBackgroundPreview} title={preview}>{preview}</span>}
+    </button>
+    {open && <ul className={styles.acpBackgroundList} data-acp-background-list="">
+      {items.map((item) => <li
+        key={`${item.kind}:${item.id}`}
+        className={styles.acpBackgroundItem}
+        data-background-kind={item.kind}
+        data-background-id={item.id}
+      >
+        <Icon name={backgroundKindIcon(item.kind)} size={11} className={styles.acpBackgroundGlyph} />
+        <span className={styles.acpBackgroundName} title={item.title || item.id}>{visibleControls(item.title || item.id)}</span>
+        {item.state && <span className={styles.acpBackgroundState}>{visibleControls(item.state)}</span>}
+      </li>)}
+    </ul>}
+  </div>;
 }
 
 /** What the workbench may ask of a mounted conversation: native drops route paths
@@ -266,6 +330,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [historyOpen, setHistoryOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
+  const [diffDrawer, setDiffDrawer] = useState<{
+    files: readonly ChangedFileEntry[];
+    activePath: string;
+  } | null>(null);
+  const [askFocus, setAskFocus] = useState<{ requestId: string; nonce: number }>({ requestId: '', nonce: 0 });
   const [searchState, setSearchState] = useState<{
     query: string;
     caseSensitive: boolean;
@@ -277,15 +346,26 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const composerRef = useRef<AcpComposerHandle | null>(null);
   const locateIndex = useRef(0);
   const [activity, setActivity] = useState<ProcessActivity | null>(null);
+  const scrollSpeed = useSyncExternalStore(
+    subscribeTerminalPreferences,
+    () => getTerminalPreferences().scrollSpeed,
+    () => getTerminalPreferences().scrollSpeed,
+  );
   const live = acpIsLive(snapshot);
   const login = acpNeedsLogin(snapshot);
   // Waiting for an answer is still inside the turn: the main button stops it.
   const turnBusy = acpTurnActive(snapshot) || turnWaiting(snapshot);
   const resumeKey = acpResumeKey(snapshot.resume);
   const placement = pane != null && pane >= 0 ? { gridColumn: pane + 1, gridRow: 1 } : undefined;
-  const waiting = pendingItems(snapshot);
+  // Non-docked approvals (normal permissions and out-of-directory access cards);
+  // AskUser items dock in AcpAskUserDock and are never double-counted here (R7).
+  const waitingApprovals = pendingApprovalItems(snapshot);
   const canSend = live && !login && snapshot.state !== 'starting';
   const showDropOverlay = live && !login && (dragOver || dropActive);
+
+  useEffect(() => {
+    setDiffDrawer(null);
+  }, [snapshot.id]);
 
   useEffect(() => {
     if (!live || login || !active) setDragOver(false);
@@ -298,28 +378,29 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     onSearchRevisionRef.current?.(snapshot.id);
   }, [snapshot.seq, snapshot.id]);
 
-  // 滚动速度 (R16) reaches the conversation through the same preference the terminal
-  // wheel uses. 标准 leaves the browser's own scrolling alone.
+  // 滚动速度 (R3, R16): standard speed leaves the browser compositor's native chained
+  // scrolling completely untouched (no non-passive wheel listener). Non-standard speeds
+  // use direction-aware chaining so hitting an inner box's edge flows into the timeline.
   useEffect(() => {
+    if (scrollSpeed === 'standard') return undefined;
     const root = bodyRef.current;
     if (!root) return undefined;
     const onWheel = (event: WheelEvent) => {
-      const scroller = acpWheelScroller(event.target, root);
+      const scroller = acpWheelScroller(event.target, root, event.deltaY);
       if (!scroller) return;
       const measured = Number.parseFloat(getComputedStyle(scroller).lineHeight);
       const offset = acpWheelOffset(event, {
-        speed: getTerminalPreferences().scrollSpeed,
+        speed: scrollSpeed,
         lineHeight: Number.isFinite(measured) ? measured : 20,
         pageHeight: scroller.clientHeight,
       });
       if (offset == null) return;
-      // Take over only when the configured speed differs, so the default stays native.
       event.preventDefault();
       scroller.scrollTop += offset;
     };
     root.addEventListener('wheel', onWheel, { passive: false });
     return () => root.removeEventListener('wheel', onWheel);
-  }, []);
+  }, [scrollSpeed]);
 
   useImperativeHandle(ref, () => ({
     addFiles: (files) => composerRef.current?.addFiles(files),
@@ -373,12 +454,37 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     } finally { setPending(''); }
   }
 
-  function locatePending() {
-    if (!waiting.length) return;
-    const index = locateIndex.current % waiting.length;
-    locateIndex.current = index + 1;
-    timelineRef.current?.scrollToItem(waiting[index]);
+  async function answerDockedPermission(requestId: string, optionId: string | null) {
+    if (pending) throw new Error('busy');
+    setPending(requestId);
+    setError('');
+    try {
+      await onAnswer(requestId, optionId);
+    } catch (value) {
+      setError(String((value as { message?: string })?.message ?? value));
+      throw value;
+    } finally { setPending(''); }
   }
+
+  function locatePending() {
+    if (!waitingApprovals.length) return;
+    const index = locateIndex.current % waitingApprovals.length;
+    locateIndex.current = index + 1;
+    timelineRef.current?.scrollToItem(waitingApprovals[index]);
+  }
+
+  const openDiff = useCallback((files: readonly ChangedFileEntry[], activePath: string) => {
+    setDiffDrawer({ files, activePath });
+  }, []);
+
+  const focusAskUser = useCallback((requestId: string) => {
+    setAskFocus((current) => ({ requestId, nonce: current.nonce + 1 }));
+  }, []);
+
+  const locateDiffStep = useCallback((stepId: string) => {
+    if ((bodyRef.current?.clientWidth ?? 0) < 1040) setDiffDrawer(null);
+    timelineRef.current?.scrollToItem(stepId);
+  }, []);
 
   const diagnosticsText = snapshot.diagnostics.join('\n');
   // A running conversation keeps them in the pane menu; once it ends they help explain why.
@@ -390,6 +496,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       ref={bodyRef}
       className={styles.acpBody}
       data-acp-body={snapshot.id}
+      data-diff-open={diffDrawer ? '' : undefined}
       data-drop-active={showDropOverlay || undefined}
       onDragOver={(event) => {
         if (!live || login || !event.dataTransfer?.types?.includes('Files')) return;
@@ -408,97 +515,125 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         composerRef.current?.addFiles(files);
       }}
     >
-      {/* The stage bar shows the session's state; this node keeps it for assistive
-          tech only, so the pane never shows two differently worded states. */}
-      <span className={acpStyles.srOnly} data-acp-state={snapshot.state} role="status">{t(acpStateKey(snapshot.state))}</span>
-      {/* A plan with its own id shows where it happened, in the timeline. The
-          pinned panel is only for the id-less v1 plan, so one plan is never drawn
-          twice. */}
-      {(snapshot.plans ?? []).length === 0 && <AcpPlan entries={snapshot.plan} />}
-      <AcpTimeline
-        ref={timelineRef}
-        onActivity={setActivity}
-        snapshot={snapshot}
-        toolName={toolName}
-        active={active}
-        busyKey={pending}
-        onAnswer={(requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
-        onAnswerAccess={(accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
-        onKillTerminal={onKillTerminal}
-        onCancelWorkItem={onCancelWorkItem}
-        onOpenPath={onOpenPath}
-        onRespondElicitation={onRespondElicitation}
-        onRespondUrlElicitation={onRespondUrlElicitation}
-        onOpenUrlElicitation={onOpenUrlElicitation}
-        onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
-        onQuoteMessage={canSend ? (text) => composerRef.current?.quoteIntoDraft(text) : undefined}
-        onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
-        onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}
-        searchQuery={searchState.query}
-        searchCase={searchState.caseSensitive}
-        activeFindItemId={searchState.active?.itemId ?? null}
-        activeFindGroupId={searchState.active?.groupId ?? null}
-        activeFindOccurrence={searchState.active?.occurrence ?? 0}
-      />
-      {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
-        {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
-        {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
-          <details className={styles.acpDiagnostics}>
-            <summary className={styles.acpDiagnosticsSummary}>
-              <Icon name="chevronRight" size={12} className={styles.acpDiagnosticsChevron} />
-              <span>{t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })}</span>
-            </summary>
-            <pre className={styles.acpDiagnosticsPre}>{diagnosticsText}</pre>
-          </details>
-          <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
-        </div>}
-      </div>}
-      {/* What the turn is doing and what waits for the person share one row above the
-          input, so the bottom of the pane never stacks two status bars. */}
-      <div className={acpStyles.statusDock} data-acp-dock="">
-        <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} />
-        <AcpPendingBar count={waiting.length} onLocate={locatePending} />
-      </div>
-      {error && <p className={styles.acpError} role="alert">{error}</p>}
-      {live ? <>
-        {login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
-          onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
-        {/* Hidden rather than removed during a login, so the draft (and a prompt a
-            failed turn gave back) is still there afterwards. */}
-        <AcpComposer
-          ref={composerRef}
-          hidden={login}
-          active={active}
+      <div className={styles.acpMain} data-acp-main="">
+        {/* The stage bar shows the session's state; this node keeps it for assistive
+            tech only, so the pane never shows two differently worded states. */}
+        <span className={acpStyles.srOnly} data-acp-state={snapshot.state} role="status">{t(acpStateKey(snapshot.state))}</span>
+        {/* A plan with its own id shows where it happened, in the timeline. The
+            pinned panel is only for the id-less v1 plan, so one plan is never drawn
+            twice. */}
+        {(snapshot.plans ?? []).length === 0 && <AcpPlan entries={snapshot.plan} />}
+        <AcpTimeline
+          ref={timelineRef}
+          onActivity={setActivity}
           snapshot={snapshot}
           toolName={toolName}
-          live={live}
-          turnBusy={turnBusy}
-          busy={!!pending}
-          canSend={canSend}
-          promptContext={promptContext}
-          workspaces={workspaces}
-          dragActive={showDropOverlay}
-          onSend={onSend}
-          onStop={() => void run('stop', onStop)}
-          onClose={() => void run('close', onClose)}
-          onListFiles={onListFiles}
-          onReadImage={onReadImage}
-          onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
-          onSetMode={onSetMode}
-          onSetConfig={onSetConfig}
-          onRevokeGrants={onRevokeGrants}
+          active={active}
+          busyKey={pending}
+          dockedAskUser={live && !login}
+          onFocusAskUser={focusAskUser}
+          onAnswer={(requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
+          onAnswerAccess={(accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
+          onKillTerminal={onKillTerminal}
+          onCancelWorkItem={onCancelWorkItem}
+          onOpenPath={onOpenPath}
+          onOpenDiff={openDiff}
+          onRespondElicitation={onRespondElicitation}
+          onRespondUrlElicitation={onRespondUrlElicitation}
+          onOpenUrlElicitation={onOpenUrlElicitation}
+          onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
+          onQuoteMessage={canSend ? (text) => composerRef.current?.quoteIntoDraft(text) : undefined}
+          onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
+          onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}
+          searchQuery={searchState.query}
+          searchCase={searchState.caseSensitive}
+          activeFindItemId={searchState.active?.itemId ?? null}
+          activeFindGroupId={searchState.active?.groupId ?? null}
+          activeFindOccurrence={searchState.active?.occurrence ?? 0}
         />
-      </> : <>
-        <AcpUnsentQueue sessionId={snapshot.id} />
-        <AcpEndedBar
-          snapshot={snapshot}
-          busy={!!pending}
-          onNewConversation={onNewConversation}
-          onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
-          onHistory={() => setHistoryOpen(true)}
-          onClose={onClose}
-        />
-      </>}
+        {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
+          {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
+          {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
+            <details className={styles.acpDiagnostics}>
+              <summary className={styles.acpDiagnosticsSummary}>
+                <Icon name="chevronRight" size={12} className={styles.acpDiagnosticsChevron} />
+                <span>{t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })}</span>
+              </summary>
+              <pre className={styles.acpDiagnosticsPre}>{diagnosticsText}</pre>
+            </details>
+            <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
+          </div>}
+        </div>}
+        <AcpBackgroundBar background={snapshot.background} />
+        {/* What the turn is doing and what waits for the person share one row above the
+            input, so the bottom of the pane never stacks two status bars. */}
+        <div className={acpStyles.statusDock} data-acp-dock="">
+          <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} />
+          <AcpPendingBar count={waitingApprovals.length} onLocate={locatePending} />
+        </div>
+        {error && <p className={styles.acpError} role="alert">{error}</p>}
+        {live ? <>
+          {login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
+            onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
+          {!login && <AcpAskUserDock
+            snapshot={snapshot}
+            toolName={toolName}
+            busyKey={pending}
+            onAnswerPermission={answerDockedPermission}
+            onRespondElicitation={onRespondElicitation}
+            onRespondUrlElicitation={onRespondUrlElicitation}
+            onOpenUrlElicitation={onOpenUrlElicitation}
+            onLocateContext={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
+            focusRequestId={askFocus.requestId || null}
+            focusNonce={askFocus.nonce}
+          />}
+          {/* Hidden rather than removed during a login, so the draft (and a prompt a
+              failed turn gave back) is still there afterwards. */}
+          <AcpComposer
+            ref={composerRef}
+            hidden={login}
+            active={active}
+            snapshot={snapshot}
+            toolName={toolName}
+            live={live}
+            turnBusy={turnBusy}
+            busy={!!pending}
+            canSend={canSend}
+            promptContext={promptContext}
+            workspaces={workspaces}
+            dragActive={showDropOverlay}
+            onSend={onSend}
+            onStop={() => void run('stop', onStop)}
+            onClose={() => void run('close', onClose)}
+            onListFiles={onListFiles}
+            onReadImage={onReadImage}
+            onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
+            onSetMode={onSetMode}
+            onSetConfig={onSetConfig}
+            onRevokeGrants={onRevokeGrants}
+          />
+        </> : <>
+          <AcpUnsentQueue sessionId={snapshot.id} />
+          <AcpEndedBar
+            snapshot={snapshot}
+            busy={!!pending}
+            onNewConversation={onNewConversation}
+            onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
+            onHistory={() => setHistoryOpen(true)}
+            onClose={onClose}
+          />
+        </>}
+      </div>
+      {diffDrawer && <AcpDiffDrawer
+        open
+        files={diffDrawer.files}
+        activePath={diffDrawer.activePath}
+        directory={snapshot.directory}
+        onSelectPath={(path) => setDiffDrawer((current) => (current ? { ...current, activePath: path } : null))}
+        onClose={() => setDiffDrawer(null)}
+        onLocateStep={locateDiffStep}
+        onOpenPath={onOpenPath}
+      />}
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>
           <span className={styles.dropGlyph}><Icon name="upload" size={22} /></span>

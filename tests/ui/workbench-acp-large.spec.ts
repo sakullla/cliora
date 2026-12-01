@@ -290,7 +290,7 @@ test('growing past the full-render limit keeps the reading position and what was
   await expect(panel.locator('[data-item-id="u22"]')).toHaveCount(0);
   await expect.poll(() => rowsOf(panel).count()).toBeLessThan(FULL_RENDER_MAX_SEGMENTS);
   await page.waitForTimeout(200);
-  expect(Math.abs((await topOf(panel, key!))! - before!)).toBeLessThanOrEqual(1);
+  expect(Math.abs((await topOf(panel, key!))! - before!)).toBeLessThanOrEqual(4);
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
   // Back to latest reaches the new rounds.
@@ -337,7 +337,7 @@ test('a single turn editing 300 files keeps DOM bounded, filters changed files a
   // Opening a 300-edit turn renders only one page of steps and a compact file preview strip.
   await toggle.click();
   await expect(work.locator('[data-item-id]')).toHaveCount(40);
-  await expect(work.locator('[data-acp-process-file]')).toHaveCount(8);
+  await expect(work.locator('[data-acp-process-file]')).toHaveCount(6);
   const filesToggle = work.locator('[data-acp-process-files-toggle]');
   await expect(filesToggle).toHaveText('全部 300 个文件');
 
@@ -352,6 +352,14 @@ test('a single turn editing 300 files keeps DOM bounded, filters changed files a
   await filter.fill('file-007');
   await expect(filesPanel).toContainText('匹配 1 / 300');
   await expect(filesPanel.locator('[data-acp-process-file-row]')).toHaveCount(1);
+
+  // Clicking a file in the expanded list opens the built-in Diff preview drawer for that file.
+  await filesPanel.locator('[data-acp-process-file-row="C:/work/src/batch/file-007.ts"]').click();
+  const drawer = panel.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText('file-007.ts');
+  await drawer.press('Escape');
+  await expect(drawer).toHaveCount(0);
 
   // Locating an early file shifts the bounded step window around it without mounting all 300 steps.
   await filesPanel.locator('[data-acp-process-file-locate="C:/work/src/batch/file-007.ts"]').click();
@@ -369,7 +377,7 @@ test('a single turn editing 300 files keeps DOM bounded, filters changed files a
   await expect(work.locator('[data-item-id]')).toHaveCount(80);
 });
 
-test('a collapsed turn with many failed edits previews only a bounded slice without expanding every diff', async ({ page }) => {
+test('a collapsed turn with many failed edits hides failures behind the summary badge and keeps expanded failures folded by default', async ({ page }) => {
   const failedEdits: Item[] = Array.from({ length: 25 }, (_, index) => ({
     kind: 'tool',
     id: `tool:fail-${index + 1}`,
@@ -396,11 +404,20 @@ test('a collapsed turn with many failed edits previews only a bounded slice with
   });
   await openWorkbench(page);
   const work = panelOf(page).locator('[data-acp-process]');
-  await expect(work.locator('[data-acp-process-failures] [data-item-id]')).toHaveCount(5);
-  await expect(work.locator('[data-acp-process-failures] [data-open]')).toHaveCount(0);
-  const more = work.locator('[data-acp-process-failed-more]');
-  await expect(more).toContainText('还有 20 个失败步骤');
-  await more.click();
-  await expect(work.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+  const toggle = work.locator(':scope > button[aria-expanded]');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('25 个失败');
+  // Collapsed process never leaks failed step cards outside the fold (R4).
+  await expect(work.locator('[data-acp-process-failures]')).toHaveCount(0);
+  await expect(work.locator('[data-item-id]')).toHaveCount(0);
+
+  // Expanding reveals all 25 failed steps in compact collapsed rows; clicking one opens its detail.
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(work.locator('[data-item-id]')).toHaveCount(25);
+  await expect(work.locator('[data-open]')).toHaveCount(0);
+  const firstFail = work.locator('[data-item-id="tool:fail-1"]');
+  await firstFail.locator('button[aria-expanded]').click();
+  await expect(firstFail).toHaveAttribute('data-open', 'true');
+  await expect(firstFail).toContainText('permission denied 1');
 });

@@ -354,3 +354,23 @@ function narrowWindow(theme: 'light' | 'dark') {
 
 narrowWindow('light');
 narrowWindow('dark');
+
+test('replayed user message without attachments falls back to bound media records for thumbnails (R9)', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    mediaData: { 'm-replayed': PIXELS.png },
+    conversations: [snapshot({
+      id: 'a1',
+      resume: 'loaded',
+      timeline: [
+        { kind: 'message', id: 'msg-server-99', role: 'user', text: '重放后的截图消息', truncated: false, turnId: 'turn-1', subagent: null },
+      ] as any,
+      media: [record('m-replayed', { messageId: 'msg-server-99', source: 'user' })],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const thumb = panel.locator('[data-item-id="msg-server-99"] [data-acp-image-thumb]');
+  await expect(thumb).toHaveCount(1);
+  await expect.poll(() => thumb.locator('img').evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBe(4);
+});
