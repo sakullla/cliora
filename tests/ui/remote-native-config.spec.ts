@@ -38,6 +38,8 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
       delayResource: false,
       agentTitle: 'remote-reviewer',
       pluginName: 'remote-kit',
+      pluginEnabled: true,
+      pluginFailure: false,
       resourceCalls: [] as Array<{ kind: string; refresh?: boolean }>,
     };
     const realNow = Date.now;
@@ -56,6 +58,18 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
       connection: { providerId: 'gateway', baseUrl: 'https://gateway.example.test', interfaceFormat: 'anthropic_messages', model: 'claude-sonnet', secretRef: null, authEnvVar: null },
       nativeCredentials: {},
     });
+    const pluginRoot = '/root/.claude/plugins/remote-kit';
+    const pluginAgent = `${pluginRoot}/agents/reviewer.md`;
+    const pluginSnapshot = () => ({
+      target: { toolId: 'claude_code', scope: 'global', projectPath: null, contextId: null },
+      capability: { version: '2.1.287', sources: 'plugin@marketplace', actions: ['install', 'update', 'enable', 'disable', 'uninstall'], project: true, detail: '' },
+      entries: [{
+        id: 'remote-plugin@market', name: storeState.pluginName, source: 'remote-plugin@market',
+        scope: 'user', state: 'installed_load_unknown', enabled: storeState.pluginEnabled,
+        readOnly: false, policy: 'AVAILABLE', version: '1.0.0', root: pluginRoot, resources: [],
+      }],
+      baseline: storeState.pluginEnabled ? 'remote-enabled' : 'remote-disabled', detail: '',
+    });
     Object.assign(window, {
       isTauri: true,
       __remoteConfigCalls: calls,
@@ -66,7 +80,7 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
       __TAURI_INTERNALS__: {
         transformCallback: () => 1,
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
-          if (command === 'save_remote_tool_store' || command === 'get_remote_tool_store' || command === 'begin_configuration_draft') {
+          if (['save_remote_tool_store', 'get_remote_tool_store', 'begin_configuration_draft', 'inspect_remote_plugin', 'operate_remote_plugin', 'discover_remote_native_logins', 'inspect_native_plugin', 'read_native_plugin_file', 'operate_native_plugin', 'discover_native_logins'].includes(command)) {
             calls.push({ command, args });
           }
           if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['claude_code'], theme: 'light', remote_ssh_enabled: true }, tools: [{ id: 'claude_code', name: 'Claude Code', installation: 'not_checked', configuration: 'not_checked' }] };
@@ -85,6 +99,7 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
               resources: { state: 'available', reason: '' },
               history: { state: 'available', reason: '' },
               management: { accounts: true, mcp: true, skills: true, agents: true, plugins: true, projectPlugins: true, rules: { global: true, project: true } },
+              remote: { accounts: { state: 'supported', reason: '' } },
               remoteNativeFiles: [
                 { role: 'settings', relative: '.claude/settings.json', format: 'json', scope: 'global' },
                 { role: 'settings', relative: '.claude/settings.json', format: 'json', scope: 'project' },
@@ -133,30 +148,31 @@ async function install(page: Page, options: { probe?: RemoteCliProbe; probeFailu
               };
             }
             if (kind === 'plugins') {
-              return {
-                snapshot: {
-                  target: { toolId: 'claude_code', scope: 'global', projectPath: null, contextId: null },
-                  capability: { version: 'remote', sources: '', actions: [], project: false, detail: '远程' },
-                  entries: [{
-                    id: 'remote-plugin',
-                    name: storeState.pluginName,
-                    source: '/root/.claude/plugins/remote-kit',
-                    scope: 'user',
-                    state: 'installed',
-                    enabled: true,
-                    readOnly: true,
-                    policy: 'AVAILABLE',
-                    version: '1.0.0',
-                    root: '/root/.claude/plugins/remote-kit',
-                    resources: [],
-                  }],
-                  baseline: 'remote',
-                  detail: '',
-                },
-              };
+              return { snapshot: pluginSnapshot() };
             }
             return {};
           }
+          if (command === 'inspect_remote_plugin') {
+            if (args.path === pluginAgent) return { path: pluginAgent, content: '# Remote plugin review instructions', format: 'markdown', truncated: false, editable: false };
+            return {
+              pluginId: args.pluginId, root: pluginRoot, truncated: false,
+              manifest: { description: '远端插件说明', author: 'Remote Team', keywords: [] },
+              items: [
+                { kind: 'agents', name: 'plugin-reviewer', description: '远端审查', path: pluginAgent, location: pluginAgent, format: 'markdown' },
+                { kind: 'skills', name: 'fixture-skill', path: `${pluginRoot}/skills/fixture/SKILL.md`, location: `${pluginRoot}/skills/fixture`, format: 'markdown' },
+                { kind: 'hooks', name: 'PostToolUse', description: '1', path: `${pluginRoot}/hooks/hooks.json`, location: `${pluginRoot}/hooks/hooks.json`, format: 'json' },
+              ],
+            };
+          }
+          if (command === 'operate_remote_plugin') {
+            if (storeState.pluginFailure) return { status: 'failed_possible_side_effects', detail: '远端命令失败', snapshot: pluginSnapshot() };
+            storeState.pluginEnabled = (args.request as { action: string }).action === 'enable';
+            return { status: 'native_command_completed', detail: '远端插件操作已完成', snapshot: pluginSnapshot() };
+          }
+          if (command === 'discover_remote_native_logins') return {
+            toolId: 'claude_code', checkedAt: 1,
+            logins: [{ provider: 'claudeai', authKind: 'oauth', state: 'signed_in', identity: { email: 'remote@example.test' }, managedAccountId: null }],
+          };
           if (command === 'save_remote_tool_store') {
             if (storeState.saveError) throw storeState.saveError;
             return null;
@@ -377,4 +393,42 @@ test('remote Agents and Plugins tabs preserve selection across page switches, av
   await page.evaluate(() => (window as any).__releaseRemoteResource());
   await expect(pluginsPanel.getByRole('button', { name: /remote-kit-v2/ })).toBeVisible();
   await expect(pluginsPanel.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
+});
+
+test('remote Claude plugins and native sign-in use the selected host', async ({ page }) => {
+  await install(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
+  await page.locator('#tools-plugins-tab').click();
+  const plugins = page.locator('#tools-plugins-panel');
+  await expect(plugins.getByRole('button', { name: '安装插件' })).toBeEnabled();
+  await plugins.getByRole('button', { name: /remote-kit/ }).click();
+  const details = plugins.getByRole('article', { name: '插件详情' });
+  await expect(details.getByText('远端插件说明')).toBeVisible();
+  await expect(details.getByText('Remote Team')).toBeVisible();
+  await expect(details.getByText('fixture-skill')).toBeVisible();
+  await expect(details.getByText('PostToolUse')).toBeVisible();
+  await details.getByRole('button', { name: /plugin-reviewer/ }).click();
+  await expect(plugins.getByText('Remote plugin review instructions')).toBeVisible();
+  await expect(plugins.getByRole('button', { name: '在文件夹中显示' })).toHaveCount(0);
+  await plugins.getByRole('button', { name: '返回插件' }).click();
+  await details.getByRole('button', { name: '禁用', exact: true }).click();
+  await expect(details.getByRole('button', { name: '启用', exact: true })).toBeEnabled();
+  await page.evaluate(() => { (window as any).__remoteStoreState.pluginFailure = true; });
+  await details.getByRole('button', { name: '启用', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('远端命令失败');
+  await expect(details.getByRole('button', { name: '启用', exact: true })).toBeEnabled();
+
+  await page.locator('#tools-accounts-tab').click();
+  await expect(page.locator('#tools-accounts-panel').getByText('remote@example.test')).toBeVisible();
+  const calls = await page.evaluate(() => (window as any).__remoteConfigCalls);
+  expect(calls.filter((call: any) => call.command === 'operate_remote_plugin')).toMatchObject([
+    { args: { targetId: host.id, request: { target: { scope: 'global', contextId: null }, action: 'disable', source: 'remote-plugin@market', baseline: 'remote-enabled' } } },
+    { args: { targetId: host.id, request: { action: 'enable', baseline: 'remote-disabled' } } },
+  ]);
+  expect(calls).toEqual(expect.arrayContaining([
+    expect.objectContaining({ command: 'inspect_remote_plugin', args: expect.objectContaining({ targetId: host.id, path: expect.stringContaining('/agents/reviewer.md') }) }),
+    expect.objectContaining({ command: 'discover_remote_native_logins', args: expect.objectContaining({ targetId: host.id, toolId: 'claude_code' }) }),
+  ]));
+  expect(calls.some((call: any) => ['inspect_native_plugin', 'read_native_plugin_file', 'operate_native_plugin', 'discover_native_logins'].includes(call.command))).toBe(false);
 });

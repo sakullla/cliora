@@ -45,6 +45,11 @@ pub(crate) fn npm_metadata(root: Option<&Path>) -> PluginPackage {
 }
 pub trait PluginAdapter: Sync {
     fn remote_inventory(&self) -> Option<RemotePluginInventory> { None }
+    fn remote_lifecycle(&self) -> bool { false }
+    fn remote_lifecycle_environment(&self, _home: &str) -> std::collections::BTreeMap<String, String> {
+        Default::default()
+    }
+    fn remote_bundled_hooks(&self) -> Option<&'static str> { None }
     fn parse_remote_inventory(
         &self,
         _target: &PluginTarget,

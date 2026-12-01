@@ -60,6 +60,14 @@ fn remote_account_read_command() -> String {
     )
 }
 
+fn remote_account_document(stdout: &str) -> Result<Value, String> {
+    stdout.lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|value| value["id"] == 2 && value["result"].get("account").is_some())
+        .and_then(|mut value| value.as_object_mut()?.remove("result"))
+        .ok_or_else(|| "Codex 远程账号响应缺少 result".into())
+}
+
 fn model_provider_id(id: &str) -> String {
     if RESERVED_MODEL_PROVIDERS.contains(&id) {
         format!("{id}-custom")
@@ -124,21 +132,16 @@ impl CliAdapter for Codex {
             .map(|_| remote_account_read_command())
     }
     fn parse_remote_accounts(&self, stdout: &str) -> Result<(), String> {
-        let value = stdout
-            .lines()
-            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
-            .find_map(|value| {
-                value
-                    .get("result")
-                    .filter(|result| result.get("account").is_some())
-                    .cloned()
-            })
-            .ok_or("Codex 远程账号响应缺少 result")?;
+        let value = remote_account_document(stdout)?;
         let observation = accounts::parse_codex(&value);
         if observation.identity.is_none() {
             return Err("Codex 远程账号响应缺少可核验身份".into());
         }
         Ok(())
+    }
+    fn remote_native_logins(&self, target: &crate::remote::RemoteTarget) -> Result<Vec<crate::accounts::NativeLogin>, String> {
+        let result = self.remote_accounts(target, &[])?;
+        Ok(self.native_logins(&remote_account_document(&result.stdout)?))
     }
     fn memory(&self) -> Option<&dyn super::memory::MemoryAdapter> {
         Some(self)

@@ -239,6 +239,10 @@ function writeInvalidationFor(name: string, args: Record<string, unknown>): 'all
         ? [remoteCacheDomain.resources(toolId, kind), remoteCacheDomain.toolStore(toolId)]
         : [remoteCacheDomain.resources(toolId, kind)];
     }
+    case 'operate_remote_plugin': {
+      const toolId = (args.request as { target?: { toolId?: string } } | undefined)?.target?.toolId;
+      return toolId ? ['plugins', 'skills', 'agents'].map(kind => remoteCacheDomain.resources(toolId, kind)) : 'all';
+    }
     case 'import_remote_skill_directory': {
       const toolId = typeof args.toolId === 'string' ? args.toolId : '';
       return toolId ? [remoteCacheDomain.resources(toolId, 'skills')] : 'all';
@@ -463,6 +467,10 @@ export const native = {
   scanNativePlugins: (target: PluginTarget) => command<PluginSnapshot>('scan_native_plugins', { target }),
   previewNativePlugins: (target: PluginTarget) => command<PluginSnapshot | null>('preview_native_plugins', { target }),
   operateNativePlugin: (request: PluginRequest) => command<PluginResult>('operate_native_plugin', { request }),
+  operateRemotePlugin: (targetId: string, request: PluginRequest) => remoteCommand<PluginResult>('operate_remote_plugin', { targetId, request }, 'write', { timeoutMs: 90_000 }),
+  inspectRemotePlugin: (targetId: string, scope: PluginTarget, pluginId: string, installScope: string, options?: RemoteOperationOptions<PluginContents>) => remoteCommand<PluginContents>('inspect_remote_plugin', { targetId, scope, pluginId, installScope, path: null }, 'read', options),
+  discoverRemoteNativeLogins: (targetId: string, toolId: string, options?: RemoteOperationOptions<NativeLoginSnapshot>) => remoteCommand<NativeLoginSnapshot>('discover_remote_native_logins', { targetId, toolId }, 'read', options),
+  readRemotePluginFile: (targetId: string, scope: PluginTarget, pluginId: string, installScope: string, path: string, options?: RemoteOperationOptions<PluginFile>) => remoteCommand<PluginFile>('inspect_remote_plugin', { targetId, scope, pluginId, installScope, path }, 'read', options),
   inspectNativePlugin: (target: PluginTarget, pluginId: string) => command<PluginContents>('inspect_native_plugin', { target, pluginId }),
   readNativePluginFile: (target: PluginTarget, pluginId: string, path: string) => command<PluginFile>('read_native_plugin_file', { target, pluginId, path }),
   revealNativePluginPath: (target: PluginTarget, pluginId: string, path: string | null) => command<void>('reveal_native_plugin_path', { target, pluginId, path }),

@@ -173,7 +173,7 @@ fn declaration_field(
 }
 /// The lifecycle-operation lock, shared with in-place bundled-resource edits
 /// so the two write classes never race on one plugin tree.
-pub(super) fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
+pub(crate) fn operation_lock() -> Result<std::sync::MutexGuard<'static, ()>, String> {
     OPERATIONS
         .try_lock()
         .map_err(|_| "已有插件操作进行中，请等待后重新扫描".into())

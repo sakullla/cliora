@@ -77,6 +77,25 @@ impl CliAdapter for Claude {
     fn accounts(&self) -> Option<&dyn crate::adapters::accounts::AccountAdapter> {
         Some(self)
     }
+    fn remote_accounts_declared(&self) -> bool {
+        true
+    }
+    fn remote_accounts_command(&self, _args: &[&str]) -> Result<String, String> {
+        self.remote_port_command(super::RemoteCapability::Accounts, accounts::STATUS_ARGS)
+    }
+    fn parse_remote_accounts(&self, stdout: &str) -> Result<(), String> {
+        accounts::status_document(stdout).map(|_| ())
+    }
+    fn remote_native_logins(&self, target: &crate::remote::RemoteTarget) -> Result<Vec<crate::accounts::NativeLogin>, String> {
+        let os = crate::remote::target_os(target).map_err(|error| error.to_string())?;
+        let result = crate::remote::exec_owned_program_raw(target, self.remote_command(os), accounts::STATUS_ARGS)
+            .map_err(|error| error.to_string())?;
+        if result.exit_code == 127 {
+            return Err("未找到可核验的 CLI 安装".into());
+        }
+        let document = accounts::status_document(&result.stdout)?;
+        self.native_logins(result.exit_code == 0, &document)
+    }
     fn memory(&self) -> Option<&dyn super::memory::MemoryAdapter> {
         Some(self)
     }

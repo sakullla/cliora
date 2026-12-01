@@ -1400,6 +1400,9 @@ pub trait CliAdapter: Sync {
     fn remote_accounts_declared(&self) -> bool {
         false
     }
+    fn remote_native_logins(&self, _target: &RemoteTarget) -> Result<Vec<crate::accounts::NativeLogin>, String> {
+        Err("此 CLI 未声明远程账号观察端口".into())
+    }
     fn remote_resources_declared(&self) -> bool {
         false
     }
@@ -3360,7 +3363,7 @@ mod association_facet_tests {
         };
         let error = crate::accounts::remote_observe(
             &crate::adapters::Registry::builtins(),
-            "claude_code",
+            "pi",
             &target,
             &[],
         )
@@ -3389,7 +3392,7 @@ mod association_facet_tests {
         let args = Vec::new();
         let results = [
             crate::adapters::configuration::remote_configuration(&registry, "claude_code", &target, &args),
-            crate::accounts::remote_observe(&registry, "claude_code", &target, &args),
+            crate::accounts::remote_observe(&registry, "pi", &target, &args),
             crate::resources::remote_resources(&registry, "claude_code", &target, &args),
             crate::history::remote_history(&registry, "claude_code", &target, &args),
             crate::usage::remote_usage(&registry, "claude_code", &target, &args),

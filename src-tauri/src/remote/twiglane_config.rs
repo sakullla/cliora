@@ -1,7 +1,7 @@
 //! Freeze the configuration OpenSSH resolved (including Host/Match/Include and jump hosts).
 //! An SSH operation consumes this snapshot, never the mutable input file a second time.
 use super::{
-    connection_args, hide_console_window, operations, twiglane_peer,
+    connection_args_with_pool, hide_console_window, operations, proxy, twiglane_peer,
     twiglane_trust::{DefaultTrust, Profile, Trust},
     validate_target, RemoteTarget,
 };
@@ -30,6 +30,7 @@ pub(super) struct Snapshot {
     pub revision: String,
     pub hostname: String,
     config: String,
+    app_proxy: Option<String>,
     trust: Trust,
     pub count: usize,
 }
@@ -84,7 +85,7 @@ impl Snapshot {
             return Err("invalid_target");
         }
         let mut ssh = Command::new("ssh");
-        let mut args = connection_args(target);
+        let mut args = connection_args_with_pool(target, true, false);
         let dst = args.pop().ok_or("invalid_target")?;
         ssh.arg("-G")
             .args(PRIVATE_SSH)
@@ -92,6 +93,13 @@ impl Snapshot {
             .arg("--")
             .arg(dst);
         let mut profiles = vec![(None, Profile::read(&ssh)?)];
+        // The desktop's proxy helper and direct-fallback cache affect routing.
+        // The revision binds the resolved host, user SSH options and trust.
+        let app_proxy = if proxy::parse_resolution(&profiles[0].1.text).has_proxy {
+            None
+        } else {
+            proxy::ssh_option(target)
+        };
         let mut trust = Trust::default();
         let mut seen = HashMap::new();
         let mut index = 0;
@@ -187,6 +195,7 @@ impl Snapshot {
             revision: format!("{:x}", digest.finalize()),
             hostname: hostname.ok_or("ssh_configuration_unavailable")?,
             config,
+            app_proxy,
             trust,
             count: seen.len(),
         })
@@ -276,6 +285,9 @@ impl Snapshot {
         let mut command = Command::new("ssh");
         hide_console_window(&mut command);
         command.arg("-F").arg(config).args(PRIVATE_SSH);
+        if let Some(proxy) = &self.app_proxy {
+            command.args(["-o", proxy]);
+        }
         twiglane_peer::setup(
             &mut command,
             folder.path(),

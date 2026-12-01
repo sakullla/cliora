@@ -232,7 +232,7 @@ pub(crate) fn contents(adapter: &dyn PluginAdapter, entry: &PluginEntry) -> Plug
     PluginContents { plugin_id: entry.id.clone(), root: entry.root.clone(), manifest: entry.root.as_deref().map(|root| manifest(Path::new(root))).unwrap_or_default(), items, truncated }
 }
 
-fn push(items: &mut Vec<PluginItem>, truncated: &mut bool, item: PluginItem) -> bool {
+pub(crate) fn push(items: &mut Vec<PluginItem>, truncated: &mut bool, item: PluginItem) -> bool {
     if items.len() >= MAX_ITEMS { *truncated = true; return false; }
     items.push(item);
     true
@@ -303,16 +303,9 @@ fn file_items(adapter: &dyn PluginAdapter, kind: &str, path: &Path, items: &mut 
             // Adapter-owned hooks schemas parse their own document first; the
             // generic walker below keeps the historical Claude-style
             // `{"hooks": {event: [handlers]}}` wrapper for everyone else.
-            if let Some(rows) = adapter.hooks_items(&document, &display) {
+            if let Some(rows) = hook_items(adapter, &document, &display) {
                 for row in rows {
                     if !push(items, truncated, row) { return; }
-                }
-                return;
-            }
-            if let Some(events) = document.get("hooks").cloned().or(Some(document)).and_then(|value| value.as_object().cloned()) {
-                for (event, handlers) in events {
-                    let count = handlers.as_array().map(|list| list.len()).unwrap_or(1);
-                    if !push(items, truncated, PluginItem { kind: "hooks".into(), name: event, description: Some(count.to_string()), path: display.clone(), location: display.clone(), format: "json".into() }) { return; }
                 }
                 return;
             }
@@ -322,6 +315,19 @@ fn file_items(adapter: &dyn PluginAdapter, kind: &str, path: &Path, items: &mut 
     let (title, description) = if format == "markdown" { frontmatter(&head(path)) } else { (None, None) };
     let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or_default().to_string();
     push(items, truncated, PluginItem { kind: kind.into(), name: title.unwrap_or(stem), description, path: display.clone(), location: display, format });
+}
+
+pub(crate) fn hook_items(adapter: &dyn PluginAdapter, document: &Value, path: &str) -> Option<Vec<PluginItem>> {
+    adapter.hooks_items(document, path).or_else(|| {
+        Some(document.get("hooks").unwrap_or(document).as_object()?.iter().map(|(event, handlers)| PluginItem {
+            kind: "hooks".into(),
+            name: event.clone(),
+            description: Some(handlers.as_array().map_or(1, Vec::len).to_string()),
+            path: path.into(),
+            location: path.into(),
+            format: "json".into(),
+        }).take(MAX_ITEMS + 1).collect())
+    })
 }
 
 fn skill(dir: &Path, items: &mut Vec<PluginItem>, truncated: &mut bool) -> bool {
@@ -357,13 +363,17 @@ fn manifest(root: &Path) -> PluginManifest {
     for relative in MANIFESTS {
         let path = root.join(relative);
         let Some(value) = json_object(&path) else { continue };
-        let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()).map(str::to_string);
-        let author = value.get("author").and_then(|author| author.as_str().map(str::to_string).or_else(|| author.get("name").and_then(Value::as_str).map(str::to_string)));
-        let homepage = text("homepage").or_else(|| value.get("repository").and_then(|repo| repo.as_str().map(str::to_string).or_else(|| repo.get("url").and_then(Value::as_str).map(str::to_string))));
-        let keywords = value.get("keywords").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).take(12).collect()).unwrap_or_default();
-        return PluginManifest { description: text("description"), author, homepage: homepage.filter(|url| url.starts_with("https://") || url.starts_with("http://")), license: text("license"), keywords, path: Some(path.display().to_string()) };
+        return parse_manifest(&value, path.display().to_string());
     }
     PluginManifest::default()
+}
+
+pub(crate) fn parse_manifest(value: &Value, path: String) -> PluginManifest {
+    let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::trim).filter(|value| !value.is_empty()).map(str::to_string);
+    let author = value.get("author").and_then(|author| author.as_str().map(str::to_string).or_else(|| author.get("name").and_then(Value::as_str).map(str::to_string)));
+    let homepage = text("homepage").or_else(|| value.get("repository").and_then(|repo| repo.as_str().map(str::to_string).or_else(|| repo.get("url").and_then(Value::as_str).map(str::to_string))));
+    let keywords = value.get("keywords").and_then(Value::as_array).map(|list| list.iter().filter_map(Value::as_str).map(str::to_string).take(12).collect()).unwrap_or_default();
+    PluginManifest { description: text("description"), author, homepage: homepage.filter(|url| url.starts_with("https://") || url.starts_with("http://")), license: text("license"), keywords, path: Some(path) }
 }
 
 fn format_of(path: &Path) -> String {

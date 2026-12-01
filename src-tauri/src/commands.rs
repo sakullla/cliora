@@ -6552,6 +6552,63 @@ pub async fn get_remote_resource_store(
 }
 
 #[tauri::command]
+pub async fn discover_remote_native_logins(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
+    target_id: String,
+    tool_id: String,
+) -> Result<crate::accounts::NativeLoginSnapshot, ApiError> {
+    let app = window.app_handle().clone();
+    remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let target = enabled_target(&db, &target_id)?;
+        bind_remote_target(&target)?;
+        let adapter = crate::adapters::Registry::builtins().get(&tool_id)
+            .filter(|adapter| adapter.remote_capabilities().accounts.state == "supported")
+            .ok_or_else(|| native_error("此 CLI 未声明远程账号观察端口".into()))?;
+        let logins = adapter.remote_native_logins(&target).map_err(native_error)?;
+        Ok(crate::accounts::NativeLoginSnapshot { tool_id, logins, checked_at: crate::accounts::now() })
+    }).await
+}
+
+#[tauri::command]
+pub async fn inspect_remote_plugin(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
+    target_id: String,
+    scope: resources::plugins::PluginTarget,
+    plugin_id: String,
+    install_scope: String,
+    path: Option<String>,
+) -> Result<serde_json::Value, ApiError> {
+    let app = window.app_handle().clone();
+    remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let target = enabled_target(&db, &target_id)?;
+        bind_remote_target(&target)?;
+        crate::remote::plugin_resources::inspect(&target, &scope, &plugin_id, &install_scope, path.as_deref())
+            .map_err(|error| native_error(error.to_string()))
+    }).await
+}
+
+#[tauri::command]
+pub async fn operate_remote_plugin(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
+    target_id: String,
+    request: resources::plugins::PluginRequest,
+) -> Result<resources::plugins::PluginResult, ApiError> {
+    let app = window.app_handle().clone();
+    remote_blocking(window, operation, crate::remote::operations::Kind::Write, move || {
+        let db = app.state::<AppState>().database(&app)?;
+        let target = enabled_target(&db, &target_id)?;
+        bind_remote_target(&target)?;
+        crate::remote::plugin_resources::operate(&target, &request)
+            .map_err(|error| native_error(error.to_string()))
+    }).await
+}
+
+#[tauri::command]
 pub async fn list_remote_resource_stores(
     window: tauri::WebviewWindow,
     operation: Option<crate::remote::operations::Request>,

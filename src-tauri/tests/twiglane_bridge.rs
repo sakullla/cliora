@@ -11,12 +11,43 @@ use std::{
 };
 
 fn call(path: &Path, args: &[&str]) -> Output {
+    call_with_proxy(path, args, "off")
+}
+
+fn call_with_proxy(path: &Path, args: &[&str], proxy: &str) -> Output {
     Command::new(env!("CARGO_BIN_EXE_cliora"))
         .arg("--twiglane-remote-v1")
         .args(args)
         .env("CLIORA_TWIGLANE_TEST_DB", path)
+        .env("CLIORA_SSH_PROXY", proxy)
         .output()
         .unwrap()
+}
+
+#[test]
+fn desktop_proxy_routing_does_not_change_remote_review_revision() {
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("cliora.db");
+    let db = Database::open(&path).unwrap();
+    db.update_preferences(|prefs| prefs.remote_ssh_enabled = true).unwrap();
+    let config = home.path().join("ssh_config");
+    std::fs::write(&config, "").unwrap();
+    save_target(&db, RemoteTarget {
+        id: "fixture".into(), name: "Build box".into(), host: "build.invalid".into(),
+        port: 22, user: "builder".into(), auth_method: "key".into(), identity_file: None,
+        ssh_config: Some(config.to_string_lossy().into_owned()), default_path: None,
+        enabled: true, created_at: 0, updated_at: 0,
+    }).unwrap();
+    let list = |proxy| {
+        let output = call_with_proxy(&path, &["list"], proxy);
+        assert!(output.status.success());
+        let listed: Value = serde_json::from_slice(&output.stdout).unwrap();
+        listed["targets"][0]["targetRevision"].as_str().unwrap().to_owned()
+    };
+    let direct = list("off");
+    assert_eq!(list("http://127.0.0.1:18765"), direct);
+    std::fs::write(&config, "Host build.invalid\n  ProxyCommand ssh jump.invalid -W %h:%p\n").unwrap();
+    assert_ne!(list("off"), direct);
 }
 
 fn error(output: Output) -> Value {
