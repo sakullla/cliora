@@ -565,6 +565,10 @@ details[open] > summary > .disclosure,
   color: var(--term-text-3);
 }
 .structuredActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
+.structuredMessageMedia {
+  display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0;
+  padding: 0 var(--space-2_5) var(--space-2) var(--space-2_5);
+}
 .structuredMessageBody {
   position: relative; min-width: 0;
   padding: var(--space-2) var(--space-3) var(--space-2_5) var(--space-5);
@@ -851,7 +855,7 @@ details[open] > summary > .disclosure,
 .processFilesCount { flex: none; color: var(--term-text-3); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .processFilesList {
   display: flex; flex-direction: column; gap: var(--space-0_5); max-height: 260px; overflow-y: auto;
-  overscroll-behavior: contain; padding-right: var(--space-0_5);
+  padding-right: var(--space-0_5);
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
 .processFileRow { display: flex; align-items: center; gap: var(--space-1); min-width: 0; }
@@ -1278,8 +1282,12 @@ details[open] > summary > .disclosure,
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--term-accent-2) 3%, var(--term-bg));
 }
-.subagent[data-state='running'] {
+.subagent[data-subagent-status='running'] {
   border-color: color-mix(in srgb, var(--term-accent) 34%, var(--term-line));
+}
+.subagent[data-subagent-status='failed'] {
+  border-color: color-mix(in srgb, var(--term-danger) 38%, var(--term-line));
+  background: color-mix(in srgb, var(--term-danger) 4%, var(--term-bg));
 }
 .subagentToggle {
   display: flex; align-items: center; gap: var(--space-1_5); width: 100%; min-width: 0; min-height: 32px;
@@ -1298,6 +1306,7 @@ details[open] > summary > .disclosure,
 }
 .subagentState[data-state='running'] { background: color-mix(in srgb, var(--term-accent) 12%, transparent); color: var(--term-accent); }
 .subagentState[data-state='action'] { background: color-mix(in srgb, var(--term-warning) 14%, transparent); color: var(--term-warning); }
+.subagentState[data-state='failed'] { background: color-mix(in srgb, var(--term-danger) 14%, transparent); color: var(--term-danger); font-weight: var(--fw-semibold); }
 .subagentLivePreview {
   flex: 1 1 8em; min-width: 0; overflow: hidden; color: var(--term-text-3);
   text-overflow: ellipsis; white-space: nowrap;

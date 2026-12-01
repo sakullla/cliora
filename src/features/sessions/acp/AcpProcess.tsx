@@ -188,7 +188,7 @@ export const AcpProcess = memo(function AcpProcess({
       onCancelWorkItem={onCancelWorkItem}
       onOpenPath={onOpenPath}
       forceOpen={targeted(item.id)}
-      locateNonce={locateNonce}
+      locateNonce={item.id === locatedId ? locateNonce : 0}
       searchQuery={searchQuery}
       searchCase={searchCase}
       findActive={item.id === activeFindItemId}

@@ -198,6 +198,11 @@ export const AcpMessage = memo(function AcpMessage({
           ? t('sessions.acpMessageTo', { recipient: classification.recipient })
           : '';
     const showReuse = role === 'user' && canReuse && !!onReuse && message.text.trim().length > 0;
+    const imageAttachments = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type === 'image') ?? []) : [];
+    const imageCount = imageAttachments.length;
+    const userMediaRecords = role === 'user' ? media.filter((record) => record.kind === 'image' && record.messageId === message.id) : [];
+    const files = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type !== 'image') ?? []) : [];
+    const hasUserMedia = role === 'user' && (imageCount > 0 || userMediaRecords.length > 0 || files.length > 0);
     const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
     return <section
       className={styles.structuredMessage}
@@ -244,6 +249,16 @@ export const AcpMessage = memo(function AcpMessage({
           {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} />}
         </div>
       </div>
+      {hasUserMedia && <div className={styles.structuredMessageMedia}>
+        <AcpUserImages messageId={message.id} count={imageCount} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
+        {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
+          {files.map((attachment, index) => <li key={index} className={styles.attachment} data-type={attachment.type}>
+            <Icon name="file" size={12} />
+            <span className={styles.attachmentName}>{renderRuns(attachment.name, searchQuery, searchCase)}</span>
+            {attachment.delivery && <span className={styles.attachmentNote}>{t(attachment.delivery === 'embedded' ? 'sessions.acpAttachmentEmbedded' : 'sessions.acpAttachmentLink')}</span>}
+          </li>)}
+        </ul>}
+      </div>}
       {structuredOpen && <div id={structuredBodyId} className={styles.structuredMessageBody}>
         <AcpCollapseRail label={badgeText} onCollapse={() => setStructuredOpen(false)} headerRef={structuredHeadRef} className={styles.stepCollapseRail} />
         {role === 'user'

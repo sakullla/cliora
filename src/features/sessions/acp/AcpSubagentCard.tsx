@@ -55,6 +55,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   dockedAskUser = false,
   onFocusAskUser,
   forceOpen = false,
+  locateNonce = 0,
   activeFindItemId = null,
   locatedId = null,
   searchQuery = '',
@@ -79,6 +80,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   dockedAskUser?: boolean;
   onFocusAskUser?: (requestId: string) => void;
   forceOpen?: boolean;
+  locateNonce?: number;
   activeFindItemId?: string | null;
   locatedId?: string | null;
   searchQuery?: string;
@@ -89,17 +91,39 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   const headRef = useRef<HTMLButtonElement | null>(null);
   const { item, children } = segment;
 
-  const [open, setOpen] = useViewMemory(`subagent:${item.id}`, false);
+  const [choice, setChoice] = useViewMemory<boolean | null>(`subagent:${item.id}`, null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
-  const [prevForceOpen, setPrevForceOpen] = useState(false);
-  if (forceOpen !== prevForceOpen) {
-    setPrevForceOpen(forceOpen);
-    if (forceOpen) setOpen(true);
+  const forceKey = forceOpen ? `open:${locateNonce}` : '';
+  const [prevForceKey, setPrevForceKey] = useState('');
+  if (forceKey !== prevForceKey) {
+    setPrevForceKey(forceKey);
+    if (forceOpen) setChoice(true);
   }
 
-  const running = item.state === 'running';
-  const needsAction = item.state === 'requires_action';
+  // Keep the subagent open by default whenever a nested child carries a live non-docked approval/question card (R4, R7).
+  const hasLiveCard = useMemo(() => children.some((child) => {
+    if (child.kind === 'tool') {
+      const request = child.permission;
+      if (!request || !acpCardAnswerable(snapshot, request.requestId)) return false;
+      return !(dockedAskUser && request.userQuestion);
+    }
+    if (child.kind === 'access') {
+      return !!child.requestId && acpCardAnswerable(snapshot, child.requestId);
+    }
+    if (child.kind === 'elicitation') {
+      return child.decision === 'pending' && !!child.requestId && acpCardAnswerable(snapshot, child.requestId) && !dockedAskUser;
+    }
+    return false;
+  }), [children, snapshot, dockedAskUser]);
+
+  const open = choice ?? hasLiveCard;
+
+  const isFailed = item.state === 'failed' || item.stopReason === 'failed';
+  const isDone = !isFailed && (item.state === 'completed' || (item.state === 'idle' && item.stopReason === 'end_turn'));
+  const running = !isFailed && item.state === 'running';
+  const needsAction = !isFailed && item.state === 'requires_action';
+  const visualState = isFailed ? 'failed' : running ? 'running' : needsAction ? 'action' : isDone ? 'done' : 'idle';
   const stopper = onCancelWorkItem && (item.capabilities ?? []).includes('cancel') ? onCancelWorkItem : null;
 
   const changedFiles = useMemo(() => extractChangedFiles(children), [children]);
@@ -130,7 +154,11 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     || (item.summary ? previewText(item.summary) : '')
     || latestChildText
     || (item.description ? previewText(item.description) : '');
-  const stateLabel = t(subagentStateKey(item.state));
+  const stateLabel = isFailed
+    ? t('sessions.acpSubagentFailed')
+    : isDone
+      ? t('sessions.acpSubagentDone')
+      : t(subagentStateKey(item.state));
   const isFindActive = activeFindItemId === item.id;
   const isLocated = locatedId === item.id;
 
@@ -160,6 +188,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             onCancelWorkItem={onCancelWorkItem}
             onOpenPath={onOpenPath}
             forceOpen={childForced}
+            locateNonce={childLocated ? locateNonce : 0}
             searchQuery={searchQuery}
             searchCase={searchCase}
             findActive={childFindActive}
@@ -177,6 +206,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           onCancelWorkItem={onCancelWorkItem}
           onOpenPath={onOpenPath}
           forceOpen={childForced}
+          locateNonce={childLocated ? locateNonce : 0}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={childFindActive}
@@ -196,6 +226,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             onCancelWorkItem={onCancelWorkItem}
             onOpenPath={onOpenPath}
             forceOpen={childForced}
+            locateNonce={childLocated ? locateNonce : 0}
             searchQuery={searchQuery}
             searchCase={searchCase}
             findActive={childFindActive}
@@ -226,6 +257,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           onCancelWorkItem={onCancelWorkItem}
           onOpenPath={onOpenPath}
           forceOpen={childForced}
+          locateNonce={childLocated ? locateNonce : 0}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={childFindActive}
@@ -285,6 +317,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     data-item-id={item.id}
     data-acp-subagent={item.sessionId}
     data-state={item.state ?? undefined}
+    data-subagent-status={visualState}
     data-open={open || undefined}
     data-find-hit={isFindActive ? 'active' : undefined}
     data-located={isLocated || undefined}
@@ -296,7 +329,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       className={styles.subagentToggle}
       aria-expanded={open}
       aria-controls={bodyId}
-      onClick={() => setOpen(!open)}
+      onClick={() => setChoice(!open)}
     >
       <Icon name="chevronRight" size={12} className={styles.disclosure} />
       <Icon name="branch" size={12} className={styles.subagentBranchIcon} />
@@ -304,7 +337,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       <strong className={styles.subagentTitle}>{renderRuns(title, searchQuery, searchCase)}</strong>
       <span
         className={styles.subagentState}
-        data-state={running ? 'running' : needsAction ? 'action' : 'idle'}
+        data-state={visualState}
       >
         {stateLabel}
       </span>
@@ -318,7 +351,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     </button>
 
     {open && <div id={bodyId} className={styles.subagentBody}>
-      <AcpCollapseRail label={title} onCollapse={() => setOpen(false)} headerRef={headRef} />
+      <AcpCollapseRail label={title} onCollapse={() => setChoice(false)} headerRef={headRef} />
       {item.description && <p className={styles.subagentDesc}>{renderRuns(item.description, searchQuery, searchCase)}</p>}
       {item.summary && !children.length && <p className={styles.subagentSummary}>{renderRuns(item.summary, searchQuery, searchCase)}</p>}
       {item.plan.length > 0 && <div className={styles.subagentPlanWrap} aria-label={t('sessions.acpSubagentPlan')}>

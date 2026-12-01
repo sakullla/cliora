@@ -29,6 +29,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   onCancelWorkItem,
   onOpenPath,
   forceOpen = false,
+  locateNonce = 0,
   searchQuery = '',
   searchCase = false,
   findActive = false,
@@ -44,6 +45,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   onOpenPath?: (target: string) => Promise<void>;
   /** Automatically opens a folded card when targeted by find or locate. */
   forceOpen?: boolean;
+  locateNonce?: number;
   searchQuery?: string;
   searchCase?: boolean;
   findActive?: boolean;
@@ -55,10 +57,11 @@ export const AcpToolCard = memo(function AcpToolCard({
   const [override, setOverride] = useViewMemory<boolean | null>(`card:${call.id}`, null);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
-  // Starts unforced, so a card that mounts already targeted opens too.
-  const [prevForceOpen, setPrevForceOpen] = useState(false);
-  if (forceOpen !== prevForceOpen) {
-    setPrevForceOpen(forceOpen);
+  // Starts unforced, so a card that mounts already targeted opens too, and repeated locateNonce re-opens.
+  const forceKey = forceOpen ? `open:${locateNonce}` : '';
+  const [prevForceKey, setPrevForceKey] = useState('');
+  if (forceKey !== prevForceKey) {
+    setPrevForceKey(forceKey);
     if (forceOpen) setOverride(true);
   }
 

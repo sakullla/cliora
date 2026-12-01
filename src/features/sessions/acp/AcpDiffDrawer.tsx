@@ -323,7 +323,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         {activeEntry.diffs.length > 0
           ? activeEntry.diffs.map((piece, index) => {
               const noticeKey = diffNoticeKey(piece.change);
-              return <div key={`${piece.stepId}:${index}`} className={styles.diffDrawerPiece} data-diff-change={piece.change}>
+              return <div key={`${activeEntry.path}:${piece.stepId}:${index}`} className={styles.diffDrawerPiece} data-diff-change={piece.change}>
                 {activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceHead}>
                   <span className={styles.fieldLabel}>
                     {t('sessions.acpDiffDrawerStepHeading', { index: index + 1, title: piece.stepTitle })}
