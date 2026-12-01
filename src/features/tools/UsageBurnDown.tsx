@@ -60,21 +60,32 @@ export function BurnDown({ metric, label, samples, now }: { metric: UsageMetric;
   const points = useMemo(() => readings(metric.id, samples), [metric.id, samples]);
   if (points.length < 2) return null;
   const parts = segments(points);
-  const width = 100, height = 34, pad = 2;
+  const width = 100, height = 100;
   const t0 = points[0].t, t1 = points[points.length - 1].t, span = Math.max(1, t1 - t0);
-  const max = Math.max(...points.map(point => point.value), 1e-9);
+  // Scale against the quota total when known so the curve shows the remaining share,
+  // not just the spread between the highest and lowest reading.
+  const max = Math.max(metric.total ?? 0, ...points.map(point => point.value), 1e-9);
   const x = (t: number) => (t - t0) / span * width;
-  const y = (value: number) => height - pad - Math.max(0, value) / max * (height - pad * 2);
+  const y = (value: number) => height - Math.max(0, value) / max * height;
   const nowSeconds = Math.floor(now / 1000);
   const estimate = depletionEstimate(points, nowSeconds);
   const last = points[points.length - 1];
+  // The SVG stretches to the row width, so markers are HTML dots placed in percentages
+  // and stay round instead of becoming stretched ellipses.
+  const dot = (point: Reading, key: string, className?: string) => <span key={key} className={className} style={{ left: `${x(point.t)}%`, top: `${y(point.value)}%` }} />;
   return <figure className={styles.burnDown}>
-    <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={t('tools.burnDown.aria', { label })}>
-      {parts.map((part, index) => part.length > 1
-        ? <polyline key={index} points={part.map(point => `${x(point.t)},${y(point.value)}`).join(' ')} />
-        : <circle key={index} cx={x(part[0].t)} cy={y(part[0].value)} r={1.5} />)}
-      <circle cx={x(last.t)} cy={y(last.value)} r={2} />
-    </svg>
+    <div className={styles.burnDownPlot}>
+      <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none" role="img" aria-label={t('tools.burnDown.aria', { label })}>
+        {parts.map((part, index) => part.length > 1 && <g key={index}>
+          <path d={`M${x(part[0].t)},${height} ${part.map(point => `L${x(point.t)},${y(point.value)}`).join(' ')} L${x(part[part.length - 1].t)},${height}Z`} />
+          <polyline points={part.map(point => `${x(point.t)},${y(point.value)}`).join(' ')} />
+        </g>)}
+      </svg>
+      <div aria-hidden="true">
+        {parts.map((part, index) => part.length === 1 && dot(part[0], `single-${index}`))}
+        {dot(last, 'last', styles.burnDownLast)}
+      </div>
+    </div>
     {estimate !== null && <figcaption><small title={new Date(estimate * 1000).toLocaleString(instance.language === 'en' ? 'en-US' : 'zh-CN')}>{t('tools.burnDown.depletion', { duration: estimateDuration(estimate - nowSeconds) })}</small></figcaption>}
   </figure>;
 }
