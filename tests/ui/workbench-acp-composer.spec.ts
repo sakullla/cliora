@@ -1128,6 +1128,8 @@ test('starting and ready empty states, ended recovery banner and copyable diagno
   await expect(ended).toBeVisible();
   await expect(inputOf(panel)).toHaveCount(0);
   await expect(ended).toContainText('对话已结束');
+  await expect(ended.getByRole('button', { name: '历史会话', exact: true })).toHaveCount(0);
+  await expect(ended.getByRole('button', { name: '继续会话', exact: true })).toHaveCount(0);
 
   const diag = panel.locator('[data-acp-diagnostics]');
   await expect(diag).toBeVisible();
@@ -1140,6 +1142,40 @@ test('starting and ready empty states, ended recovery banner and copyable diagno
   await page.locator('[data-session-id="a1"]').first().click();
   await ended.getByRole('button', { name: '在同一目录新开对话', exact: true }).click();
   await expect.poll(async () => (await testState(page)).launches.at(-1)).toMatchObject({ toolId: 'codex', interaction: 'acp', directory: 'C:/work/app', sessionId: null });
+});
+
+test('an ended SSH conversation continues its native session in the same remote directory', async ({ page }) => {
+  const original = snapshot({
+    id: 'acp-ended',
+    projectId: 'remote:folder',
+    directory: '/srv/repo/subdir',
+    mode: 'yolo',
+    state: 'closed',
+    endReason: 'exited',
+    lastTurnReason: 'disconnected',
+    nativeSessionId: 'original-native-session',
+    agent: { ...snapshot({ id: 'defaults' }).agent, loadSession: true },
+  });
+  await installAcpMock(page, { remoteHost: true, conversations: [original], failLaunch: '恢复暂时失败' });
+  await openWorkbench(page);
+  const ended = panelOf(page, original.id).locator('[data-acp-ended]');
+  await expect(ended.getByRole('button', { name: '历史会话', exact: true })).toHaveCount(0);
+  await expect(ended.getByRole('button', { name: '在同一目录新开对话', exact: true })).toHaveCount(0);
+  const resume = ended.getByRole('button', { name: '继续会话', exact: true });
+  await resume.click();
+  await expect(ended.getByRole('alert')).toContainText('恢复暂时失败');
+  await expect(resume).toBeEnabled();
+  await page.evaluate(() => { (window as any).__acpTest.failLaunch = null; });
+  await resume.click();
+  await expect(page.locator('[data-pane-session="a1"]')).toBeVisible();
+  const { launches, prompts } = await testState(page);
+  expect(launches).toHaveLength(2);
+  for (const launch of launches) expect(launch).toMatchObject({
+    toolId: 'codex', interaction: 'acp', resumeNativeId: 'original-native-session',
+    projectId: 'remote:folder', directory: '/srv/repo/subdir', mode: 'yolo',
+    protocol: 'v1', sessionId: null, initialPrompt: null,
+  });
+  expect(prompts).toEqual([]);
 });
 
 /* The queue (R11). The host's view changes by whole snapshots here: a turn's end and the

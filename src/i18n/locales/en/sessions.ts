@@ -712,7 +712,7 @@ export default {
   acpTurnRefusal: 'The agent refused this turn.',
   acpTurnCancelled: 'The turn was stopped.',
   acpTurnDisconnected: 'The connection to the agent closed; this turn did not complete.',
-  acpEndedDisconnected: 'The connection to the agent closed. Start a new conversation in this directory to continue, or use a terminal instead.',
+  acpEndedDisconnected: 'The connection to the agent closed.',
   acpTurnFailed: 'The agent answered with an error and this turn did not complete (the reason is shown above). Edit the prompt and send it again.',
   acpTurnUnknown: 'The agent ended the turn with an unrecognized reason; you can send again.',
   acpResumeLoaded: 'The previous native session was loaded.',

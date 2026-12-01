@@ -712,7 +712,7 @@ export default {
   acpTurnRefusal: 'agent 拒绝了本轮请求。',
   acpTurnCancelled: '本轮已停止。',
   acpTurnDisconnected: '与 agent 的连接已断开，本轮未完成。',
-  acpEndedDisconnected: '与 agent 的连接已断开。可以在同一目录新开对话继续，或改用终端启动。',
+  acpEndedDisconnected: '与 agent 的连接已断开。',
   acpTurnFailed: 'agent 返回了错误，本轮未完成，原因见上方提示；可以修改提示后再次发送。',
   acpTurnUnknown: 'agent 报告了未知的结束原因，本轮已结束，可以再次发送。',
   acpResumeLoaded: '已恢复上次的原生会话。',
