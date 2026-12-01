@@ -1,8 +1,9 @@
-import { memo, useId, useState } from 'react';
+import { memo, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
+import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpPermissionCard } from './AcpPermissionCard';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
@@ -13,13 +14,11 @@ import styles from './acp.module.css';
 const ToolBody = memo(AcpToolBody, toolBodyPropsEqual);
 
 /**
- * One tool call, merged in place by its call id. Kind glyph and status are told
- * by icon, color and word together. A completed call folds to one line; a pending,
- * running or failed one stays open, and the reader may fold or open any of them.
- * An authorization request is drawn on the call that asked, outside the fold.
- * Inside a turn's work process the same call reads as a compact step instead
- * (AcpStep); both open to the same AcpToolBody. The reader's choice is kept in the
- * view memory, so it survives the card leaving the rendered range.
+ * One standalone tool call, merged in place by its call id (R1, R4).
+ * Completed and failed calls stay folded by default (unless carrying a live permission
+ * request), with quiet low-saturation check icons for completed calls and clear semantic
+ * emphasis reserved for running, failed, or waiting states. Expanded bodies carry a
+ * clickable left border rail for one-click collapse.
  */
 export const AcpToolCard = memo(function AcpToolCard({
   call,
@@ -52,6 +51,7 @@ export const AcpToolCard = memo(function AcpToolCard({
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
+  const headRef = useRef<HTMLDivElement | null>(null);
   const [override, setOverride] = useViewMemory<boolean | null>(`card:${call.id}`, null);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
@@ -66,7 +66,8 @@ export const AcpToolCard = memo(function AcpToolCard({
   const view = toolKindView(kind);
   const request = call.permission;
   const answerable = !!request && acpCardAnswerable(snapshot, request.requestId);
-  const open = override ?? (call.status !== 'completed' || answerable);
+  // Failed calls stay compact and folded by default unless they carry an active approval/question (R4).
+  const open = override ?? (answerable || call.status === 'in_progress' || call.status === 'pending');
   const title = call.title || call.callId;
   const summary = toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory);
   const fullSummary = toolSummaryOf(call);
@@ -75,6 +76,8 @@ export const AcpToolCard = memo(function AcpToolCard({
   // `cancel` takes the action away, and a settled call offers nothing to stop.
   const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
+  const statusLabel = t(request?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : toolStatusKey(call.status));
+  const quietCompleted = call.status === 'completed' && !answerable;
 
   return <div
     className={styles.tool}
@@ -83,10 +86,11 @@ export const AcpToolCard = memo(function AcpToolCard({
     data-tool-kind={kind}
     data-subagent={call.subagent ?? undefined}
     data-open={open || undefined}
+    data-waiting={answerable || undefined}
     data-find-hit={findActive ? 'active' : undefined}
     data-located={located || undefined}
   >
-    <div className={styles.toolHead}>
+    <div ref={headRef} className={styles.toolHead}>
       <button type="button" className={styles.toolToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <span className={styles.toolKind} title={t(view.key)}><Icon name={view.icon} size={13} /><span className={styles.srOnly}>{t(view.key)}</span></span>
@@ -96,19 +100,29 @@ export const AcpToolCard = memo(function AcpToolCard({
             the half-written JSON over and over (R24). */}
         {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
       </button>
-      <span className={styles.toolStatus}><Icon name={toolStatusIcon(call.status)} size={12} />{t(request?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : toolStatusKey(call.status))}</span>
+      {quietCompleted
+        ? <span className={styles.toolStatusQuiet} role="img" aria-label={statusLabel} title={statusLabel}>
+            <Icon name="check" size={12} />
+          </span>
+        : <span className={styles.toolStatus} data-status={answerable ? 'waiting' : call.status}>
+            <Icon name={toolStatusIcon(call.status)} size={12} />
+            {statusLabel}
+          </span>}
     </div>
-    {open && <ToolBody
-      id={bodyId}
-      call={call}
-      snapshot={snapshot}
-      onKillTerminal={onKillTerminal}
-      onCancelWorkItem={onCancelWorkItem}
-      onOpenPath={onOpenPath}
-      forceOpen={forceOpen}
-      searchQuery={searchQuery}
-      searchCase={searchCase}
-    />}
+    {open && <div className={styles.toolBodyRail}>
+      <AcpCollapseRail label={title} onCollapse={() => setOverride(false)} headerRef={headRef} className={styles.stepCollapseRail} />
+      <ToolBody
+        id={bodyId}
+        call={call}
+        snapshot={snapshot}
+        onKillTerminal={onKillTerminal}
+        onCancelWorkItem={onCancelWorkItem}
+        onOpenPath={onOpenPath}
+        forceOpen={forceOpen}
+        searchQuery={searchQuery}
+        searchCase={searchCase}
+      />
+    </div>}
     {stoppable && <div className={styles.cardActions}>
       <button type="button" className={styles.action} data-variant="quiet" disabled={stopping} data-work-cancel="tool"
         onClick={() => {

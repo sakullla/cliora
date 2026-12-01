@@ -2,12 +2,14 @@ import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
+import { acpCardAnswerable, acpTerminal } from '../acpSession';
+import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpInboundImages } from './AcpImagePreview';
 import { rememberStep, stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
-import { acpInputStreaming, inlineRuns, previewText, toolKindOf, toolKindView, toolStatusKey } from './acpView';
+import { acpInputStreaming, inlineRuns, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
@@ -32,6 +34,34 @@ function renderInline(text: string, query: string, caseSensitive: boolean) {
     : run.kind === 'code'
       ? <code key={index} className={styles.inlineCode}>{renderRuns(run.text, query, caseSensitive)}</code>
       : <span key={index}>{renderRuns(run.text, query, caseSensitive)}</span>);
+}
+
+/** Short single-line reason shown on a folded failed step (exit code or first error line). */
+function failedStepHint(call: AcpToolCall, snapshot: AcpSessionSnapshot, t: (key: string, opts?: Record<string, unknown>) => string): string {
+  for (const content of call.content) {
+    if (content.type === 'terminal') {
+      const exit = acpTerminal(snapshot, content.terminalId)?.exitStatus;
+      if (exit?.exitCode != null && exit.exitCode !== 0) {
+        return t('sessions.acpTerminalExit', { code: exit.exitCode });
+      }
+      if (exit?.signal) {
+        return t('sessions.acpTerminalSignal', { signal: exit.signal });
+      }
+    }
+  }
+  for (const content of call.content) {
+    if (content.type === 'text' && content.text.trim()) {
+      const firstLine = stripOuterCodeFence(content.text)
+        .split('\n')
+        .map((line) => line.trim())
+        .find(Boolean);
+      if (firstLine) {
+        const compact = previewText(firstLine);
+        return compact.length > 80 ? `${compact.slice(0, 79)}…` : compact;
+      }
+    }
+  }
+  return '';
 }
 
 /** Interim text longer than this folds to a few lines, with "show all". */
@@ -85,13 +115,11 @@ function useTitleCut(enabled: boolean): [(node: HTMLElement | null) => void, boo
 }
 
 /**
- * One step of a turn's work process, on one line (R14): a tool call (kind glyph,
+ * One step of a turn's work process, on one line (R1, R4): a tool call (kind glyph,
  * title, status), a thought (a quiet one-line preview) or the agent's interim text
- * (plain text, never signed). A completed call shows only its check, with the word
- * for assistive tech; a failed, running or interrupted one says so. Clicking opens
- * the details in place: the tool body, the full thought or the full text. A quiet
- * notice reads as it does in the timeline. The reader's choice is kept in the view
- * memory, so it survives the step leaving the rendered range.
+ * (plain text, never signed). Completed and failed calls stay compact and folded by
+ * default (unless carrying a live approval/question); expanded steps carry a clickable
+ * left border rail for one-click collapse.
  */
 export const AcpStep = memo(function AcpStep({
   item,
@@ -103,7 +131,7 @@ export const AcpStep = memo(function AcpStep({
   onCancelWorkItem,
   onOpenPath,
   forceOpen = false,
-  autoOpenFailed = true,
+  locateNonce = 0,
   searchQuery = '',
   searchCase = false,
   findActive = false,
@@ -120,8 +148,8 @@ export const AcpStep = memo(function AcpStep({
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   forceOpen?: boolean;
-  /** Failed steps open on their own unless a batch of many failures is being previewed. */
-  autoOpenFailed?: boolean;
+  /** Monotonic counter so repeated locate clicks on the same step re-open it. */
+  locateNonce?: number;
   searchQuery?: string;
   searchCase?: boolean;
   findActive?: boolean;
@@ -129,13 +157,15 @@ export const AcpStep = memo(function AcpStep({
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
   const [override, setOverride] = useViewMemory<boolean | null>(`step:${item.id}`, null);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
-  // Starts unforced, so a step that mounts already targeted opens too.
-  const [prevForceOpen, setPrevForceOpen] = useState(false);
-  if (forceOpen !== prevForceOpen) {
-    setPrevForceOpen(forceOpen);
+  // Starts unforced, so a step that mounts already targeted opens too, and repeated locateNonce re-opens.
+  const forceKey = forceOpen ? `open:${locateNonce}` : '';
+  const [prevForceKey, setPrevForceKey] = useState('');
+  if (forceKey !== prevForceKey) {
+    setPrevForceKey(forceKey);
     if (forceOpen) setOverride(true);
   }
   const findState = findActive ? 'active' : undefined;
@@ -195,7 +225,7 @@ export const AcpStep = memo(function AcpStep({
       data-find-hit={findState}
       data-located={located || undefined}
     >
-      <button type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
+      <button ref={toggleRef} type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
         <Icon name="chevronRight" size={11} className={`${styles.disclosure} ${styles.stepChevron}`} />
         <span className={styles.stepIcon} role="img" aria-label={t('sessions.acpRoleThought')} title={t('sessions.acpRoleThought')}>
           <Icon name="sparkle" size={12} />
@@ -203,11 +233,14 @@ export const AcpStep = memo(function AcpStep({
         {latest && streaming && <span className={styles.stepPulse} aria-hidden="true" />}
         <span className={styles.stepPreview}>{open ? t('sessions.acpRoleThought') : preview ? renderRuns(preview, searchQuery, searchCase) : ' '}</span>
       </button>
-      {open && <p id={bodyId} className={styles.stepThought}>
-        {renderInline(item.text, searchQuery, searchCase)}
-        {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
-      </p>}
-      {open && <AcpInboundImages messageId={item.id} media={snapshot.media} />}
+      {open && <div id={bodyId} className={styles.stepBodyRail}>
+        <AcpCollapseRail label={t('sessions.acpRoleThought')} onCollapse={() => setOverride(false)} headerRef={toggleRef} className={styles.stepCollapseRail} />
+        <p className={styles.stepThought}>
+          {renderInline(item.text, searchQuery, searchCase)}
+          {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
+        </p>
+        <AcpInboundImages messageId={item.id} media={snapshot.media} />
+      </div>}
     </div>;
   }
 
@@ -215,11 +248,15 @@ export const AcpStep = memo(function AcpStep({
   const kind = toolKindOf(call);
   const view = toolKindView(kind);
   const status: StepStatus = ended && (call.status === 'pending' || call.status === 'in_progress') ? 'interrupted' : call.status;
-  const open = override ?? (status === 'failed' && autoOpenFailed);
+  const answerable = !!call.permission && acpCardAnswerable(snapshot, call.permission.requestId);
+  // Failed tool steps stay compact and folded by default unless carrying a live approval/question (R4).
+  const open = override ?? answerable;
   const title = call.title || call.callId;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
-  const summary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
-  const fullSummary = toolSummaryOf(call);
+  const baseSummary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
+  const failHint = !open && status === 'failed' ? failedStepHint(call, snapshot, t) : '';
+  const summary = baseSummary || failHint;
+  const fullSummary = toolSummaryOf(call) || failHint;
   const arriving = acpInputStreaming(call);
   // The object's own capability list decides: a report without `cancel` removes
   // the action, and a settled step offers nothing to stop.
@@ -228,6 +265,7 @@ export const AcpStep = memo(function AcpStep({
   const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : t(toolStatusKey(call.status));
   const took = useStepTook(snapshot.id, call.id, call.status);
   const [titleRef, titleCut] = useTitleCut(open);
+
   return <div
     className={styles.step}
     data-item-id={call.id}
@@ -239,11 +277,11 @@ export const AcpStep = memo(function AcpStep({
     data-find-hit={findState}
     data-located={located || undefined}
   >
-    <button type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} title={title} onClick={() => setOverride(!open)}>
+    <button ref={toggleRef} type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} title={title} onClick={() => setOverride(!open)}>
       <Icon name="chevronRight" size={11} className={`${styles.disclosure} ${styles.stepChevron}`} />
       <span className={styles.stepIcon} role="img" aria-label={t(view.key)}><Icon name={view.icon} size={12} /></span>
       <span ref={titleRef} className={styles.stepTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
-      {!open && summary && <span className={styles.stepSummary} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
+      {!open && summary && <span className={styles.stepSummary} data-failed-hint={(status === 'failed' && !baseSummary) || undefined} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
       {/* The write parameter is still arriving: say how much has (R24). */}
       {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
     </button>
@@ -254,18 +292,21 @@ export const AcpStep = memo(function AcpStep({
         </span>}
     {took !== null && took >= 0 && <span className={styles.stepTime} data-acp-took={Math.round(took / 1000)}
       title={t('sessions.acpStepTook', { time: stepTime(took) })}>{stepTime(took)}</span>}
-    {open && <ToolBody
-      id={bodyId}
-      call={call}
-      snapshot={snapshot}
-      onKillTerminal={onKillTerminal}
-      onCancelWorkItem={onCancelWorkItem}
-      onOpenPath={onOpenPath}
-      forceOpen={forceOpen}
-      titleShown={!titleCut}
-      searchQuery={searchQuery}
-      searchCase={searchCase}
-    />}
+    {open && <div className={styles.stepBodyRail}>
+      <AcpCollapseRail label={title} onCollapse={() => setOverride(false)} headerRef={toggleRef} className={styles.stepCollapseRail} />
+      <ToolBody
+        id={bodyId}
+        call={call}
+        snapshot={snapshot}
+        onKillTerminal={onKillTerminal}
+        onCancelWorkItem={onCancelWorkItem}
+        onOpenPath={onOpenPath}
+        forceOpen={forceOpen}
+        titleShown={!titleCut}
+        searchQuery={searchQuery}
+        searchCase={searchCase}
+      />
+    </div>}
     {stoppable && <div className={styles.cardActions}>
       <button type="button" className={styles.action} data-variant="quiet" disabled={stopping} data-work-cancel="tool"
         onClick={() => {

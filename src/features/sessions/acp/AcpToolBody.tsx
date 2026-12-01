@@ -8,7 +8,7 @@ import { AcpDiff } from './AcpDiff';
 import { AcpToolImages } from './AcpImagePreview';
 import { AcpTerminalOutput } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
-import { displayPath, insideDirectory, locationTarget, visibleControls } from './acpView';
+import { displayPath, insideDirectory, locationTarget, stripOuterCodeFence, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 /** Text longer than this starts folded to a few lines, with "show all". */
@@ -90,21 +90,22 @@ function FoldedText({ text, truncated, label, searchQuery = '', searchCase = fal
 }) {
   const { t } = useTranslation();
   const [all, setAll] = useState(false);
-  const long = isLong(text);
+  const cleaned = stripOuterCodeFence(text);
+  const long = isLong(cleaned);
 
   useEffect(() => {
     const trimmed = searchQuery.trim();
     if (!forceExpand || !long || !trimmed) return;
-    const hay = visibleControls(text);
+    const hay = visibleControls(cleaned);
     const matched = searchCase ? hay.includes(trimmed) : hay.toLowerCase().includes(trimmed.toLowerCase());
     if (matched) setAll(true);
-  }, [forceExpand, long, searchQuery, searchCase, text]);
+  }, [forceExpand, long, searchQuery, searchCase, cleaned]);
 
   return <div className={styles.toolText}>
     {label && <span className={styles.fieldLabel}>{label}</span>}
     <div className={styles.toolPreWrap}>
-      <pre className={styles.toolPre} data-folded={(long && !all) || undefined}>{renderRuns(text, searchQuery, searchCase)}</pre>
-      {text && <AcpCopyButton text={text} label={t('sessions.acpCopyToolOutput')} className={styles.toolPreCopy} />}
+      <pre className={styles.toolPre} data-folded={(long && !all) || undefined}>{renderRuns(cleaned, searchQuery, searchCase)}</pre>
+      {cleaned && <AcpCopyButton text={cleaned} label={t('sessions.acpCopyToolOutput')} className={styles.toolPreCopy} />}
     </div>
     {(long || truncated) && <div className={styles.inlineActions}>
       {long && <button type="button" className={styles.linkAction} aria-expanded={all} onClick={() => setAll((value) => !value)}>{all ? t('sessions.acpShowLess') : t('sessions.acpShowAll')}</button>}

@@ -4,22 +4,25 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
 import { writeClipboard } from '../../../lib/clipboard';
-import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem } from '../../../types/acp';
+import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
+import { AcpDiffDrawer } from './AcpDiffDrawer';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
 import { AcpAgentMark, AcpMessage } from './AcpMessage';
 import { AcpPlan } from './AcpPlan';
 import { AcpProcess } from './AcpProcess';
 import { AcpStartupGroup } from './AcpStartupGroup';
+import { AcpSubagentCard } from './AcpSubagentCard';
 import { AcpToolCard } from './AcpToolCard';
 import { AcpToolGroup } from './AcpToolGroup';
 import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
-import { readTimelineAnchor, useViewMemory, writeTimelineAnchor, type TimelineAnchor } from './acpRenderCache';
+import { readTimelineAnchor, writeTimelineAnchor, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
+import { previewText, visibleControls } from './acpView';
+import type { ChangedFileEntry } from './changedFilesModel';
 import { agentHeadIds, createSegmentBuilder, groupIdByItem, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
-import { subagentStateKey, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 /** How close to the bottom a reader may be and still follow new output. */
@@ -40,7 +43,7 @@ const OVERSCAN = 6;
 const REVEAL_FRAMES = 90;
 /** How many frames a jump to the latest output may keep re-reading the bottom. */
 const PIN_FRAMES = 120;
-/** How long a wheel or key scroll upward counts as the reader leaving the bottom. */
+/** How long a wheel, touch or key scroll upward counts as the reader leaving the bottom. */
 const USER_SCROLL_WINDOW_MS = 400;
 
 export type AcpTimelineHandle = {
@@ -69,70 +72,34 @@ function compactionKey(status: AcpCompaction['status']): string {
   }
 }
 
-function renderRuns(text: string, query: string, caseSensitive: boolean) {  const safe = visibleControls(text);
+function renderRuns(text: string, query: string, caseSensitive: boolean) {
+  const safe = visibleControls(text);
   if (!query.trim()) return safe;
   return splitMatchRuns(safe, query, caseSensitive).map((run, index) => run.hit
     ? <mark key={index} className={styles.findMark}>{run.text}</mark>
     : run.text);
 }
 
-const SubagentItem = memo(function SubagentItem({ item, onCancel, forceOpen = false, searchQuery = '', searchCase = false, findActive = false, located = false }: {
-  item: AcpSubagent;
-  /** Stops this child on its own; present only where the child published `cancel`. */
-  onCancel?: (sessionId: string) => Promise<void>;
-  forceOpen?: boolean;
-  searchQuery?: string;
-  searchCase?: boolean;
-  findActive?: boolean;
-  located?: boolean;
-}) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useViewMemory(`subagent:${item.id}`, false);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState('');
-  const [prevForceOpen, setPrevForceOpen] = useState(false);
-  if (forceOpen !== prevForceOpen) {
-    setPrevForceOpen(forceOpen);
-    if (forceOpen) setOpen(true);
+/**
+ * Checks whether an inner scrollable container inside `boundary` can still consume a
+ * vertical wheel gesture in `deltaY`'s direction (R3). Prevents scrolling up inside a
+ * code block, diff, or terminal output from falsely dropping timeline auto-follow.
+ */
+function innerCanScrollInDirection(target: EventTarget | null, boundary: HTMLElement, deltaY: number): boolean {
+  if (!deltaY) return false;
+  let node = target instanceof HTMLElement ? target : null;
+  while (node && node !== boundary) {
+    if (node.scrollHeight - node.clientHeight >= 1) {
+      const overflow = getComputedStyle(node).overflowY;
+      if (overflow === 'auto' || overflow === 'scroll') {
+        if (deltaY < 0 && node.scrollTop > 0) return true;
+        if (deltaY > 0 && node.scrollTop + node.clientHeight < node.scrollHeight - 1) return true;
+      }
+    }
+    node = node.parentElement;
   }
-  // The capability is read from the last list the child published: a withdrawal
-  // removes the action at once.
-  const stopper = onCancel && (item.capabilities ?? []).includes('cancel') ? onCancel : null;
-
-  return <details
-    className={styles.subagent}
-    open={open}
-    data-item-id={item.id}
-    data-state={item.state ?? undefined}
-    data-find-hit={findActive ? 'active' : undefined}
-    data-located={located || undefined}
-    onToggle={(event) => { if (event.currentTarget.open !== open) setOpen(event.currentTarget.open); }}
-  >
-    <summary className={styles.subagentHead}>
-      <Icon name="chevronRight" size={12} className={styles.disclosure} />
-      <Icon name="branch" size={12} />
-      <strong className={styles.toolTitle}>{renderRuns(item.title || t('sessions.acpSubagentFallback'), searchQuery, searchCase)}</strong>
-      <span className={styles.toolStatus}>{t(subagentStateKey(item.state))}</span>
-    </summary>
-    <div className={styles.subagentBody}>
-      {item.description && <p className={styles.plainText}>{renderRuns(item.description, searchQuery, searchCase)}</p>}
-      {item.summary && <p className={styles.subagentSummary}>{renderRuns(item.summary, searchQuery, searchCase)}</p>}
-      {item.stopReason && <p className={styles.note}>{t('sessions.acpSubagentStopped', { reason: item.stopReason })}</p>}
-      <p className={styles.note}>{t('sessions.acpSubagentReadOnly')}</p>
-      {stopper && <div className={styles.cardActions}>
-        <button type="button" className={styles.action} data-variant="quiet" disabled={busy} data-work-cancel="session"
-          onClick={() => {
-            setBusy(true);
-            setFailure('');
-            void stopper(item.sessionId)
-              .catch((value) => setFailure(String((value as { message?: string })?.message ?? value)))
-              .finally(() => setBusy(false));
-          }}>{t('sessions.acpCancelItem')}</button>
-      </div>}
-      {failure && <p className={styles.error} role="alert">{failure}</p>}
-    </div>
-  </details>;
-});
+  return false;
+}
 
 function findItemNode(container: HTMLElement, id: string): HTMLElement | null {
   return [...container.querySelectorAll<HTMLElement>('[data-item-id]')].find((element) => element.dataset.itemId === id) ?? null;
@@ -157,19 +124,20 @@ function guessSegment(segment: TimelineSegment): number {
   switch (segment.kind) {
     case 'startup': return 32;
     case 'toolGroup': return 36;
+    case 'subagent': return 44;
     case 'process': {
-      if (segment.ended && !segment.interrupted) return 36 + 30 * Math.min(segment.summary.failed, 6);
-      return 64 + 30 * Math.min(segment.items.length, 9);
+      if (segment.ended && !segment.interrupted) return 38;
+      return 64 + 28 * Math.min(segment.items.length, 9);
     }
     default: break;
   }
   const item = segment.item;
   switch (item.kind) {
     case 'message': {
-      if (item.role === 'thought') return 32;
+      if (item.role === 'thought' || item.role === 'session') return 34;
       return Math.min(3000, (item.role === 'user' ? 40 : 34) + 22 * Math.ceil(item.text.length / 60));
     }
-    case 'tool': return item.status === 'completed' && !item.permission ? 40 : 160;
+    case 'tool': return item.permission ? 160 : 38;
     case 'access':
     case 'elicitation': return 140;
     case 'turn': return item.reason === 'end_turn' ? 1 : 24;
@@ -186,6 +154,7 @@ type RowHandlers = {
   /** Stops one work item the object itself published `cancel` for (v2). */
   onCancelWorkItem: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath: (target: string) => Promise<void>;
+  onOpenDiff: (files: readonly ChangedFileEntry[], activePath: string) => void;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   /** Answers one url request: accept (open the page), decline or cancel. */
   onRespondUrlElicitation: (requestId: string, action: ElicitationAction) => Promise<void>;
@@ -195,6 +164,8 @@ type RowHandlers = {
   onQuoteMessage: (text: string) => void;
   /** Brings one item into view and highlights it: a work-process summary jump (R18). */
   onLocateItem: (id: string) => void;
+  /** Focuses a docked AskUser request in the bottom dock (R7). */
+  onFocusAskUser: (requestId: string) => void;
 };
 
 type SegmentRowProps = {
@@ -208,12 +179,14 @@ type SegmentRowProps = {
   handlers: RowHandlers;
   canOpenPath: boolean;
   canReuse: boolean;
+  dockedAskUser: boolean;
   renderMarkdown: boolean;
   /** The item streaming now, when this segment holds it. */
   streamingId: string | null;
   /** The find match and the located item, when this segment holds them. */
   activeFindItemId: string | null;
   locatedId: string | null;
+  locateNonce: number;
   /** Find or locate targets something folded inside this segment. */
   forced: boolean;
   searchQuery: string;
@@ -222,12 +195,13 @@ type SegmentRowProps = {
 
 /**
  * A message is handed the media records when it can show a picture: the person's own
- * when it carried attachments, and an agent reply when the host bound an inbound
- * picture to it (R12/R25).
+ * when it carried attachments OR has bound media records from replay/restore (R9), and
+ * an agent reply when the host bound an inbound picture to it (R12/R25).
  */
 const showsImages = (item: AcpTimelineItem, media: readonly AcpMediaRecord[]) => item.kind === 'message'
   && (item.role === 'user'
     ? !!item.attachments?.some((attachment) => attachment.type === 'image')
+      || media.some((record) => record.kind === 'image' && record.messageId === item.id)
     : carriesInboundImage(media, item.id));
 
 /**
@@ -244,10 +218,12 @@ const SegmentRow = memo(function SegmentRow({
   handlers,
   canOpenPath,
   canReuse,
+  dockedAskUser,
   renderMarkdown,
   streamingId,
   activeFindItemId,
   locatedId,
+  locateNonce,
   forced,
   searchQuery,
   searchCase,
@@ -274,17 +250,37 @@ const SegmentRow = memo(function SegmentRow({
           searchCase={searchCase}
           findActive={isFindActive}
           located={isLocated}
-          // The records are handed to the message that can show a picture and to no
-          // other (R25): a record update redraws that message, never every reply's
-          // Markdown.
           media={showsImages(item, snapshot.media) ? snapshot.media : undefined}
         />;
       case 'tool': {
-        const request = item.permission?.requestId;
+        const request = item.permission;
+        const answerable = !!request && acpCardAnswerable(snapshot, request.requestId);
+        if (dockedAskUser && answerable && request.userQuestion) {
+          return <div
+            className={styles.askAnchor}
+            data-item-id={item.id}
+            data-acp-ask-anchor={request.requestId}
+            data-find-hit={isFindActive ? 'active' : undefined}
+            data-located={isLocated || undefined}
+          >
+            <Icon name="info" size={12} />
+            <span className={styles.askAnchorText}>
+              {t('sessions.acpAskAnchorWaiting', { summary: item.title || item.callId })}
+            </span>
+            <button
+              type="button"
+              className={styles.linkAction}
+              data-acp-ask-anchor-go=""
+              onClick={() => handlers.onFocusAskUser(request.requestId)}
+            >
+              {t('sessions.acpAskAnchorGo')}
+            </button>
+          </div>;
+        }
         return <AcpToolCard
           call={item}
           snapshot={snapshot}
-          busy={!!busyKey || (!!request && busyKey === request)}
+          busy={!!busyKey || (!!request && busyKey === request.requestId)}
           onAnswer={handlers.onAnswer}
           onKillTerminal={handlers.onKillTerminal}
           onCancelWorkItem={handlers.onCancelWorkItem}
@@ -340,18 +336,32 @@ const SegmentRow = memo(function SegmentRow({
         return key ? <p className={styles.turn} data-item-id={item.id} data-reason={item.reason}><Icon name={icon} size={12} /><span>{t(key)}</span></p> : null;
       }
       case 'subagent':
-        return <SubagentItem
-          item={item}
-          onCancel={(sessionId) => handlers.onCancelWorkItem('session', sessionId, null)}
+        return <AcpSubagentCard
+          segment={{ kind: 'subagent', id: item.id, item, children: [] }}
+          snapshot={snapshot}
+          toolName={toolName}
+          renderMarkdown={renderMarkdown}
+          streamingId={streamingId}
+          busyKey={busyKey}
+          onAnswer={handlers.onAnswer}
+          onAnswerAccess={handlers.onAnswerAccess}
+          onKillTerminal={handlers.onKillTerminal}
+          onCancelWorkItem={handlers.onCancelWorkItem}
+          onOpenPath={onOpenPath}
+          onRespondElicitation={handlers.onRespondElicitation}
+          onRespondUrlElicitation={handlers.onRespondUrlElicitation}
+          onOpenUrlElicitation={handlers.onOpenUrlElicitation}
+          onOpenDiff={handlers.onOpenDiff}
+          onLocateItem={handlers.onLocateItem}
+          dockedAskUser={dockedAskUser}
+          onFocusAskUser={handlers.onFocusAskUser}
           forceOpen={isFindActive || isLocated}
+          activeFindItemId={activeFindItemId}
+          locatedId={locatedId}
           searchQuery={searchQuery}
           searchCase={searchCase}
-          findActive={isFindActive}
-          located={isLocated}
         />;
       case 'plan':
-        // A plan of its own (v2 keys plans by id; a v1 plan is one of these too):
-        // it keeps the place it first took in the conversation.
         return <div className={styles.planItem} data-item-id={item.id} data-plan-id={item.planId || undefined}>
           <AcpPlan entries={item.entries} />
           {item.markdown && <pre className={styles.planMarkdown}>{renderRuns(item.markdown, searchQuery, searchCase)}</pre>}
@@ -369,10 +379,30 @@ const SegmentRow = memo(function SegmentRow({
           <span>{renderRuns(item.summary || t(compactionKey(item.status)), searchQuery, searchCase)}</span>
         </p>;
       case 'elicitation': {
-        // A url request keeps showing where the page leads after it is answered:
-        // "opened", "the browser refused it" and "the agent finished" are
-        // separate facts the user still needs to see.
-        const live = item.decision === 'pending' && item.requestId && snapshot.pending.includes(item.requestId);
+        const live = item.decision === 'pending' && !!item.requestId && snapshot.pending.includes(item.requestId);
+        // When the bottom AskUser dock owns live requests (R7), keep a lightweight context anchor in the timeline.
+        if (dockedAskUser && live && item.requestId) {
+          const summary = previewText(item.message) || t('sessions.acpCardElicitation');
+          return <div
+            className={styles.askAnchor}
+            data-item-id={item.id}
+            data-acp-ask-anchor={item.requestId}
+            data-decision={item.decision}
+            data-find-hit={isFindActive ? 'active' : undefined}
+            data-located={isLocated || undefined}
+          >
+            <Icon name="info" size={12} />
+            <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary })}</span>
+            <button
+              type="button"
+              className={styles.linkAction}
+              data-acp-ask-anchor-go=""
+              onClick={() => handlers.onFocusAskUser(item.requestId!)}
+            >
+              {t('sessions.acpAskAnchorGo')}
+            </button>
+          </div>;
+        }
         if (live || item.mode === 'url') {
           return <div className={styles.elicitationWrap} data-find-hit={isFindActive ? 'active' : undefined} data-located={isLocated || undefined}>
             <AcpElicitationForm
@@ -450,8 +480,36 @@ const SegmentRow = memo(function SegmentRow({
           onKillTerminal={handlers.onKillTerminal}
           onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
+          onOpenDiff={handlers.onOpenDiff}
           onLocateItem={handlers.onLocateItem}
           forceOpen={forced}
+          locateNonce={locateNonce}
+          activeFindItemId={activeFindItemId}
+          locatedId={locatedId}
+          searchQuery={searchQuery}
+          searchCase={searchCase}
+        />;
+      case 'subagent':
+        return <AcpSubagentCard
+          segment={segment}
+          snapshot={snapshot}
+          toolName={toolName}
+          renderMarkdown={renderMarkdown}
+          streamingId={streamingId}
+          busyKey={busyKey}
+          onAnswer={handlers.onAnswer}
+          onAnswerAccess={handlers.onAnswerAccess}
+          onKillTerminal={handlers.onKillTerminal}
+          onCancelWorkItem={handlers.onCancelWorkItem}
+          onOpenPath={onOpenPath}
+          onRespondElicitation={handlers.onRespondElicitation}
+          onRespondUrlElicitation={handlers.onRespondUrlElicitation}
+          onOpenUrlElicitation={handlers.onOpenUrlElicitation}
+          onOpenDiff={handlers.onOpenDiff}
+          onLocateItem={handlers.onLocateItem}
+          dockedAskUser={dockedAskUser}
+          onFocusAskUser={handlers.onFocusAskUser}
+          forceOpen={forced || activeFindItemId === segment.id || locatedId === segment.id}
           activeFindItemId={activeFindItemId}
           locatedId={locatedId}
           searchQuery={searchQuery}
@@ -470,21 +528,11 @@ const SegmentRow = memo(function SegmentRow({
 });
 
 /**
- * The ordered timeline. Every item keeps the place it first appeared in; the view
- * layer folds what came before the first prompt into the startup entry, each turn's
- * work between its prompt and its last tool call into a process of compact steps,
- * and (outside a turn) consecutive completed lightweight tool calls into a group.
- * The agent's name shows once per round.
- *
- * Segments are built incrementally and render as memoized rows. A long conversation
- * is virtualized (R13): only the rows near the viewport are in the DOM, each measured
- * as it renders, and a row's height change above the reader moves the scroll position
- * with it so the text being read stays put. A reader at the bottom follows new output
- * through a fixed two-target ResizeObserver; a reader who scrolled up is never moved
- * and sees "back to latest" with the unread count. Find and locate scroll a target
- * that is not rendered into the rendered range first. A hidden pane renders no rows;
- * where the reader was (a segment and the distance into it, or "following") and what
- * they opened are kept per session, and the pane comes back exactly there.
+ * The ordered timeline (R1, R3, R4, R5, R6, R7, R9).
+ * Auto-follow is immune to height shrinkage (sliding-window eviction, collapse, virtualizer
+ * re-estimation) and upward wheel gestures consumed by inner scroll boxes; "back to latest"
+ * floats as an absolute overlay without shifting `.timeline`'s height; virtualizer measurements
+ * round to integer pixels and preserve callback identity across appends.
  */
 export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   snapshot: AcpSessionSnapshot;
@@ -498,12 +546,18 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
    *  the surface cannot ask the agent. */
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
+  /** Opens the conversation-level Diff preview drawer (R5). Falls back to an overlay drawer when omitted. */
+  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string) => void;
   /** Answers one elicitation form; rejects with the host's reason. */
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   /** Answers one url elicitation; rejects with the host's reason. */
   onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
   /** Tries an accepted url elicitation again. */
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
+  /** When true, live AskUser requests are docked above the composer and render as lightweight anchors here (R7). */
+  dockedAskUser?: boolean;
+  /** Brings focus to a docked AskUser request in the bottom dock (R7). */
+  onFocusAskUser?: (requestId: string) => void;
   /** Reuses a previous user message in the composer draft (live sessions only). */
   onReuseMessage?: (text: string) => void;
   /** Quotes an agent reply directly into the composer draft (live sessions only). */
@@ -530,9 +584,12 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onKillTerminal,
   onCancelWorkItem,
   onOpenPath,
+  onOpenDiff,
   onRespondElicitation,
   onRespondUrlElicitation,
   onOpenUrlElicitation,
+  dockedAskUser = false,
+  onFocusAskUser,
   onReuseMessage,
   onQuoteMessage,
   onQuickTrigger,
@@ -558,10 +615,15 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   /** A jump to the latest output is in flight: the scroll it makes is not the reader's. */
   const pinningRef = useRef(false);
   const pinFrameRef = useRef(0);
-  /** The scroll position the last scroll event (or the follow observer) left behind. */
+  /** Single RAF lock for programmatic bottom writes (R3). */
+  const followRafRef = useRef(0);
+  /** The scroll position & height left behind by the last scroll event or follow write. */
   const lastTopRef = useRef(0);
-  /** When the reader last asked to scroll up by wheel or key. */
+  const lastHeightRef = useRef(0);
+  /** When the reader last explicitly asked to scroll up (main wheel, key, touch, scrollbar drag). */
   const upIntentRef = useRef(-Infinity);
+  const scrollbarDragRef = useRef(false);
+  const touchStartYRef = useRef<number | null>(null);
   const locateTimerRef = useRef<number | undefined>(undefined);
   const revealRef = useRef<{ id: string; frame: number; run: (item: HTMLElement) => void } | null>(null);
   const [following, setFollowing] = useState(followRef.current);
@@ -569,6 +631,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const [anchor, setAnchor] = useState<string | null>(null);
   const [locatedId, setLocatedId] = useState<string | null>(null);
   const [locatedGroupId, setLocatedGroupId] = useState<string | null>(null);
+  const [locateNonce, setLocateNonce] = useState(0);
+  /** Fallback local diff drawer when parent does not provide `onOpenDiff`. */
+  const [fallbackDiff, setFallbackDiff] = useState<{ files: readonly ChangedFileEntry[]; activePath: string } | null>(null);
   /** The row holding keyboard focus stays rendered while the reader scrolls away. */
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
   const [metrics, setMetrics] = useState({ gap: 12, margin: 8 });
@@ -590,8 +655,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const segmentsRef = useRef(segments);
   segmentsRef.current = segments;
   const heads = useMemo(() => agentHeadIds(segments), [segments]);
-  // The open turn's current activity lives on its last process; the pane says it once,
-  // in the status line that stays in view, instead of under the process as well.
+
   const tailActivity = useMemo(() => {
     for (let index = segments.length - 1; index >= 0; index -= 1) {
       const segment = segments[index];
@@ -606,32 +670,48 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   tailActivityRef.current = tailActivity;
   useEffect(() => { onActivityRef.current?.(tailActivityRef.current); }, [activityKey]);
   useEffect(() => () => onActivityRef.current?.(null), []);
+
   const lookingUp = !!activeFindItemId || !!locatedId;
   const groupByItem = useMemo(() => (lookingUp ? groupIdByItem(segments) : null), [segments, lookingUp]);
-  // The segment that holds an item now; a match's own group id may predate a regrouping.
   const resolvedFindGroupId = activeFindItemId ? groupByItem?.get(activeFindItemId) ?? activeFindGroupId ?? null : activeFindGroupId;
-  // The reply this conversation was last streaming into, as the events reported it: a tool
-  // call of another turn placed below it does not end its stream, and nothing here guesses
-  // a call from plain text. Falling back to the last row covers a pane opened mid-stream,
-  // before any chunk reached this window.
   const streamingId = acpIsLive(snapshot)
     ? streamingMessageId(snapshot) ?? (running && last && !(last.kind === 'message' && last.role === 'user') ? last.id : null)
     : null;
   const renderMarkdown = active || !following;
 
-  // The rows read only these fields of the conversation, so a streamed chunk (a new
-  // timeline) does not re-render rows whose own segment did not change. The media
-  // records are one of them (R25): a picture the host publishes after the message it
-  // belongs to arrived is only drawn if the rows are handed the list that has it. The
-  // array keeps its identity across every other update, so they re-render once per
-  // record, not once per chunk.
   const rowSnapshot = useMemo(
     () => snapshot,
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [snapshot.id, snapshot.state, snapshot.pending, snapshot.terminals, snapshot.omittedTerminalIds, snapshot.directory, snapshot.media],
   );
-  const handlersRef = useRef({ onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation, onReuseMessage, onQuoteMessage });
-  handlersRef.current = { onAnswer, onAnswerAccess, onKillTerminal, onCancelWorkItem, onOpenPath, onRespondElicitation, onRespondUrlElicitation, onOpenUrlElicitation, onReuseMessage, onQuoteMessage };
+  const handlersRef = useRef({
+    onAnswer,
+    onAnswerAccess,
+    onKillTerminal,
+    onCancelWorkItem,
+    onOpenPath,
+    onOpenDiff,
+    onRespondElicitation,
+    onRespondUrlElicitation,
+    onOpenUrlElicitation,
+    onReuseMessage,
+    onQuoteMessage,
+    onFocusAskUser,
+  });
+  handlersRef.current = {
+    onAnswer,
+    onAnswerAccess,
+    onKillTerminal,
+    onCancelWorkItem,
+    onOpenPath,
+    onOpenDiff,
+    onRespondElicitation,
+    onRespondUrlElicitation,
+    onOpenUrlElicitation,
+    onReuseMessage,
+    onQuoteMessage,
+    onFocusAskUser,
+  };
   const locateItemRef = useRef<(id: string) => void>(() => {});
   const [handlers] = useState<RowHandlers>(() => ({
     onAnswer: (requestId, optionId) => handlersRef.current.onAnswer(requestId, optionId),
@@ -639,12 +719,17 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onKillTerminal: (terminalId) => handlersRef.current.onKillTerminal(terminalId),
     onCancelWorkItem: (kind, target, subagent) => handlersRef.current.onCancelWorkItem?.(kind, target, subagent) ?? Promise.reject(new Error('该视图不能取消工作项')),
     onOpenPath: (target) => handlersRef.current.onOpenPath?.(target) ?? Promise.resolve(),
+    onOpenDiff: (files, activePath) => {
+      if (handlersRef.current.onOpenDiff) handlersRef.current.onOpenDiff(files, activePath);
+      else setFallbackDiff({ files, activePath });
+    },
     onRespondElicitation: (requestId, action, content) => handlersRef.current.onRespondElicitation(requestId, action, content),
     onRespondUrlElicitation: (requestId, action) => handlersRef.current.onRespondUrlElicitation?.(requestId, action) ?? Promise.reject(new Error('该视图不能回答链接提问')),
     onOpenUrlElicitation: (elicitationId) => handlersRef.current.onOpenUrlElicitation?.(elicitationId) ?? Promise.reject(new Error('该视图不能打开链接')),
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
     onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
     onLocateItem: (id) => locateItemRef.current(id),
+    onFocusAskUser: (requestId) => handlersRef.current.onFocusAskUser?.(requestId),
   }));
 
   const keyIndex = useCallback((key: string | null) => (key ? segmentsRef.current.findIndex((segment) => segmentKey(segment) === key) : -1), []);
@@ -655,15 +740,20 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     if (focusedIndex < 0 || indexes.includes(focusedIndex)) return indexes;
     return [...indexes, focusedIndex].sort((a, b) => a - b);
   }, [focusedIndex]);
-  // The virtualizer rebuilds every position when these change, so they keep their
-  // identity while the segment keys stay the same: a streamed chunk or a merged tool
-  // update then re-measures only the row that changed.
+
+  // Pure appends keep existing indices' keys identical, so callback identity stays stable
+  // and incremental appends never trigger a full-table re-measurement (R3).
   const keysRef = useRef<{ keys: string[]; version: number }>({ keys: [], version: 0 });
   {
     const current = keysRef.current;
-    let same = current.keys.length === segments.length;
-    for (let index = 0; same && index < segments.length; index += 1) same = current.keys[index] === segmentKey(segments[index]);
-    if (!same) keysRef.current = { keys: segments.map(segmentKey), version: current.version + 1 };
+    const nextKeys = segments.map(segmentKey);
+    const isPrefixSame = current.keys.length <= nextKeys.length
+      && current.keys.every((key, index) => nextKeys[index] === key);
+    if (isPrefixSame) {
+      current.keys = nextKeys;
+    } else {
+      keysRef.current = { keys: nextKeys, version: current.version + 1 };
+    }
   }
   const keyVersion = keysRef.current.version;
   const getItemKey = useCallback((index: number) => keysRef.current.keys[index],
@@ -672,6 +762,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const estimateSize = useCallback((index: number) => estimateSegment(segmentsRef.current[index]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyVersion]);
+
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: segments.length,
     getScrollElement: () => logRef.current,
@@ -679,20 +770,18 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     getItemKey,
     rangeExtractor,
     overscan: OVERSCAN,
-    // Heights as laid out, not rounded: the rows not rendered stand in as padding, and
-    // rounding each one would add up to a visible shift over a long conversation.
+    // Round to integer CSS pixels to eliminate fractional-DPI (125%/150%) subpixel oscillation (R3).
     measureElement: (element, entry, instance) => {
       const box = entry?.borderBoxSize?.[0];
-      if (box) return box.blockSize;
+      if (box) return Math.round(box.blockSize);
       if (!entry) {
         const cached = instance.itemSizeCache.get(instance.options.getItemKey(instance.indexFromElement(element)));
         if (cached !== undefined) return cached;
       }
-      return element.getBoundingClientRect().height;
+      return Math.round(element.getBoundingClientRect().height);
     },
     gap: metrics.gap,
     scrollMargin: metrics.margin,
-    // Start near where the reader will be, so the first rows rendered are the ones shown.
     initialOffset: () => {
       const saved = anchorRef.current;
       const list = segmentsRef.current;
@@ -709,11 +798,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   });
   const virtualRef = useRef(virtualizer);
   virtualRef.current = virtualizer;
-  // A row that changes height above the reader moves the scroll position with it, so
-  // the text being read stays put; a row still entering at the top is not corrected
-  // while the reader scrolls up into it. A reader following the latest output is kept
-  // at the bottom by the follow observer instead: a correction there would read as a
-  // scroll away from it.
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange ??= (item, _delta, instance) => {
     if (followRef.current) return false;
     const offset = logRef.current?.scrollTop ?? 0;
@@ -730,11 +814,40 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     setMetrics((current) => (current.gap === gap && current.margin === margin ? current : { gap, margin }));
   }, []);
 
+  /** Synchronously writes scrollTop to bottom and keeps tracking refs aligned. */
+  const scrollToBottomNow = useCallback((node: HTMLDivElement) => {
+    node.scrollTop = node.scrollHeight;
+    lastTopRef.current = node.scrollTop;
+    lastHeightRef.current = node.scrollHeight;
+  }, []);
+
+  /** Coalesces programmatic follow-bottom writes behind a single RAF lock (R3). */
+  const scheduleFollowBottom = useCallback(() => {
+    if (followRafRef.current) return;
+    followRafRef.current = window.requestAnimationFrame(() => {
+      followRafRef.current = 0;
+      const node = logRef.current;
+      if (!node || !followRef.current || pinningRef.current || node.clientHeight === 0) return;
+      scrollToBottomNow(node);
+    });
+  }, [scrollToBottomNow]);
+
   useEffect(() => () => {
     window.cancelAnimationFrame(pinFrameRef.current);
+    window.cancelAnimationFrame(followRafRef.current);
     window.clearTimeout(locateTimerRef.current);
     window.clearTimeout(dirCopyTimerRef.current);
     if (revealRef.current) window.cancelAnimationFrame(revealRef.current.frame);
+  }, []);
+
+  useEffect(() => {
+    const clearDrag = () => { scrollbarDragRef.current = false; };
+    window.addEventListener('pointerup', clearDrag);
+    window.addEventListener('pointercancel', clearDrag);
+    return () => {
+      window.removeEventListener('pointerup', clearDrag);
+      window.removeEventListener('pointercancel', clearDrag);
+    };
   }, []);
 
   /** Remembers where the reader is: following, or a segment and the distance into it. */
@@ -745,25 +858,24 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     writeTimelineAnchor(sessionId, next);
   }, [sessionId]);
 
-  // Coming back to a hidden pane (or mounting again): the rows render at the remembered
-  // place, then the scroll position is put exactly there.
+  // Coming back to a hidden pane (or mounting again): restore scroll position and sync refs.
   useLayoutEffect(() => {
     const node = logRef.current;
     if (!node || !active) return;
     const saved = anchorRef.current;
     if (followRef.current || !saved.key) {
-      node.scrollTop = node.scrollHeight;
+      scrollToBottomNow(node);
     } else {
       const index = keyIndex(saved.key);
       const item = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
       if (item) node.scrollTop = item.start + saved.offset;
+      lastTopRef.current = node.scrollTop;
+      lastHeightRef.current = node.scrollHeight;
     }
-    // The virtualizer reads the new position at once, so the frame shows the right rows.
     queueMicrotask(() => node.dispatchEvent(new Event('scroll')));
-  }, [active, keyIndex]);
+  }, [active, keyIndex, scrollToBottomNow]);
 
-  // A host trim drops the oldest entries (and republishes the conversation): a reader
-  // who scrolled up keeps the segment they were reading where it was.
+  // A host trim drops the oldest entries: keep scrolled-up reading position anchored.
   const firstKey = segments.length ? segmentKey(segments[0]) : null;
   const firstKeyRef = useRef(firstKey);
   useLayoutEffect(() => {
@@ -776,28 +888,27 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const item = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
     if (!item) return;
     const target = item.start + saved.offset;
-    if (Math.abs(node.scrollTop - target) > 1) node.scrollTop = target;
+    if (Math.abs(node.scrollTop - target) > 1) {
+      node.scrollTop = target;
+      lastTopRef.current = node.scrollTop;
+      lastHeightRef.current = node.scrollHeight;
+    }
   }, [firstKey, active, keyIndex]);
 
-  // New output (appended text, a merged tool update, a new item, a row measured, Markdown
-  // or highlighting that loads, a card that opens) grows the column; only a reader
-  // already at the bottom follows it. Observing only the scroll viewport and the single
-  // inner column, after layout, avoids scanning every child node or forcing a layout
-  // on every event.
+  // Follow new output through a fixed two-target ResizeObserver coalesced via RAF (R3).
   useEffect(() => {
     const logNode = logRef.current;
     const innerNode = innerRef.current;
     if (!logNode || !innerNode || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (followRef.current && !pinningRef.current && logNode.clientHeight > 0) {
-        logNode.scrollTop = logNode.scrollHeight;
-        lastTopRef.current = logNode.scrollTop;
+        scheduleFollowBottom();
       }
     });
     observer.observe(logNode);
     observer.observe(innerNode);
     return () => observer.disconnect();
-  }, []);
+  }, [scheduleFollowBottom]);
 
   /**
    * Brings one item into view and then runs `run` on it. A row outside the rendered
@@ -810,19 +921,17 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     if (revealRef.current) window.cancelAnimationFrame(revealRef.current.frame);
     const found = findItemNode(node, id);
     if (!found) {
-      // Scrolled like a reader would: the rows there render and are measured, and the
-      // item is then brought exactly into view.
       const index = keyIndex(segmentId ?? id);
       const target = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
       if (target) {
-        // Leaving the bottom on purpose: the follow observer must not pull it back
-        // while the rows there render. Arriving at the bottom turns following on again.
         if (followRef.current) {
           followRef.current = false;
           setFollowing(false);
           setAnchor(timelineRef.current[timelineRef.current.length - 1]?.id ?? null);
         }
         node.scrollTop = Math.max(0, target.start + target.size / 2 - node.clientHeight / 2);
+        lastTopRef.current = node.scrollTop;
+        lastHeightRef.current = node.scrollHeight;
       }
     }
     let frames = 0;
@@ -857,6 +966,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const groupId = groupIdByItem(segmentsRef.current).get(id) ?? options?.groupId ?? null;
     setLocatedId(id);
     setLocatedGroupId(groupId);
+    setLocateNonce((value) => value + 1);
     window.clearTimeout(locateTimerRef.current);
     locateTimerRef.current = window.setTimeout(() => {
       setLocatedId((current) => (current === id ? null : current));
@@ -871,31 +981,23 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   useImperativeHandle(ref, () => ({ scrollToItem }), [scrollToItem]);
   locateItemRef.current = (id) => scrollToItem(id);
 
-  /** Stops a jump in flight: the reader took over, or the view is going away. */
+  /** Stops a jump or scheduled follow write when the reader takes over. */
   function stopPin() {
     if (pinFrameRef.current) window.cancelAnimationFrame(pinFrameRef.current);
     pinFrameRef.current = 0;
     pinningRef.current = false;
+    if (followRafRef.current) {
+      window.cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = 0;
+    }
   }
 
-  /**
-   * "Back to latest" (R18). The end of the list may not be rendered yet, and every height
-   * the scroll target is built from would then be an estimate: jumping once to
-   * `scrollHeight` lands short of the rows the reader asked for, and the scroll event
-   * that follows reads as the reader leaving the bottom, so the button returns and the
-   * click looks like nothing happened. Instead the last segment is asked for first, then
-   * the real bottom is re-read every frame until it holds: only an arrival restores
-   * following, clears the unread count and removes the button. One path serves the
-   * mouse, Enter/Space and reduced motion; no timer decides it.
-   */
   function jumpToLatest() {
     const node = logRef.current;
     if (!node) return;
     stopPin();
     pinningRef.current = true;
     const lastIndex = segmentsRef.current.length - 1;
-    // Bring the end of the list into the rendered range, so what follows measures the
-    // rows that are actually there instead of the estimates for them.
     if (lastIndex >= 0) {
       const offset = virtualRef.current.getOffsetForIndex(lastIndex, 'end');
       if (offset) node.scrollTop = offset[0];
@@ -914,20 +1016,18 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         pinningRef.current = false;
         return;
       }
-      target.scrollTop = target.scrollHeight;
+      scrollToBottomNow(target);
       const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
       const arrived = distance <= 1;
       stable = arrived && target.scrollHeight === lastHeight ? stable + 1 : 0;
       lastHeight = target.scrollHeight;
       frames += 1;
-      // Two frames that reach the bottom without the column moving mean the last row is
-      // really there. Content that keeps growing keeps the jump going until the bound,
-      // which keeps a live turn from holding it open forever.
       if (stable >= 2 || frames > PIN_FRAMES) {
         pinningRef.current = false;
         followRef.current = true;
         setFollowing(true);
         setAnchor(null);
+        rememberPosition(target, true);
         return;
       }
       pinFrameRef.current = window.requestAnimationFrame(settle);
@@ -1027,8 +1127,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   // A hidden pane renders no rows; its scroll container stays, with its full height.
   const rows = active ? virtualizer.getVirtualItems() : [];
   const total = virtualizer.getTotalSize();
-  const padTop = rows.length ? rows[0].start - metrics.margin : 0;
-  const padBottom = rows.length ? Math.max(0, total - (rows[rows.length - 1].end - metrics.margin)) : total;
+  const padTop = rows.length ? Math.round(rows[0].start - metrics.margin) : 0;
+  const padBottom = rows.length ? Math.max(0, Math.round(total - (rows[rows.length - 1].end - metrics.margin))) : Math.round(total);
   const contains = (key: string, id: string | null) => !!id && (key === id || groupByItem?.get(id) === key);
 
   return <div className={styles.timelineFrame}>
@@ -1036,19 +1136,35 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       ref={logRef}
       className={styles.timeline}
       role="log"
-      // Rows that render while the reader scrolls back are not news: only a reader
-      // following the latest output hears what arrives.
       aria-live={following ? 'polite' : 'off'}
       aria-label={t('sessions.acpLog', { tool: toolName })}
       tabIndex={0}
       onWheel={(event) => {
+        if (event.deltaY < 0 && innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
+          return;
+        }
         stopPin();
         if (event.deltaY < 0) upIntentRef.current = performance.now();
       }}
-      onPointerDown={stopPin}
+      onPointerDown={(event) => {
+        stopPin();
+        if (event.target === event.currentTarget) scrollbarDragRef.current = true;
+      }}
+      onTouchStart={(event) => {
+        stopPin();
+        touchStartYRef.current = event.touches[0]?.clientY ?? null;
+      }}
+      onTouchMove={(event) => {
+        const startY = touchStartYRef.current;
+        const currentY = event.touches[0]?.clientY;
+        if (startY != null && currentY != null && currentY > startY + 2) {
+          upIntentRef.current = performance.now();
+        }
+      }}
+      onTouchEnd={() => {
+        touchStartYRef.current = null;
+      }}
       onKeyDown={(event) => {
-        // A jump in flight must not swallow the reader's own keys: scrolling by keyboard
-        // mid-jump stops the jump instead of fighting it.
         if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') {
           stopPin();
           upIntentRef.current = performance.now();
@@ -1056,22 +1172,29 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       }}
       onScroll={(event) => {
         const node = event.currentTarget;
-        // A hidden pane has no layout: there is nothing to read or remember.
         if (!active || node.clientHeight === 0) return;
         let atBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK;
-        // The scroll a jump makes is the view's own, not the reader leaving the bottom.
-        if (pinningRef.current) { lastTopRef.current = node.scrollTop; return; }
-        // A reader following the latest output leaves it only by scrolling up. Output that
-        // arrives between the follow observer's scroll and this event grows the column
-        // under a position that did not move: that is not the reader leaving, so the view
-        // keeps following and catches up instead of offering "back to latest".
-        const movedUp = node.scrollTop < lastTopRef.current - 1;
+        if (pinningRef.current) {
+          lastTopRef.current = node.scrollTop;
+          lastHeightRef.current = node.scrollHeight;
+          return;
+        }
+        const prevTop = lastTopRef.current;
+        const prevHeight = lastHeightRef.current;
+        const shrink = Math.max(0, prevHeight - node.scrollHeight);
+        if (scrollbarDragRef.current && node.scrollTop < prevTop - shrink - 1) {
+          upIntentRef.current = performance.now();
+        }
         const userUp = performance.now() - upIntentRef.current < USER_SCROLL_WINDOW_MS;
-        if (!atBottom && followRef.current && !movedUp && !userUp) {
-          node.scrollTop = node.scrollHeight;
+        // Height shrinkage clamps scrollTop downward without user upward intent; only a scrollTop
+        // decrease exceeding any height shrinkage (or explicit userUp) exits auto-follow (R3).
+        const movedUpBeyondShrink = node.scrollTop < prevTop - shrink - 2;
+        if (!atBottom && followRef.current && !userUp && !movedUpBeyondShrink) {
+          scrollToBottomNow(node);
           atBottom = true;
         }
         lastTopRef.current = node.scrollTop;
+        lastHeightRef.current = node.scrollHeight;
         rememberPosition(node, atBottom);
         if (atBottom === followRef.current) return;
         followRef.current = atBottom;
@@ -1109,10 +1232,12 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
               handlers={handlers}
               canOpenPath={!!onOpenPath}
               canReuse={canReuse}
+              dockedAskUser={dockedAskUser}
               renderMarkdown={renderMarkdown}
               streamingId={streamingId}
               activeFindItemId={contains(key, activeFindItemId) ? activeFindItemId : null}
               locatedId={contains(key, locatedId) ? locatedId : null}
+              locateNonce={locateNonce}
               forced={forced}
               searchQuery={searchQuery}
               searchCase={searchCase}
@@ -1126,5 +1251,19 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       <span>{t('sessions.acpJumpLatest')}</span>
       {unread > 0 && <span className={styles.unread} aria-label={t('sessions.acpUnread', { count: unread })}>{unread > 99 ? '99+' : unread}</span>}
     </button>}
+    {!onOpenDiff && fallbackDiff && <AcpDiffDrawer
+      open
+      mode="overlay"
+      files={fallbackDiff.files}
+      activePath={fallbackDiff.activePath}
+      directory={snapshot.directory}
+      onSelectPath={(path) => setFallbackDiff((current) => (current ? { ...current, activePath: path } : null))}
+      onClose={() => setFallbackDiff(null)}
+      onLocateStep={(stepId) => {
+        setFallbackDiff(null);
+        scrollToItem(stepId);
+      }}
+      onOpenPath={onOpenPath}
+    />}
   </div>;
 });

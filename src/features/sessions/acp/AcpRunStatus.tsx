@@ -36,25 +36,29 @@ export function AcpRunStatus({ snapshot, toolName, activity = null }: {
   const { t } = useTranslation();
   const phase = acpRunPhase(snapshot);
   // A new sequence number means the conversation produced something new, so the waited
-  // figure counts from the last of them. Both start together, so a fresh mount never
-  // shows a figure for time that did not pass.
-  const since = useRef(Date.now());
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const at = Date.now();
-    since.current = at;
-    setNow(at);
-  }, [snapshot.seq]);
+  // figure resets inline without scheduling an extra post-commit setState on every chunk (R3).
+  const sinceRef = useRef(Date.now());
+  const lastSeqRef = useRef(snapshot.seq);
   const waitOnAgent = phase.waitingFor === 'agent';
-  // Only a wait on the agent ticks: how long a question has sat with the person
-  // waiting to be answered is not the conversation's own delay.
+  const prevWaitRef = useRef(waitOnAgent);
+  if (snapshot.seq !== lastSeqRef.current) {
+    lastSeqRef.current = snapshot.seq;
+    sinceRef.current = Date.now();
+  }
+  if (waitOnAgent && !prevWaitRef.current) {
+    sinceRef.current = Date.now();
+  }
+  prevWaitRef.current = waitOnAgent;
+
+  const [, setTick] = useState(0);
+  // Only a wait on the agent ticks, once per second, so streaming chunks trigger zero extra renders.
   useEffect(() => {
     if (!waitOnAgent) return undefined;
-    const timer = setInterval(() => setNow(Date.now()), 1_000);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(() => setTick((value) => value + 1), 1_000);
+    return () => window.clearInterval(timer);
   }, [waitOnAgent]);
   if (snapshot.state === 'ready' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;
-  const waited = waitOnAgent ? waitedSpan(now - since.current) : null;
+  const waited = waitOnAgent ? waitedSpan(Date.now() - sinceRef.current) : null;
   // The activity speaks for an output phase only: a question or an approval keeps its
   // own word, and the pending bar beside it already counts what waits for the person.
   const doing = snapshot.state === 'running' && phase.phase === 'output' && activity && activity.kind !== 'waiting' ? activity : null;

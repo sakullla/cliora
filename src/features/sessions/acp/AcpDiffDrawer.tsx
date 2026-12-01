@@ -1,0 +1,374 @@
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Icon } from '../../../components/Icon';
+import type { AcpDiffChange } from '../../../types/acp';
+import { AcpDiff } from './AcpDiff';
+import { displayPath, fileChipParts, insideDirectory } from './acpView';
+import { filterChangedFiles, type ChangedFileEntry } from './changedFilesModel';
+import styles from './acp.module.css';
+
+/** Show file filter box in the drawer when more than this many files changed (R5). */
+const DRAWER_FILTER_THRESHOLD = 12;
+
+function changeBadgeKey(change: AcpDiffChange): string {
+  switch (change) {
+    case 'add': return 'sessions.acpDiffChangeAdd';
+    case 'delete': return 'sessions.acpDiffChangeDelete';
+    case 'rename': return 'sessions.acpDiffChangeRename';
+    case 'copy': return 'sessions.acpDiffChangeCopy';
+    case 'binary': return 'sessions.acpDiffChangeBinary';
+    case 'patch': return 'sessions.acpDiffChangePatch';
+    default: return 'sessions.acpDiffChangeModify';
+  }
+}
+
+function diffNoticeKey(change: AcpDiffChange): string {
+  switch (change) {
+    case 'delete': return 'sessions.acpDiffDelete';
+    case 'rename': return 'sessions.acpDiffRename';
+    case 'copy': return 'sessions.acpDiffCopy';
+    case 'binary': return 'sessions.acpDiffBinary';
+    case 'patch': return 'sessions.acpDiffPartial';
+    default: return '';
+  }
+}
+
+export type AcpDiffDrawerProps = {
+  open: boolean;
+  files: readonly ChangedFileEntry[];
+  activePath: string | null;
+  directory?: string;
+  /** 'auto' docks side-by-side on >= 1040px and overlays below; 'overlay' always overlays. */
+  mode?: 'auto' | 'overlay';
+  onSelectPath: (path: string) => void;
+  onClose: () => void;
+  onLocateStep?: (stepId: string) => void;
+  onOpenPath?: (target: string) => Promise<void>;
+};
+
+/**
+ * Built-in Diff preview drawer (R5). Clicking any changed file opens this drawer
+ * focused on that file, supporting multi-file switching (↑/↓, Esc, filter when > 12 files),
+ * Myers diffs via AcpDiff, step locate, and explicit error reporting on external open failures.
+ */
+export const AcpDiffDrawer = memo(function AcpDiffDrawer({
+  open,
+  files,
+  activePath,
+  directory,
+  mode = 'auto',
+  onSelectPath,
+  onClose,
+  onLocateStep,
+  onOpenPath,
+}: AcpDiffDrawerProps) {
+  const { t } = useTranslation();
+  const drawerRef = useRef<HTMLElement | null>(null);
+  const [filter, setFilter] = useState('');
+  const [openError, setOpenError] = useState('');
+  const [opening, setOpening] = useState(false);
+
+  const filtered = useMemo(
+    () => (files.length > DRAWER_FILTER_THRESHOLD ? filterChangedFiles(files, filter, directory) : [...files]),
+    [files, filter, directory],
+  );
+
+  const activeEntry = useMemo(() => {
+    if (!files.length) return null;
+    if (activePath) {
+      const exact = files.find((entry) => entry.path === activePath);
+      if (exact) return exact;
+    }
+    return filtered[0] ?? files[0] ?? null;
+  }, [files, filtered, activePath]);
+
+  const activeIndex = activeEntry ? filtered.findIndex((entry) => entry.path === activeEntry.path) : -1;
+
+  useEffect(() => {
+    setOpenError('');
+  }, [activeEntry?.path, open]);
+
+  useEffect(() => {
+    if (!open) {
+      setFilter('');
+      setOpenError('');
+      return;
+    }
+    drawerRef.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  if (!open || !activeEntry) return null;
+
+  const shownPath = displayPath(directory, activeEntry.path);
+  const { name: activeName, folder: activeFolder } = fileChipParts(directory ?? '', activeEntry.path);
+  const hasMultiple = files.length > 1;
+  const canStepPrev = filtered.length > 1 && activeIndex > 0;
+  const canStepNext = filtered.length > 1 && activeIndex >= 0 && activeIndex < filtered.length - 1;
+
+  function stepFile(delta: -1 | 1) {
+    if (!filtered.length) return;
+    const base = activeIndex >= 0 ? activeIndex : 0;
+    const nextIndex = Math.max(0, Math.min(filtered.length - 1, base + delta));
+    const next = filtered[nextIndex];
+    if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
+  }
+
+  function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+      return;
+    }
+    if (event.key === 'ArrowUp' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const target = event.target as HTMLElement | null;
+      if (target?.tagName === 'TEXTAREA') return;
+      if (filtered.length > 1) {
+        event.preventDefault();
+        stepFile(-1);
+      }
+      return;
+    }
+    if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      const target = event.target as HTMLElement | null;
+      if (target?.tagName === 'TEXTAREA') return;
+      if (filtered.length > 1) {
+        event.preventDefault();
+        stepFile(1);
+      }
+    }
+  }
+
+  function handleExternalOpen(entry: ChangedFileEntry) {
+    if (!onOpenPath || opening) return;
+    setOpenError('');
+    const rel = displayPath(directory, entry.path);
+    if (!directory || !insideDirectory(directory, entry.path)) {
+      setOpenError(t('sessions.acpDiffDrawerOpenMissing'));
+      return;
+    }
+    setOpening(true);
+    void onOpenPath(entry.path)
+      .catch((value) => {
+        const reason = String((value as { message?: string })?.message ?? value ?? '');
+        setOpenError(`${t('sessions.acpDiffDrawerOpenFailed', { path: rel, reason })} ${t('sessions.acpDiffDrawerOpenMissing')}`);
+      })
+      .finally(() => setOpening(false));
+  }
+
+  return <aside
+    ref={drawerRef}
+    className={styles.diffDrawer}
+    data-acp-diff-drawer=""
+    data-mode={mode}
+    role="region"
+    aria-label={t('sessions.acpDiffDrawerTitle')}
+    tabIndex={-1}
+    onKeyDown={handleKeyDown}
+  >
+    <div className={styles.diffDrawerHead}>
+      <div className={styles.diffDrawerHeading}>
+        <Icon name="file" size={14} className={styles.diffDrawerGlyph} />
+        <div className={styles.diffDrawerPathGroup} title={activeEntry.path}>
+          <strong className={styles.diffDrawerName}>{activeName}</strong>
+          {activeFolder && <span className={styles.diffDrawerFolder}>{activeFolder}</span>}
+        </div>
+        <span className={styles.changedFileBadge} data-change={activeEntry.change}>{t(changeBadgeKey(activeEntry.change))}</span>
+        {(activeEntry.added > 0 || activeEntry.removed > 0) && <span className={styles.changedFilesStats}>
+          {activeEntry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: activeEntry.added })}</span>}
+          {activeEntry.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: activeEntry.removed })}</span>}
+        </span>}
+      </div>
+      <div className={styles.diffDrawerActions}>
+        {hasMultiple && <>
+          <button
+            type="button"
+            className={styles.iconAction}
+            data-acp-diff-drawer-prev=""
+            disabled={!canStepPrev}
+            aria-label={t('sessions.acpDiffDrawerPrev')}
+            title={t('sessions.acpDiffDrawerPrev')}
+            onClick={() => stepFile(-1)}
+          >
+            <Icon name="arrowUp" size={12} />
+          </button>
+          <button
+            type="button"
+            className={styles.iconAction}
+            data-acp-diff-drawer-next=""
+            disabled={!canStepNext}
+            aria-label={t('sessions.acpDiffDrawerNext')}
+            title={t('sessions.acpDiffDrawerNext')}
+            onClick={() => stepFile(1)}
+          >
+            <Icon name="arrowDown" size={12} />
+          </button>
+        </>}
+        {onLocateStep && <button
+          type="button"
+          className={styles.diffDrawerActionBtn}
+          data-acp-diff-drawer-locate=""
+          aria-label={t('sessions.acpDiffDrawerLocate')}
+          title={t('sessions.acpDiffDrawerLocate')}
+          onClick={() => onLocateStep(activeEntry.lastStepId || activeEntry.stepId)}
+        >
+          <Icon name="arrowDown" size={12} />
+          <span>{t('sessions.acpDiffDrawerLocate')}</span>
+        </button>}
+        {onOpenPath && <button
+          type="button"
+          className={styles.diffDrawerActionBtn}
+          data-acp-diff-drawer-open-external=""
+          disabled={opening}
+          aria-label={t('sessions.acpDiffDrawerOpenExternal')}
+          title={t('sessions.acpDiffDrawerOpenExternal')}
+          onClick={() => handleExternalOpen(activeEntry)}
+        >
+          <Icon name="arrowUpRight" size={12} />
+          <span>{t('sessions.acpDiffDrawerOpenExternal')}</span>
+        </button>}
+        <button
+          type="button"
+          className={styles.iconAction}
+          data-acp-diff-drawer-close=""
+          aria-label={t('sessions.acpDiffDrawerClose')}
+          title={t('sessions.acpDiffDrawerClose')}
+          onClick={onClose}
+        >
+          <Icon name="close" size={13} />
+        </button>
+      </div>
+    </div>
+
+    {openError && <div className={styles.diffDrawerError} role="alert" data-acp-diff-drawer-error="">
+      <Icon name="alert" size={13} />
+      <span>{openError}</span>
+    </div>}
+
+    <div className={styles.diffDrawerBody} data-has-sidebar={hasMultiple || undefined}>
+      {hasMultiple && <div className={styles.diffDrawerSidebar} role="navigation" aria-label={t('sessions.acpDiffDrawerFiles')}>
+        {files.length > DRAWER_FILTER_THRESHOLD && <div className={styles.diffDrawerFilterWrap}>
+          <div className={styles.processFilesFilterBox}>
+            <Icon name="search" size={12} />
+            <input
+              type="search"
+              className={styles.processFilesFilter}
+              data-acp-diff-drawer-filter=""
+              value={filter}
+              aria-label={t('sessions.acpDiffDrawerFilter')}
+              placeholder={t('sessions.acpDiffDrawerFilter')}
+              onChange={(event) => setFilter(event.target.value)}
+            />
+            {filter && <button
+              type="button"
+              className={styles.processFilesClear}
+              aria-label={t('sessions.acpProcessFilesFilterClear')}
+              onClick={() => setFilter('')}
+            >
+              <Icon name="close" size={11} />
+            </button>}
+          </div>
+        </div>}
+        <div className={styles.diffDrawerFileList} role="listbox" aria-label={t('sessions.acpDiffDrawerFiles')}>
+          {filtered.length > 0 ? filtered.map((entry) => {
+            const { name, folder } = fileChipParts(directory ?? '', entry.path);
+            const selected = entry.path === activeEntry.path;
+            return <div key={entry.path} className={styles.diffDrawerFileItem} data-selected={selected || undefined}>
+              <button
+                type="button"
+                role="option"
+                aria-selected={selected}
+                className={styles.diffDrawerFileBtn}
+                data-acp-diff-drawer-file={entry.path}
+                title={entry.path}
+                onClick={() => onSelectPath(entry.path)}
+              >
+                <span className={styles.diffDrawerFileName}>{name}</span>
+                {folder && <span className={styles.diffDrawerFileFolder}>{folder}</span>}
+                {(entry.added > 0 || entry.removed > 0) && <span className={styles.changedFileRowDelta}>
+                  {entry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
+                  {entry.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
+                </span>}
+              </button>
+              <div className={styles.diffDrawerFileHoverActions}>
+                {onLocateStep && <button
+                  type="button"
+                  className={styles.processFileLocate}
+                  aria-label={t('sessions.acpDiffDrawerLocate')}
+                  title={t('sessions.acpDiffDrawerLocate')}
+                  onClick={() => onLocateStep(entry.lastStepId || entry.stepId)}
+                >
+                  <Icon name="arrowDown" size={11} />
+                </button>}
+                {onOpenPath && <button
+                  type="button"
+                  className={styles.processFileLocate}
+                  aria-label={t('sessions.acpDiffDrawerOpenExternal')}
+                  title={t('sessions.acpDiffDrawerOpenExternal')}
+                  onClick={() => handleExternalOpen(entry)}
+                >
+                  <Icon name="arrowUpRight" size={11} />
+                </button>}
+              </div>
+            </div>;
+          }) : <p className={styles.processFilesEmpty}>{t('sessions.acpProcessFilesEmpty')}</p>}
+        </div>
+      </div>}
+
+      <div className={styles.diffDrawerContent}>
+        {activeEntry.diffs.length > 1 && <p className={styles.note}>
+          {t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}
+        </p>}
+
+        {activeEntry.diffs.length > 0
+          ? activeEntry.diffs.map((piece, index) => {
+              const noticeKey = diffNoticeKey(piece.change);
+              return <div key={`${piece.stepId}:${index}`} className={styles.diffDrawerPiece} data-diff-change={piece.change}>
+                {activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceHead}>
+                  <span className={styles.fieldLabel}>
+                    {t('sessions.acpDiffDrawerStepHeading', { index: index + 1, title: piece.stepTitle })}
+                  </span>
+                  {onLocateStep && <button
+                    type="button"
+                    className={styles.linkAction}
+                    onClick={() => onLocateStep(piece.stepId)}
+                  >
+                    {t('sessions.acpDiffDrawerLocate')}
+                  </button>}
+                </div>}
+                {noticeKey && <p className={styles.fieldLabel} data-diff-label="">
+                  {t(noticeKey, { path: piece.path, old: piece.oldPath ?? '' })}
+                </p>}
+                {!piece.isBinary && <AcpDiff
+                  path={piece.path}
+                  oldText={piece.oldText}
+                  newText={piece.newText}
+                  truncated={piece.truncated}
+                  open
+                  directory={directory}
+                  onOpenPath={onOpenPath}
+                />}
+              </div>;
+            })
+          : <div className={styles.diffDrawerFallback} data-acp-diff-drawer-fallback="">
+              <p className={styles.note}>{t('sessions.acpDiffDrawerNoDiff')}</p>
+              <p className={styles.plainText}><code>{shownPath}</code></p>
+              {activeEntry.summaries.length > 0 && <ul className={styles.diffDrawerSummaryList}>
+                {activeEntry.summaries.map((summary, index) => <li key={index}>{summary}</li>)}
+              </ul>}
+              {onLocateStep && <div className={styles.inlineActions}>
+                <button
+                  type="button"
+                  className={styles.action}
+                  data-variant="secondary"
+                  onClick={() => onLocateStep(activeEntry.lastStepId || activeEntry.stepId)}
+                >
+                  <Icon name="arrowDown" size={12} />
+                  {t('sessions.acpDiffDrawerLocate')}
+                </button>
+              </div>}
+            </div>}
+      </div>
+    </div>
+  </aside>;
+});

@@ -1,15 +1,16 @@
-import { lazy, memo, Suspense, useContext, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useContext, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
 import type { AcpMediaRecord, AcpMessage as Message } from '../../../types/acp';
 import { AcpCodeBlock } from './AcpCodeBlock';
+import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { AcpToolContext, imageFileName } from './acpImageCache';
 import { useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { inlineRuns, previewText, visibleControls } from './acpView';
+import { classifyAcpMessage, inlineRuns, previewText, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 // Memoized: a reply re-renders its Markdown only when its text, the find query or the
@@ -58,18 +59,14 @@ function containsQuery(text: string, query: string, caseSensitive: boolean): boo
 }
 
 /**
- * One message of the timeline. An agent reply reads as Markdown in the pane's
- * terminal tone (HTML and escape sequences stay literal text) and carries the pictures
- * the agent sent back with it (real thumbnails, or named placeholders once their data
- * is gone); the person's own message is plain text with its pictures (thumbnails, or
- * named placeholders once their data is gone), file labels and an optional
- * refill-to-input action; a thought folds by default with a single-line preview and
- * expands to calm secondary text. Every message can be copied whole, exactly as it
- * arrived. An agent reply carries the agent's name only when it opens its round (`head`);
- * otherwise its copy action floats over its corner on hover or focus. It re-renders
- * only when its own message or props change, and a thought keeps the reader's open or
- * folded choice in the view memory, so scrolling it out of the rendered range and back
- * changes nothing.
+ * One message of the timeline (R1, R4, R6, R9, R10).
+ * - Agent replies render clean flat Markdown with bottom hover actions (never overlapping
+ *   top-aligned code block headers).
+ * - Thoughts fold by default and provide a clickable left collapse rail when expanded.
+ * - `role === 'session'` dispatches and long `/command` / Skill envelopes fold into structured
+ *   summary cards with sender/recipient route or command/skill badges.
+ * - Short user `/command` / `/$skill` invocations carry a structured command/skill badge inside
+ *   the user bubble.
  */
 export const AcpMessage = memo(function AcpMessage({
   message,
@@ -98,7 +95,7 @@ export const AcpMessage = memo(function AcpMessage({
   onReuse?: (text: string) => void;
   /** Quote an agent reply directly into the composer draft. */
   onQuote?: (text: string) => void;
-  /** Automatically opens folded thought messages when targeted by find or locate. */
+  /** Automatically opens folded thought or structured cards when targeted by find or locate. */
   forceOpen?: boolean;
   searchQuery?: string;
   searchCase?: boolean;
@@ -106,16 +103,23 @@ export const AcpMessage = memo(function AcpMessage({
   located?: boolean;
   /** The conversation's media records, so a picture this window did not send (a
    *  restore or a replay) still shows with the message it arrived with, and a picture
-   *  the agent sent back shows under the reply it belongs to (R25). */
+   *  the agent sent back shows under the reply it belongs to (R9/R25). */
   media?: readonly AcpMediaRecord[];
 }) {
   const { t } = useTranslation();
+  const structuredBodyId = useId();
+  const thoughtSummaryRef = useRef<HTMLElement | null>(null);
+  const structuredHeadRef = useRef<HTMLButtonElement | null>(null);
   const [thoughtOpen, setThoughtOpen] = useViewMemory(`thought:${message.id}`, false);
+  const [structuredOpen, setStructuredOpen] = useViewMemory(`msg-fold:${message.id}`, false);
   // Starts unforced, so a message that mounts already targeted opens too.
   const [prevForceOpen, setPrevForceOpen] = useState(false);
   if (forceOpen !== prevForceOpen) {
     setPrevForceOpen(forceOpen);
-    if (forceOpen) setThoughtOpen(true);
+    if (forceOpen) {
+      setThoughtOpen(true);
+      setStructuredOpen(true);
+    }
   }
 
   // Called on every render, before the per-role returns below, so the hook order
@@ -130,6 +134,7 @@ export const AcpMessage = memo(function AcpMessage({
     ),
     [searchQuery, searchCase],
   );
+  const classification = useMemo(() => classifyAcpMessage(message), [message]);
 
   const role = message.role;
   const roleLabel = role === 'user' ? t('sessions.acpRoleUser')
@@ -153,9 +158,11 @@ export const AcpMessage = memo(function AcpMessage({
       data-streaming={streaming || undefined}
       data-find-hit={findState}
       data-located={located || undefined}
-      onToggle={(event) => setThoughtOpen(event.currentTarget.open)}
+      onToggle={(event) => {
+        if (event.currentTarget.open !== thoughtOpen) setThoughtOpen(event.currentTarget.open);
+      }}
     >
-      <summary className={styles.thoughtSummary}>
+      <summary ref={thoughtSummaryRef} className={styles.thoughtSummary}>
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <Icon name="sparkle" size={12} />
         <span className={styles.thoughtLabel}>{roleLabel}</span>
@@ -167,11 +174,89 @@ export const AcpMessage = memo(function AcpMessage({
           {renderRuns(preview, searchQuery, searchCase)}
         </span>}
       </summary>
-      <div className={styles.thoughtBodyWrap}>
+      {thoughtOpen && <div className={styles.thoughtBodyWrap}>
+        <AcpCollapseRail label={roleLabel} onCollapse={() => setThoughtOpen(false)} headerRef={thoughtSummaryRef} className={styles.thoughtCollapseRail} />
         <p className={styles.thoughtBody}>{renderInline(message.text, searchQuery, searchCase)}{truncated}</p>
         {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyThought')} className={styles.thoughtCopy} />}
-      </div>
+      </div>}
     </details>;
+  }
+
+  // Structured collapsible card for `role === 'session'` dispatches or long command/skill envelopes (R6).
+  if (classification.category === 'session' || (classification.collapsible && (classification.category === 'command' || classification.category === 'skill'))) {
+    const isSession = classification.category === 'session';
+    const badgeText = isSession
+      ? t('sessions.acpMessageBadgeSession')
+      : classification.category === 'skill'
+        ? t('sessions.acpMessageBadgeSkill')
+        : t('sessions.acpMessageBadgeCommand');
+    const routeText = classification.sender && classification.recipient
+      ? t('sessions.acpMessageRoute', { sender: classification.sender, recipient: classification.recipient })
+      : classification.sender
+        ? t('sessions.acpMessageFrom', { sender: classification.sender })
+        : classification.recipient
+          ? t('sessions.acpMessageTo', { recipient: classification.recipient })
+          : '';
+    const showReuse = role === 'user' && canReuse && !!onReuse && message.text.trim().length > 0;
+    const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
+    return <section
+      className={styles.structuredMessage}
+      data-item-id={message.id}
+      data-role={role}
+      data-message-category={classification.category}
+      data-subagent={message.subagent ?? undefined}
+      data-open={structuredOpen || undefined}
+      data-find-hit={findState}
+      data-located={located || undefined}
+      aria-label={badgeText}
+    >
+      <div className={styles.structuredMessageBar}>
+        <button
+          ref={structuredHeadRef}
+          type="button"
+          className={styles.structuredMessageToggle}
+          aria-expanded={structuredOpen}
+          aria-controls={structuredBodyId}
+          onClick={() => setStructuredOpen(!structuredOpen)}
+        >
+          <Icon name="chevronRight" size={12} className={styles.disclosure} />
+          <span className={styles.structuredBadge} data-category={classification.category}>
+            <Icon name={isSession ? 'branch' : classification.category === 'skill' ? 'sparkle' : 'command'} size={11} />
+            {badgeText}
+          </span>
+          {classification.token && <code className={styles.structuredToken}>{classification.token}</code>}
+          {routeText && <span className={styles.structuredRoute} data-acp-message-route="">{routeText}</span>}
+          {!structuredOpen && classification.summary && <span className={styles.structuredSummary}>
+            {renderRuns(classification.summary, searchQuery, searchCase)}
+          </span>}
+        </button>
+        <div className={styles.structuredActions}>
+          {showReuse && <button
+            type="button"
+            className={styles.iconAction}
+            data-acp-reuse=""
+            aria-label={t('sessions.acpRefillMessage')}
+            title={t('sessions.acpRefillMessage')}
+            onClick={() => onReuse(message.text)}
+          >
+            <Icon name="pencil" size={12} />
+          </button>}
+          {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} />}
+        </div>
+      </div>
+      {structuredOpen && <div id={structuredBodyId} className={styles.structuredMessageBody}>
+        <AcpCollapseRail label={badgeText} onCollapse={() => setStructuredOpen(false)} headerRef={structuredHeadRef} className={styles.stepCollapseRail} />
+        {role === 'user'
+          ? <p className={styles.plainText}>{renderRuns(message.text, searchQuery, searchCase)}{truncated}</p>
+          : <div className={styles.agentBody}>
+              {renderMarkdown && message.text
+                ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+                : plain}
+              {truncated}
+              <AcpInboundImages messageId={message.id} media={media} />
+            </div>}
+      </div>}
+    </section>;
   }
 
   if (role === 'user') {
@@ -179,16 +264,25 @@ export const AcpMessage = memo(function AcpMessage({
     const imageAttachments = message.attachments?.filter((attachment) => attachment.type === 'image') ?? [];
     const imageCount = imageAttachments.length;
     const files = message.attachments?.filter((attachment) => attachment.type !== 'image') ?? [];
+    const hasInlineBadge = classification.category === 'command' || classification.category === 'skill';
     return <div
       className={styles.message}
       data-item-id={message.id}
       data-role={role}
+      data-message-category={classification.category !== 'plain' ? classification.category : undefined}
       data-subagent={message.subagent ?? undefined}
       data-find-hit={findState}
       data-located={located || undefined}
     >
       <div className={styles.userBubble}>
         <span className={styles.srOnly}>{roleLabel}</span>
+        {hasInlineBadge && <div className={styles.userCommandHead}>
+          <span className={styles.structuredBadge} data-category={classification.category}>
+            <Icon name={classification.category === 'skill' ? 'sparkle' : 'command'} size={11} />
+            {classification.category === 'skill' ? t('sessions.acpMessageBadgeSkill') : t('sessions.acpMessageBadgeCommand')}
+          </span>
+          {classification.token && <code className={styles.structuredToken}>{classification.token}</code>}
+        </div>}
         <p className={styles.plainText}>{message.text ? renderRuns(message.text, searchQuery, searchCase) : ' '}{truncated}</p>
         <AcpUserImages messageId={message.id} count={imageCount} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
         {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
@@ -239,17 +333,16 @@ export const AcpMessage = memo(function AcpMessage({
     data-located={located || undefined}
     data-head={head || undefined}
   >
-    {head
-      ? <div className={styles.messageHead}>
-          <span className={styles.roleLabel} data-acp-agent-head={role === 'agent' ? '' : undefined}>{role === 'agent' && <AcpAgentMark />}{roleLabel}</span>
-          {replyTools && <span className={styles.messageHeadTools}>{replyTools}</span>}
-        </div>
-      : replyTools && <div className={styles.messageFloat}>{replyTools}</div>}
+    {head && <div className={styles.messageHead}>
+      <span className={styles.roleLabel} data-acp-agent-head={role === 'agent' ? '' : undefined}>{role === 'agent' && <AcpAgentMark />}{roleLabel}</span>
+      {replyTools && <span className={styles.messageHeadTools}>{replyTools}</span>}
+    </div>}
     <div className={styles.agentBody}>
       {renderMarkdown && message.text ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
       {truncated}
       {cursor}
       <AcpInboundImages messageId={message.id} media={media} />
     </div>
+    {!head && replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="">{replyTools}</div>}
   </div>;
 });
