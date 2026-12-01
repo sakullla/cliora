@@ -3,7 +3,8 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionConfig } from '../../../types/acp';
 import {
-  acpSettings, listboxPlacement, selectableRows, settingLabel, settingRows, settingTriggerLabel, typeaheadRow,
+  acpSettings, inlineSettingBudget, listboxPlacement, partitionAcpSettings, selectableRows, settingInlineLabel,
+  settingLabel, settingRows, settingTriggerLabel, typeaheadRow,
   type AcpSetting, type SettingRow,
 } from './composerModel';
 import styles from './acpComposer.module.css';
@@ -18,37 +19,38 @@ const FILTER_FROM = 8;
 const ROW_HEIGHT = 30;
 
 /** Where the open list's button was when it was pressed. Kept as numbers, not as the
- *  node: in the compact menu the trigger unmounts when its list opens (the menu closes),
+ *  node: in a folded menu the trigger unmounts when its list opens (the menu closes),
  *  and a detached node has no position — the list would land in the window's corner. */
 type AnchorRect = { top: number; bottom: number; left: number; width: number };
 
 type OpenState = { key: string; filter: string; active: number; anchor: AnchorRect | null };
 
 /**
- * The mode, model and configuration selectors the agent declared, and nothing it did
- * not (see acpSettings for which declaration wins). Each one is a button that shows
- * only the value it holds — its name is the accessible label, the hover text and the
- * heading of its list. The list is the app's own: themed, grouped by what the agent
- * declared, open inside the window, filterable when there are many options, and
- * driven from the keyboard (arrows, first letters, Enter, Escape).
- *
- * A button that has to shrink keeps the part that tells two options apart: a list of
- * models reads "Opus 4.5" and "Opus 5.5", never two truncated common prefixes, and the
- * full name and description are in the hover text and the list. A change shows the new
- * value at once and sends the request; when the agent refuses, the selector returns to
- * the value it had and says why (R11). The host's own config update is the final word,
- * so any later config replaces what is shown. In a narrow pane the selectors fold into
- * one menu that names each setting.
+ * Capability-driven session selectors declared by the agent (R8, R19):
+ * - High-priority protocol categories (`mode`, `model`, `thought_level`) stay inline
+ *   up to the live width budget; extra negotiated options fold cleanly into a unified
+ *   "More settings" popover with an active badge when non-default choices are enabled.
+ * - Generic select values (`Off`/`On`/`Default`/`Auto`) and binary selects always include
+ *   the setting name inline so no ambiguous unlabeled `Off v` pills appear.
+ * - Narrow panes fold all selectors into the compact summary menu trigger.
  */
-export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig }: {
+export function AcpSettings({ config, compact, containerWidth, disabled, onSetMode, onSetConfig, onError }: {
   config: AcpSessionConfig;
   compact: boolean;
+  /** Live composer width used to adapt the inline selector budget. */
+  containerWidth?: number | null;
   disabled: boolean;
   onSetMode: (modeId: string) => Promise<void>;
   onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
+  /** Optional sink so the composer renders setting errors below the single-row action bar. */
+  onError?: (message: string) => void;
 }) {
   const { t } = useTranslation();
-  const settings = acpSettings(config, ACP_LEGACY_MODEL_CONFIG, { mode: t('sessions.acpModeLabel'), model: t('sessions.acpModelLabel'), thought: t('sessions.acpThoughtLabel') });
+  const settings = acpSettings(config, ACP_LEGACY_MODEL_CONFIG, {
+    mode: t('sessions.acpModeLabel'),
+    model: t('sessions.acpModelLabel'),
+    thought: t('sessions.acpThoughtLabel'),
+  });
   const [shown, setShown] = useState<Record<string, string | boolean>>({});
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -59,10 +61,15 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
   const summaryRef = useRef<HTMLButtonElement | null>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement | null>());
 
-  // A config the host published replaces every value shown optimistically: it is
-  // either the confirmation or, after a refusal, the original republished.
+  const valueOf = (setting: AcpSetting) => (Object.hasOwn(shown, setting.key) ? shown[setting.key] : setting.value);
+  const budget = inlineSettingBudget(containerWidth, compact);
+  const { inline, overflow, overflowActiveCount } = partitionAcpSettings(settings, budget, valueOf);
+  const menuOnly = compact || inline.length === 0;
+  const hasPopover = menuOnly || overflow.length > 0;
+
+  // A config the host published replaces every value shown optimistically.
   useEffect(() => { setShown({}); }, [config]);
-  useEffect(() => { if (!compact) setMenuOpen(false); }, [compact]);
+  useEffect(() => { if (!hasPopover) setMenuOpen(false); }, [hasPopover]);
   // A setting the agent stopped declaring closes its list.
   useEffect(() => {
     if (open && !settings.some((setting) => setting.key === open.key)) setOpen(null);
@@ -70,10 +77,6 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open?.key, settings.map((setting) => setting.key).join('|')]);
 
-  // A press outside closes whatever this control has open. The menu and the list are
-  // watched together: in a narrow pane opening a list also closes the menu its button
-  // lived in, so a listener that only watched the menu would leave a list open forever.
-  // A list dismissed this way leaves the keyboard where the press put it.
   const listOpen = !!open;
   useEffect(() => {
     if (!menuOpen && !listOpen) return;
@@ -89,7 +92,6 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
 
   if (!settings.length) return null;
 
-  const valueOf = (setting: AcpSetting) => (Object.hasOwn(shown, setting.key) ? shown[setting.key] : setting.value);
   const summary = settings
     .filter((setting) => setting.type === 'select')
     .slice(0, 2)
@@ -98,28 +100,31 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
     .join(' · ');
   const openSetting = open ? settings.find((setting) => setting.key === open.key) ?? null : null;
 
+  function reportError(message: string) {
+    setError(message);
+    onError?.(message);
+  }
+
   async function change(setting: AcpSetting, value: string | boolean) {
     if (busy) return;
     setBusy(setting.key);
-    setError('');
+    reportError('');
     setShown((current) => ({ ...current, [setting.key]: value }));
     try {
       if (setting.target.kind === 'mode') await onSetMode(String(value));
       else await onSetConfig(setting.target.configId, value);
-    } catch (value) {
+    } catch (reason) {
       setShown((current) => {
         const next = { ...current };
         delete next[setting.key];
         return next;
       });
-      setError(t('sessions.acpSettingFailed', { name: setting.name, reason: errorText(value) }));
+      reportError(t('sessions.acpSettingFailed', { name: setting.name, reason: errorText(reason) }));
     } finally { setBusy(''); }
   }
 
   function openSettingList(setting: AcpSetting) {
     if (disabled || busy) return;
-    // The anchor is read before the menu closes: in the compact pane the button this list
-    // belongs to unmounts with the menu, and a detached node has no place to point at.
     const node = triggers.current.get(setting.key) ?? null;
     const rect = node?.getBoundingClientRect();
     setMenuOpen(false);
@@ -131,12 +136,12 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
     });
   }
 
-  /** The keyboard goes back where it came from: the button, or the menu's own trigger
-   *  when this list was opened from the compact menu that closes with it. */
+  /** The keyboard goes back where it came from: the inline trigger button, or the
+   *  menu / "More settings" trigger when the list was opened from a folded popover. */
   function restoreTriggerFocus(key: string | undefined) {
     const node = key ? triggers.current.get(key) : null;
     if (node) node.focus();
-    else if (compact) summaryRef.current?.focus();
+    else summaryRef.current?.focus();
   }
 
   function closeList() {
@@ -151,36 +156,42 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
     void change(setting, value);
   }
 
-  function trigger(setting: AcpSetting) {
+  function trigger(setting: AcpSetting, inMenu: boolean) {
     const value = valueOf(setting);
     const off = disabled || !!busy;
     if (setting.type === 'boolean') {
-      return <label key={setting.key} className={styles.setting} data-setting={setting.key} data-type="boolean" title={setting.description ?? undefined}>
+      const checked = value === true;
+      return <label
+        key={setting.key}
+        className={styles.setting}
+        data-setting={setting.key}
+        data-type="boolean"
+        data-checked={checked || undefined}
+        title={setting.description ?? undefined}
+      >
         <input
           type="checkbox"
           role="switch"
           className={styles.settingSwitch}
-          checked={value === true}
-          // The same rule as the selectors' trigger: only an unavailable session really
-          // disables the switch, while a change on its way merely marks it busy. A really
-          // disabled box drops the keyboard the press was made from; this one keeps it
-          // and refuses the change, so the person stays on the control they used.
+          checked={checked}
           disabled={disabled}
+          aria-label={inMenu ? setting.name : undefined}
           aria-disabled={off ? true : undefined}
           aria-busy={busy === setting.key || undefined}
           onChange={(event) => {
             if (off) {
-              // change refuses while busy; keeping the shown value is the whole answer.
               event.preventDefault();
               return;
             }
             void change(setting, event.currentTarget.checked);
           }}
         />
-        <span className={styles.settingName}>{setting.name}</span>
+        <span className={styles.settingName}>{inMenu ? t(checked ? 'sessions.acpSettingOn' : 'sessions.acpSettingOff') : setting.name}</span>
       </label>;
     }
-    const compactLabel = settingTriggerLabel(setting, value);
+    const inlineDisplay = inMenu
+      ? { text: settingTriggerLabel(setting, value), includesName: false }
+      : settingInlineLabel(setting, value);
     const hover = [t('sessions.acpSettingValue', { name: setting.name, value: settingLabel(setting, value) }), setting.description].filter(Boolean).join('\n');
     return <button
       key={setting.key}
@@ -189,10 +200,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
       className={styles.settingTrigger}
       data-setting={setting.key}
       data-value={String(value)}
-      // Only an unavailable session disables the button. A change that is on its way
-      // makes it unavailable to press (both actions below and change refuse while busy)
-      // but keeps it focusable: a disabled button drops the keyboard the list has just
-      // returned to it, and the person would have to find the control again.
+      data-named={inlineDisplay.includesName || undefined}
       disabled={disabled}
       aria-disabled={busy ? true : undefined}
       aria-label={setting.name}
@@ -208,19 +216,21 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
         }
       }}
     >
-      {/* A thought level is often one character (低 / 中 / 高): inline, the glyph the
-          timeline gives thinking says what the value is about. The compact menu names it. */}
-      {!compact && setting.category === 'thought_level' && <Icon name="sparkle" size={11} className={styles.settingGlyph} />}
-      <span className={styles.settingValue}>{compactLabel}</span>
+      {!inMenu && !inlineDisplay.includesName && setting.category === 'thought_level' && <Icon name="sparkle" size={11} className={styles.settingGlyph} />}
+      <span className={styles.settingValue}>{inlineDisplay.text}</span>
       <Icon name="chevronDown" size={11} className={styles.settingChevron} />
       <span className={styles.srOnly}>{settingLabel(setting, value)}</span>
     </button>;
   }
 
   const compactTitle = summary ? t('sessions.acpSettingsSummary', { summary }) : t('sessions.acpSettings');
+  const moreTitle = overflowActiveCount > 0
+    ? t('sessions.acpSettingsMoreActive', { active: overflowActiveCount })
+    : t('sessions.acpSettingsMoreHint', { count: overflow.length });
+  const popoverSettings = menuOnly ? settings : overflow;
 
-  return <div ref={rootRef} className={styles.settings} data-acp-settings={compact ? 'menu' : 'inline'}>
-    {compact ? <>
+  return <div ref={rootRef} className={styles.settings} data-acp-settings={menuOnly ? 'menu' : 'inline'}>
+    {menuOnly ? <>
       <button
         type="button"
         ref={summaryRef}
@@ -228,6 +238,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
         aria-label={t('sessions.acpSettings')}
         title={compactTitle}
         data-summary={summary || undefined}
+        data-active-count={overflowActiveCount || undefined}
         aria-haspopup="true"
         aria-expanded={menuOpen}
         aria-controls={menuOpen ? menuId : undefined}
@@ -236,18 +247,50 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
       >
         <Icon name="sliders" size={13} />
         {summary && <span className={styles.settingsSummary} aria-hidden="true">{summary}</span>}
+        {overflowActiveCount > 0 && <span className={styles.settingsMoreDot} aria-hidden="true" />}
       </button>
-      {menuOpen && <div id={menuId} className={styles.settingsMenu} role="group" aria-label={t('sessions.acpSettings')}>
-        {settings.map((setting) => <div key={setting.key} className={styles.settingRow} data-setting={setting.key} data-type={setting.type}>
-          <span className={styles.settingName}>{setting.name}</span>
-          {trigger(setting)}
-        </div>)}
-      </div>}
-    </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>{settings.map(trigger)}</div>}
-    {/* A refusal is said here, outside the menu and the list, so it is read the moment
-        the choice comes back — in a narrow pane the menu that held the button is already
-        closed, and an error inside it would wait for a second visit to be seen (R19). */}
-    {error && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{error}</p>}
+    </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>
+      {inline.map((setting) => trigger(setting, false))}
+      {overflow.length > 0 && <button
+        type="button"
+        ref={summaryRef}
+        className={styles.settingsMoreButton}
+        data-acp-settings-more=""
+        data-active-count={overflowActiveCount || undefined}
+        aria-label={t('sessions.acpSettingsMore')}
+        title={moreTitle}
+        aria-haspopup="true"
+        aria-expanded={menuOpen}
+        aria-controls={menuOpen ? menuId : undefined}
+        onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
+        onKeyDown={(event) => { if (event.key === 'Escape' && menuOpen) { event.preventDefault(); setMenuOpen(false); } }}
+      >
+        <Icon name="sliders" size={12} />
+        <span className={styles.settingsMoreLabel}>{t('sessions.acpSettingsMore')}</span>
+        {overflowActiveCount > 0 && <span className={styles.settingsMoreBadge} data-acp-settings-more-badge="" aria-hidden="true">{overflowActiveCount}</span>}
+      </button>}
+    </div>}
+    {menuOpen && popoverSettings.length > 0 && <div
+      id={menuId}
+      className={styles.settingsMenu}
+      data-acp-settings-popover=""
+      role="group"
+      aria-label={menuOnly ? t('sessions.acpSettings') : t('sessions.acpSettingsMore')}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setMenuOpen(false);
+          summaryRef.current?.focus();
+        }
+      }}
+    >
+      {popoverSettings.map((setting) => <div key={setting.key} className={styles.settingRow} data-setting={setting.key} data-type={setting.type}>
+        <span className={styles.settingName} title={setting.description ?? undefined}>{setting.name}</span>
+        {trigger(setting, true)}
+      </div>)}
+    </div>}
+    {!onError && error && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{error}</p>}
     {open && openSetting && <SettingListbox
       setting={openSetting}
       value={valueOf(openSetting)}
@@ -264,9 +307,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig 
 /**
  * One selector's open list, fixed against the window so it is not clipped by the input
  * card and can be placed inside it: below its button, or above it when there is no room
- * below, with the height limited to the room it has. Group headings come from the
- * agent's own groups; the current option is marked; the filter searches names and
- * descriptions; first letters jump. Nothing here follows the system's own select.
+ * below, with the height limited to the room it has.
  */
 function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onChoose, onClose }: {
   setting: AcpSetting;
@@ -290,8 +331,6 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
     ? state.active
     : selectable.find((index) => rows[index].current) ?? selectable[0] ?? -1;
 
-  // Options that carry descriptions (agents, models) read better wider: a long description
-  // then takes a few lines instead of a narrow column of many.
   const described = setting.options.some((option) => !!option.description);
   useLayoutEffect(() => {
     if (!anchor) return undefined;
@@ -308,13 +347,8 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
     place();
     window.addEventListener('resize', place);
     return () => window.removeEventListener('resize', place);
-    // A new filter changes the list's height, so its room is measured again.
   }, [anchor, rows.length, filterable, described]);
 
-  // The keyboard enters the list itself: the filter field when there is one (it is the
-  // list's own text, so it holds the keys), otherwise the listbox, which carries the
-  // active option as its active descendant. A short list has no field, and a list nobody
-  // can focus leaves the arrows, Enter, first letters and Escape reaching nothing.
   useEffect(() => {
     if (filterable) fieldRef.current?.focus();
     else listRef.current?.focus();
@@ -331,26 +365,13 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
   }
 
   function key(event: ReactKeyboardEvent<HTMLElement>) {
-    // A key pressed while an input method composes belongs to that composition, not to
-    // the list: in the filter field Enter confirms the candidate a person is spelling,
-    // and must neither choose the highlighted option nor close the list. The
-    // composition's own Escape puts the candidate away instead of the list, and its
-    // arrows walk the candidates rather than the options. The same check the input
-    // field makes (see AcpComposer); `keyCode` 229 is the older way the same press
-    // reports itself.
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    // Escape gives the list up from anywhere inside it, its own close button included.
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       onClose();
       return;
     }
-    // The other keys below belong to the list itself or to the filter field it owns. The
-    // head's close button is reachable with Shift+Tab, and its own Enter or Space is the
-    // press that closes the list: a key that bubbled from there — or from any other head
-    // control — must never choose the highlighted option, which would change the
-    // session's setting instead of closing the list.
     const fromField = event.target === fieldRef.current;
     if (!fromField && event.target !== listRef.current) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
@@ -363,8 +384,6 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
       return;
     }
     if (event.key === 'Home' || event.key === 'End') {
-      // The filter field keeps Home and End for its own caret: in a text a person types,
-      // the keys mean the start and the end of that text, not of the list.
       if (fromField) return;
       if (!selectable.length) return;
       event.preventDefault();
@@ -376,9 +395,6 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
       if (active >= 0 && rows[active]?.kind === 'option') onChoose(rows[active].value);
       return;
     }
-    // A letter jumps to the next option that starts with it, in either mode: in a list
-    // with a filter the field already takes the letters as its query, so only the keys
-    // that arrive at the list itself come here.
     if (!fromField && event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const next = typeaheadRow(rows, active, event.key);
       if (next >= 0) {
@@ -391,8 +407,6 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
   if (!anchor) return null;
   const box = placement ?? { top: 0, left: 0, placement: 'below' as const, maxHeight: 320, width: 240 };
   const optionIds = (index: number) => `${listId}-option-${index}`;
-  // Placed against the window, in this pane's own tree so it keeps the pane's theme
-  // tokens: a fixed position already escapes the card's clipping.
   return <div
     className={styles.picker}
     data-acp-picker={setting.key}
@@ -401,75 +415,75 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
     role="presentation"
     onKeyDown={key}
   >
-      <div className={styles.pickerHead}>
-        <strong className={styles.pickerTitle}>{setting.name}</strong>
-        <button type="button" className={styles.pickerClose} aria-label={t('sessions.acpPickerClose')} title={t('sessions.acpPickerClose')} onClick={onClose}>
-          <Icon name="close" size={11} />
-        </button>
+    <div className={styles.pickerHead}>
+      <strong className={styles.pickerTitle}>{setting.name}</strong>
+      <button type="button" className={styles.pickerClose} aria-label={t('sessions.acpPickerClose')} title={t('sessions.acpPickerClose')} onClick={onClose}>
+        <Icon name="close" size={11} />
+      </button>
+    </div>
+    {filterable && <div className={styles.pickerFilterWrap}>
+      <div className={styles.pickerFilterBox} data-field-frame="">
+        <Icon name="search" size={12} className={styles.pickerFilterGlyph} />
+        <input
+          ref={fieldRef}
+          type="text"
+          className={styles.pickerFilter}
+          value={state.filter}
+          aria-label={t('sessions.acpPickerFilterLabel', { name: setting.name })}
+          aria-controls={listId}
+          aria-activedescendant={active >= 0 ? optionIds(active) : undefined}
+          placeholder={t('sessions.acpPickerFilter')}
+          role="combobox"
+          aria-expanded="true"
+          aria-autocomplete="list"
+          onChange={(event) => onFilter(event.currentTarget.value)}
+        />
+        {state.filter && <button
+          type="button"
+          className={styles.pickerFilterClear}
+          data-acp-picker-clear=""
+          aria-label={t('sessions.acpPickerFilterClear')}
+          title={t('sessions.acpPickerFilterClear')}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => {
+            onFilter('');
+            fieldRef.current?.focus();
+          }}
+        >
+          <Icon name="close" size={10} />
+        </button>}
       </div>
-      {filterable && <div className={styles.pickerFilterWrap}>
-        <div className={styles.pickerFilterBox} data-field-frame="">
-          <Icon name="search" size={12} className={styles.pickerFilterGlyph} />
-          <input
-            ref={fieldRef}
-            type="text"
-            className={styles.pickerFilter}
-            value={state.filter}
-            aria-label={t('sessions.acpPickerFilterLabel', { name: setting.name })}
-            aria-controls={listId}
-            aria-activedescendant={active >= 0 ? optionIds(active) : undefined}
-            placeholder={t('sessions.acpPickerFilter')}
-            role="combobox"
-            aria-expanded="true"
-            aria-autocomplete="list"
-            onChange={(event) => onFilter(event.currentTarget.value)}
-          />
-          {state.filter && <button
-            type="button"
-            className={styles.pickerFilterClear}
-            data-acp-picker-clear=""
-            aria-label={t('sessions.acpPickerFilterClear')}
-            title={t('sessions.acpPickerFilterClear')}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => {
-              onFilter('');
-              fieldRef.current?.focus();
-            }}
-          >
-            <Icon name="close" size={10} />
-          </button>}
-        </div>
-      </div>}
-      <div
-        ref={listRef}
-        id={listId}
-        className={styles.pickerList}
-        role="listbox"
-        aria-label={setting.name}
-        aria-activedescendant={!filterable && active >= 0 ? optionIds(active) : undefined}
-        tabIndex={filterable ? -1 : 0}
-      >
-        {rows.map((row: SettingRow, index) => row.kind === 'group'
-          ? <p key={`${row.value}-${index}`} className={styles.pickerGroup} role="presentation">{row.label}</p>
-          : <div
-            key={`${row.value}-${index}`}
-            id={optionIds(index)}
-            role="option"
-            aria-selected={row.current}
-            data-active={index === active || undefined}
-            data-value={row.value}
-            className={styles.pickerOption}
-            onMouseDown={(event) => event.preventDefault()}
-            onMouseMove={() => onActive(index)}
-            onClick={() => onChoose(row.value)}
-          >
-            <span className={styles.pickerCheck} aria-hidden="true">{row.current && <Icon name="check" size={11} />}</span>
-            <span className={styles.pickerCopy}>
-              <span className={styles.pickerLabel} title={row.label}>{row.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
-              {row.description && <span className={styles.pickerDetail} title={row.description}>{row.description}</span>}
-            </span>
-          </div>)}
-        {!rows.some((row) => row.kind === 'option') && <p className={styles.pickerEmpty} role="status">{t('sessions.acpPickerEmpty')}</p>}
-      </div>
-    </div>;
+    </div>}
+    <div
+      ref={listRef}
+      id={listId}
+      className={styles.pickerList}
+      role="listbox"
+      aria-label={setting.name}
+      aria-activedescendant={!filterable && active >= 0 ? optionIds(active) : undefined}
+      tabIndex={filterable ? -1 : 0}
+    >
+      {rows.map((row: SettingRow, index) => row.kind === 'group'
+        ? <p key={`${row.value}-${index}`} className={styles.pickerGroup} role="presentation">{row.label}</p>
+        : <div
+          key={`${row.value}-${index}`}
+          id={optionIds(index)}
+          role="option"
+          aria-selected={row.current}
+          data-active={index === active || undefined}
+          data-value={row.value}
+          className={styles.pickerOption}
+          onMouseDown={(event) => event.preventDefault()}
+          onMouseMove={() => onActive(index)}
+          onClick={() => onChoose(row.value)}
+        >
+          <span className={styles.pickerCheck} aria-hidden="true">{row.current && <Icon name="check" size={11} />}</span>
+          <span className={styles.pickerCopy}>
+            <span className={styles.pickerLabel} title={row.label}>{row.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
+            {row.description && <span className={styles.pickerDetail} title={row.description}>{row.description}</span>}
+          </span>
+        </div>)}
+      {!rows.some((row) => row.kind === 'option') && <p className={styles.pickerEmpty} role="status">{t('sessions.acpPickerEmpty')}</p>}
+    </div>
+  </div>;
 }

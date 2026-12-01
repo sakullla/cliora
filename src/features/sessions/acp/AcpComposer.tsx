@@ -14,8 +14,7 @@ import { AcpImagePreview } from './AcpImagePreview';
 // case-insensitive file system from resolving one for the other.
 import { AcpQueue, useAcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
 import { AcpSettings } from './AcpSettings';
-import { AcpOutputRate } from './AcpOutputRate';
-import { AcpUsageMeter } from './AcpUsageMeter';
+import { AcpTelemetryMeter } from './AcpTelemetryMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
 import {
   beginAcpSend, dispatchAcpHead, endAcpSend, enqueueAcpPrompt, pauseAcpQueue, readAcpQueue, resumeAcpQueue, sendAcpEntryNext, stepAcpQueue, takeAcpEntry,
@@ -23,7 +22,8 @@ import {
 } from './acpQueue.ts';
 import {
   ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, baseName, composerPlaceholder, draftReferences, filesUnavailableKey,
-  insertMention, isImagePath, matchCommands, mentionOptions, mentionQuery, promptHistory, readBase64, removeReference, slashQuery,
+  formatPromptWithImageMap, imageAttachmentLabel, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands, mentionOptions,
+  mentionQuery, nextImageIndex, promptHistory, readBase64, removeImageReference, removeReference, slashQuery,
   type ComposerAttachment, type MentionOption,
 } from './composerModel';
 import { acpRunPhase } from './acpView';
@@ -73,6 +73,33 @@ function formatImageSize(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** Extracts clipboard file payloads from both `files` and `items` (R9). */
+function extractClipboardFiles(data: DataTransfer): File[] {
+  const combined = Array.from(data.files ?? []);
+  if (data.items) {
+    for (const item of Array.from(data.items)) {
+      if (item.kind !== 'file') continue;
+      const file = item.getAsFile();
+      if (!file) continue;
+      const duplicate = combined.some((existing) => existing === file
+        || (existing.name === file.name && existing.size === file.size && existing.type === file.type && existing.lastModified === file.lastModified));
+      if (!duplicate) combined.push(file);
+    }
+  }
+  return combined;
+}
+
+/** Verifies that an image data URL actually decodes to non-zero pixels before attaching (R9). */
+function validateImageDataUrl(dataUrl: string): Promise<boolean> {
+  if (typeof Image === 'undefined') return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => resolve(img.naturalWidth > 0 && img.naturalHeight > 0);
+    img.onerror = () => resolve(false);
+    img.src = dataUrl;
+  });
 }
 
 let attachmentSeq = 0;
@@ -194,7 +221,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const withdrawnRef = useRef(new Set<string>());
   const [notices, setNotices] = useState<string[]>([]);
   const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
+  const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
+  const [settingError, setSettingError] = useState('');
   const [blocked, setBlocked] = useState<Blocked>(null);
   const [menuIndex, setMenuIndex] = useState(0);
   /** The token the person dismissed with Escape; its menu stays closed until it changes. */
@@ -212,7 +241,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The prompt last sent from here, until its turn ends, with the turn ends that
    *  existed before it was sent. */
   const awaitingRef = useRef<{ text: string; items: ComposerAttachment[]; before: Set<string> } | null>(null);
+  /** Synchronously reserved image slots while FileReader / decode validation runs (prevents concurrent paste races, R9). */
+  const inFlightImagesRef = useRef(0);
+  /** Monotonic 1-based sequence counter for numbered image attachments in the current draft (R9). */
+  const imageSeqRef = useRef(0);
   const [compact, setCompact] = useState(false);
+  const [composerWidth, setComposerWidth] = useState<number | null>(null);
   const sessionId = snapshot.id;
   const queue = useAcpQueue(sessionId);
   /** A send of this session waits for the host. Kept with the queue, not in this view,
@@ -245,12 +279,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   useLayoutEffect(() => {
     const node = rootRef.current;
     if (!node || typeof ResizeObserver === 'undefined') return;
-    const measure = () => { if (node.clientWidth > 0) setCompact(node.clientWidth < COMPACT_WIDTH || window.innerWidth <= COMPACT_WINDOW); };
+    const measure = () => {
+      if (node.clientWidth > 0) {
+        setComposerWidth(node.clientWidth);
+        setCompact(node.clientWidth < COMPACT_WIDTH || window.innerWidth <= COMPACT_WINDOW);
+      }
+    };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+
+  useEffect(() => { setSettingError(''); }, [snapshot.config]);
 
   // A reason clears once it no longer holds.
   const starting = snapshot.state === 'starting';
@@ -314,6 +355,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const history = useMemo(() => promptHistory(timelineUsers, sent), [timelineUsers, sent]);
 
   function setText(text: string, at = text.length) {
+    draftRef.current = text;
+    caretRef.current = at;
     setDraft(text);
     setCaret(at);
     requestAnimationFrame(() => {
@@ -326,33 +369,123 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     });
   }
 
+  function resetImageSeqIfEmpty(list: readonly ComposerAttachment[]) {
+    if (!list.some((entry) => entry.type === 'image') && !readingRef.current.length && inFlightImagesRef.current === 0) {
+      imageSeqRef.current = 0;
+    }
+  }
+
+  function allocateImageIndex(): number {
+    const next = nextImageIndex(attachmentsRef.current, imageSeqRef.current);
+    imageSeqRef.current = next;
+    return next;
+  }
+
+  function insertImageRefs(indices: readonly number[]) {
+    if (!indices.length) return;
+    const labelPrefix = t('sessions.acpImagePrefix');
+    const node = inputRef.current;
+    let text = draftRef.current;
+    const liveDomCaret = node && document.activeElement === node && node.value === text
+      ? (node.selectionStart ?? caretRef.current)
+      : caretRef.current;
+    let pos = Math.max(0, Math.min(text.length, liveDomCaret));
+    for (const index of indices) {
+      const next = insertImageReference(text, pos, imageReferenceTag(index, labelPrefix));
+      text = next.text;
+      pos = next.caret;
+    }
+    setText(text, pos);
+  }
+
+  function removeAttachment(item: ComposerAttachment) {
+    const remaining = attachmentsRef.current.filter((entry) => entry.id !== item.id);
+    attachmentsRef.current = remaining;
+    setAttachments(remaining);
+    setBrokenImages((current) => {
+      if (!Object.hasOwn(current, item.id)) return current;
+      const next = { ...current };
+      delete next[item.id];
+      return next;
+    });
+    if (item.type === 'image' && item.index != null) {
+      const cleaned = removeImageReference(draftRef.current, item.index, [t('sessions.acpImagePrefix'), '图片', 'Image']);
+      if (cleaned.text !== draftRef.current) setText(cleaned.text, cleaned.caret);
+    }
+    resetImageSeqIfEmpty(remaining);
+  }
+
   async function addFiles(files: File[]) {
     if (!files.length) return;
     const reasons: string[] = [];
-    let images = imageCount();
     let tooMany = false;
-    const added: ComposerAttachment[] = [];
+    const reserved: Array<{ file: File; rawName: string; index: number }> = [];
+
+    // Synchronously validate and reserve capacity + sequence numbers before awaiting reads,
+    // eliminating count and numbering races across rapid concurrent pastes (R9).
     for (const file of files) {
-      const name = file.name || file.type || 'image';
-      if (!file.type.startsWith('image/')) { reasons.push(t('sessions.acpFileUnsupported', { name })); continue; }
+      const rawName = file.name || file.type || 'image';
+      if (!file.type.startsWith('image/')) { reasons.push(t('sessions.acpFileUnsupported', { name: rawName })); continue; }
       if (!imageAllowed) { reasons.push(t('sessions.acpImageUnsupported', { tool: toolName })); continue; }
       if (!ACP_IMAGE_TYPES.includes(file.type)) { reasons.push(t('sessions.acpImageType')); continue; }
-      if (file.size > ACP_IMAGE_BYTES) { reasons.push(t('sessions.acpImageTooLarge', { name })); continue; }
-      if (images >= ACP_IMAGE_LIMIT) { tooMany = true; continue; }
-      try {
-        const dataBase64 = await readBase64(file);
-        images += 1;
-        added.push({ id: nextAttachmentId(), type: 'image', name, mimeType: file.type, dataBase64, size: file.size });
-      } catch { reasons.push(t('sessions.acpImageReadFailed', { name })); }
+      if (file.size <= 0) { reasons.push(t('sessions.acpImageEmpty', { name: rawName })); continue; }
+      if (file.size > ACP_IMAGE_BYTES) { reasons.push(t('sessions.acpImageTooLarge', { name: rawName })); continue; }
+      if (imageCount() >= ACP_IMAGE_LIMIT) { tooMany = true; continue; }
+      inFlightImagesRef.current += 1;
+      reserved.push({ file, rawName, index: allocateImageIndex() });
     }
     if (tooMany) reasons.push(t('sessions.acpImageTooMany', { count: ACP_IMAGE_LIMIT }));
-    setNotices([...new Set(reasons)]);
-    if (added.length) setAttachments((current) => [...current, ...added]);
+
+    const labelPrefix = t('sessions.acpImagePrefix');
+    const added: ComposerAttachment[] = [];
+    const insertedIndices: number[] = [];
+    for (const entry of reserved) {
+      try {
+        const dataBase64 = await readBase64(entry.file);
+        if (!dataBase64.trim()) {
+          reasons.push(t('sessions.acpImageEmpty', { name: entry.rawName }));
+          continue;
+        }
+        const valid = await validateImageDataUrl(`data:${entry.file.type};base64,${dataBase64}`);
+        if (!valid) {
+          reasons.push(t('sessions.acpImageCorrupt', { name: entry.rawName }));
+          continue;
+        }
+        const displayName = imageAttachmentLabel(entry.index, entry.file.name, labelPrefix);
+        added.push({
+          id: nextAttachmentId(),
+          type: 'image',
+          name: displayName,
+          mimeType: entry.file.type,
+          dataBase64,
+          size: entry.file.size,
+          index: entry.index,
+        });
+        insertedIndices.push(entry.index);
+      } catch {
+        reasons.push(t('sessions.acpImageReadFailed', { name: entry.rawName }));
+      } finally {
+        inFlightImagesRef.current = Math.max(0, inFlightImagesRef.current - 1);
+      }
+    }
+
+    if (added.length) {
+      const next = [...attachmentsRef.current, ...added];
+      attachmentsRef.current = next;
+      setAttachments(next);
+      insertImageRefs(insertedIndices);
+    } else {
+      resetImageSeqIfEmpty(attachmentsRef.current);
+    }
+    if (reasons.length) setNotices([...new Set(reasons)]);
+    else if (added.length) setNotices([]);
   }
 
-  /** Images in the tray, counting those still being read. */
+  /** Images in the tray, counting those still being read or decoded. */
   function imageCount(): number {
-    return attachmentsRef.current.filter((item) => item.type === 'image').length + readingRef.current.length;
+    return attachmentsRef.current.filter((item) => item.type === 'image').length
+      + readingRef.current.length
+      + inFlightImagesRef.current;
   }
 
   function setReadingImages(next: ReadingImage[]) {
@@ -363,9 +496,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Remove a dropped image still being read. Its approval card, if the host opened
    *  one, is withdrawn so nothing is left waiting for a picture nobody wants. */
   function removeReading(item: ReadingImage) {
-    setReadingImages(readingRef.current.filter((entry) => entry.id !== item.id));
+    const next = readingRef.current.filter((entry) => entry.id !== item.id);
+    setReadingImages(next);
     abandonedRef.current.set(item.id, item.path);
     withdrawAbandoned();
+    resetImageSeqIfEmpty(attachmentsRef.current);
   }
 
   function withdrawAbandoned() {
@@ -412,7 +547,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       setDraft((current) => (current ? current : awaiting.text));
       setCaret(awaiting.text.length);
     }
-    if (awaiting.items.length) setAttachments((current) => (current.length ? current : awaiting.items));
+    if (awaiting.items.length) {
+      setAttachments((current) => {
+        if (current.length) return current;
+        attachmentsRef.current = awaiting.items;
+        imageSeqRef.current = Math.max(imageSeqRef.current, nextImageIndex(awaiting.items, 0) - 1);
+        return awaiting.items;
+      });
+    }
   }
 
   // The turn end usually arrives after the send resolved, but may come first.
@@ -451,7 +593,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
     if (tooMany) reasons.push(t('sessions.acpImageTooMany', { count: ACP_IMAGE_LIMIT }));
     setNotices([...new Set(reasons)]);
-    if (added.length) setAttachments((current) => [...current, ...added]);
+    if (added.length) {
+      const next = [...attachmentsRef.current, ...added];
+      attachmentsRef.current = next;
+      setAttachments(next);
+    }
     if (toRead.length) {
       setReadingImages([...readingRef.current, ...toRead]);
       for (const item of toRead) void readImage(item);
@@ -464,17 +610,38 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   async function readImage(item: ReadingImage) {
     let image: ComposerAttachment | null = null;
     let reason = '';
+    const labelPrefix = t('sessions.acpImagePrefix');
     try {
       const file = await onReadImage(item.path);
       if (!ACP_IMAGE_TYPES.includes(file.mimeType)) reason = t('sessions.acpImageType');
+      else if (file.size <= 0 || !file.dataBase64.trim()) reason = t('sessions.acpImageEmpty', { name: item.name });
       else if (file.size > ACP_IMAGE_BYTES) reason = t('sessions.acpImageTooLarge', { name: item.name });
-      else image = { id: item.id, type: 'image', name: file.name || item.name, mimeType: file.mimeType, dataBase64: file.dataBase64, size: file.size, source: item.path };
+      else {
+        const valid = await validateImageDataUrl(`data:${file.mimeType};base64,${file.dataBase64}`);
+        if (!valid) {
+          reason = t('sessions.acpImageCorrupt', { name: item.name });
+        } else {
+          const index = allocateImageIndex();
+          const displayName = imageAttachmentLabel(index, file.name || item.name, labelPrefix);
+          image = {
+            id: item.id,
+            type: 'image',
+            name: displayName,
+            mimeType: file.mimeType,
+            dataBase64: file.dataBase64,
+            size: file.size,
+            source: item.path,
+            index,
+          };
+        }
+      }
     } catch (value) {
       reason = t('sessions.acpImageReadFailedReason', { name: item.name, reason: errorText(value) });
     }
     if (!readingRef.current.some((entry) => entry.id === item.id)) {
       // Removed meanwhile: its read is over, so there is no card left to withdraw.
       abandonedRef.current.delete(item.id);
+      resetImageSeqIfEmpty(attachmentsRef.current);
       return;
     }
     setReadingImages(readingRef.current.filter((entry) => entry.id !== item.id));
@@ -482,13 +649,18 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       const added = image;
       attachmentsRef.current = [...attachmentsRef.current, added];
       setAttachments((current) => [...current, added]);
+      if (added.type === 'image' && added.index != null) insertImageRefs([added.index]);
+    } else {
+      resetImageSeqIfEmpty(attachmentsRef.current);
     }
     if (reason) setNotices((current) => [...new Set([...current, reason])]);
   }
 
   function attachFile(path: string) {
     if (attachmentsRef.current.some((item) => item.type === 'file' && item.path === path)) return;
-    setAttachments((current) => [...current, { id: nextAttachmentId(), type: 'file', name: path, path }]);
+    const next: ComposerAttachment[] = [...attachmentsRef.current, { id: nextAttachmentId(), type: 'file', name: path, path }];
+    attachmentsRef.current = next;
+    setAttachments(next);
   }
 
   /** A file this session already referenced comes first the next time `@` opens. */
@@ -501,7 +673,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   async function deliver(text: string, items: ComposerAttachment[]) {
     const before = turnEndIds();
     const users = userMessageIds(snapshotRef.current.timeline);
-    await onSend(text, attachmentPayload(items));
+    const formatted = formatPromptWithImageMap(text, items, {
+      labelPrefix: t('sessions.acpImagePrefix'),
+      mapHeader: t('sessions.acpImageMapHeader'),
+      labelPrefixes: ['图片', 'Image'],
+    });
+    await onSend(formatted, attachmentPayload(items));
     const images = items.flatMap((item) => (item.type === 'image' ? [{ name: item.name, mimeType: item.mimeType, dataBase64: item.dataBase64 }] : []));
     expectAcpImages(sessionId, users, images);
     bindAcpImages(sessionId, snapshotRef.current.timeline);
@@ -531,7 +708,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       await deliver(text, items);
       accepted = true;
       const ids = new Set(items.map((item) => item.id));
-      setAttachments((current) => current.filter((item) => !ids.has(item.id)));
+      const remaining = attachmentsRef.current.filter((item) => !ids.has(item.id));
+      attachmentsRef.current = remaining;
+      setAttachments(remaining);
+      setBrokenImages({});
+      resetImageSeqIfEmpty(remaining);
       setNotices([]);
       if (fromDraft) setDraft((current) => (current === sentDraft ? '' : current));
     } catch (value) {
@@ -554,6 +735,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     enqueueAcpPrompt(sessionId, { text, attachments: items }, immediate);
     attachmentsRef.current = [];
     setAttachments([]);
+    setBrokenImages({});
+    resetImageSeqIfEmpty([]);
     setNotices([]);
     setError('');
     setBlocked(null);
@@ -588,6 +771,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       const next = [...attachmentsRef.current, ...entry.attachments];
       attachmentsRef.current = next;
       setAttachments(next);
+      imageSeqRef.current = Math.max(imageSeqRef.current, nextImageIndex(next, 0) - 1);
     }
     setDismissed(null);
     setError('');
@@ -885,20 +1069,43 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     {live && <AcpQueue sessionId={sessionId} onEdit={editQueued} onSendNow={sendQueuedNow} onResume={() => resumeAcpQueue(sessionId)} />}
     <div className={styles.composerCard} data-acp-composer-card="">
       {(attachments.length > 0 || reading.length > 0) && <ul className={styles.tray} aria-label={t('sessions.acpAttachments')} aria-busy={reading.length > 0 || undefined}>
-        {attachments.map((item) => <li key={item.id} className={styles.trayItem} data-attachment={item.type}>
+        {attachments.map((item) => <li key={item.id} className={styles.trayItem} data-attachment={item.type} data-image-index={item.type === 'image' ? item.index : undefined}>
           {item.type === 'image'
-            ? <button
-              type="button"
-              className={styles.trayPreviewButton}
-              aria-label={t('sessions.acpImageOpen', { name: item.name })}
-              title={t('sessions.acpImageOpen', { name: item.name })}
-              onClick={() => setPreviewImage({ url: `data:${item.mimeType};base64,${item.dataBase64}`, name: item.name })}
-            >
-              <img className={styles.trayPreview} src={`data:${item.mimeType};base64,${item.dataBase64}`} alt={t('sessions.acpAttachmentImage', { name: item.name })} />
-            </button>
+            ? brokenImages[item.id]
+              ? <span className={styles.trayBroken} data-acp-image-broken="" title={t('sessions.acpImageBroken')} aria-label={t('sessions.acpImageBroken')}>
+                  <Icon name="alert" size={14} />
+                  {item.index != null && <span className={styles.trayIndexBadge} aria-hidden="true">#{item.index}</span>}
+                </span>
+              : <button
+                type="button"
+                className={styles.trayPreviewButton}
+                aria-label={t('sessions.acpImageOpen', { name: item.name })}
+                title={t('sessions.acpImageOpen', { name: item.name })}
+                onClick={() => setPreviewImage({ url: `data:${item.mimeType};base64,${item.dataBase64}`, name: item.name })}
+              >
+                <img
+                  className={styles.trayPreview}
+                  src={`data:${item.mimeType};base64,${item.dataBase64}`}
+                  alt={t('sessions.acpAttachmentImage', { name: item.name })}
+                  onError={() => setBrokenImages((current) => ({ ...current, [item.id]: true }))}
+                />
+                {item.index != null && <span className={styles.trayIndexBadge} aria-hidden="true">#{item.index}</span>}
+              </button>
             : <Icon name="file" size={12} />}
           <span className={styles.trayName} title={item.type === 'file' ? item.path : [item.name, formatImageSize(item.size)].filter(Boolean).join(' · ')}>{item.name}</span>
-          <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => setAttachments((current) => current.filter((entry) => entry.id !== item.id))}>
+          {item.type === 'image' && item.index != null && <button
+            type="button"
+            className={styles.trayInsertRef}
+            data-acp-insert-ref={item.index}
+            aria-label={t('sessions.acpImageRefInsert', { index: item.index })}
+            title={t('sessions.acpImageRefInsert', { index: item.index })}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => insertImageRefs([item.index!])}
+          >
+            <Icon name="quote" size={10} />
+            <span>{t('sessions.acpImageRefInsertShort')}</span>
+          </button>}
+          <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => removeAttachment(item)}>
             <Icon name="close" size={10} />
           </button>
         </li>)}
@@ -955,8 +1162,15 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         }}
         onPaste={(event) => {
           const data = event.clipboardData;
-          if (!data || data.getData('text/plain')) return;
-          const files = Array.from(data.files ?? []);
+          if (!data) return;
+          const files = extractClipboardFiles(data);
+          const imageFiles = files.filter((file) => file.type.startsWith('image/'));
+          if (imageFiles.length > 0) {
+            event.preventDefault();
+            void addFiles(imageFiles);
+            return;
+          }
+          if (data.getData('text/plain')) return;
           if (!files.length) return;
           event.preventDefault();
           void addFiles(files);
@@ -964,99 +1178,109 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         onKeyDown={onKeyDown}
       />
       <div className={styles.actions} data-acp-actions="">
-        <div className={styles.tools}>
-          <PromptPicker
-            ref={promptPickerRef}
-            compact
-            active={active && !hidden}
-            context={promptContext}
-            sourceKey={snapshot.id}
-            workspaces={workspaces}
-            disabled={!live}
-            triggerClassName={styles.toolButton}
-            triggerLabelClassName={styles.toolLabel}
-            onPick={(prompt) => insertPromptBody(prompt.body)}
-          />
-          {commands.length > 0 && <button
-            type="button"
-            className={styles.toolButton}
-            data-acp-attach-command=""
-            disabled={!live}
-            aria-label={t('sessions.acpAttachCommand')}
-            title={t('sessions.acpAttachCommandHint')}
-            onClick={() => triggerPrefix('/')}
-          >
-            <Icon name="command" size={13} />
-            <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
-          </button>}
-          {localFiles && <button
-            type="button"
-            className={styles.toolButton}
-            data-acp-attach-file=""
-            disabled={!live}
-            aria-label={t('sessions.acpAttachFile')}
-            title={t('sessions.acpAttachFileHint')}
-            onClick={() => triggerPrefix('@')}
-          >
-            <Icon name="file" size={13} />
-            <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachFile')}</span>
-          </button>}
-          {imageAllowed && <>
-            <input
-              ref={imageInputRef}
-              type="file"
-              accept={ACP_IMAGE_TYPES.join(',')}
-              multiple
-              hidden
-              onChange={(event) => {
-                const files = Array.from(event.currentTarget.files ?? []);
-                event.currentTarget.value = '';
-                if (files.length) void addFiles(files);
-                inputRef.current?.focus();
-              }}
+        <div className={styles.actionsRow}>
+          <div className={styles.tools}>
+            <PromptPicker
+              ref={promptPickerRef}
+              compact
+              active={active && !hidden}
+              context={promptContext}
+              sourceKey={snapshot.id}
+              workspaces={workspaces}
+              disabled={!live}
+              triggerClassName={styles.toolButton}
+              triggerLabelClassName={styles.toolLabel}
+              onPick={(prompt) => insertPromptBody(prompt.body)}
             />
-            <button
+            {commands.length > 0 && <button
               type="button"
               className={styles.toolButton}
-              data-acp-attach-image=""
+              data-acp-attach-command=""
               disabled={!live}
-              aria-label={t('sessions.acpAttachImage')}
-              title={t('sessions.acpAttachImageHint')}
-              onClick={() => imageInputRef.current?.click()}
+              aria-label={t('sessions.acpAttachCommand')}
+              title={t('sessions.acpAttachCommandHint')}
+              onClick={() => triggerPrefix('/')}
             >
-              <Icon name="upload" size={13} />
-              <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachImage')}</span>
-            </button>
-          </>}
-          <AcpSettings config={snapshot.config} compact={compact} disabled={!live || snapshot.state === 'starting'} onSetMode={onSetMode} onSetConfig={onSetConfig} />
+              <Icon name="command" size={13} />
+              <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
+            </button>}
+            {localFiles && <button
+              type="button"
+              className={styles.toolButton}
+              data-acp-attach-file=""
+              disabled={!live}
+              aria-label={t('sessions.acpAttachFile')}
+              title={t('sessions.acpAttachFileHint')}
+              onClick={() => triggerPrefix('@')}
+            >
+              <Icon name="file" size={13} />
+              <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachFile')}</span>
+            </button>}
+            {imageAllowed && <>
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept={ACP_IMAGE_TYPES.join(',')}
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = '';
+                  if (files.length) void addFiles(files);
+                  inputRef.current?.focus();
+                }}
+              />
+              <button
+                type="button"
+                className={styles.toolButton}
+                data-acp-attach-image=""
+                disabled={!live}
+                aria-label={t('sessions.acpAttachImage')}
+                title={t('sessions.acpAttachImageHint')}
+                onClick={() => imageInputRef.current?.click()}
+              >
+                <Icon name="upload" size={13} />
+                <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachImage')}</span>
+              </button>
+            </>}
+            <AcpSettings
+              config={snapshot.config}
+              compact={compact}
+              containerWidth={composerWidth}
+              disabled={!live || snapshot.state === 'starting'}
+              onSetMode={onSetMode}
+              onSetConfig={onSetConfig}
+              onError={setSettingError}
+            />
+          </div>
+          <div className={styles.actionsRight}>
+            <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} />
+            <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
+            {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
+            {/* Said once, beside the button, while there is something to send or queue. */}
+            {!compact && live && hasDraft && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">
+              <kbd>Enter</kbd> {t('sessions.acpKeySend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}
+            </span>}
+            {!compact && live && hasDraft && canSend && phase.action === 'stop' && <span className={styles.keyHint} data-acp-key-hint="queue" aria-hidden="true">
+              <kbd>Enter</kbd> {t('sessions.acpKeyQueue')} · <kbd>{modLabel}</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeySendNow')}
+            </span>}
+            {/* The main control reads the one phase every surface words the same way (R21):
+                Send when the session takes a prompt, Stop (or Queue, with Stop beside it)
+                while it runs. Stop and Send are the same size and the same target, so
+                neither has to be recognized by a small icon (R20). */}
+            <span className={styles.primary} data-acp-primary="" data-phase={phase.phase}>
+              {phase.action === 'stop'
+                ? hasDraft && canSend
+                  ? <>
+                      <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</button>
+                      <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
+                    </>
+                  : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
+                : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} title={sendHint} onClick={() => submit()}><Icon name="arrowUp" size={13} />{sending ? t('sessions.acpSending') : t('sessions.acpSend')}</button>}
+            </span>
+          </div>
         </div>
-        <div className={styles.actionsRight}>
-          {live && <AcpOutputRate snapshot={snapshot} />}
-          <AcpUsageMeter usage={snapshot.info.usage} compact={compact} />
-          <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
-          {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
-          {/* Said once, beside the button, while there is something to send or queue. */}
-          {!compact && live && hasDraft && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">
-            <kbd>Enter</kbd> {t('sessions.acpKeySend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}
-          </span>}
-          {!compact && live && hasDraft && canSend && phase.action === 'stop' && <span className={styles.keyHint} data-acp-key-hint="queue" aria-hidden="true">
-            <kbd>Enter</kbd> {t('sessions.acpKeyQueue')} · <kbd>{modLabel}</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeySendNow')}
-          </span>}
-          {/* The main control reads the one phase every surface words the same way (R21):
-              Send when the session takes a prompt, Stop (or Queue, with Stop beside it)
-              while it runs. Stop and Send are the same size and the same target, so
-              neither has to be recognized by a small icon (R20). */}
-          <span className={styles.primary} data-acp-primary="" data-phase={phase.phase}>
-            {phase.action === 'stop'
-              ? hasDraft && canSend
-                ? <>
-                    <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</button>
-                    <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
-                  </>
-                : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
-              : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} title={sendHint} onClick={() => submit()}><Icon name="arrowUp" size={13} />{sending ? t('sessions.acpSending') : t('sessions.acpSend')}</button>}
-          </span>
-        </div>
+        {settingError && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{settingError}</p>}
       </div>
     </div>
     {previewImage && createPortal(<AcpImagePreview image={previewImage} name={previewImage.name} onClose={() => setPreviewImage(null)} />, document.body)}

@@ -1,17 +1,26 @@
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import type { AcpSessionSnapshot } from '../../../types/acp';
+import { pendingApprovalItems } from './acpView';
 import styles from './acp.module.css';
 
 /**
- * "N items wait for you", above the composer. Each click brings the next waiting
- * card or form into view (cycling), so a card far up the timeline is never missed.
+ * "N items wait for you", above the composer for non-docked approvals (normal
+ * permissions and out-of-directory access cards; AskUser questions dock in
+ * AcpAskUserDock so they are never double-counted, R7). Each click brings the
+ * next waiting card into view (cycling), so a card far up the timeline is never missed.
  */
-export function AcpPendingBar({ count, onLocate }: { count: number; onLocate: () => void }) {
+export function AcpPendingBar({ count, snapshot, onLocate }: {
+  count?: number;
+  snapshot?: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>;
+  onLocate: () => void;
+}) {
   const { t } = useTranslation();
-  if (count <= 0) return null;
-  return <div className={styles.pendingBar} data-acp-pending="">
+  const effectiveCount = count ?? (snapshot ? pendingApprovalItems(snapshot).length : 0);
+  if (effectiveCount <= 0) return null;
+  return <div className={styles.pendingBar} data-acp-pending="" data-pending-count={effectiveCount}>
     <Icon name="bell" size={13} />
-    <span className={styles.pendingText}>{t('sessions.acpPendingCount', { count })}</span>
+    <span className={styles.pendingText}>{t('sessions.acpPendingCount', { count: effectiveCount })}</span>
     <button type="button" className={styles.pendingLocate} onClick={onLocate}>{t('sessions.acpPendingLocate')}</button>
   </div>;
 }
