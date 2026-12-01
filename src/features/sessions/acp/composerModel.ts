@@ -641,8 +641,8 @@ export type NormalizedFieldCopy = {
 };
 
 const BACKGROUND_PROGRESS_PATTERNS: readonly RegExp[] = [
-  /(?:^|\n|\s+)(?:The\s+agent|\S+)\s+keeps\s+working\s+while\s+you\s+answer\.?(?:\s*Your\s+answer\s+continues\s+the\s+conversation\.?)?/gi,
-  /(?:^|\n|\s+)Your\s+answer\s+continues\s+the\s+conversation\.?/gi,
+  /(?:^|\n|(?<=[.!?。！？])\s+)(?:The\s+agent|[A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+){0,2})\s+keeps\s+working\s+while\s+you\s+answer\.?(?:\s*Your\s+answer\s+continues\s+the\s+conversation\.?)?/gi,
+  /(?:^|\n|(?<=[.!?。！？])\s+)Your\s+answer\s+continues\s+the\s+conversation\.?/gi,
 ];
 
 const NOTE_LABEL_PATTERNS: readonly RegExp[] = [

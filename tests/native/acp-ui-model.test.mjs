@@ -1675,6 +1675,13 @@ test('composerModel preserves choice descriptions and localizes/deduplicates ups
   }, 'I checked the files.\nPick one option');
   assert.equal(nonRedundant.redundantMessage, true);
   assert.equal(nonRedundant.continuesInBackground, false);
+
+  // Multi-word agent titles in background-progress boilerplate are stripped cleanly without stranding leading words.
+  const multiWord = normalizeElicitationCopy(
+    'Pick a database? Claude Code keeps working while you answer. Your answer continues the conversation.',
+  );
+  assert.equal(multiWord.continuesInBackground, true);
+  assert.equal(multiWord.message, 'Pick a database?');
 });
 
 test('composerModel tiers ACP settings by capability priority and prefixes generic select values', () => {

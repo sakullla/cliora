@@ -489,6 +489,71 @@ test('acpStore migrates cached user images when ACP v2 snapshot rekeys turn-N-us
   store.dispose();
 });
 
+test('trimmed earlier turn cached image never hijacks a later turn confirmedMessageId or mismatched turnId', () => {
+  const sessionId = 'img-rekey-trimmed';
+  const store = createAcpStore({ schedule: (flush) => { flush(); return () => {}; } });
+  const turn1User = {
+    kind: 'message',
+    id: 'turn-1-user',
+    role: 'user',
+    text: '第一轮图 [图片 1]',
+    truncated: false,
+    turnId: 'turn-1',
+    subagent: null,
+    attachments: [{ type: 'image', name: 'image/png', delivery: null }],
+  };
+  const turn2User = {
+    kind: 'message',
+    id: 'turn-2-user',
+    role: 'user',
+    text: '第二轮图 [图片 1]',
+    truncated: false,
+    turnId: 'turn-2',
+    subagent: null,
+    attachments: [{ type: 'image', name: 'image/png', delivery: null }],
+  };
+
+  // Turn 1 binds its cached image, then gets trimmed from the timeline.
+  store.register(makeStoreSnapshot(sessionId, 1, [turn1User]));
+  expectAcpImages(sessionId, new Set(), [{ name: 'old-turn.png', mimeType: 'image/png', dataBase64: TINY_PNG }]);
+  bindAcpImages(sessionId, store.get(sessionId).snapshot.timeline);
+  const oldUrl = readAcpImages(sessionId, 'turn-1-user')[0]?.url;
+  assert.ok(oldUrl);
+
+  // Snapshot seq 2: Turn 1 was trimmed; Turn 2 provisional user message arrives and binds its own image.
+  store.register(makeStoreSnapshot(sessionId, 2, [turn2User]));
+  expectAcpImages(sessionId, new Set(), [{ name: 'new-turn.png', mimeType: 'image/png', dataBase64: TINY_PNG }]);
+  bindAcpImages(sessionId, store.get(sessionId).snapshot.timeline);
+  const newUrl = readAcpImages(sessionId, 'turn-2-user')[0]?.url;
+  assert.ok(newUrl);
+  assert.notEqual(newUrl, oldUrl);
+
+  // Snapshot seq 3: Turn 2 is rekeyed to msg-srv-2 with confirmedMessageId.
+  // Stale turn-1-user (absent from previousTimeline) MUST NOT hijack msg-srv-2!
+  const turn2Confirmed = { ...turn2User, id: 'msg-srv-2' };
+  store.push({
+    sessionId,
+    seq: 3,
+    kind: 'snapshot',
+    snapshot: makeStoreSnapshot(sessionId, 3, [turn2Confirmed], {
+      foreground: { state: 'running', stopReason: null, insertion: { state: 'confirmed', messageId: 'msg-srv-2', idempotencyKey: null } },
+    }),
+  });
+  store.flush();
+  assert.equal(readAcpImages(sessionId, 'msg-srv-2')[0]?.url, newUrl);
+  assert.equal(readAcpImages(sessionId, 'msg-srv-2')[0]?.name, 'new-turn.png');
+  assert.equal(readAcpImages(sessionId, 'turn-2-user').length, 0);
+
+  // Mismatched non-empty turnId must never match even with identical text and image attachments.
+  const turn3Other = { ...turn2Confirmed, id: 'msg-srv-3', turnId: 'turn-3' };
+  assert.equal(migrateAcpImagesOnTimelineChange(sessionId, [turn2Confirmed], [turn3Other], 'msg-srv-3'), false);
+  assert.equal(readAcpImages(sessionId, 'msg-srv-3').length, 0);
+  assert.equal(readAcpImages(sessionId, 'msg-srv-2')[0]?.url, newUrl);
+
+  store.retire(sessionId);
+  store.dispose();
+});
+
 test('new R4-R6 i18n plural keys resolve cleanly in English and Chinese', async () => {
   const i18n = i18next.createInstance();
   await i18n.init({ lng: 'en', fallbackLng: 'zh', resources: translationResources, interpolation: { escapeValue: false } });

@@ -149,6 +149,13 @@ function hasImageAttachment(message: UserMessage): boolean {
   return !!message.attachments?.some((attachment) => attachment.type === 'image');
 }
 
+/** Rejects candidates whose non-empty `turnId` belongs to a different turn than `prev`. */
+function turnCompatible(prev: UserMessage | undefined, next: UserMessage): boolean {
+  if (!prev) return true;
+  if (prev.turnId && next.turnId && prev.turnId !== next.turnId) return false;
+  return true;
+}
+
 /**
  * Detects user messages rekeyed between two snapshots of the same session (ACP v2
  * `finish_insertion` renaming `turn-N-user` -> `messageId`) and migrates their cached
@@ -166,25 +173,31 @@ export function migrateAcpImagesOnTimelineChange(
   const nextUsers = mainUserMessages(nextTimeline);
   if (!nextUsers.length) return false;
   const nextIds = new Set(nextUsers.map((item) => item.id));
+  const hasPrevious = previousTimeline !== undefined;
   const prevUsers = mainUserMessages(previousTimeline);
   const prevIds = new Set(prevUsers.map((item) => item.id));
   const prevById = new Map<string, { item: UserMessage; index: number }>();
   prevUsers.forEach((item, index) => prevById.set(item.id, { item, index }));
+  const missingIds = [...messages.keys()].filter((id) => !nextIds.has(id));
 
   let migrated = false;
-  for (const oldId of [...messages.keys()]) {
-    if (nextIds.has(oldId)) continue;
+  for (const oldId of missingIds) {
     const prevEntry = prevById.get(oldId);
-    const candidates = nextUsers.filter((item) => !messages.has(item.id) && !prevIds.has(item.id));
+    // When previousTimeline is known, skip cached keys that were already absent from it
+    // (e.g. trimmed earlier turns) so stale entries can never hijack a later turn's id.
+    if (hasPrevious && !prevEntry) continue;
+
+    const candidates = nextUsers.filter((item) => !messages.has(item.id) && !prevIds.has(item.id) && turnCompatible(prevEntry?.item, item));
     if (!candidates.length) continue;
 
     let match: UserMessage | undefined;
     if (confirmedMessageId) {
       match = candidates.find((item) => item.id === confirmedMessageId && (
-        !prevEntry
-        || (prevEntry.item.turnId && item.turnId === prevEntry.item.turnId)
-        || hasImageAttachment(item)
-        || item.text === prevEntry.item.text
+        prevEntry
+          ? ((prevEntry.item.turnId && item.turnId === prevEntry.item.turnId)
+            || hasImageAttachment(item)
+            || item.text === prevEntry.item.text)
+          : missingIds.length === 1
       ));
     }
     if (!match && prevEntry?.item.turnId) {
@@ -193,7 +206,7 @@ export function migrateAcpImagesOnTimelineChange(
     }
     if (!match && prevEntry && prevUsers.length === nextUsers.length) {
       const atSamePos = nextUsers[prevEntry.index];
-      if (atSamePos && !messages.has(atSamePos.id) && !prevIds.has(atSamePos.id)
+      if (atSamePos && !messages.has(atSamePos.id) && !prevIds.has(atSamePos.id) && turnCompatible(prevEntry.item, atSamePos)
         && (atSamePos.text === prevEntry.item.text || (hasImageAttachment(prevEntry.item) && hasImageAttachment(atSamePos)))) {
         match = atSamePos;
       }
