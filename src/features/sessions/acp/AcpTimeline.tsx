@@ -1109,7 +1109,11 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const node = logRef.current;
     if (!node) return;
     stopPin();
+    upIntentRef.current = -Infinity;
     pinningRef.current = true;
+    followRef.current = true;
+    setFollowing(true);
+    setAnchor(null);
     const lastIndex = segmentsRef.current.length - 1;
     if (lastIndex >= 0) {
       const offset = virtualRef.current.getOffsetForIndex(lastIndex, 'end');
@@ -1131,8 +1135,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       }
       scrollToBottomNow(target);
       const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
-      const arrived = distance <= 1;
-      stable = arrived && target.scrollHeight === lastHeight ? stable + 1 : 0;
+      const arrived = distance <= 2;
+      stable = arrived && Math.abs(target.scrollHeight - lastHeight) <= 1 ? stable + 1 : 0;
       lastHeight = target.scrollHeight;
       frames += 1;
       if (stable >= 2 || frames > PIN_FRAMES) {
