@@ -1028,7 +1028,9 @@ impl Timeline {
     /// Replace a message's whole text (a session message's content is a
     /// replacement, not an increment). `null` content clears it. A
     /// session-to-session message keeps the sender and recipient the protocol
-    /// named, which are what tie it to the other session — never a shared id.
+    /// named independently, which are what tie it to the other session — never
+    /// a shared id.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_message(
         &mut self,
         role: &'static str,
@@ -1036,14 +1038,15 @@ impl Timeline {
         subagent: Option<&str>,
         turn_id: &str,
         text: Option<&str>,
-        relayed: Option<(&str, &str)>,
+        sender: Option<&str>,
+        recipient: Option<&str>,
     ) -> AcpTimelineItem {
         let id = self.message_target(&scoped(subagent, message_id), role);
         let (text, truncated) = cap(text.unwrap_or_default(), MAX_MESSAGE_CHARS);
-        let clipped = |value: Option<&str>| value.map(|value| cap(value, 200).0);
-        let (sender, recipient) = match relayed {
-            Some((sender, recipient)) => (Some(sender), Some(recipient)),
-            None => (None, None),
+        let clipped = |value: Option<&str>| {
+            value
+                .filter(|value| !value.is_empty())
+                .map(|value| cap(value, 200).0)
         };
         let item = match self.get(&id) {
             Some(AcpTimelineItem::Message(existing)) => AcpTimelineItem::Message(AcpMessage {
@@ -1083,6 +1086,71 @@ impl Timeline {
             _ => return from.to_owned(),
         }
         to.to_owned()
+    }
+
+    /// Rename a local root user message `from` to the confirmed protocol id `to`.
+    /// When an echoed root user message already exists under `to`, merge them
+    /// in place into one user message (preserving local attachments and text)
+    /// instead of leaving two user bubbles. Never merges across non-user items
+    /// or child sessions. Returns `(final_id, changed)`.
+    pub fn rekey_user_message(&mut self, from: &str, to: &str) -> (String, bool) {
+        if from == to {
+            return (from.to_owned(), false);
+        }
+        let Some(to_index) = self.position(to) else {
+            let renamed = self.rekey(from, to);
+            let changed = renamed != from;
+            return (renamed, changed);
+        };
+        let Some(echo) = (match &self.items[to_index] {
+            AcpTimelineItem::Message(message) if message.role == "user" && message.subagent.is_none() => {
+                Some(message.clone())
+            }
+            _ => None,
+        }) else {
+            return (from.to_owned(), false);
+        };
+        let Some(mut from_index) = self.position(from) else {
+            return (to.to_owned(), false);
+        };
+        let Some(local) = (match &self.items[from_index] {
+            AcpTimelineItem::Message(message) if message.role == "user" && message.subagent.is_none() => {
+                Some(message.clone())
+            }
+            _ => None,
+        }) else {
+            return (from.to_owned(), false);
+        };
+        let (text, truncated) = if !local.text.is_empty() {
+            (local.text, local.truncated)
+        } else {
+            (echo.text, echo.truncated)
+        };
+        let attachments = if !local.attachments.is_empty() {
+            local.attachments
+        } else {
+            echo.attachments
+        };
+        let merged = AcpTimelineItem::Message(AcpMessage {
+            id: to.to_owned(),
+            role: "user",
+            text,
+            truncated,
+            turn_id: local.turn_id,
+            subagent: None,
+            attachments,
+            sender: local.sender.or(echo.sender),
+            recipient: local.recipient.or(echo.recipient),
+        });
+        let removed = self.items.remove(to_index);
+        self.weight = self.weight.saturating_sub(removed.weight());
+        if to_index < from_index {
+            from_index -= 1;
+        }
+        let old_weight = self.items[from_index].weight();
+        self.weight = self.weight.saturating_sub(old_weight) + merged.weight();
+        self.items[from_index] = merged;
+        (to.to_owned(), true)
     }
 
     /// Create or merge one tool call. A call first seen through an update (or
@@ -1403,7 +1471,42 @@ impl Timeline {
             Patch::Clear => entry.usage = None,
             Patch::Value(value) => entry.usage = super::capabilities::parse_usage(value),
         }
-        entry.summary = self.subagent_summary(session_id);
+        entry.summary = self.subagent_summary_for(session_id, entry.state.as_deref());
+        self.upsert(AcpTimelineItem::Subagent(entry.clone()));
+        entry
+    }
+
+    /// Refresh an existing child session's live summary from its latest active
+    /// tool call or agent reply. Returns the updated item only when its summary
+    /// actually changed, so callers can emit targeted delta updates.
+    pub fn refresh_subagent_summary(&mut self, session_id: &str) -> Option<AcpSubagent> {
+        let id = subagent_item_id(session_id);
+        let existing = match self.get(&id) {
+            Some(AcpTimelineItem::Subagent(entry)) => entry.clone(),
+            _ => return None,
+        };
+        let summary = self.subagent_summary_for(session_id, existing.state.as_deref());
+        if summary == existing.summary {
+            return None;
+        }
+        let mut updated = existing;
+        updated.summary = summary;
+        self.upsert(AcpTimelineItem::Subagent(updated.clone()));
+        Some(updated)
+    }
+
+    /// Synchronize a child session's `AcpSubagent.plan` from all timeline plans
+    /// currently belonging to that child session (e.g. after v2 `plan_update`
+    /// or `plan_removed`).
+    pub fn sync_subagent_plan(&mut self, session_id: &str, owner: Option<&str>, turn_id: &str) -> AcpSubagent {
+        let entries: Vec<AcpPlanEntry> = self
+            .plans()
+            .into_iter()
+            .filter(|plan| plan.subagent.as_deref() == Some(session_id))
+            .flat_map(|plan| plan.entries)
+            .collect();
+        let mut entry = self.patch_subagent(session_id, owner, turn_id, &json!({}));
+        entry.plan = entries;
         self.upsert(AcpTimelineItem::Subagent(entry.clone()));
         entry
     }
@@ -1431,29 +1534,78 @@ impl Timeline {
         Some(call)
     }
 
-    /// The tail of the latest reply a child produced.
-    pub fn subagent_summary(&self, session_id: &str) -> String {
-        self.items
-            .iter()
-            .rev()
-            .find_map(|item| match item {
+    fn clip_summary(text: &str) -> String {
+        let trimmed = text.trim();
+        let count = chars(trimmed);
+        if count <= MAX_SUMMARY_CHARS {
+            trimmed.to_owned()
+        } else {
+            let tail: String = trimmed.chars().skip(count - MAX_SUMMARY_CHARS).collect();
+            format!("…{tail}")
+        }
+    }
+
+    fn subagent_summary_for(&self, session_id: &str, state: Option<&str>) -> String {
+        let active = matches!(state, None | Some("running") | Some("requires_action"));
+        let latest_reply = || {
+            self.items.iter().rev().find_map(|item| match item {
                 AcpTimelineItem::Message(message)
-                    if message.role == "agent" && message.subagent.as_deref() == Some(session_id) =>
+                    if message.role == "agent"
+                        && message.subagent.as_deref() == Some(session_id)
+                        && !message.text.trim().is_empty() =>
                 {
                     Some(message.text.as_str())
                 }
                 _ => None,
             })
-            .map(|text| {
-                let count = chars(text);
-                if count <= MAX_SUMMARY_CHARS {
-                    text.to_owned()
-                } else {
-                    let tail: String = text.chars().skip(count - MAX_SUMMARY_CHARS).collect();
-                    format!("…{tail}")
+        };
+        let latest_tool = || {
+            self.items.iter().rev().find_map(|item| match item {
+                AcpTimelineItem::Tool(call)
+                    if call.subagent.as_deref() == Some(session_id) && !call.title.trim().is_empty() =>
+                {
+                    Some(call.title.as_str())
                 }
+                _ => None,
             })
-            .unwrap_or_default()
+        };
+        let chosen = if active {
+            self.items
+                .iter()
+                .rev()
+                .find_map(|item| match item {
+                    AcpTimelineItem::Tool(call)
+                        if call.subagent.as_deref() == Some(session_id)
+                            && matches!(call.status, "in_progress" | "pending")
+                            && !call.title.trim().is_empty() =>
+                    {
+                        Some(call.title.as_str())
+                    }
+                    AcpTimelineItem::Message(message)
+                        if message.role == "agent"
+                            && message.subagent.as_deref() == Some(session_id)
+                            && !message.text.trim().is_empty() =>
+                    {
+                        Some(message.text.as_str())
+                    }
+                    _ => None,
+                })
+                .or_else(latest_tool)
+        } else {
+            latest_reply().or_else(latest_tool)
+        };
+        chosen.map(Self::clip_summary).unwrap_or_default()
+    }
+
+    /// The live summary of a child session: while active, the latest active
+    /// tool title or agent reply tail; once settled, the latest reply tail
+    /// (falling back to the latest tool title when there was no reply).
+    pub fn subagent_summary(&self, session_id: &str) -> String {
+        let state = match self.get(&subagent_item_id(session_id)) {
+            Some(AcpTimelineItem::Subagent(entry)) => entry.state.as_deref(),
+            _ => None,
+        };
+        self.subagent_summary_for(session_id, state)
     }
 
     /// Once the timeline is over its budget, drop the oldest items of finished
@@ -1511,5 +1663,109 @@ impl Timeline {
         self.weight += notice.weight();
         self.items.insert(0, notice);
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn subagent_summary_tracks_active_tool_and_reply_and_settles_to_reply() {
+        let mut timeline = Timeline::default();
+        timeline.patch_subagent("child-1", None, "t1", &json!({ "title": "排查", "state": "running" }));
+        assert!(timeline.refresh_subagent_summary("child-1").is_none());
+
+        timeline.upsert_tool(
+            Some("child-1"),
+            "t1",
+            &json!({ "toolCallId": "c1", "title": "读取日志", "kind": "read", "status": "in_progress" }),
+            "工具调用",
+        );
+        let updated = timeline.refresh_subagent_summary("child-1").expect("运行中工具刷新摘要");
+        assert_eq!(updated.summary, "读取日志");
+
+        timeline.append_chunk("agent", Some("m1"), Some("child-1"), "t1", "已找到 2 处告警");
+        let updated = timeline.refresh_subagent_summary("child-1").expect("子会话输出刷新摘要");
+        assert_eq!(updated.summary, "已找到 2 处告警");
+
+        timeline.upsert_tool(
+            Some("child-1"),
+            "t1",
+            &json!({ "toolCallId": "c2", "title": "运行回归测试", "kind": "execute", "status": "in_progress" }),
+            "工具调用",
+        );
+        let updated = timeline.refresh_subagent_summary("child-1").expect("新进行中工具刷新摘要");
+        assert_eq!(updated.summary, "运行回归测试");
+
+        // When settled to idle, summary prefers the latest agent reply over an unclosed tool.
+        let settled = timeline.patch_subagent("child-1", None, "t1", &json!({ "state": "idle", "stopReason": "end_turn" }));
+        assert_eq!(settled.summary, "已找到 2 处告警");
+    }
+
+    #[test]
+    fn set_message_keeps_sender_and_recipient_independently() {
+        let mut timeline = Timeline::default();
+        let sender_only = timeline.set_message("session", "s1", None, "t1", Some("发给子代理"), Some("root-1"), None);
+        let AcpTimelineItem::Message(sender_only) = sender_only else { panic!("expected message") };
+        assert_eq!(sender_only.sender.as_deref(), Some("root-1"));
+        assert_eq!(sender_only.recipient, None);
+
+        let recipient_only = timeline.set_message("session", "s2", None, "t1", Some("仅接收方"), None, Some("child-1"));
+        let AcpTimelineItem::Message(recipient_only) = recipient_only else { panic!("expected message") };
+        assert_eq!(recipient_only.sender, None);
+        assert_eq!(recipient_only.recipient.as_deref(), Some("child-1"));
+
+        // Later update adding recipient preserves the earlier sender.
+        let merged = timeline.set_message("session", "s1", None, "t1", Some("更新正文"), None, Some("child-2"));
+        let AcpTimelineItem::Message(merged) = merged else { panic!("expected message") };
+        assert_eq!(merged.sender.as_deref(), Some("root-1"));
+        assert_eq!(merged.recipient.as_deref(), Some("child-2"));
+    }
+
+    #[test]
+    fn rekey_user_message_merges_existing_echo_and_preserves_attachments_and_weight() {
+        let mut timeline = Timeline::default();
+        timeline.upsert(AcpTimelineItem::Message(AcpMessage {
+            id: "turn-1-user".into(),
+            role: "user",
+            text: "请看图".into(),
+            truncated: false,
+            turn_id: "turn-1".into(),
+            subagent: None,
+            attachments: vec![AcpAttachmentLabel { kind: "image", name: "image/png".into(), delivery: None }],
+            sender: None,
+            recipient: None,
+        }));
+        timeline.append_chunk("user", Some("u-1"), None, "turn-1", "请看图（回显）");
+        assert_eq!(timeline.items().len(), 2);
+
+        let (final_id, changed) = timeline.rekey_user_message("turn-1-user", "u-1");
+        assert_eq!(final_id, "u-1");
+        assert!(changed);
+        assert_eq!(timeline.items().len(), 1);
+        let AcpTimelineItem::Message(user) = &timeline.items()[0] else { panic!("expected user message") };
+        assert_eq!(user.id, "u-1");
+        assert_eq!(user.text, "请看图");
+        assert_eq!(user.attachments.len(), 1);
+        assert_eq!(timeline.weight(), timeline.items()[0].weight());
+
+        // Must never merge a user message into a non-user item sharing the target id.
+        timeline.append_chunk("agent", Some("a-1"), None, "turn-2", "回复");
+        timeline.upsert(AcpTimelineItem::Message(AcpMessage {
+            id: "turn-2-user".into(),
+            role: "user",
+            text: "第二问".into(),
+            truncated: false,
+            turn_id: "turn-2".into(),
+            subagent: None,
+            attachments: Vec::new(),
+            sender: None,
+            recipient: None,
+        }));
+        let (kept, changed) = timeline.rekey_user_message("turn-2-user", "a-1");
+        assert_eq!(kept, "turn-2-user");
+        assert!(!changed);
+        assert_eq!(timeline.items().len(), 3);
     }
 }

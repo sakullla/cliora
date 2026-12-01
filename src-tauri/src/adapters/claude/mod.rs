@@ -80,6 +80,9 @@ impl CliAdapter for Claude {
     fn memory(&self) -> Option<&dyn super::memory::MemoryAdapter> {
         Some(self)
     }
+    fn acp_user_question(&self, tool: &Value) -> bool {
+        is_ask_user_question(tool)
+    }
     fn id(&self) -> &'static str {
         "claude_code"
     }
@@ -917,6 +920,70 @@ fn merge_catalog_rows(native_rows: &[Value], ours: &[Value]) -> Vec<Value> {
     merged
 }
 
+fn is_ask_user_question_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.eq_ignore_ascii_case("AskUserQuestion")
+        || trimmed.eq_ignore_ascii_case("ask_user_question")
+}
+
+fn is_ask_user_question_title(title: &str) -> bool {
+    let trimmed = title.trim();
+    if is_ask_user_question_name(trimmed) {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    for prefix in ["askuserquestion", "ask_user_question"] {
+        if let Some(rest) = lower.strip_prefix(prefix) {
+            if rest.starts_with(':') || rest.starts_with(' ') || rest.starts_with('(') || rest.starts_with('：') {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn has_claude_questions_input(tool: &Value) -> bool {
+    let Some(questions) = tool.pointer("/rawInput/questions").and_then(Value::as_array) else {
+        return false;
+    };
+    !questions.is_empty()
+        && questions.iter().all(|item| {
+            item.get("question")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty())
+        })
+}
+
+fn is_ask_user_question(tool: &Value) -> bool {
+    let explicit_names = [
+        tool.pointer("/_meta/claudeCode/toolName"),
+        tool.pointer("/_meta/toolName"),
+        tool.get("toolName"),
+        tool.get("name"),
+    ];
+    let mut saw_explicit_name = false;
+    for candidate in explicit_names.into_iter().flatten().filter_map(Value::as_str) {
+        let trimmed = candidate.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_ask_user_question_name(trimmed) {
+            return true;
+        }
+        saw_explicit_name = true;
+    }
+    if saw_explicit_name {
+        return false;
+    }
+    let kind_allows = matches!(tool.get("kind").and_then(Value::as_str), None | Some("other"));
+    if let Some(title) = tool.get("title").and_then(Value::as_str) {
+        if is_ask_user_question_name(title) || (kind_allows && is_ask_user_question_title(title)) {
+            return true;
+        }
+    }
+    kind_allows && has_claude_questions_input(tool)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1077,5 +1144,99 @@ mod tests {
         assert!(present["modelPicker"]["options"][0].get("custom").is_none());
         assert_eq!(present["modelPicker"]["replaceBuiltInOptions"], false);
         assert!(present["modelPicker"].get("extra").is_none());
+    }
+
+    #[test]
+    fn acp_user_question_recognizes_ask_user_question_metadata_and_questions_input() {
+        assert!(Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_1",
+            "title": "请选择部署目标",
+            "kind": "other",
+            "_meta": { "claudeCode": { "toolName": "AskUserQuestion" } }
+        })));
+        assert!(Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_2",
+            "title": "请选择",
+            "_meta": { "toolName": "ask_user_question" }
+        })));
+        assert!(Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_3",
+            "toolName": "AskUserQuestion",
+            "title": "问题"
+        })));
+        assert!(Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_4",
+            "name": "AskUserQuestion"
+        })));
+        assert!(Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_5",
+            "title": "AskUserQuestion"
+        })));
+        assert!(Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_6",
+            "kind": "other",
+            "title": "AskUserQuestion: Choose target"
+        })));
+        assert!(Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_7",
+            "kind": "other",
+            "title": "需要你的确认",
+            "rawInput": {
+                "questions": [
+                    {
+                        "question": "使用哪套构建配置？",
+                        "header": "构建",
+                        "options": [
+                            { "label": "Debug", "description": "快速构建" },
+                            { "label": "Release", "description": "优化构建" }
+                        ],
+                        "multiSelect": false
+                    }
+                ]
+            }
+        })));
+    }
+
+    #[test]
+    fn acp_user_question_ignores_regular_tools() {
+        assert!(!Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_bash",
+            "kind": "execute",
+            "title": "Bash: grep AskUserQuestion src/",
+            "_meta": { "claudeCode": { "toolName": "Bash" } },
+            "rawInput": { "command": "grep AskUserQuestion src/" }
+        })));
+        assert!(!Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_read",
+            "kind": "read",
+            "title": "Read AskUserQuestion.ts",
+            "name": "Read"
+        })));
+        // Explicit non-question tool name must not match even if rawInput has a questions key.
+        assert!(!Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_write",
+            "kind": "edit",
+            "_meta": { "claudeCode": { "toolName": "Write" } },
+            "rawInput": { "questions": [{ "question": "not a question tool" }] }
+        })));
+        // Empty or malformed questions array must not match.
+        assert!(!Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_empty",
+            "kind": "other",
+            "title": "Custom tool",
+            "rawInput": { "questions": [] }
+        })));
+        assert!(!Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_bad",
+            "kind": "other",
+            "title": "Custom tool",
+            "rawInput": { "questions": [{ "question": "   " }] }
+        })));
+        assert!(!Claude.acp_user_question(&json!({
+            "toolCallId": "toolu_exec_q",
+            "kind": "execute",
+            "title": "Run script",
+            "rawInput": { "questions": [{ "question": "q?" }] }
+        })));
     }
 }

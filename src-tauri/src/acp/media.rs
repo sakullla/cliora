@@ -27,10 +27,10 @@ use serde::Serialize;
 
 /// Records one conversation keeps. Older ones are dropped first.
 pub const MAX_MEDIA_RECORDS: usize = 24;
-/// Bytes one record may hold.
-pub const MAX_MEDIA_BYTES: usize = 4 * 1024 * 1024;
+/// Bytes one record may hold (aligned with `prompt::MAX_IMAGE_BYTES`).
+pub const MAX_MEDIA_BYTES: usize = 5 * 1024 * 1024;
 /// Bytes all records of one conversation may hold together.
-pub const MAX_MEDIA_TOTAL_BYTES: usize = 12 * 1024 * 1024;
+pub const MAX_MEDIA_TOTAL_BYTES: usize = 24 * 1024 * 1024;
 
 /// Media types this host will hold. Anything else is recorded as a type it
 /// cannot show, never guessed from the bytes.
@@ -118,11 +118,16 @@ impl Media {
                 None => (None, Some("not-reported")),
                 Some(bytes) if bytes.is_empty() => (None, Some("empty")),
                 Some(bytes) if bytes.len() > MAX_MEDIA_BYTES => (None, Some("oversize")),
-                Some(bytes) if self.bytes + bytes.len() > MAX_MEDIA_TOTAL_BYTES => (None, Some("oversize")),
                 Some(bytes) => (Some(bytes), None),
             }
         };
         if let Some(bytes) = &held {
+            while self.bytes + bytes.len() > MAX_MEDIA_TOTAL_BYTES {
+                let Some(entry) = self.entries.pop_front() else {
+                    break;
+                };
+                self.bytes = self.bytes.saturating_sub(entry.bytes.as_ref().map(Vec::len).unwrap_or(0));
+            }
             self.bytes += bytes.len();
         }
         let state = AcpMediaRecord {
@@ -258,5 +263,47 @@ mod tests {
         media.clear();
         assert!(media.states().is_empty());
         assert_eq!(media.bytes, 0);
+    }
+
+    #[test]
+    fn accepts_images_up_to_five_mib_and_evicts_oldest_under_byte_pressure() {
+        let mut media = Media::default();
+        let four_point_five_mib = 4 * 1024 * 1024 + 512 * 1024;
+        let large = media.add("image", "image/png", "user", Some(vec![7u8; four_point_five_mib]), Some("m1"), None);
+        assert!(large.available, "4.5 MiB 图片在 5 MiB 上限内应当保留");
+        assert_eq!(large.reason, None);
+        assert!(media.blob(&large.id).is_some());
+
+        // Add five 5 MiB images (25 MiB total) to exceed the 24 MiB budget and
+        // verify oldest records are evicted by byte pressure while newest stay available.
+        let five_mib = MAX_MEDIA_BYTES;
+        let mut added = Vec::new();
+        for index in 0..5 {
+            let record = media.add(
+                "image",
+                "image/png",
+                "user",
+                Some(vec![index as u8; five_mib]),
+                Some(&format!("m-big-{index}")),
+                None,
+            );
+            assert!(record.available, "第 {index} 张 5 MiB 图片淘汰旧记录后应可用");
+            assert_eq!(record.reason, None);
+            added.push(record);
+        }
+        assert!(media.bytes <= MAX_MEDIA_TOTAL_BYTES, "总字节数不超过 24 MiB 上限");
+        assert!(media.blob(&large.id).is_none(), "最早的 4.5 MiB 记录已被淘汰");
+        assert!(media.blob(&added[0].id).is_none(), "最旧的 5 MiB 记录已被按字节压力淘汰");
+        for record in &added[1..] {
+            assert!(media.blob(&record.id).is_some(), "最新的 4 张 5 MiB 记录仍可读取");
+        }
+        // Oversize (> 5 MiB) is rejected without evicting valid entries.
+        let before_count = media.states().len();
+        let before_bytes = media.bytes;
+        let too_big = media.add("image", "image/png", "user", Some(vec![0u8; MAX_MEDIA_BYTES + 1]), None, None);
+        assert!(!too_big.available);
+        assert_eq!(too_big.reason, Some("oversize"));
+        assert_eq!(media.bytes, before_bytes);
+        assert_eq!(media.states().len(), before_count + 1);
     }
 }

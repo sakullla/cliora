@@ -634,6 +634,77 @@ pub struct AcpOutgoingRequest {
     pub method: String,
 }
 
+/// Tracks the local user message inserted by `begin_turn` in ACP v2 so that
+/// server echoes (`user_message_chunk`) during the active turn merge into the
+/// local message instead of producing duplicate user bubbles or doubled text.
+struct LocalPromptEcho {
+    turn_id: String,
+    local_id: String,
+    current_id: String,
+    confirmed_id: Option<String>,
+    echo_id: Option<String>,
+    normalized_text: String,
+    matched_bytes: usize,
+    text_completed: bool,
+    image_attachments: usize,
+    audio_attachments: usize,
+    file_attachments: usize,
+}
+
+impl LocalPromptEcho {
+    fn new(turn_id: String, local_id: String, text: &str, attachments: &[AcpAttachment]) -> Self {
+        let normalized_text = text.replace("\r\n", "\n");
+        let text_completed = normalized_text.is_empty();
+        let mut image_attachments = 0;
+        let mut audio_attachments = 0;
+        let mut file_attachments = 0;
+        for attachment in attachments {
+            match attachment {
+                AcpAttachment::Image { .. } => image_attachments += 1,
+                AcpAttachment::Audio { .. } => audio_attachments += 1,
+                AcpAttachment::File { .. } => file_attachments += 1,
+            }
+        }
+        Self {
+            turn_id,
+            current_id: local_id.clone(),
+            local_id,
+            confirmed_id: None,
+            echo_id: None,
+            normalized_text,
+            matched_bytes: 0,
+            text_completed,
+            image_attachments,
+            audio_attachments,
+            file_attachments,
+        }
+    }
+
+    fn match_text_chunk(&mut self, incoming: &str) -> bool {
+        if incoming.is_empty() || self.text_completed {
+            return false;
+        }
+        let norm = incoming.replace("\r\n", "\n");
+        let remaining = &self.normalized_text[self.matched_bytes..];
+        if remaining.starts_with(&norm) {
+            self.matched_bytes += norm.len();
+            if self.matched_bytes >= self.normalized_text.len() {
+                self.text_completed = true;
+            }
+            return true;
+        }
+        if self.matched_bytes == 0
+            && !self.normalized_text.trim().is_empty()
+            && self.normalized_text.trim() == norm.trim()
+        {
+            self.matched_bytes = self.normalized_text.len();
+            self.text_completed = true;
+            return true;
+        }
+        false
+    }
+}
+
 struct Turn {
     id: String,
     cancel_requested: bool,
@@ -752,6 +823,8 @@ pub(crate) struct Session {
     /// The project files offered to `@` references, briefly cached.
     files: Mutex<Option<files::FileIndex>>,
     turn: Mutex<Option<Turn>>,
+    /// Active ACP v2 local prompt tracking for deduplicating server user echoes.
+    prompt_echo: Mutex<Option<LocalPromptEcho>>,
     timeout: Duration,
     /// The local secret-broker approval scope. Keeping this guard alive is what
     /// makes a secret reference usable for exactly this session.
@@ -929,6 +1002,7 @@ impl Session {
             url_reopen: Mutex::new(Vec::new()),
             files: Mutex::new(None),
             turn: Mutex::new(None),
+            prompt_echo: Mutex::new(None),
             timeout: spec.timeout,
             secret_session: Mutex::new(secret_session),
             yolo: spec.mode == LaunchMode::Yolo,
@@ -1770,6 +1844,105 @@ impl Session {
         }
     }
 
+    /// In ACP v2 active turns, merge a server `user_message_chunk` echo into
+    /// the local user message inserted by `begin_turn` instead of duplicating
+    /// the user bubble or doubling its text. History replays (`replaying=true`)
+    /// and child sessions never enter this path.
+    fn try_merge_user_echo(
+        &self,
+        update: &Value,
+        raw_text: &str,
+        inbound: &[(&'static str, String, Option<String>)],
+    ) -> bool {
+        let msg_id = update.get("messageId").and_then(Value::as_str);
+        let content_type = update
+            .get("content")
+            .and_then(|block| block.get("type"))
+            .and_then(Value::as_str);
+        let active_turn_id = self.current_turn_id();
+        let rekey_plan: Option<(String, String)> = {
+            let mut slot = guard(&self.prompt_echo);
+            let Some(echo) = slot.as_mut() else {
+                return false;
+            };
+            if active_turn_id != echo.turn_id && echo.confirmed_id.is_some() {
+                return false;
+            }
+            let same_confirmed = msg_id.is_some_and(|id| {
+                echo.confirmed_id.as_deref() == Some(id) || echo.current_id.as_str() == id
+            });
+            let same_echo_id = msg_id.is_some_and(|id| echo.echo_id.as_deref() == Some(id));
+            let id_eligible_for_attachment =
+                same_confirmed || same_echo_id || msg_id.is_none() || echo.confirmed_id.is_none();
+
+            let matched = if !inbound.is_empty() {
+                if id_eligible_for_attachment {
+                    let mut consumed = false;
+                    for (kind, _, _) in inbound {
+                        match *kind {
+                            "image" if echo.image_attachments > 0 => {
+                                echo.image_attachments -= 1;
+                                consumed = true;
+                            }
+                            "audio" if echo.audio_attachments > 0 => {
+                                echo.audio_attachments -= 1;
+                                consumed = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                    consumed || same_confirmed || same_echo_id
+                } else {
+                    false
+                }
+            } else if matches!(content_type, Some("resource" | "resource_link"))
+                && echo.file_attachments > 0
+                && id_eligible_for_attachment
+            {
+                echo.file_attachments -= 1;
+                true
+            } else if !raw_text.is_empty() {
+                if echo.match_text_chunk(raw_text) {
+                    true
+                } else {
+                    same_confirmed || same_echo_id
+                }
+            } else {
+                false
+            };
+
+            if !matched {
+                return false;
+            }
+
+            if let Some(id) = msg_id.filter(|id| !id.is_empty()) {
+                let capped = timeline::cap(id, 200).0;
+                if echo.echo_id.is_none() {
+                    echo.echo_id = Some(capped.clone());
+                }
+                if echo.confirmed_id.is_none() && echo.current_id == echo.local_id && capped != echo.local_id {
+                    Some((echo.local_id.clone(), capped))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some((local_id, target_id)) = rekey_plan {
+            let renamed = guard(&self.timeline).rekey(&local_id, &target_id);
+            if renamed == target_id {
+                guard(&self.media).rebind_message(&local_id, &target_id);
+                if let Some(echo) = guard(&self.prompt_echo).as_mut().filter(|entry| entry.local_id == local_id) {
+                    echo.current_id = target_id;
+                }
+                self.publish();
+            }
+        }
+        true
+    }
+
     fn append_chunk(&self, role: &'static str, update: &Value, subagent: Option<&str>) {
         // Inbound media is kept as a bounded record, never in the message text:
         // the text only says what arrived, and the record holds what it was.
@@ -1788,6 +1961,14 @@ impl Session {
         if text.is_empty() && inbound.is_empty() {
             return;
         }
+        if role == "user"
+            && subagent.is_none()
+            && self.version() == WireVersion::V2
+            && !self.replaying.load(Ordering::SeqCst)
+            && self.try_merge_user_echo(update, &text, &inbound)
+        {
+            return;
+        }
         if !inbound.is_empty() {
             let kinds: Vec<String> = inbound
                 .iter()
@@ -1799,7 +1980,7 @@ impl Session {
             text.push_str(&kinds.join("、"));
         }
         let turn_id = self.current_turn_id();
-        let outcome = {
+        let (outcome, refreshed_subagent) = {
             let mut timeline = guard(&self.timeline);
             // History replayed by session/load arrives without turns. A replayed
             // block without a message id is one history message: it gets an id
@@ -1811,7 +1992,13 @@ impl Session {
                 None => None,
             };
             let message_id = update.get("messageId").and_then(Value::as_str).or(replayed.as_deref());
-            timeline.append_chunk(role, message_id, subagent, &turn_id, &text)
+            let outcome = timeline.append_chunk(role, message_id, subagent, &turn_id, &text);
+            let refreshed = if role == "agent" {
+                subagent.and_then(|child| timeline.refresh_subagent_summary(child))
+            } else {
+                None
+            };
+            (outcome, refreshed)
         };
         for (kind, mime, data) in inbound {
             let bytes = data.as_deref().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
@@ -1828,24 +2015,26 @@ impl Session {
                 }
             }
         }
-        if outcome.text.is_empty() {
-            return;
+        if !outcome.text.is_empty() {
+            self.emit_update(AcpUpdate::Chunk {
+                message_id: outcome.id,
+                role: outcome.role,
+                text: outcome.text,
+                truncated: outcome.truncated,
+                turn_id: outcome.turn_id,
+                subagent: outcome.subagent,
+            });
         }
-        self.emit_update(AcpUpdate::Chunk {
-            message_id: outcome.id,
-            role: outcome.role,
-            text: outcome.text,
-            truncated: outcome.truncated,
-            turn_id: outcome.turn_id,
-            subagent: outcome.subagent,
-        });
+        if let Some(entry) = refreshed_subagent {
+            self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+        }
         self.trim_timeline();
     }
 
     /// A message another session sent, as it appears in this transcript. Its
     /// content replaces whatever the message held; its sender and recipient are
-    /// kept as the protocol named them, so two sessions that reuse one message
-    /// id are never tied together by that id alone.
+    /// kept independently as the protocol named them, so two sessions that
+    /// reuse one message id are never tied together by that id alone.
     fn session_message(&self, update: &Value, subagent: Option<&str>) {
         let Some(message_id) = update.get("messageId").and_then(Value::as_str) else {
             self.diagnostic("会话消息缺少消息编号，已忽略");
@@ -1870,14 +2059,14 @@ impl Session {
             .or_else(|| update.get("toSessionId"))
             .and_then(Value::as_str);
         let turn_id = self.current_turn_id();
-        let relayed = sender.zip(recipient);
         let item = guard(&self.timeline).set_message(
             "session",
             message_id,
             subagent,
             &turn_id,
             text.as_deref(),
-            relayed,
+            sender,
+            recipient,
         );
         self.emit_update(AcpUpdate::Item { item });
         self.trim_timeline();
@@ -1894,14 +2083,20 @@ impl Session {
             WireVersion::V2 => self.record_tool_media(update, call_id),
             WireVersion::V1 => ToolMedia::default(),
         };
-        let call = match self.version() {
-            // v2 tool updates are upserts with three cases: omitted keeps,
-            // `null` clears, a value replaces.
-            WireVersion::V2 => {
-                let mut timeline = guard(&self.timeline);
-                timeline.upsert_tool_v2(subagent, &turn_id, update, "工具调用", &mut |kind, mime| media.take(kind, mime))
-            }
-            WireVersion::V1 => guard(&self.timeline).upsert_tool(subagent, &turn_id, update, "工具调用"),
+        let (call, refreshed_subagent) = {
+            let mut timeline = guard(&self.timeline);
+            let call = match self.version() {
+                // v2 tool updates are upserts with three cases: omitted keeps,
+                // `null` clears, a value replaces.
+                WireVersion::V2 => {
+                    timeline.upsert_tool_v2(subagent, &turn_id, update, "工具调用", &mut |kind, mime| media.take(kind, mime))
+                }
+                WireVersion::V1 => timeline.upsert_tool(subagent, &turn_id, update, "工具调用"),
+            };
+            let refreshed = call
+                .as_ref()
+                .and_then(|_| subagent.and_then(|child| timeline.refresh_subagent_summary(child)));
+            (call, refreshed)
         };
         let Some(call) = call else {
             self.diagnostic("工具更新缺少调用编号，已忽略");
@@ -1912,6 +2107,9 @@ impl Session {
         // record goes out before the card that embeds it.
         self.observe_agent_terminal(update, &call, subagent);
         self.emit_update(AcpUpdate::Tool { call });
+        if let Some(entry) = refreshed_subagent {
+            self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+        }
         self.trim_timeline();
     }
 
@@ -1927,9 +2125,13 @@ impl Session {
             WireVersion::V2 => self.record_tool_media(update, call_id),
             WireVersion::V1 => ToolMedia::default(),
         };
-        let call = {
+        let (call, refreshed_subagent) = {
             let mut timeline = guard(&self.timeline);
-            timeline.append_tool_content(subagent, &turn_id, update, &mut |kind, mime| media.take(kind, mime))
+            let call = timeline.append_tool_content(subagent, &turn_id, update, &mut |kind, mime| media.take(kind, mime));
+            let refreshed = call
+                .as_ref()
+                .and_then(|_| subagent.and_then(|child| timeline.refresh_subagent_summary(child)));
+            (call, refreshed)
         };
         let Some(call) = call else {
             self.diagnostic("工具内容片段缺少调用编号，已忽略");
@@ -1938,6 +2140,9 @@ impl Session {
         media.publish(self);
         let _order = self.order();
         self.emit_update(AcpUpdate::Tool { call });
+        if let Some(entry) = refreshed_subagent {
+            self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+        }
         self.trim_timeline();
     }
 
@@ -2137,20 +2342,43 @@ impl Session {
                 // An update that omits `markdown` keeps what the plan had; `null`
                 // clears it; a string replaces it.
                 let markdown = patch_text(update, "markdown");
-                let item = guard(&self.timeline).upsert_plan(subagent, &turn_id, plan_id, entries.clone(), markdown);
+                let owner = subagent.and_then(|child| guard(&self.children).get(child).cloned().flatten());
+                let (item, child_item) = {
+                    let mut timeline = guard(&self.timeline);
+                    let item = timeline.upsert_plan(subagent, &turn_id, plan_id, entries.clone(), markdown);
+                    let child_item = subagent.map(|child| {
+                        AcpTimelineItem::Subagent(timeline.sync_subagent_plan(child, owner.as_deref(), &turn_id))
+                    });
+                    (item, child_item)
+                };
                 if subagent.is_none() {
                     // The legacy one-plan field follows the newest plan; the
                     // event that carries the change is the plan item itself.
                     *guard(&self.plan) = entries;
                 }
                 self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Plan(item) });
+                if let Some(child_item) = child_item {
+                    self.emit_update(AcpUpdate::Item { item: child_item });
+                }
             }
             "plan_removed" => {
                 if plan_id.is_empty() {
                     self.diagnostic("计划移除缺少计划编号，已忽略");
                     return;
                 }
-                let removed = guard(&self.timeline).remove_plan(subagent, plan_id);
+                let owner = subagent.and_then(|child| guard(&self.children).get(child).cloned().flatten());
+                let (removed, child_item) = {
+                    let mut timeline = guard(&self.timeline);
+                    let removed = timeline.remove_plan(subagent, plan_id);
+                    let child_item = if removed.is_some() {
+                        subagent.map(|child| {
+                            AcpTimelineItem::Subagent(timeline.sync_subagent_plan(child, owner.as_deref(), &turn_id))
+                        })
+                    } else {
+                        None
+                    };
+                    (removed, child_item)
+                };
                 if removed.is_none() {
                     self.diagnostic("计划移除指向未知计划，已忽略");
                     return;
@@ -2164,6 +2392,9 @@ impl Session {
                         .collect();
                     *guard(&self.plan) = entries.clone();
                     self.emit_update(AcpUpdate::Plan { entries });
+                }
+                if let Some(child_item) = child_item {
+                    self.emit_update(AcpUpdate::Item { item: child_item });
                 }
                 // The item is gone; a snapshot is what removes it from a view.
                 self.publish();
@@ -2565,12 +2796,18 @@ impl Session {
             foreground.insertion.message_id = Some(message_id.clone());
             foreground.insertion.idempotency_key = idempotency.clone();
         }
+        *guard(&self.prompt_echo) = if self.version() == WireVersion::V2 {
+            Some(LocalPromptEcho::new(turn_id.clone(), message_id.clone(), &capped, attachments))
+        } else {
+            None
+        };
         // The prompt must be written before this returns: a stop or a second
         // turn issued right after must never overtake it on the wire.
         let (_, receiver) = match self.send_request("session/prompt", params) {
             Ok(pair) => pair,
             Err(error) => {
                 *guard(&self.turn) = None;
+                *guard(&self.prompt_echo) = None;
                 guard(&self.foreground).insertion.state = "failed";
                 self.settle_state();
                 return Err(error);
@@ -2648,6 +2885,7 @@ impl Session {
     /// the id it was inserted as, or that it was refused. The foreground state
     /// is untouched here — it is the agent's own report.
     fn finish_insertion(&self, local_id: &str, reply: &Result<Result<Value, RpcError>, std::sync::mpsc::RecvError>) {
+        let _order = self.order();
         let (state, message_id) = match reply {
             Ok(Ok(result)) => {
                 let confirmed = result.get("messageId").and_then(Value::as_str);
@@ -2657,15 +2895,43 @@ impl Session {
             _ => ("unknown", None),
         };
         // The agent's own id becomes the message's id, so a later echo of the
-        // same message merges into this one instead of appearing twice.
+        // same message merges into this one instead of appearing twice. When an
+        // early echo already created or rekeyed to `id`, merge and still rebind
+        // the provisional media records to `id`.
         let rebound = message_id.as_deref().and_then(|id| {
-            let renamed = guard(&self.timeline).rekey(local_id, id);
-            if renamed != local_id {
+            let current_id = {
+                guard(&self.prompt_echo)
+                    .as_ref()
+                    .filter(|entry| entry.local_id == local_id)
+                    .map(|entry| entry.current_id.clone())
+                    .unwrap_or_else(|| local_id.to_owned())
+            };
+            let (final_id, target_is_user) = {
+                let mut timeline = guard(&self.timeline);
+                let (final_id, _) = timeline.rekey_user_message(&current_id, id);
+                let target_is_user = matches!(
+                    timeline.get(id),
+                    Some(AcpTimelineItem::Message(message)) if message.role == "user" && message.subagent.is_none()
+                );
+                (final_id, target_is_user)
+            };
+            if final_id == id || target_is_user {
                 // The pictures the user attached belong to the message the agent
                 // confirmed, not to this host's provisional id.
-                guard(&self.media).rebind_message(local_id, &renamed);
-                Some(renamed)
+                let mut media = guard(&self.media);
+                media.rebind_message(local_id, id);
+                if current_id != local_id && current_id != id {
+                    media.rebind_message(&current_id, id);
+                }
+                if let Some(echo) = guard(&self.prompt_echo).as_mut().filter(|entry| entry.local_id == local_id) {
+                    echo.current_id = id.to_owned();
+                    echo.confirmed_id = Some(id.to_owned());
+                }
+                Some(id.to_owned())
             } else {
+                if let Some(echo) = guard(&self.prompt_echo).as_mut().filter(|entry| entry.local_id == local_id) {
+                    echo.confirmed_id = Some(id.to_owned());
+                }
                 None
             }
         });
@@ -4117,6 +4383,7 @@ impl Session {
             // for a replay that streams afterwards, so its replay state lasts
             // until `replay_complete`.
             let asks_replay = method == "session/load" || self.version() == WireVersion::V2;
+            *guard(&self.prompt_echo) = None;
             self.replaying.store(asks_replay, Ordering::SeqCst);
             let params = match method {
                 "session/load" => protocol::v1::session_load(&native, &cwd, &plan.wire),
@@ -4786,3 +5053,500 @@ mod services_tests;
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_live.rs"]
 mod live_tests;
+
+#[cfg(test)]
+mod refinement_tests {
+    use super::tests::{events_of, messages, pair, snapshot_of, spec, temp_dir, tools, wait_for, Agent};
+    use super::*;
+    use std::path::Path;
+    use std::time::Duration;
+
+    fn reply(agent: &Agent, frame: &Value, result: Value) {
+        agent.send(json!({ "jsonrpc": "2.0", "id": frame["id"], "result": result }));
+    }
+
+    fn update(agent: &Agent, session: &str, update: Value) {
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": { "sessionId": session, "update": update },
+        }));
+    }
+
+    fn v2_spec(directory: &Path) -> AcpStart {
+        let mut start = spec(directory);
+        start.protocol = ProtocolPreference::Auto;
+        start
+    }
+
+    fn v2_open(agent: &mut Agent, native: &str) {
+        let initialize = agent.next_line();
+        assert_eq!(initialize["method"], "initialize");
+        reply(
+            agent,
+            &initialize,
+            json!({
+                "protocolVersion": 2,
+                "info": { "name": "fixture-v2", "title": "Fixture v2", "version": "2.0.0" },
+                "capabilities": {
+                    "session": {
+                        "prompt": { "image": {}, "audio": {} },
+                    },
+                },
+            }),
+        );
+        let created = agent.next_line();
+        assert_eq!(created["method"], "session/new");
+        reply(agent, &created, json!({ "sessionId": native }));
+    }
+
+    fn png_attachment() -> (Vec<u8>, AcpAttachment) {
+        let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        (png, AcpAttachment::Image { mime_type: "image/png".into(), data_base64: encoded })
+    }
+
+    #[test]
+    fn claude_ask_user_question_waits_for_user_in_yolo_while_regular_tool_auto_approves() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            agent.handshake(false);
+            let prompt = agent.next_line();
+            // 1. Regular Bash tool must still auto-approve in YOLO mode.
+            agent.send(json!({
+                "jsonrpc": "2.0", "id": 101, "method": "session/request_permission",
+                "params": {
+                    "sessionId": "session-1",
+                    "toolCall": {
+                        "toolCallId": "toolu_bash",
+                        "kind": "execute",
+                        "title": "Bash: cargo test",
+                        "_meta": { "claudeCode": { "toolName": "Bash" } },
+                        "rawInput": { "command": "cargo test" },
+                    },
+                    "options": [
+                        { "optionId": "allow-once", "kind": "allow_once", "name": "允许一次" },
+                        { "optionId": "reject-once", "kind": "reject_once", "name": "拒绝" },
+                    ],
+                },
+            }));
+            let bash_reply = agent.next_line();
+            assert_eq!(bash_reply["id"], 101);
+            assert_eq!(bash_reply["result"]["outcome"], json!({ "outcome": "selected", "optionId": "allow-once" }));
+
+            // 2. AskUserQuestion (metadata + questions shape) must NOT auto-approve in YOLO mode.
+            agent.send(json!({
+                "jsonrpc": "2.0", "id": 102, "method": "session/request_permission",
+                "params": {
+                    "sessionId": "session-1",
+                    "toolCall": {
+                        "toolCallId": "toolu_ask_1",
+                        "kind": "other",
+                        "title": "选择部署方式",
+                        "_meta": { "claudeCode": { "toolName": "AskUserQuestion" } },
+                        "rawInput": {
+                            "questions": [{ "question": "选择部署方式", "options": [{ "label": "灰度" }, { "label": "全量" }] }],
+                        },
+                    },
+                    "options": [
+                        { "optionId": "opt-canary", "kind": "allow_once", "name": "灰度" },
+                        { "optionId": "opt-full", "kind": "allow_once", "name": "全量" },
+                    ],
+                },
+            }));
+            let ask_reply = agent.next_line();
+            assert_eq!(ask_reply["id"], 102);
+            assert_eq!(ask_reply["result"]["outcome"], json!({ "outcome": "selected", "optionId": "opt-full" }));
+            reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let mut start = spec(directory.path());
+        start.tool_id = "claude_code".into();
+        start.mode = LaunchMode::Yolo;
+        let session = open(start, io).unwrap();
+        prompt(&session.id, "开始部署").unwrap();
+
+        let asked = wait_for(
+            || {
+                let s = snapshot_of(&session.id);
+                (s.pending.iter().any(|p| p == "102")
+                    && tools(&s).iter().any(|c| c.call_id == "toolu_ask_1" && c.permission.as_ref().is_some_and(|p| p.user_question)))
+                .then_some(s)
+            },
+            "等待 Claude AskUserQuestion",
+        );
+        assert_eq!(asked.state, "waiting_permission");
+        assert!(asked.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Notice(n) if n.code == "yolo_allowed")));
+        let ask_call = tools(&asked).into_iter().find(|c| c.call_id == "toolu_ask_1").unwrap();
+        assert!(ask_call.raw_input.is_none(), "user_question 移除原始 rawInput");
+
+        respond_permission(&session.id, "102", Some("opt-full")).unwrap();
+        wait_until_idle(&session.id, Duration::from_secs(8)).unwrap();
+        let done = snapshot_of(&session.id);
+        let settled_ask = tools(&done).into_iter().find(|c| c.call_id == "toolu_ask_1").unwrap();
+        assert_eq!(settled_ask.status, "completed");
+        assert!(matches!(&settled_ask.content[0], AcpToolContent::Text { text, .. } if text == "全量"));
+        close(&session.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn subagent_live_chunks_tools_and_v2_plans_refresh_subagent_item_in_real_time() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let (step1_tx, step1_rx) = std::sync::mpsc::channel::<()>();
+        let (step2_tx, step2_rx) = std::sync::mpsc::channel::<()>();
+        let (step3_tx, step3_rx) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            let prompt = agent.next_line();
+            reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "running" }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "child-1",
+                "title": "子代理排查",
+                "state": "running",
+            }));
+            // Step 1: child tool call updates live summary.
+            update(&agent, "child-1", json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c1",
+                "title": "扫描测试日志",
+                "kind": "search",
+                "status": "in_progress",
+            }));
+            let _ = step1_rx.recv_timeout(Duration::from_secs(10));
+            // Step 2: tool completes and child streams agent_message_chunk + v2 plan_update.
+            update(&agent, "child-1", json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "c1",
+                "status": "completed",
+            }));
+            update(&agent, "child-1", json!({
+                "sessionUpdate": "agent_message_chunk",
+                "messageId": "cm1",
+                "content": { "type": "text", "text": "已定位失败原因" },
+            }));
+            update(&agent, "child-1", json!({
+                "sessionUpdate": "plan_update",
+                "planId": "cp1",
+                "entries": [{ "content": "修复子测试", "priority": "high", "status": "in_progress" }],
+            }));
+            let _ = step2_rx.recv_timeout(Duration::from_secs(10));
+            // Step 3: child removes v2 plan.
+            update(&agent, "child-1", json!({
+                "sessionUpdate": "plan_removed",
+                "planId": "cp1",
+            }));
+            let _ = step3_rx.recv_timeout(Duration::from_secs(10));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "并行排查", &[], None).unwrap();
+
+        let subagent_of = |snap: &AcpSessionSnapshot| {
+            snap.timeline.iter().find_map(|item| match item {
+                AcpTimelineItem::Subagent(child) if child.session_id == "child-1" => Some(child.clone()),
+                _ => None,
+            })
+        };
+
+        let s1 = wait_for(
+            || subagent_of(&snapshot_of(&snapshot.id)).filter(|c| c.summary == "扫描测试日志"),
+            "子工具刷新实时摘要",
+        );
+        assert_eq!(s1.summary, "扫描测试日志");
+        let _ = step1_tx.send(());
+
+        let s2 = wait_for(
+            || subagent_of(&snapshot_of(&snapshot.id)).filter(|c| c.summary == "已定位失败原因" && c.plan.len() == 1),
+            "子回复与 v2 子计划刷新",
+        );
+        assert_eq!(s2.plan[0].content, "修复子测试");
+        let _ = step2_tx.send(());
+
+        let s3 = wait_for(
+            || subagent_of(&snapshot_of(&snapshot.id)).filter(|c| c.plan.is_empty()),
+            "v2 子计划移除同步",
+        );
+        assert!(s3.plan.is_empty());
+        let _ = step3_tx.send(());
+
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let subagent_updates: Vec<String> = events_of(&snapshot.id)
+            .into_iter()
+            .filter_map(|event| match event.update {
+                AcpUpdate::Item { item: AcpTimelineItem::Subagent(child) } if child.session_id == "child-1" => {
+                    Some(child.summary)
+                }
+                _ => None,
+            })
+            .collect();
+        assert!(subagent_updates.contains(&"扫描测试日志".to_owned()), "增量推送子工具摘要：{subagent_updates:?}");
+        assert!(subagent_updates.contains(&"已定位失败原因".to_owned()), "增量推送子回复摘要：{subagent_updates:?}");
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn session_message_retains_sender_or_recipient_independently() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            let prompt = agent.next_line();
+            reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "session_message",
+                "messageId": "sm-sender-only",
+                "senderSessionId": "child-a",
+                "content": [{ "type": "text", "text": "仅带发送方" }],
+            }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "session_message",
+                "messageId": "sm-recipient-only",
+                "recipientSessionId": "child-b",
+                "content": [{ "type": "text", "text": "仅带接收方" }],
+            }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "派发", &[], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let current = snapshot_of(&snapshot.id);
+        let session_msgs: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "session").collect();
+        let sender_only = session_msgs.iter().find(|m| m.id == "sm-sender-only").unwrap();
+        assert_eq!(sender_only.sender.as_deref(), Some("child-a"));
+        assert_eq!(sender_only.recipient, None);
+        let recipient_only = session_msgs.iter().find(|m| m.id == "sm-recipient-only").unwrap();
+        assert_eq!(recipient_only.sender, None);
+        assert_eq!(recipient_only.recipient.as_deref(), Some("child-b"));
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_user_echo_before_finish_insertion_deduplicates_and_rebinds_media() {
+        let directory = temp_dir();
+        let (png, attachment) = png_attachment();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            let prompt = agent.next_line();
+            // Echo arrives BEFORE session/prompt reply, carrying messageId and echoed image.
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "u-1",
+                "content": { "type": "text", "text": "/$sakullla-dev:using-workflow" },
+            }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "u-1",
+                "content": { "type": "image", "mimeType": "image/png", "data": encoded },
+            }));
+            reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "/$sakullla-dev:using-workflow", &[attachment], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let current = snapshot_of(&snapshot.id);
+        let users: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
+        assert_eq!(users.len(), 1, "先于 finish_insertion 的回显不能产生两条用户气泡：{users:?}");
+        assert_eq!(users[0].id, "u-1");
+        assert_eq!(users[0].text, "/$sakullla-dev:using-workflow");
+        assert_eq!(users[0].attachments.len(), 1, "保留用户附件标签");
+        assert_eq!(current.media.len(), 1, "不额外复制入站媒体记录");
+        assert_eq!(current.media[0].source, "user");
+        assert_eq!(current.media[0].message_id.as_deref(), Some("u-1"));
+        assert!(media_blob(&snapshot.id, &current.media[0].id).is_ok());
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_user_echo_after_finish_insertion_same_id_never_doubles_text() {
+        let directory = temp_dir();
+        let (_png, attachment) = png_attachment();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            let prompt = agent.next_line();
+            reply(&agent, &prompt, json!({ "messageId": "u-2" }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "running" }));
+            // Multi-chunk echo arriving AFTER finish_insertion with the same messageId.
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "u-2",
+                "content": { "type": "text", "text": "hello " },
+            }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "u-2",
+                "content": { "type": "text", "text": "world" },
+            }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "hello world", &[attachment], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let current = snapshot_of(&snapshot.id);
+        let users: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
+        assert_eq!(users.len(), 1, "晚于 finish_insertion 的同 ID 回显只保留一条气泡：{users:?}");
+        assert_eq!(users[0].id, "u-2");
+        assert_eq!(users[0].text, "hello world", "文本不能翻倍");
+        assert_eq!(users[0].attachments.len(), 1);
+        assert_eq!(current.media[0].message_id.as_deref(), Some("u-2"));
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_user_echo_with_different_or_missing_message_id_deduplicates_without_merging_distinct_turns() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            // Turn 1: echo with DIFFERENT messageId after finish_insertion.
+            let p1 = agent.next_line();
+            reply(&agent, &p1, json!({ "messageId": "u-3" }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "codex-echo-99",
+                "content": { "type": "text", "text": "同一句话" },
+            }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+
+            // Turn 2: echo with MISSING messageId before finish_insertion (same text as Turn 1!).
+            let p2 = agent.next_line();
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": { "type": "text", "text": "同一句话" },
+            }));
+            reply(&agent, &p2, json!({ "messageId": "u-4" }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "同一句话", &[], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        prompt_with(&snapshot.id, "同一句话", &[], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+
+        let current = snapshot_of(&snapshot.id);
+        let users: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
+        assert_eq!(users.len(), 2, "两轮独立发送各保留一条用户气泡，回显不重复：{users:?}");
+        assert_eq!(users[0].id, "u-3");
+        assert_eq!(users[0].text, "同一句话");
+        assert_eq!(users[1].id, "u-4");
+        assert_eq!(users[1].text, "同一句话");
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_finish_insertion_rebinds_media_even_when_echo_message_id_already_exists() {
+        let directory = temp_dir();
+        let (_png, attachment) = png_attachment();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            let prompt = agent.next_line();
+            // Simulate an agent that echoes transformed text under the confirmed
+            // messageId before replying to session/prompt, so `u-pre` already
+            // exists in the timeline when finish_insertion runs.
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "u-pre",
+                "content": { "type": "text", "text": "[expanded] hello" },
+            }));
+            reply(&agent, &prompt, json!({ "messageId": "u-pre" }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "hello", &[attachment], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let current = snapshot_of(&snapshot.id);
+        let users: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
+        assert_eq!(users.len(), 1, "已存在回显 messageId 时合并为单条用户气泡：{users:?}");
+        assert_eq!(users[0].id, "u-pre");
+        assert_eq!(users[0].text, "hello");
+        assert_eq!(users[0].attachments.len(), 1);
+        let user_media = current.media.iter().find(|r| r.source == "user").expect("用户媒体记录存在");
+        assert_eq!(user_media.message_id.as_deref(), Some("u-pre"), "临时媒体记录必须重绑定至回显 messageId");
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_replay_does_not_merge_duplicate_historical_user_messages() {
+        let directory = temp_dir();
+        let mut start = v2_spec(directory.path());
+        start.resume_native_id = Some("native-replay".into());
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let initialize = agent.next_line();
+            reply(
+                &agent,
+                &initialize,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "fixture-v2", "title": "Fixture v2", "version": "2.0.0" },
+                    "capabilities": { "session": { "prompt": { "image": {} } } },
+                }),
+            );
+            let resume = agent.next_line();
+            assert_eq!(resume["method"], "session/resume");
+            reply(&agent, &resume, json!({ "sessionId": "native-replay" }));
+            // Replay identical historical user prompts (with ids and without ids).
+            update(&agent, "native-replay", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "h-1",
+                "content": { "type": "text", "text": "重复历史问题" },
+            }));
+            update(&agent, "native-replay", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "h-2",
+                "content": { "type": "text", "text": "重复历史问题" },
+            }));
+            update(&agent, "native-replay", json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": { "type": "text", "text": "重复历史问题" },
+            }));
+            update(&agent, "native-replay", json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": { "type": "text", "text": "重复历史问题" },
+            }));
+            update(&agent, "native-replay", json!({ "sessionUpdate": "replay_complete" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(start, io).unwrap();
+        let replayed = wait_for(
+            || {
+                let current = snapshot_of(&snapshot.id);
+                let users: Vec<_> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
+                (users.len() >= 4).then_some(users)
+            },
+            "重放四条相同文本历史用户消息",
+        );
+        assert_eq!(replayed.len(), 4, "历史重放期间不得误合并相同文本的用户消息：{replayed:?}");
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+}
