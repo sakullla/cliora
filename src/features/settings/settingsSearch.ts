@@ -140,7 +140,7 @@ export function buildSettingsSearchEntries(
       t('settings.worktrees.prepareTitle'),
       t('settings.worktrees.prepareDescription'),
       'settings-worktree-prepare',
-      'worktree prepare command setup repository npm install 准备命令 仓库 初始化 依赖',
+      'worktree prepare command setup repository npm install default base branch trunk 准备命令 仓库 初始化 依赖 默认基点 默认分支 基点 主干',
     ),
     item(
       'worktrees-ledger',

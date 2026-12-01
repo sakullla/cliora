@@ -32,10 +32,12 @@ function folderName(path: string): string {
 }
 
 type PrepareRow = { state: 'loading' | 'ready' | 'failed'; command: string; error: string };
+/** The two per-repository values a row edits: the prepare command and the default base. */
+type RepoField = 'prepare' | 'base';
 
 /**
- * Settings → Worktrees: where new sessions start, the per-repository prepare command,
- * and the worktrees Cliora created. Every write is confirmed from what native hands back.
+ * Settings → Worktrees: where new sessions start, the per-repository prepare command and
+ * default base, and the worktrees Cliora created. Every write is confirmed from what native hands back.
  */
 export function WorktreeSettings() {
   const { t } = useTranslation();
@@ -46,7 +48,8 @@ export function WorktreeSettings() {
 
   const [projects, setProjects] = useState<Project[] | null>(null);
   const [prepare, setPrepare] = useState<Map<string, PrepareRow>>(() => new Map());
-  const [editing, setEditing] = useState<{ id: string; text: string } | null>(null);
+  const [bases, setBases] = useState<Map<string, PrepareRow>>(() => new Map());
+  const [editing, setEditing] = useState<{ id: string; field: RepoField; text: string } | null>(null);
   const [savingId, setSavingId] = useState('');
   const [query, setQuery] = useState('');
   const prepareEpoch = useRef(0);
@@ -67,15 +70,21 @@ export function WorktreeSettings() {
 
   const loadPrepare = useCallback((list: Project[]) => {
     const epoch = ++prepareEpoch.current;
-    setPrepare(new Map(list.map((item) => [item.id, { state: 'loading', command: '', error: '' }])));
-    for (const item of list) {
-      void native.worktreePrepare(item.path!).then((value) => {
+    const loading = () => new Map<string, PrepareRow>(list.map((item) => [item.id, { state: 'loading', command: '', error: '' }]));
+    setPrepare(loading());
+    setBases(loading());
+    const read = (item: Project, request: Promise<string | null>, set: typeof setPrepare) => {
+      void request.then((value) => {
         if (!mounted.current || prepareEpoch.current !== epoch) return;
-        setPrepare((current) => new Map(current).set(item.id, { state: 'ready', command: typeof value === 'string' ? value : '', error: '' }));
+        set((current) => new Map(current).set(item.id, { state: 'ready', command: typeof value === 'string' ? value : '', error: '' }));
       }).catch((value) => {
         if (!mounted.current || prepareEpoch.current !== epoch) return;
-        setPrepare((current) => new Map(current).set(item.id, { state: 'failed', command: '', error: rawMessage(value) || t('settings.worktrees.prepareReadFailed') }));
+        set((current) => new Map(current).set(item.id, { state: 'failed', command: '', error: rawMessage(value) || t('settings.worktrees.prepareReadFailed') }));
       });
+    };
+    for (const item of list) {
+      read(item, native.worktreePrepare(item.path!), setPrepare);
+      read(item, native.worktreeDefaultBase(item.path!), setBases);
     }
   }, [t]);
 
@@ -110,23 +119,38 @@ export function WorktreeSettings() {
     } finally { setLaunchBusy(false); }
   }
 
-  async function savePrepare(item: Project, text: string) {
+  async function saveField(item: Project, field: RepoField, text: string) {
     if (savingId) return;
     setSavingId(item.id);
+    const set = field === 'prepare' ? setPrepare : setBases;
     try {
-      const stored = await native.saveWorktreePrepare(item.path!, text);
-      if (!mounted.current) return;
+      if (field === 'prepare') {
+        const stored = await native.saveWorktreePrepare(item.path!, text);
+        if (!mounted.current) return;
+        setNotice(stored.command ? t('settings.worktrees.prepareSaved', { name: item.name }) : t('settings.worktrees.prepareCleared', { name: item.name }));
+      } else {
+        const stored = await native.saveWorktreeDefaultBase(item.path!, text);
+        if (!mounted.current) return;
+        setNotice(stored.reference ? t('settings.worktrees.baseSaved', { name: item.name, reference: stored.reference }) : t('settings.worktrees.baseCleared', { name: item.name }));
+      }
       setEditing(null);
-      setNotice(stored.command ? t('settings.worktrees.prepareSaved', { name: item.name }) : t('settings.worktrees.prepareCleared', { name: item.name }));
-      // Projects in the same repository share the command: read them all again.
+      // Projects in the same repository share both values: read them all again.
       if (projects) loadPrepare(projects);
     } catch (value) {
-      setPrepare((current) => new Map(current).set(item.id, { ...(current.get(item.id) ?? { state: 'ready', command: '' }), error: rawMessage(value) || t('settings.terminal.worktreePrepareFailed') }));
+      const fallback = field === 'prepare' ? t('settings.terminal.worktreePrepareFailed') : t('settings.worktrees.baseSaveFailed');
+      set((current) => new Map(current).set(item.id, { ...(current.get(item.id) ?? { state: 'ready', command: '' }), error: rawMessage(value) || fallback }));
     } finally { if (mounted.current) setSavingId(''); }
   }
 
+  function startEdit(item: Project, field: RepoField) {
+    const row = (field === 'prepare' ? prepare : bases).get(item.id);
+    // A previous save error belongs to the abandoned edit.
+    (field === 'prepare' ? setPrepare : setBases)((current) => row?.error && row.state !== 'failed' ? new Map(current).set(item.id, { ...row, error: '' }) : current);
+    setEditing({ id: item.id, field, text: row?.command ?? '' });
+  }
+
   function editKeys(event: KeyboardEvent<HTMLInputElement>, item: Project) {
-    if (event.key === 'Enter') { event.preventDefault(); if (editing) void savePrepare(item, editing.text); }
+    if (event.key === 'Enter') { event.preventDefault(); if (editing) void saveField(item, editing.field, editing.text); }
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setEditing(null); }
   }
 
@@ -164,7 +188,7 @@ export function WorktreeSettings() {
   }
 
   const needle = query.trim().toLowerCase();
-  const shownProjects = useMemo(() => (projects ?? []).filter((item) => !needle || `${item.name}\n${item.path}\n${prepare.get(item.id)?.command ?? ''}`.toLowerCase().replace(/\\/g, '/').includes(needle.replace(/\\/g, '/'))), [projects, prepare, needle]);
+  const shownProjects = useMemo(() => (projects ?? []).filter((item) => !needle || `${item.name}\n${item.path}\n${prepare.get(item.id)?.command ?? ''}\n${bases.get(item.id)?.command ?? ''}`.toLowerCase().replace(/\\/g, '/').includes(needle.replace(/\\/g, '/'))), [projects, prepare, bases, needle]);
   const groups = useMemo(() => {
     const map = new Map<string, WorktreeLedgerEntry[]>();
     for (const row of ledger ?? []) map.set(row.mainCheckout, [...(map.get(row.mainCheckout) ?? []), row]);
@@ -198,26 +222,34 @@ export function WorktreeSettings() {
         : !projects.length ? <p className={styles.empty}><Icon name="folder" size={16} />{t('settings.worktrees.prepareEmpty')}</p>
         : !shownProjects.length ? <p className={styles.empty}><Icon name="search" size={16} />{t('settings.worktrees.prepareNoMatch', { query: query.trim() })}</p>
         : <ul className={styles.list} aria-label={t('settings.worktrees.prepareTitle')}>{shownProjects.map((item) => {
-          const row = prepare.get(item.id);
-          const open = editing?.id === item.id;
           const saving = savingId === item.id;
-          return <li key={item.id} className={styles.row} data-editing={open || undefined}>
+          const field = (kind: RepoField) => {
+            const row = (kind === 'prepare' ? prepare : bases).get(item.id);
+            const open = editing?.id === item.id && editing.field === kind;
+            const label = t(kind === 'prepare' ? 'settings.worktrees.prepareLabel' : 'settings.worktrees.baseLabel');
+            const empty = t(kind === 'prepare' ? 'settings.worktrees.prepareNone' : 'settings.worktrees.baseNone');
+            return <div className={styles.field} data-field={kind} data-editing={open || undefined}>
+              <span className={styles.fieldLabel}>{label}</span>
+              {open ? <span className={styles.editor}>
+                <span className={styles.commandField} data-field-frame=""><span aria-hidden="true">{kind === 'prepare' ? '$' : <Icon name="branch" size={12} />}</span><input autoFocus aria-label={t(kind === 'prepare' ? 'settings.worktrees.prepareInput' : 'settings.worktrees.baseInput', { name: item.name })} value={editing.text} placeholder={kind === 'prepare' ? t('settings.terminal.worktreePreparePlaceholder') : t('settings.worktrees.basePlaceholder')} disabled={saving} spellCheck={false} autoComplete="off" onChange={(event) => setEditing({ id: item.id, field: kind, text: event.target.value })} onKeyDown={(event) => editKeys(event, item)} /></span>
+                <Button size="sm" disabled={saving} onClick={() => setEditing(null)}>{t('settings.worktrees.cancel')}</Button>
+                <Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => void saveField(item, kind, editing.text)}>{t('settings.worktrees.save')}</Button>
+              </span> : <>
+                <span className={styles.command} data-state={row?.state} data-empty={row?.state === 'ready' && !row.command || undefined}>
+                  {row?.state === 'loading' ? t('settings.worktrees.loadingShort') : row?.state === 'failed' ? <span role="alert">{row.error}</span> : row?.command ? <code title={row.command}>{row.command}</code> : empty}
+                </span>
+                <IconButton size="sm" disabled={!nativeAvailable || row?.state === 'loading' || !!savingId} aria-label={t(kind === 'prepare' ? 'settings.worktrees.prepareEdit' : 'settings.worktrees.baseEdit', { name: item.name })} title={t('settings.worktrees.edit')} icon={<Icon name="pencil" size={13} />} onClick={() => startEdit(item, kind)} />
+              </>}
+              {row?.error && row.state !== 'failed' && <p className={styles.rowError} role="alert">{row.error}</p>}
+            </div>;
+          };
+          return <li key={item.id} className={styles.row} data-repository="">
             <span className={styles.rowGlyph} aria-hidden="true"><Icon name="folder" size={15} /></span>
             <span className={styles.rowMain}>
               <strong title={item.name}>{item.name}</strong>
               <small title={displayPath(item.path!)}>{shortPath(displayPath(item.path!))}</small>
             </span>
-            {open ? <span className={styles.editor}>
-              <span className={styles.commandField} data-field-frame=""><span aria-hidden="true">$</span><input autoFocus aria-label={t('settings.worktrees.prepareInput', { name: item.name })} value={editing.text} placeholder={t('settings.terminal.worktreePreparePlaceholder')} disabled={saving} spellCheck={false} onChange={(event) => setEditing({ id: item.id, text: event.target.value })} onKeyDown={(event) => editKeys(event, item)} /></span>
-              <Button size="sm" disabled={saving} onClick={() => setEditing(null)}>{t('settings.worktrees.cancel')}</Button>
-              <Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => void savePrepare(item, editing.text)}>{t('settings.worktrees.save')}</Button>
-            </span> : <>
-              <span className={styles.command} data-state={row?.state} data-empty={row?.state === 'ready' && !row.command || undefined}>
-                {row?.state === 'loading' ? t('settings.worktrees.loadingShort') : row?.state === 'failed' ? <span role="alert">{row.error}</span> : row?.command ? <code title={row.command}>{row.command}</code> : t('settings.worktrees.prepareNone')}
-              </span>
-              <Button size="sm" variant="ghost" disabled={!nativeAvailable || row?.state === 'loading' || !!savingId} aria-label={t('settings.worktrees.prepareEdit', { name: item.name })} icon={<Icon name="pencil" size={13} />} onClick={() => setEditing({ id: item.id, text: row?.command ?? '' })}>{t('settings.worktrees.edit')}</Button>
-            </>}
-            {row?.error && row.state !== 'failed' && <p className={styles.rowError} role="alert">{row.error}</p>}
+            <div className={styles.fields}>{field('prepare')}{field('base')}</div>
           </li>;
         })}</ul>}
     </section>

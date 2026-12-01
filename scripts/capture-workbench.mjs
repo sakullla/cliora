@@ -740,6 +740,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'list_worktree_ledger') return window.__captureLedger ?? [];
           if (command === 'worktree_prepare') return window.__capturePrepare ?? null;
           if (command === 'save_worktree_prepare') { window.__capturePrepare = args.command; return { mainCheckout: args.directory, command: args.command }; }
+          if (command === 'worktree_default_base') return window.__captureDefaultBase ?? null;
+          if (command === 'save_worktree_default_base') { window.__captureDefaultBase = args.reference || null; return { mainCheckout: args.directory, reference: args.reference }; }
           if (command === 'cleanup_worktree') return { removed: false, needsConfirmation: false, detail: '' };
           if (command === 'launch_cli') {
             const request = args.request ?? {};

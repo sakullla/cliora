@@ -172,6 +172,7 @@ export default {
   worktreeBaseLoading: '正在读取基点…',
   worktreeBaseFailed: '无法读取基点',
   worktreeBaseUnavailable: '无法确定默认基点，请选择一个',
+  worktreeBaseConfigured: '使用设置中为这个仓库指定的默认基点。',
   worktreeBaseCandidates: '可选基点',
   worktreeBaseUpdate: '更新',
   worktreeBaseUpdating: '正在更新…',

@@ -4670,19 +4670,44 @@ pub async fn save_worktree_prepare(app: AppHandle, directory: String, command: S
     .await
 }
 
+#[tauri::command]
+pub async fn worktree_default_base(app: AppHandle, directory: String) -> Result<Option<String>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::git_worktree::read_default_base(db, Path::new(&directory)).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_worktree_default_base(app: AppHandle, directory: String, reference: String) -> Result<crate::git_worktree::DefaultBase, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::git_worktree::write_default_base(db, Path::new(&directory), &reference).map_err(native_error)
+        })
+    })
+    .await
+}
+
 /// What a new worktree would start from, resolved read-only and shown before
 /// anything is created.
 #[tauri::command]
 pub async fn worktree_base_preview(
+    app: AppHandle,
     directory: String,
     base: Option<crate::git_worktree::WorktreeBase>,
     task_text: Option<String>,
 ) -> Result<crate::git_worktree::WorktreeBasePreview, ApiError> {
     blocking(move || {
+        let configured = app.state::<AppState>().with_database(&app, |db| {
+            crate::git_worktree::read_default_base(db, Path::new(&directory)).map_err(native_error)
+        })?;
         crate::git_worktree::base_preview_for(
             Path::new(&directory),
             base.as_ref(),
             task_text.as_deref(),
+            configured.as_deref(),
         )
         .map_err(native_error)
     })
@@ -4693,11 +4718,15 @@ pub async fn worktree_base_preview(
 /// the main checkout exactly as they were, so the user can retry or use the cache.
 #[tauri::command]
 pub async fn worktree_base_update(
+    app: AppHandle,
     directory: String,
     base: Option<crate::git_worktree::WorktreeBase>,
 ) -> Result<crate::git_worktree::WorktreeBasePreview, ApiError> {
     blocking(move || {
-        crate::git_worktree::base_update(Path::new(&directory), base.as_ref()).map_err(native_error)
+        let configured = app.state::<AppState>().with_database(&app, |db| {
+            crate::git_worktree::read_default_base(db, Path::new(&directory)).map_err(native_error)
+        })?;
+        crate::git_worktree::base_update(Path::new(&directory), base.as_ref(), configured.as_deref()).map_err(native_error)
     })
     .await
 }

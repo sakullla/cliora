@@ -38,6 +38,16 @@
 .row { display: grid; grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.2fr) auto; align-items: center; gap: var(--space-1) var(--space-3); min-width: 0; padding: var(--space-2) var(--space-5); transition: background-color var(--fast) var(--ease); }
 .row:hover { background: var(--row-hover); }
 .row[data-editing] { grid-template-columns: auto minmax(0, 1fr) minmax(0, 2fr); background: var(--surface-2); }
+/* A repository row: name on the left, its prepare command and default base stacked on the right. */
+.row[data-repository] { grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.6fr); align-items: start; }
+.row[data-repository] .rowGlyph { margin-top: var(--space-0_5); }
+.fields { display: grid; gap: var(--space-0_5); min-width: 0; }
+.field { display: grid; grid-template-columns: 4.5em minmax(0, 1fr) auto; align-items: center; gap: 0 var(--space-2); min-width: 0; min-height: 28px; }
+.field[data-editing] { grid-template-columns: 4.5em minmax(0, 1fr); padding: var(--space-0_5) 0; }
+.fieldLabel { color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
+.field .rowError { grid-column: 2 / -1; }
+.field:not([data-editing]) > button { opacity: .55; transition: opacity var(--fast) var(--ease); }
+.row:hover .field > button, .field > button:focus-visible { opacity: 1; }
 .row[data-busy] .rowGlyph svg { animation: wtSettingsSpin .9s linear infinite; }
 @keyframes wtSettingsSpin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .row[data-busy] .rowGlyph svg { animation: none; } }

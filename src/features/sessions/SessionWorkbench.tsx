@@ -5275,6 +5275,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   </span>}
                 </div>
                 {basePreview?.degraded && <p className={styles.baseHint}>{basePreview.degraded}</p>}
+                {!baseChoice && basePreview?.available && basePreview.kind === 'default' && basePreview.configuredDefault && <p className={styles.baseHint}>{t('sessions.worktreeBaseConfigured')}</p>}
                 {baseStale && <p className={styles.baseHint} role="status">{t('sessions.worktreeBaseStale')}</p>}
                 {baseError && <div className={styles.baseError} role="alert"><span>{baseError}</span><span className={styles.baseActions}><Button size="sm" disabled={baseBusy} onClick={() => void updateBase()}>{t('sessions.worktreeBaseRetry')}</Button>{basePreview && <Button size="sm" onClick={() => { setBaseError(''); setBaseStale(true); }}>{t('sessions.worktreeBaseUseCache')}</Button>}</span></div>}
                 {!!basePreview?.candidates.length && <div className={styles.baseCandidates} role="group" aria-label={t('sessions.worktreeBaseCandidates')}>{basePreview.candidates.map((candidate) => <button key={candidate} type="button" className={styles.baseCandidate} aria-pressed={baseChoice?.kind === 'reference' && baseChoice.reference === candidate} onClick={() => { setBaseRef(candidate); setBaseEditing(false); setBaseChoice({ kind: 'reference', reference: candidate }); setBaseError(''); }}>{candidate}</button>)}</div>}

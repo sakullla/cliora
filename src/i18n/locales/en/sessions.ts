@@ -172,6 +172,7 @@ export default {
   worktreeBaseLoading: 'Reading the base…',
   worktreeBaseFailed: 'The base could not be read',
   worktreeBaseUnavailable: 'No default base could be identified; pick one',
+  worktreeBaseConfigured: 'Using the default base set for this repository in Settings.',
   worktreeBaseCandidates: 'Available bases',
   worktreeBaseUpdate: 'Update',
   worktreeBaseUpdating: 'Updating…',

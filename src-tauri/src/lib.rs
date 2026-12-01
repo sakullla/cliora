@@ -465,6 +465,8 @@ pub fn run() {
             commands::worktree_status,
             commands::worktree_prepare,
             commands::save_worktree_prepare,
+            commands::worktree_default_base,
+            commands::save_worktree_default_base,
             commands::workbench_code_status,
             commands::twiglane_start_review,
             commands::twiglane_review_state,
