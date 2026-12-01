@@ -642,6 +642,7 @@ struct LocalPromptEcho {
     local_id: String,
     current_id: String,
     confirmed_id: Option<String>,
+    insertion_settled: bool,
     echo_id: Option<String>,
     normalized_text: String,
     matched_bytes: usize,
@@ -670,6 +671,7 @@ impl LocalPromptEcho {
             current_id: local_id.clone(),
             local_id,
             confirmed_id: None,
+            insertion_settled: false,
             echo_id: None,
             normalized_text,
             matched_bytes: 0,
@@ -1854,7 +1856,12 @@ impl Session {
         raw_text: &str,
         inbound: &[(&'static str, String, Option<String>)],
     ) -> bool {
-        let msg_id = update.get("messageId").and_then(Value::as_str);
+        let capped_msg_id = update
+            .get("messageId")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(|id| timeline::cap(id, 200).0);
+        let msg_id = capped_msg_id.as_deref();
         let content_type = update
             .get("content")
             .and_then(|block| block.get("type"))
@@ -1865,15 +1872,18 @@ impl Session {
             let Some(echo) = slot.as_mut() else {
                 return false;
             };
-            if active_turn_id != echo.turn_id && echo.confirmed_id.is_some() {
+            if active_turn_id != echo.turn_id && echo.insertion_settled {
                 return false;
             }
             let same_confirmed = msg_id.is_some_and(|id| {
                 echo.confirmed_id.as_deref() == Some(id) || echo.current_id.as_str() == id
             });
             let same_echo_id = msg_id.is_some_and(|id| echo.echo_id.as_deref() == Some(id));
-            let id_eligible_for_attachment =
-                same_confirmed || same_echo_id || msg_id.is_none() || echo.confirmed_id.is_none();
+            let id_eligible_for_attachment = same_confirmed
+                || same_echo_id
+                || msg_id.is_none()
+                || echo.confirmed_id.is_none()
+                || (active_turn_id == echo.turn_id && echo.echo_id.is_none());
 
             let matched = if !inbound.is_empty() {
                 if id_eligible_for_attachment {
@@ -1915,8 +1925,7 @@ impl Session {
                 return false;
             }
 
-            if let Some(id) = msg_id.filter(|id| !id.is_empty()) {
-                let capped = timeline::cap(id, 200).0;
+            if let Some(capped) = capped_msg_id {
                 if echo.echo_id.is_none() {
                     echo.echo_id = Some(capped.clone());
                 }
@@ -2888,7 +2897,7 @@ impl Session {
         let _order = self.order();
         let (state, message_id) = match reply {
             Ok(Ok(result)) => {
-                let confirmed = result.get("messageId").and_then(Value::as_str);
+                let confirmed = result.get("messageId").and_then(Value::as_str).filter(|id| !id.is_empty());
                 ("confirmed", confirmed.map(|id| timeline::cap(id, 200).0))
             }
             Ok(Err(error)) if error.reply => ("failed", None),
@@ -2935,6 +2944,16 @@ impl Session {
                 None
             }
         });
+        {
+            let mut slot = guard(&self.prompt_echo);
+            if slot.as_ref().is_some_and(|entry| entry.local_id == local_id) {
+                if state == "failed" {
+                    *slot = None;
+                } else if let Some(echo) = slot.as_mut() {
+                    echo.insertion_settled = true;
+                }
+            }
+        }
         {
             let mut foreground = guard(&self.foreground);
             foreground.insertion.state = state;
@@ -5546,6 +5565,165 @@ mod refinement_tests {
             "重放四条相同文本历史用户消息",
         );
         assert_eq!(replayed.len(), 4, "历史重放期间不得误合并相同文本的用户消息：{replayed:?}");
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_image_only_and_attachment_first_echo_after_finish_insertion_with_different_id_deduplicates() {
+        let directory = temp_dir();
+        let (png, att1) = png_attachment();
+        let (_, att2) = png_attachment();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        let (t1_confirmed_tx, t1_confirmed_rx) = std::sync::mpsc::channel::<()>();
+        let (t2_confirmed_tx, t2_confirmed_rx) = std::sync::mpsc::channel::<()>();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            // Turn 1: image-only prompt (empty text), confirmed first, then echoed under a different messageId.
+            let p1 = agent.next_line();
+            reply(&agent, &p1, json!({ "messageId": "u-img-only" }));
+            let _ = t1_confirmed_rx.recv_timeout(Duration::from_secs(10));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "echo-img-only",
+                "content": { "type": "image", "mimeType": "image/png", "data": encoded.clone() },
+            }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+
+            // Turn 2: attachment-first prompt (image echoed BEFORE text) after finish_insertion with a different >200-char id.
+            let p2 = agent.next_line();
+            let long_echo_id = format!("echo-attach-{}", "x".repeat(220));
+            reply(&agent, &p2, json!({ "messageId": "u-attach-first" }));
+            let _ = t2_confirmed_rx.recv_timeout(Duration::from_secs(10));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": long_echo_id.clone(),
+                "content": { "type": "image", "mimeType": "image/png", "data": encoded },
+            }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": long_echo_id,
+                "content": { "type": "text", "text": "看这张图" },
+            }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+
+        prompt_with(&snapshot.id, "", &[att1], None).unwrap();
+        wait_for(
+            || {
+                let s = snapshot_of(&snapshot.id);
+                (s.foreground.insertion.state == "confirmed"
+                    && s.foreground.insertion.message_id.as_deref() == Some("u-img-only"))
+                .then_some(())
+            },
+            "纯图轮次确认插入",
+        );
+        let _ = t1_confirmed_tx.send(());
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let after_t1 = snapshot_of(&snapshot.id);
+        let users_t1: Vec<AcpMessage> = messages(&after_t1).into_iter().filter(|m| m.role == "user").collect();
+        assert_eq!(users_t1.len(), 1, "纯图消息在确认后以不同 ID 回显不得生成重复气泡：{users_t1:?}");
+        assert_eq!(users_t1[0].id, "u-img-only");
+        assert_eq!(users_t1[0].text, "");
+        assert_eq!(users_t1[0].attachments.len(), 1);
+        assert_eq!(after_t1.media.len(), 1, "纯图回显不得复制入站媒体记录");
+        assert_eq!(after_t1.media[0].source, "user");
+        assert_eq!(after_t1.media[0].message_id.as_deref(), Some("u-img-only"));
+
+        prompt_with(&snapshot.id, "看这张图", &[att2], None).unwrap();
+        wait_for(
+            || {
+                let s = snapshot_of(&snapshot.id);
+                (s.foreground.insertion.state == "confirmed"
+                    && s.foreground.insertion.message_id.as_deref() == Some("u-attach-first"))
+                .then_some(())
+            },
+            "附件先到轮次确认插入",
+        );
+        let _ = t2_confirmed_tx.send(());
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let after_t2 = snapshot_of(&snapshot.id);
+        let users_t2: Vec<AcpMessage> = messages(&after_t2).into_iter().filter(|m| m.role == "user").collect();
+        assert_eq!(users_t2.len(), 2, "附件先于正文回显且带超长不同 ID 时不生成重复气泡：{users_t2:?}");
+        assert_eq!(users_t2[1].id, "u-attach-first");
+        assert_eq!(users_t2[1].text, "看这张图");
+        assert_eq!(users_t2[1].attachments.len(), 1);
+        assert_eq!(after_t2.media.len(), 2, "两轮各仅保留 1 条用户媒体记录，无入站重复媒体");
+        assert!(after_t2.media.iter().all(|r| r.source == "user"));
+        assert_eq!(after_t2.media[1].message_id.as_deref(), Some("u-attach-first"));
+
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_ended_idless_or_failed_turn_does_not_swallow_later_out_of_turn_user_message() {
+        let directory = temp_dir();
+        let (t1_idle_tx, t1_idle_rx) = std::sync::mpsc::channel::<()>();
+        let (t2_idle_tx, t2_idle_rx) = std::sync::mpsc::channel::<()>();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            // Turn 1: prompt succeeds WITHOUT messageId, then turn ends.
+            let p1 = agent.next_line();
+            reply(&agent, &p1, json!({}));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            let _ = t1_idle_rx.recv_timeout(Duration::from_secs(10));
+            // Out-of-turn user message with identical text must NOT be swallowed.
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "later-1",
+                "content": { "type": "text", "text": "无编号消息" },
+            }));
+
+            // Turn 2: prompt fails with JSON-RPC error.
+            let p2 = agent.next_line();
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "id": p2["id"],
+                "error": { "code": -32001, "message": "rejected" },
+            }));
+            let _ = t2_idle_rx.recv_timeout(Duration::from_secs(10));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "messageId": "later-2",
+                "content": { "type": "text", "text": "失败消息" },
+            }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+
+        prompt_with(&snapshot.id, "无编号消息", &[], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        wait_for(
+            || (snapshot_of(&snapshot.id).foreground.insertion.state == "confirmed").then_some(()),
+            "无 messageId 插入结算",
+        );
+        let _ = t1_idle_tx.send(());
+        wait_for(
+            || {
+                let s = snapshot_of(&snapshot.id);
+                messages(&s).iter().any(|m| m.role == "user" && m.id == "later-1").then_some(())
+            },
+            "轮次结束后的无编号轮次不再吞掉后续用户消息",
+        );
+
+        prompt_with(&snapshot.id, "失败消息", &[], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let _ = t2_idle_tx.send(());
+        wait_for(
+            || {
+                let s = snapshot_of(&snapshot.id);
+                messages(&s).iter().any(|m| m.role == "user" && m.id == "later-2").then_some(())
+            },
+            "失败轮次清理 prompt_echo 后不再吞掉后续用户消息",
+        );
+
         close(&snapshot.id).unwrap();
         worker.join().unwrap();
     }
