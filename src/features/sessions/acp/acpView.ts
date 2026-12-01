@@ -1,5 +1,5 @@
 import type { IconName } from '../../../components/Icon';
-import type { AcpAccess, AcpAccessDecision, AcpAccessKind, AcpPlanEntry, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolKind } from '../../../types/acp';
+import type { AcpAccess, AcpAccessDecision, AcpAccessKind, AcpMessage, AcpPlanEntry, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolKind } from '../../../types/acp';
 
 /** The ten tool kinds the protocol names, each with its own glyph and word. A
  *  kind this view does not know reads as 'other', the generic glyph. */
@@ -273,6 +273,183 @@ export function locationTarget(path: string, line: number | null): string {
   return line != null ? `${path}:${line}` : path;
 }
 
+/**
+ * Strips a single pair of outer Markdown code fences (e.g. ```console ... ```)
+ * ONLY when the entire text is wrapped by that one top-level fenced block (R4).
+ * Embedded code blocks, prose before/after the fence, multiple blocks, or unclosed
+ * fences are returned unchanged.
+ */
+export function stripOuterCodeFence(text: string): string {
+  if (!text) return text;
+  const normalized = text.replace(/\r\n/g, '\n');
+  const trimmed = normalized.trim();
+  if (!trimmed) return text;
+  const lines = trimmed.split('\n');
+  if (lines.length < 2) return text;
+
+  const openMatch = /^ {0,3}(`{3,}|~{3,})([^\n]*)$/.exec(lines[0]);
+  if (!openMatch) return text;
+  const fence = openMatch[1];
+  const fenceChar = fence[0];
+  const info = openMatch[2];
+  // CommonMark: backtick fence info strings cannot contain backticks.
+  if (fenceChar === '`' && info.includes('`')) return text;
+
+  const closePattern = new RegExp(`^ {0,3}${fenceChar}{${fence.length},}[ \\t]*$`);
+  if (!closePattern.test(lines[lines.length - 1])) return text;
+  for (let index = 1; index < lines.length - 1; index += 1) {
+    if (closePattern.test(lines[index])) return text;
+  }
+
+  return lines.slice(1, -1).join('\n');
+}
+
+export type AcpMessageCategory = 'plain' | 'session' | 'command' | 'skill';
+
+export type AcpMessageClassification = {
+  category: AcpMessageCategory;
+  /** Command or skill token when detected (e.g. '/review', '/$using-workflow'), else null. */
+  token: string | null;
+  /** Compact one-line summary for collapsed card headers. */
+  summary: string;
+  /** Whether the message should collapse by default into a structured summary card. */
+  collapsible: boolean;
+  /** Sender / recipient when reported on session-to-session dispatches. */
+  sender: string | null;
+  recipient: string | null;
+};
+
+const MESSAGE_COLLAPSE_LINES = 4;
+const MESSAGE_COLLAPSE_CHARS = 240;
+
+function firstMeaningfulLine(text: string): string {
+  for (const raw of text.replace(/\r\n/g, '\n').split('\n')) {
+    const cleaned = previewText(raw.replace(/^#+\s+/, ''));
+    if (cleaned) return cleaned;
+  }
+  return previewText(text);
+}
+
+function isLongStructuredBody(text: string): boolean {
+  const normalized = text.replace(/\r\n/g, '\n').trim();
+  if (normalized.length > MESSAGE_COLLAPSE_CHARS) return true;
+  return normalized.split('\n').length >= MESSAGE_COLLAPSE_LINES;
+}
+
+/**
+ * Classifies an ACP timeline message for structured rendering (R6):
+ * - `role === 'session'` -> compact collapsible Agent dispatch card with sender/recipient.
+ * - Slash commands (`/cmd`) and skill triggers (`/$skill`) or standard XML/skill prompt
+ *   envelopes -> structured command/skill badge; long expanded bodies collapse by default.
+ * - Ordinary user prompts and agent replies -> `'plain'`, never collapsed.
+ */
+export function classifyAcpMessage(
+  message: Pick<AcpMessage, 'role' | 'text' | 'sender' | 'recipient'>,
+): AcpMessageClassification {
+  const text = message.text ?? '';
+  const trimmed = text.trim();
+  const sender = message.sender?.trim() || null;
+  const recipient = message.recipient?.trim() || null;
+
+  if (message.role === 'session') {
+    return {
+      category: 'session',
+      token: null,
+      summary: firstMeaningfulLine(trimmed),
+      collapsible: trimmed.length > 0,
+      sender,
+      recipient,
+    };
+  }
+
+  if (message.role === 'thought') {
+    return {
+      category: 'plain',
+      token: null,
+      summary: previewText(trimmed),
+      collapsible: false,
+      sender: null,
+      recipient: null,
+    };
+  }
+
+  // XML command envelope (e.g. <command-name>/review</command-name> ...).
+  if (trimmed.startsWith('<command-name>') || trimmed.startsWith('<command-message>')) {
+    const nameMatch = /<command-name>\s*([^<\n]+?)\s*<\/command-name>/i.exec(trimmed);
+    const argsMatch = /<command-args>\s*([\s\S]*?)\s*<\/command-args>/i.exec(trimmed);
+    const msgMatch = /<command-message>\s*([^<\n]+?)\s*<\/command-message>/i.exec(trimmed);
+    const rawToken = nameMatch?.[1] || (msgMatch?.[1] ? `/${msgMatch[1].replace(/^\/+/, '')}` : null);
+    const token = rawToken ? (rawToken.startsWith('/') ? rawToken : `/${rawToken}`) : null;
+    const category: AcpMessageCategory = token?.startsWith('/$') ? 'skill' : 'command';
+    const summary = previewText(argsMatch?.[1] || msgMatch?.[1] || token || firstMeaningfulLine(trimmed));
+    return {
+      category,
+      token,
+      summary,
+      collapsible: true,
+      sender: null,
+      recipient: null,
+    };
+  }
+
+  // Skill expansion envelope (e.g. <skill ...> or "Base directory for this skill: ...").
+  if (/^<skill[\s>]/i.test(trimmed) || /^Base directory for this skill:/i.test(trimmed)) {
+    const attrName = /^<skill\b[^>]*\bname=["']([^"']+)["']/i.exec(trimmed)?.[1]
+      ?? /<skill[-_]name>\s*([^<\n]+?)\s*<\/skill[-_]name>/i.exec(trimmed)?.[1]
+      ?? /^#\s+(?:Skill:\s*)?([^\n]+)/m.exec(trimmed)?.[1]
+      ?? null;
+    const withoutHeader = trimmed.replace(/^Base directory for this skill:[^\n]*\n*/i, '').trim();
+    const summary = attrName?.trim() || firstMeaningfulLine(withoutHeader || trimmed);
+    return {
+      category: 'skill',
+      token: attrName?.trim() || null,
+      summary,
+      collapsible: isLongStructuredBody(trimmed),
+      sender: null,
+      recipient: null,
+    };
+  }
+
+  // User slash command or skill invocation (`/cmd` or `/$skill`), excluding Unix file paths (`/a/b`).
+  if (message.role === 'user' && trimmed.startsWith('/') && !/^\/[^/\s]+\//.test(trimmed)) {
+    const match = /^(\/\$?[A-Za-z0-9_.:-]+)(?:[ \t]+([^\n]*))?(?:\r?\n([\s\S]*))?$/.exec(trimmed);
+    if (match) {
+      const token = match[1];
+      const inlineRest = (match[2] ?? '').trim();
+      const extraBody = (match[3] ?? '').trim();
+      const category: AcpMessageCategory = token.startsWith('/$') ? 'skill' : 'command';
+      const summary = inlineRest
+        ? previewText(inlineRest)
+        : extraBody
+          ? firstMeaningfulLine(extraBody)
+          : token;
+      return {
+        category,
+        token,
+        summary,
+        collapsible: isLongStructuredBody(trimmed),
+        sender: null,
+        recipient: null,
+      };
+    }
+  }
+
+  return {
+    category: 'plain',
+    token: null,
+    summary: firstMeaningfulLine(trimmed),
+    collapsible: false,
+    sender: null,
+    recipient: null,
+  };
+}
+
+/** Whether a timeline item is a user question (elicitation or userQuestion permission request). */
+export function isAskUserItem(item: AcpTimelineItem): boolean {
+  if (item.kind === 'elicitation') return true;
+  return item.kind === 'tool' && item.permission?.userQuestion === true;
+}
+
 /** The timeline item that carries each pending request, in timeline order. */
 export function pendingItems(snapshot: AcpSessionSnapshot): string[] {
   if (snapshot.state === 'closed' || snapshot.state === 'failed') return [];
@@ -280,6 +457,38 @@ export function pendingItems(snapshot: AcpSessionSnapshot): string[] {
   if (!pending.size) return [];
   const ids: string[] = [];
   for (const item of snapshot.timeline) {
+    const request = pendingRequest(item);
+    if (request && pending.has(request)) ids.push(item.id);
+  }
+  return ids;
+}
+
+/** Live pending AskUser items (elicitations and userQuestion permissions), in timeline order (R7). */
+export function pendingAskUserItems(
+  snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>,
+): Array<Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }>> {
+  if (snapshot.state === 'closed' || snapshot.state === 'failed') return [];
+  const pending = new Set(snapshot.pending);
+  if (!pending.size) return [];
+  const items: Array<Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }>> = [];
+  for (const item of snapshot.timeline) {
+    if (!isAskUserItem(item)) continue;
+    const request = pendingRequest(item);
+    if (request && pending.has(request)) items.push(item as Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }>);
+  }
+  return items;
+}
+
+/** Live pending non-question approval items (permissions and out-of-directory access), in timeline order (R7). */
+export function pendingApprovalItems(
+  snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>,
+): string[] {
+  if (snapshot.state === 'closed' || snapshot.state === 'failed') return [];
+  const pending = new Set(snapshot.pending);
+  if (!pending.size) return [];
+  const ids: string[] = [];
+  for (const item of snapshot.timeline) {
+    if (isAskUserItem(item)) continue;
     const request = pendingRequest(item);
     if (request && pending.has(request)) ids.push(item.id);
   }
@@ -309,7 +518,7 @@ export type AcpRunPhase = {
   action: 'stop' | 'send' | 'none';
   /** What the running turn is waiting for, so "处理中" says what it is waiting for. */
   waitingFor: 'agent' | 'approval' | 'answer' | null;
-  /** The pending requests only ask for information (a form), not for an authorization. */
+  /** The pending requests only ask for information (a form or userQuestion), not for an authorization. */
   asksQuestion: boolean;
 };
 
@@ -342,12 +551,12 @@ export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pendin
     const request = pendingRequest(item);
     return request && pending.has(request) ? [{ kind: item.kind, request, item }] : [];
   });
-  const asksQuestion = requests.length > 0 && requests.every((entry) => entry.kind === 'elicitation');
+  const asksQuestion = requests.length > 0 && requests.every((entry) => isAskUserItem(entry.item));
   if (state === 'waiting_permission') {
     if (!requests.length) {
       return { phase: 'waiting_permission', labelKey: 'sessions.acpStateWaiting', action: 'stop', waitingFor: 'approval', asksQuestion: false };
     }
-    // Only a form is a question; a card that authorizes something is an approval.
+    // Only a form or userQuestion permission is a question; any other permission authorizes an action.
     const question = asksQuestion;
     return {
       phase: question ? 'waiting_answer' : 'waiting_permission',

@@ -1,6 +1,7 @@
 import type { AcpEvent, AcpSessionSnapshot } from '../../types/acp';
 import { acpPendingCount, applyAcpEvents, type AcpConversation } from './acpSession.ts';
 import { acpRunPhase, type AcpRunPhase } from './acp/acpView.ts';
+import { migrateAcpImagesOnTimelineChange, releaseAcpImages } from './acp/acpImageCache.ts';
 import { clearAcpRenderCache } from './acp/acpRenderCache.ts';
 import { clearAcpRate } from './acp/acpRate.ts';
 
@@ -162,6 +163,14 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
     let updated: AcpConversation | null = current ?? null;
     const done = (rest: boolean) => {
       if (!updated || updated === current) return { folded: false, rest };
+      if (current && updated.snapshot.timeline !== current.snapshot.timeline) {
+        migrateAcpImagesOnTimelineChange(
+          id,
+          current.snapshot.timeline,
+          updated.snapshot.timeline,
+          updated.snapshot.foreground?.insertion?.messageId,
+        );
+      }
       conversations.set(id, updated);
       return { folded: true, rest };
     };
@@ -221,6 +230,14 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
         if (folded) commit([id]);
         return;
       }
+      if (existing && snapshot.timeline !== existing.snapshot.timeline) {
+        migrateAcpImagesOnTimelineChange(
+          id,
+          existing.snapshot.timeline,
+          snapshot.timeline,
+          snapshot.foreground?.insertion?.messageId,
+        );
+      }
       conversations.set(id, { snapshot });
       commit([id]);
     },
@@ -237,6 +254,7 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
       buffer.delete(id);
       clearAcpRenderCache(id);
       clearAcpRate(id);
+      releaseAcpImages(id);
       if (!conversations.delete(id) && !summaryMap.has(id)) return;
       commit([id]);
     },

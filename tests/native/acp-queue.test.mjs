@@ -6,7 +6,11 @@ import {
   queueCopyText, queuePreview, readAcpQueue, readAcpQueueSchedule, resumeAcpQueue, sendAcpEntryNext, stepAcpQueue, subscribeAcpQueue,
   editAcpEntry, takeAcpEntry, trackAcpQueue, turnEndsAfter, updateAcpEntry,
 } from '../../src/features/sessions/acp/acpQueue.ts';
-import { imageFileName, userMessageIds } from '../../src/features/sessions/acp/acpImageCache.ts';
+import {
+  bindAcpImages, expectAcpImages, imageFileName, migrateAcpImagesOnTimelineChange, readAcpImages,
+  rekeyAcpImages, releaseAcpImages, subscribeAcpImages, userMessageIds,
+} from '../../src/features/sessions/acp/acpImageCache.ts';
+import { createAcpStore } from '../../src/features/sessions/acpStore.ts';
 import { translationResources } from '../../src/i18n/catalog.ts';
 
 const queued = (...flags) => flags.map((immediate) => (immediate ? { immediate: true } : {}));
@@ -353,4 +357,150 @@ test('an entry edited in place keeps its place and attachments, and the queue wa
   editAcpEntry(id, second.id);
   assert.equal(takeAcpEntry(id, second.id)?.editing, undefined);
   clearAcpQueue(id);
+});
+
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+
+function makeStoreSnapshot(id, seq, timeline, extra = {}) {
+  return {
+    id,
+    toolId: 'codex',
+    projectId: null,
+    directory: '/work/repo',
+    mode: 'normal',
+    interaction: 'acp',
+    state: 'running',
+    nativeSessionId: 'native-1',
+    resume: 'none',
+    authError: null,
+    timeline,
+    pending: [],
+    grants: [],
+    terminals: [],
+    omittedTerminalIds: [],
+    plans: [],
+    plan: [],
+    commands: [],
+    config: { modes: null, options: [], models: null },
+    info: { title: null, updatedAt: null, usage: null },
+    agent: {
+      protocolVersion: 2,
+      agentInfo: null,
+      promptCapabilities: { image: true, audio: false, embeddedContext: false },
+      sessionCapabilities: { list: false, resume: false, delete: false, close: false },
+      loadSession: false,
+      authMethods: [],
+      systemPrompt: { append: false, override: false },
+      logout: false,
+    },
+    connection: { preference: 'auto', requested: 2, version: 2, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+    foreground: { state: 'running', stopReason: null, insertion: { state: 'sent', messageId: null, idempotencyKey: null } },
+    background: { known: false, items: [] },
+    media: [],
+    diagnostics: [],
+    lastTurnReason: '',
+    endReason: '',
+    seq,
+    services: { kind: 'local', fs: false, terminal: false, files: true, reason: null },
+    transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+    ...extra,
+  };
+}
+
+test('acpImageCache migrates cached previews on explicit rekey and timeline rekey', () => {
+  const sessionId = 'img-rekey-direct';
+  let notified = 0;
+  const stop = subscribeAcpImages(() => { notified += 1; });
+
+  const localUser = {
+    kind: 'message',
+    id: 'turn-1-user',
+    role: 'user',
+    text: '看图 [图片 1]',
+    truncated: false,
+    turnId: 'turn-1',
+    subagent: null,
+    attachments: [{ type: 'image', name: 'image/png', delivery: null }],
+  };
+  expectAcpImages(sessionId, new Set(), [{ name: 'shot.png', mimeType: 'image/png', dataBase64: TINY_PNG }]);
+  bindAcpImages(sessionId, [localUser]);
+  const initial = readAcpImages(sessionId, 'turn-1-user');
+  assert.equal(initial.length, 1);
+  assert.equal(initial[0].name, 'shot.png');
+
+  assert.equal(rekeyAcpImages(sessionId, 'turn-1-user', 'srv-msg-1'), true);
+  assert.equal(readAcpImages(sessionId, 'turn-1-user').length, 0);
+  assert.equal(readAcpImages(sessionId, 'srv-msg-1')[0].url, initial[0].url);
+  assert.ok(notified >= 2);
+
+  // Timeline-based migration matches by turnId when confirmedMessageId is absent.
+  const prev = [{ ...localUser, id: 'srv-msg-1' }];
+  const next = [{ ...localUser, id: 'srv-msg-2' }];
+  assert.equal(migrateAcpImagesOnTimelineChange(sessionId, prev, next), true);
+  assert.equal(readAcpImages(sessionId, 'srv-msg-1').length, 0);
+  assert.equal(readAcpImages(sessionId, 'srv-msg-2')[0].url, initial[0].url);
+
+  releaseAcpImages(sessionId);
+  assert.equal(readAcpImages(sessionId, 'srv-msg-2').length, 0);
+  stop();
+});
+
+test('acpStore migrates cached user images when ACP v2 snapshot rekeys turn-N-user and releases on retire', () => {
+  const sessionId = 'img-rekey-store';
+  const store = createAcpStore({ schedule: (flush) => { flush(); return () => {}; } });
+  const provisional = {
+    kind: 'message',
+    id: 'turn-1-user',
+    role: 'user',
+    text: '分析 [图片 1]',
+    truncated: false,
+    turnId: 'turn-1',
+    subagent: null,
+    attachments: [{ type: 'image', name: 'image/png', delivery: null }],
+  };
+  const confirmed = { ...provisional, id: 'msg-v2-confirmed' };
+
+  store.register(makeStoreSnapshot(sessionId, 1, [provisional]));
+  expectAcpImages(sessionId, new Set(), [{ name: 'diagram.png', mimeType: 'image/png', dataBase64: TINY_PNG }]);
+  bindAcpImages(sessionId, store.get(sessionId).snapshot.timeline);
+  const originalUrl = readAcpImages(sessionId, 'turn-1-user')[0]?.url;
+  assert.ok(originalUrl);
+
+  // Snapshot event arrives with the confirmed server messageId: cache migrates automatically.
+  store.push({
+    sessionId,
+    seq: 2,
+    kind: 'snapshot',
+    snapshot: makeStoreSnapshot(sessionId, 2, [confirmed], {
+      foreground: { state: 'running', stopReason: null, insertion: { state: 'confirmed', messageId: 'msg-v2-confirmed', idempotencyKey: null } },
+    }),
+  });
+  store.flush();
+  assert.equal(readAcpImages(sessionId, 'turn-1-user').length, 0);
+  assert.equal(readAcpImages(sessionId, 'msg-v2-confirmed')[0]?.url, originalUrl);
+
+  // Registering a newer snapshot that rekeys again also migrates cleanly.
+  store.register(makeStoreSnapshot(sessionId, 3, [{ ...confirmed, id: 'msg-v2-final' }]));
+  assert.equal(readAcpImages(sessionId, 'msg-v2-final')[0]?.url, originalUrl);
+
+  // Retiring the session revokes and forgets cached images.
+  store.retire(sessionId);
+  assert.equal(readAcpImages(sessionId, 'msg-v2-final').length, 0);
+  store.dispose();
+});
+
+test('new R4-R6 i18n plural keys resolve cleanly in English and Chinese', async () => {
+  const i18n = i18next.createInstance();
+  await i18n.init({ lng: 'en', fallbackLng: 'zh', resources: translationResources, interpolation: { escapeValue: false } });
+  assert.equal(i18n.t('sessions.acpChangedFilesSummary', { count: 1 }), '1 file changed');
+  assert.equal(i18n.t('sessions.acpChangedFilesSummary', { count: 4 }), '4 files changed');
+  assert.equal(i18n.t('sessions.acpDiffDrawerStepCount', { count: 1 }), '1 edit');
+  assert.equal(i18n.t('sessions.acpDiffDrawerStepCount', { count: 3 }), '3 edits');
+  assert.equal(i18n.t('sessions.acpSubagentSteps', { count: 1 }), '1 step');
+  assert.equal(i18n.t('sessions.acpSubagentSteps', { count: 5 }), '5 steps');
+  assert.equal(i18n.t('sessions.acpProcessFailedHint', { count: 1 }), '1 failed step (expand to view)');
+  assert.equal(i18n.t('sessions.acpProcessFailedHint', { count: 2 }), '2 failed steps (expand to view)');
+  await i18n.changeLanguage('zh');
+  assert.equal(i18n.t('sessions.acpChangedFilesSummary', { count: 3 }), '改动 3 个文件');
+  assert.equal(i18n.t('sessions.acpSubagentSteps', { count: 2 }), '2 步');
 });

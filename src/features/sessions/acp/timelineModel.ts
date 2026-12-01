@@ -2,6 +2,7 @@ import type { AcpSessionSnapshot, AcpTimelineItem, AcpToolCall, AcpToolKind, Acp
 
 export type AcpToolItem = Extract<AcpTimelineItem, { kind: 'tool' }>;
 export type AcpMessageItem = Extract<AcpTimelineItem, { kind: 'message' }>;
+export type AcpSubagentItem = Extract<AcpTimelineItem, { kind: 'subagent' }>;
 /** What a work process holds: thoughts, interim agent text, tool calls and quiet notices. */
 export type ProcessItem = Extract<AcpTimelineItem, { kind: 'message' | 'tool' | 'notice' }>;
 
@@ -70,6 +71,15 @@ export type TimelineSegment =
       /** Set on the tail of an open turn only. */
       activity: ProcessActivity | null;
       summary: ProcessSummary;
+    }
+  | {
+      /** A subagent announcement and every timeline item owned by its child session (R6). */
+      kind: 'subagent';
+      /** Keyed by the subagent item's id (`item.id`), stable while child items arrive. */
+      id: string;
+      item: AcpSubagentItem;
+      /** Child timeline items (`child.subagent === item.sessionId`), in arrival order. */
+      children: AcpTimelineItem[];
     };
 
 export type SegmentOptions = {
@@ -205,7 +215,19 @@ function waitingRequest(item: AcpTimelineItem): string | null {
 const KNOWN_KINDS: ReadonlySet<string> = new Set(['read', 'edit', 'delete', 'move', 'search', 'execute', 'think', 'fetch', 'switch_mode', 'other']);
 const FILE_KINDS: ReadonlySet<string> = new Set(['edit', 'delete', 'move']);
 
-/** Count a process: steps by kind (tools first-seen, then thoughts), failures and changed files. */
+/**
+ * Canonical step category for a process item: `role === 'thought'` messages and
+ * `toolKind === 'think'` tool calls both normalize to `'thought'` so summaries and
+ * filter chips never duplicate two identical "思考" / "Thought" buckets (R4).
+ */
+export function processItemKind(item: ProcessItem): AcpToolKind | 'thought' | null {
+  if (item.kind === 'message') return item.role === 'thought' ? 'thought' : null;
+  if (item.kind !== 'tool') return null;
+  const kind: AcpToolKind = KNOWN_KINDS.has(item.toolKind ?? '') ? item.toolKind : 'other';
+  return kind === 'think' ? 'thought' : kind;
+}
+
+/** Count a process: steps by kind (tools first-seen, then merged thoughts), failures and changed files. */
 export function summarizeProcess(items: readonly ProcessItem[]): ProcessSummary {
   const tools = new Map<AcpToolKind, number>();
   const files = new Set<string>();
@@ -218,7 +240,11 @@ export function summarizeProcess(items: readonly ProcessItem[]): ProcessSummary 
     }
     if (item.kind !== 'tool') continue;
     const kind: AcpToolKind = KNOWN_KINDS.has(item.toolKind ?? '') ? item.toolKind : 'other';
-    tools.set(kind, (tools.get(kind) ?? 0) + 1);
+    if (kind === 'think') {
+      thoughts += 1;
+    } else {
+      tools.set(kind, (tools.get(kind) ?? 0) + 1);
+    }
     if (item.status === 'failed') failed += 1;
     for (const piece of item.content ?? []) {
       if (piece.type === 'diff' && piece.path) files.add(piece.path);
@@ -246,23 +272,53 @@ type Round = {
 };
 
 /**
- * The view's segments, in timeline order (R4, R14). Nothing is reordered or dropped:
+ * The view's segments, in timeline order (R4, R6, R14). Nothing is dropped:
  *
  * - startup: the agent's own messages before the first prompt (turn '' and no
  *   subagent) fold into one entry. Without any prompt nothing folds.
+ * - subagent: each announced subagent carries every timeline item owned by its
+ *   child session (`item.subagent === subagent.sessionId`) in `children`, removing
+ *   those child items from the top-level stream so they neither flood the timeline
+ *   nor fragment the parent turn's process.
  * - process: within a round (a prompt and what follows it in the same turn), the
  *   thoughts, interim agent text, tool calls and quiet notices from the prompt up to
  *   the turn's last tool call. A card that waits for an answer (approval, form, a
  *   tool's authorization), a subagent, an error notice or anything from another turn
  *   splits it, staying in its own place. A round without tool calls has no process;
  *   what follows its last tool call is the reply.
- * - toolGroup: outside a process (subagents, items without a round), consecutive
- *   completed lightweight tool calls still fold as before.
+ * - toolGroup: outside a process (orphan subagent items, items without a round),
+ *   consecutive completed lightweight tool calls still fold as before.
  */
 export function buildSegments(timeline: readonly AcpTimelineItem[], options: SegmentOptions = {}): TimelineSegment[] {
   const turnOpen = options.turnOpen ?? false;
   const pending = new Set(options.pending ?? []);
   const count = timeline.length;
+
+  // Map every announced subagent sessionId so its child items nest into its segment
+  // instead of flooding the main timeline or splitting the parent's work process (R6).
+  const subagentSessions = new Set<string>();
+  for (let index = 0; index < count; index += 1) {
+    const item = timeline[index];
+    if (item.kind === 'subagent' && item.sessionId) subagentSessions.add(item.sessionId);
+  }
+  const nestedChild = new Set<number>();
+  const childrenBySession = new Map<string, AcpTimelineItem[]>();
+  if (subagentSessions.size > 0) {
+    for (let index = 0; index < count; index += 1) {
+      const item = timeline[index];
+      const childSession = ownSubagent(item);
+      if (childSession && subagentSessions.has(childSession)) {
+        nestedChild.add(index);
+        let list = childrenBySession.get(childSession);
+        if (!list) {
+          list = [];
+          childrenBySession.set(childSession, list);
+        }
+        list.push(item);
+      }
+    }
+  }
+
   const starts: number[] = [];
   for (let index = 0; index < count; index += 1) if (startsRound(timeline[index])) starts.push(index);
 
@@ -299,10 +355,12 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
 
     // Thoughts right after the last tool call (before any reply text) are still the
     // work: they join the process instead of standing apart under it, so the process
-    // does not change shape when the reply starts or the turn ends.
+    // does not change shape when the reply starts or the turn ends. Nested child-session
+    // items are ignored here so they never strand trailing thoughts outside the process.
     let processEnd = lastTool;
     if (lastTool >= 0) {
       for (let index = lastTool + 1; index < end; index += 1) {
+        if (nestedChild.has(index)) continue;
         const item = timeline[index];
         if (!member(item) || item.kind !== 'message' || item.role !== 'thought') break;
         processEnd = index;
@@ -310,11 +368,14 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     }
     let lastProcessed: ProcessItem | null = null;
     for (let index = start + 1; index <= processEnd; index += 1) {
+      if (nestedChild.has(index)) continue;
       const item = timeline[index];
-      if (!member(item)) continue;
-      const processable = (item.kind === 'message' && (item.role === 'agent' || item.role === 'thought'))
-        || (item.kind === 'tool' && !(item.permission && pending.has(item.permission.requestId)))
-        || (item.kind === 'notice' && item.level !== 'error');
+      const quietHostNotice = item.kind === 'notice' && item.level !== 'error'
+        && ownSubagent(item) == null && (item.turnId === turnId || item.turnId === '');
+      if (!member(item) && !quietHostNotice) continue;
+      const processable = quietHostNotice
+        || (item.kind === 'message' && (item.role === 'agent' || item.role === 'thought'))
+        || (item.kind === 'tool' && !(item.permission && pending.has(item.permission.requestId)));
       if (!processable) continue;
       processOf[index] = round;
       lastProcessed = item as ProcessItem;
@@ -389,6 +450,9 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
   };
 
   for (let index = 0; index < count; index += 1) {
+    // Nested child-session items live inside their subagent segment and never break
+    // an open work process or startup group in the main timeline.
+    if (nestedChild.has(index)) continue;
     const item = timeline[index];
     if (startup.has(index)) {
       flushRun();
@@ -406,7 +470,12 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       continue;
     }
     flushChunk();
-    if (item.kind === 'tool' && isGroupableTool(item)) {
+    if (item.kind === 'subagent') {
+      flushRun();
+      const children = childrenBySession.get(item.sessionId) ?? [];
+      childrenBySession.delete(item.sessionId);
+      segments.push({ kind: 'subagent', id: item.id, item, children });
+    } else if (item.kind === 'tool' && isGroupableTool(item)) {
       const prev = run[run.length - 1];
       if (prev && (prev.turnId !== item.turnId || (prev.subagent ?? null) !== (item.subagent ?? null))) flushRun();
       run.push(item);
@@ -466,11 +535,35 @@ export function sameSegment(a: TimelineSegment, b: TimelineSegment): boolean {
     case 'item': return b.kind === 'item' && a.item === b.item;
     case 'toolGroup': return b.kind === 'toolGroup' && a.id === b.id && a.turnId === b.turnId && a.subagent === b.subagent && sameItems(a.items, b.items);
     case 'startup': return b.kind === 'startup' && a.id === b.id && sameItems(a.items, b.items);
+    case 'subagent': return b.kind === 'subagent' && a.id === b.id && a.item === b.item && sameItems(a.children, b.children);
     case 'process': return b.kind === 'process' && a.id === b.id && a.turnId === b.turnId && a.ended === b.ended
       && a.interrupted === b.interrupted && a.reason === b.reason && a.tail === b.tail
       && sameActivity(a.activity, b.activity) && sameItems(a.items, b.items);
     default: return false;
   }
+}
+
+/** Whether a split separates an announced subagent from any of its child items. */
+function hasCrossSplitSubagent(timeline: readonly AcpTimelineItem[], split: number): boolean {
+  const prefixSubagents = new Set<string>();
+  const tailSubagents = new Set<string>();
+  for (let index = 0; index < split; index += 1) {
+    const item = timeline[index];
+    if (item.kind === 'subagent' && item.sessionId) prefixSubagents.add(item.sessionId);
+  }
+  for (let index = split; index < timeline.length; index += 1) {
+    const item = timeline[index];
+    if (item.kind === 'subagent' && item.sessionId) tailSubagents.add(item.sessionId);
+    const child = ownSubagent(item);
+    if (child && prefixSubagents.has(child)) return true;
+  }
+  if (tailSubagents.size > 0) {
+    for (let index = 0; index < split; index += 1) {
+      const child = ownSubagent(timeline[index]);
+      if (child && tailSubagents.has(child)) return true;
+    }
+  }
+  return false;
 }
 
 /** Builds the segments of one growing timeline, reusing what has not changed. */
@@ -523,7 +616,7 @@ export function createSegmentBuilder(): SegmentBuilder {
     }
 
     let next: TimelineSegment[];
-    if (split > 0 && earlier) {
+    if (split > 0 && earlier && !hasCrossSplitSubagent(timeline, split)) {
       if (!prefixValid(timeline, split, pendingKey)) {
         const items = timeline.slice(0, split);
         prefix = { split, items, pendingKey, segments: buildSegments(items, { turnOpen: false, pending: pendingList }) };
@@ -585,12 +678,13 @@ export function agentHeadIds(segments: readonly TimelineSegment[]): Set<string> 
   return heads;
 }
 
-/** Map every folded item (startup, process, tool group) to the segment that holds it. */
+/** Map every folded or nested item (startup, process, tool group, subagent child) to its enclosing segment id. */
 export function groupIdByItem(segments: readonly TimelineSegment[]): Map<string, string> {
   const map = new Map<string, string>();
   for (const segment of segments) {
     if (segment.kind === 'item') continue;
-    for (const item of segment.items) map.set(item.id, segment.id);
+    const members = segment.kind === 'subagent' ? segment.children : segment.items;
+    for (const item of members) map.set(item.id, segment.id);
   }
   return map;
 }

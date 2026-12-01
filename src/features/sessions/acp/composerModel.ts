@@ -10,8 +10,9 @@ const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp)$/i;
 /** One attachment waiting in the composer's tray. Image bytes stay here until the
  *  prompt is sent; the snapshot only ever holds labels. */
 export type ComposerAttachment =
-  /** `source`: the dropped file's path, so the same drop is not read twice. */
-  | { id: string; type: 'image'; name: string; mimeType: string; dataBase64: string; size: number; source?: string }
+  /** `source`: the dropped file's path, so the same drop is not read twice.
+   *  `index`: 1-based unique number assigned when attached, used for `[图片 N]` / `[Image N]` inline references (R9). */
+  | { id: string; type: 'image'; name: string; mimeType: string; dataBase64: string; size: number; source?: string; index?: number }
   | { id: string; type: 'file'; name: string; path: string };
 
 export function attachmentPayload(items: ComposerAttachment[]): AcpAttachment[] {
@@ -369,6 +370,125 @@ export function settingTriggerLabel(setting: AcpSetting, value: string | boolean
   return distinguishingLabels(setting.options.map((option) => option.name))[index] || setting.options[index].name;
 }
 
+/* ---------- Capability-driven ACP config tiering & generic labels (R8) ---------- */
+
+const PRIMARY_SETTING_CATEGORIES: ReadonlySet<string> = new Set(CATEGORY_ORDER);
+
+const GENERIC_SETTING_VALUES: ReadonlySet<string> = new Set([
+  'off', 'on', 'default', 'auto', 'none', 'true', 'false',
+  'yes', 'no', 'enabled', 'disabled', 'enable', 'disable',
+  '关闭', '开启', '开', '关', '默认', '自动', '无', '是', '否', '启用', '禁用',
+]);
+
+const GENERIC_INACTIVE_VALUES: ReadonlySet<string> = new Set([
+  'off', 'default', 'auto', 'none', 'false', 'no', 'disabled', 'disable',
+  '关闭', '关', '默认', '自动', '无', '否', '禁用',
+]);
+
+const GENERIC_ACTIVE_VALUES: ReadonlySet<string> = new Set([
+  'on', 'true', 'yes', 'enabled', 'enable',
+  '开启', '开', '是', '启用',
+]);
+
+/** Whether a config option belongs to a protocol primary category (`mode`, `model`, `thought_level`). */
+export function isPrimarySettingCategory(category: string | null): boolean {
+  return !!category && PRIMARY_SETTING_CATEGORIES.has(category);
+}
+
+/** Whether a select option's display text is non-self-explanatory (e.g. Off / On / Default / Auto). */
+export function isGenericSettingValue(label: string): boolean {
+  return GENERIC_SETTING_VALUES.has(label.trim().toLowerCase());
+}
+
+/** Whether a select option acts like a binary on/off switch (2 generic toggle choices). */
+export function isBinarySwitchSetting(setting: AcpSetting): boolean {
+  if (setting.type === 'boolean') return true;
+  if (setting.options.length !== 2) return false;
+  return setting.options.every((option) => isGenericSettingValue(option.name) || isGenericSettingValue(option.value));
+}
+
+/**
+ * Inline trigger text for a setting pill: prefixes `setting.name` whenever the value label
+ * is generic (Off/On/Default/Auto/None/True/False) or the select is a binary switch,
+ * eliminating ambiguous unlabeled `Off v` pills (R8).
+ */
+export function settingInlineLabel(setting: AcpSetting, value: string | boolean): { text: string; includesName: boolean } {
+  const label = settingTriggerLabel(setting, value);
+  if (setting.type === 'select' && (isGenericSettingValue(label) || isBinarySwitchSetting(setting))) {
+    const name = setting.name.trim();
+    if (name && !label.toLowerCase().includes(name.toLowerCase())) {
+      return { text: `${name}: ${label}`, includesName: true };
+    }
+  }
+  return { text: label, includesName: false };
+}
+
+/** How many primary settings may render inline for a given composer width (R8). */
+export function inlineSettingBudget(containerWidth: number | null | undefined, compact = false): number {
+  if (compact) return 0;
+  if (containerWidth == null || !Number.isFinite(containerWidth)) return 3;
+  if (containerWidth < 460) return 0;
+  if (containerWidth < 620) return 1;
+  if (containerWidth < 780) return 2;
+  return 3;
+}
+
+/** Whether an overflowed setting is currently enabled or set to a non-default choice. */
+export function isSettingOverflowActive(setting: AcpSetting, value: string | boolean = setting.value): boolean {
+  if (setting.type === 'boolean') return value === true;
+  const raw = String(value);
+  const currentOption = setting.options.find((option) => option.value === raw);
+  const nameLower = (currentOption?.name ?? raw).trim().toLowerCase();
+  const valueLower = raw.trim().toLowerCase();
+  if (GENERIC_INACTIVE_VALUES.has(nameLower) || GENERIC_INACTIVE_VALUES.has(valueLower)) return false;
+  if (GENERIC_ACTIVE_VALUES.has(nameLower) || GENERIC_ACTIVE_VALUES.has(valueLower)) return true;
+  return setting.options.length > 1 && setting.options[0].value !== raw;
+}
+
+/** Counts active/non-default settings inside the "More settings" overflow popover. */
+export function countActiveOverflowSettings(
+  overflow: readonly AcpSetting[],
+  valueOf?: (setting: AcpSetting) => string | boolean,
+): number {
+  let active = 0;
+  for (const setting of overflow) {
+    if (isSettingOverflowActive(setting, valueOf ? valueOf(setting) : setting.value)) active += 1;
+  }
+  return active;
+}
+
+/**
+ * Splits negotiated ACP settings into inline high-priority controls and a "More settings"
+ * overflow group purely by ACP category metadata and available width budget (zero CLI IDs).
+ */
+export function partitionAcpSettings(
+  settings: readonly AcpSetting[],
+  maxInline = 3,
+  valueOf?: (setting: AcpSetting) => string | boolean,
+): { inline: AcpSetting[]; overflow: AcpSetting[]; overflowActiveCount: number } {
+  const limit = Math.max(0, Math.floor(maxInline));
+  if (!settings.length || limit === 0) {
+    const overflow = [...settings];
+    return { inline: [], overflow, overflowActiveCount: countActiveOverflowSettings(overflow, valueOf) };
+  }
+  const primary = settings.filter((setting) => isPrimarySettingCategory(setting.category));
+  const secondary = settings.filter((setting) => !isPrimarySettingCategory(setting.category));
+  let inline: AcpSetting[];
+  let overflow: AcpSetting[];
+  if (primary.length > 0) {
+    inline = primary.slice(0, limit);
+    overflow = [...primary.slice(limit), ...secondary];
+  } else if (secondary.length <= Math.min(limit, 2)) {
+    inline = [...secondary];
+    overflow = [];
+  } else {
+    const keep = Math.min(limit, 1);
+    inline = secondary.slice(0, keep);
+    overflow = secondary.slice(keep);
+  }
+  return { inline, overflow, overflowActiveCount: countActiveOverflowSettings(overflow, valueOf) };
+}
+
 /* ---------- `@` file references (R20) ---------- */
 
 export type MentionKind = 'file' | 'directory';
@@ -479,11 +599,137 @@ export function filesUnavailableKey(reason: 'sshTargetChannelUnverified' | 'endp
 export type FormValue = string | boolean | string[];
 export type FormErrors = Record<string, { key: string; values?: Record<string, unknown> }>;
 
-export function fieldChoices(field: AcpElicitationField | NonNullable<AcpElicitationField['items']>): Array<{ value: string; title: string }> {
-  if (Array.isArray(field.oneOf) && field.oneOf.length) return field.oneOf.map((choice) => ({ value: String(choice.const), title: choice.title || String(choice.const) }));
-  if (Array.isArray(field.anyOf) && field.anyOf.length) return field.anyOf.map((choice) => ({ value: String(choice.const), title: choice.title || String(choice.const) }));
-  if (Array.isArray(field.enum)) return field.enum.map((value) => ({ value: String(value), title: String(value) }));
+export type FieldChoice = {
+  value: string;
+  title: string;
+  description: string | null;
+};
+
+type ChoiceOption = { const: string; title?: string; description?: string };
+
+/** Extracts selectable choices for a single-choice or multi-choice schema field, preserving `description` (R7). */
+export function fieldChoices(field: AcpElicitationField | NonNullable<AcpElicitationField['items']>): FieldChoice[] {
+  const mapOptions = (options: readonly ChoiceOption[]): FieldChoice[] => options.map((choice) => ({
+    value: String(choice.const),
+    title: choice.title || String(choice.const),
+    description: typeof choice.description === 'string' && choice.description.trim() ? choice.description.trim() : null,
+  }));
+  if (Array.isArray(field.oneOf) && field.oneOf.length) return mapOptions(field.oneOf as readonly ChoiceOption[]);
+  if (Array.isArray(field.anyOf) && field.anyOf.length) return mapOptions(field.anyOf as readonly ChoiceOption[]);
+  if (Array.isArray(field.enum)) return field.enum.map((value) => ({ value: String(value), title: String(value), description: null }));
   return [];
+}
+
+export type NormalizedElicitationCopy = {
+  /** Message text with known bridge background-progress boilerplate removed. */
+  message: string;
+  /** True when the upstream message noted that the agent keeps working while waiting. */
+  continuesInBackground: boolean;
+  /** True when `message` duplicates the primary field's title or the adjacent agent prompt. */
+  redundantMessage: boolean;
+};
+
+export type NormalizedFieldCopy = {
+  /** i18n key when the label matches known generic bridge boilerplate (e.g. "Additional answer or note"). */
+  labelKey: string | null;
+  /** Raw fallback label when no boilerplate key applies. */
+  label: string;
+  /** Cleaned field description, or null when empty / duplicate of the label. */
+  description: string | null;
+  /** True when this field is a supplementary free-text note field. */
+  isNoteField: boolean;
+};
+
+const BACKGROUND_PROGRESS_PATTERNS: readonly RegExp[] = [
+  /(?:^|\n|\s+)(?:The\s+agent|\S+)\s+keeps\s+working\s+while\s+you\s+answer\.?(?:\s*Your\s+answer\s+continues\s+the\s+conversation\.?)?/gi,
+  /(?:^|\n|\s+)Your\s+answer\s+continues\s+the\s+conversation\.?/gi,
+];
+
+const NOTE_LABEL_PATTERNS: readonly RegExp[] = [
+  /^additional\s+answer\s+or\s+note$/i,
+  /^additional\s+notes?$/i,
+  /^optional\s+notes?$/i,
+  /^other\s*\/\s*additional\s+notes?$/i,
+  /^custom\s+answer\s+or\s+note$/i,
+  /^补充说明(?:（可选）|\(可选\))?$/,
+];
+
+const NOTE_DESCRIPTION_BOILERPLATE: readonly RegExp[] = [
+  /^optional\.?$/i,
+  /^optional\s+note\.?$/i,
+  /^additional\s+answer\s+or\s+note\.?$/i,
+];
+
+function normalizeCompareText(value: string): string {
+  return value
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[：:?？.。!！]+$/g, '')
+    .toLowerCase();
+}
+
+/**
+ * Normalizes a schema field's label and description, mapping known upstream English
+ * boilerplate (such as "Additional answer or note") to a unified localized i18n key (R7).
+ */
+export function normalizeElicitationField(name: string, field: AcpElicitationField): NormalizedFieldCopy {
+  const rawLabel = (field.title || name).trim();
+  const isNoteLabel = NOTE_LABEL_PATTERNS.some((pattern) => pattern.test(rawLabel));
+  const rawDesc = (field.description ?? '').trim();
+  const dropDesc = !rawDesc
+    || normalizeCompareText(rawDesc) === normalizeCompareText(rawLabel)
+    || (isNoteLabel && NOTE_DESCRIPTION_BOILERPLATE.some((pattern) => pattern.test(rawDesc)));
+  return {
+    labelKey: isNoteLabel ? 'sessions.acpAskAdditionalNote' : null,
+    label: rawLabel,
+    description: dropDesc ? null : rawDesc,
+    isNoteField: isNoteLabel,
+  };
+}
+
+/**
+ * Normalizes an elicitation prompt message: strips generic bridge background-progress
+ * boilerplate (returning `continuesInBackground: true` so the UI shows a localized badge)
+ * and detects when the message duplicates the primary field title or adjacent agent text (R7).
+ */
+export function normalizeElicitationCopy(
+  message: string,
+  schema?: AcpElicitationSchema | null,
+  precedingAgentText?: string | null,
+): NormalizedElicitationCopy {
+  let cleaned = (message ?? '').replace(/\r\n/g, '\n');
+  let continuesInBackground = false;
+  for (const pattern of BACKGROUND_PROGRESS_PATTERNS) {
+    pattern.lastIndex = 0;
+    if (pattern.test(cleaned)) {
+      continuesInBackground = true;
+      pattern.lastIndex = 0;
+      cleaned = cleaned.replace(pattern, '');
+    }
+  }
+  cleaned = cleaned.replace(/\n{3,}/g, '\n\n').trim();
+
+  let redundantMessage = false;
+  const normalizedMessage = normalizeCompareText(cleaned);
+  if (normalizedMessage) {
+    const entries = Object.entries(schema?.properties ?? {});
+    const primaryFields = entries.filter(([name, field]) => !normalizeElicitationField(name, field).isNoteField);
+    const soleField = primaryFields.length === 1 ? primaryFields[0] : (entries.length === 1 ? entries[0] : null);
+    if (soleField) {
+      const fieldTitle = (soleField[1].title || '').trim();
+      if (fieldTitle && normalizeCompareText(fieldTitle) === normalizedMessage) {
+        redundantMessage = true;
+      }
+    }
+    if (!redundantMessage && precedingAgentText) {
+      const normalizedPrev = normalizeCompareText(precedingAgentText);
+      if (normalizedPrev && (normalizedPrev === normalizedMessage || normalizedPrev.endsWith(normalizedMessage))) {
+        redundantMessage = true;
+      }
+    }
+  }
+
+  return { message: cleaned, continuesInBackground, redundantMessage };
 }
 
 /** The starting values: each field's declared default, else empty. */
@@ -576,4 +822,172 @@ export function readBase64(file: Blob): Promise<string> {
     reader.onerror = () => reject(reader.error ?? new Error('read failed'));
     reader.readAsDataURL(file);
   });
+}
+
+/* ---------- Numbered image tray & inline references (R9) ---------- */
+
+const GENERIC_IMAGE_NAMES = /^(?:image(?:\.(?:png|jpe?g|gif|webp))?|clipboard(?:\.(?:png|jpe?g|gif|webp))?|pasted[-_]?image(?:\.(?:png|jpe?g|gif|webp))?|image\/[\w.+-]+)$/i;
+const DEFAULT_IMAGE_PREFIXES = ['图片', 'Image'] as const;
+
+export type ImageReferenceSpan = {
+  index: number;
+  token: string;
+  start: number;
+  end: number;
+};
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function buildImageRefPattern(labelPrefixes?: readonly string[], specificIndex?: number): RegExp {
+  const prefixes = [...new Set([...DEFAULT_IMAGE_PREFIXES, ...(labelPrefixes ?? [])].map((item) => item.trim()).filter(Boolean))];
+  const prefixAlt = prefixes.map(escapeRegExp).join('|');
+  const numPart = specificIndex == null ? '([1-9]\\d*)' : `(${specificIndex})`;
+  return new RegExp(`\\[(?:${prefixAlt})\\s*${numPart}\\]`, 'gi');
+}
+
+/** Whether a pasted or attached image carries a generic placeholder name (like `image.png`). */
+export function isGenericImageName(name: string | null | undefined): boolean {
+  const trimmed = (name ?? '').trim();
+  return !trimmed || GENERIC_IMAGE_NAMES.test(trimmed);
+}
+
+/** Allocates the next monotonically increasing 1-based image sequence number for a draft. */
+export function nextImageIndex(attachments: readonly ComposerAttachment[], previousMax = 0): number {
+  let max = Math.max(0, Math.floor(previousMax));
+  for (const item of attachments) {
+    if (item.type === 'image' && typeof item.index === 'number' && Number.isFinite(item.index)) {
+      max = Math.max(max, Math.floor(item.index));
+    }
+  }
+  return max + 1;
+}
+
+/** Numbered display label for a tray image (e.g. `图片 1` / `Image 1`). */
+export function numberedImageName(index: number, labelPrefix: string): string {
+  return `${labelPrefix} ${index}`;
+}
+
+/** Tray caption: uses `图片 N` for generic clipboard names, or `图片 N · filename.png` for named files. */
+export function imageAttachmentLabel(index: number, originalName: string | null | undefined, labelPrefix: string): string {
+  const base = numberedImageName(index, labelPrefix);
+  if (isGenericImageName(originalName)) return base;
+  return `${base} · ${(originalName ?? '').trim()}`;
+}
+
+/** Inline reference token inserted into the composer draft (e.g. `[图片 1]` / `[Image 1]`). */
+export function imageReferenceTag(index: number, labelPrefix: string): string {
+  return `[${labelPrefix} ${index}]`;
+}
+
+/**
+ * Inserts an inline image reference token (e.g. `[图片 1]`) at `caret` with clean single-space
+ * separation and returns the updated draft and new caret position.
+ */
+export function insertImageReference(draft: string, caret: number, token: string): { text: string; caret: number } {
+  const clamped = Math.max(0, Math.min(draft.length, Math.floor(caret)));
+  const before = draft.slice(0, clamped);
+  const after = draft.slice(clamped);
+  const needsLead = before.length > 0 && !/[\s([{"'（【「『]$/.test(before);
+  const needsTrail = after.length === 0 || !/^[\s,.;:!?)\]}"'，。；：！？）】」』]/.test(after);
+  const inserted = `${needsLead ? ' ' : ''}${token}${needsTrail ? ' ' : ''}`;
+  return {
+    text: `${before}${inserted}${after}`,
+    caret: before.length + inserted.length,
+  };
+}
+
+/** Finds all inline `[图片 N]` / `[Image N]` reference spans currently in a draft. */
+export function findImageReferences(draft: string, labelPrefixes?: readonly string[]): ImageReferenceSpan[] {
+  const spans: ImageReferenceSpan[] = [];
+  const pattern = buildImageRefPattern(labelPrefixes);
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(draft)) !== null) {
+    const index = Number(match[1]);
+    if (!Number.isInteger(index) || index <= 0) continue;
+    spans.push({ index, token: match[0], start: match.index, end: match.index + match[0].length });
+  }
+  return spans;
+}
+
+/**
+ * Removes every inline reference to image `index` from the draft when that image is removed
+ * from the tray, tidying adjacent spaces without disturbing other image numbers or newlines.
+ */
+export function removeImageReference(
+  draft: string,
+  index: number,
+  labelPrefixes?: readonly string[],
+): { text: string; caret: number } {
+  if (!draft || !Number.isInteger(index) || index <= 0) return { text: draft, caret: draft.length };
+  const pattern = buildImageRefPattern(labelPrefixes, index);
+  let firstRemovedAt = -1;
+  let result = '';
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(draft)) !== null) {
+    if (firstRemovedAt < 0) firstRemovedAt = match.index;
+    const before = result + draft.slice(lastIndex, match.index);
+    const afterStart = match.index + match[0].length;
+    const nextChar = draft[afterStart] ?? '';
+    const prevChar = before[before.length - 1] ?? '';
+    // Avoid leaving double spaces on the same line or a dangling space at line start/end.
+    if (prevChar === ' ' && (nextChar === ' ' || nextChar === '' || nextChar === '\n')) {
+      result = before.slice(0, -1);
+    } else if ((prevChar === '' || prevChar === '\n') && nextChar === ' ') {
+      result = before;
+      lastIndex = afterStart + 1;
+      continue;
+    } else {
+      result = before;
+    }
+    lastIndex = afterStart;
+  }
+  if (firstRemovedAt < 0) return { text: draft, caret: draft.length };
+  result += draft.slice(lastIndex);
+  // Collapse any line that became blank solely from removing a standalone reference line.
+  result = result.replace(/\n[ \t]+\n/g, '\n').replace(/^[ \t]+$/, '');
+  const caret = Math.max(0, Math.min(result.length, firstRemovedAt));
+  return { text: result, caret };
+}
+
+/**
+ * Formats a prompt text with an explicit ordered image-number mapping footer when multiple
+ * images are attached, inline references are present, or indices are non-contiguous, so both
+ * the agent and timeline history map every `[图片 N]` unambiguously to its ACP image block (R9).
+ * Idempotent: calling twice with the same inputs does not duplicate the footer.
+ */
+export function formatPromptWithImageMap(
+  draft: string,
+  attachments: readonly ComposerAttachment[],
+  options: { labelPrefix: string; mapHeader?: string; labelPrefixes?: readonly string[] },
+): string {
+  const images = attachments
+    .filter((item): item is Extract<ComposerAttachment, { type: 'image' }> => item.type === 'image')
+    .map((item, pos) => ({
+      index: typeof item.index === 'number' && Number.isInteger(item.index) && item.index > 0 ? item.index : pos + 1,
+      name: item.name,
+      order: pos + 1,
+    }));
+  if (!images.length) return draft;
+
+  const refs = findImageReferences(draft, [options.labelPrefix, ...(options.labelPrefixes ?? [])]);
+  const nonContiguous = images.some((image) => image.index !== image.order);
+  const needsMap = images.length > 1 || refs.length > 0 || nonContiguous;
+  if (!needsMap) return draft;
+
+  const entries = images.map((image) => {
+    const tag = imageReferenceTag(image.index, options.labelPrefix);
+    const named = !isGenericImageName(image.name) && image.name.trim() !== numberedImageName(image.index, options.labelPrefix)
+      ? ` (${image.name.trim()})`
+      : '';
+    return `#${image.order} ${tag}${named}`;
+  });
+  const header = options.mapHeader ?? '';
+  const footer = `${header}${entries.join(' · ')}`;
+  const trimmed = draft.trimEnd();
+  if (!trimmed) return footer;
+  if (trimmed.endsWith(footer)) return trimmed;
+  return `${trimmed}\n\n${footer}`;
 }

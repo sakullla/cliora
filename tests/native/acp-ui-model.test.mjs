@@ -6,24 +6,39 @@ import {
   buildSegments,
   createSegmentBuilder,
   groupIdByItem,
+  processItemKind,
   stepSummaryShown,
   groupTimelineItems,
   isGroupableTool,
   segmentKey,
   segmentOptions,
+  summarizeProcess,
   summarizeToolGroupKinds,
   toolGroupIdByItem,
 } from '../../src/features/sessions/acp/timelineModel.ts';
+import {
+  DIFF_EXACT_LINE_LIMIT,
+  estimateDiffStats,
+  extractChangedFiles,
+  filterChangedFiles,
+  summarizeChangedFiles,
+} from '../../src/features/sessions/acp/changedFilesModel.ts';
 import {
   searchAcpTimeline,
   splitMatchRuns,
 } from '../../src/features/sessions/acp/acpSearch.ts';
 import {
-  acpSettings, composerPlaceholder, distinguishingLabels, draftReferences, filesUnavailableKey, fuzzyMatch,
-  listboxPlacement, mentionOptions, removeReference, selectableRows, settingLabel, settingRows, settingTriggerLabel,
-  typeaheadRow,
+  acpSettings, composerPlaceholder, countActiveOverflowSettings, distinguishingLabels, draftReferences, fieldChoices,
+  filesUnavailableKey, findImageReferences, formatPromptWithImageMap, fuzzyMatch, imageAttachmentLabel, imageReferenceTag,
+  inlineSettingBudget, insertImageReference, isBinarySwitchSetting, isGenericImageName, isGenericSettingValue,
+  isPrimarySettingCategory, isSettingOverflowActive, listboxPlacement, mentionOptions, nextImageIndex,
+  normalizeElicitationCopy, normalizeElicitationField, numberedImageName, partitionAcpSettings, removeImageReference,
+  removeReference, selectableRows, settingInlineLabel, settingLabel, settingRows, settingTriggerLabel, typeaheadRow,
 } from '../../src/features/sessions/acp/composerModel.ts';
-import { ACP_WAITED_AFTER_MS, acpRunPhase, displayPath, formatTokens, inlineRuns, previewText, usageLevel, waitedSpan } from '../../src/features/sessions/acp/acpView.ts';
+import {
+  ACP_WAITED_AFTER_MS, acpRunPhase, classifyAcpMessage, displayPath, formatTokens, inlineRuns, isAskUserItem,
+  pendingApprovalItems, pendingAskUserItems, previewText, stripOuterCodeFence, usageLevel, waitedSpan,
+} from '../../src/features/sessions/acp/acpView.ts';
 import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
 
 // 显示设置 (R16): one preference, two kinds of session. These cases fix the numbers the
@@ -428,10 +443,18 @@ const thought = (id, text = `thinking ${id}`, extra = {}) => messageItem(id, tex
 const notice = (id, level = 'info', turnId = 'turn-1') => ({ kind: 'notice', id, level, code: '', text: `notice ${id}`, turnId });
 const turnEnd = (turnId, reason = 'end_turn') => ({ kind: 'turn', id: `${turnId}-end`, turnId, reason });
 const accessItem = (id, decision = 'allowed_once', requestId = null) => ({ kind: 'access', id, accessKind: 'read', path: '/outside/a', detail: null, decision, requestId, diff: null, turnId: 'turn-1', subagent: null, userPath: null });
-const shape = (segments) => segments.map((segment) => segment.kind === 'item'
-  ? segment.item.id
-  : `${segment.kind}[${segment.items.map((item) => item.id).join(',')}]`);
-const flatten = (segments) => segments.flatMap((segment) => segment.kind === 'item' ? [segment.item.id] : segment.items.map((item) => item.id));
+const shape = (segments) => segments.map((segment) => {
+  if (segment.kind === 'item') return segment.item.id;
+  if (segment.kind === 'subagent') {
+    return segment.children.length ? `subagent:${segment.id}[${segment.children.map((item) => item.id).join(',')}]` : segment.id;
+  }
+  return `${segment.kind}[${segment.items.map((item) => item.id).join(',')}]`;
+});
+const flatten = (segments) => segments.flatMap((segment) => {
+  if (segment.kind === 'item') return [segment.item.id];
+  if (segment.kind === 'subagent') return [segment.item.id, ...segment.children.map((item) => item.id)];
+  return segment.items.map((item) => item.id);
+});
 
 test('buildSegments folds startup messages only before a first prompt', () => {
   const s1 = messageItem('s1', '# Context\n- a', { turnId: '' });
@@ -1291,4 +1314,459 @@ test('inlineRuns parses inline code and bold headings cleanly and previewText st
     'Inspecting AcpStep.tsx Next check acp.module.css',
   );
   assert.equal(previewText('**Step A****Step B**'), 'Step A · Step B');
+});
+
+/* ---------- T3: Process dedup, subagent nesting, changedFilesModel, fence/classifier/userQuestion, config tiering & image refs ---------- */
+
+const subagentItem = (id, sessionId, extra = {}) => ({
+  kind: 'subagent',
+  id,
+  sessionId,
+  parent: null,
+  title: `Subagent ${sessionId}`,
+  description: null,
+  state: 'running',
+  stopReason: null,
+  summary: '',
+  cwd: null,
+  additionalDirectories: null,
+  capabilities: [],
+  plan: [],
+  config: [],
+  usage: null,
+  turnId: 'turn-1',
+  ...extra,
+});
+
+test('summarizeProcess merges think tools and thought messages into one thought bucket without losing failures', () => {
+  const items = [
+    thought('th1', 'planning'),
+    toolItem('tk1', { toolKind: 'think', status: 'completed' }),
+    toolItem('r1', { toolKind: 'read', status: 'completed' }),
+    toolItem('tk2', { toolKind: 'think', status: 'failed' }),
+    thought('th2', 'rechecking'),
+  ];
+  const summary = summarizeProcess(items);
+  assert.deepEqual(summary, {
+    steps: 5,
+    kinds: [{ kind: 'read', count: 1 }, { kind: 'thought', count: 4 }],
+    failed: 1,
+    files: 0,
+  });
+  assert.equal(processItemKind(items[0]), 'thought');
+  assert.equal(processItemKind(items[1]), 'thought');
+  assert.equal(processItemKind(items[2]), 'read');
+  assert.equal(processItemKind(notice('n1')), null);
+});
+
+test('buildSegments nests child-session items into their subagent segment without fragmenting the main process', () => {
+  const child1 = toolItem('ct1', { subagent: 'child-1', toolKind: 'read' });
+  const child2 = messageItem('cm1', 'child progress', { subagent: 'child-1' });
+  const child3 = toolItem('ct2', { subagent: 'child-1', toolKind: 'execute' });
+  const timeline = [
+    user('u1'),
+    subagentItem('sub:child-1', 'child-1'),
+    toolItem('m1', { toolKind: 'read' }),
+    child1,
+    notice('n-host', 'info', ''),
+    child2,
+    toolItem('m2', { toolKind: 'edit' }),
+    child3,
+    thought('th-tail', 'wrapping up'),
+    messageItem('reply', 'All done.'),
+    turnEnd('turn-1'),
+  ];
+  const segments = buildSegments(timeline);
+  assert.deepEqual(shape(segments), [
+    'u1',
+    'subagent:sub:child-1[tool:ct1,cm1,tool:ct2]',
+    'process[tool:m1,n-host,tool:m2,th-tail]',
+    'reply',
+    'turn-1-end',
+  ]);
+  const byItem = groupIdByItem(segments);
+  assert.equal(byItem.get('tool:ct1'), 'sub:child-1');
+  assert.equal(byItem.get('cm1'), 'sub:child-1');
+  assert.equal(byItem.get('tool:ct2'), 'sub:child-1');
+  assert.equal(byItem.get('sub:child-1'), undefined);
+  assert.equal(byItem.get('tool:m1'), 'process:tool:m1');
+  assert.equal(byItem.get('n-host'), 'process:tool:m1');
+  assert.equal(byItem.get('th-tail'), 'process:tool:m1');
+
+  // Cross-round child items still nest accurately and createSegmentBuilder matches buildSegments.
+  const crossRound = [
+    ...timeline,
+    user('u2', 'turn-2'),
+    messageItem('cm-late', 'late child note', { turnId: 'turn-2', subagent: 'child-1' }),
+    messageItem('r2', 'second reply', { turnId: 'turn-2' }),
+  ];
+  const build = createSegmentBuilder();
+  build(timeline, { turnOpen: false, pending: [] });
+  const built = build(crossRound, { turnOpen: false, pending: [] });
+  assert.deepEqual(built, buildSegments(crossRound, { turnOpen: false, pending: [] }));
+  const subSeg = built.find((segment) => segment.kind === 'subagent');
+  assert.ok(subSeg);
+  assert.deepEqual(subSeg.children.map((item) => item.id), ['tool:ct1', 'cm1', 'tool:ct2', 'cm-late']);
+});
+
+test('changedFilesModel aggregates per-file diffs, change kinds, line counts, stepIds, and filters cleanly', () => {
+  const items = [
+    toolItem('s1', {
+      title: 'Create helper',
+      toolKind: 'edit',
+      content: [{
+        type: 'diff',
+        path: '/work/repo/src/new.ts',
+        oldText: null,
+        newText: 'export const a = 1;\nexport const b = 2;\n',
+        truncated: false,
+        change: 'add',
+        oldPath: null,
+        isBinary: false,
+        partial: false,
+      }],
+    }),
+    toolItem('s2', {
+      title: 'Refine helper',
+      toolKind: 'edit',
+      content: [{
+        type: 'diff',
+        path: '/work/repo/src/new.ts',
+        oldText: 'export const a = 1;\nexport const b = 2;\n',
+        newText: 'export const a = 1;\nexport const b = 3;\nexport const c = 4;\n',
+        truncated: true,
+        change: 'modify',
+        oldPath: null,
+        isBinary: false,
+        partial: true,
+      }],
+    }),
+    toolItem('s3', {
+      title: 'Remove obsolete file',
+      toolKind: 'delete',
+      locations: [{ path: '/work/repo/src/old.ts', line: null }],
+    }),
+    toolItem('s4', {
+      title: 'Rename asset',
+      toolKind: 'move',
+      content: [{
+        type: 'diff',
+        path: '/work/repo/assets/logo-v2.png',
+        oldText: null,
+        newText: '',
+        truncated: false,
+        change: 'rename',
+        oldPath: '/work/repo/assets/logo.png',
+        isBinary: true,
+        partial: false,
+      }],
+    }),
+    toolItem('s5', {
+      title: 'Read README',
+      toolKind: 'read',
+      locations: [{ path: '/work/repo/README.md', line: 1 }],
+    }),
+  ];
+
+  const entries = extractChangedFiles(items);
+  assert.equal(entries.length, 3);
+
+  const created = entries[0];
+  assert.equal(created.path, '/work/repo/src/new.ts');
+  assert.deepEqual(created.stepIds, ['tool:s1', 'tool:s2']);
+  assert.equal(created.stepId, 'tool:s1');
+  assert.equal(created.lastStepId, 'tool:s2');
+  assert.equal(created.count, 2);
+  assert.equal(created.hasDiff, true);
+  assert.equal(created.change, 'add');
+  assert.equal(created.truncated, true);
+  assert.equal(created.partial, true);
+  assert.equal(created.diffs.length, 2);
+  assert.equal(created.added, 4); // 2 added on create + 2 inserted on modify
+  assert.equal(created.removed, 1); // 1 removed on modify
+  assert.deepEqual(created.summaries, ['Create helper', 'Refine helper']);
+
+  const deleted = entries[1];
+  assert.equal(deleted.path, '/work/repo/src/old.ts');
+  assert.equal(deleted.hasDiff, false);
+  assert.equal(deleted.change, 'delete');
+  assert.deepEqual(deleted.summaries, ['Remove obsolete file']);
+
+  const renamed = entries[2];
+  assert.equal(renamed.oldPath, '/work/repo/assets/logo.png');
+  assert.equal(renamed.isBinary, true);
+  assert.equal(renamed.added, 0);
+  assert.equal(renamed.removed, 0);
+
+  assert.deepEqual(summarizeChangedFiles(entries), { files: 3, added: 4, removed: 1 });
+  assert.deepEqual(filterChangedFiles(entries, 'src/new', '/work/repo').map((e) => e.path), ['/work/repo/src/new.ts']);
+  assert.deepEqual(filterChangedFiles(entries, 'logo.png', '/work/repo').map((e) => e.path), ['/work/repo/assets/logo-v2.png']);
+
+  // Large-file O(N) fallback above DIFF_EXACT_LINE_LIMIT stays exact for localized edits.
+  const bigBefore = Array.from({ length: DIFF_EXACT_LINE_LIMIT }, (_, i) => `line-${i}`).join('\n');
+  const bigAfter = `${bigBefore}\nextra-1\nextra-2`;
+  assert.deepEqual(estimateDiffStats(bigBefore, bigAfter), { added: 2, removed: 0 });
+});
+
+test('stripOuterCodeFence strips only a single complete wrapping fence and preserves embedded blocks', () => {
+  assert.equal(stripOuterCodeFence('```console\nhello world\n```'), 'hello world');
+  assert.equal(stripOuterCodeFence('\n```sh\r\necho a\r\necho b\r\n```\r\n'), 'echo a\necho b');
+  assert.equal(stripOuterCodeFence('~~~\nline 1\n~~~'), 'line 1');
+  assert.equal(stripOuterCodeFence('````markdown\n```js\nconst x = 1;\n```\n````'), '```js\nconst x = 1;\n```');
+  assert.equal(stripOuterCodeFence('```\n```'), '');
+
+  // Negative cases must be returned verbatim.
+  const twoBlocks = '```ts\nconst a = 1;\n```\n```ts\nconst b = 2;\n```';
+  assert.equal(stripOuterCodeFence(twoBlocks), twoBlocks);
+  const proseBefore = 'Result:\n```\nok\n```';
+  assert.equal(stripOuterCodeFence(proseBefore), proseBefore);
+  const proseAfter = '```\nok\n```\nDone.';
+  assert.equal(stripOuterCodeFence(proseAfter), proseAfter);
+  const unclosed = '```console\nstill open';
+  assert.equal(stripOuterCodeFence(unclosed), unclosed);
+  const backtickInfo = '```a`b\nfoo\n```';
+  assert.equal(stripOuterCodeFence(backtickInfo), backtickInfo);
+  assert.equal(stripOuterCodeFence('plain text'), 'plain text');
+});
+
+test('classifyAcpMessage structures session dispatches, slash commands and skills without misclassifying prose or paths', () => {
+  const sessionMsg = classifyAcpMessage({
+    role: 'session',
+    text: '## Implement T3\n\nComplete the model layer.',
+    sender: 'owner',
+    recipient: 'worker-t3',
+  });
+  assert.deepEqual(sessionMsg, {
+    category: 'session',
+    token: null,
+    summary: 'Implement T3',
+    collapsible: true,
+    sender: 'owner',
+    recipient: 'worker-t3',
+  });
+
+  const shortCmd = classifyAcpMessage({ role: 'user', text: '/review src/main.ts', sender: null, recipient: null });
+  assert.equal(shortCmd.category, 'command');
+  assert.equal(shortCmd.token, '/review');
+  assert.equal(shortCmd.summary, 'src/main.ts');
+  assert.equal(shortCmd.collapsible, false);
+
+  const longSkill = classifyAcpMessage({
+    role: 'user',
+    text: '/$sakullla-dev:using-workflow\nLine 1\nLine 2\nLine 3\nLine 4',
+    sender: null,
+    recipient: null,
+  });
+  assert.equal(longSkill.category, 'skill');
+  assert.equal(longSkill.token, '/$sakullla-dev:using-workflow');
+  assert.equal(longSkill.collapsible, true);
+
+  const xmlCmd = classifyAcpMessage({
+    role: 'user',
+    text: '<command-name>/compact</command-name>\n<command-args>keep tests</command-args>',
+    sender: null,
+    recipient: null,
+  });
+  assert.equal(xmlCmd.category, 'command');
+  assert.equal(xmlCmd.token, '/compact');
+  assert.equal(xmlCmd.summary, 'keep tests');
+  assert.equal(xmlCmd.collapsible, true);
+
+  const skillEnvelope = classifyAcpMessage({
+    role: 'user',
+    text: 'Base directory for this skill: /skills/demo\n\n# Demo Skill\nStep 1\nStep 2',
+    sender: null,
+    recipient: null,
+  });
+  assert.equal(skillEnvelope.category, 'skill');
+  assert.equal(skillEnvelope.token, 'Demo Skill');
+  assert.equal(skillEnvelope.collapsible, true);
+
+  // Unix paths and ordinary agent replies remain plain.
+  assert.equal(classifyAcpMessage({ role: 'user', text: '/srv/project/cliora/README.md check it', sender: null, recipient: null }).category, 'plain');
+  assert.equal(classifyAcpMessage({ role: 'agent', text: '/review is a command', sender: null, recipient: null }).category, 'plain');
+});
+
+test('acpRunPhase and pending helpers treat userQuestion permission requests as waiting_answer', () => {
+  const askTool = toolItem('ask-1', {
+    title: 'AskUserQuestion',
+    status: 'pending',
+    permission: {
+      requestId: 'req-q1',
+      turnId: 'turn-1',
+      userQuestion: true,
+      options: [{ optionId: 'a', name: 'Option A', kind: 'allow_once' }],
+    },
+  });
+  const normalTool = toolItem('perm-1', {
+    title: 'Run shell',
+    status: 'pending',
+    permission: {
+      requestId: 'req-p1',
+      turnId: 'turn-1',
+      options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+    },
+  });
+
+  assert.equal(isAskUserItem(askTool), true);
+  assert.equal(isAskUserItem(normalTool), false);
+  assert.equal(isAskUserItem(formRequest('e1', 'r1')), true);
+
+  const waitingAsk = acpRunPhase({ state: 'waiting_permission', pending: ['req-q1'], timeline: [askTool] });
+  assert.deepEqual(waitingAsk, {
+    phase: 'waiting_answer',
+    labelKey: 'sessions.taskNeedsAnswer',
+    action: 'stop',
+    waitingFor: 'answer',
+    asksQuestion: true,
+  });
+
+  const mixed = acpRunPhase({ state: 'waiting_permission', pending: ['req-q1', 'req-p1'], timeline: [askTool, normalTool] });
+  assert.equal(mixed.phase, 'waiting_permission');
+  assert.equal(mixed.asksQuestion, false);
+
+  const snap = { state: 'waiting_permission', pending: ['req-q1', 'req-p1'], timeline: [askTool, normalTool] };
+  assert.deepEqual(pendingAskUserItems(snap).map((item) => item.id), ['tool:ask-1']);
+  assert.deepEqual(pendingApprovalItems(snap), ['tool:perm-1']);
+});
+
+test('composerModel preserves choice descriptions and localizes/deduplicates upstream AskUser boilerplate', () => {
+  const choices = fieldChoices({
+    type: 'string',
+    oneOf: [
+      { const: 'a', title: 'Option A', description: 'Fast and minimal' },
+      { const: 'b', title: 'Option B', description: '   ' },
+    ],
+  });
+  assert.deepEqual(choices, [
+    { value: 'a', title: 'Option A', description: 'Fast and minimal' },
+    { value: 'b', title: 'Option B', description: null },
+  ]);
+  assert.deepEqual(fieldChoices({ type: 'string', enum: ['x', 'y'] }), [
+    { value: 'x', title: 'x', description: null },
+    { value: 'y', title: 'y', description: null },
+  ]);
+
+  const schema = {
+    type: 'object',
+    properties: {
+      plan: { type: 'string', title: 'Which approach should we take?', oneOf: [{ const: 'a', title: 'A' }] },
+      note: { type: 'string', title: 'Additional answer or note', description: 'Optional' },
+    },
+  };
+  const copy = normalizeElicitationCopy(
+    'Which approach should we take?\nCodex keeps working while you answer. Your answer continues the conversation.',
+    schema,
+  );
+  assert.equal(copy.continuesInBackground, true);
+  assert.equal(copy.message, 'Which approach should we take?');
+  assert.equal(copy.redundantMessage, true);
+
+  const noteField = normalizeElicitationField('note', schema.properties.note);
+  assert.deepEqual(noteField, {
+    labelKey: 'sessions.acpAskAdditionalNote',
+    label: 'Additional answer or note',
+    description: null,
+    isNoteField: true,
+  });
+
+  const nonRedundant = normalizeElicitationCopy('Pick one option', {
+    properties: { env: { type: 'string', title: 'Target environment' } },
+  }, 'I checked the files.\nPick one option');
+  assert.equal(nonRedundant.redundantMessage, true);
+  assert.equal(nonRedundant.continuesInBackground, false);
+});
+
+test('composerModel tiers ACP settings by capability priority and prefixes generic select values', () => {
+  const negotiated = acpSettings({
+    modes: null,
+    models: null,
+    options: [
+      { id: 'mode', name: 'Mode', description: null, category: 'mode', type: 'select', currentValue: 'code', options: [choice('ask', 'Ask'), choice('code', 'Code')] },
+      { id: 'model', name: 'Model', description: null, category: 'model', type: 'select', currentValue: 'opus-5.5', options: MODELS },
+      { id: 'thought', name: 'Thinking', description: null, category: 'thought_level', type: 'select', currentValue: 'high', options: [choice('low', 'Low'), choice('high', 'High')] },
+      { id: 'fast', name: 'Fast mode', description: null, category: null, type: 'select', currentValue: 'off', options: [choice('off', 'Off'), choice('on', 'On')] },
+      { id: 'ultra', name: 'Ultracode', description: null, category: null, type: 'select', currentValue: 'on', options: [choice('off', 'Off'), choice('on', 'On')] },
+      { id: 'verbose', name: 'Verbose', description: null, category: null, type: 'boolean', currentValue: false, options: [] },
+    ],
+  }, '_model', settingLabels);
+
+  assert.equal(isPrimarySettingCategory('model'), true);
+  assert.equal(isPrimarySettingCategory(null), false);
+  assert.equal(inlineSettingBudget(900), 3);
+  assert.equal(inlineSettingBudget(700), 2);
+  assert.equal(inlineSettingBudget(500), 1);
+  assert.equal(inlineSettingBudget(400), 0);
+  assert.equal(inlineSettingBudget(900, true), 0);
+
+  const wide = partitionAcpSettings(negotiated, 3);
+  assert.deepEqual(wide.inline.map((s) => s.key), ['config:mode', 'config:model', 'config:thought']);
+  assert.deepEqual(wide.overflow.map((s) => s.key), ['config:fast', 'config:ultra', 'config:verbose']);
+  assert.equal(wide.overflowActiveCount, 1); // Ultracode is On
+
+  const medium = partitionAcpSettings(negotiated, 2);
+  assert.deepEqual(medium.inline.map((s) => s.key), ['config:mode', 'config:model']);
+  assert.equal(medium.overflow.length, 4);
+
+  // Lone secondary boolean stays directly inline rather than hidden behind a More menu.
+  const loneBool = acpSettings({
+    modes: null,
+    models: null,
+    options: [{ id: 'notify', name: 'Notify', description: null, category: null, type: 'boolean', currentValue: false, options: [] }],
+  }, '_model', settingLabels);
+  assert.deepEqual(partitionAcpSettings(loneBool, 3).inline.map((s) => s.key), ['config:notify']);
+  assert.deepEqual(partitionAcpSettings(loneBool, 3).overflow, []);
+
+  // Generic value labels and binary switches carry their setting name inline.
+  assert.equal(isGenericSettingValue('Off'), true);
+  assert.equal(isGenericSettingValue('Default'), true);
+  assert.equal(isGenericSettingValue('Opus 5.5'), false);
+  const fast = negotiated.find((s) => s.key === 'config:fast');
+  const model = negotiated.find((s) => s.key === 'config:model');
+  assert.equal(isBinarySwitchSetting(fast), true);
+  assert.equal(isBinarySwitchSetting(model), false);
+  assert.deepEqual(settingInlineLabel(fast, 'off'), { text: 'Fast mode: Off', includesName: true });
+  assert.deepEqual(settingInlineLabel(model, 'opus-5.5'), { text: 'Opus 5.5', includesName: false });
+  assert.equal(isSettingOverflowActive(fast, 'off'), false);
+  assert.equal(isSettingOverflowActive(fast, 'on'), true);
+  assert.equal(countActiveOverflowSettings(wide.overflow, (s) => (s.key === 'config:verbose' ? true : s.value)), 2);
+});
+
+test('composerModel numbered image references insert, remove cleanly, and format idempotent prompt maps', () => {
+  assert.equal(isGenericImageName('image.png'), true);
+  assert.equal(isGenericImageName('image/png'), true);
+  assert.equal(isGenericImageName('error-dialog.png'), false);
+  assert.equal(numberedImageName(2, '图片'), '图片 2');
+  assert.equal(imageAttachmentLabel(1, 'image.png', '图片'), '图片 1');
+  assert.equal(imageAttachmentLabel(2, 'crash.png', '图片'), '图片 2 · crash.png');
+  assert.equal(imageReferenceTag(1, '图片'), '[图片 1]');
+
+  const img1 = { id: 'i1', type: 'image', name: '图片 1', mimeType: 'image/png', dataBase64: 'AA==', size: 10, index: 1 };
+  const img2 = { id: 'i2', type: 'image', name: 'crash.png', mimeType: 'image/png', dataBase64: 'AA==', size: 10, index: 2 };
+  assert.equal(nextImageIndex([img1, img2]), 3);
+  assert.equal(nextImageIndex([img2], 2), 3);
+
+  const ins1 = insertImageReference('', 0, '[图片 1]');
+  assert.deepEqual(ins1, { text: '[图片 1] ', caret: 7 });
+  const ins2 = insertImageReference(ins1.text, ins1.caret, '[图片 2]');
+  assert.deepEqual(ins2, { text: '[图片 1] [图片 2] ', caret: 14 });
+  const mid = insertImageReference('比较 和 差异', 3, '[图片 1]');
+  assert.equal(mid.text, '比较 [图片 1] 和 差异');
+
+  assert.deepEqual(findImageReferences('看 [图片 1] 与 [Image 2] 和 [图片 10]').map((s) => s.index), [1, 2, 10]);
+
+  // Removing image 1 removes [图片 1] cleanly without touching [图片 10] or leaving double spaces.
+  assert.equal(removeImageReference('看 [图片 1] 与 [图片 10]', 1).text, '看 与 [图片 10]');
+  assert.equal(removeImageReference('[图片 1] [图片 2] ', 1).text, '[图片 2] ');
+  assert.equal(removeImageReference('[图片 1] ', 1).text, '');
+
+  // Single unreferenced image at index 1 leaves plain text untouched.
+  assert.equal(formatPromptWithImageMap('这是什么', [img1], { labelPrefix: '图片', mapHeader: '附图对应：' }), '这是什么');
+  // Multiple images or referenced/non-contiguous images append an unambiguous idempotent map.
+  const mapped = formatPromptWithImageMap('对比 [图片 1] 和 [图片 2]', [img1, img2], { labelPrefix: '图片', mapHeader: '附图对应：' });
+  assert.equal(mapped, '对比 [图片 1] 和 [图片 2]\n\n附图对应：#1 [图片 1] · #2 [图片 2] (crash.png)');
+  assert.equal(formatPromptWithImageMap(mapped, [img1, img2], { labelPrefix: '图片', mapHeader: '附图对应：' }), mapped);
+  // After deleting image 1, remaining image 2 explicitly maps to attachment #1.
+  const reindexed = formatPromptWithImageMap('只看 [图片 2]', [img2], { labelPrefix: '图片', mapHeader: '附图对应：' });
+  assert.equal(reindexed, '只看 [图片 2]\n\n附图对应：#1 [图片 2] (crash.png)');
 });
