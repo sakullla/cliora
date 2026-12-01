@@ -1730,6 +1730,17 @@ test('bottom-docked AskUser stays pinned during streaming/scrolling, isolates co
   const dock = panel.locator('[data-acp-ask-dock="expanded"]');
   await expect(dock).toBeVisible();
   await expect(dock).toContainText('待回答（2）');
+  // A long history above must not squeeze the dock: the question keeps real room, and its
+  // answer buttons stay in reach at the bottom of the dock while the form scrolls.
+  expect((await dock.locator('[data-acp-ask-body]').boundingBox())!.height).toBeGreaterThan(120);
+  const submitInsideBody = () => dock.locator('[data-acp-ask-body]').evaluate((body) => {
+    const submit = [...body.querySelectorAll('button')].find((node) => node.textContent?.trim() === '提交')!;
+    const outer = body.getBoundingClientRect();
+    const box = submit.getBoundingClientRect();
+    return box.top >= outer.top - 1 && box.bottom <= outer.bottom + 1;
+  });
+  await dock.locator('[data-acp-ask-body]').evaluate((node) => { node.scrollTop = 0; });
+  expect(await submitInsideBody()).toBe(true);
   // Upstream bridge English wrapper copy is localized naturally in zh (R7).
   await expect(dock).toContainText('对话仍在后台推进，提交后自动继续');
   await expect(dock).toContainText('补充说明（可选）');

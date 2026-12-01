@@ -1278,7 +1278,9 @@ test('a failed step stays hidden behind the folded summary badge and folds by de
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toContainText('工作过程 · 3 步');
   await expect(toggle).toContainText('1 个失败');
-  await expect(toggle).toContainText('改动 1 个文件');
+  // The changed-files strip under the summary counts the files; the summary does not repeat it.
+  await expect(toggle).not.toContainText('改动 1 个文件');
+  await expect(work).toContainText('改动 1 个文件');
   // Collapsed process hides all steps (including failed ones) outside the fold (R4).
   await expect(work.locator('[data-acp-process-failures]')).toHaveCount(0);
   await expect(work.locator('[data-item-id="tool:f1"]')).toHaveCount(0);
@@ -1778,4 +1780,75 @@ test('failed ACP v2 turn with trailing prompt_failed notice merges into one conc
   // The notice is merged inside the failed-turn card; no standalone duplicate notice pill exists.
   await expect(panel.locator('[data-code="prompt_failed"]')).toHaveCount(1);
   await expect(card.locator('[data-code="prompt_failed"]')).toHaveCount(1);
+});
+
+test('a lost connection reads as one card with the host reason, and a whole command is not "receiving input"', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'closed', endReason: 'exited', lastTurnReason: 'disconnected', timeline: [
+    userMessage('u1', '跑一次检查'),
+    toolItem('c1', { title: 'npm test', toolKind: 'execute', status: 'failed', rawInput: '{"command":"npm test"}' }),
+    { kind: 'notice', id: 'n-exit', level: 'error', code: '', text: 'agent 进程已退出（退出码 1），连接已断开', turnId: 'turn-1' },
+    turnItem('turn-1', 'disconnected'),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const card = panel.locator('[data-item-id="turn-1-end"][data-reason="disconnected"]');
+  await expect(card).toContainText('本轮未完成');
+  await expect(card).toContainText('与 agent 的连接已断开');
+  await expect(card).toContainText('agent 进程已退出（退出码 1）');
+  // The host's line is inside the card, not a second red banner above it.
+  await expect(panel.locator('[data-item-id="n-exit"]')).toHaveCount(1);
+  await expect(card.locator('[data-item-id="n-exit"]')).toHaveCount(1);
+  await expect(panel).not.toContainText('本轮未完成。');
+});
+
+test('the status line and a waiting approval do not repeat a verb or claim input still arrives', async ({ page }) => {
+  const permission = { requestId: 'r1', turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }] };
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [
+    userMessage('u1', '构建一下'),
+    toolItem('b1', { title: '运行 npm run build', toolKind: 'execute', status: 'in_progress', rawInput: '{"command":"npm run build"}' }),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(panel.locator('[data-acp-status] [data-acp-activity="running"]')).toHaveText('正在执行 npm run build');
+  await expect(panel.locator('[data-acp-raw-progress]')).toHaveCount(0);
+  // A call waiting for approval already holds its whole input.
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { state: 'waiting_permission', pending: ['r1'], timeline, seq: 5 }), [
+    userMessage('u1', '构建一下'),
+    toolItem('v1', { title: '运行 npm run verify', toolKind: 'execute', status: 'pending', rawInput: '{"command":"npm run verify"}', permission }),
+  ]);
+  await expect(panel.locator('[data-request-id="r1"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-raw-progress]')).toHaveCount(0);
+});
+
+test('a long plan keeps its head and the step in progress in view, and only says what the glyphs do not', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 720 });
+  const plan = Array.from({ length: 8 }, (_, index) => ({
+    content: '步骤 ' + index,
+    priority: index === 6 ? 'high' as const : index === 0 ? 'high' as const : 'medium' as const,
+    status: index < 5 ? 'completed' as const : index === 5 ? 'in_progress' as const : 'pending' as const,
+  }));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', plan, timeline: [userMessage('u1', '开始')] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const box = panel.locator('[data-acp-plan]');
+  const current = box.locator('li[data-status="in_progress"]');
+  await expect(current).toBeVisible();
+  const inside = (row: string) => box.evaluate((node, selector) => {
+    const outer = node.getBoundingClientRect();
+    const inner = node.querySelector(selector)!.getBoundingClientRect();
+    return inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+  }, row);
+  await expect.poll(() => inside('li[data-status="in_progress"]')).toBe(true);
+  // The head (count and progress) stays at the top of the scrolled panel, opaque.
+  expect(await inside('summary')).toBe(true);
+  expect(await box.locator('summary').evaluate((node) => getComputedStyle(node).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)');
+  await expect(box.locator('summary')).toContainText('5/8');
+  // Words only where the glyph is not enough: "进行中" and a high priority still to do;
+  // the rest stays for assistive tech only.
+  const shownWords = await box.evaluate((node) => [...node.querySelectorAll('li span')]
+    .filter((span) => span.children.length === 0 && span.getBoundingClientRect().width > 2 && span.textContent!.trim())
+    .map((span) => span.textContent!.trim())
+    .filter((text) => !text.startsWith('步骤')));
+  expect(shownWords.sort()).toEqual(['进行中', '高优先'].sort());
+  await expect(current).toContainText('进行中');
 });

@@ -141,7 +141,12 @@ test('a large write parameter stays a tool call: whole, once, and never message 
   assert.equal(timeline.filter((item) => (item.rawInput ?? '').includes('"mode":"overwrite"')).length, 1, '写入参数只出现一次');
   assert.equal(reply.includes('overwrite') || reply.includes('Widget.tsx'), false, '参数不会被当作正文');
   // Whether the input is still arriving decides what the row draws.
-  assert.equal(acpInputStreaming({ rawInput: input, status: 'in_progress' }), true);
+  assert.equal(acpInputStreaming({ rawInput: input.slice(0, Math.floor(input.length / 2)), status: 'in_progress' }), true, '半截参数仍在到达');
+  // A whole JSON value has arrived: a call still running (or waiting for approval) is
+  // not "receiving input" any more.
+  assert.equal(acpInputStreaming({ rawInput: input, status: 'in_progress' }), false);
+  assert.equal(acpInputStreaming({ rawInput: '{"command":"npm run build"}', status: 'pending' }), false);
+  assert.equal(acpInputStreaming({ rawInput: '{"command":"npm run bu', status: 'pending' }), true);
   assert.equal(acpInputStreaming({ rawInput: input, status: 'completed' }), false);
   assert.equal(acpInputStreaming({ rawInput: null, status: 'in_progress' }), false);
 });

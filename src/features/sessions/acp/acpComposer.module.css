@@ -832,6 +832,15 @@
   max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3);
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
+/* A long form scrolls inside the dock; its answer buttons stay in reach at the bottom
+   instead of scrolling away under the input. */
+.askDockBody .askFooter {
+  position: sticky; bottom: calc(-1 * var(--space-3)); z-index: 1;
+  margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3));
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--term-line);
+  background: var(--term-raise);
+}
 .askDockMinimized {
   position: relative; z-index: 4; display: flex; flex: none; align-items: center; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;

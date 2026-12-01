@@ -717,6 +717,7 @@ export default {
   acpTurnFailed: 'The agent answered with an error and this turn did not complete. Edit the prompt and send it again.',
   acpTurnFailedTitle: 'Turn failed',
   acpTurnFailedHint: 'Edit the prompt and send again',
+  acpTurnDisconnectedHint: 'The connection to the agent closed',
   acpCopyError: 'Copy error message',
   acpTurnUnknown: 'The agent ended the turn with an unrecognized reason; you can send again.',
   acpResumeLoaded: 'The previous native session was loaded.',

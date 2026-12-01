@@ -38,10 +38,40 @@ export function toolStatusKey(status: AcpToolCall['status']): string {
  * patches its raw input as the agent writes it, so a large write parameter arrives over
  * many updates: the row reports how much has arrived instead of drawing the half-written
  * JSON, and the input itself is read once the call settles.
+ *
+ * Input that already parses as a whole JSON value has fully arrived: a command that is
+ * running, or a call that waits for approval, is not "receiving input" any more.
  */
 export function acpInputStreaming(call: Pick<AcpToolCall, 'rawInput' | 'status'>): boolean {
   if (!call.rawInput) return false;
-  return call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused';
+  if (call.status !== 'pending' && call.status !== 'in_progress' && call.status !== 'paused') return false;
+  return !rawInputComplete(call.rawInput);
+}
+
+/** Parse results by a cheap fingerprint, so a settled input is parsed once, not per render. */
+const completeInputs = new Map<string, boolean>();
+const COMPLETE_INPUTS_MAX = 256;
+
+function rawInputComplete(raw: string): boolean {
+  const text = raw.trim();
+  const tail = text[text.length - 1];
+  // Only an object, an array or a string can close a JSON value the host streams.
+  if (tail !== '}' && tail !== ']' && tail !== '"') return false;
+  const key = `${text.length}:${text.slice(0, 24)}:${text.slice(-24)}`;
+  const cached = completeInputs.get(key);
+  if (cached !== undefined) return cached;
+  let complete = true;
+  try { JSON.parse(text); } catch { complete = false; }
+  if (completeInputs.size >= COMPLETE_INPUTS_MAX) completeInputs.delete(completeInputs.keys().next().value as string);
+  completeInputs.set(key, complete);
+  return complete;
+}
+
+/** A running command's title as the status line says it: "正在执行 运行 npm run build"
+ *  would say the verb twice, so a leading run/execute verb the agent wrote is dropped. */
+export function activityCommandTitle(title: string): string {
+  const stripped = title.replace(/^\s*(?:运行|执行|正在运行|正在执行|run(?:ning)?|execut(?:e|ing))\s*[:：]?\s+/i, '');
+  return stripped.trim() ? stripped : title;
 }
 
 export function toolStatusIcon(status: AcpToolCall['status']): IconName {

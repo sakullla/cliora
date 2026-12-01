@@ -31,6 +31,29 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
     setOpen(!finished);
     if (detailsRef.current) detailsRef.current.open = !finished;
   }, [signature, finished]);
+  // A long plan scrolls inside its own panel: keep the step in progress in view as the
+  // plan advances, without moving anything outside the panel.
+  // The panel may first lay out hidden (a background pane) or resize with the window, so
+  // the check runs again whenever its own box changes; a reader's scroll is not a resize.
+  useEffect(() => {
+    const panel = detailsRef.current;
+    if (!open || !panel) return undefined;
+    const reveal = () => {
+      if (panel.scrollHeight <= panel.clientHeight) return;
+      const row = panel.querySelector<HTMLElement>('li[data-status="in_progress"]');
+      if (!row) return;
+      const head = panel.querySelector<HTMLElement>('summary')?.offsetHeight ?? 0;
+      const top = row.getBoundingClientRect().top - panel.getBoundingClientRect().top + panel.scrollTop;
+      if (top - head < panel.scrollTop || top + row.offsetHeight > panel.scrollTop + panel.clientHeight) {
+        panel.scrollTop = Math.max(0, top - head - row.offsetHeight);
+      }
+    };
+    reveal();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(panel);
+    return () => observer.disconnect();
+  }, [signature, open]);
   if (!entries.length) return null;
   return <details ref={detailsRef} className={styles.plan} open={open} data-acp-plan="" data-finished={finished || undefined} onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary className={styles.planHead}>
@@ -49,9 +72,13 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
       {entries.map((entry, index) => <li key={index} data-status={entry.status} data-priority={entry.priority}>
         <span className={styles.planStatus}><Icon name={planStatusIcon(entry.status)} size={11} /></span>
         <span className={styles.planText}>{entry.content}</span>
+        {/* The glyph already tells done from waiting: only the step in progress and a
+            high priority still to do are worth words; the rest is for assistive tech. */}
         <span className={styles.planMeta}>
-          <span className={styles.planPriority} data-priority={entry.priority}>{t(planPriorityKey(entry.priority))}</span>
-          <span className={styles.planState}>{t(planStatusKey(entry.status))}</span>
+          {entry.priority === 'high' && entry.status !== 'completed'
+            ? <span className={styles.planPriority} data-priority={entry.priority}>{t(planPriorityKey(entry.priority))}</span>
+            : <span className={styles.srOnly}>{t(planPriorityKey(entry.priority))}</span>}
+          <span className={entry.status === 'in_progress' ? styles.planState : styles.srOnly}>{t(planStatusKey(entry.status))}</span>
         </span>
       </li>)}
     </ol>

@@ -717,6 +717,7 @@ export default {
   acpTurnFailed: 'agent 返回了错误，本轮未完成；可以修改提示后再次发送。',
   acpTurnFailedTitle: '本轮未完成',
   acpTurnFailedHint: '可修改提示后再次发送',
+  acpTurnDisconnectedHint: '与 agent 的连接已断开',
   acpCopyError: '复制错误信息',
   acpTurnUnknown: 'agent 报告了未知的结束原因，本轮已结束，可以再次发送。',
   acpResumeLoaded: '已恢复上次的原生会话。',

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AcpSessionSnapshot } from '../../../types/acp';
 import { acpIsLive } from '../acpSession';
-import { acpRunPhase, visibleControls, waitedSpan } from './acpView';
+import { activityCommandTitle, acpRunPhase, visibleControls, waitedSpan } from './acpView';
 import type { ProcessActivity } from './timelineModel';
 import styles from './acp.module.css';
 
@@ -65,7 +65,7 @@ export function AcpRunStatus({ snapshot, toolName, activity = null }: {
   return <p className={styles.runStatus} data-acp-status={phase.phase} data-waited={waited ? `${waited.minutes}m${waited.seconds}s` : undefined}>
     <span className={styles.runStatusPulse} aria-hidden="true" />
     {doing
-      ? <span className={styles.runStatusLabel} data-acp-activity={doing.kind} title={doing.kind === 'running' ? visibleControls(doing.title) : undefined}>{t(activityKey(doing), { title: doing.kind === 'running' ? visibleControls(doing.title) : '' })}</span>
+      ? <span className={styles.runStatusLabel} data-acp-activity={doing.kind} title={doing.kind === 'running' ? visibleControls(doing.title) : undefined}>{t(activityKey(doing), { title: doing.kind === 'running' ? visibleControls(activityCommandTitle(doing.title)) : '' })}</span>
       : <span className={styles.runStatusLabel}>{t(phase.labelKey)}</span>}
     {waitOnAgent && !doing && <span className={styles.runStatusFor}>{t('sessions.acpPhaseWaitingAgent', { tool: toolName })}</span>}
     {waited && <span className={styles.runStatusWaited} data-acp-waited="">{waited.minutes > 0

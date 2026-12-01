@@ -36,7 +36,7 @@ import {
   removeReference, selectableRows, settingInlineLabel, settingLabel, settingRows, settingTriggerLabel, typeaheadRow,
 } from '../../src/features/sessions/acp/composerModel.ts';
 import {
-  ACP_WAITED_AFTER_MS, acpRunPhase, classifyAcpMessage, displayPath, formatTokens, inlineRuns, isAskUserItem,
+  ACP_WAITED_AFTER_MS, activityCommandTitle, acpRunPhase, classifyAcpMessage, displayPath, formatTokens, inlineRuns, isAskUserItem,
   pendingApprovalItems, pendingAskUserItems, previewText, stripOuterCodeFence, usageLevel, waitedSpan,
 } from '../../src/features/sessions/acp/acpView.ts';
 import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
@@ -1776,4 +1776,15 @@ test('composerModel numbered image references insert, remove cleanly, and format
   // After deleting image 1, remaining image 2 explicitly maps to attachment #1.
   const reindexed = formatPromptWithImageMap('只看 [图片 2]', [img2], { labelPrefix: '图片', mapHeader: '附图对应：' });
   assert.equal(reindexed, '只看 [图片 2]\n\n附图对应：#1 [图片 2] (crash.png)');
+});
+
+test('the status line names a running command without repeating the verb', () => {
+  assert.equal(activityCommandTitle('运行 npm run build'), 'npm run build');
+  assert.equal(activityCommandTitle('Run: npm test'), 'npm test');
+  assert.equal(activityCommandTitle('Running   cargo clippy'), 'cargo clippy');
+  assert.equal(activityCommandTitle('npm run build'), 'npm run build');
+  // A verb that is the whole title, or part of a word, stays.
+  assert.equal(activityCommandTitle('运行样式检查'), '运行样式检查');
+  assert.equal(activityCommandTitle('runtime check'), 'runtime check');
+  assert.equal(activityCommandTitle('运行 '), '运行 ');
 });

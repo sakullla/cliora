@@ -221,7 +221,8 @@ export const AcpProcess = memo(function AcpProcess({
         >
           {t('sessions.acpProcessFailed', { count: summary.failed })}
         </span></>}
-        {summary.files > 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
+        {/* The changed-files strip right below already says how many files changed. */}
+        {summary.files > 0 && changedFiles.length === 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
       </span>
     </button>
 

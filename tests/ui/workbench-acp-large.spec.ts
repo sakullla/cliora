@@ -332,7 +332,9 @@ test('a single turn editing 300 files keeps DOM bounded, filters changed files a
   const work = panel.locator('[data-acp-process]');
   const toggle = work.locator(':scope > button[aria-expanded]');
   await expect(toggle).toContainText('工作过程 · 300 步');
-  await expect(toggle).toContainText('改动 300 个文件');
+  // The changed-files strip says the count once; the summary line does not repeat it.
+  await expect(toggle).not.toContainText('改动 300 个文件');
+  await expect(work).toContainText('改动 300 个文件');
 
   // Opening a 300-edit turn renders only one page of steps and a compact file preview strip.
   await toggle.click();

@@ -176,7 +176,27 @@ function mergeFailedTurnNotices(rawSegments: readonly TimelineSegment[]): {
 
   for (let index = 0; index < rawSegments.length; index += 1) {
     const segment = rawSegments[index];
-    if (segment.kind !== 'item' || segment.item.kind !== 'turn' || segment.item.reason !== 'failed') continue;
+    if (segment.kind !== 'item' || segment.item.kind !== 'turn') continue;
+    if (segment.item.reason === 'disconnected') {
+      // The host's own error line right before a lost connection ("the agent process
+      // exited…") is the reason for it: one card says both instead of two red banners.
+      const turnItem = segment.item;
+      const previous = rawSegments[index - 1];
+      if (
+        previous?.kind === 'item'
+        && previous.item.kind === 'notice'
+        && previous.item.level === 'error'
+        && previous.item.code !== 'trimmed'
+        && (!previous.item.turnId || !turnItem.turnId || previous.item.turnId === turnItem.turnId)
+        && !absorbed.has(previous.item.id)
+      ) {
+        absorbed.add(previous.item.id);
+        noticeByTurnItemId.set(turnItem.id, previous.item);
+        turnKeyByNoticeId.set(previous.item.id, turnItem.id);
+      }
+      continue;
+    }
+    if (segment.item.reason !== 'failed') continue;
     const turnItem = segment.item;
     let paired: AcpNoticeItem | undefined = turnItem.turnId ? turnNoticeByTurnId.get(turnItem.turnId) : undefined;
     if (paired && absorbed.has(paired.id)) paired = undefined;
@@ -405,8 +425,8 @@ const SegmentRow = memo(function SegmentRow({
             <span>{t('sessions.acpTurnStopped')}</span>
           </p>;
         }
-        if (item.reason === 'failed' && pairedNotice) {
-          const detail = cleanFailedTurnDetail(pairedNotice.text);
+        if ((item.reason === 'failed' || item.reason === 'disconnected') && pairedNotice) {
+          const detail = item.reason === 'failed' ? cleanFailedTurnDetail(pairedNotice.text) : pairedNotice.text.trim();
           const noticeFindActive = activeFindItemId === pairedNotice.id;
           const noticeLocated = locatedId === pairedNotice.id;
           return <div
@@ -420,7 +440,7 @@ const SegmentRow = memo(function SegmentRow({
             <div className={styles.turnFailedHead}>
               <Icon name="alert" size={13} className={styles.turnFailedIcon} />
               <span className={styles.turnFailedTitle}>{t('sessions.acpTurnFailedTitle')}</span>
-              <span className={styles.turnFailedHint}>{t('sessions.acpTurnFailedHint')}</span>
+              <span className={styles.turnFailedHint}>{t(item.reason === 'failed' ? 'sessions.acpTurnFailedHint' : 'sessions.acpTurnDisconnectedHint')}</span>
               {detail && <AcpCopyButton text={detail} label={t('sessions.acpCopyError')} className={styles.turnFailedCopy} />}
             </div>
             {detail && <p className={styles.turnFailedDetail} data-item-id={pairedNotice.id} data-code={pairedNotice.code}>

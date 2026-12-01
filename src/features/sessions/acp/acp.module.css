@@ -150,6 +150,13 @@ details[open] > summary > .disclosure,
   background: color-mix(in srgb, var(--term-success) 6%, var(--term-bg));
 }
 .planHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 26px; color: var(--term-fg); font-weight: var(--fw-semibold); cursor: pointer; border-radius: var(--radius-sm); }
+/* A long plan scrolls inside its panel; the head (count and progress) stays put. */
+.plan[open] > .planHead {
+  position: sticky; top: calc(-1 * var(--space-1_5)); z-index: 1;
+  margin-top: calc(-1 * var(--space-1_5)); padding-top: var(--space-1_5);
+  /* Same fill as the panel: a summary inherits through the details' shadow slot, not the panel. */
+  border-radius: 0; background: color-mix(in srgb, var(--term-raise) 76%, var(--term-bg));
+}
 .planIcon {
   display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px;
   border-radius: var(--radius-sm);
@@ -214,7 +221,9 @@ details[open] > summary > .disclosure,
 .diffBlock { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
 
 /* Timeline: full-height scroll canvas with centered reading column inside. */
-.timelineFrame { position: relative; display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0; }
+/* The timeline takes the room the rows around it leave (basis 0): a long history must not
+   squeeze a docked question or the input card, which keep their own height first. */
+.timelineFrame { position: relative; display: flex; flex: 1 1 0; flex-direction: column; min-height: 0; min-width: 0; }
 /* Content scrolling under the plan, pane head or composer fades softly instead of
    clipping on a hard edge. Painted overlays keep scrolling composited. */
 .timelineFrame::before {
