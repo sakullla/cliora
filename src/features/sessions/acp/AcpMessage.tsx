@@ -1,8 +1,11 @@
 import { lazy, memo, Suspense, useContext, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import type { MarkdownFileLinks } from '../../../components/MarkdownView';
 import { ToolIcon } from '../../../components/ToolIcon';
+import { isFileLinkHref, splitAnchor } from '../../../lib/markdownLinks';
 import type { AcpMediaRecord, AcpMessage as Message } from '../../../types/acp';
+import { findTerminalLinks, oscTerminalLink } from '../terminalLinkDetection';
 import { AcpCodeBlock } from './AcpCodeBlock';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
@@ -58,6 +61,35 @@ function containsQuery(text: string, query: string, caseSensitive: boolean): boo
   return caseSensitive ? hay.includes(trimmed) : hay.toLowerCase().includes(trimmed.toLowerCase());
 }
 
+function safeDecodeUri(value: string): string {
+  try { return decodeURI(value); } catch { return value; }
+}
+
+/**
+ * Resolves a Markdown link target or inline-code path from an ACP reply into the
+ * path string accepted by `open_workbench_path` (matching terminal link semantics).
+ */
+function resolveAcpMarkdownPath(target: string, source: 'link' | 'code' = 'link'): string | undefined {
+  const trimmed = target.trim();
+  if (!trimmed) return undefined;
+  const { file } = splitAnchor(trimmed);
+  if (!file) return undefined;
+  if (/^file:\/\//i.test(file)) {
+    return oscTerminalLink(file)?.kind === 'path' ? file : undefined;
+  }
+  const plain = safeDecodeUri(file);
+  if (source === 'link') {
+    if (!isFileLinkHref(plain) || plain.startsWith('//')) return undefined;
+    return plain;
+  }
+  // Inline code uses the terminal path detector so identifiers like `window.open`
+  // or `Node.js` remain plain code while real paths like `src/App.tsx:42` open.
+  const matches = findTerminalLinks(plain);
+  return matches.length === 1 && matches[0].kind === 'path' && matches[0].start === 0 && matches[0].end === plain.length
+    ? matches[0].value
+    : undefined;
+}
+
 /**
  * One message of the timeline (R1, R4, R6, R9, R10).
  * - Agent replies render clean flat Markdown with bottom hover actions (never overlapping
@@ -77,6 +109,8 @@ export const AcpMessage = memo(function AcpMessage({
   canReuse = false,
   onReuse,
   onQuote,
+  onOpenPath,
+  onOpenExternal,
   forceOpen = false,
   searchQuery = '',
   searchCase = false,
@@ -95,6 +129,10 @@ export const AcpMessage = memo(function AcpMessage({
   onReuse?: (text: string) => void;
   /** Quote an agent reply directly into the composer draft. */
   onQuote?: (text: string) => void;
+  /** Open a local file link or inline-code path in the reply, similar to terminal links. */
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  /** Open an external http(s) URL from the reply in the default browser. */
+  onOpenExternal?: (url: string) => Promise<void>;
   /** Automatically opens folded thought or structured cards when targeted by find or locate. */
   forceOpen?: boolean;
   searchQuery?: string;
@@ -112,6 +150,7 @@ export const AcpMessage = memo(function AcpMessage({
   const structuredHeadRef = useRef<HTMLButtonElement | null>(null);
   const [thoughtOpen, setThoughtOpen] = useViewMemory(`thought:${message.id}`, false);
   const [structuredOpen, setStructuredOpen] = useViewMemory(`msg-fold:${message.id}`, false);
+  const [openError, setOpenError] = useState('');
   // Starts unforced, so a message that mounts already targeted opens too.
   const [prevForceOpen, setPrevForceOpen] = useState(false);
   if (forceOpen !== prevForceOpen) {
@@ -133,6 +172,28 @@ export const AcpMessage = memo(function AcpMessage({
       <AcpCodeBlock code={code} language={language} searchQuery={searchQuery} searchCase={searchCase} />
     ),
     [searchQuery, searchCase],
+  );
+  const markdownFiles = useMemo<MarkdownFileLinks | undefined>(
+    () => (onOpenPath ? {
+      acceptAbsolute: true,
+      resolve: (target, source) => resolveAcpMarkdownPath(target, source),
+      open: (path) => {
+        setOpenError('');
+        void onOpenPath(path, { allowOutside: true }).catch((value) => {
+          setOpenError(String((value as { message?: string })?.message ?? value));
+        });
+      },
+    } : undefined),
+    [onOpenPath],
+  );
+  const openExternal = useMemo(
+    () => (onOpenExternal ? (url: string) => {
+      setOpenError('');
+      void onOpenExternal(url).catch((value) => {
+        setOpenError(String((value as { message?: string })?.message ?? value));
+      });
+    } : undefined),
+    [onOpenExternal],
   );
   const classification = useMemo(() => classifyAcpMessage(message), [message]);
 
@@ -265,10 +326,11 @@ export const AcpMessage = memo(function AcpMessage({
           ? <p className={styles.plainText}>{renderRuns(message.text, searchQuery, searchCase)}{truncated}</p>
           : <div className={styles.agentBody}>
               {renderMarkdown && message.text
-                ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+                ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
                 : plain}
               {truncated}
               <AcpInboundImages messageId={message.id} media={media} />
+              {openError && <p className={styles.error} role="alert">{openError}</p>}
             </div>}
       </div>}
     </section>;
@@ -353,10 +415,11 @@ export const AcpMessage = memo(function AcpMessage({
       {replyTools && <span className={styles.messageHeadTools}>{replyTools}</span>}
     </div>}
     <div className={styles.agentBody}>
-      {renderMarkdown && message.text ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
+      {renderMarkdown && message.text ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
       {truncated}
       {cursor}
       <AcpInboundImages messageId={message.id} media={media} />
+      {openError && <p className={styles.error} role="alert">{openError}</p>}
     </div>
     {!head && replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="">{replyTools}</div>}
   </div>;

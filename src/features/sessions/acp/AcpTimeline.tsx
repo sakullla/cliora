@@ -7,6 +7,7 @@ import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
+import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiffDrawer } from './AcpDiffDrawer';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
 import { AcpAgentMark, AcpMessage } from './AcpMessage';
@@ -87,9 +88,9 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
  */
 function innerCanScrollInDirection(target: EventTarget | null, boundary: HTMLElement, deltaY: number): boolean {
   if (!deltaY) return false;
-  let node = target instanceof HTMLElement ? target : null;
+  let node: Element | null = target instanceof Element ? target : null;
   while (node && node !== boundary) {
-    if (node.scrollHeight - node.clientHeight >= 1) {
+    if (node instanceof HTMLElement && node.scrollHeight - node.clientHeight >= 1) {
       const overflow = getComputedStyle(node).overflowY;
       if (overflow === 'auto' || overflow === 'scroll') {
         if (deltaY < 0 && node.scrollTop > 0) return true;
@@ -145,6 +146,70 @@ function guessSegment(segment: TimelineSegment): number {
   }
 }
 
+type AcpNoticeItem = Extract<AcpTimelineItem, { kind: 'notice' }>;
+
+/** Strip redundant host prefix ("agent 未能完成本轮：") when shown inside the unified failed-turn card. */
+function cleanFailedTurnDetail(text: string): string {
+  return text.replace(/^(?:agent\s*未能完成本轮[：:]\s*|The agent could not finish this turn:\s*)/i, '').trim() || text;
+}
+
+/**
+ * Pair each `turn { reason: 'failed' }` with its companion `prompt_failed` notice
+ * (in either `[notice, turn]` v1 order or `[turn, notice]` v2 order) so a failed turn
+ * renders as one cohesive error card instead of two stacked redundant red banners.
+ */
+function mergeFailedTurnNotices(rawSegments: readonly TimelineSegment[]): {
+  segments: TimelineSegment[];
+  noticeByTurnItemId: Map<string, AcpNoticeItem>;
+  turnKeyByNoticeId: Map<string, string>;
+} {
+  const noticeByTurnItemId = new Map<string, AcpNoticeItem>();
+  const turnKeyByNoticeId = new Map<string, string>();
+  const absorbed = new Set<string>();
+  const turnNoticeByTurnId = new Map<string, AcpNoticeItem>();
+
+  for (const segment of rawSegments) {
+    if (segment.kind === 'item' && segment.item.kind === 'notice' && segment.item.code === 'prompt_failed' && segment.item.turnId) {
+      turnNoticeByTurnId.set(segment.item.turnId, segment.item);
+    }
+  }
+
+  for (let index = 0; index < rawSegments.length; index += 1) {
+    const segment = rawSegments[index];
+    if (segment.kind !== 'item' || segment.item.kind !== 'turn' || segment.item.reason !== 'failed') continue;
+    const turnItem = segment.item;
+    let paired: AcpNoticeItem | undefined = turnItem.turnId ? turnNoticeByTurnId.get(turnItem.turnId) : undefined;
+    if (paired && absorbed.has(paired.id)) paired = undefined;
+    if (!paired) {
+      // Fallback for ACP v2 snapshots where `prompt_failed` arrived after `self.turn` cleared (empty turnId).
+      for (const offset of [-1, 1]) {
+        const neighbor = rawSegments[index + offset];
+        if (
+          neighbor?.kind === 'item'
+          && neighbor.item.kind === 'notice'
+          && neighbor.item.code === 'prompt_failed'
+          && !neighbor.item.turnId
+          && !absorbed.has(neighbor.item.id)
+        ) {
+          paired = neighbor.item;
+          break;
+        }
+      }
+    }
+    if (paired) {
+      absorbed.add(paired.id);
+      noticeByTurnItemId.set(turnItem.id, paired);
+      turnKeyByNoticeId.set(paired.id, turnItem.id);
+    }
+  }
+
+  if (absorbed.size === 0) {
+    return { segments: rawSegments as TimelineSegment[], noticeByTurnItemId, turnKeyByNoticeId };
+  }
+  const segments = rawSegments.filter((segment) => !(segment.kind === 'item' && absorbed.has(segment.item.id)));
+  return { segments, noticeByTurnItemId, turnKeyByNoticeId };
+}
+
 /** The callbacks the rows get. They keep one identity for the life of the view, so a
  *  row does not render again because its parent did. */
 type RowHandlers = {
@@ -153,7 +218,8 @@ type RowHandlers = {
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops one work item the object itself published `cancel` for (v2). */
   onCancelWorkItem: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  onOpenPath: (target: string) => Promise<void>;
+  onOpenPath: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  onOpenExternal: (url: string) => Promise<void>;
   onOpenDiff: (files: readonly ChangedFileEntry[], activePath: string) => void;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   /** Answers one url request: accept (open the page), decline or cancel. */
@@ -170,6 +236,8 @@ type RowHandlers = {
 
 type SegmentRowProps = {
   segment: TimelineSegment;
+  /** Companion `prompt_failed` notice merged into a failed turn card, when present. */
+  pairedNotice?: AcpNoticeItem;
   /** The agent's name opens the round here. */
   head: boolean;
   toolName: string;
@@ -178,6 +246,7 @@ type SegmentRowProps = {
   busyKey: string;
   handlers: RowHandlers;
   canOpenPath: boolean;
+  canOpenExternal: boolean;
   canReuse: boolean;
   dockedAskUser: boolean;
   renderMarkdown: boolean;
@@ -211,12 +280,14 @@ const showsImages = (item: AcpTimelineItem, media: readonly AcpMediaRecord[]) =>
  */
 const SegmentRow = memo(function SegmentRow({
   segment,
+  pairedNotice,
   head,
   toolName,
   snapshot,
   busyKey,
   handlers,
   canOpenPath,
+  canOpenExternal,
   canReuse,
   dockedAskUser,
   renderMarkdown,
@@ -230,6 +301,7 @@ const SegmentRow = memo(function SegmentRow({
 }: SegmentRowProps) {
   const { t } = useTranslation();
   const onOpenPath = canOpenPath ? handlers.onOpenPath : undefined;
+  const onOpenExternal = canOpenExternal ? handlers.onOpenExternal : undefined;
 
   function itemView(item: AcpTimelineItem) {
     const isFindActive = activeFindItemId === item.id;
@@ -245,6 +317,8 @@ const SegmentRow = memo(function SegmentRow({
           canReuse={canReuse}
           onReuse={canReuse ? handlers.onReuseMessage : undefined}
           onQuote={canReuse ? handlers.onQuoteMessage : undefined}
+          onOpenPath={onOpenPath}
+          onOpenExternal={onOpenExternal}
           forceOpen={isFindActive || isLocated}
           searchQuery={searchQuery}
           searchCase={searchCase}
@@ -331,6 +405,29 @@ const SegmentRow = memo(function SegmentRow({
             <span>{t('sessions.acpTurnStopped')}</span>
           </p>;
         }
+        if (item.reason === 'failed' && pairedNotice) {
+          const detail = cleanFailedTurnDetail(pairedNotice.text);
+          const noticeFindActive = activeFindItemId === pairedNotice.id;
+          const noticeLocated = locatedId === pairedNotice.id;
+          return <div
+            className={styles.turnFailed}
+            data-item-id={item.id}
+            data-reason={item.reason}
+            data-find-hit={isFindActive || noticeFindActive ? 'active' : undefined}
+            data-located={isLocated || noticeLocated || undefined}
+            role="alert"
+          >
+            <div className={styles.turnFailedHead}>
+              <Icon name="alert" size={13} className={styles.turnFailedIcon} />
+              <span className={styles.turnFailedTitle}>{t('sessions.acpTurnFailedTitle')}</span>
+              <span className={styles.turnFailedHint}>{t('sessions.acpTurnFailedHint')}</span>
+              {detail && <AcpCopyButton text={detail} label={t('sessions.acpCopyError')} className={styles.turnFailedCopy} />}
+            </div>
+            {detail && <p className={styles.turnFailedDetail} data-item-id={pairedNotice.id} data-code={pairedNotice.code}>
+              {renderRuns(detail, searchQuery, searchCase)}
+            </p>}
+          </div>;
+        }
         const key = acpTurnKey(item.reason);
         const icon = item.reason === 'limit' || item.reason === 'refusal' ? 'alert' : item.reason === 'unknown' ? 'info' : 'alert';
         return key ? <p className={styles.turn} data-item-id={item.id} data-reason={item.reason}><Icon name={icon} size={12} /><span>{t(key)}</span></p> : null;
@@ -348,6 +445,7 @@ const SegmentRow = memo(function SegmentRow({
           onKillTerminal={handlers.onKillTerminal}
           onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
+          onOpenExternal={onOpenExternal}
           onRespondElicitation={handlers.onRespondElicitation}
           onRespondUrlElicitation={handlers.onRespondUrlElicitation}
           onOpenUrlElicitation={handlers.onOpenUrlElicitation}
@@ -467,6 +565,8 @@ const SegmentRow = memo(function SegmentRow({
           media={snapshot.media}
           toolName={toolName}
           renderMarkdown={renderMarkdown}
+          onOpenPath={onOpenPath}
+          onOpenExternal={onOpenExternal}
           forceOpen={forced}
           activeFindItemId={activeFindItemId}
           locatedId={locatedId}
@@ -503,6 +603,7 @@ const SegmentRow = memo(function SegmentRow({
           onKillTerminal={handlers.onKillTerminal}
           onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
+          onOpenExternal={onOpenExternal}
           onRespondElicitation={handlers.onRespondElicitation}
           onRespondUrlElicitation={handlers.onRespondUrlElicitation}
           onOpenUrlElicitation={handlers.onOpenUrlElicitation}
@@ -547,7 +648,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   /** Stops one work item the object itself published `cancel` for; absent where
    *  the surface cannot ask the agent. */
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  onOpenPath?: (target: string) => Promise<void>;
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  /** Opens an external http(s) URL clicked inside a reply. */
+  onOpenExternal?: (url: string) => Promise<void>;
   /** Opens the conversation-level Diff preview drawer (R5). Falls back to an overlay drawer when omitted. */
   onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string) => void;
   /** Answers one elicitation form; rejects with the host's reason. */
@@ -586,6 +689,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onKillTerminal,
   onCancelWorkItem,
   onOpenPath,
+  onOpenExternal,
   onOpenDiff,
   onRespondElicitation,
   onRespondUrlElicitation,
@@ -648,9 +752,13 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const canReuse = live && !login && snapshot.state !== 'starting' && !!onReuseMessage;
   const pendingList = snapshot.pending;
   const [buildSegments] = useState(createSegmentBuilder);
-  const segments = useMemo(
+  const rawSegments = useMemo(
     () => buildSegments(timeline, segmentOptions({ state: snapshot.state, pending: pendingList })),
     [buildSegments, timeline, snapshot.state, pendingList],
+  );
+  const { segments, noticeByTurnItemId, turnKeyByNoticeId } = useMemo(
+    () => mergeFailedTurnNotices(rawSegments),
+    [rawSegments],
   );
   const timelineRef = useRef(timeline);
   timelineRef.current = timeline;
@@ -692,6 +800,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onKillTerminal,
     onCancelWorkItem,
     onOpenPath,
+    onOpenExternal,
     onOpenDiff,
     onRespondElicitation,
     onRespondUrlElicitation,
@@ -706,6 +815,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onKillTerminal,
     onCancelWorkItem,
     onOpenPath,
+    onOpenExternal,
     onOpenDiff,
     onRespondElicitation,
     onRespondUrlElicitation,
@@ -720,7 +830,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onAnswerAccess: (accessId, decision) => handlersRef.current.onAnswerAccess(accessId, decision),
     onKillTerminal: (terminalId) => handlersRef.current.onKillTerminal(terminalId),
     onCancelWorkItem: (kind, target, subagent) => handlersRef.current.onCancelWorkItem?.(kind, target, subagent) ?? Promise.reject(new Error('该视图不能取消工作项')),
-    onOpenPath: (target) => handlersRef.current.onOpenPath?.(target) ?? Promise.resolve(),
+    onOpenPath: (target, options) => handlersRef.current.onOpenPath?.(target, options) ?? Promise.resolve(),
+    onOpenExternal: (url) => handlersRef.current.onOpenExternal?.(url) ?? Promise.resolve(),
     onOpenDiff: (files, activePath) => {
       if (handlersRef.current.onOpenDiff) handlersRef.current.onOpenDiff(files, activePath);
       else setFallbackDiff({ files, activePath });
@@ -1131,7 +1242,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const total = virtualizer.getTotalSize();
   const padTop = rows.length ? Math.round(rows[0].start - metrics.margin) : 0;
   const padBottom = rows.length ? Math.max(0, Math.round(total - (rows[rows.length - 1].end - metrics.margin))) : Math.round(total);
-  const contains = (key: string, id: string | null) => !!id && (key === id || groupByItem?.get(id) === key);
+  const contains = (key: string, id: string | null) => !!id && (key === id || groupByItem?.get(id) === key || turnKeyByNoticeId.get(id) === key);
 
   return <div className={styles.timelineFrame}>
     <div
@@ -1227,12 +1338,14 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
           return <div key={key} ref={virtualizer.measureElement} data-index={row.index} data-acp-row={key} className={styles.segmentRow}>
             <SegmentRow
               segment={segment}
+              pairedNotice={segment.kind === 'item' && segment.item.kind === 'turn' ? noticeByTurnItemId.get(segment.item.id) : undefined}
               head={heads.has(key)}
               toolName={toolName}
               snapshot={rowSnapshot}
               busyKey={busyKey}
               handlers={handlers}
               canOpenPath={!!onOpenPath}
+              canOpenExternal={!!onOpenExternal}
               canReuse={canReuse}
               dockedAskUser={dockedAskUser}
               renderMarkdown={renderMarkdown}

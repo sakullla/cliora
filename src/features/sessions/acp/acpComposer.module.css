@@ -63,6 +63,7 @@
 .actionsRight { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); margin-left: auto; min-width: 0; }
 .actionsMeta { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .actionsMeta:empty { display: none; }
+.actionsMeta:has(.actionsError) { flex-wrap: wrap; justify-content: flex-end; }
 .actionsRight:has(.actionsError) { flex-wrap: wrap; justify-content: flex-end; }
 .primary { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }
 /* Stop and Send are the same size and the same target: the stop action is a word,

@@ -2,6 +2,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { native, nativeAvailable } from '../../lib/native';
 import { getTerminalPreferences, subscribeTerminalPreferences } from '../../lib/terminalPreferences';
 import type { AcpAccessKind, AcpAttachment, AcpBackground, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
 import type { PromptContext } from '../../types/prompts';
@@ -180,8 +181,8 @@ type AcpConversationProps = {
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops one work item the object itself published `cancel` for (v2). */
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  /** Opens a path inside the session directory; absent where nothing can be opened. */
-  onOpenPath?: (target: string) => Promise<void>;
+  /** Opens a path from the conversation; absent where nothing can be opened. */
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   onClose: () => Promise<void>;
   onSetMode: (modeId: string) => Promise<void>;
   onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
@@ -342,6 +343,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }>({ query: '', caseSensitive: false, active: null });
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const openExternal = useCallback(async (url: string) => {
+    if (nativeAvailable) await native.openExternalUrl(url);
+    else window.open(url, '_blank', 'noopener,noreferrer');
+  }, []);
+
   const timelineRef = useRef<AcpTimelineHandle | null>(null);
   const composerRef = useRef<AcpComposerHandle | null>(null);
   const locateIndex = useRef(0);
@@ -537,6 +543,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onKillTerminal={onKillTerminal}
           onCancelWorkItem={onCancelWorkItem}
           onOpenPath={onOpenPath}
+          onOpenExternal={openExternal}
           onOpenDiff={openDiff}
           onRespondElicitation={onRespondElicitation}
           onRespondUrlElicitation={onRespondUrlElicitation}

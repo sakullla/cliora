@@ -1179,8 +1179,12 @@ test('a stopped turn ends with a quiet mark, a failed one still explains itself'
   expect(style.width).toBeLessThan(style.column / 2);
   const reply = await panel.locator('[data-item-id="m1"] [class*="agentBody"]').evaluate((node) => getComputedStyle(node).color);
   expect(style.color).not.toBe(reply);
-  await expect(panel.locator('[data-reason="failed"]')).toContainText('agent 返回了错误，本轮未完成');
-  await expect(panel.locator('[data-reason="failed"] svg')).toHaveCount(1);
+  await expect(panel.locator('[data-reason="failed"]')).toContainText('本轮未完成');
+  await expect(panel.locator('[data-reason="failed"]')).toContainText('网络错误');
+  await expect(panel.locator('[data-reason="failed"] svg').first()).toBeVisible();
+  // Unified failed-turn card merges the prompt_failed notice into one card instead of two stacked error banners.
+  await expect(panel.locator('[data-code="prompt_failed"]')).toHaveCount(1);
+  await expect(panel.locator('[data-reason="failed"] [data-code="prompt_failed"]')).toHaveCount(1);
 });
 
 test('a running turn shows its work as compact steps and folds into a summary when it ends', async ({ page }) => {
@@ -1704,4 +1708,74 @@ test('hovering a headless code-first agent reply keeps message footer actions cl
   expect(codeBox).not.toBeNull();
   // Headless agent reply places message actions in the bottom footer, completely below the code block header (R10).
   expect(quoteBox!.y).toBeGreaterThanOrEqual(codeBox!.y + codeBox!.height - 1);
+});
+
+test('clicking Markdown file links, inline code paths and external URLs in ACP replies opens them like terminal links', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'ready',
+      lastTurnReason: 'end_turn',
+      timeline: [
+        userMessage('u1', '给出文档与代码位置'),
+        agentMessage(
+          'm1',
+          [
+            '已保存 [《需求文档》](/work/docs/%E9%9C%80%E6%B1%82.md) 与 [源码片段](file:///work/src/app.ts#L10-L20)。',
+            '也可以查看 `src/utils.ts:42`（不要误把 `window.open` 当路径），或者访问 [官网](https://example.com/docs)。',
+          ].join('\n\n'),
+          { turnId: 'turn-1' },
+        ),
+        turnItem('turn-1', 'end_turn'),
+      ] as any,
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const reply = panel.locator('[data-item-id="m1"]');
+
+  await reply.getByRole('link', { name: '《需求文档》' }).click();
+  await reply.getByRole('link', { name: '源码片段' }).click();
+  await reply.getByRole('link', { name: 'src/utils.ts:42' }).click();
+  await reply.getByRole('link', { name: '官网' }).click();
+
+  // Plain JS identifiers in inline code must stay non-link code spans.
+  await expect(reply.getByRole('link', { name: 'window.open' })).toHaveCount(0);
+
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.opens)).toEqual([
+    ['a1', '/work/docs/需求.md'],
+    ['a1', 'file:///work/src/app.ts'],
+    ['a1', 'src/utils.ts:42'],
+  ]);
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.externalUrls)).toEqual([
+    'https://example.com/docs',
+  ]);
+});
+
+test('failed ACP v2 turn with trailing prompt_failed notice merges into one concise error card', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'ready',
+      lastTurnReason: 'failed',
+      timeline: [
+        { ...userMessage('u1', '看看界面'), turnId: 'turn-1' },
+        // ACP v2 order: state_update settles turn-1 as failed before the RPC prompt error notice arrives.
+        turnItem('turn-1', 'failed'),
+        { kind: 'notice', id: 'n-trailing', level: 'error', code: 'prompt_failed', text: 'agent 未能完成本轮：Request cancelled: The prompt ended before Codex recorded the user message', turnId: '' },
+      ] as any,
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const card = panel.locator('[data-reason="failed"]');
+  await expect(card).toHaveCount(1);
+  await expect(card).toContainText('本轮未完成');
+  await expect(card).toContainText('Request cancelled: The prompt ended before Codex recorded the user message');
+  await expect(card).not.toContainText('原因见上方提示');
+  // The notice is merged inside the failed-turn card; no standalone duplicate notice pill exists.
+  await expect(panel.locator('[data-code="prompt_failed"]')).toHaveCount(1);
+  await expect(card.locator('[data-code="prompt_failed"]')).toHaveCount(1);
 });

@@ -122,13 +122,18 @@ fn reveal_only(path: &Path) -> bool {
 /// Resolve a path a session showed: against a terminal session's current
 /// directory, or else an ACP conversation's own directory (an id neither host
 /// knows keeps the terminal host's error). A terminal session opens what its own
-/// output names. An ACP conversation offers only locations inside its directory,
-/// so the resolved target must still lie under that directory once every link
-/// and junction is followed; otherwise it is refused.
+/// output names. An ACP conversation offers only locations inside its directory
+/// unless `allow_outside` is set (user-clicked links in replies, matching terminal).
+#[cfg(test)]
 pub(crate) fn resolve_for_session(session_id: &str, home: &Path, value: &str) -> Result<PathBuf, String> {
+    resolve_for_session_with(session_id, home, value, false)
+}
+
+pub(crate) fn resolve_for_session_with(session_id: &str, home: &Path, value: &str, allow_outside: bool) -> Result<PathBuf, String> {
     match crate::session_host::local_directory(session_id) {
         Ok(directory) => resolve(directory.as_deref(), home, value),
         Err(error) => match crate::acp::local_directory(session_id) {
+            Ok(Some(directory)) if allow_outside => resolve(Some(&directory), home, value),
             Ok(Some(directory)) => resolve_inside(&directory, home, value),
             Ok(None) => Err("远程 ACP 路径不能在本机打开".into()),
             _ => Err(error),
@@ -150,9 +155,9 @@ fn resolve_inside(directory: &Path, home: &Path, value: &str) -> Result<PathBuf,
     }
 }
 
-pub(crate) fn open(app: &tauri::AppHandle, session_id: &str, home: &Path, value: &str) -> Result<(), String> {
+pub(crate) fn open(app: &tauri::AppHandle, session_id: &str, home: &Path, value: &str, allow_outside: bool) -> Result<(), String> {
     use tauri_plugin_opener::OpenerExt;
-    let path = resolve_for_session(session_id, home, value)?;
+    let path = resolve_for_session_with(session_id, home, value, allow_outside)?;
     if reveal_only(&path) {
         app.opener().reveal_item_in_dir(&path).map_err(|_| "无法在文件管理器中显示此文件".into())
     } else {

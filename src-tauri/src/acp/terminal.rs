@@ -168,6 +168,9 @@ struct Entry {
     /// Bytes of a display terminal's last chunk that ended mid-character: they
     /// wait for the next chunk instead of becoming a replacement character.
     carry: Vec<u8>,
+    /// Fallback console code page selected once a display stream emits non-UTF-8
+    /// bytes on Windows; `None` while the stream remains valid UTF-8.
+    code_page: Option<u32>,
 }
 
 /// Every terminal of one session.
@@ -265,7 +268,7 @@ impl Terminals {
             cancel: false,
         };
         self.omitted.retain(|known| known != id);
-        self.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
+        self.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new(), code_page: None });
         self.prune();
         Ok(state)
     }
@@ -279,10 +282,12 @@ impl Terminals {
         let limit = self.get_mut(id)?.limit;
         let text = {
             let entry = self.get_mut(id)?;
-            let mut stream = TextStream::new(None);
+            let mut stream = TextStream::new(console_fallback());
             stream.carry = std::mem::take(&mut entry.carry);
+            stream.code_page = entry.code_page;
             let text = stream.push(bytes);
             entry.carry = std::mem::take(&mut stream.carry);
+            entry.code_page = stream.code_page;
             text
         };
         let entry = self.get_mut(id)?;
@@ -291,6 +296,51 @@ impl Terminals {
             entry.state.truncated = true;
         }
         Some((text, dropped, entry.state.truncated))
+    }
+
+    /// Flush any incomplete byte tail left in a display terminal when it exits
+    /// or is released.
+    pub fn display_flush(&mut self, id: &str) -> Option<(String, usize, bool)> {
+        let limit = self.get_mut(id)?.limit;
+        let text = {
+            let entry = self.get_mut(id)?;
+            if entry.carry.is_empty() {
+                return None;
+            }
+            let mut stream = TextStream::new(console_fallback());
+            stream.carry = std::mem::take(&mut entry.carry);
+            stream.code_page = entry.code_page;
+            let text = stream.finish();
+            entry.code_page = stream.code_page;
+            text
+        };
+        if text.is_empty() {
+            return None;
+        }
+        let entry = self.get_mut(id)?;
+        let dropped = append_bounded(&mut entry.state.output, &text, limit);
+        if dropped > 0 {
+            entry.state.truncated = true;
+        }
+        Some((text, dropped, entry.state.truncated))
+    }
+
+    /// Replace a display terminal's output with an authoritative `terminal_update`
+    /// snapshot (`output.data`), decoding UTF-8 or the console fallback code page.
+    pub fn display_replace(&mut self, id: &str, bytes: &[u8], truncated: bool) -> Option<AcpTerminal> {
+        let entry = self.get_mut(id)?;
+        if !entry.state.agent_owned {
+            return None;
+        }
+        let mut stream = TextStream::new(console_fallback());
+        let mut text = stream.push(bytes);
+        text.push_str(&stream.finish());
+        entry.carry.clear();
+        entry.code_page = stream.code_page;
+        entry.state.output.clear();
+        let dropped = append_bounded(&mut entry.state.output, &text, entry.limit);
+        entry.state.truncated = truncated || dropped > 0;
+        Some(entry.state.clone())
     }
 
     /// Record what the agent reported about a display terminal's exit, and
@@ -858,7 +908,7 @@ impl Session {
 
                 cancel: false,
             };
-            terminals.entries.push_back(Entry { state: state.clone(), limit, tree: Some(Arc::clone(&tree)), carry: Vec::new() });
+            terminals.entries.push_back(Entry { state: state.clone(), limit, tree: Some(Arc::clone(&tree)), carry: Vec::new(), code_page: None });
             terminals.prune();
             // Emitted under the lock: output of this terminal can only follow it.
             self.emit_update(AcpUpdate::Terminal { terminal: state.clone() });
@@ -1146,7 +1196,7 @@ impl Session {
 
                     cancel: false,
                 };
-                terminals.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
+                terminals.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new(), code_page: None });
                 self.emit_update(AcpUpdate::Terminal { terminal: state });
                 true
             };
@@ -1262,7 +1312,7 @@ pub(crate) fn omitted_for_tests(prefix: &str, count: usize, named: impl Fn(&str)
 
             cancel: false,
         };
-        terminals.entries.push_back(Entry { state, limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new() });
+        terminals.entries.push_back(Entry { state, limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new(), code_page: None });
         terminals.prune();
     }
     terminals.retain_omitted(named);

@@ -21,6 +21,13 @@ export function isRelativeHref(href: string) {
   return !!href && !href.startsWith('#') && !href.startsWith('//') && !/^[a-z][a-z0-9+.-]*:/i.test(href);
 }
 
+/** Local file links accepted in session replies: relative/POSIX paths, `file://` URIs, and Windows drive paths. */
+export function isFileLinkHref(href: string) {
+  if (!href) return false;
+  if (isRelativeHref(href)) return true;
+  return /^file:\/\//i.test(href) || /^[A-Za-z]:[\\/]/.test(href);
+}
+
 /** Splits `a/b.md#part` into the file part and the anchor. */
 export function splitAnchor(target: string): { file: string; anchor: string | null } {
   const at = target.indexOf('#');
@@ -36,8 +43,10 @@ const pluginRoot = /^(?:<plugin_root>|\$\{?CLAUDE_PLUGIN_ROOT\}?|\$\{PLUGIN_ROOT
 export function looksLikeFilePath(text: string) {
   const value = text.trim().replace(pluginRoot, '');
   if (!value || value.length > 240 || /[\s<>*?|"'`$(){}[\]]/.test(value) || value.includes('://')) return false;
-  const name = value.split('#')[0].split('/').pop() ?? '';
-  return /^[^.].*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(name) || /^\.[A-Za-z]/.test(name) && value.includes('/');
+  const withoutAnchor = value.split('#')[0];
+  const withoutLocation = withoutAnchor.replace(/(?::\d+(?::\d+)?)$/, '');
+  const name = withoutLocation.replace(/\\/g, '/').split('/').pop() ?? '';
+  return /^[^.].*\.[A-Za-z][A-Za-z0-9]{0,9}$/.test(name) || /^\.[A-Za-z]/.test(name) && /[\\/]/.test(withoutLocation);
 }
 
 /** Link targets and path-like inline code of a Markdown document, in order, once each. */

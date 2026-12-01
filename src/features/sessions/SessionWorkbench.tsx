@@ -2351,12 +2351,23 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return hint ? { tone: hint.tone, label: t(hint.key, hint.params), activityTone: commandActivityTone(hint.tone) } : null;
   }
 
+  /** 远程会话跨重启重连会换本地 session.id，使用稳定的 remote:<remoteSessionId> 作为收起键。 */
+  function collapseKeyOf(session: Pick<WorkbenchSession, 'id' | 'remoteSessionId'>): string {
+    return session.remoteSessionId ? `remote:${session.remoteSessionId}` : session.id;
+  }
+
   /** 收起只是列表动作：不调用 close、不清恢复记录、不停止本地或远程进程。 */
   function toggleCollapseSession(id: string) {
-    setArrangement((current) => ({
-      ...current,
-      collapsed: current.collapsed.includes(id) ? current.collapsed.filter((item) => item !== id) : [...current.collapsed, id],
-    }));
+    const session = allSessionsRef.current.find((item) => item.id === id);
+    const stableKey = session ? collapseKeyOf(session) : id;
+    setArrangement((current) => {
+      const wasCollapsed = current.collapsed.includes(id) || current.collapsed.includes(stableKey);
+      const without = current.collapsed.filter((item) => item !== id && item !== stableKey);
+      return {
+        ...current,
+        collapsed: wasCollapsed ? without : [...without, stableKey],
+      };
+    });
   }
 
   /** 显式待审阅标记只改变任务展示，不改写进程、Git 或审阅结果。 */
@@ -2368,6 +2379,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function forgetSession(id: string, options?: { preserveArrangement?: boolean }) {
+    const forgotten = allSessionsRef.current.find((item) => item.id === id);
+    const remoteKey = forgotten?.remoteSessionId
+      && !allSessionsRef.current.some((item) => item.id !== id && item.remoteSessionId === forgotten.remoteSessionId)
+      ? `remote:${forgotten.remoteSessionId}`
+      : null;
     const retired = retiredSessionIds.current;
     retired.delete(id);
     retired.add(id);
@@ -2386,9 +2402,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setSemanticsById((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     setCommandById((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     if (!options?.preserveArrangement) {
-      setArrangement((current) => (current.collapsed.includes(id) || current.reviewMarks.includes(id))
-        ? { ...current, collapsed: current.collapsed.filter((item) => item !== id), reviewMarks: current.reviewMarks.filter((item) => item !== id) }
-        : current);
+      setArrangement((current) => {
+        const dropCollapsed = current.collapsed.includes(id) || (!!remoteKey && current.collapsed.includes(remoteKey));
+        const dropReview = current.reviewMarks.includes(id);
+        if (!dropCollapsed && !dropReview) return current;
+        return {
+          ...current,
+          collapsed: dropCollapsed ? current.collapsed.filter((item) => item !== id && item !== remoteKey) : current.collapsed,
+          reviewMarks: dropReview ? current.reviewMarks.filter((item) => item !== id) : current.reviewMarks,
+        };
+      });
     }
     setUnreadIds((current) => toggleInSet(current, id, false));
     setGitContexts((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
@@ -2415,7 +2438,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       remoteReplacements.current.delete(replacementId);
       if (replacement.connectionState !== 'connected' || !replacement.running) continue;
       void native.closeWorkbenchSession(oldId).then(() => {
-        forgetSession(oldId);
+        setArrangement((current) => remapArrangement(current, { [oldId]: replacementId }));
+        forgetSession(oldId, { preserveArrangement: true });
         setSessions((current) => current.filter((session) => session.id !== oldId));
       }).catch(() => {});
     }
@@ -3146,10 +3170,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     await acp.respondAccess(sessionId, accessId, decision);
   }
 
-  /** A location inside the conversation's directory opens like a terminal path; the host
-   *  resolves it again against the conversation's own directory. */
-  async function openConversationPath(sessionId: string, target: string) {
-    await native.openWorkbenchPath(sessionId, target);
+  /** A location from the conversation opens like a terminal path; the host
+   *  resolves it against the conversation's own directory. */
+  async function openConversationPath(sessionId: string, target: string, options?: { allowOutside?: boolean }) {
+    await native.openWorkbenchPath(sessionId, target, options?.allowOutside);
   }
 
   /** Closing a conversation is a native close plus a local row removal: the host may still
@@ -4405,6 +4429,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   const collapsedIds = useMemo(() => new Set(arrangement.collapsed), [arrangement.collapsed]);
+  const isSessionCollapsed = (session: Pick<WorkbenchSession, 'id' | 'remoteSessionId'>) =>
+    collapsedIds.has(session.id) || (!!session.remoteSessionId && collapsedIds.has(`remote:${session.remoteSessionId}`));
   /** One shared task state per session; the rail, the title bar, the panes and the jump read it. */
   const railSessions: RailSession[] = arrangedSessions.map((session) => {
     const evidence = taskEvidenceOf(session);
@@ -4425,13 +4451,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       taskLabel: taskLabelOf(session),
       taskHint: taskHintOf(session),
       command: commandOf(session),
-      collapsed: collapsedIds.has(session.id),
+      collapsed: isSessionCollapsed(session),
       marked: arrangement.reviewMarks.includes(session.id),
       pane: split ? (split.indexOf(session.id) >= 0 ? split.indexOf(session.id) : null) : null,
     };
   });
   // A collapsed row hidden by the search filter still counts: the section never claims to be empty.
-  const collapsedCount = arrangement.collapsed.filter((id) => scopedSessions.some((session) => session.id === id)).length;
+  const collapsedCount = scopedSessions.filter((session) => isSessionCollapsed(session)).length;
 
   const copiedMessage = copiedState === 'branch' ? t('sessions.branchCopied') : copiedState === 'path' ? t('sessions.pathCopied')
     : copiedState === 'output' ? t('sessions.outputCopied')
@@ -4837,7 +4863,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
                     promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id}
                     onSend={(text, attachments) => promptConversation(session.id, text, attachments)} onStop={() => stopConversation(session.id)} onAnswer={(requestId, optionId) => answerConversation(session.id, requestId, optionId)}
-                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target, subagent) => acp.cancelWorkItem(session.id, kind, target, subagent)} onOpenPath={nativeAvailable && !remotePane ? (target) => openConversationPath(session.id, target) : undefined} onClose={() => endSession(session)}
+                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target, subagent) => acp.cancelWorkItem(session.id, kind, target, subagent)} onOpenPath={nativeAvailable && !remotePane ? (target, options) => openConversationPath(session.id, target, options) : undefined} onClose={() => endSession(session)}
                     onSetMode={(modeId) => acp.setMode(session.id, modeId)} onSetConfig={(configId, value) => acp.setConfig(session.id, configId, value)}
                     onAuthenticate={(methodId) => acp.authenticate(session.id, methodId)} onLoginTerminal={() => launchInDirectory(session, 'terminal', true)} onOpenTerminal={() => launchInDirectory(session, 'terminal')}
                     onPreviewTerminalLogin={() => native.previewLaunch(terminalLoginRequest(session))}
@@ -5086,7 +5112,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         </> : <>
           <button role="menuitem" aria-pressed={pinnedIds.has(session.id)} onClick={() => togglePinSession(session.id)}><Icon name="pin" size={14} /><span>{pinnedIds.has(session.id) ? t('sessions.unpinSession') : t('sessions.pinSession')}</span>{pinnedIds.has(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
           <button role="menuitem" aria-pressed={arrangement.reviewMarks.includes(session.id)} title={arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint')} onClick={() => toggleReviewMark(session.id)}><Icon name="eye" size={14} /><span>{arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReview') : t('sessions.taskMarkReview')}</span>{arrangement.reviewMarks.includes(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
-          <button role="menuitem" title={collapsedIds.has(session.id) ? undefined : t('sessions.taskCollapseHint')} onClick={() => toggleCollapseSession(session.id)}><Icon name="archive" size={14} /><span>{collapsedIds.has(session.id) ? t('sessions.taskRestore') : t('sessions.taskCollapse')}</span></button>
+          <button role="menuitem" title={isSessionCollapsed(session) ? undefined : t('sessions.taskCollapseHint')} onClick={() => toggleCollapseSession(session.id)}><Icon name="archive" size={14} /><span>{isSessionCollapsed(session) ? t('sessions.taskRestore') : t('sessions.taskCollapse')}</span></button>
           {peekOffered && session.id !== selectedId && <button role="menuitem" onClick={() => openPeek(session.id)}><Icon name="eye" size={14} /><span>{t('sessions.peekSession')}</span></button>}
           {splitRoom && menu.besideId && scopedSessions.some((item) => item.id === menu.besideId) && <button role="menuitem" onClick={() => { setPeekSessionId(null); setSelectedId(session.id); setSplit([menu.besideId!, session.id]); }}><Icon name="columns" size={14} /><span>{t('sessions.openBeside', { name: toolName(scopedSessions.find((item) => item.id === menu.besideId)!) })}</span></button>}
           <span className={styles.menuDivider} role="separator" />

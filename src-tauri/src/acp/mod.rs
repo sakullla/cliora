@@ -1211,7 +1211,12 @@ impl Session {
 
     /// One notice, from the host or from the agent, in its turn's place.
     fn push_notice(&self, source: &'static str, level: &'static str, code: &'static str, text: String, subagent: Option<&str>) -> AcpTimelineItem {
-        let turn_id = self.current_turn_id();
+        self.push_notice_for_turn(source, level, code, text, self.current_turn_id(), subagent)
+    }
+
+    /// One notice explicitly bound to `turn_id` (used when an async reply settles
+    /// after `self.turn` was already cleared by an ACP v2 `state_update`).
+    fn push_notice_for_turn(&self, source: &'static str, level: &'static str, code: &'static str, text: String, turn_id: String, subagent: Option<&str>) -> AcpTimelineItem {
         let _order = self.order();
         let item = {
             let mut timeline = guard(&self.timeline);
@@ -2520,7 +2525,14 @@ impl Session {
             }
         }
         if kind == "terminal_output_chunk" {
-            let bytes = match update.get("dataBase64").and_then(Value::as_str) {
+            // ACP v2 defines `terminal_output_chunk.data` with `contentEncoding: "base64"`
+            // (RFC 4648). Keep `dataBase64` as an accepted alias for older fixtures.
+            let encoded = update
+                .get("dataBase64")
+                .or_else(|| update.get("data"))
+                .and_then(Value::as_str);
+            let bytes = match encoded {
+                Some("") => Vec::new(),
                 Some(encoded) => match base64::engine::general_purpose::STANDARD.decode(encoded) {
                     Ok(bytes) => bytes,
                     Err(_) => {
@@ -2528,7 +2540,7 @@ impl Session {
                         return;
                     }
                 },
-                None => update.get("data").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec(),
+                None => Vec::new(),
             };
             if let Some((text, dropped, truncated)) = guard(&self.terminals).display_output(&id, &bytes) {
                 if !text.is_empty() || dropped > 0 {
@@ -2542,10 +2554,40 @@ impl Session {
                     });
                 }
             }
+        } else if let Some(output) = update.get("output").filter(|value| !value.is_null()) {
+            // ACP v2 `terminal_update.output` carries an authoritative snapshot
+            // `{ data: "<base64>", truncated?: bool }` (or a base64 string).
+            let encoded = output
+                .as_str()
+                .or_else(|| output.get("dataBase64").and_then(Value::as_str))
+                .or_else(|| output.get("data").and_then(Value::as_str));
+            let truncated = output.get("truncated").and_then(Value::as_bool).unwrap_or(false);
+            if let Some(encoded) = encoded {
+                match base64::engine::general_purpose::STANDARD.decode(encoded) {
+                    Ok(bytes) => {
+                        if let Some(terminal) = guard(&self.terminals).display_replace(&id, &bytes, truncated) {
+                            self.emit_update(AcpUpdate::Terminal { terminal });
+                        }
+                    }
+                    Err(_) => {
+                        self.diagnostic("终端输出快照不是有效的 base64，已忽略");
+                    }
+                }
+            }
         }
         let exit = update.get("exitStatus").or_else(|| update.get("exit"));
         let released = update.get("released").and_then(Value::as_bool).unwrap_or(false);
         if let Some(report) = exit.filter(|value| !value.is_null()) {
+            if let Some((text, dropped, truncated)) = guard(&self.terminals).display_flush(&id) {
+                self.emit_update(AcpUpdate::TerminalOutput {
+                    terminal_id: id.clone(),
+                    text,
+                    dropped,
+                    truncated,
+                    exit_status: None,
+                    released: false,
+                });
+            }
             let status = AcpTerminalExit {
                 exit_code: report.get("exitCode").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok()),
                 signal: report.get("signal").and_then(Value::as_str).map(|signal| timeline::cap(signal, 100).0),
@@ -2562,6 +2604,16 @@ impl Session {
                 });
             }
         } else if released {
+            if let Some((text, dropped, truncated)) = guard(&self.terminals).display_flush(&id) {
+                self.emit_update(AcpUpdate::TerminalOutput {
+                    terminal_id: id.clone(),
+                    text,
+                    dropped,
+                    truncated,
+                    exit_status: None,
+                    released: false,
+                });
+            }
             if let Some(terminal) = guard(&self.terminals).release_display(&id) {
                 self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
                 self.emit_update(AcpUpdate::TerminalOutput {
@@ -2864,7 +2916,7 @@ impl Session {
                     "failed"
                 }
                 Ok(Err(error)) if error.reply => {
-                    session.notice("error", "prompt_failed", format!("agent 未能完成本轮：{}", redact(&error.message)));
+                    session.push_notice_for_turn("host", "error", "prompt_failed", format!("agent 未能完成本轮：{}", redact(&error.message)), turn_id.clone(), None);
                     "failed"
                 }
                 Ok(Err(error)) => {

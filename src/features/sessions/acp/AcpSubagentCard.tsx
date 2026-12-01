@@ -47,6 +47,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onKillTerminal,
   onCancelWorkItem,
   onOpenPath,
+  onOpenExternal,
   onRespondElicitation,
   onRespondUrlElicitation,
   onOpenUrlElicitation,
@@ -71,7 +72,8 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onAnswerAccess: (accessId: string, decision: AccessAnswer) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  onOpenPath?: (target: string) => Promise<void>;
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  onOpenExternal?: (url: string) => Promise<void>;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
@@ -240,6 +242,8 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           head={false}
           streaming={streamingId === child.id && child.role !== 'user'}
           renderMarkdown={renderMarkdown}
+          onOpenPath={onOpenPath}
+          onOpenExternal={onOpenExternal}
           forceOpen={childForced}
           searchQuery={searchQuery}
           searchCase={searchCase}

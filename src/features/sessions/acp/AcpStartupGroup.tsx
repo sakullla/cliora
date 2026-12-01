@@ -33,6 +33,8 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
   toolName,
   renderMarkdown,
   forceOpen = false,
+  onOpenPath,
+  onOpenExternal,
   activeFindItemId = null,
   locatedId = null,
   searchQuery = '',
@@ -46,6 +48,8 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
   toolName: string;
   renderMarkdown: boolean;
   forceOpen?: boolean;
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  onOpenExternal?: (url: string) => Promise<void>;
   activeFindItemId?: string | null;
   locatedId?: string | null;
   searchQuery?: string;
@@ -80,6 +84,8 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
           head={false}
           streaming={false}
           renderMarkdown={renderMarkdown}
+          onOpenPath={onOpenPath}
+          onOpenExternal={onOpenExternal}
           forceOpen={isFindActive || isLocated}
           searchQuery={searchQuery}
           searchCase={searchCase}

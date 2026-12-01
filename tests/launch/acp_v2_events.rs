@@ -945,8 +945,34 @@ fn a_display_terminal_shows_bytes_across_a_character_boundary_and_never_runs_any
             "v2-1",
             json!({ "sessionUpdate": "terminal_output_chunk", "terminalId": "term-9", "dataBase64": base64::engine::general_purpose::STANDARD.encode(tail) }),
         );
-        update(&agent, "v2-1", json!({ "sessionUpdate": "terminal_output_chunk", "terminalId": "term-9", "data": "输出完成" }));
+        // ACP v2 `terminal_output_chunk.data` carries RFC 4648 base64 bytes (`contentEncoding: "base64"`),
+        // matching real Codex ACP v2 output chunks such as `DQo=` (`\r\n`).
+        update(
+            &agent,
+            "v2-1",
+            json!({
+                "sessionUpdate": "terminal_output_chunk",
+                "terminalId": "term-9",
+                "data": base64::engine::general_purpose::STANDARD.encode("输出完成\r\n".as_bytes()),
+            }),
+        );
         update(&agent, "v2-1", json!({ "sessionUpdate": "terminal_update", "terminalId": "term-9", "exitStatus": { "exitCode": 0, "signal": null } }));
+        // Authoritative `terminal_update.output.data` base64 snapshot replaces a display terminal's text.
+        update(
+            &agent,
+            "v2-1",
+            json!({
+                "sessionUpdate": "terminal_update",
+                "terminalId": "term-snap",
+                "command": "rg foo",
+                "cwd": "/work",
+                "output": {
+                    "data": base64::engine::general_purpose::STANDARD.encode("snapshot line\r\n".as_bytes()),
+                    "truncated": true,
+                },
+                "exitStatus": { "exitCode": 1, "signal": null },
+            }),
+        );
         update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
         reply(&agent, &prompt, json!({ "messageId": "u-1" }));
         agent.stay_connected();
@@ -956,15 +982,21 @@ fn a_display_terminal_shows_bytes_across_a_character_boundary_and_never_runs_any
     let done = wait_for(
         || {
             let current = snapshot_of(&snapshot.id);
-            current.terminals.iter().any(|terminal| terminal.exit_status.is_some()).then_some(current)
+            (current.terminals.iter().any(|terminal| terminal.terminal_id == "term-9" && terminal.exit_status.is_some())
+                && current.terminals.iter().any(|terminal| terminal.terminal_id == "term-snap" && terminal.exit_status.is_some()))
+                .then_some(current)
         },
         "展示终端的退出",
     );
     let terminal = done.terminals.iter().find(|terminal| terminal.terminal_id == "term-9").unwrap();
-    assert_eq!(terminal.output, "终端输出完成", "跨字符边界的字节拼成一个字符");
+    assert_eq!(terminal.output, "终端输出完成\r\n", "跨字符边界的字节与 base64 data 字段正确解码");
     assert!(terminal.agent_owned, "展示终端归 agent，不能操作");
     assert_eq!(terminal.exit_status.as_ref().and_then(|exit| exit.exit_code), Some(0));
     assert!(terminal.released);
+    let snap = done.terminals.iter().find(|terminal| terminal.terminal_id == "term-snap").unwrap();
+    assert_eq!(snap.output, "snapshot line\r\n", "terminal_update.output.data 快照按 base64 解码");
+    assert!(snap.truncated);
+    assert_eq!(snap.exit_status.as_ref().and_then(|exit| exit.exit_code), Some(1));
     assert!(!marker.exists(), "v2 展示事件不在本机执行命令");
     wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
     close(&snapshot.id).unwrap();

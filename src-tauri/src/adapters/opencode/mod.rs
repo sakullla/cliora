@@ -263,7 +263,7 @@ impl CliAdapter for OpenCode {
     }
 
     fn npm_package(&self) -> &'static str {
-        "opencode-ai"
+        "@opencode/cli"
     }
     fn install_lines(&self) -> Vec<InstallLine> {
         INSTALL_LINES.to_vec()
@@ -1144,6 +1144,13 @@ mod tests {
                 .map(|line| (line.major, line.npm_package))
                 .collect::<Vec<_>>(),
             vec![(1, "opencode-ai"), (2, "@opencode/cli")]
+        );
+        assert_eq!(OpenCode.npm_package(), "@opencode/cli");
+        assert!(
+            OpenCode
+                .install_command()
+                .as_deref()
+                .is_some_and(|cmd| cmd.contains("@opencode/cli@latest") && !cmd.contains("opencode-ai"))
         );
         assert_eq!(OpenCode.npm_packages(), vec!["opencode-ai", "@opencode/cli"]);
         assert_eq!(install_line(Some("1.19.0")).unwrap().npm_package, "opencode-ai");

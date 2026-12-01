@@ -1,8 +1,10 @@
 import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
+import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useTranslation } from 'react-i18next';
 import { highlightRuns } from '../../../components/CommandPalette';
 import { Icon } from '../../../components/Icon';
+import { nativeAvailable } from '../../../lib/native';
 import { modLabel } from '../../../lib/shortcut';
 import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpSessionSnapshot } from '../../../types/acp';
 import type { PromptContext } from '../../../types/prompts';
@@ -196,7 +198,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const listId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const toolIconsRef = useRef<HTMLDivElement | null>(null);
-  const rightMetaRef = useRef<HTMLSpanElement | null>(null);
+  const rightMetaRef = useRef<HTMLDivElement | null>(null);
   const primaryRef = useRef<HTMLSpanElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -1248,23 +1250,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 <Icon name="command" size={13} />
                 <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
               </button>}
-              {localFiles && <button
-                type="button"
-                className={styles.toolButton}
-                data-acp-attach-file=""
-                disabled={!live}
-                aria-label={t('sessions.acpAttachFile')}
-                title={t('sessions.acpAttachFileHint')}
-                onClick={() => triggerPrefix('@')}
-              >
-                <Icon name="file" size={13} />
-                <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachFile')}</span>
-              </button>}
-              {imageAllowed && <>
+              {(localFiles || imageAllowed) && <>
                 <input
                   ref={imageInputRef}
                   type="file"
-                  accept={ACP_IMAGE_TYPES.join(',')}
+                  accept={localFiles ? undefined : ACP_IMAGE_TYPES.join(',')}
                   multiple
                   hidden
                   onChange={(event) => {
@@ -1279,12 +1269,29 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   className={styles.toolButton}
                   data-acp-attach-image=""
                   disabled={!live}
-                  aria-label={t('sessions.acpAttachImage')}
-                  title={t('sessions.acpAttachImageHint')}
-                  onClick={() => imageInputRef.current?.click()}
+                  aria-label={t(localFiles ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}
+                  title={t(localFiles ? (imageAllowed ? 'sessions.acpAttachFileOrImageHint' : 'sessions.acpAttachFilePickHint') : 'sessions.acpAttachImageHint')}
+                  onClick={() => {
+                    if (nativeAvailable && localFiles) {
+                      void openFileDialog({
+                        multiple: true,
+                        directory: false,
+                        defaultPath: snapshot.directory || undefined,
+                        title: t(imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick'),
+                      }).then((picked) => {
+                        const paths = typeof picked === 'string' ? [picked] : Array.isArray(picked) ? picked : [];
+                        if (paths.length) addPaths(paths);
+                        inputRef.current?.focus();
+                      }).catch(() => {
+                        imageInputRef.current?.click();
+                      });
+                      return;
+                    }
+                    imageInputRef.current?.click();
+                  }}
                 >
                   <Icon name="upload" size={13} />
-                  <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachImage')}</span>
+                  <span className={styles.toolLabel} aria-hidden="true">{t(localFiles ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}</span>
                 </button>
               </>}
             </div>
@@ -1300,11 +1307,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             />
           </div>
           <div className={styles.actionsRight}>
-            <span ref={rightMetaRef} className={styles.actionsMeta}>
+            <div ref={rightMetaRef} className={styles.actionsMeta}>
               <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} />
               <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
               {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
-            </span>
+            </div>
             {/* Said once, beside the button, while there is ample room on the action row. */}
             {showKeyHint && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">
               <kbd>Enter</kbd> {t('sessions.acpKeySend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}

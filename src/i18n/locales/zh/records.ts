@@ -46,6 +46,7 @@ export default {
     image: '图片：{{alt}}',
     noAlt: '未提供描述',
     link: '复制链接：{{href}}',
+    openExternal: '打开链接：{{href}}',
     code: '代码',
     openFile: '打开 {{path}}',
     missingFile: '找不到这个文件：{{target}}',

@@ -7079,8 +7079,9 @@ pub async fn open_external_url(app: AppHandle, url: String) -> Result<(), ApiErr
 }
 
 #[tauri::command]
-pub async fn open_workbench_path(app: AppHandle, session_id: String, path: String) -> Result<(), ApiError> {
-    blocking(move || crate::terminal_paths::open(&app, &session_id, &home()?, &path).map_err(native_error)).await
+pub async fn open_workbench_path(app: AppHandle, session_id: String, path: String, allow_outside: Option<bool>) -> Result<(), ApiError> {
+    let allow_outside = allow_outside.unwrap_or(false);
+    blocking(move || crate::terminal_paths::open(&app, &session_id, &home()?, &path, allow_outside).map_err(native_error)).await
 }
 
 #[tauri::command]

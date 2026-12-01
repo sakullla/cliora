@@ -4,11 +4,12 @@ import { useRef, type MouseEvent, type PointerEvent, type ReactNode } from 'reac
  * An inline anchor that stays inside a text selection.
  * A click copies or opens; a drag that moves the pointer selects through the words.
  */
-export function TextLink({ href, className, title, missing, children, onActivate }: {
+export function TextLink({ href, className, title, missing, openable, children, onActivate }: {
   href: string;
   className?: string;
   title?: string;
   missing?: boolean;
+  openable?: boolean;
   children?: ReactNode;
   onActivate?: () => void;
 }) {
@@ -25,5 +26,5 @@ export function TextLink({ href, className, title, missing, children, onActivate
     if (moved || (selected && !selected.isCollapsed)) return;
     onActivate();
   }
-  return <a href={href} className={className} title={title} draggable={false} aria-disabled={missing || undefined} data-missing={missing || undefined} onPointerDown={pointerDown} onClick={click} onAuxClick={(event) => event.preventDefault()}>{children}</a>;
+  return <a href={href} className={className} title={title} draggable={false} aria-disabled={missing || undefined} data-missing={missing || undefined} data-openable={openable || undefined} onPointerDown={pointerDown} onClick={click} onAuxClick={(event) => event.preventDefault()}>{children}</a>;
 }

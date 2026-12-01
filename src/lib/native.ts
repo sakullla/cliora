@@ -457,7 +457,8 @@ export const native = {
   refreshWorkspaceManifest: (workspaceId: string) => command<BusinessWorkspace>('refresh_workspace_manifest', { workspaceId }),
   listWorkspaceSessionContexts: () => command<WorkspaceSessionContext[]>('list_workspace_session_contexts'),
   openExternalUrl: (url: string) => command<void>('open_external_url', { url }),
-  openWorkbenchPath: (sessionId: string, path: string) => command<void>('open_workbench_path', { sessionId, path }),
+  openWorkbenchPath: (sessionId: string, path: string, allowOutside?: boolean) =>
+    command<void>('open_workbench_path', allowOutside ? { sessionId, path, allowOutside } : { sessionId, path }),
   scanNativeAgents: (target: PluginTarget) => command<AgentSnapshot>('scan_native_agents', { target }),
   operateNativeAgent: (request: AgentRequest) => command<AgentResult>('operate_native_agent', { request }),
   scanNativePlugins: (target: PluginTarget) => command<PluginSnapshot>('scan_native_plugins', { target }),

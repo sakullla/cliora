@@ -683,12 +683,8 @@ test('the unified ACP composer card supports panel-wide drop, explicit @ and ima
   await expect(panel.locator('[data-acp-drop-overlay]')).toHaveCount(0);
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
 
-  // Explicit image picker button follows agent image capability.
+  // Explicit file/image picker button is visible for local sessions.
   await expect(panel.locator('[data-acp-attach-image]')).toBeVisible();
-  // Explicit @ button inserts '@' and opens the file lookup menu.
-  await panel.locator('[data-acp-attach-file]').click();
-  await expect(panel.getByRole('listbox', { name: '会话目录内的文件', exact: true })).toBeVisible();
-  await input.press('Escape');
 
   await input.fill('这张图里的报错');
   await input.press('Enter');
@@ -708,9 +704,9 @@ test('the unified ACP composer card supports panel-wide drop, explicit @ and ima
   await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '这张图里的报错'], ['a1', '下一轮内容']]);
   await expect(panel.locator('[data-acp-queue]')).toHaveCount(0);
 
-  // A text-only agent hides the image picker button.
+  // A local text-only agent keeps the unified upload button so users can still pick files.
   await page.locator('[data-session-id="a2"]').first().click();
-  await expect(panelOf(page, 'a2').locator('[data-acp-attach-image]')).toHaveCount(0);
+  await expect(panelOf(page, 'a2').locator('[data-acp-attach-image]')).toBeVisible();
 });
 
 test('allow always is secondary to allow once, the pane shows one state, and a finished plan folds to its progress', async ({ page }) => {
@@ -1048,7 +1044,10 @@ test('a turn the agent answers with an error ends as failed, keeps the session r
   ];
   await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { state: 'ready', lastTurnReason: 'failed', timeline, seq: 5 }), failedTurn(1, '帮我看看 README'));
   await expect(panel.locator('[data-code="prompt_failed"]')).toContainText('Invalid API key');
-  await expect(panel.locator('[data-reason="failed"]')).toHaveText('agent 返回了错误，本轮未完成，原因见上方提示；可以修改提示后再次发送。');
+  await expect(panel.locator('[data-reason="failed"]')).toContainText('本轮未完成');
+  await expect(panel.locator('[data-reason="failed"]')).toContainText('可修改提示后再次发送');
+  await expect(panel.locator('[data-reason="failed"]')).toContainText('Invalid API key');
+  await expect(panel.locator('[data-code="prompt_failed"]')).toHaveCount(1);
   await expect(panel).not.toContainText('与 agent 的连接已断开');
   await expect(state).toHaveText('可以输入');
   await expect(input).toHaveValue('帮我看看 README');

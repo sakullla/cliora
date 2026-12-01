@@ -372,6 +372,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_kill_terminal') { state.kills.push([args.sessionId, args.terminalId]); return null; }
           if (command === 'open_workbench_path') { state.opens.push([args.sessionId, args.path]); return null; }
+          if (command === 'open_external_url') { (state.externalUrls ??= []).push(args.url); return null; }
           if (command === 'acp_set_mode') {
             state.modes.push([args.sessionId, args.modeId]);
             if (state.failSetting) throw { message: state.failSetting };

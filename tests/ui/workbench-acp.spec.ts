@@ -648,8 +648,7 @@ test('the pane opens straight onto the timeline: one row of icon actions, value-
   await expect(composer).not.toContainText('Enter');
   await expect(composer).not.toContainText('本轮进行中');
   await expect(actions.getByRole('button', { name: '提示词库', exact: true })).toBeVisible();
-  await expect(actions.getByRole('button', { name: '引用文件', exact: true })).toBeVisible();
-  await expect(actions.getByRole('button', { name: '附加图片', exact: true })).toBeVisible();
+  await expect(actions.getByRole('button', { name: '附加文件或图片', exact: true })).toBeVisible();
   await expect(actions.getByRole('button', { name: '发送', exact: true })).toHaveAttribute('title', /Enter 发送/);
   await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toHaveAttribute('placeholder', '输入消息，/ 使用命令、@ 引用文件、可粘贴图片');
 

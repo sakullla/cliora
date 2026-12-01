@@ -1,9 +1,9 @@
 import { Children, cloneElement, isValidElement, useRef, type ReactElement, type ReactNode } from 'react';
-import Markdown, { type ExtraProps } from 'react-markdown';
+import Markdown, { defaultUrlTransform, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { useTranslation } from 'react-i18next';
 import { writeClipboard } from '../lib/clipboard';
-import { headingSlug, isRelativeHref, looksLikeFilePath, scrollToAnchor, splitAnchor } from '../lib/markdownLinks';
+import { headingSlug, isFileLinkHref, isRelativeHref, looksLikeFilePath, scrollToAnchor, splitAnchor } from '../lib/markdownLinks';
 import { TextLink } from './TextLink';
 import styles from './MarkdownView.module.css';
 
@@ -65,8 +65,10 @@ function withWikiLinks(text: string): string {
  * `undefined` while that is not known yet.
  */
 export type MarkdownFileLinks = {
-  resolve: (target: string) => string | null | undefined;
+  resolve: (target: string, source?: 'link' | 'code') => string | null | undefined;
   open: (path: string, anchor: string | null) => void;
+  /** Also pass `file://` URLs and Windows drive paths to `resolve` (used in ACP chat replies). */
+  acceptAbsolute?: boolean;
 };
 
 type HastNode = { type?: string; tagName?: string; value?: string; properties?: { className?: unknown }; children?: HastNode[] };
@@ -123,11 +125,13 @@ function decoded(value: string) {
  * `--term-*` tokens, raw HTML is shown as literal text, and `codeBlock` may render
  * fenced blocks (language label, copy) instead of the plain `<pre>`.
  */
-export default function MarkdownView({ text, resolve, onOpen, files, tone, codeBlock, highlight }: {
+export default function MarkdownView({ text, resolve, onOpen, files, onOpenExternal, tone, codeBlock, highlight }: {
   text: string;
   resolve?: (target: string) => boolean;
   onOpen?: (target: string) => void;
   files?: MarkdownFileLinks;
+  /** Open `http://` / `https://` links externally instead of copying them. */
+  onOpenExternal?: (url: string) => void;
   tone?: 'terminal';
   /** Renders one fenced block from its source text and fence language. */
   codeBlock?: (code: string, language: string | null) => ReactNode;
@@ -139,16 +143,16 @@ export default function MarkdownView({ text, resolve, onOpen, files, tone, codeB
   const wiki = !!onOpen;
   const activeHighlight = highlight?.query.trim() ? highlight : undefined;
   const hl = (children: ReactNode) => (activeHighlight ? highlightNodes(children, activeHighlight) : children);
-  const lookup = (target: string) => {
+  const lookup = (target: string, source: 'link' | 'code') => {
     if (!files) return undefined;
     // Markdown hands over percent-encoded hrefs; the source text holds the plain form.
-    const direct = files.resolve(target);
-    return direct || decoded(target) === target ? direct : files.resolve(decoded(target)) ?? direct;
+    const direct = files.resolve(target, source);
+    return direct || decoded(target) === target ? direct : files.resolve(decoded(target), source) ?? direct;
   };
   const heading = (Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6') => ({ children, node }: { children?: ReactNode } & ExtraProps) =>
     <Tag data-anchor={headingSlug(textOf(node as HastNode))}>{hl(children)}</Tag>;
   const terminal = tone === 'terminal';
-  return <div ref={root} className={styles.prose} data-tone={tone}><Markdown remarkPlugins={terminal ? [remarkGfm, remarkLiteralText] : [remarkGfm]} skipHtml components={{
+  return <div ref={root} className={styles.prose} data-tone={tone}><Markdown remarkPlugins={terminal ? [remarkGfm, remarkLiteralText] : [remarkGfm]} urlTransform={files?.acceptAbsolute ? (url) => (isFileLinkHref(url) ? url : defaultUrlTransform(url)) : undefined} skipHtml components={{
     img: ({ alt }) => <span className={styles.imageNote}>{t('records.markdown.image', { alt: alt || t('records.markdown.noAlt') })}</span>,
     a: ({ href, children }) => {
       const content = hl(children);
@@ -162,11 +166,14 @@ export default function MarkdownView({ text, resolve, onOpen, files, tone, codeB
         const anchor = href.slice(1);
         return <TextLink href={href} className={styles.fileLink} title={t('records.markdown.anchor', { anchor: decoded(anchor) })} onActivate={() => scrollToAnchor(root.current, anchor)}>{content}</TextLink>;
       }
-      if (files && isRelativeHref(href)) {
-        const path = lookup(href);
+      if (files && (isRelativeHref(href) || (files.acceptAbsolute && isFileLinkHref(href)))) {
+        const path = lookup(href, 'link');
         const { anchor } = splitAnchor(href);
         if (path) return <TextLink href={href} className={styles.fileLink} title={t('records.markdown.openFile', { path })} onActivate={() => files.open(path, anchor)}>{content}</TextLink>;
         if (path === null) return <TextLink href={href} className={styles.fileLink} missing title={t('records.markdown.missingFile', { target: decoded(href) })}>{content}</TextLink>;
+      }
+      if (onOpenExternal && /^https?:\/\//i.test(href)) {
+        return <TextLink href={href} className={styles.externalLink} openable title={t('records.markdown.openExternal', { href })} onActivate={() => onOpenExternal(href)}>{content}</TextLink>;
       }
       return <TextLink href={href} className={styles.externalLink} title={t('records.markdown.link', { href })} onActivate={() => void writeClipboard(href)}>{content}</TextLink>;
     },
@@ -174,7 +181,7 @@ export default function MarkdownView({ text, resolve, onOpen, files, tone, codeB
       const value = typeof children === 'string' ? children : null;
       const content = !className ? hl(children) : children;
       if (!files || className || value === null || value.includes('\n') || !looksLikeFilePath(value)) return <code className={className}>{content}</code>;
-      const path = lookup(value.trim());
+      const path = lookup(value.trim(), 'code');
       if (!path) return <code>{content}</code>;
       return <TextLink href={value} className={styles.codeLink} title={t('records.markdown.openFile', { path })} onActivate={() => files.open(path, splitAnchor(value.trim()).anchor)}><code>{content}</code></TextLink>;
     },

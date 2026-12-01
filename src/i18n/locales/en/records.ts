@@ -46,6 +46,7 @@ export default {
     image: 'Image: {{alt}}',
     noAlt: 'no description provided',
     link: 'Copy link: {{href}}',
+    openExternal: 'Open link: {{href}}',
     code: 'Code',
     openFile: 'Open {{path}}',
     missingFile: 'File not found: {{target}}',
