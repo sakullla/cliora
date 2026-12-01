@@ -158,7 +158,7 @@ function guessSegment(segment: TimelineSegment): number {
     case 'startup': return 32;
     case 'toolGroup': return 36;
     case 'process': {
-      if (segment.ended && !segment.interrupted) return 36 + 30 * segment.summary.failed;
+      if (segment.ended && !segment.interrupted) return 36 + 30 * Math.min(segment.summary.failed, 6);
       return 64 + 30 * Math.min(segment.items.length, 9);
     }
     default: break;
@@ -964,7 +964,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     if (snapshot.state === 'starting') {
       return <div className={styles.emptyCard} data-acp-empty="starting" role="status">
         <div className={styles.emptyHead}>
-          <span className={styles.emptySpinner} aria-hidden="true"><Icon name="refresh" size={15} /></span>
+          <span className={styles.emptySpinner} aria-hidden="true"><Icon name="refresh" size={18} /></span>
           <strong className={styles.emptyTitle}>{t('sessions.acpStartingTitle', { tool: toolName })}</strong>
         </div>
         <p className={styles.emptyHint}>{t('sessions.acpStartingHint')}</p>
@@ -974,7 +974,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     if (login) {
       return <div className={styles.emptyCard} data-acp-empty="auth_required" role="status">
         <div className={styles.emptyHead}>
-          <span className={styles.emptyLockDot} aria-hidden="true"><Icon name="lock" size={14} /></span>
+          <span className={styles.emptyLockDot} aria-hidden="true"><Icon name="lock" size={18} /></span>
           <strong className={styles.emptyTitle}>{t('sessions.acpLoginTitle', { tool: toolName })}</strong>
         </div>
         <p className={styles.emptyHint}>{t('sessions.acpLoginHint')}</p>
@@ -988,7 +988,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       return <div className={styles.emptyCard} data-acp-empty="ready">
         <div className={styles.emptyHead}>
           <span className={styles.emptyReadyDot} data-has-tool={toolId ? 'true' : undefined} aria-hidden="true">
-            {toolId ? <ToolIcon toolId={toolId} size={24} /> : <Icon name="sparkle" size={18} />}
+            {toolId ? <ToolIcon toolId={toolId} size={26} /> : <Icon name="sparkle" size={20} />}
+            <span className={styles.emptyStatusBadge} />
           </span>
           <strong className={styles.emptyTitle}>{t('sessions.acpReadyTitle', { tool: toolName })}</strong>
         </div>
@@ -996,13 +997,16 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         {renderDirectoryChip()}
         {hasQuickActions && <div className={styles.emptyActions}>
           {hasCommands && onQuickTrigger && <button type="button" className={styles.emptyAction} onClick={() => onQuickTrigger('/')}>
-            <Icon name="command" size={12} />{t('sessions.acpQuickCommand')}
+            <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="command" size={14} /></span>
+            <span className={styles.emptyActionLabel}>{t('sessions.acpQuickCommand')}</span>
           </button>}
           {mentionAvailable && <button type="button" className={styles.emptyAction} onClick={() => onQuickTrigger('@')}>
-            <Icon name="file" size={12} />{t('sessions.acpQuickMention')}
+            <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="file" size={14} /></span>
+            <span className={styles.emptyActionLabel}>{t('sessions.acpQuickMention')}</span>
           </button>}
           {onOpenPromptPicker && <button type="button" className={styles.emptyAction} onClick={onOpenPromptPicker}>
-            <Icon name="library" size={12} />{t('sessions.acpQuickPrompts')}
+            <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="library" size={14} /></span>
+            <span className={styles.emptyActionLabel}>{t('sessions.acpQuickPrompts')}</span>
           </button>}
         </div>}
       </div>;
@@ -1011,7 +1015,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     return <div className={styles.emptyCard} data-acp-empty={snapshot.state} role="status">
       <div className={styles.emptyHead}>
         <span className={failed ? styles.emptyFailedDot : styles.emptyEndedDot} aria-hidden="true">
-          <Icon name={failed ? 'alert' : 'info'} size={14} />
+          <Icon name={failed ? 'alert' : 'info'} size={18} />
         </span>
         <strong className={styles.emptyTitle}>{t(failed ? 'sessions.acpFailedTitle' : 'sessions.acpEndedTitle')}</strong>
       </div>

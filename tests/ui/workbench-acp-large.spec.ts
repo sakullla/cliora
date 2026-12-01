@@ -297,3 +297,110 @@ test('growing past the full-render limit keeps the reading position and what was
   await panel.locator('[data-acp-jump]').click();
   await expect(panel.locator('[data-item-id="u22"]')).toBeInViewport();
 });
+
+test('a single turn editing 300 files keeps DOM bounded, filters changed files and jumps to any edit step', async ({ page }) => {
+  const edits: Item[] = Array.from({ length: 300 }, (_, index) => {
+    const num = String(index + 1).padStart(3, '0');
+    const path = `C:/work/src/batch/file-${num}.ts`;
+    return {
+      kind: 'tool',
+      id: `tool:edit-${index + 1}`,
+      callId: `edit-${index + 1}`,
+      title: `编辑 src/batch/file-${num}.ts`,
+      toolKind: 'edit',
+      status: 'completed',
+      content: [{ type: 'diff', path, oldText: `export const v = ${index};\n`, newText: `export const v = ${index + 1};\n`, truncated: false }],
+      locations: [{ path, line: 1 }],
+      rawInput: null,
+      turnId: 'turn-bulk',
+      subagent: null,
+      permission: null,
+    };
+  });
+  const timeline: Item[] = [
+    { kind: 'message', id: 'u-bulk', role: 'user', text: '批量更新 300 个模块文件。', truncated: false, turnId: 'turn-bulk', subagent: null },
+    ...edits,
+    { kind: 'message', id: 'a-bulk', role: 'agent', text: '已批量更新全部 300 个文件。', truncated: false, turnId: 'turn-bulk', subagent: null },
+    { kind: 'turn', id: 'turn-bulk-end', turnId: 'turn-bulk', reason: 'end_turn' },
+  ];
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'ready', directory: 'C:/work', lastTurnReason: 'end_turn', timeline: timeline as any })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const work = panel.locator('[data-acp-process]');
+  const toggle = work.locator(':scope > button[aria-expanded]');
+  await expect(toggle).toContainText('工作过程 · 300 步');
+  await expect(toggle).toContainText('改动 300 个文件');
+
+  // Opening a 300-edit turn renders only one page of steps and a compact file preview strip.
+  await toggle.click();
+  await expect(work.locator('[data-item-id]')).toHaveCount(40);
+  await expect(work.locator('[data-acp-process-file]')).toHaveCount(8);
+  const filesToggle = work.locator('[data-acp-process-files-toggle]');
+  await expect(filesToggle).toHaveText('全部 300 个文件');
+
+  // The changed-files browser paginates and filters cleanly across all 300 files.
+  await filesToggle.click();
+  const filesPanel = work.locator('[data-acp-process-files-panel]');
+  await expect(filesPanel).toBeVisible();
+  await expect(filesPanel.locator('[data-acp-process-file-row]')).toHaveCount(40);
+  await expect(filesPanel.locator('[data-acp-process-files-more]')).toContainText('剩余 260 个');
+
+  const filter = filesPanel.locator('[data-acp-process-files-filter]');
+  await filter.fill('file-007');
+  await expect(filesPanel).toContainText('匹配 1 / 300');
+  await expect(filesPanel.locator('[data-acp-process-file-row]')).toHaveCount(1);
+
+  // Locating an early file shifts the bounded step window around it without mounting all 300 steps.
+  await filesPanel.locator('[data-acp-process-file-locate="C:/work/src/batch/file-007.ts"]').click();
+  const targetStep = work.locator('[data-item-id="tool:edit-7"]');
+  await expect(targetStep).toBeVisible();
+  await expect(targetStep).toHaveAttribute('data-located', 'true');
+  expect(await work.locator('[data-item-id]').count()).toBeLessThanOrEqual(45);
+  await expect(work.locator('[data-acp-process-later]')).toBeVisible();
+
+  // Returning to the latest steps restores the tail page, and paging earlier adds one batch.
+  await work.locator('[data-acp-process-latest]').click();
+  await expect(work.locator('[data-item-id="tool:edit-300"]')).toBeVisible();
+  await expect(work.locator('[data-item-id]')).toHaveCount(40);
+  await work.locator('[data-acp-process-earlier]').click();
+  await expect(work.locator('[data-item-id]')).toHaveCount(80);
+});
+
+test('a collapsed turn with many failed edits previews only a bounded slice without expanding every diff', async ({ page }) => {
+  const failedEdits: Item[] = Array.from({ length: 25 }, (_, index) => ({
+    kind: 'tool',
+    id: `tool:fail-${index + 1}`,
+    callId: `fail-${index + 1}`,
+    title: `编辑 src/f${index + 1}.ts`,
+    toolKind: 'edit',
+    status: 'failed',
+    content: [{ type: 'text', text: `permission denied ${index + 1}`, truncated: false }],
+    locations: [{ path: `C:/work/src/f${index + 1}.ts`, line: 1 }],
+    rawInput: null,
+    turnId: 'turn-fail',
+    subagent: null,
+    permission: null,
+  }));
+  const timeline: Item[] = [
+    { kind: 'message', id: 'u-fail', role: 'user', text: '批量改 25 个文件', truncated: false, turnId: 'turn-fail', subagent: null },
+    ...failedEdits,
+    { kind: 'message', id: 'a-fail', role: 'agent', text: '部分写入失败。', truncated: false, turnId: 'turn-fail', subagent: null },
+    { kind: 'turn', id: 'turn-fail-end', turnId: 'turn-fail', reason: 'end_turn' },
+  ];
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'ready', directory: 'C:/work', lastTurnReason: 'end_turn', timeline: timeline as any })],
+  });
+  await openWorkbench(page);
+  const work = panelOf(page).locator('[data-acp-process]');
+  await expect(work.locator('[data-acp-process-failures] [data-item-id]')).toHaveCount(5);
+  await expect(work.locator('[data-acp-process-failures] [data-open]')).toHaveCount(0);
+  const more = work.locator('[data-acp-process-failed-more]');
+  await expect(more).toContainText('还有 20 个失败步骤');
+  await more.click();
+  await expect(work.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(work.locator('[data-item-id]')).toHaveCount(25);
+});

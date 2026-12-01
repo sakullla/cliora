@@ -35,10 +35,11 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
   return <details ref={detailsRef} className={styles.plan} open={open} data-acp-plan="" data-finished={finished || undefined} onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary className={styles.planHead}>
       <Icon name="chevronRight" size={12} className={styles.disclosure} />
-      <Icon name="list" size={12} />
+      <span className={styles.planIcon} aria-hidden="true"><Icon name={finished ? 'check' : 'list'} size={12} /></span>
       <span className={styles.planCount}>{t('sessions.acpPlan', { done, total: entries.length })}</span>
       {!open && current && <span className={styles.planCurrent} data-acp-plan-current="" title={current.content}>
-        {t('sessions.acpPlanCurrent', { step: current.content })}
+        <span className={styles.planCurrentDot} aria-hidden="true" />
+        <span className={styles.planCurrentText}>{t('sessions.acpPlanCurrent', { step: current.content })}</span>
       </span>}
       <span className={styles.planMeter} role="progressbar" aria-label={t('sessions.acpPlanProgress')} aria-valuemin={0} aria-valuemax={entries.length} aria-valuenow={done}>
         <span style={{ width: `${Math.round((done / entries.length) * 100)}%` }} />
@@ -48,8 +49,10 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
       {entries.map((entry, index) => <li key={index} data-status={entry.status} data-priority={entry.priority}>
         <span className={styles.planStatus}><Icon name={planStatusIcon(entry.status)} size={11} /></span>
         <span className={styles.planText}>{entry.content}</span>
-        <span className={styles.planPriority} data-priority={entry.priority}>{t(planPriorityKey(entry.priority))}</span>
-        <span className={styles.planState}>{t(planStatusKey(entry.status))}</span>
+        <span className={styles.planMeta}>
+          <span className={styles.planPriority} data-priority={entry.priority}>{t(planPriorityKey(entry.priority))}</span>
+          <span className={styles.planState}>{t(planStatusKey(entry.status))}</span>
+        </span>
       </li>)}
     </ol>
   </details>;

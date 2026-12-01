@@ -16,6 +16,10 @@ const LONG_TEXT = 600;
 const LONG_LINES = 8;
 /** A step line cuts a long title; its body carries the whole thing, copyable. */
 const LONG_TITLE = 48;
+/** When a single tool call carries many diffs, keep only the first few open by default. */
+const MULTI_DIFF_OPEN_LIMIT = 3;
+/** When a single tool call lists many file locations, preview the first batch. */
+const LOCATIONS_PREVIEW = 20;
 
 function isLong(text: string) {
   return text.length > LONG_TEXT || text.split('\n').length > LONG_LINES;
@@ -152,8 +156,12 @@ export function AcpToolBody({
 }) {
   const { t } = useTranslation();
   const [openError, setOpenError] = useState('');
+  const [allLocations, setAllLocations] = useState(false);
   const live = acpIsLive(snapshot);
   const firstImage = call.content.findIndex((content) => content.type === 'image');
+  let totalDiffs = 0;
+  for (const content of call.content) if (content.type === 'diff') totalDiffs += 1;
+  let diffOrdinal = 0;
 
   function contentView(content: AcpToolContent, index: number) {
     switch (content.type) {
@@ -164,6 +172,8 @@ export function AcpToolBody({
         // text, an added empty file is not a deletion, a rename names both paths,
         // and a binary or partial change is not a text diff.
         const label = diffLabel(content);
+        const currentDiff = diffOrdinal;
+        diffOrdinal += 1;
         return <div key={index} className={styles.diffBlock} data-diff-change={content.change}>
           {label && <p className={styles.fieldLabel} data-diff-label="">{t(label, { path: content.path, old: content.oldPath ?? '' })}</p>}
           {!content.isBinary && <AcpDiff
@@ -171,6 +181,7 @@ export function AcpToolBody({
             oldText={content.oldText}
             newText={content.newText}
             truncated={content.truncated}
+            open={totalDiffs <= MULTI_DIFF_OPEN_LIMIT || currentDiff < MULTI_DIFF_OPEN_LIMIT}
             forceOpen={forceOpen}
             directory={snapshot.directory}
             onOpenPath={onOpenPath}
@@ -226,6 +237,11 @@ export function AcpToolBody({
     return true;
   });
 
+  const shownLocations = allLocations || searchQuery.trim() || locations.length <= LOCATIONS_PREVIEW
+    ? locations
+    : locations.slice(0, LOCATIONS_PREVIEW);
+  const hiddenLocations = locations.length - shownLocations.length;
+
   return <div id={id} className={styles.toolBody}>
     {title.length > LONG_TITLE && (!titleShown || title.includes('\n')) && <div className={styles.toolText} data-acp-tool-title="">
       <span className={styles.fieldLabel}>{t('sessions.acpStepCommand')}</span>
@@ -236,7 +252,7 @@ export function AcpToolBody({
     </div>}
     {call.content.map(contentView)}
     {locations.length > 0 && <ul className={styles.locations} aria-label={t('sessions.acpLocations')}>
-      {locations.map((location, index) => {
+      {shownLocations.map((location, index) => {
         const target = locationTarget(location.path, location.line);
         const inside = !!onOpenPath && insideDirectory(snapshot.directory, location.path);
         // The link reads relative to the session directory; its hover text and the
@@ -251,6 +267,11 @@ export function AcpToolBody({
             : <span className={styles.locationText} title={t('sessions.acpLocationOutside')} data-outside="">{renderRuns(target, searchQuery, searchCase)}</span>}
         </li>;
       })}
+      {hiddenLocations > 0 && <li>
+        <button type="button" className={styles.linkAction} data-acp-locations-more="" onClick={() => setAllLocations(true)}>
+          {t('sessions.acpLocationsMore', { count: hiddenLocations })}
+        </button>
+      </li>}
     </ul>}
     {call.rawInput && <RawInput text={call.rawInput} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />}
     {openError && <p className={styles.error} role="alert">{openError}</p>}

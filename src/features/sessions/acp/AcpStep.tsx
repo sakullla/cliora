@@ -63,23 +63,25 @@ function useStepTook(sessionId: string, callId: string, status: AcpToolCall['sta
 }
 
 /** Whether a one-line title is cut off with an ellipsis, re-read when its width changes:
- *  the full command block under an open step only repeats a title the line already shows whole. */
-function useTitleCut(): [(node: HTMLElement | null) => void, boolean] {
+ *  the full command block under an open step only repeats a title the line already shows whole.
+ *  Only observes while open so hundreds of folded steps hold zero ResizeObservers. */
+function useTitleCut(enabled: boolean): [(node: HTMLElement | null) => void, boolean] {
   const [cut, setCut] = useState(false);
-  const observer = useRef<ResizeObserver | null>(null);
+  const nodeRef = useRef<HTMLElement | null>(null);
   const ref = useCallback((node: HTMLElement | null) => {
-    observer.current?.disconnect();
-    observer.current = null;
-    if (!node) return;
+    nodeRef.current = node;
+  }, []);
+  useEffect(() => {
+    const node = nodeRef.current;
+    if (!enabled || !node) return;
     const measure = () => setCut(node.scrollWidth > node.clientWidth + 1);
     measure();
-    if (typeof ResizeObserver !== 'undefined') {
-      observer.current = new ResizeObserver(measure);
-      observer.current.observe(node);
-    }
-  }, []);
-  useEffect(() => () => observer.current?.disconnect(), []);
-  return [ref, cut];
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [enabled]);
+  return [ref, enabled && cut];
 }
 
 /**
@@ -101,6 +103,7 @@ export const AcpStep = memo(function AcpStep({
   onCancelWorkItem,
   onOpenPath,
   forceOpen = false,
+  autoOpenFailed = true,
   searchQuery = '',
   searchCase = false,
   findActive = false,
@@ -117,6 +120,8 @@ export const AcpStep = memo(function AcpStep({
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   forceOpen?: boolean;
+  /** Failed steps open on their own unless a batch of many failures is being previewed. */
+  autoOpenFailed?: boolean;
   searchQuery?: string;
   searchCase?: boolean;
   findActive?: boolean;
@@ -210,7 +215,7 @@ export const AcpStep = memo(function AcpStep({
   const kind = toolKindOf(call);
   const view = toolKindView(kind);
   const status: StepStatus = ended && (call.status === 'pending' || call.status === 'in_progress') ? 'interrupted' : call.status;
-  const open = override ?? status === 'failed';
+  const open = override ?? (status === 'failed' && autoOpenFailed);
   const title = call.title || call.callId;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
   const summary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
@@ -222,7 +227,7 @@ export const AcpStep = memo(function AcpStep({
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
   const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : t(toolStatusKey(call.status));
   const took = useStepTook(snapshot.id, call.id, call.status);
-  const [titleRef, titleCut] = useTitleCut();
+  const [titleRef, titleCut] = useTitleCut(open);
   return <div
     className={styles.step}
     data-item-id={call.id}

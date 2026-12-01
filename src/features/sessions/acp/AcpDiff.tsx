@@ -134,7 +134,9 @@ export function AcpDiff({
   }
   const [rowLimit, setRowLimit] = useState(ROW_LIMIT);
   const [openError, setOpenError] = useState('');
-  const diff = useMemo(() => compute(oldText, newText), [oldText, newText]);
+  // Compute line diffs lazily when expanded so a batch tool call with dozens of folded diffs
+  // spends zero CPU and memory until the reader opens one.
+  const diff = useMemo(() => (expanded ? compute(oldText, newText) : null), [expanded, oldText, newText]);
 
   useEffect(() => {
     setRowLimit(ROW_LIMIT);
@@ -142,7 +144,7 @@ export function AcpDiff({
 
   const minLimitForSearch = useMemo(() => {
     const trimmed = searchQuery.trim();
-    if (!forceOpen || !trimmed || diff.rows.length <= ROW_LIMIT) return ROW_LIMIT;
+    if (!diff || !forceOpen || !trimmed || diff.rows.length <= ROW_LIMIT) return ROW_LIMIT;
     const needle = searchCase ? trimmed : trimmed.toLowerCase();
     let lastHit = -1;
     for (let index = diff.rows.length - 1; index >= 0; index -= 1) {
@@ -155,11 +157,11 @@ export function AcpDiff({
       }
     }
     return lastHit >= ROW_LIMIT ? Math.ceil((lastHit + 1) / ROW_LIMIT) * ROW_LIMIT : ROW_LIMIT;
-  }, [forceOpen, searchQuery, searchCase, diff.rows]);
+  }, [forceOpen, searchQuery, searchCase, diff]);
 
   const effectiveLimit = Math.max(rowLimit, minLimitForSearch);
-  const shown = diff.rows.slice(0, effectiveLimit);
-  const hidden = diff.rows.length - shown.length;
+  const shown = diff ? diff.rows.slice(0, effectiveLimit) : [];
+  const hidden = diff ? diff.rows.length - shown.length : 0;
   const heading = label ?? (oldText == null ? t('sessions.acpDiffNew', { path }) : t('sessions.acpDiffEdit', { path }));
   const canOpenPath = !!onOpenPath && !!directory && insideDirectory(directory, path);
   // The heading reads in words with only the path in mono; a path inside the session
@@ -192,10 +194,10 @@ export function AcpDiff({
         </span>
       </button>
       <span className={styles.diffHeadTools}>
-        <span className={styles.diffStats}>
+        {diff && <span className={styles.diffStats}>
           <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>
           <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>
-        </span>
+        </span>}
         {canOpenPath && <button
           type="button"
           className={styles.iconAction}
@@ -212,7 +214,7 @@ export function AcpDiff({
         <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
       </span>
     </div>
-    {expanded && <div id={bodyId} className={styles.diffBody}>
+    {expanded && diff && <div id={bodyId} className={styles.diffBody}>
       {openError && <p className={styles.error} role="alert">{openError}</p>}
       {previousOmitted && <p className={styles.note}>{t('sessions.acpDiffPreviousOmitted')}</p>}
       {diff.tooLarge
