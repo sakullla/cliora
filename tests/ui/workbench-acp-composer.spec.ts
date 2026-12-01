@@ -1845,3 +1845,102 @@ test('mixed text+image clipboard paste keeps images, auto-numbers generic screen
   await expect(panel.locator('[data-acp-attach-notice]')).toContainText('内容为空');
   await expect(items).toHaveCount(1);
 });
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`multi-field AskUser dock with pinned plan keeps Stop, composer and timeline unclipped at 720x720 (${theme})`, async ({ page }) => {
+    const multiFieldForm = {
+      kind: 'elicitation',
+      id: 'e-tall',
+      message: '发布前请补充版本信息。',
+      toolCallId: null,
+      decision: 'pending',
+      requestId: 'q-tall',
+      turnId: 'turn-1',
+      subagent: null,
+      requestedSchema: {
+        type: 'object',
+        required: ['version', 'channel'],
+        properties: {
+          version: { type: 'string', title: '版本号', description: '例如 0.5.0', minLength: 5 },
+          channel: {
+            type: 'string',
+            title: '发布渠道',
+            oneOf: [
+              { const: 'stable', title: '稳定版', description: '面向全部用户发布' },
+              { const: 'beta', title: '测试版', description: '仅面向预览用户' },
+            ],
+          },
+          notes: { type: 'array', title: '附带内容', items: { enum: ['更新日志', '迁移说明'] } },
+          notify: { type: 'boolean', title: '完成后通知', default: true },
+        },
+      },
+    };
+    const plan = [
+      { content: '读取工具栏样式与令牌', priority: 'high' as const, status: 'completed' as const },
+      { content: '把固定像素换成令牌相加', priority: 'high' as const, status: 'completed' as const },
+      { content: '运行样式检查', priority: 'medium' as const, status: 'completed' as const },
+    ];
+    await installAcpMock(page, {
+      interaction: 'acp',
+      theme,
+      conversations: [snapshot({
+        id: 'a1',
+        state: 'waiting_permission',
+        pending: ['q-tall'],
+        plan,
+        timeline: [
+          userMessage('u1', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'),
+          agentMessage('m1', '间距来自两处固定像素值：工具栏内边距和按钮之间的 gap。'),
+          multiFieldForm,
+        ] as any,
+      })],
+    });
+    await page.setViewportSize({ width: 720, height: 720 });
+    await openWorkbench(page);
+    const panel = panelOf(page);
+    const main = panel.locator('[data-acp-main]');
+    const log = panel.getByRole('log');
+    const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+    const dockBody = dock.locator('[data-acp-ask-body]');
+    const composerCard = panel.locator('[data-acp-composer-card]');
+    const stopButton = panel.getByRole('button', { name: '停止', exact: true });
+
+    await expect(dock).toBeVisible();
+    await expect(composerCard).toBeVisible();
+    await expect(stopButton).toBeVisible();
+
+    const geometry = await page.evaluate(() => {
+      const mainEl = document.querySelector<HTMLElement>('[data-acp-main]')!;
+      const logEl = mainEl.querySelector<HTMLElement>('[role="log"]')!;
+      const dockEl = mainEl.querySelector<HTMLElement>('[data-acp-ask-dock="expanded"]')!;
+      const dockBodyEl = dockEl.querySelector<HTMLElement>('[data-acp-ask-body]')!;
+      const cardEl = mainEl.querySelector<HTMLElement>('[data-acp-composer-card]')!;
+      const stopEl = [...cardEl.querySelectorAll<HTMLButtonElement>('button')].find((btn) => btn.textContent?.trim() === '停止')!;
+      const m = mainEl.getBoundingClientRect();
+      const l = logEl.getBoundingClientRect();
+      const d = dockEl.getBoundingClientRect();
+      const c = cardEl.getBoundingClientRect();
+      const s = stopEl.getBoundingClientRect();
+      return {
+        mainTop: m.top,
+        mainBottom: m.bottom,
+        logHeight: l.height,
+        logTop: l.top,
+        dockBottom: d.bottom,
+        dockScrolls: dockBodyEl.scrollHeight > dockBodyEl.clientHeight,
+        composerBottom: c.bottom,
+        stopBottom: s.bottom,
+        stopHeight: s.height,
+        overflowX: Math.max(document.documentElement.scrollWidth - document.documentElement.clientWidth, mainEl.scrollWidth - mainEl.clientWidth),
+      };
+    });
+    // Timeline keeps readable height, AskUser dock scrolls internally, and composer + Stop stay fully inside .acpMain (R7, R11).
+    expect(geometry.logHeight).toBeGreaterThanOrEqual(80);
+    expect(geometry.dockScrolls).toBe(true);
+    expect(geometry.composerBottom).toBeLessThanOrEqual(geometry.mainBottom + 1);
+    expect(geometry.stopBottom).toBeLessThanOrEqual(geometry.mainBottom + 1);
+    expect(geometry.stopHeight).toBeGreaterThanOrEqual(24);
+    expect(geometry.overflowX).toBeLessThanOrEqual(1);
+    await expect(dockBody).toBeVisible();
+  });
+}

@@ -1007,6 +1007,7 @@ test('conversation context menu truncates long selection without overflow and ma
   const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
   const msg = panel.locator('[data-item-id="m1"]');
   await expect(msg).toBeVisible();
+  await expect(msg.locator('table')).toBeVisible();
 
   // Short columns ("ID", "R1".."R4") stay horizontal single-line without vertical character wrapping.
   const cellMetrics = await msg.evaluate((node) => {

@@ -1523,6 +1523,14 @@ test('auto-follow survives height shrinkage and inner-box upward wheel, and whee
   expect(beforeTop).toBeGreaterThan(100);
   await codePre.dispatchEvent('wheel', { deltaY: -80, bubbles: true, cancelable: true });
   await expect.poll(() => log.evaluate((node) => node.scrollTop)).toBeLessThan(beforeTop);
+
+  // Wheeling directly over an inline SVG icon/path inside the timeline still uses custom scroll scaling.
+  const svgPath = panel.locator('[data-item-id="m-code"] svg path').first();
+  if (await svgPath.count()) {
+    const beforeSvgTop = await log.evaluate((node) => node.scrollTop);
+    await svgPath.dispatchEvent('wheel', { deltaY: -40, bubbles: true, cancelable: true });
+    await expect.poll(() => log.evaluate((node) => node.scrollTop)).toBeLessThan(beforeSvgTop);
+  }
 });
 
 test('thought and think tools merge without duplicate labels, left rail collapses expanded blocks, and outer fences strip cleanly', async ({ page }) => {

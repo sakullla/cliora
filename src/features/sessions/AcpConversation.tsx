@@ -61,9 +61,9 @@ function turnWaiting(snapshot: AcpSessionSnapshot): boolean {
  */
 function acpWheelScroller(target: EventTarget | null, root: HTMLElement, deltaY: number): HTMLElement | null {
   if (!deltaY) return null;
-  let node = target instanceof HTMLElement ? target : null;
+  let node: Element | null = target instanceof Element ? target : null;
   while (node && node !== root) {
-    if (node.scrollHeight - node.clientHeight >= 1) {
+    if (node instanceof HTMLElement && node.scrollHeight - node.clientHeight >= 1) {
       const style = getComputedStyle(node);
       const overflow = style.overflowY;
       if (overflow === 'auto' || overflow === 'scroll') {

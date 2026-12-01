@@ -21,6 +21,24 @@
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
   gap: var(--space-2); padding: var(--space-2_5) var(--space-4) var(--space-3);
 }
+/* Keep docked AskUser bounded and shrinkable relative to .acpMain so AcpComposer/Stop
+   never clip off-screen and the conversation timeline stays readable at 720x720 (R7, R11). */
+.acpMain:has(> [data-acp-ask-dock='expanded']) > :has(> [role='log']) {
+  min-height: min(120px, 24%);
+}
+.acpMain > [data-acp-ask-dock='expanded'] {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: min(44%, 360px);
+}
+.acpMain > [data-acp-ask-dock='expanded'] > :not([data-acp-ask-body]) {
+  flex: none;
+}
+.acpMain > [data-acp-ask-dock='expanded'] [data-acp-ask-body] {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+}
 .acpFooter {
   display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
