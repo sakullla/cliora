@@ -7,6 +7,8 @@ import type { AcpNativeSession, AcpNativeSessionPage, AcpSessionSnapshot } from 
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
 
+const HISTORY_FILTER_FROM = 5;
+
 function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
 }
@@ -53,6 +55,8 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
   const [confirm, setConfirm] = useState<string | null>(null);
   const [busy, setBusy] = useState('');
   const [rowError, setRowError] = useState('');
+  const [filter, setFilter] = useState('');
+  const filterRef = useRef<HTMLInputElement | null>(null);
   const generation = useRef(0);
   const transport = snapshot.transport;
   const host = transport && transport.target !== 'local'
@@ -98,6 +102,7 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
     setRowError('');
     setLoadError('');
     setCancelled(false);
+    setFilter('');
     if (open && listable) void load(null);
     // A fresh list each time the dialog opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -147,6 +152,15 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
   }
 
   const skeleton = loading && !sessions.length;
+  const filterable = sessions.length >= HISTORY_FILTER_FROM;
+  const trimmedFilter = filter.trim().toLowerCase();
+  const visibleSessions = filterable && trimmedFilter
+    ? sessions.filter((item) => {
+      const title = (item.title ?? '').toLowerCase();
+      const cwd = (item.cwd ?? '').toLowerCase();
+      return title.includes(trimmedFilter) || cwd.includes(trimmedFilter);
+    })
+    : sessions;
   return <GuideDialog open={open} title={t('sessions.acpHistoryTitle', { tool: toolName })} hint={listable ? t('sessions.acpHistoryHint') : undefined} closeDisabled={busy.startsWith('resume:') || busy === 'new'} onClose={close}>
     <div className={styles.history} data-acp-history="">
       {!listable ? <>
@@ -184,8 +198,34 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
             </div>
           </li>)}
         </ul>}
-        {sessions.length > 0 && <ul className={styles.historyList} aria-label={t('sessions.acpHistory')}>
-          {sessions.map((item) => {
+        {filterable && <div className={styles.historyFilterBox} data-field-frame="" data-acp-history-filter="">
+          <Icon name="search" size={13} className={styles.historyFilterGlyph} />
+          <input
+            ref={filterRef}
+            type="text"
+            className={styles.historyFilter}
+            value={filter}
+            placeholder={t('sessions.acpHistoryFilterPlaceholder')}
+            aria-label={t('sessions.acpHistoryFilterPlaceholder')}
+            onChange={(event) => setFilter(event.currentTarget.value)}
+          />
+          {filter && <button
+            type="button"
+            className={styles.historyFilterClear}
+            data-acp-history-filter-clear=""
+            aria-label={t('sessions.acpPickerFilterClear')}
+            title={t('sessions.acpPickerFilterClear')}
+            onClick={() => {
+              setFilter('');
+              filterRef.current?.focus();
+            }}
+          >
+            <Icon name="close" size={11} />
+          </button>}
+        </div>}
+        {sessions.length > 0 && visibleSessions.length === 0 && <p className={styles.historyNote} role="status" data-acp-history-filter-empty="">{t('sessions.acpHistoryFilterEmpty')}</p>}
+        {visibleSessions.length > 0 && <ul className={styles.historyList} aria-label={t('sessions.acpHistory')}>
+          {visibleSessions.map((item) => {
             const title = item.title ? visibleControls(item.title) : t('sessions.acpHistoryUntitled');
             const updated = when(item.updatedAt, i18n.language);
             const asking = confirm === item.nativeId;

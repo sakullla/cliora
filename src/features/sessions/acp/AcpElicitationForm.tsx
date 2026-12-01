@@ -56,11 +56,11 @@ function UrlElicitationCard({ item, toolName, answerable, onRespond, onOpen }: {
       <span className={cardStyles.cardTag}>{t('sessions.acpCardUrl')}</span>
     </div>
     {item.message && <p className={cardStyles.plainText}>{visibleControls(item.message)}</p>}
-    <ul className={cardStyles.plainText}>
-      <li>{t('sessions.acpUrlSite')}：<span data-url-site="">{item.site ?? t('sessions.acpUrlSiteUnknown')}</span></li>
-      <li>{t('sessions.acpUrlAddress')}：<code data-url-address="">{visibleControls(item.url ?? '')}</code></li>
-      <li>{t('sessions.acpUrlAction')}：{t('sessions.acpUrlActionHint')}</li>
-    </ul>
+    <dl className={cardStyles.accessFacts}>
+      <dt>{t('sessions.acpUrlSite')}</dt><dd><span data-url-site="">{item.site ?? t('sessions.acpUrlSiteUnknown')}</span></dd>
+      <dt>{t('sessions.acpUrlAddress')}</dt><dd><code data-url-address="">{visibleControls(item.url ?? '')}</code></dd>
+      <dt>{t('sessions.acpUrlAction')}</dt><dd>{t('sessions.acpUrlActionHint')}</dd>
+    </dl>
     {state && <p className={cardStyles.plainText} data-url-state={state}>
       {t(state === 'accepted' ? 'sessions.acpUrlWaiting'
         : state === 'completed' ? 'sessions.acpUrlDone'

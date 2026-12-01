@@ -167,7 +167,10 @@ export const AcpMessage = memo(function AcpMessage({
           {renderRuns(preview, searchQuery, searchCase)}
         </span>}
       </summary>
-      <p className={styles.thoughtBody}>{renderInline(message.text, searchQuery, searchCase)}{truncated}</p>
+      <div className={styles.thoughtBodyWrap}>
+        <p className={styles.thoughtBody}>{renderInline(message.text, searchQuery, searchCase)}{truncated}</p>
+        {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyThought')} className={styles.thoughtCopy} />}
+      </div>
     </details>;
   }
 

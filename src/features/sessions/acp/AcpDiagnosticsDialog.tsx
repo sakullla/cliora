@@ -67,60 +67,64 @@ export function AcpDiagnosticsDialog({ open, snapshot, toolName, onClose, onReco
   return <GuideDialog open={open} wide title={t('sessions.acpDiagnosticsTitle', { tool: toolName })} hint={t('sessions.acpDiagnosticsHint')} onClose={onClose}>
     <div className={styles.diagnostics} data-acp-diagnostics-dialog="">
       <div className={styles.diagnosticsHead}>
-        <span className={styles.diagnosticsAgent} data-acp-agent="">
-          <Icon name="terminal" size={13} />
-          {agent ? t('sessions.acpDiagnosticsAgent', { agent }) : t('sessions.acpDiagnosticsAgentUnknown')}
-        </span>
-        {/* What this connection actually negotiated, and why it differs from
-            the preference. An old snapshot without the descriptor shows nothing. */}
-        {connection && <span className={styles.diagnosticsAgent} data-acp-connection="">
-          <Icon name="info" size={13} />
-          {t('sessions.acpConnectionSummary', { preference, version: connection.version })}
-        </span>}
-        {connection?.downgrade && <span className={styles.diagnosticsAgent} data-acp-downgrade="">
-          {t('sessions.acpConnectionDowngrade', {
-            requested: connection.downgrade.requested,
-            supported: connection.downgrade.supported.length ? connection.downgrade.supported.join('、') : t('sessions.acpConnectionUnstated'),
-            reason: connection.downgrade.message,
-          })}
-        </span>}
-        {!!connection?.limits.length && <span className={styles.diagnosticsAgent} data-acp-limits="">
-          {connection.limits.map((limit) => t(`sessions.acpLimit_${limit}`)).join(' · ')}
-        </span>}
-        {/* How this connection is carried, and the one failure that stopped it.
-            An endpoint can open a new generation; a stdio or SSH process cannot. */}
-        {snapshot.transport && <span className={styles.diagnosticsAgent} data-acp-transport={snapshot.transport.phase}>
-          <Icon name="server" size={13} />
-          {transportLine(t, snapshot.transport)}
-        </span>}
-        {snapshot.transport?.error && <span className={styles.diagnosticsAgent} data-acp-transport-error={snapshot.transport.error.code}>
-          {transportFailure(t, snapshot.transport)}
-        </span>}
-        {snapshot.transport?.target === 'endpoint' && onReconnect && snapshot.transport.phase !== 'ready' && <Button
-          size="sm"
-          variant="secondary"
-          data-acp-reconnect=""
-          onClick={onReconnect}
-          icon={<Icon name="refresh" size={13} />}
-        >{t('sessions.acpReconnect')}</Button>}
-        {/* Continuing the conversation is its own, explicit action: only it asks
-            the agent to replay history, and only after a new connection exists. */}
-        {snapshot.transport?.target === 'endpoint' && onResumeHistory && snapshot.transport.phase === 'ready'
-          && !!snapshot.nativeSessionId && snapshot.state !== 'running' && snapshot.state !== 'stopping' && <Button
-          size="sm"
-          variant="secondary"
-          data-acp-resume-history=""
-          onClick={onResumeHistory}
-          icon={<Icon name="clock" size={13} />}
-        >{t('sessions.acpResumeHistory')}</Button>}
-        <Button size="sm" variant="secondary" data-copy-result={result || undefined} disabled={!text} onClick={() => {
-          // The clipboard call runs first, inside the click (see writeClipboard).
-          void writeClipboard(text).then((ok) => {
-            setResult(ok ? 'copied' : 'failed');
-            window.clearTimeout(timer.current);
-            timer.current = window.setTimeout(() => setResult(''), 1600);
-          });
-        }} icon={<Icon name={result === 'copied' ? 'check' : 'copy'} size={13} />}>{copyLabel}</Button>
+        <div className={styles.diagnosticsMeta}>
+          <span className={styles.diagnosticsAgent} data-acp-agent="">
+            <Icon name="terminal" size={13} />
+            {agent ? t('sessions.acpDiagnosticsAgent', { agent }) : t('sessions.acpDiagnosticsAgentUnknown')}
+          </span>
+          {/* What this connection actually negotiated, and why it differs from
+              the preference. An old snapshot without the descriptor shows nothing. */}
+          {connection && <span className={styles.diagnosticsAgent} data-acp-connection="">
+            <Icon name="info" size={13} />
+            {t('sessions.acpConnectionSummary', { preference, version: connection.version })}
+          </span>}
+          {connection?.downgrade && <span className={styles.diagnosticsAgent} data-acp-downgrade="">
+            {t('sessions.acpConnectionDowngrade', {
+              requested: connection.downgrade.requested,
+              supported: connection.downgrade.supported.length ? connection.downgrade.supported.join('、') : t('sessions.acpConnectionUnstated'),
+              reason: connection.downgrade.message,
+            })}
+          </span>}
+          {!!connection?.limits.length && <span className={styles.diagnosticsAgent} data-acp-limits="">
+            {connection.limits.map((limit) => t(`sessions.acpLimit_${limit}`)).join(' · ')}
+          </span>}
+          {/* How this connection is carried, and the one failure that stopped it.
+              An endpoint can open a new generation; a stdio or SSH process cannot. */}
+          {snapshot.transport && <span className={styles.diagnosticsAgent} data-acp-transport={snapshot.transport.phase}>
+            <Icon name="server" size={13} />
+            {transportLine(t, snapshot.transport)}
+          </span>}
+          {snapshot.transport?.error && <span className={styles.diagnosticsAgent} data-acp-transport-error={snapshot.transport.error.code}>
+            {transportFailure(t, snapshot.transport)}
+          </span>}
+        </div>
+        <div className={styles.diagnosticsActions}>
+          {snapshot.transport?.target === 'endpoint' && onReconnect && snapshot.transport.phase !== 'ready' && <Button
+            size="sm"
+            variant="secondary"
+            data-acp-reconnect=""
+            onClick={onReconnect}
+            icon={<Icon name="refresh" size={13} />}
+          >{t('sessions.acpReconnect')}</Button>}
+          {/* Continuing the conversation is its own, explicit action: only it asks
+              the agent to replay history, and only after a new connection exists. */}
+          {snapshot.transport?.target === 'endpoint' && onResumeHistory && snapshot.transport.phase === 'ready'
+            && !!snapshot.nativeSessionId && snapshot.state !== 'running' && snapshot.state !== 'stopping' && <Button
+            size="sm"
+            variant="secondary"
+            data-acp-resume-history=""
+            onClick={onResumeHistory}
+            icon={<Icon name="clock" size={13} />}
+          >{t('sessions.acpResumeHistory')}</Button>}
+          <Button size="sm" variant="secondary" data-copy-result={result || undefined} disabled={!text} onClick={() => {
+            // The clipboard call runs first, inside the click (see writeClipboard).
+            void writeClipboard(text).then((ok) => {
+              setResult(ok ? 'copied' : 'failed');
+              window.clearTimeout(timer.current);
+              timer.current = window.setTimeout(() => setResult(''), 1600);
+            });
+          }} icon={<Icon name={result === 'copied' ? 'check' : 'copy'} size={13} />}>{copyLabel}</Button>
+        </div>
       </div>
       <pre className={styles.diagnosticsText} tabIndex={0} aria-label={t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })}>{text}</pre>
     </div>

@@ -999,3 +999,78 @@ test('an open setting list rises above the timeline edge, and a long running com
   });
   expect(layers.composer).toBeGreaterThan(Math.max(layers.fade, 3));
 });
+
+test('UX refinements: picker filter clears cleanly without double composer ring, active @mention waits to chip, running draft shows queue keys, and long history filters', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  const historyRows = Array.from({ length: 6 }, (_, index) => ({
+    nativeId: `nat-${index}`,
+    title: index === 0 ? '当前样式收口' : index === 3 ? '修复远程 SSH 连接' : `历史对话 ${index}`,
+    updatedAt: `2026-11-2${index}T10:00:00Z`,
+    cwd: index === 3 ? '/srv/remote-app' : '/repo/cliora',
+    current: index === 0,
+  }));
+  await installAcpMock(page, {
+    interaction: 'acp',
+    files: ['src/lib/native.ts', 'README.md'],
+    nativeSessions: [historyRows],
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'ready',
+      agent: { ...textAgent, sessionCapabilities: { list: true, resume: true, delete: false, close: false } },
+      config: {
+        modes: null,
+        models: null,
+        options: [{ id: 'model', name: 'Model', description: null, category: 'model', type: 'select', currentValue: 'opus-5-5', options: MODELS }],
+      },
+      timeline: [agentMessage('m1', '就绪')],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+
+  // 1) Active @mention fragment does not create a premature reference chip while the picker is open;
+  // dismissing the picker with Escape turns the typed @token into a removable reference chip.
+  await input.fill('看看 @src/li');
+  await expect(panel.locator('[data-acp-menu="files"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-references]')).toHaveCount(0);
+  await input.press('Escape');
+  await expect(panel.locator('[data-acp-menu="files"]')).toHaveCount(0);
+  await expect(panel.locator('[data-acp-references] [data-reference="src/li"]')).toHaveCount(1);
+  await input.fill('');
+
+  // 2) Setting picker filter clears with its own button and keeps focus inside the filter field.
+  await panel.locator('[data-setting="config:model"]').click();
+  const picker = panel.locator('[data-acp-picker="config:model"]');
+  const filter = picker.getByRole('combobox', { name: '筛选模型', exact: true });
+  await expect(filter).toBeFocused();
+  await filter.fill('sonnet');
+  await expect(picker.getByRole('option')).toHaveCount(1);
+  const clear = picker.locator('[data-acp-picker-clear]');
+  await expect(clear).toBeVisible();
+  await clear.click();
+  await expect(filter).toHaveValue('');
+  await expect(filter).toBeFocused();
+  await expect(picker.getByRole('option')).toHaveCount(MODELS.length);
+  await page.keyboard.press('Escape');
+
+  // 3) History dialog offers a quick filter when 5+ sessions are listed.
+  await openPaneMenuItem(page, '历史会话…');
+  const dialog = page.getByRole('dialog', { name: 'Codex 的历史会话', exact: true });
+  const historyFilter = dialog.locator('[data-acp-history-filter] input');
+  await expect(historyFilter).toBeVisible();
+  await expect(dialog.locator('[data-native-id]')).toHaveCount(6);
+  await historyFilter.fill('SSH');
+  await expect(dialog.locator('[data-native-id]')).toHaveCount(1);
+  await expect(dialog.locator('[data-native-id="nat-3"]')).toBeVisible();
+  await historyFilter.fill('不存在的会话');
+  await expect(dialog.locator('[data-acp-history-filter-empty]')).toBeVisible();
+  await dialog.locator('[data-acp-history-filter-clear]').click();
+  await expect(dialog.locator('[data-native-id]')).toHaveCount(6);
+  await page.keyboard.press('Escape');
+
+  // 4) While a turn runs and a draft is typed, the queue shortcut hint appears beside the primary buttons.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'running', seq: 2 }));
+  await input.fill('下一条跟进');
+  await expect(panel.locator('[data-acp-key-hint="queue"]')).toBeVisible();
+});

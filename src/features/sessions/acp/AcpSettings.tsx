@@ -403,21 +403,37 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
         </button>
       </div>
       {filterable && <div className={styles.pickerFilterWrap}>
-        <Icon name="search" size={12} className={styles.pickerFilterGlyph} />
-        <input
-          ref={fieldRef}
-          type="text"
-          className={styles.pickerFilter}
-          value={state.filter}
-          aria-label={t('sessions.acpPickerFilterLabel', { name: setting.name })}
-          aria-controls={listId}
-          aria-activedescendant={active >= 0 ? optionIds(active) : undefined}
-          placeholder={t('sessions.acpPickerFilter')}
-          role="combobox"
-          aria-expanded="true"
-          aria-autocomplete="list"
-          onChange={(event) => onFilter(event.currentTarget.value)}
-        />
+        <div className={styles.pickerFilterBox} data-field-frame="">
+          <Icon name="search" size={12} className={styles.pickerFilterGlyph} />
+          <input
+            ref={fieldRef}
+            type="text"
+            className={styles.pickerFilter}
+            value={state.filter}
+            aria-label={t('sessions.acpPickerFilterLabel', { name: setting.name })}
+            aria-controls={listId}
+            aria-activedescendant={active >= 0 ? optionIds(active) : undefined}
+            placeholder={t('sessions.acpPickerFilter')}
+            role="combobox"
+            aria-expanded="true"
+            aria-autocomplete="list"
+            onChange={(event) => onFilter(event.currentTarget.value)}
+          />
+          {state.filter && <button
+            type="button"
+            className={styles.pickerFilterClear}
+            data-acp-picker-clear=""
+            aria-label={t('sessions.acpPickerFilterClear')}
+            title={t('sessions.acpPickerFilterClear')}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              onFilter('');
+              fieldRef.current?.focus();
+            }}
+          >
+            <Icon name="close" size={10} />
+          </button>}
+        </div>
       </div>}
       <div
         ref={listRef}

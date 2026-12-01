@@ -67,6 +67,14 @@ function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
 }
 
+/** Concise human-readable byte size for image attachment hover details. */
+function formatImageSize(bytes: number): string {
+  if (!(bytes > 0)) return '';
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 let attachmentSeq = 0;
 const nextAttachmentId = () => `attachment-${Date.now().toString(36)}-${(attachmentSeq += 1)}`;
 
@@ -817,9 +825,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
   const activeId = menuItems ? `${listId}-option-${activeIndex}` : undefined;
   // References the draft holds that are not already a tray attachment: they read as
-  // removable chips under the input, and removing one deletes its text.
+  // removable chips under the input, and removing one deletes its text. While the `@`
+  // picker is open for the token under the caret, that half-typed fragment is omitted
+  // until the person selects a file or closes the picker.
   const trayPaths = new Set(attachments.flatMap((item) => (item.type === 'file' ? [item.path] : item.source ? [item.source] : [])));
-  const looseReferences = references.filter((reference) => !trayPaths.has(reference.path));
+  const activeMentionStart = mentionOpen && mention ? mention.start : -1;
+  const looseReferences = references.filter((reference) => !trayPaths.has(reference.path) && reference.start !== activeMentionStart);
 
   return <div ref={rootRef} className={styles.composer} data-acp-composer="" data-drag={dragActive || undefined} hidden={hidden}>
     {menuOpen && <div className={styles.menu} data-acp-menu={slashOpen ? 'commands' : 'files'}>
@@ -884,7 +895,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               <img className={styles.trayPreview} src={`data:${item.mimeType};base64,${item.dataBase64}`} alt={t('sessions.acpAttachmentImage', { name: item.name })} />
             </button>
             : <Icon name="file" size={12} />}
-          <span className={styles.trayName} title={item.type === 'file' ? item.path : item.name}>{item.name}</span>
+          <span className={styles.trayName} title={item.type === 'file' ? item.path : [item.name, formatImageSize(item.size)].filter(Boolean).join(' · ')}>{item.name}</span>
           <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => setAttachments((current) => current.filter((entry) => entry.id !== item.id))}>
             <Icon name="close" size={10} />
           </button>
@@ -1022,9 +1033,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           <AcpUsageMeter usage={snapshot.info.usage} compact={compact} />
           <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
           {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
-          {/* Said once, beside the button, while there is something to send. */}
-          {!compact && live && hasDraft && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="" aria-hidden="true">
+          {/* Said once, beside the button, while there is something to send or queue. */}
+          {!compact && live && hasDraft && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">
             <kbd>Enter</kbd> {t('sessions.acpKeySend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}
+          </span>}
+          {!compact && live && hasDraft && canSend && phase.action === 'stop' && <span className={styles.keyHint} data-acp-key-hint="queue" aria-hidden="true">
+            <kbd>Enter</kbd> {t('sessions.acpKeyQueue')} · <kbd>{modLabel}</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeySendNow')}
           </span>}
           {/* The main control reads the one phase every surface words the same way (R21):
               Send when the session takes a prompt, Stop (or Queue, with Stop beside it)

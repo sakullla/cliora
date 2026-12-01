@@ -191,6 +191,7 @@ export const AcpStep = memo(function AcpStep({
       data-located={located || undefined}
     >
       <button type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
+        <Icon name="chevronRight" size={11} className={`${styles.disclosure} ${styles.stepChevron}`} />
         <span className={styles.stepIcon} role="img" aria-label={t('sessions.acpRoleThought')} title={t('sessions.acpRoleThought')}>
           <Icon name="sparkle" size={12} />
         </span>
@@ -234,6 +235,7 @@ export const AcpStep = memo(function AcpStep({
     data-located={located || undefined}
   >
     <button type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} title={title} onClick={() => setOverride(!open)}>
+      <Icon name="chevronRight" size={11} className={`${styles.disclosure} ${styles.stepChevron}`} />
       <span className={styles.stepIcon} role="img" aria-label={t(view.key)}><Icon name={view.icon} size={12} /></span>
       <span ref={titleRef} className={styles.stepTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
       {!open && summary && <span className={styles.stepSummary} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}

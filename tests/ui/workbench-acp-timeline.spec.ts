@@ -1399,4 +1399,50 @@ test('interim steps render inline code chips, agent replies offer one-click quot
   await reply.hover();
   await reply.locator('[data-acp-quote]').click();
   await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toHaveValue('> 全部样式已收口。\n\n');
+
+  // Standalone thoughts and tool text outputs both offer one-click copy.
+  await send(page, {
+    sessionId: 'a1',
+    seq: 3,
+    kind: 'snapshot',
+    snapshot: snapshot({
+      id: 'a1',
+      seq: 3,
+      directory: '/repo/demo',
+      state: 'ready',
+      timeline: [
+        userMessage('u2', '检查输出'),
+        { kind: 'message', id: 'th-1', role: 'thought', text: '先核对错误日志', truncated: false, turnId: 'turn-2', subagent: null },
+        toolItem('t-fail', { title: '运行检查', toolKind: 'execute', status: 'failed', content: [{ type: 'text', text: 'Error: token mismatch', truncated: false }] }),
+        { kind: 'turn', id: 'turn-2-end', turnId: 'turn-2', reason: 'end_turn' },
+      ] as any,
+    }),
+  });
+  const failedStep = panel.locator('[data-item-id="tool:t-fail"]');
+  await expect(failedStep).toHaveAttribute('data-open', 'true');
+  await failedStep.getByRole('button', { name: '复制工具输出', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe('Error: token mismatch');
+
+  // Standalone thought (outside a tool process) copies cleanly once opened.
+  await send(page, {
+    sessionId: 'a1',
+    seq: 4,
+    kind: 'snapshot',
+    snapshot: snapshot({
+      id: 'a1',
+      seq: 4,
+      directory: '/repo/demo',
+      state: 'ready',
+      timeline: [
+        userMessage('u3', '只思考'),
+        { kind: 'message', id: 'th-only', role: 'thought', text: '只做分析不调工具', truncated: false, turnId: 'turn-3', subagent: null },
+        agentMessage('m-3', '完成。'),
+        { kind: 'turn', id: 'turn-3-end', turnId: 'turn-3', reason: 'end_turn' },
+      ] as any,
+    }),
+  });
+  const thought = panel.locator('[data-item-id="th-only"]');
+  await thought.locator('summary').click();
+  await thought.getByRole('button', { name: '复制思考内容', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe('只做分析不调工具');
 });

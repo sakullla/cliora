@@ -170,10 +170,10 @@ export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
             <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => editAcpEntry(sessionId, entry.id)}>
               <Icon name="pencil" size={11} />
             </button>
-            <button type="button" className={styles.trayRemove} data-acp-queue-delete="" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => { takeAcpEntry(sessionId, entry.id); }}>
+            <button type="button" className={styles.trayRemove} data-acp-queue-delete="" data-tone="danger" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => { takeAcpEntry(sessionId, entry.id); }}>
               <Icon name="trash" size={11} />
             </button>
-            {!entry.immediate && <button type="button" className={styles.trayRemove} data-acp-queue-now="" aria-label={t('sessions.acpQueueSendNow', { text: preview })} title={t('sessions.acpQueueSendNowHint')} onClick={() => onSendNow(entry)}>
+            {!entry.immediate && <button type="button" className={styles.trayRemove} data-acp-queue-now="" data-tone="accent" aria-label={t('sessions.acpQueueSendNow', { text: preview })} title={t('sessions.acpQueueSendNowHint')} onClick={() => onSendNow(entry)}>
               <Icon name="play" size={11} />
             </button>}
           </span>

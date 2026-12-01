@@ -944,7 +944,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       type="button"
       className={styles.emptyDir}
       data-copied={dirCopied || undefined}
-      title={dirCopied ? t('sessions.acpCopied') : snapshot.directory}
+      title={dirCopied ? t('sessions.acpCopied') : t('sessions.acpCopyDirHint', { path: snapshot.directory })}
       onClick={() => {
         void writeClipboard(snapshot.directory).then((ok) => {
           if (!ok) return;
@@ -954,8 +954,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         });
       }}
     >
-      <Icon name={dirCopied ? 'check' : 'folder'} size={12} />
+      <Icon name="folder" size={12} />
       <span>{snapshot.directory}</span>
+      <Icon name={dirCopied ? 'check' : 'copy'} size={11} className={styles.emptyDirCopy} />
     </button>;
   }
 

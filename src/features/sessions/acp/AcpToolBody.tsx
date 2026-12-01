@@ -98,7 +98,10 @@ function FoldedText({ text, truncated, label, searchQuery = '', searchCase = fal
 
   return <div className={styles.toolText}>
     {label && <span className={styles.fieldLabel}>{label}</span>}
-    <pre className={styles.toolPre} data-folded={(long && !all) || undefined}>{renderRuns(text, searchQuery, searchCase)}</pre>
+    <div className={styles.toolPreWrap}>
+      <pre className={styles.toolPre} data-folded={(long && !all) || undefined}>{renderRuns(text, searchQuery, searchCase)}</pre>
+      {text && <AcpCopyButton text={text} label={t('sessions.acpCopyToolOutput')} className={styles.toolPreCopy} />}
+    </div>
     {(long || truncated) && <div className={styles.inlineActions}>
       {long && <button type="button" className={styles.linkAction} aria-expanded={all} onClick={() => setAll((value) => !value)}>{all ? t('sessions.acpShowLess') : t('sessions.acpShowAll')}</button>}
       {truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
