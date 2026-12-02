@@ -1,6 +1,6 @@
-/* Cliora tokens: crisp warm-alabaster & deep-obsidian neutrals with a refined
-   sapphire-cobalt primary accent, separating primary actions from emerald success,
-   amber warning and rose danger across every desktop surface. */
+/* Cliora tokens: warm paper and warm charcoal neutrals with the brand's forest-jade
+   accent (the 栖点 leaf), kept apart from leaf-green success, amber warning, rose danger
+   and teal info across every desktop surface. */
 
 :root {
   color-scheme: light;
@@ -14,15 +14,15 @@
   --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 
-  /* Crisp warm alabaster frame, editorial paper surfaces and sapphire-cobalt accent. */
-  --bg: #f6f6f4;
-  --sidebar: #efefec;
+  /* Warm paper frame and surfaces; layers differ by lightness rather than outlines. */
+  --bg: #f5f4f0;
+  --sidebar: #edebe6;
   --surface: #ffffff;
-  --surface-2: #f4f4f1;
-  --surface-3: #e8e8e3;
-  --overlay: rgb(15 17 23 / 42%);
-  --wash-a: rgb(47 95 227 / 6%);
-  --wash-b: rgb(47 95 227 / 3%);
+  --surface-2: #f3f2ee;
+  --surface-3: #e7e5df;
+  --overlay: rgb(20 19 16 / 42%);
+  --wash-a: rgb(46 106 79 / 6%);
+  --wash-b: rgb(46 106 79 / 3%);
   --surface-glass: rgb(255 255 255 / 92%);
   --surface-raised: var(--surface);
   --aurora-1: transparent;
@@ -30,36 +30,36 @@
   --aurora-3: transparent;
   --frame: var(--sidebar);
   --canvas-glow: none;
-  --sidebar-edge: color-mix(in srgb, #18181b 7%, transparent);
-  --sidebar-divider: color-mix(in srgb, #18181b 7%, transparent);
-  --sidebar-well: color-mix(in srgb, #18181b 4.5%, transparent);
+  --sidebar-edge: color-mix(in srgb, #1c1b18 7%, transparent);
+  --sidebar-divider: color-mix(in srgb, #1c1b18 7%, transparent);
+  --sidebar-well: color-mix(in srgb, #1c1b18 4.5%, transparent);
   --sidebar-well-hover: #ffffff;
-  --sidebar-kbd: color-mix(in srgb, #18181b 6.5%, transparent);
+  --sidebar-kbd: color-mix(in srgb, #1c1b18 6.5%, transparent);
   --sidebar-active: #ffffff;
-  --sidebar-active-ring: 0 0 0 1px rgb(24 24 27 / 7%), 0 1px 3px rgb(24 24 27 / 6%);
+  --sidebar-active-ring: 0 0 0 1px rgb(28 27 24 / 7%), 0 1px 3px rgb(28 27 24 / 6%);
 
-  --text: #18181b;
-  --text-2: #3f3f46;
-  --text-3: #63636e;
+  --text: #1c1b18;
+  --text-2: #44423c;
+  --text-3: #67645c;
 
-  --line: #e6e6e1;
-  --line-strong: #d1d1ca;
-  --control-line: #d6d6d0;
-  --control-line-hover: #a1a1aa;
+  --line: #e5e3dd;
+  --line-strong: #d2cfc7;
+  --control-line: #d5d2ca;
+  --control-line-hover: #a39f95;
 
   --surface-hover: color-mix(in srgb, var(--text) 3%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 6%, var(--surface));
   --row-hover: color-mix(in srgb, var(--text) 3.8%, transparent);
 
-  /* Sapphire-cobalt is reserved for identity, current context, focus and primary work. */
-  --accent: #2f5fe3;
-  --accent-hover: #244ec9;
-  --accent-bright: #5b84f0;
+  /* Forest jade is reserved for identity, current context, focus and primary work. */
+  --accent: #2e6a4f;
+  --accent-hover: #245a42;
+  --accent-bright: #4f8f70;
   --on-accent: #ffffff;
-  --accent-soft: #eef3fe;
-  --accent-line: #c5d6fc;
-  --accent-ring: rgb(47 95 227 / 18%);
-  --selection: #dbe6fe;
+  --accent-soft: #ecf4ef;
+  --accent-line: #c3dccd;
+  --accent-ring: rgb(46 106 79 / 18%);
+  --selection: #d6e8dc;
   --accent-border: var(--accent);
   --accent-fill: var(--accent);
   --accent-fill-hover: var(--accent-hover);
@@ -72,9 +72,9 @@
   --warning: #92400e;
   --warning-soft: #fffbeb;
   --warning-line: #fde68a;
-  --success: #15803d;
-  --success-soft: #f0fdf4;
-  --success-line: #bbf7d0;
+  --success: #3d7a1c;
+  --success-soft: #f2f8ea;
+  --success-line: #cfe5b8;
   --info: #0e7490;
   --info-soft: #ecfeff;
   --info-line: #a5f3fc;
@@ -84,7 +84,7 @@
   --caption-close: #c42b1c;
   --on-caption-close: #ffffff;
   --on-brand: #ffffff;
-  --tool-logo-pale: #f7f7f5;
+  --tool-logo-pale: #f7f6f2;
 
   /* Whole-pixel steps keep Chinese glyphs crisp on desktop displays. */
   --fs-micro: 11px;
@@ -121,33 +121,33 @@
 
   /* Resting secondary controls stay quiet; cards, primary actions and overlays carry crisp depth. */
   --shadow-xs: none;
-  --shadow-sm: 0 1px 2px rgb(24 24 27 / 5%);
-  --shadow-pill-active: 0 1px 2px rgb(24 24 27 / 5%), 0 0 0 1px rgb(24 24 27 / 6%);
-  --shadow-logo: 0 1px 2px rgb(24 24 27 / 4%);
-  --shadow-md: 0 12px 28px -12px rgb(24 24 27 / 16%), 0 4px 10px -4px rgb(24 24 27 / 7%);
-  --shadow-lg: 0 24px 64px -20px rgb(24 24 27 / 22%), 0 8px 24px -10px rgb(24 24 27 / 10%);
-  --shadow-accent: 0 1px 2px rgb(47 95 227 / 28%);
+  --shadow-sm: 0 1px 2px rgb(28 27 24 / 5%);
+  --shadow-pill-active: 0 1px 2px rgb(28 27 24 / 5%), 0 0 0 1px rgb(28 27 24 / 6%);
+  --shadow-logo: 0 1px 2px rgb(28 27 24 / 4%);
+  --shadow-md: 0 12px 28px -12px rgb(28 27 24 / 16%), 0 4px 10px -4px rgb(28 27 24 / 7%);
+  --shadow-lg: 0 24px 64px -20px rgb(28 27 24 / 22%), 0 8px 24px -10px rgb(28 27 24 / 10%);
+  --shadow-accent: 0 1px 2px rgb(46 106 79 / 28%);
   --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 18%);
-  --shadow-canvas: 0 1px 3px rgb(24 24 27 / 4%);
-  --shadow-card: 0 1px 2px rgb(24 24 27 / 4%), 0 2px 6px -2px rgb(24 24 27 / 3%);
-  --shadow-card-hover: 0 6px 18px -6px rgb(24 24 27 / 10%), 0 2px 6px -2px rgb(24 24 27 / 5%);
-  --shadow-well: inset 0 1px 2px rgb(24 24 27 / 5%);
-  --shadow-well-soft: inset 0 1px 1px rgb(24 24 27 / 4%);
+  --shadow-canvas: 0 1px 3px rgb(28 27 24 / 4%);
+  --shadow-card: 0 1px 2px rgb(28 27 24 / 4%), 0 2px 6px -2px rgb(28 27 24 / 3%);
+  --shadow-card-hover: 0 6px 18px -6px rgb(28 27 24 / 10%), 0 2px 6px -2px rgb(28 27 24 / 5%);
+  --shadow-well: inset 0 1px 2px rgb(28 27 24 / 5%);
+  --shadow-well-soft: inset 0 1px 1px rgb(28 27 24 / 4%);
   --glow-accent: none;
-  --shadow-brandmark: 0 1px 2px rgb(24 24 27 / 10%);
-  --shadow-thumb: 0 1px 3px rgb(24 24 27 / 22%);
+  --shadow-brandmark: 0 1px 2px rgb(28 27 24 / 10%);
+  --shadow-thumb: 0 1px 3px rgb(28 27 24 / 22%);
   --focus-ring: 2px solid var(--accent);
 
-  --theme-preview-light-bg: #fcfcfb;
-  --theme-preview-light-rail: #efefec;
-  --theme-preview-light-line: #d6d6d0;
-  --theme-preview-light-ink: #3f3f46;
-  --theme-preview-light-muted: #d4d4ce;
-  --theme-preview-dark-bg: #0d0e11;
-  --theme-preview-dark-rail: #090a0c;
-  --theme-preview-dark-line: #282c35;
-  --theme-preview-dark-ink: #c8ceda;
-  --theme-preview-dark-muted: #343944;
+  --theme-preview-light-bg: #fcfbf8;
+  --theme-preview-light-rail: #edebe6;
+  --theme-preview-light-line: #d5d2ca;
+  --theme-preview-light-ink: #44423c;
+  --theme-preview-light-muted: #d4d1c9;
+  --theme-preview-dark-bg: #121211;
+  --theme-preview-dark-rail: #0c0c0b;
+  --theme-preview-dark-line: #2e2d29;
+  --theme-preview-dark-ink: #cfcbc2;
+  --theme-preview-dark-muted: #3a3935;
 
   --space-0_5: 2px;
   --space-0_75: 3px;
@@ -182,22 +182,22 @@
   --medium: 190ms;
   --slow: 240ms;
 
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233f3f46' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2363636e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2344423c' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2367645c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0e0f12;
-  --sidebar: #090a0c;
-  --surface: #14161b;
-  --surface-2: #1b1e25;
-  --surface-3: #242832;
-  --overlay: rgb(4 5 8 / 72%);
-  --wash-a: rgb(107 147 255 / 7%);
-  --wash-b: rgb(107 147 255 / 4%);
-  --surface-glass: rgb(20 22 27 / 92%);
-  --surface-raised: #191c23;
+  --bg: #121211;
+  --sidebar: #0c0c0b;
+  --surface: #181816;
+  --surface-2: #1f1e1b;
+  --surface-3: #292825;
+  --overlay: rgb(6 6 5 / 72%);
+  --wash-a: rgb(95 184 138 / 7%);
+  --wash-b: rgb(95 184 138 / 4%);
+  --surface-glass: rgb(24 24 22 / 92%);
+  --surface-raised: #1c1c19;
   --frame: var(--sidebar);
   --canvas-glow: none;
   --sidebar-edge: rgb(255 255 255 / 8.5%);
@@ -205,30 +205,30 @@
   --sidebar-well: rgb(255 255 255 / 5%);
   --sidebar-well-hover: rgb(255 255 255 / 9%);
   --sidebar-kbd: rgb(255 255 255 / 8.5%);
-  --sidebar-active: #1a1d24;
+  --sidebar-active: #1e1d1a;
   --sidebar-active-ring: 0 0 0 1px rgb(255 255 255 / 10%), 0 2px 6px -1px rgb(0 0 0 / 48%);
 
-  --text: #eceef2;
-  --text-2: #c2c8d4;
-  --text-3: #939bac;
+  --text: #edebe6;
+  --text-2: #c9c5bc;
+  --text-3: #9c978c;
 
-  --line: #232730;
-  --line-strong: #343946;
-  --control-line: #2e3340;
-  --control-line-hover: #4a5266;
+  --line: #2a2926;
+  --line-strong: #3a3935;
+  --control-line: #34332f;
+  --control-line-hover: #57554e;
 
   --surface-hover: color-mix(in srgb, var(--text) 5%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 9%, var(--surface));
   --row-hover: color-mix(in srgb, var(--text) 5.5%, transparent);
 
-  --accent: #6b93ff;
-  --accent-hover: #84a6ff;
-  --accent-bright: #a8c0ff;
-  --on-accent: #09132b;
-  --accent-soft: #15203b;
-  --accent-line: #2a4075;
-  --accent-ring: rgb(107 147 255 / 24%);
-  --selection: #1d2d54;
+  --accent: #5fb88a;
+  --accent-hover: #78c99d;
+  --accent-bright: #a3dcbc;
+  --on-accent: #07150e;
+  --accent-soft: #13241b;
+  --accent-line: #26472f;
+  --accent-ring: rgb(95 184 138 / 24%);
+  --selection: #193326;
   --accent-border: var(--accent);
   --accent-fill: var(--accent);
   --accent-fill-hover: var(--accent-hover);
@@ -241,12 +241,12 @@
   --warning: #fbbf24;
   --warning-soft: #292012;
   --warning-line: #5c4318;
-  --success: #34d399;
-  --success-soft: #10261e;
-  --success-line: #1d4d3a;
-  --info: #38bdf8;
-  --info-soft: #102436;
-  --info-line: #1e4769;
+  --success: #9bd36a;
+  --success-soft: #18230f;
+  --success-line: #34501f;
+  --info: #5ab8d9;
+  --info-soft: #10232b;
+  --info-line: #1f4552;
 
   --chart-input: #60a5fa;
   --chart-output: #34d399;
@@ -267,6 +267,6 @@
   --shadow-well-soft: inset 0 1px 1px rgb(0 0 0 / 24%);
   --shadow-thumb: 0 1px 3px rgb(0 0 0 / 50%);
 
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23c2c8d4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23939bac' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23c9c5bc' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239c978c' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }
