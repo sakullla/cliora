@@ -1078,14 +1078,24 @@ test('diff editor loading states are explicit and a failed chunk can be retried'
 
 test('history replaces the current editor with sanitized typed preview and guards later changes', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex'); await page.getByRole('button', { name: '正在使用的文件', exact: true }).click(); const dialog = page.getByRole('dialog');
-  await dialog.getByText('当前文件恢复', { exact: true }).click(); await dialog.getByRole('button', { name: '修改记录', exact: true }).click();
+  await dialog.getByText('当前文件恢复', { exact: true }).click();
+  // The stored version differs from the file by one field, so there is something to restore.
+  await page.evaluate(() => { const state = (window as any).configurationProtocol; const value = JSON.parse(state.disk.settings); value.values.model = 'history-model'; state.backupOriginal = JSON.stringify(value, null, 2); });
+  await dialog.getByRole('button', { name: '修改记录', exact: true }).click();
   const stamp = await page.evaluate(() => {
     const date = new Date(1_791_200_000_000);
     const pad = (value: number) => String(value).padStart(2, '0');
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
   });
-  await expect(dialog.getByRole('button', { name: stamp })).toBeVisible();
-  await dialog.getByLabel('修改记录').getByRole('button').filter({ hasNotText: '返回编辑' }).last().click();
+  const versions = dialog.getByRole('listbox', { name: /个历史版本/ });
+  await expect(versions.getByRole('option', { name: stamp })).toBeVisible();
+  // The newest version is selected and compared without another click.
+  await expect(versions.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
+  await versions.getByRole('option').last().click();
+  await expect(versions.getByRole('option').last()).toHaveAttribute('aria-selected', 'true');
+  await expect(dialog.getByLabel('修改记录').getByText('改了什么', { exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('修改记录').getByText('history-model').first()).toBeVisible();
+  await dialog.getByText('查看这个版本的全文').click();
   await expect(dialog.getByRole('textbox', { name: '历史原文' })).toBeVisible();
   await expect(dialog.getByLabel('模型', { exact: true })).not.toBeVisible();
   await page.evaluate(() => { const state = (window as any).configurationProtocol; const value = JSON.parse(state.disk.settings); value.values.model = 'later-external'; state.disk.settings = JSON.stringify(value); });

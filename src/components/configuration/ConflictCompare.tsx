@@ -7,8 +7,10 @@ import styles from './ConflictCompare.module.css';
 
 /** What changed, in words, then only the changed lines as evidence.
  *  Multi-file views pass `banner` on the first file so the warning stays singular. */
-export function ConflictCompare({ title, banner, status, currentContent, nextContent, format = 'text', busy, actions = true, onUseNext, onKeepCurrent }: {
+export function ConflictCompare({ title, banner, status, currentContent, nextContent, format = 'text', busy, actions = true, labels, onUseNext, onKeepCurrent }: {
   title?: string;
+  /** Names for the two sides when they are not "current file" and "this content". */
+  labels?: { current: string; next: string; same?: string };
   banner?: string;
   status?: string;
   currentContent: string;
@@ -21,9 +23,11 @@ export function ConflictCompare({ title, banner, status, currentContent, nextCon
 }) {
   const { t } = useTranslation();
   const compared = useMemo(() => compareText(currentContent, nextContent, format), [currentContent, nextContent, format]);
+  const currentLabel = labels?.current ?? t('common.conflict.current');
+  const nextLabel = labels?.next ?? t('common.conflict.next');
   const places = compared.changes.length + compared.hidden;
   const summary = compared.same
-    ? t('common.conflict.same')
+    ? labels?.same ?? t('common.conflict.same')
     : compared.whitespaceOnly
       ? t('common.conflict.whitespace')
       : places > 0
@@ -31,8 +35,8 @@ export function ConflictCompare({ title, banner, status, currentContent, nextCon
         : t('common.conflict.summary', { removed: compared.removed, added: compared.added });
   const diff = compared.rows.length > 0 && <div className={styles.diffWrap}>
     <p className={styles.legend}>
-      <span data-side="current">− {t('common.conflict.current')}</span>
-      <span data-side="next">+ {t('common.conflict.next')}</span>
+      <span data-side="current">− {currentLabel}</span>
+      <span data-side="next">+ {nextLabel}</span>
     </p>
     <div className={styles.diff} role="table" aria-label={t('common.conflict.diffLabel')}>
       {compared.rows.map((row, index) => row.kind === 'skip'
@@ -65,11 +69,11 @@ export function ConflictCompare({ title, banner, status, currentContent, nextCon
             <code>{change.path || t('common.conflict.whole')}</code>
           </div>
           {change.kind !== 'add' && <div className={styles.pair} data-side="current">
-            <span>{t('common.conflict.current')}</span>
+            <span>{currentLabel}</span>
             <code className={styles.before}>{change.before}</code>
           </div>}
           {change.kind !== 'remove' && <div className={styles.pair} data-side="next">
-            <span>{t('common.conflict.next')}</span>
+            <span>{nextLabel}</span>
             <code className={styles.after}>{change.after}</code>
           </div>}
         </li>)}

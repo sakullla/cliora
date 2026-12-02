@@ -9,6 +9,7 @@ import type { Connection, ConnectionCheck, ModelDirectory, NativePreview, Regist
 import type { AuthAccount, NativeLoginSnapshot } from '../../../types/accounts';
 import { CodeEditor } from '../../../components/CodeEditor';
 import { ConflictCompare } from '../../../components/configuration/ConflictCompare';
+import { ConfigurationHistory, type ConfigurationBackupRow } from './ConfigurationHistory';
 import { applyScopeCopy, applyStatusCopy } from './applyCopy';
 import { AccountPicker } from '../AccountPicker';
 import { ModelCombobox } from '../ModelCombobox';
@@ -43,12 +44,6 @@ function configViews(subject: 'profile' | 'current' | 'common', hasEditor: boole
   }
   return views;
 }
-function backupStamp(ms: number) {
-  const date = new Date(ms);
-  const pad = (value: number) => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
-}
-
 export function ConfigurationWorkspaceEditor(props: Props) {
   const { t } = useTranslation();
   const { toolId, subject, scope, projectPath, workspace, remoteTargetId = null } = props;
@@ -108,8 +103,11 @@ export function ConfigurationWorkspaceEditor(props: Props) {
   const [currentConflict, setCurrentConflict] = useState<ConfigurationCurrentComparison | null>(null);
   const [conflictChoices, setConflictChoices] = useState<Record<string, 'current' | 'edited'>>({});
   const [history, setHistory] = useState(false);
-  const [backups, setBackups] = useState<{ transactionId: string; path: string; createdAt: number }[]>([]);
+  const [backups, setBackups] = useState<ConfigurationBackupRow[]>([]);
   const [backup, setBackup] = useState<ConfigurationBackupPreview | null>(null);
+  const [backupId, setBackupId] = useState('');
+  const [backupsLoading, setBackupsLoading] = useState(false);
+  const [backupLoading, setBackupLoading] = useState(false);
   const [saved, setSaved] = useState<ConfigurationSaveResult | null>(null);
   const session = useRef<Session | null>(null);
   const baseline = useRef('');
@@ -117,6 +115,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
   const alive = useRef(false);
   const opening = useRef(0);
   const sequence = useRef(0);
+  const historyRequest = useRef(0);
   const requestCancellation = useRef(false);
   const rawSequence = useRef(0);
   const latest = useRef(props); latest.current = props;
@@ -422,17 +421,27 @@ export function ConfigurationWorkspaceEditor(props: Props) {
       ...Object.fromEntries(changed.map(file => [file.role, choices[file.role] === 'current' ? file.current : file.edited])),
     })).then(() => { if (alive.current) { setCurrentConflict(null); setNotice(t('tools.config.rebased')); setRawResetEpoch(value => value + 1); } }).catch(() => {});
   }
-  async function showHistory() {
+  async function showHistory(role = rawRole) {
     if (remoteTargetId) { setError(t('tools.config.editorUnavailable')); return; }
-    const owner = session.current; if (!owner) return; const started = owner.draft;
-    setHistory(true); setBackup(null); setError('');
-    try { const rows = await native.listNativeBackups(toolId, scope, projectPath, rawRole); if (alive.current && owner === session.current && owner.draft.revision === started.revision) setBackups(rows); }
-    catch (failure) { if (alive.current) setError(messageOf(failure)); }
+    const owner = session.current; if (!owner) return; const started = owner.draft; const token = ++historyRequest.current;
+    setHistory(true); setBackup(null); setBackupId(''); setBackups([]); setBackupsLoading(true); setError('');
+    try {
+      const rows = await native.listNativeBackups(toolId, scope, projectPath, role);
+      if (!alive.current || token !== historyRequest.current) return;
+      setBackupsLoading(false);
+      if (owner !== session.current || owner.draft.revision !== started.revision) return;
+      setBackups(rows);
+      // The newest version is what people look for first; show its difference straight away.
+      if (rows[0]) void selectBackup(rows[0].transactionId, role);
+    } catch (failure) { if (alive.current && token === historyRequest.current) { setError(messageOf(failure)); setBackupsLoading(false); } }
   }
-  async function selectBackup(id: string) {
-    const owner = session.current; if (!owner) return; const started = owner.draft; const token = ++sequence.current;
-    try { const value = await previewConfigurationBackup(started, rawRole, id); if (alive.current && token === sequence.current && owner === session.current && owner.draft.revision === started.revision) setBackup(value); }
-    catch (failure) { if (alive.current && token === sequence.current) setError(messageOf(failure)); }
+  function historyRole(role: string) { if (role === rawRole) return; setRawRole(role); void showHistory(role); }
+  async function selectBackup(id: string, role = rawRole) {
+    const owner = session.current; if (!owner) return; const started = owner.draft; const token = ++historyRequest.current;
+    setBackupId(id); setBackupLoading(true); setError('');
+    try { const value = await previewConfigurationBackup(started, role, id); if (alive.current && token === historyRequest.current && owner === session.current && owner.draft.revision === started.revision) setBackup(value); }
+    catch (failure) { if (alive.current && token === historyRequest.current) setError(messageOf(failure)); }
+    finally { if (alive.current && token === historyRequest.current) setBackupLoading(false); }
   }
   async function restoreBackup() {
     const owner = session.current; const target = backup; if (!owner || !target || owner.pending) return;
@@ -554,9 +563,11 @@ export function ConfigurationWorkspaceEditor(props: Props) {
         </section>
   );
   return <div className={`${styles.shell} config-editor`}>
-    <div className={`${styles.scroll} ${sharedStyles.controls}`}>
+    <div className={`${styles.scroll} ${sharedStyles.controls}`} data-history={history || undefined}>
       {picking && <AccountPicker toolId={toolId} selectedAccountId={selectedAccountId} onSelect={account => void selectAccount(account)} onBack={() => { setPicking(false); requestAnimationFrame(() => focusReturn.current?.focus()); }} />}
-      {history && <section aria-label={t('tools.config.historyLabel')}><button onClick={() => { setHistory(false); setBackup(null); }}>{t('tools.config.backToEdit')}</button><div className={styles.buttons}>{backups.map(row => <button key={row.transactionId} onClick={() => void selectBackup(row.transactionId)}>{row.createdAt ? backupStamp(row.createdAt) : row.transactionId}</button>)}</div>{!backups.length && <p>{t('tools.config.noBackups')}</p>}{backup && <><CodeEditor label={t('tools.config.historyOriginal')} format={workspace.probe.nativeFiles.find(file => file.role === backup.role)?.format ?? 'json'} readOnly value={backup.original} /><details><summary>{t('tools.config.historyCurrentSummary')}</summary><CodeEditor label={t('tools.config.historyCurrentLabel')} format={workspace.probe.nativeFiles.find(file => file.role === backup.role)?.format ?? 'json'} readOnly value={backup.current} /></details><button disabled={busy || cancelling} onClick={() => void restoreBackup()}>{t('tools.config.restoreThis')}</button></>}</section>}
+      {history && <ConfigurationHistory rows={backups} loading={backupsLoading} files={files} role={rawRole} format={workspace.probe.nativeFiles.find(file => file.role === rawRole)?.format ?? 'json'}
+        selectedId={backupId} preview={backup} previewLoading={backupLoading} busy={busy || cancelling} onRole={historyRole} onSelect={id => void selectBackup(id)} onRestore={() => void restoreBackup()}
+        onBack={() => { historyRequest.current++; setHistory(false); setBackup(null); setBackupId(''); }} />}
       <div hidden={picking || history}>
         {(subject === 'profile' || quickCapable) && <div className={styles.heroBar}>
           {quickCapable && <div className={styles.level} role="group" aria-label={t('tools.config.levelLabel')}><button type="button" aria-pressed={quick} onClick={() => setLevel('quick')}>{t('tools.config.levelQuick')}</button><button type="button" aria-pressed={!quick} onClick={() => setLevel('advanced')}>{t('tools.config.levelAdvanced')}</button></div>}

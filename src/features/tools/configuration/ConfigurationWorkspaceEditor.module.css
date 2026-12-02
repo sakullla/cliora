@@ -2,6 +2,8 @@
 .scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--space-1) var(--space-2_5) var(--space-8); overscroll-behavior: contain; }
 .scroll > div:not([hidden]) { display: grid; gap: var(--space-3_5); }
 .shell [hidden] { display: none !important; }
+/* History lays out its own two scrolling columns inside the dialog body. */
+.scroll[data-history] { display: flex; flex-direction: column; overflow: hidden; padding-bottom: var(--space-3); }
 .tabs, .buttons { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 
 /* Unified hero header: profile name + quick/advanced switch on one compact row. */
