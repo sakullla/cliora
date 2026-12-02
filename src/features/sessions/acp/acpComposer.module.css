@@ -13,6 +13,9 @@
 .composer {
   position: relative; z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
+  /* Match .timelineInner: keep reading-column width changes instantaneous even under
+     reduced motion, where the global 0.01ms reset would otherwise lag max-width by a frame. */
+  transition: none;
 }
 .composer[hidden] { display: none; }
 /* The input is the one raised dock of the pane: sculpted radius, crisp hairline frame,

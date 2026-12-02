@@ -832,6 +832,9 @@ pub(crate) struct Session {
     turn: Mutex<Option<Turn>>,
     /// Active ACP v2 local prompt tracking for deduplicating server user echoes.
     prompt_echo: Mutex<Option<LocalPromptEcho>>,
+    /// Maps a local provisional message id to its early-echo rekeyed id until `finish_insertion`
+    /// runs, so a rapid next turn replacing `prompt_echo` never strands an earlier turn's id.
+    prompt_echo_aliases: Mutex<HashMap<String, String>>,
     timeout: Duration,
     /// The local secret-broker approval scope. Keeping this guard alive is what
     /// makes a secret reference usable for exactly this session.
@@ -1011,6 +1014,7 @@ impl Session {
             files: Mutex::new(None),
             turn: Mutex::new(None),
             prompt_echo: Mutex::new(None),
+            prompt_echo_aliases: Mutex::new(HashMap::new()),
             timeout: spec.timeout,
             secret_session: Mutex::new(secret_session),
             yolo: spec.mode == LaunchMode::Yolo,
@@ -1970,6 +1974,13 @@ impl Session {
             let renamed = guard(&self.timeline).rekey(&local_id, &target_id);
             if renamed == target_id {
                 guard(&self.media).rebind_message(&local_id, &target_id);
+                {
+                    let mut aliases = guard(&self.prompt_echo_aliases);
+                    if aliases.len() >= 32 {
+                        aliases.clear();
+                    }
+                    aliases.insert(local_id.clone(), target_id.clone());
+                }
                 if let Some(echo) = guard(&self.prompt_echo).as_mut().filter(|entry| entry.local_id == local_id) {
                     echo.current_id = target_id;
                 }
@@ -3013,12 +3024,14 @@ impl Session {
         // same message merges into this one instead of appearing twice. When an
         // early echo already created or rekeyed to `id`, merge and still rebind
         // the provisional media records to `id`.
+        let aliased_id = guard(&self.prompt_echo_aliases).remove(local_id);
         let rebound = message_id.as_deref().and_then(|id| {
             let current_id = {
                 guard(&self.prompt_echo)
                     .as_ref()
                     .filter(|entry| entry.local_id == local_id)
                     .map(|entry| entry.current_id.clone())
+                    .or_else(|| aliased_id.clone())
                     .unwrap_or_else(|| local_id.to_owned())
             };
             let (final_id, target_is_user) = {
@@ -3062,11 +3075,13 @@ impl Session {
         }
         {
             let mut foreground = guard(&self.foreground);
-            foreground.insertion.state = state;
-            if let Some(id) = rebound.or(message_id) {
-                foreground.insertion.message_id = Some(id);
-            } else if state == "failed" {
-                foreground.insertion.message_id = None;
+            if foreground.insertion.message_id.as_deref() == Some(local_id) {
+                foreground.insertion.state = state;
+                if let Some(id) = rebound.or(message_id) {
+                    foreground.insertion.message_id = Some(id);
+                } else if state == "failed" {
+                    foreground.insertion.message_id = None;
+                }
             }
         }
         self.publish();
@@ -4589,6 +4604,7 @@ impl Session {
             // until `replay_complete`.
             let asks_replay = method == "session/load" || self.version() == WireVersion::V2;
             *guard(&self.prompt_echo) = None;
+            guard(&self.prompt_echo_aliases).clear();
             self.replaying.store(asks_replay, Ordering::SeqCst);
             let params = match method {
                 "session/load" => protocol::v1::session_load(&native, &cwd, &plan.wire),
@@ -5627,6 +5643,10 @@ mod refinement_tests {
         let snapshot = open(v2_spec(directory.path()), io).unwrap();
         prompt_with(&snapshot.id, "/$sakullla-dev:using-workflow", &[attachment], None).unwrap();
         wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        wait_for(
+            || (snapshot_of(&snapshot.id).foreground.insertion.state == "confirmed").then_some(()),
+            "先到回显轮次完成插入确认",
+        );
         let current = snapshot_of(&snapshot.id);
         let users: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
         assert_eq!(users.len(), 1, "先于 finish_insertion 的回显不能产生两条用户气泡：{users:?}");
@@ -5669,6 +5689,10 @@ mod refinement_tests {
         let snapshot = open(v2_spec(directory.path()), io).unwrap();
         prompt_with(&snapshot.id, "hello world", &[attachment], None).unwrap();
         wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        wait_for(
+            || (snapshot_of(&snapshot.id).foreground.insertion.state == "confirmed").then_some(()),
+            "同 ID 回显轮次完成插入确认",
+        );
         let current = snapshot_of(&snapshot.id);
         let users: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
         assert_eq!(users.len(), 1, "晚于 finish_insertion 的同 ID 回显只保留一条气泡：{users:?}");
@@ -5710,8 +5734,16 @@ mod refinement_tests {
         let snapshot = open(v2_spec(directory.path()), io).unwrap();
         prompt_with(&snapshot.id, "同一句话", &[], None).unwrap();
         wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        wait_for(
+            || (snapshot_of(&snapshot.id).foreground.insertion.state == "confirmed").then_some(()),
+            "第一轮完成插入确认",
+        );
         prompt_with(&snapshot.id, "同一句话", &[], None).unwrap();
         wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        wait_for(
+            || (snapshot_of(&snapshot.id).foreground.insertion.state == "confirmed").then_some(()),
+            "第二轮完成插入确认",
+        );
 
         let current = snapshot_of(&snapshot.id);
         let users: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
@@ -5748,6 +5780,10 @@ mod refinement_tests {
         let snapshot = open(v2_spec(directory.path()), io).unwrap();
         prompt_with(&snapshot.id, "hello", &[attachment], None).unwrap();
         wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        wait_for(
+            || (snapshot_of(&snapshot.id).foreground.insertion.state == "confirmed").then_some(()),
+            "预存在回显 ID 轮次完成插入确认",
+        );
         let current = snapshot_of(&snapshot.id);
         let users: Vec<AcpMessage> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
         assert_eq!(users.len(), 1, "已存在回显 messageId 时合并为单条用户气泡：{users:?}");
