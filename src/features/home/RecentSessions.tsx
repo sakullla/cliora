@@ -5,7 +5,7 @@ import { ToolIcon } from '../../components/ToolIcon';
 import { Badge, Button } from '../../components/ui';
 import { useToastContext } from '../../lib/toast';
 import { native, nativeAvailable } from '../../lib/native';
-import { shortPath } from '../../lib/paths';
+import { shortPath, displayPath } from '../../lib/paths';
 import type { HistorySession } from '../../types/history';
 import type { AdapterDescriptor } from '../../types/native';
 import styles from './RecentSessions.module.css';
@@ -88,7 +88,7 @@ export function RecentSessions({ tools, active, onResume, onOpenSession, onOpenR
               <span className={styles.meta}>
                 <span>{tool?.name ?? session.toolId}</span>
                 {time && <time>{time}</time>}
-                {session.cwd && <span className={styles.path} title={session.cwd}>{shortPath(session.cwd)}</span>}
+                {session.cwd && <span className={styles.path} title={displayPath(session.cwd)}>{shortPath(session.cwd)}</span>}
               </span>
             </span>
           </>;

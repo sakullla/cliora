@@ -729,7 +729,7 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
           <div className={styles.identity}>
             <div className={styles.projectTitle}><span className={styles.projectIcon}><Icon name="globe" size={18} /></span><strong title={project.name}>{project.name}</strong></div>
             <div className={styles.contextLine}><span className={styles.badges}><Badge tone="accent">{t('home.remote.badge')}</Badge>{projectMode === 'yolo' && remoteYolo && <Badge tone="warning">YOLO</Badge>}</span><span className={styles.contextTool}>{descriptor?.name ?? t('home.launcher.pickTool')}</span>{target && <span className={styles.contextHost} title={remoteAddress(target)}>{remoteAddress(target)}</span>}</div>
-            <div className={styles.metaLine}><span className={styles.cardPath} title={project.path}>{pathLabels.get(project.path) ?? shortPath(project.path)}</span></div>
+            <div className={styles.metaLine}><span className={styles.cardPath} title={displayPath(project.path)}>{pathLabels.get(project.path) ?? shortPath(project.path)}</span></div>
           </div>
           <div className={styles.controls}>
             <FilterSelect className={styles.toolSelect} label={t('home.launcher.toolFor', { name: project.name })} value={toolId} options={[{ value: '', label: t('home.launcher.pickTool') }, ...toolOptions(managed)]} placeholder={t('home.launcher.pickTool')} disabled={!!busy || !managed.length} searchLabel={t('home.launcher.searchTool')} onChange={(value) => setRemoteProjects((items) => items.map((item) => item.id === project.id ? { ...item, preferredTool: value || null } : item))} />

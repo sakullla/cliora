@@ -71,7 +71,7 @@ fn git_files(root: &Path) -> Option<(Vec<String>, bool)> {
         .arg("-c")
         .arg("core.fsmonitor=false")
         .arg("-C")
-        .arg(root)
+        .arg(crate::git_status::git_directory(root))
         .args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")

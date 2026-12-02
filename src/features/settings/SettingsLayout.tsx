@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { displayPath } from '../../lib/paths';
 import { useTranslation } from 'react-i18next';
 import { highlightRuns } from '../../components/CommandPalette';
 import { Icon, type IconName } from '../../components/Icon';
@@ -507,7 +508,7 @@ export function SettingsModal<T extends string>({
             <div className="error-copy">
               <strong>{error.message}</strong>
               {error.action && <span>{error.action}</span>}
-              {error.data_directory && <code>{error.data_directory}</code>}
+              {error.data_directory && <code>{displayPath(error.data_directory)}</code>}
             </div>
             {onDismissError && <button type="button" onClick={onDismissError} aria-label={t('common.dismissError')}><Icon name="close" size={14} /></button>}
           </div>}

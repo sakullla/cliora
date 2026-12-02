@@ -22,10 +22,13 @@ function formatRate(rate: number): string {
  * - Hover, focus, or click opens the unified detail card with exact context share, tokens,
  *   cost estimate, and live/average output speed.
  */
-export function AcpTelemetryMeter({ snapshot, live, compact }: {
+export function AcpTelemetryMeter({ snapshot, live, compact, inlineRate = true }: {
   snapshot: Pick<AcpSessionSnapshot, 'id' | 'seq' | 'state' | 'timeline' | 'info'>;
   live: boolean;
   compact: boolean;
+  /** The figure fits beside the input's controls; without room only its pulse shows and the
+   *  number stays in the detail card, so the speed never pushes a setting off the row. */
+  inlineRate?: boolean;
 }) {
   const { t } = useTranslation();
   const [, setTick] = useState(0);
@@ -125,9 +128,9 @@ export function AcpTelemetryMeter({ snapshot, live, compact }: {
     </>}
     {showLiveRate && <>
       {usage && <span className={styles.telemetrySep} aria-hidden="true" />}
-      <span className={styles.telemetryRateInline} data-acp-telemetry-rate="" aria-hidden="true">
+      <span className={styles.telemetryRateInline} data-acp-telemetry-rate="" data-compact={inlineRate ? undefined : ''} aria-hidden="true">
         <span className={styles.rateDot} />
-        <span className={styles.usageText}>{t('sessions.acpRateValue', { rate: formatRate(rate!.live!) })}</span>
+        {inlineRate && <span className={styles.usageText}>{t('sessions.acpRateValue', { rate: formatRate(rate!.live!) })}</span>}
       </span>
     </>}
     <span

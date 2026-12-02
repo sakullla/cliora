@@ -1,12 +1,20 @@
-import { memo, useContext, useEffect, useState } from 'react';
+import { memo, useContext, useEffect, useId, useMemo, useState } from 'react';
+import { Icon } from '../../../components/Icon';
 import { useTranslation } from 'react-i18next';
 import type { HighlightRun } from './acpHighlight';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpSessionContext } from './acpImageCache';
-import { readHighlight, writeHighlight } from './acpRenderCache';
+import { readHighlight, useViewMemory, writeHighlight } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { visibleControls } from './acpView';
+import { codeFold, visibleControls } from './acpView';
 import styles from './acp.module.css';
+
+/** A short stable key for one block's text, so its fold survives a remount. */
+function codeKey(code: string): string {
+  let hash = 5381;
+  for (let index = 0; index < code.length; index += 1) hash = ((hash << 5) + hash + code.charCodeAt(index)) | 0;
+  return `${code.length.toString(36)}-${(hash >>> 0).toString(36)}`;
+}
 
 function renderCodeText(text: string, query: string, caseSensitive: boolean) {
   const safe = visibleControls(text);
@@ -23,6 +31,10 @@ function renderCodeText(text: string, query: string, caseSensitive: boolean) {
  * blocks stay plain text. A highlighted block is remembered for its session, so a
  * reply that scrolls back into the rendered range shows its colors at once, without
  * highlighting again.
+ *
+ * A long block folds from its header. A YAML/JSON report an agent or a subtask
+ * returns starts folded and tells its leading fields (`status · decision`); a find
+ * that matches inside a folded block opens it.
  */
 export const AcpCodeBlock = memo(function AcpCodeBlock({
   code,
@@ -56,14 +68,36 @@ export const AcpCodeBlock = memo(function AcpCodeBlock({
   }, [sessionId, code, language]);
   const current = cached ?? (runs && runs.code === code && runs.language === language ? runs.runs : null);
   const lineCount = code ? code.split('\n').length : 0;
+  const fold = useMemo(() => codeFold(code, language), [code, language]);
+  const bodyId = useId();
+  const [foldChoice, setFoldChoice] = useViewMemory<boolean | null>(`code-fold:${codeKey(code)}`, null);
+  const matches = !!searchQuery.trim() && (searchCase ? code.includes(searchQuery) : code.toLowerCase().includes(searchQuery.toLowerCase()));
+  const folded = fold.foldable && !matches && (foldChoice ?? fold.report);
   const wrapLabel = t('sessions.acpCodeWrap');
   const wrapTitle = wrap ? t('sessions.acpCodeNoWrap') : wrapLabel;
-  return <div className={styles.codeBlock} data-acp-code="" data-language={language ?? undefined} data-wrap={wrap || undefined}>
+  const head = <>
+    <span className={styles.codeLanguage}>{language || t('sessions.acpCodePlain')}</span>
+    {lineCount > 1 && <span className={styles.codeLines}>{t('sessions.acpCodeLines', { count: lineCount })}</span>}
+  </>;
+  return <div className={styles.codeBlock} data-acp-code="" data-language={language ?? undefined} data-wrap={wrap || undefined} data-folded={folded || undefined} data-report={fold.report || undefined}>
     <div className={styles.codeHead}>
-      <span className={styles.codeLanguage}>{language || t('sessions.acpCodePlain')}</span>
-      {lineCount > 1 && <span className={styles.codeLines}>{t('sessions.acpCodeLines', { count: lineCount })}</span>}
+      {fold.foldable
+        ? <button
+          type="button"
+          className={styles.codeFold}
+          aria-expanded={!folded}
+          aria-controls={bodyId}
+          title={folded ? t('sessions.acpCodeExpand') : t('sessions.acpCodeCollapse')}
+          data-code-fold=""
+          onClick={() => setFoldChoice(!folded)}
+        >
+          <Icon name="chevronRight" size={12} className={styles.codeFoldChevron} />
+          {head}
+          {folded && fold.summary && <span className={styles.codeSummary} title={fold.summary}>{fold.summary}</span>}
+        </button>
+        : head}
       <span className={styles.codeActions}>
-        <button
+        {!folded && <button
           type="button"
           className={styles.codeToggle}
           aria-pressed={wrap}
@@ -73,14 +107,14 @@ export const AcpCodeBlock = memo(function AcpCodeBlock({
           onClick={() => setWrap((value) => !value)}
         >
           {wrapLabel}
-        </button>
+        </button>}
         <AcpCopyButton text={code} label={t('sessions.acpCopyCode')} />
       </span>
     </div>
-    <pre className={styles.codeBody} data-wrap={wrap || undefined}><code>{current
+    {!folded && <pre id={bodyId} className={styles.codeBody} data-wrap={wrap || undefined}><code>{current
       ? current.map((run, index) => run.className
         ? <span key={index} className={run.className}>{renderCodeText(run.text, searchQuery, searchCase)}</span>
         : renderCodeText(run.text, searchQuery, searchCase))
-      : renderCodeText(code, searchQuery, searchCase)}</code></pre>
+      : renderCodeText(code, searchQuery, searchCase)}</code></pre>}
   </div>;
 });

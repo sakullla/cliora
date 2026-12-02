@@ -781,8 +781,9 @@ test('a desktop drop of an image path is read by the host, previewed, removable 
 
   // Images declared: the host reads the file; meanwhile the tray says so and nothing is sent.
   await page.evaluate((agent) => (window as any).__acpSessionState('a1', { agent, seq: 3 }), imageAgent);
-  // The declaration applies at the next frame: wait for the image tool it brings.
-  await expect(panel.locator('[data-acp-attach-image]')).toBeVisible();
+  // The declaration applies at the next frame: wait until the attach tool offers images.
+  // (The tool itself is always there for local files, so its presence proves nothing.)
+  await expect(panel.locator('[data-acp-attach-image]')).toHaveAttribute('aria-label', '附加文件或图片');
   await page.evaluate(() => { (window as any).__acpTest.holdImage = true; });
   await dropPaths(page, panel, ['C:/work/shot.png', 'C:/work/notes.md']);
   const reading = panel.locator('[data-attachment="reading"]');

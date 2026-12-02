@@ -20,6 +20,58 @@ pub(crate) fn windows_spawn_suffixes() -> &'static [&'static str] {
     &[".exe", ".cmd", ".bat"]
 }
 
+/// The native program an npm batch shim (`name.cmd`, or its extensionless
+/// sibling) starts, when that program is an `.exe` inside the same installation.
+/// A child process spawned without a shell cannot run a batch file (Node rejects
+/// it with `EINVAL`), so a variable that names "the CLI to execute" must name
+/// the image the shim forwards to. Returns `None` when the shim runs a script
+/// through an interpreter, points outside its `node_modules`, or is unreadable.
+pub(crate) fn npm_shim_native_entry(shim: &std::path::Path) -> Option<PathBuf> {
+    use std::io::Read;
+    use std::path::Component;
+    let is_batch = |path: &std::path::Path| {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+    };
+    let script_path = if is_batch(shim) {
+        shim.to_path_buf()
+    } else if shim.extension().is_none() {
+        ["cmd", "bat"].iter().map(|ext| shim.with_extension(ext)).find(|path| path.is_file())?
+    } else {
+        return None;
+    };
+    let directory = script_path.parent()?;
+    let mut script = String::new();
+    std::fs::File::open(&script_path).ok()?.take(16_384).read_to_string(&mut script).ok()?;
+    let script = script.replace('\\', "/");
+    let invocation = script.trim_end().lines().last()?;
+    let target = invocation
+        .trim_end()
+        .strip_suffix("%*")?
+        .trim_end()
+        .strip_suffix('"')?;
+    let (launcher, relative) = target
+        .rsplit_once("\"%dp0%/")
+        .or_else(|| target.rsplit_once("\"%~dp0/"))
+        .or_else(|| target.rsplit_once("\"%~dp0"))?;
+    // A launcher before the target (`"%_prog%"`) means an interpreter runs a
+    // script; only a shim that starts the image itself is accepted.
+    if !launcher.trim().trim_start_matches('@').trim().is_empty() {
+        return None;
+    }
+    let relative = std::path::Path::new(relative);
+    let mut parts = relative.components();
+    if !matches!(parts.next(), Some(Component::Normal(first)) if first == "node_modules")
+        || !relative.components().all(|part| matches!(part, Component::Normal(_)))
+        || !relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return None;
+    }
+    let entry = directory.join(relative);
+    entry.is_file().then_some(entry)
+}
+
 /// Finder-launched macOS apps do not inherit the user's terminal PATH. Keep the
 /// recovered PATH on child commands rather than mutating the process environment.
 pub(crate) fn path() -> Option<OsString> {
@@ -157,6 +209,27 @@ fn login_shell_path() -> Option<OsString> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npm_shim_resolves_only_a_native_image_inside_its_installation() {
+        let root = tempfile::tempdir().unwrap();
+        let exe = root.path().join("node_modules/@anthropic-ai/claude-code/bin/claude.exe");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::write(&exe, b"MZ").unwrap();
+        let shim = root.path().join("claude.cmd");
+        std::fs::write(&shim, "@ECHO off\r\nGOTO start\r\n:start\r\nSETLOCAL\r\n\"%dp0%\\node_modules\\@anthropic-ai\\claude-code\\bin\\claude.exe\"   %*\r\n").unwrap();
+        assert_eq!(npm_shim_native_entry(&shim).as_deref(), Some(exe.as_path()));
+        // The extensionless sibling resolves through the batch file next to it.
+        assert_eq!(npm_shim_native_entry(&root.path().join("claude")).as_deref(), Some(exe.as_path()));
+
+        let script = root.path().join("other.cmd");
+        std::fs::write(&script, "SET \"_prog=node\"\r\n\"%_prog%\"  \"%dp0%\\node_modules\\x\\cli.js\" %*\r\n").unwrap();
+        assert_eq!(npm_shim_native_entry(&script), None);
+        let escape = root.path().join("escape.cmd");
+        std::fs::write(&escape, "\"%dp0%\\..\\evil.exe\" %*\r\n").unwrap();
+        assert_eq!(npm_shim_native_entry(&escape), None);
+        assert_eq!(npm_shim_native_entry(&exe), None);
+    }
 
     #[test]
     #[cfg(unix)]

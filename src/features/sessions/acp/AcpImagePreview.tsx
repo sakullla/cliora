@@ -1,6 +1,7 @@
 import { useCallback, useContext, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
+import { AcpCopyButton } from './AcpCopyButton';
 import { GuideDialog } from '../../../components/GuideDialog';
 import type { AcpMediaRecord } from '../../../types/acp';
 import { AcpSessionContext, readAcpImages, subscribeAcpImages, type CachedImage } from './acpImageCache';
@@ -187,4 +188,35 @@ export function AcpImagePreview({ image, name, onClose }: { image: CachedImage; 
       <img src={image.url} alt={name} />
     </div>
   </GuideDialog>;
+}
+
+/** The file name a source path ends in, for either separator. */
+function fileNameOf(path: string): string {
+  return path.split(/[\\/]/).filter(Boolean).pop() ?? path;
+}
+
+/**
+ * A picture a tool saved to disk and named only by its path (`[Image: source: …]`):
+ * its bytes are not part of the transcript, so the card names the file and opens it
+ * with the system viewer instead of drawing an empty frame and repeating the raw line.
+ */
+export function AcpImageFileCard({ path, onOpenPath }: {
+  path: string;
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [error, setError] = useState('');
+  const name = fileNameOf(path);
+  return <div className={styles.imageFileCard} data-acp-image-file="" title={path}>
+    <span className={styles.imageFileIcon} aria-hidden="true"><PictureGlyph /></span>
+    <span className={styles.imageFileCopy}>
+      <span className={styles.imageFileName}>{name}</span>
+      <span className={styles.imageFileHint}>{error || t('sessions.acpImageFileHint')}</span>
+    </span>
+    {onOpenPath && <button type="button" className={styles.linkAction} data-acp-image-file-open="" onClick={() => {
+      setError('');
+      void onOpenPath(path, { allowOutside: true }).catch((value) => setError(String((value as { message?: string })?.message ?? value)));
+    }}>{t('sessions.acpImageFileOpen')}</button>}
+    <AcpCopyButton text={path} label={t('sessions.acpImageFileCopy')} />
+  </div>;
 }

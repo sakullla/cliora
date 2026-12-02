@@ -647,3 +647,58 @@ export function usageLevel(used: number, size: number): { ratio: number | null; 
   const ratio = Math.max(0, used / size);
   return { ratio, high: ratio >= USAGE_HIGH };
 }
+
+/** Lines past which a code block offers to fold itself away. */
+export const CODE_FOLD_MIN_LINES = 12;
+
+const REPORT_KEYS = /^(status|state|decision|verdict|result|outcome|conclusion)$/i;
+
+export type CodeFold = {
+  /** The block can be folded at all. */
+  foldable: boolean;
+  /** It is a machine-readable report (an agent's or a subtask's result): folded by default. */
+  report: boolean;
+  /** One line telling what the folded block holds. */
+  summary: string;
+};
+
+/**
+ * How one fenced block folds. A YAML/JSON report an agent or a subtask returns
+ * (`status: complete`, `decision: proceed`, `summary: …`) is read through its
+ * leading fields and stays folded until asked for; any other long block keeps its
+ * text open and only offers a fold.
+ */
+export function codeFold(code: string, language: string | null): CodeFold {
+  const lines = code.replace(/\r\n/g, '\n').split('\n');
+  const foldable = lines.length > CODE_FOLD_MIN_LINES;
+  const lang = (language ?? '').toLowerCase();
+  const structured = !lang || ['yaml', 'yml', 'json', 'jsonc', 'text', 'txt', 'plain', 'toml'].includes(lang);
+  const fields: Array<[string, string]> = [];
+  if (structured) {
+    for (const raw of lines.slice(0, 40)) {
+      // Top-level YAML/TOML keys, or the first level of a JSON object.
+      const match = /^(?:"([A-Za-z_][\w-]*)"|\s{2,4}"([A-Za-z_][\w-]*)"|([A-Za-z_][\w-]*))\s*[:=]\s*(.*?)\s*,?\s*$/.exec(raw);
+      if (!match) continue;
+      const key = match[1] ?? match[2] ?? match[3];
+      const value = match[4].replace(/^["']|["']$/g, '');
+      if (value && !/^[>|[{]-?$/.test(value)) fields.push([key, value]);
+      if (fields.length >= 6) break;
+    }
+  }
+  const leading = fields.slice(0, 3);
+  const report = foldable && fields.length >= 2 && leading.some(([key]) => REPORT_KEYS.test(key));
+  const summary = report
+    ? fields.filter(([key]) => REPORT_KEYS.test(key)).slice(0, 3).map(([key, value]) => `${key}: ${previewText(value)}`).join(' · ')
+    : previewText(lines.find((line) => line.trim()) ?? '');
+  return { foldable, report, summary };
+}
+
+/** `[Image: source: /path/to/file.png]`: how a CLI names a picture it saved instead of sending. */
+const IMAGE_SOURCE_LINE = /^[ \t]*\[Image:\s*source:\s*([^\]\n]+?)\s*\][ \t]*$/gm;
+
+/** The saved-picture paths a text names, and the text without those lines. */
+export function splitImageSources(text: string): { text: string; sources: string[] } {
+  const sources: string[] = [];
+  const rest = text.replace(IMAGE_SOURCE_LINE, (_, path: string) => { sources.push(path.trim()); return ''; });
+  return sources.length ? { text: rest.replace(/\n{3,}/g, '\n\n').trim(), sources } : { text, sources };
+}

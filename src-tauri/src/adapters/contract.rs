@@ -396,6 +396,39 @@ pub fn acp_needs_command_interpreter(path: &Path) -> bool {
         .is_some_and(|extension| extension.eq_ignore_ascii_case("cmd") || extension.eq_ignore_ascii_case("bat"))
 }
 
+/// The path a bridge receives as "the CLI to execute". A bridge spawns it
+/// without a shell, so on Windows an npm batch shim is replaced by the native
+/// image of the same installation; a shim that runs a script through an
+/// interpreter cannot be spawned that way and is reported instead of failing
+/// later with an opaque `spawn EINVAL`.
+fn bound_installation(installation: &Path, entry: &AcpEntry) -> Result<PathBuf, AcpIssue> {
+    if !cfg!(windows) {
+        return Ok(installation.to_path_buf());
+    }
+    let extension = installation
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    if extension.as_deref() == Some("exe") {
+        return Ok(installation.to_path_buf());
+    }
+    if let Some(native) = crate::process_environment::npm_shim_native_entry(installation) {
+        return Ok(native);
+    }
+    if matches!(extension.as_deref(), None | Some("cmd" | "bat" | "ps1")) {
+        return Err(AcpIssue {
+            code: "identity-unresolved",
+            reason: format!(
+                "{} 需要直接运行选中的 CLI，但当前安装入口 {} 是脚本而非可执行程序；请在工具页选择原生 .exe 安装，或将 CLI 更新到以原生程序发布的版本",
+                entry.command_line(),
+                crate::safe_fs::display(installation)
+            ),
+            help: entry.dependency.map(|item| item.help_url).unwrap_or(""),
+        });
+    }
+    Ok(installation.to_path_buf())
+}
+
 /// Resolve the program an ACP entry must start.
 ///
 /// The version line and the identity both come from the installation the user
@@ -2046,7 +2079,7 @@ pub trait CliAdapter: Sync {
                 ),
                 help: entry.dependency.map(|item| item.help_url).unwrap_or(""),
             })?;
-            let value = installation.to_string_lossy().to_string();
+            let value = bound_installation(installation, &entry)?.to_string_lossy().to_string();
             environment.extend(
                 entry
                     .environment

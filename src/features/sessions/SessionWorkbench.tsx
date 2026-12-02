@@ -1726,6 +1726,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const scope = valid ?? (host === 'local' ? inferWorkspaceScope(session, businessWorkspaces) : null) ?? (businessWorkspaces.length ? null : saved);
     return { targetId: host === 'local' ? null : host, workspaceId: scope?.workspaceId ?? null, repositoryId: scope?.repositoryId ?? null };
   }
+  /** The project binding a launch derived from a local session carries over (a new conversation
+   *  in its directory, a restart or copy, a native session continued in a new pane), so the new
+   *  session keeps the project its prompts, label and records belong to. */
+  function inheritedBinding(session: WorkbenchSession): { workspaceId: string; repositoryId: string } | Record<string, never> {
+    if (session.remoteSessionId || session.projectId?.startsWith('remote:')) return {};
+    const context = sessionPromptContext(session);
+    return context?.workspaceId && context.repositoryId ? { workspaceId: context.workspaceId, repositoryId: context.repositoryId } : {};
+  }
   const dialogPromptContext: PromptContext = {
     targetId: activeTargetId === 'local' ? null : activeTargetId,
     workspaceId: activeTargetId === 'local' ? businessSelection?.workspaceId ?? null : null,
@@ -3144,6 +3152,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // as v1 would hand it a different handshake.
     const preference = acpStore.get(session.id)?.snapshot.connection?.preference;
     const result = await native.launchCli({
+      ...inheritedBinding(session),
       toolId: session.toolId,
       projectId: session.projectId,
       sessionId: null,
@@ -3233,6 +3242,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         // The confirmed preview and this launch send the same request.
         ? terminalLoginRequest(session)
         : {
+          ...inheritedBinding(session),
           toolId: session.toolId,
           projectId: session.projectId,
           sessionId: null,
@@ -3283,6 +3293,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const taskLine = intent === 'preference' ? firstTaskLine(taskTitle(session)) : null;
       const resumeRemoteId = replaceEnded && remote && session.connectionState === 'remote_ended' ? session.remoteSessionId : null;
       const result = await native.launchCli({
+        ...inheritedBinding(session),
         toolId: session.toolId,
         projectId: session.projectId,
         sessionId: null,
@@ -4586,7 +4597,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               <span className={styles.restoreRowIcon} aria-hidden="true"><ToolIcon toolId={row.saved.toolId} size={18} /></span>
               <div className={styles.restoreRowCopy}>
                 <strong>{t('sessions.restorePending', { tool: tools.find(tool => tool.id === row.saved.toolId)?.name ?? row.saved.toolId })}</strong>
-                <p className={styles.restoreRowPath} title={row.saved.directory}>{displayPath(row.saved.directory)}</p>
+                <p className={styles.restoreRowPath} title={displayPath(row.saved.directory)}>{displayPath(row.saved.directory)}</p>
                 <p className={styles.restoreRowStage} data-state={failed ? 'failed' : 'pending'} role={failed ? 'alert' : 'status'}>
                   {failed ? row.detail : row.stage === 'starting' ? t('sessions.restoreStarting') : row.stage === 'discovering' ? t('sessions.restoreDiscovering') : t('sessions.restoreQueued')}
                 </p>
@@ -4967,7 +4978,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                           ? (status.uncommittedFiles! > 0 ? t('sessions.worktreeStatusUncommitted', { count: status.uncommittedFiles }) : t('sessions.worktreeStatusClean'))
                           : '';
                       const tone = sessionCount != null ? (sessionCount > 0 ? 'dirty' : 'clean') : !read ? 'loading' : ready ? (status.uncommittedFiles! > 0 ? 'dirty' : 'clean') : 'unknown';
-                      return <button key={tree.path} type="button" role="menuitemradio" aria-checked={tree.current} className={styles.worktreeItem} data-current={tree.current || undefined} data-status={!read ? 'loading' : status ? status.state : 'unknown'} data-environment={status?.environment ?? undefined} disabled={tree.current || !!busy} title={tree.current ? tree.path + ' · ' + t('sessions.worktreeCurrent') : t('sessions.worktreeOpenHint', { tool: toolName(current) }) + '\n' + tree.path} onClick={() => void openInWorktree(current, tree)}>
+                      return <button key={tree.path} type="button" role="menuitemradio" aria-checked={tree.current} className={styles.worktreeItem} data-current={tree.current || undefined} data-status={!read ? 'loading' : status ? status.state : 'unknown'} data-environment={status?.environment ?? undefined} disabled={tree.current || !!busy} title={tree.current ? displayPath(tree.path) + ' · ' + t('sessions.worktreeCurrent') : t('sessions.worktreeOpenHint', { tool: toolName(current) }) + '\n' + tree.path} onClick={() => void openInWorktree(current, tree)}>
                         <Icon name={tree.current ? 'check' : 'gitWorktree'} size={13} className={styles.worktreeGlyph} />
                         <span className={styles.worktreeName}>{tree.name}</span>
                         <span className={styles.worktreeChanges} data-tone={tone} title={tone === 'unknown' ? read?.error || status?.reason || undefined : sessionCount != null ? codeStatusHint(codeStatus, false) : tone === 'clean' ? changes : undefined}><span className={styles.worktreeChangesText}>{tone === 'loading' ? t('sessions.worktreeStatusLoading') : changes || t('sessions.worktreeStatusUnknown')}</span></span>
@@ -5400,7 +5411,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             </div>
             {acpDirectories.length > 0 && <div className={styles.baseCandidates} role="group" aria-label={t('sessions.acpAdditionalDirs')}>
               {acpDirectories.map((directory) => <button key={directory} type="button" className={styles.baseCandidate} aria-label={t('sessions.acpRemoveEntry', { name: directory })} title={t('sessions.acpRemoveEntry', { name: directory })} onClick={() => setAcpDirectories((current) => current.filter((item) => item !== directory))}>
-                <span>{directory}</span><Icon name="close" size={11} />
+                <span>{displayPath(directory)}</span><Icon name="close" size={11} />
               </button>)}
             </div>}
             <div className={styles.baseRow}>

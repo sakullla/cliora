@@ -44,6 +44,25 @@
   box-shadow: none; outline: none;
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
+/* Marks under the draft: the backdrop repeats the text with the same metrics, only its
+   recognized spans (a /command, @files, [图片 N]) get a tint; the text itself stays in the
+   input, so typing, caret and selection are the textarea's own. */
+.inputWrap { position: relative; min-width: 0; }
+.inputWrap > .input { position: relative; z-index: 1; }
+.inputBackdrop {
+  position: absolute; top: 0; left: 0; z-index: 0; overflow: hidden; pointer-events: none;
+  padding: var(--space-2_5) var(--space-3_5) var(--space-1);
+  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  color: transparent; font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.55);
+  white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
+}
+.draftMark {
+  color: transparent; border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--term-accent) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--term-accent) 28%, transparent);
+}
+.draftMark[data-kind='command'] { background: color-mix(in srgb, var(--term-accent) 20%, transparent); }
+.draftMark[data-kind='image'] { background: color-mix(in srgb, var(--term-accent-2, var(--term-accent)) 16%, transparent); }
 .input::placeholder { color: var(--term-text-3); }
 .input:disabled { color: var(--term-text-3); opacity: 1; }
 
@@ -338,6 +357,33 @@
   background: color-mix(in srgb, var(--term-accent) 10%, transparent);
   color: var(--term-accent); box-shadow: none;
 }
+/* An image is a thumbnail tile: its index sits on the picture, removing and quoting
+   it are small corner controls, so a row of screenshots takes one line. */
+.trayItem[data-attachment='image'] {
+  position: relative; gap: 0; padding: 0; border-color: transparent; background: transparent;
+}
+.trayItem[data-attachment='image'] .trayPreview,
+.trayItem[data-attachment='image'] .trayBroken { width: 48px; height: 48px; border-radius: var(--radius-sm); }
+.trayItem[data-attachment='image'] .trayPreviewButton { border-color: var(--term-line); }
+.trayItem[data-attachment='image'] .trayIndexBadge { top: auto; bottom: 3px; left: 3px; }
+.trayItem[data-attachment='image'] .trayRemove,
+.trayItem[data-attachment='image'] .trayInsertRef {
+  position: absolute; display: inline-grid; place-items: center;
+  width: 20px; height: 20px; padding: 0; gap: 0;
+  border: 1px solid var(--term-line); border-radius: var(--radius-pill);
+  background: var(--term-raise); color: var(--term-text-2);
+  box-shadow: 0 1px 3px color-mix(in srgb, var(--term-shadow) 40%, transparent);
+}
+.trayItem[data-attachment='image'] .trayRemove { top: -7px; right: -7px; }
+.trayItem[data-attachment='image'] .trayInsertRef { bottom: -7px; right: -7px; opacity: 0; transition: opacity var(--fast) var(--ease); }
+.trayItem[data-attachment='image']:hover .trayInsertRef,
+.trayItem[data-attachment='image']:focus-within .trayInsertRef { opacity: 1; }
+.trayItem[data-attachment='image'] .trayRemove:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-danger) 45%, var(--term-line)); background: var(--term-raise); color: var(--term-danger); }
+@media (hover: none) { .trayItem[data-attachment='image'] .trayInsertRef { opacity: 1; } }
+.tray:has(.trayItem[data-attachment='image']) { gap: var(--space-3); padding-top: var(--space-3); }
+/* A file is a compact chip: icon, name, remove. */
+.trayItem[data-attachment='file'] { padding: var(--space-0_5) var(--space-0_75) var(--space-0_5) var(--space-2); border-radius: var(--radius-pill); }
+
 /* A dropped image the host is still reading: a preview-sized placeholder. */
 .trayItem[data-attachment='reading'] { color: var(--term-text-3); }
 .trayReading { position: relative; flex: none; width: 38px; height: 38px; border-radius: var(--radius-xs); background: var(--term-hover); }

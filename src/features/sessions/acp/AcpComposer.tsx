@@ -1,4 +1,5 @@
-import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { displayPath } from '../../../lib/paths';
 import { createPortal } from 'react-dom';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
 import { useTranslation } from 'react-i18next';
@@ -23,7 +24,7 @@ import {
   type AcpTurnEnd, type QueuedPrompt,
 } from './acpQueue.ts';
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, baseName, composerPlaceholder, draftReferences, filesUnavailableKey,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, baseName, composerPlaceholder, draftReferences, draftTokens, filesUnavailableKey,
   submittedImageText, imageAttachmentLabel, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands, mentionOptions,
   mentionQuery, nextImageIndex, promptHistory, readBase64, removeImageReference, removeReference, slashQuery,
   type ComposerAttachment, type MentionOption,
@@ -41,6 +42,8 @@ function queueTurnEnds(timeline: AcpSessionSnapshot['timeline']): AcpTurnEnd[] {
 /** Below this pane width (one half of a split), or in a window this narrow, the
  *  selectors fold into the compact menu trigger. */
 const COMPACT_WIDTH = 560;
+/** Room the live speed figure needs beside the controls before it shows its number. */
+const RATE_ROOM = 76;
 const COMPACT_WINDOW = 760;
 
 export type AcpComposerHandle = {
@@ -192,6 +195,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const listId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const toolIconsRef = useRef<HTMLDivElement | null>(null);
+  const toolsRef = useRef<HTMLDivElement | null>(null);
   const rightMetaRef = useRef<HTMLDivElement | null>(null);
   const primaryRef = useRef<HTMLSpanElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
@@ -247,6 +251,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const imageSeqRef = useRef(0);
   const [compact, setCompact] = useState(false);
   const [composerWidth, setComposerWidth] = useState<number | null>(null);
+  const [rateFits, setRateFits] = useState(true);
   const [rowMetrics, setRowMetrics] = useState<{ tools: number; rightCore: number }>({ tools: 0, rightCore: 0 });
   const sessionId = snapshot.id;
   const queue = useAcpQueue(sessionId);
@@ -275,7 +280,35 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const height = Math.min(240, Math.max(40, node.scrollHeight + 2));
     node.style.height = `${height}px`;
     node.style.overflowY = node.scrollHeight + 2 > height ? 'auto' : 'hidden';
+    syncBackdrop();
   }, [draft]);
+
+  /** The marked spans under the draft: a recognized `/command`, `@` files, `[图片 N]`. */
+  const commandNames = useMemo(() => commands.map((item) => item.name), [commands]);
+  const imagePrefix = t('sessions.acpImagePrefix');
+  const tokens = useMemo(() => draftTokens(draft, commandNames, [imagePrefix]), [draft, commandNames, imagePrefix]);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  /** Keeps the backdrop on the same lines as the input: its width without the
+   *  scrollbar, its height and its scroll position. */
+  function syncBackdrop() {
+    const input = inputRef.current;
+    const backdrop = backdropRef.current;
+    if (!input || !backdrop) return;
+    backdrop.style.width = `${input.clientWidth}px`;
+    backdrop.style.height = `${input.clientHeight}px`;
+    backdrop.scrollTop = input.scrollTop;
+  }
+  const marked = tokens.length > 0;
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!marked || !input) return;
+    syncBackdrop();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(() => syncBackdrop());
+    observer.observe(input);
+    return () => observer.disconnect();
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [marked]);
 
   useLayoutEffect(() => {
     const node = rootRef.current;
@@ -284,11 +317,22 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (node.clientWidth > 0) {
         const width = Math.round(node.clientWidth);
         const tools = Math.round(toolIconsRef.current?.offsetWidth ?? 0);
-        const meta = Math.round(rightMetaRef.current?.offsetWidth ?? 0);
+        // The live speed figure comes and goes with every turn: it never counts against the
+        // settings, it takes whatever room the settings leave (see `rateFits`).
+        const rate = rightMetaRef.current?.querySelector<HTMLElement>('[data-acp-telemetry-rate]');
+        const rateWidth = rate && !rate.hasAttribute('data-compact') ? Math.round(rate.offsetWidth) : 0;
+        const meta = Math.max(0, Math.round(rightMetaRef.current?.offsetWidth ?? 0) - rateWidth);
         const primary = Math.round(primaryRef.current?.offsetWidth ?? 0);
         const rightCore = meta + primary + (meta > 0 && primary > 0 ? 6 : 0);
+        // The tools column stretches; what it uses is its children plus their gaps.
+        const children = Array.from(toolsRef.current?.children ?? []) as HTMLElement[];
+        const used = children.length
+          ? Math.round(children.reduce((sum, child) => sum + child.offsetWidth, 0) + (children.length - 1) * 8)
+          : tools;
+        const fits = width - used - rightCore - 40 >= RATE_ROOM;
         setComposerWidth((prev) => (prev === width ? prev : width));
         setRowMetrics((prev) => (prev.tools === tools && prev.rightCore === rightCore ? prev : { tools, rightCore }));
+        setRateFits((prev) => (prev === fits ? prev : fits));
         setCompact(width < COMPACT_WIDTH || window.innerWidth <= COMPACT_WINDOW);
       }
     };
@@ -296,6 +340,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const observer = new ResizeObserver(measure);
     observer.observe(node);
     if (toolIconsRef.current) observer.observe(toolIconsRef.current);
+    for (const child of Array.from(toolsRef.current?.children ?? [])) observer.observe(child);
     if (rightMetaRef.current) observer.observe(rightMetaRef.current);
     if (primaryRef.current) observer.observe(primaryRef.current);
     return () => observer.disconnect();
@@ -1130,7 +1175,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 {item.index != null && <span className={styles.trayIndexBadge} aria-hidden="true">#{item.index}</span>}
               </button>
             : <Icon name="file" size={12} />}
-          <span className={styles.trayName} title={item.type === 'file' ? item.path : [item.name, formatImageSize(item.size)].filter(Boolean).join(' · ')}>{item.name}</span>
+          {/* An image says its index on the thumbnail; its name and size are in the tooltip. */}
+          {item.type === 'file'
+            ? <span className={styles.trayName} title={displayPath(item.path)}>{item.name}</span>
+            : <span className={styles.srOnly}>{[item.name, formatImageSize(item.size)].filter(Boolean).join(' · ')}</span>}
           {item.type === 'image' && item.index != null && <button
             type="button"
             className={styles.trayInsertRef}
@@ -1140,8 +1188,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => insertImageRefs([item.index!])}
           >
-            <Icon name="quote" size={10} />
-            <span>{t('sessions.acpImageRefInsertShort')}</span>
+            <Icon name="quote" size={11} />
           </button>}
           <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => removeAttachment(item)}>
             <Icon name="close" size={10} />
@@ -1158,7 +1205,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       {looseReferences.length > 0 && <ul className={styles.references} aria-label={t('sessions.acpReferences')} data-acp-references="">
         {looseReferences.map((reference) => <li key={`${reference.start}:${reference.path}`} className={styles.referenceItem} data-reference={reference.path}>
           <Icon name="file" size={11} />
-          <span className={styles.referencePath} title={reference.path}>{reference.path}</span>
+          <span className={styles.referencePath} title={displayPath(reference.path)}>{displayPath(reference.path)}</span>
           <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpReferenceRemove', { path: reference.path })} title={t('sessions.acpReferenceRemove', { path: reference.path })}
             onClick={() => {
               const next = removeReference(draftRef.current, reference);
@@ -1172,6 +1219,21 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <Icon name="info" size={12} />
         <span>{t(filesUnavailableKey(fileTargetReason))} {t('sessions.acpFilesTargetHint')}</span>
       </p>}
+      <div className={styles.inputWrap} data-acp-input-wrap="">
+      {tokens.length > 0 && <div ref={backdropRef} className={styles.inputBackdrop} aria-hidden="true" data-acp-draft-marks="">
+        {(() => {
+          const parts: ReactNode[] = [];
+          let at = 0;
+          for (const token of tokens) {
+            if (token.start > at) parts.push(draft.slice(at, token.start));
+            parts.push(<mark key={token.start} className={styles.draftMark} data-kind={token.kind}>{draft.slice(token.start, token.end)}</mark>);
+            at = token.end;
+          }
+          // A trailing newline needs a character after it to take its line.
+          parts.push(`${draft.slice(at)}\u200b`);
+          return parts;
+        })()}
+      </div>}
       <textarea
         ref={inputRef}
         className={styles.input}
@@ -1191,6 +1253,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           if (blocked) setBlocked(null);
         }}
         onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
+        onScroll={syncBackdrop}
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; }}
         onBlur={() => {
@@ -1215,9 +1278,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         }}
         onKeyDown={onKeyDown}
       />
+      </div>
       <div className={styles.actions} data-acp-actions="">
         <div className={styles.actionsRow}>
-          <div className={styles.tools}>
+          <div ref={toolsRef} className={styles.tools}>
             <div ref={toolIconsRef} className={styles.toolIcons}>
               <PromptPicker
                 ref={promptPickerRef}
@@ -1301,7 +1365,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           </div>
           <div className={styles.actionsRight}>
             <div ref={rightMetaRef} className={styles.actionsMeta}>
-              <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} />
+              <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} inlineRate={rateFits} />
               <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
               {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
             </div>

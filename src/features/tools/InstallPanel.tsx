@@ -1,4 +1,5 @@
 import { BoundedCache } from '../../lib/boundedCache';
+import { displayPath } from '../../lib/paths';
 import type { ReactNode } from 'react';
 import { ExternalLink } from '../../components/ExternalLink';
 import { Badge, Button } from '../../components/ui';
@@ -159,7 +160,7 @@ export function InstallPanel({ toolName, heading, probe, customPath, busy, loadi
             <Badge className={styles.releaseChannel}>{sourceLabel(selected.source)} · {fileName(selected.path)}</Badge>
           </div>
           <strong className={styles.releaseVersion}>{currentVersion || t('tools.install.unknown')}</strong>
-          <small className={styles.releasePath} title={selected.path}>{selected.path}</small>
+          <small className={styles.releasePath} title={displayPath(selected.path)}>{displayPath(selected.path)}</small>
         </div>
         <div className={styles.releaseCard} data-state={behind ? 'behind' : current ? 'current' : undefined}>
           <div className={styles.releaseHead}>
@@ -176,7 +177,7 @@ export function InstallPanel({ toolName, heading, probe, customPath, busy, loadi
       {alternates.length > 0 && <div className={styles.installAlternates}>
         {alternates.map(item => <div className={styles.installRow} key={item.path}>
           <Badge>{sourceLabel(item.source)}</Badge>
-          <span title={item.path}>{item.version ?? t('tools.install.unknownVersion')} · {fileName(item.path)}</span>
+          <span title={displayPath(item.path)}>{item.version ?? t('tools.install.unknownVersion')} · {fileName(item.path)}</span>
           <Button size="sm" disabled={busy} title={t('tools.install.useTitle')} onClick={() => onUsePath(item.path)}>{t('tools.install.use')}</Button>
         </div>)}
       </div>}

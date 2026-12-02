@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { CodeEditor } from '../../components/CodeEditor';
 import { FilterSelect } from '../../components/FilterSelect';
 import { native } from '../../lib/native';
-import { shortPath } from '../../lib/paths';
+import { shortPath, displayPath } from '../../lib/paths';
 import type { Project } from '../../types/launch';
 import type { AdapterDescriptor, Scope } from '../../types/native';
 import type { McpDefinition, McpDraft, McpDraftTargetRequest, McpPlacement, McpTargetRequest, McpTargetResult } from '../../types/resources';
@@ -325,7 +325,7 @@ export const McpDistribution = forwardRef<McpDistributeHandle, {
           <ToolIcon toolId={item.toolId} size={18} />
           <strong>{toolName(item.toolId)}</strong>
           <Badge tone={item.status === 'conflict' ? 'warning' : item.status === 'ready' ? 'neutral' : 'danger'}>{item.status === 'conflict' ? t('library.distribute.statusConflict') : item.status === 'ready' ? t(item.operation === 'remove' ? 'library.distribute.statusReadyRemove' : 'library.distribute.statusReady') : t('library.distribute.statusBlocked')}</Badge>
-          {item.path && <code title={item.path}>{item.path}</code>}
+          {item.path && <code title={displayPath(item.path)}>{displayPath(item.path)}</code>}
         </div>
         {item.detail && <p>{item.detail}</p>}
         {(item.existing !== null || item.proposed !== null) && <div className={styles.diff}><CodeEditor compact label={t('tools.mcp.conflictCurrent')} format="json" readOnly value={item.existing === null ? 'null' : JSON.stringify(item.existing, null, 2)} /><CodeEditor compact label={t('library.distribute.writtenMcp')} format="json" readOnly value={item.proposed === null ? 'null' : JSON.stringify(item.proposed, null, 2)} /></div>}

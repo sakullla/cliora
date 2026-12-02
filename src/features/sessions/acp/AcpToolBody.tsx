@@ -5,10 +5,10 @@ import type { AcpSessionSnapshot, AcpToolCall, AcpToolContent } from '../../../t
 import { acpIsLive, acpTerminal } from '../acpSession';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff } from './AcpDiff';
-import { AcpToolImages } from './AcpImagePreview';
+import { AcpImageFileCard, AcpToolImages } from './AcpImagePreview';
 import { AcpTerminalOutput } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
-import { displayPath, insideDirectory, locationTarget, stripOuterCodeFence, visibleControls } from './acpView';
+import { displayPath, insideDirectory, locationTarget, splitImageSources, stripOuterCodeFence, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 /** Text longer than this starts folded to a few lines, with "show all". */
@@ -149,7 +149,7 @@ export function AcpToolBody({
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops an agent-owned terminal the agent published `cancel` for. */
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  onOpenPath?: (target: string) => Promise<void>;
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   /** Find or locate opened the call: long text and diffs open to the match too. */
   forceOpen?: boolean;
   searchQuery?: string;
@@ -164,10 +164,30 @@ export function AcpToolBody({
   for (const content of call.content) if (content.type === 'diff') totalDiffs += 1;
   let diffOrdinal = 0;
 
+  // Pictures a CLI saved and named by path stand in for the frames it did not send.
+  const imageSources = call.content.flatMap((content) => content.type === 'text' ? splitImageSources(content.text).sources : []);
+  const imageEntries = call.content.filter((entry): entry is Extract<AcpToolContent, { type: 'image' }> => entry.type === 'image');
+  const media = snapshot.media ?? [];
+  const sourcedImages = imageSources.length > 0 && imageEntries.every((entry) => !entry.mediaId || !media.some((record) => record.id === entry.mediaId && !record.reason));
+  let sourcesShown = false;
+  const sourceCards = () => {
+    if (sourcesShown) return null;
+    sourcesShown = true;
+    return <div key="image-sources" className={styles.toolMedia} data-content="image-source">
+      {[...new Set(imageSources)].map((path) => <AcpImageFileCard key={path} path={path} onOpenPath={onOpenPath} />)}
+    </div>;
+  };
+
   function contentView(content: AcpToolContent, index: number) {
     switch (content.type) {
-      case 'text':
-        return <FoldedText key={index} text={content.text} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />;
+      case 'text': {
+        const split = splitImageSources(content.text);
+        if (!split.sources.length) return <FoldedText key={index} text={content.text} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />;
+        return <div key={index} className={styles.toolTextGroup}>
+          {split.text && <FoldedText text={split.text} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />}
+          {firstImage < 0 && sourceCards()}
+        </div>;
+      }
       case 'diff': {
         // The kind of change says what the two sides mean: a deletion has no new
         // text, an added empty file is not a deletion, a rename names both paths,
@@ -211,9 +231,12 @@ export function AcpToolBody({
         // step never draws an empty frame or a mere type label. Every picture of the
         // call sits in one grid, placed where the first of them was, so several images
         // read as one result instead of one list per image.
-        return index === firstImage ? <div key={`images-${index}`} className={styles.toolMedia} data-content="image" data-media-id={content.mediaId ?? undefined}>
-          <AcpToolImages images={call.content.filter((entry): entry is Extract<AcpToolContent, { type: 'image' }> => entry.type === 'image')} media={snapshot.media ?? []} />
-        </div> : null;
+        if (index !== firstImage) return null;
+        // The frames carry no bytes but the text named the saved files: the files are the pictures.
+        if (sourcedImages) return sourceCards();
+        return <div key={`images-${index}`} className={styles.toolMedia} data-content="image" data-media-id={content.mediaId ?? undefined}>
+          <AcpToolImages images={imageEntries} media={media} />
+        </div>;
       case 'audio':
         // Audio is only ever played when the view can, and never from a restored
         // transcript on its own: the record is named, its bytes stay in the host.

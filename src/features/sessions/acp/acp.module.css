@@ -269,7 +269,7 @@ details[open] > summary > .disclosure,
 /* One rendered segment: the agent's name (when it opens a round) above its content,
    spaced like the column itself. A new user message separates rounds with generous air. */
 .segmentRow { display: flex; flex-direction: column; gap: var(--space-2_5); min-width: 0; }
-.segmentRow:not(:first-child):has(> .message[data-role='user']) {
+.segmentRow:not(:first-child):has(> .message[data-role='user'], > .structuredMessage[data-role='user']) {
   padding-top: var(--space-5);
   border-top: 1px solid color-mix(in srgb, var(--term-line) 55%, transparent);
 }
@@ -480,6 +480,20 @@ details[open] > summary > .disclosure,
   border: 1px dashed var(--term-frame); border-radius: var(--radius); background: var(--term-bg); color: var(--term-text-3); font-size: var(--fs-micro);
 }
 .imageGlyph { flex: none; }
+.toolTextGroup { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+.imageFileCard {
+  display: flex; align-items: center; gap: var(--space-2); max-width: min(100%, 460px); min-width: 0;
+  padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-1_5);
+  border: 1px solid var(--term-line); border-radius: var(--radius);
+  background: var(--term-bg); font-size: var(--fs-micro);
+}
+.imageFileIcon {
+  display: inline-grid; flex: none; place-items: center; width: 32px; height: 32px;
+  border-radius: var(--radius-sm); background: color-mix(in srgb, var(--term-accent) 10%, var(--term-well)); color: var(--term-accent);
+}
+.imageFileCopy { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
+.imageFileName { overflow: hidden; color: var(--term-fg); font-family: var(--font-mono); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
+.imageFileHint { overflow: hidden; color: var(--term-text-3); text-overflow: ellipsis; white-space: nowrap; }
 .imagePlaceholderName { max-width: 100%; overflow: hidden; color: var(--term-text-2); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
 /* Why the picture is not shown says itself, in the cell, not only in a tooltip. */
 .imagePlaceholderReason { max-width: 100%; text-align: center; line-height: 1.35; overflow-wrap: anywhere; }
@@ -528,6 +542,18 @@ details[open] > summary > .disclosure,
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--term-well) 36%, var(--term-bg));
 }
+/* A command or skill the user sent is still the user's turn: it sits on the right like any
+   user message, with the bubble's tint, and opens to the full prompt in place. */
+.structuredMessage[data-role='user'] {
+  align-self: flex-end; max-width: min(82%, 68ch);
+  border-color: color-mix(in srgb, var(--term-accent) 22%, var(--term-line));
+  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
+  background: color-mix(in srgb, var(--term-accent) 7.5%, var(--term-raise));
+}
+.structuredMessage[data-role='user'][data-open] { width: min(82%, 68ch); }
+.structuredMessage[data-role='user'] .structuredMessageBar { padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-2_5); }
+.structuredMessage[data-role='user'] .structuredToken { background: color-mix(in srgb, var(--term-accent) 10%, var(--term-bg)); }
+.structuredMessage[data-role='user'] .structuredSummary { color: var(--term-text-2); }
 .structuredMessage[data-message-category='session'] {
   border-color: color-mix(in srgb, var(--term-accent-2) 26%, var(--term-line));
 }
@@ -634,6 +660,23 @@ details[open] > summary > .disclosure,
 }
 .codeToggle:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); }
 .codeToggle[aria-pressed='true'] { border-color: color-mix(in srgb, var(--term-accent) 45%, var(--term-line)); background: color-mix(in srgb, var(--term-accent) 13%, transparent); color: var(--term-accent); }
+.codeFold {
+  display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; min-height: 34px;
+  margin: 0 0 0 calc(-1 * var(--space-1_5)); padding: 0 var(--space-1_5);
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: inherit; font: inherit; text-align: left;
+  justify-content: flex-start; box-shadow: none; cursor: pointer;
+}
+.codeFold:hover:not(:disabled), .codeFold:active:not(:disabled) { background: transparent; box-shadow: none; transform: none; }
+.codeFold:hover .codeLanguage { color: var(--term-accent); }
+.codeFold:focus-visible { outline: 2px solid var(--term-accent); outline-offset: -2px; }
+.codeFoldChevron { flex: none; color: var(--term-text-3); transition: transform var(--fast) var(--ease); }
+.codeFold[aria-expanded='true'] .codeFoldChevron { transform: rotate(90deg); }
+.codeSummary {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-text-2);
+  font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap;
+}
+.codeBlock[data-folded] .codeHead { border-bottom-color: transparent; }
+.codeBlock[data-report] { border-left: 2px solid color-mix(in srgb, var(--term-accent) 55%, var(--term-line)); }
 .codeBody { max-height: max(440px, 42vh); margin: 0; padding: var(--space-3_5) var(--space-4); overflow: auto; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: var(--acp-line-height, 1.55); white-space: pre; tab-size: 2; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .codeBody[data-wrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .codeBody code { font: inherit; color: inherit; background: none; box-shadow: none; padding: 0; }
@@ -1595,7 +1638,7 @@ details[open] > summary > .disclosure,
 
 @media (prefers-reduced-motion: reduce) {
   .cursor, .thoughtPulse, .planCurrentDot, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner > svg, [data-located], .runStatusPulse, .subagentPulse { animation: none; }
-  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFilesMoreToggle, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .subagentToggle, .structuredMessageToggle { transition: none; }
+  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFilesMoreToggle, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .subagentToggle, .structuredMessageToggle, .codeFoldChevron { transition: none; }
 }
 /* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
 .thoughtBody strong, .stepThought strong { color: var(--term-fg); font-weight: var(--fw-semibold); }

@@ -99,6 +99,18 @@ pub(crate) fn find_git() -> Option<PathBuf> {
         .find_map(|directory| names.iter().map(|name| directory.join(name)).find(|path| path.is_file()))
 }
 
+/// The directory handed to `git -C`. Git for Windows cannot open the verbatim
+/// form (`\\?\E:\…`) that canonicalization yields, and would report the
+/// directory as not being a repository; the ordinary drive/UNC form names the
+/// same directory.
+pub(crate) fn git_directory(cwd: &Path) -> PathBuf {
+    #[cfg(windows)]
+    if let Ok(plain) = crate::launch::terminal_path(cwd) {
+        return PathBuf::from(plain);
+    }
+    cwd.to_path_buf()
+}
+
 /// Git command for reads: the inherited PATH, and no console window on Windows.
 fn git_command(git: PathBuf) -> Command {
     #[cfg(windows)]
@@ -130,7 +142,7 @@ pub(crate) fn hash_paths(cwd: &Path, paths: &[String]) -> Result<Vec<String>, &'
     let git = find_git().ok_or("git_missing")?;
     let mut child = git_command(git)
         .arg("-C")
-        .arg(cwd)
+        .arg(git_directory(cwd))
         .args(["hash-object", "--stdin-paths"])
         .env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
@@ -175,7 +187,7 @@ fn stream_git(
     let git = find_git().ok_or("git_missing")?;
     let mut child = git_command(git)
         .arg("-C")
-        .arg(cwd)
+        .arg(git_directory(cwd))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         // A read takes no lock and lets no global configuration change the result.

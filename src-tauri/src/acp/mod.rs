@@ -1780,6 +1780,9 @@ impl Session {
             "user_message_chunk" => self.append_chunk("user", &update, child),
             "session_message_chunk" => self.append_chunk("session", &update, child),
             "session_message" => self.session_message(&update, child),
+            // Whole-message forms: the content replaces what the message held.
+            "agent_message" => self.whole_message("agent", &update, child),
+            "agent_thought" => self.whole_message("thought", &update, child),
             "tool_call" | "tool_call_update" => self.upsert_tool(&update, child),
             "tool_call_content_chunk" => self.append_tool_content(&update, child),
             // The v2 foreground: the only signal that settles a v2 turn.
@@ -2059,6 +2062,38 @@ impl Session {
             });
         }
         if let Some(entry) = refreshed_subagent {
+            self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+        }
+        self.trim_timeline();
+    }
+
+    /// An agent message or thought delivered whole rather than as chunks. With
+    /// a message id and a content array (or `null`) the content replaces what
+    /// that message held, so repeated deliveries never duplicate the text. A
+    /// single content block, or no id, is read as one chunk.
+    fn whole_message(&self, role: &'static str, update: &Value, subagent: Option<&str>) {
+        let message_id = update.get("messageId").and_then(Value::as_str).filter(|id| !id.is_empty());
+        let content = update.get("content");
+        let (Some(message_id), Some(content @ (Value::Array(_) | Value::Null))) = (message_id, content) else {
+            self.append_chunk(role, update, subagent);
+            return;
+        };
+        let text = content
+            .as_array()
+            .map(|blocks| blocks.iter().filter_map(timeline::block_text).collect::<Vec<_>>().join("\n"));
+        let turn_id = self.current_turn_id();
+        let (item, refreshed) = {
+            let mut timeline = guard(&self.timeline);
+            let item = timeline.set_message(role, message_id, subagent, &turn_id, text.as_deref(), None, None);
+            let refreshed = if role == "agent" {
+                subagent.and_then(|child| timeline.refresh_subagent_summary(child))
+            } else {
+                None
+            };
+            (item, refreshed)
+        };
+        self.emit_update(AcpUpdate::Item { item });
+        if let Some(entry) = refreshed {
             self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
         }
         self.trim_timeline();
@@ -5445,6 +5480,46 @@ mod refinement_tests {
             .collect();
         assert!(subagent_updates.contains(&"扫描测试日志".to_owned()), "增量推送子工具摘要：{subagent_updates:?}");
         assert!(subagent_updates.contains(&"已定位失败原因".to_owned()), "增量推送子回复摘要：{subagent_updates:?}");
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn whole_agent_message_and_thought_replace_instead_of_reporting_unhandled() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            let prompt = agent.next_line();
+            reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "agent_thought",
+                "messageId": "th-1",
+                "content": [{ "type": "text", "text": "先想想" }],
+            }));
+            for text in ["半句", "完整回答"] {
+                update(&agent, "v2-1", json!({
+                    "sessionUpdate": "agent_message",
+                    "messageId": "am-1",
+                    "content": [{ "type": "text", "text": text }],
+                }));
+            }
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "开始", &[], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let current = snapshot_of(&snapshot.id);
+        let all = messages(&current);
+        let thought = all.iter().find(|m| m.id == "th-1").unwrap();
+        assert_eq!(thought.role, "thought");
+        assert_eq!(thought.text, "先想想");
+        let answer = all.iter().find(|m| m.id == "am-1").unwrap();
+        assert_eq!(answer.role, "agent");
+        assert_eq!(answer.text, "完整回答");
+        assert!(!current.diagnostics.iter().any(|line| line.contains("未处理的会话更新")));
         close(&snapshot.id).unwrap();
         worker.join().unwrap();
     }

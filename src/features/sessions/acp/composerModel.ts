@@ -968,3 +968,36 @@ export function submittedImageText(draft: string, attachments: readonly Composer
     return order == null ? token : token.replace(index, String(order));
   });
 }
+
+export type DraftTokenKind = 'command' | 'file' | 'image';
+export type DraftToken = { kind: DraftTokenKind; start: number; end: number };
+
+/**
+ * The spans the composer marks inside the draft: a leading `/command` the agent
+ * offers, each `@path` reference and each `[图片 N]` image reference. Spans never
+ * overlap and come in text order, so a backdrop can lay them under the same text.
+ */
+export function draftTokens(
+  draft: string,
+  commandNames: readonly string[],
+  imagePrefixes?: readonly string[],
+): DraftToken[] {
+  const tokens: DraftToken[] = [];
+  const command = /^\s*(\/[^\s/]+)(?=\s|$)/.exec(draft);
+  if (command && commandNames.length) {
+    const name = command[1].slice(1);
+    if (commandNames.some((item) => item === name || item.replace(/^\//, '') === name)) {
+      const start = command[0].length - command[1].length;
+      tokens.push({ kind: 'command', start, end: command[0].length });
+    }
+  }
+  for (const reference of draftReferences(draft)) tokens.push({ kind: 'file', start: reference.start, end: reference.end });
+  for (const reference of findImageReferences(draft, imagePrefixes)) tokens.push({ kind: 'image', start: reference.start, end: reference.end });
+  tokens.sort((a, b) => a.start - b.start);
+  const ordered: DraftToken[] = [];
+  for (const token of tokens) {
+    const last = ordered[ordered.length - 1];
+    if (!last || token.start >= last.end) ordered.push(token);
+  }
+  return ordered;
+}

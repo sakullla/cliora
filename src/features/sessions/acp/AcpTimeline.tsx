@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
 import { writeClipboard } from '../../../lib/clipboard';
+import { displayPath } from '../../../lib/paths';
 import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
@@ -1034,6 +1035,15 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const innerNode = innerRef.current;
     if (!logNode || !innerNode || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
+      // Runs after layout, before the scroll event the browser queues for it. Content that
+      // shrank clamps the position to the very bottom; output that grows before that event
+      // arrives would otherwise make the clamp read as the reader scrolling up. A position
+      // exactly at the bottom while following is the layout's: it becomes the baseline.
+      if (followRef.current && !pinningRef.current && !scrollbarDragRef.current
+        && logNode.clientHeight > 0 && logNode.scrollHeight - logNode.scrollTop - logNode.clientHeight <= 1) {
+        lastTopRef.current = logNode.scrollTop;
+        lastHeightRef.current = logNode.scrollHeight;
+      }
       if (followRef.current && !pinningRef.current && logNode.clientHeight > 0) {
         scheduleFollowBottom();
       }
@@ -1177,13 +1187,14 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
 
   function renderDirectoryChip() {
     if (!snapshot.directory) return null;
+    const directory = displayPath(snapshot.directory);
     return <button
       type="button"
       className={styles.emptyDir}
       data-copied={dirCopied || undefined}
-      title={dirCopied ? t('sessions.acpCopied') : t('sessions.acpCopyDirHint', { path: snapshot.directory })}
+      title={dirCopied ? t('sessions.acpCopied') : t('sessions.acpCopyDirHint', { path: directory })}
       onClick={() => {
-        void writeClipboard(snapshot.directory).then((ok) => {
+        void writeClipboard(directory).then((ok) => {
           if (!ok) return;
           setDirCopied(true);
           window.clearTimeout(dirCopyTimerRef.current);
@@ -1192,7 +1203,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       }}
     >
       <Icon name="folder" size={12} />
-      <span>{snapshot.directory}</span>
+      <span>{directory}</span>
       <Icon name={dirCopied ? 'check' : 'copy'} size={11} className={styles.emptyDirCopy} />
     </button>;
   }
@@ -1302,7 +1313,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         touchStartYRef.current = null;
       }}
       onKeyDown={(event) => {
-        if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home') {
+        if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home' || (event.key === ' ' && event.shiftKey)) {
           stopPin();
           upIntentRef.current = performance.now();
         }

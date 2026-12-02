@@ -364,7 +364,15 @@ export const AcpMessage = memo(function AcpMessage({
           </span>
           {classification.token && <code className={styles.structuredToken}>{classification.token}</code>}
         </div>}
-        <p className={styles.plainText}>{message.text ? renderRuns(message.text, searchQuery, searchCase) : ' '}{truncated}</p>
+        {(() => {
+          // The badge above names the command: the body says only what follows it.
+          const token = hasInlineBadge ? classification.token : null;
+          const lead = message.text.trimStart();
+          const findsToken = !!token && !!searchQuery.trim() && (searchCase ? token.includes(searchQuery.trim()) : token.toLowerCase().includes(searchQuery.trim().toLowerCase()));
+          const body = token && !findsToken && lead.startsWith(token) ? lead.slice(token.length).replace(/^[ \t]*\r?\n?/, '').replace(/^[ \t]+/, '') : message.text;
+          if (token && !body && !truncated) return null;
+          return <p className={styles.plainText}>{body ? renderRuns(body, searchQuery, searchCase) : ' '}{truncated}</p>;
+        })()}
         <AcpUserImages messageId={message.id} count={imageCount} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
         {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
           {files.map((attachment, index) => <li key={index} className={styles.attachment} data-type={attachment.type}>

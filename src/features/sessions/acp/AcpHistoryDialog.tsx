@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { displayPath } from '../../../lib/paths';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../../components/GuideDialog';
 import { Icon } from '../../../components/Icon';
@@ -235,7 +236,7 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
                 <span className={styles.historyMeta}>
                   {item.current && <span className={styles.historyBadge}>{t('sessions.acpHistoryCurrent')}</span>}
                   {updated && <span>{t('sessions.acpHistoryUpdated', { time: updated })}</span>}
-                  {item.cwd && <span className={styles.historyPath} title={item.cwd}>{item.cwd}</span>}
+                  {item.cwd && <span className={styles.historyPath} title={displayPath(item.cwd)}>{displayPath(item.cwd)}</span>}
                 </span>
                 {asking && <span className={styles.historyAsk} role="status">{t('sessions.acpHistoryDeleteAsk', { title })}</span>}
               </div>

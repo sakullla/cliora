@@ -42,7 +42,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops this one call; present only where the object published `cancel`. */
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  onOpenPath?: (target: string) => Promise<void>;
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   /** Automatically opens a folded card when targeted by find or locate. */
   forceOpen?: boolean;
   locateNonce?: number;

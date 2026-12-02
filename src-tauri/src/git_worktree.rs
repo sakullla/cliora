@@ -951,7 +951,7 @@ fn git_output(git: &Path, cwd: &Path, args: &[&str]) -> Result<GitOutput, String
     command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     let output = command
         .arg("-C")
-        .arg(cwd)
+        .arg(crate::git_status::git_directory(cwd))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(Stdio::null())

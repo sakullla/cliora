@@ -684,12 +684,12 @@ export const native = {
       const targetId = projects.find(item => `remote:${item.id}` === request.projectId)?.targetId ?? '';
       result = await remoteCommand<LaunchResult>('launch_cli', { request, targetId }, 'write', options);
     } else {
-      // The secret prelude is a terminal instruction block. A conversation sends plain
-      // text to the ACP host, which does not resolve {{cliora-secret:…}} references, so
-      // preparing one there would describe a mechanism the host never runs. Callers that
-      // submit a first prompt resolve the interaction explicitly ('acp' or 'terminal');
-      // an absent value keeps the historical terminal preparation.
-      if (request.initialPrompt && !request.remoteIntent && request.interaction !== 'acp' && !request.resumeNativeId) {
+      // A local first prompt holding {{cliora-secret:…}} references gets the same local
+      // access instructions every later message gets (promptConversation, the terminal
+      // composer): a conversation's agent reaches the broker through its own local
+      // session just like a terminal one. The host still forwards the text verbatim and
+      // resolves nothing; remote launches and resumed sessions send it unchanged.
+      if (request.initialPrompt && !request.remoteIntent && !request.resumeNativeId) {
         request = { ...request, initialPrompt: await localSessionPrompt(request.initialPrompt, request.toolId) };
       }
       result = request.workspaceId && request.repositoryId

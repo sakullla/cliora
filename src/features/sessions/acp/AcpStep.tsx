@@ -146,7 +146,7 @@ export const AcpStep = memo(function AcpStep({
   streaming?: boolean;
   onKillTerminal: (terminalId: string) => Promise<void>;
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  onOpenPath?: (target: string) => Promise<void>;
+  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   forceOpen?: boolean;
   /** Monotonic counter so repeated locate clicks on the same step re-open it. */
   locateNonce?: number;

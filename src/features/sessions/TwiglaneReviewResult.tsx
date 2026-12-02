@@ -1,4 +1,5 @@
 import type { TFunction } from 'i18next';
+import { displayPath } from '../../lib/paths';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../components/GuideDialog';
@@ -95,7 +96,7 @@ export function TwiglaneReviewResult({ sessionId, reviewId, host, onClose }: {
     </p>
     <dl className={styles.savedReviewDetails}>
       <dt>{t('sessions.savedReviewHost')}</dt><dd>{host}</dd>
-      {review && <><dt>{t('sessions.savedReviewWorktree')}</dt><dd><code>{review.worktreePath}</code></dd></>}
+      {review && <><dt>{t('sessions.savedReviewWorktree')}</dt><dd><code>{displayPath(review.worktreePath)}</code></dd></>}
       <dt>{t('sessions.savedReviewSession')}</dt><dd><code>{sessionId}</code></dd>
       {result?.tone === 'confirmed' && <><dt>HEAD</dt><dd><code>{review?.headOid}</code></dd></>}
     </dl>

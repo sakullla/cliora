@@ -78,7 +78,7 @@ export function WorkbenchEmpty({ tools, projects, remoteProjects = [], remoteTar
         <div className={styles.recentsGrid}>{recent.map((project) => {
           const toolId = project.preferredTool && tools.some((item) => item.id === project.preferredTool) ? project.preferredTool : tools[0]?.id;
           const toolName = tools.find((item) => item.id === toolId)?.name;
-          return <button key={project.key} type="button" className={styles.recentCard} title={project.path || undefined} onClick={() => onNewSession({ ...project.prefill, toolId: project.preferredTool ?? undefined })}>
+          return <button key={project.key} type="button" className={styles.recentCard} title={project.path ? displayPath(project.path) : undefined} onClick={() => onNewSession({ ...project.prefill, toolId: project.preferredTool ?? undefined })}>
             <span className={styles.recentIcon}><Icon name="folder" size={16} /></span>
             <span className={styles.recentCopy}><strong>{project.name}</strong><small>{project.path || t('sessions.placeUnknown')}</small></span>
             {toolId && <span className={styles.recentTool} title={toolName}><ToolIcon toolId={toolId} size={16} /></span>}
