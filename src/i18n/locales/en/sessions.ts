@@ -756,7 +756,7 @@ export default {
   acpToolInputProgress: 'Receiving input · {{count}} characters',
   acpStepCommand: 'Full command',
   acpStepCommandCopy: 'Copy command',
-  acpProcessJumpStep: 'Jump to this step',
+  acpProcessJumpStep: 'Expand the latest step of this kind',
   acpProcessJumpFile: 'Open the changed file: {{path}}',
   acpStepTook: 'took {{time}}',
   acpShowAll: 'Show all',
@@ -1202,5 +1202,4 @@ export default {
   acpImageEmpty: 'Image {{name}} is empty and was not attached.',
   acpImageCorrupt: 'Image {{name}} could not be decoded and was not attached.',
   acpImageBroken: 'Preview failed',
-  acpImageMapHeader: 'Attached images: ',
 };

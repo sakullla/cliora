@@ -107,7 +107,7 @@ test('Enter waits for the input method, Shift+Enter adds a line, a running turn 
   await panel.getByRole('button', { name: '发送', exact: true }).click();
   await expect.poll(async () => (await testState(page)).prompts.at(-1)).toEqual([
     'a1',
-    '下一步：跑单测 [图片 1]\n\n附图对应：#1 [图片 1] (图片 1 · shot.png)',
+    '下一步：跑单测 [图片 1]',
   ]);
   const sent = (await testState(page)).attachments.at(-1);
   expect(sent).toEqual(['a1', [{ type: 'image', mimeType: 'image/png', dataBase64: PNG }]]);
@@ -157,7 +157,7 @@ test('a prompt that waits for an approval stays stoppable, and a stop keeps the 
   await expect(panel.getByRole('img', { name: '图片 图片 1 · shot.png' })).toBeVisible();
   await panel.getByRole('button', { name: '发送', exact: true }).click();
   await expect.poll(async () => (await testState(page)).prompts).toEqual([
-    ['a1', '读一下 D:/outside/notes.md [图片 1]\n\n附图对应：#1 [图片 1] (图片 1 · shot.png)'],
+    ['a1', '读一下 D:/outside/notes.md [图片 1]'],
   ]);
 });
 
@@ -353,8 +353,8 @@ test('images follow the agent: refused with a reason for a text-only agent, prev
 
   // The agent declares images: previews appear, one can be removed, the rest are sent.
   await page.evaluate((agent) => (window as any).__acpSessionState('a1', { agent, seq: 3 }), imageAgent);
-  // The declaration applies at the next frame: wait for the image tool it brings.
-  await expect(panel.locator('[data-acp-attach-image]')).toBeVisible();
+  // The existing file picker gains image support when the declaration is applied.
+  await expect(panel.getByRole('button', { name: '附加文件或图片', exact: true })).toBeVisible();
   await pasteImages(input, ['a.png']);
   await dropImage(input, 'b.png');
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(2);
@@ -819,7 +819,7 @@ test('a desktop drop of an image path is read by the host, previewed, removable 
   // Sent as an image block next to the file.
   await panel.getByRole('button', { name: '发送', exact: true }).click();
   await expect.poll(async () => (await testState(page)).prompts).toEqual([
-    ['a1', '对照这张截图 [图片 1]\n\n附图对应：#1 [图片 1] (图片 1 · shot.png)'],
+    ['a1', '对照这张截图 [图片 1]'],
   ]);
   expect((await testState(page)).attachments).toEqual([['a1', [{ type: 'file', path: 'C:/work/notes.md' }, { type: 'image', mimeType: 'image/png', dataBase64: PNG }]]]);
   await expect(panel.locator('[data-attachment]')).toHaveCount(0);
@@ -1586,7 +1586,7 @@ test('sent pictures show as thumbnails that open full size; without data a named
     URL.revokeObjectURL = (url: string) => { revoked.push(url); revoke(url); };
   });
   const replayed = [
-    userTurn('turn-1', '上次的截图', { attachments: [{ type: 'image', name: 'image/png', delivery: null }, { type: 'file', name: 'src/a.ts', delivery: 'link' }] }),
+    userTurn('turn-1', '上次的截图 [图片 1]\n\n附图对应：#1 [图片 1] (图片 1 · screenshot.png)', { attachments: [{ type: 'image', name: 'image/png', delivery: null }, { type: 'file', name: 'src/a.ts', delivery: 'link' }] }),
     turnEnd('turn-1', 'end_turn'),
   ];
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', agent: imageAgent, timeline: replayed as any })] });
@@ -1598,6 +1598,8 @@ test('sent pictures show as thumbnails that open full size; without data a named
   const replayedBubble = panel.locator('[data-item-id="turn-1-user"]');
   await expect(replayedBubble.locator('[data-acp-image-placeholder]')).toHaveCount(1);
   await expect(replayedBubble.locator('[data-acp-image-placeholder]')).toContainText('图片');
+  await expect(replayedBubble).toContainText('上次的截图 [图片 1]');
+  await expect(replayedBubble).not.toContainText('附图对应');
   await expect(replayedBubble).toContainText('src/a.ts');
   await expect(replayedBubble).not.toContainText('image/png');
 
@@ -1613,7 +1615,7 @@ test('sent pictures show as thumbnails that open full size; without data a named
   await input.fill('看这两张图');
   await input.press('Enter');
   await expect.poll(async () => (await testState(page)).prompts).toEqual([
-    ['a1', '看这两张图\n\n附图对应：#1 [图片 1] · #2 [图片 2] (图片 2 · photo.jpg)'],
+    ['a1', '看这两张图'],
   ]);
   // The host publishes the message with image labels (media types only) and runs the turn.
   const timeline = [...replayed, userTurn('turn-2', '看这两张图', { attachments: [{ type: 'image', name: 'image/png', delivery: null }, { type: 'image', name: 'image/jpeg', delivery: null }] })];

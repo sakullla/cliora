@@ -13,7 +13,7 @@ import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { AcpToolContext, imageFileName } from './acpImageCache';
 import { useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { classifyAcpMessage, inlineRuns, previewText, visibleControls } from './acpView';
+import { classifyAcpMessage, inlineRuns, previewText, visibleControls, visibleMessageText } from './acpView';
 import styles from './acp.module.css';
 
 // Memoized: a reply re-renders its Markdown only when its text, the find query or the
@@ -101,7 +101,7 @@ function resolveAcpMarkdownPath(target: string, source: 'link' | 'code' = 'link'
  *   the user bubble.
  */
 export const AcpMessage = memo(function AcpMessage({
-  message,
+  message: storedMessage,
   toolName,
   head = true,
   streaming,
@@ -145,6 +145,10 @@ export const AcpMessage = memo(function AcpMessage({
   media?: readonly AcpMediaRecord[];
 }) {
   const { t } = useTranslation();
+  const message = useMemo(() => {
+    const text = visibleMessageText(storedMessage);
+    return text === storedMessage.text ? storedMessage : { ...storedMessage, text };
+  }, [storedMessage]);
   const structuredBodyId = useId();
   const thoughtSummaryRef = useRef<HTMLElement | null>(null);
   const structuredHeadRef = useRef<HTMLButtonElement | null>(null);

@@ -399,7 +399,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
     const acpFixture = acpMode ? [{
       id: 'acp1', toolId: 'codex', projectId: 'cliora', directory: 'C:\\Projects\\cliora', mode: acpMode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp',
       state: acpState,
-      nativeSessionId: acpNativeId, resume: acpMode === 'resume' ? 'loaded' : 'none', authError: acpAuthError,
+      nativeSessionId: acpNativeId, hasSshOwner: false, resume: acpMode === 'resume' ? 'loaded' : 'none', authError: acpAuthError,
       timeline: acpTimeline ?? [
         acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'),
         acpMessage('m2', 'thought', '先确认工具栏当前的间距来源，再改令牌，避免再写死像素值。'),

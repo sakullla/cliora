@@ -756,7 +756,7 @@ export default {
   acpToolInputProgress: '正在接收输入 · {{count}} 字符',
   acpStepCommand: '完整命令',
   acpStepCommandCopy: '复制命令',
-  acpProcessJumpStep: '跳到这一步',
+  acpProcessJumpStep: '展开该类别最新一步',
   acpProcessJumpFile: '打开改动的文件：{{path}}',
   acpStepTook: '耗时 {{time}}',
   acpShowAll: '展开全部',
@@ -1202,5 +1202,4 @@ export default {
   acpImageEmpty: '图片 {{name}} 内容为空，没有附加。',
   acpImageCorrupt: '图片 {{name}} 无法解码，没有附加。',
   acpImageBroken: '图片预览失败',
-  acpImageMapHeader: '附图对应：',
 };

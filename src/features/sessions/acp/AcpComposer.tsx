@@ -24,7 +24,7 @@ import {
 } from './acpQueue.ts';
 import {
   ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, baseName, composerPlaceholder, draftReferences, filesUnavailableKey,
-  formatPromptWithImageMap, imageAttachmentLabel, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands, mentionOptions,
+  submittedImageText, imageAttachmentLabel, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands, mentionOptions,
   mentionQuery, nextImageIndex, promptHistory, readBase64, removeImageReference, removeReference, slashQuery,
   type ComposerAttachment, type MentionOption,
 } from './composerModel';
@@ -699,13 +699,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   async function deliver(text: string, items: ComposerAttachment[]) {
     const before = turnEndIds();
     const users = userMessageIds(snapshotRef.current.timeline);
-    const formatted = formatPromptWithImageMap(text, items, {
-      labelPrefix: t('sessions.acpImagePrefix'),
-      mapHeader: t('sessions.acpImageMapHeader'),
-      labelPrefixes: ['图片', 'Image'],
-    });
-    await onSend(formatted, attachmentPayload(items));
-    const images = items.flatMap((item) => (item.type === 'image' ? [{ name: item.name, mimeType: item.mimeType, dataBase64: item.dataBase64 }] : []));
+    await onSend(submittedImageText(text, items), attachmentPayload(items));
+    const images = items.filter((item) => item.type === 'image').map((item, index) => ({
+      name: item.name.replace(/^(图片|Image) \d+(?= · |$)/, (_, prefix: string) => `${prefix} ${index + 1}`),
+      mimeType: item.mimeType,
+      dataBase64: item.dataBase64,
+    }));
     expectAcpImages(sessionId, users, images);
     bindAcpImages(sessionId, snapshotRef.current.timeline);
     if (text) setSent((current) => [...current, text].slice(-100));

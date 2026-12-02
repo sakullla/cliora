@@ -334,6 +334,22 @@ export function stripOuterCodeFence(text: string): string {
   return lines.slice(1, -1).join('\n');
 }
 
+/** Older composers appended an ordered image list to the stored user text. */
+export function visibleMessageText(message: Pick<AcpMessage, 'role' | 'text' | 'attachments'>): string {
+  const { text } = message;
+  if (message.role !== 'user' || !message.attachments?.some((item) => item.type === 'image')) return text;
+  const footer = /(?:^|\r?\n\r?\n)(?:附图对应：|Attached images: )([^\r\n]+)$/.exec(text);
+  if (!footer) return text;
+  const entries = footer[1].split(/ · (?=#\d+ \[)/);
+  const count = message.attachments.filter((item) => item.type === 'image').length;
+  if (entries.length !== count) return text;
+  const generated = entries.every((entry, index) => {
+    const match = /^#(\d+) \[(?:Image|图片) [1-9]\d*\](?: \(.+\))?$/.exec(entry);
+    return match?.[1] === String(index + 1);
+  });
+  return generated ? text.slice(0, footer.index) : text;
+}
+
 export type AcpMessageCategory = 'plain' | 'session' | 'command' | 'skill';
 
 export type AcpMessageClassification = {

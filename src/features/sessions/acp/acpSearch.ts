@@ -1,6 +1,6 @@
 import type { AcpAccess, AcpElicitation, AcpSessionSnapshot, AcpTerminal, AcpTimelineItem, AcpToolCall } from '../../../types/acp';
 import { buildSegments, groupIdByItem, segmentOptions } from './timelineModel.ts';
-import { locationTarget, terminalText, visibleControls } from './acpView.ts';
+import { locationTarget, terminalText, visibleControls, visibleMessageText } from './acpView.ts';
 
 /** Safety ceiling so a 1-letter query in a massive log cannot stall the UI thread. */
 const MAX_MATCHES = 10_000;
@@ -138,7 +138,8 @@ export function extractItemSearchTexts(
   switch (item.kind) {
     case 'message': {
       const parts: string[] = [];
-      if (item.text) parts.push(visibleControls(item.text));
+      const text = visibleMessageText(item);
+      if (text) parts.push(visibleControls(text));
       // A picture shows as a thumbnail or a placeholder, never its label (a media
       // type), so only file names are there to find.
       for (const attachment of item.attachments ?? []) {

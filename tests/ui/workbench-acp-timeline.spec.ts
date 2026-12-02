@@ -450,17 +450,17 @@ test('a step says how long it ran, counting while it runs and keeping the number
   await expect(took).toHaveAttribute('data-acp-took', settled!);
 });
 
-test('the work-process summary jumps to the step and the file it counted', async ({ page }) => {
+test('a kind opens its latest step across pages, counts stay in the header and changed files open their diff', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'ready', directory: 'C:/work', lastTurnReason: 'end_turn', timeline: [
     userMessage('u1', '改样式再跑测试'),
     thoughtItem('th0', '先看样式'),
     toolItem('r0', { title: '读取 src/a.css', toolKind: 'read', status: 'completed', locations: [{ path: 'src/a.css', line: 1 }] }),
     toolItem('e1', { title: '编辑 src/a.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'src/a.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
     toolItem('e2', { title: '编辑 b.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'D:/elsewhere/b.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
-    // Enough steps of several kinds that jumping between kinds helps.
     toolItem('s1', { title: '搜索 .btn', toolKind: 'search', status: 'completed' }),
     toolItem('x1', { title: 'npm test', toolKind: 'execute', status: 'completed' }),
     toolItem('x2', { title: 'npm run build', toolKind: 'execute', status: 'completed' }),
+    ...Array.from({ length: 200 }, (_, i) => toolItem('later' + i, { title: 'read ' + i, toolKind: 'read', status: 'completed' })),
     agentMessage('m1', '改好了。'),
     turnItem('turn-1', 'end_turn'),
   ] as any })] });
@@ -470,21 +470,18 @@ test('the work-process summary jumps to the step and the file it counted', async
   const toggle = work.locator(':scope > button[aria-expanded]');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();
-  const jumps = work.locator('[data-acp-process-jumps]');
-  await expect(jumps).toBeVisible();
+  await expect(toggle).toContainText('执行 2');
+  await expect(toggle).toContainText('读取 201');
+  const execute = work.locator('[data-acp-process-jump="execute"]');
+  await expect(execute).toHaveText('执行');
+  await execute.click();
+  const latest = work.locator('[data-item-id="tool:x2"]');
+  await expect(latest).toHaveAttribute('data-located', 'true');
+  await expect(latest.locator('> button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(latest).toBeInViewport();
 
-  // A kind jumps to the first step of that kind, and that step is where the reader then is.
-  await jumps.locator('[data-acp-process-jump="read"]').click();
-  const read = work.locator('[data-item-id="tool:r0"]');
-  await expect(read).toHaveAttribute('data-located', 'true');
-  await expect(read).toBeInViewport();
-  await expect(read.getByRole('button').first()).toBeFocused();
-  await expect(work.locator('[data-item-id="tool:e1"]')).not.toHaveAttribute('data-located', 'true');
-
-  // Changed files live in an independent strip (decoupled from kind jumps) and open the built-in Diff drawer (R5).
   const changedFiles = work.locator('[data-acp-changed-files]');
   await expect(changedFiles).toBeVisible();
-  await expect(jumps.locator('[data-acp-process-file]')).toHaveCount(0);
   await changedFiles.locator('[data-acp-process-file="src/a.css"]').click();
   const drawer = panel.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
@@ -1570,8 +1567,8 @@ test('thought and think tools merge without duplicate labels, left rail collapse
   expect(toggleText.match(/思考/g)?.length ?? 0).toBe(1);
 
   await toggle.click();
-  await expect(work.locator('[data-acp-process-jumps] [data-acp-process-jump="thought"]')).toHaveCount(1);
-  await expect(work.locator('[data-acp-process-jumps] [data-acp-process-jump="think"]')).toHaveCount(0);
+  await expect(work.locator('[data-acp-process-jump="thought"]')).toHaveText('思考');
+  await expect(work.locator('[data-acp-process-jump="think"]')).toHaveCount(0);
 
   // Expanding the execute step strips outer ```console ... ``` fence from its plain text output (R4).
   const execStep = work.locator('[data-item-id="tool:ex1"]');

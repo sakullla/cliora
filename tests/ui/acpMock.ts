@@ -464,6 +464,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             }
             const id = 'a1';
             const snapshot: Snapshot = {
+              hasSshOwner: String(request.projectId ?? '').startsWith('remote:'),
               id, toolId: String(request.toolId), projectId: (request.projectId as string | null) ?? null, directory: 'C:/work',
               mode: request.mode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp', state: 'running', nativeSessionId: (request.resumeNativeId as string | null) ?? 'native-1', resume: request.resumeNativeId ? 'resumed' : 'none', authError: null,
               timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: 'first prompt', truncated: false, turnId: 'turn-0', subagent: null }],
@@ -505,6 +506,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
 
 export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapshot {
   return {
+    hasSshOwner: false,
     toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', interaction: 'acp', state: 'ready',
     nativeSessionId: 'native-1', resume: 'none', authError: null, timeline: [], pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [],
     config: { modes: null, options: [], models: null }, info: { title: null, updatedAt: null, usage: null },

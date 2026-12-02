@@ -655,6 +655,8 @@ export type AcpBackground = {
 /** Full state of one conversation, for a view that mounts later. */
 export type AcpSessionSnapshot = {
   id: string;
+  /** The saved SSH process can be reattached without agent history support. */
+  hasSshOwner?: boolean;
   toolId: string;
   projectId: string | null;
   directory: string;

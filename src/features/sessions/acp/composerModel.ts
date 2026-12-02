@@ -952,42 +952,19 @@ export function removeImageReference(
   return { text: result, caret };
 }
 
-/**
- * Formats a prompt text with an explicit ordered image-number mapping footer when multiple
- * images are attached, inline references are present, or indices are non-contiguous, so both
- * the agent and timeline history map every `[图片 N]` unambiguously to its ACP image block (R9).
- * Idempotent: calling twice with the same inputs does not duplicate the footer.
- */
-export function formatPromptWithImageMap(
-  draft: string,
-  attachments: readonly ComposerAttachment[],
-  options: { labelPrefix: string; mapHeader?: string; labelPrefixes?: readonly string[] },
-): string {
-  const images = attachments
-    .filter((item): item is Extract<ComposerAttachment, { type: 'image' }> => item.type === 'image')
-    .map((item, pos) => ({
-      index: typeof item.index === 'number' && Number.isInteger(item.index) && item.index > 0 ? item.index : pos + 1,
-      name: item.name,
-      order: pos + 1,
-    }));
-  if (!images.length) return draft;
-
-  const refs = findImageReferences(draft, [options.labelPrefix, ...(options.labelPrefixes ?? [])]);
-  const nonContiguous = images.some((image) => image.index !== image.order);
-  const needsMap = images.length > 1 || refs.length > 0 || nonContiguous;
-  if (!needsMap) return draft;
-
-  const entries = images.map((image) => {
-    const tag = imageReferenceTag(image.index, options.labelPrefix);
-    const named = !isGenericImageName(image.name) && image.name.trim() !== numberedImageName(image.index, options.labelPrefix)
-      ? ` (${image.name.trim()})`
-      : '';
-    return `#${image.order} ${tag}${named}`;
+/** References in the submitted message use the order of its actual ACP image blocks.
+ * Draft numbers can have gaps after a removal or an unsuccessful paste. */
+export function submittedImageText(draft: string, attachments: readonly ComposerAttachment[]): string {
+  const positions = new Map<number, number>();
+  let position = 0;
+  for (const item of attachments) {
+    if (item.type !== 'image') continue;
+    position++;
+    if (item.index != null && item.index !== position) positions.set(item.index, position);
+  }
+  if (!positions.size) return draft;
+  return draft.replace(buildImageRefPattern(), (token, index: string) => {
+    const order = positions.get(Number(index));
+    return order == null ? token : token.replace(index, String(order));
   });
-  const header = options.mapHeader ?? '';
-  const footer = `${header}${entries.join(' · ')}`;
-  const trimmed = draft.trimEnd();
-  if (!trimmed) return footer;
-  if (trimmed.endsWith(footer)) return trimmed;
-  return `${trimmed}\n\n${footer}`;
 }

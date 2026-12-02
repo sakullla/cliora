@@ -422,6 +422,7 @@ pub struct AcpBackground {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpSessionSnapshot {    pub id: String,
+    pub has_ssh_owner: bool,
     pub tool_id: String,
     pub project_id: Option<String>,
     pub directory: String,
@@ -1108,6 +1109,7 @@ impl Session {
         };
         AcpSessionSnapshot {
             id: self.id.clone(),
+            has_ssh_owner: self.ssh_owner.is_some(),
             tool_id: self.tool_id.clone(),
             project_id: self.project_id.clone(),
             directory: self.directory.display().to_string(),

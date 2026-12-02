@@ -29,7 +29,7 @@ import {
 } from '../../src/features/sessions/acp/acpSearch.ts';
 import {
   acpSettings, composerPlaceholder, countActiveOverflowSettings, distinguishingLabels, draftReferences, fieldChoices,
-  filesUnavailableKey, findImageReferences, formatPromptWithImageMap, fuzzyMatch, imageAttachmentLabel, imageReferenceTag,
+  filesUnavailableKey, findImageReferences, submittedImageText, fuzzyMatch, imageAttachmentLabel, imageReferenceTag,
   inlineSettingBudget, insertImageReference, isBinarySwitchSetting, isGenericImageName, isGenericSettingValue,
   isPrimarySettingCategory, isSettingOverflowActive, listboxPlacement, mentionOptions, nextImageIndex,
   normalizeElicitationCopy, normalizeElicitationField, numberedImageName, partitionAcpSettings, removeImageReference,
@@ -37,9 +37,23 @@ import {
 } from '../../src/features/sessions/acp/composerModel.ts';
 import {
   ACP_WAITED_AFTER_MS, activityCommandTitle, acpRunPhase, classifyAcpMessage, displayPath, formatTokens, inlineRuns, isAskUserItem,
-  pendingApprovalItems, pendingAskUserItems, previewText, stripOuterCodeFence, usageLevel, waitedSpan,
+  pendingApprovalItems, pendingAskUserItems, previewText, stripOuterCodeFence, usageLevel, visibleMessageText, waitedSpan,
 } from '../../src/features/sessions/acp/acpView.ts';
 import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
+
+test('only the final generated legacy map of a user image message is hidden', () => {
+  const read = (text, count, role = 'user') => visibleMessageText({
+    role, text, attachments: Array.from({ length: count }, () => ({ type: 'image' })),
+  });
+  const map = 'Attached images: #1 [Image 2] · #2 [Image 3] (Image 3 · my photo.jpg)';
+  assert.equal(read('Compare [Image 2]\r\n\r\n' + map, 2), 'Compare [Image 2]');
+  assert.equal(read(map, 2), '');
+  assert.equal(read(map, 1), map);
+  assert.equal(read(map, 2, 'agent'), map);
+  const note = '请保留\n\n附图对应：#1 [图片 1] 是原图';
+  assert.equal(read(note, 1), note);
+  assert.equal(read(map + '\nMore text', 2), map + '\nMore text');
+});
 
 // 显示设置 (R16): one preference, two kinds of session. These cases fix the numbers the
 // pane reads and the reminders it may sound, without a browser or a native host.
@@ -1739,7 +1753,7 @@ test('composerModel tiers ACP settings by capability priority and prefixes gener
   assert.equal(countActiveOverflowSettings(wide.overflow, (s) => (s.key === 'config:verbose' ? true : s.value)), 2);
 });
 
-test('composerModel numbered image references insert, remove cleanly, and format idempotent prompt maps', () => {
+test('composerModel numbered image references insert, remove cleanly, and match the submitted image order', () => {
   assert.equal(isGenericImageName('image.png'), true);
   assert.equal(isGenericImageName('image/png'), true);
   assert.equal(isGenericImageName('error-dialog.png'), false);
@@ -1767,15 +1781,10 @@ test('composerModel numbered image references insert, remove cleanly, and format
   assert.equal(removeImageReference('[图片 1] [图片 2] ', 1).text, '[图片 2] ');
   assert.equal(removeImageReference('[图片 1] ', 1).text, '');
 
-  // Single unreferenced image at index 1 leaves plain text untouched.
-  assert.equal(formatPromptWithImageMap('这是什么', [img1], { labelPrefix: '图片', mapHeader: '附图对应：' }), '这是什么');
-  // Multiple images or referenced/non-contiguous images append an unambiguous idempotent map.
-  const mapped = formatPromptWithImageMap('对比 [图片 1] 和 [图片 2]', [img1, img2], { labelPrefix: '图片', mapHeader: '附图对应：' });
-  assert.equal(mapped, '对比 [图片 1] 和 [图片 2]\n\n附图对应：#1 [图片 1] · #2 [图片 2] (crash.png)');
-  assert.equal(formatPromptWithImageMap(mapped, [img1, img2], { labelPrefix: '图片', mapHeader: '附图对应：' }), mapped);
-  // After deleting image 1, remaining image 2 explicitly maps to attachment #1.
-  const reindexed = formatPromptWithImageMap('只看 [图片 2]', [img2], { labelPrefix: '图片', mapHeader: '附图对应：' });
-  assert.equal(reindexed, '只看 [图片 2]\n\n附图对应：#1 [图片 2] (crash.png)');
+  assert.equal(submittedImageText('这是什么', [img1, img2]), '这是什么');
+  assert.equal(submittedImageText('对比 [图片 1] 和 [图片 2]', [img1, img2]), '对比 [图片 1] 和 [图片 2]');
+  assert.equal(submittedImageText('只看 [图片 2]', [img2]), '只看 [图片 1]');
+  assert.equal(submittedImageText('[Image 2] [图片 1]', [img2, img1]), '[Image 1] [图片 2]');
 });
 
 test('the status line names a running command without repeating the verb', () => {

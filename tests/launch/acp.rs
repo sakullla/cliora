@@ -1217,6 +1217,7 @@ for line in sys.stdin:
 "#;
     spec.command.args = vec!["-c".into(), format!("exec python3 -c {}", crate::remote::shell_quote(fixture))];
     let opened = start(spec.clone(), None, None).unwrap();
+    assert!(opened.has_ssh_owner);
     retain_ssh_owner(&opened.id).unwrap();
     prompt(&opened.id, "first turn").unwrap();
     wait_for(|| (snapshot_of(&opened.id).last_turn_reason == "end_turn").then_some(()), "远端轮次已结束");

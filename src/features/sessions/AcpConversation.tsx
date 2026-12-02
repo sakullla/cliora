@@ -629,7 +629,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           <AcpEndedBar
             snapshot={snapshot}
             busy={!!pending}
-            onResume={onReattachRemote ?? (resumableId ? () => onResumeNative(resumableId) : undefined)}
+            onResume={snapshot.hasSshOwner && snapshot.nativeSessionId
+              ? onReattachRemote
+              : resumableId ? () => onResumeNative(resumableId) : undefined}
             onNewConversation={onNewConversation}
             onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
             onClose={onClose}

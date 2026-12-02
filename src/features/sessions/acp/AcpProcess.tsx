@@ -99,15 +99,15 @@ export const AcpProcess = memo(function AcpProcess({
 
   const changedFiles = useMemo(() => extractChangedFiles(items), [items]);
 
-  const hasLocate = !!onLocateItem;
-  const kindJumps = useMemo(() => {
-    const worthJumping = summary.kinds.length > 1 && items.length > KIND_JUMP_MIN_STEPS;
-    if (!worthJumping || !hasLocate) return [];
-    return summary.kinds.flatMap(({ kind }) => {
-      const first = items.find((item) => processItemKind(item) === kind);
-      return first ? [{ kind, id: first.id }] : [];
-    });
-  }, [summary.kinds, items, hasLocate]);
+  const showKindJumps = !!onLocateItem && summary.kinds.length > 1 && items.length > KIND_JUMP_MIN_STEPS;
+  function locateLatest(kind: (typeof summary.kinds)[number]['kind']) {
+    for (let i = items.length - 1; i >= 0; i--) {
+      if (processItemKind(items[i]) === kind) {
+        onLocateItem?.(items[i].id);
+        return;
+      }
+    }
+  }
 
   // Visible step slice [start, end). Small processes (<= PROCESS_STEP_PAGE) render whole
   // once opened; huge turns stay windowed to PROCESS_STEP_PAGE rows at a time.
@@ -237,9 +237,9 @@ export const AcpProcess = memo(function AcpProcess({
 
     {open && <div id={bodyId} ref={bodyRef} className={styles.processBody}>
       <AcpCollapseRail label={t('sessions.acpProcessTitle')} onCollapse={() => setChoice(false)} headerRef={toggleRef} />
-      {kindJumps.length > 0 && <div className={styles.processJumps} data-acp-process-jumps="">
-        {kindJumps.map(({ kind, id }) => <button key={kind} type="button" className={styles.processJump}
-          data-acp-process-jump={kind} title={t('sessions.acpProcessJumpStep')} onClick={() => onLocateItem?.(id)}>
+      {showKindJumps && <div className={styles.processJumps} data-acp-process-jumps="">
+        {summary.kinds.map(({ kind }) => <button key={kind} type="button" className={styles.processJump}
+          data-acp-process-jump={kind} title={t('sessions.acpProcessJumpStep')} onClick={() => locateLatest(kind)}>
           <Icon name={kind === 'thought' ? 'sparkle' : toolKindView(kind).icon} size={11} />
           {kind === 'thought' ? t('sessions.acpRoleThought') : t(toolKindView(kind).key)}
         </button>)}
