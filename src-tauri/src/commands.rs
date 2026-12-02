@@ -4251,10 +4251,11 @@ pub async fn forget_workbench_restore(app: AppHandle, session_id: String) -> Res
 #[tauri::command]
 pub async fn list_remote_sessions(
     app: AppHandle,
-) -> Result<Vec<crate::launch::RemoteSessionIndexEntry>, ApiError> {
+    target_id: Option<String>,
+) -> Result<Vec<crate::launch::DiscoveredSession>, ApiError> {
     blocking(move || {
         app.state::<AppState>().with_database(&app, |db| {
-            launch::list_remote_sessions(db).map_err(native_error)
+            launch::discover_remote_sessions(db,target_id.as_deref()).map_err(native_error)
         })
     })
     .await
@@ -5002,60 +5003,13 @@ pub(crate) enum RemoteSessionPresence {
     Unknown,
 }
 
-const SESSION_PRESENCE_ABSENT: &str = "__CLIORA_SESSION_ABSENT__";
-const SESSION_PRESENCE_PRESENT: &str = "__CLIORA_SESSION_PRESENT__";
-
-/// One single-line probe around the shared exact-identity mux probe: status 1
-/// (confirmed absent) and 0 (present) are reported distinctly, anything else
-/// stays unknown and never authorizes a recovery.
-fn session_presence_command(remote_session_id: &str) -> Result<String, crate::remote::RemoteError> {
-    if remote_session_id.is_empty()
-        || remote_session_id.len() > 256
-        || remote_session_id.chars().any(|ch| ch == '\0' || ch.is_control())
-    {
-        return Err(crate::remote::RemoteError::InvalidPath);
-    }
-    Ok(format!(
-        "{}; cliora_probe; cliora_status=$?; \
-         if [ \"$cliora_status\" -eq 1 ]; then printf '%s\\n' '{}'; \
-         elif [ \"$cliora_status\" -eq 0 ]; then printf '%s\\n' '{}'; \
-         else printf '%s\\n' '__CLIORA_SESSION_UNKNOWN__'; fi",
-        launch::remote_mux_probe(remote_session_id),
-        SESSION_PRESENCE_ABSENT,
-        SESSION_PRESENCE_PRESENT,
-    ))
-}
-
-fn probe_session_presence(
-    target: &crate::remote::RemoteTarget,
-    remote_session_id: &str,
-) -> RemoteSessionPresence {
-    let command = match session_presence_command(remote_session_id) {
-        Ok(command) => command,
-        Err(_) => return RemoteSessionPresence::Unknown,
-    };
-    let context = crate::remote::operations::Context::background(
-        crate::remote::operations::Kind::Read,
-        std::time::Duration::from_secs(40),
-    );
-    let result = crate::remote::operations::scoped(context, || {
-        if crate::remote::target_os(target)?.is_windows() {
-            return Ok(crate::remote::RemoteCommandResult {
-                target_id: target.id.clone(),
-                exit_code: 0,
-                stdout: SESSION_PRESENCE_ABSENT.to_owned(),
-                stderr: String::new(),
-            });
-        }
-        crate::remote::exec_owned_shell(target, &command, Some("sh"))
-    });
-    match result {
-        Ok(output) => match output.stdout.lines().rev().find(|line| !line.trim().is_empty()) {
-            Some(line) if line == SESSION_PRESENCE_ABSENT => RemoteSessionPresence::Absent,
-            Some(line) if line == SESSION_PRESENCE_PRESENT => RemoteSessionPresence::Present,
-            _ => RemoteSessionPresence::Unknown,
-        },
-        Err(_) => RemoteSessionPresence::Unknown,
+fn probe_session_presence(target:&crate::remote::RemoteTarget,id:&str)->RemoteSessionPresence {
+    let context=crate::remote::operations::Context::background(crate::remote::operations::Kind::Read,std::time::Duration::from_secs(40));
+    let result=crate::remote::operations::scoped(context,||crate::remote::session_presence(target,&[id.to_owned()]));
+    match result.as_ref().ok().and_then(|states|states.get(id)).map(String::as_str) {
+        Some("absent")=>RemoteSessionPresence::Absent,
+        Some("present")=>RemoteSessionPresence::Present,
+        _=>RemoteSessionPresence::Unknown
     }
 }
 
@@ -5326,6 +5280,7 @@ fn launch_now_reported(
     let worktree_options = envelope.worktree;
     let resume_native_id = envelope.resume_native_id;
     let project_id = request.project_id.clone();
+    let attach_acp = request.interaction == Some(launch::InteractionMode::Acp) && matches!(request.remote_intent, Some(launch::RemoteLaunchIntent::Reattach{..}));
     let launch_tool_id = request.tool_id.clone();
     let launch_mode = request.mode;
     // Remote projects live in the remote_projects table and are resolved by
@@ -5406,7 +5361,7 @@ fn launch_now_reported(
     // Persist the identity before a remote process can be created. A failed
     // local spawn can be inspected/recovered by its exact durable identity.
     if let (Some(project_id), Some(remote_session_id)) =
-        (project_id.as_deref(), plan.remote_session_id.as_deref())
+        (project_id.as_deref(), plan.remote_session_id.as_deref().filter(|_|plan.interaction == launch::InteractionMode::Terminal))
     {
         launch::record_remote_session(&db, project_id, &launch_tool_id, plan.mode, remote_session_id,
             plan.resume_native_id.as_deref().map(|native| (native, plan.directory.as_path())))
@@ -5414,10 +5369,10 @@ fn launch_now_reported(
     }
     let planned_directory = plan.directory.display().to_string();
     reporter.stage(crate::git_worktree::STAGE_STARTING, Some(planned_directory.clone()), None, None, None);
-    let mut result = launch::spawn(&db, plan)
+    let mut result = launch::spawn_with_baseline(&db, plan, attach_acp.then_some(None))
         .map_err(|message| LaunchFailure::new(LaunchStage::Terminal, native_error(message)))?;
     if let (Some(project_id), Some(remote_session_id)) =
-        (project_id.as_deref(), result.remote_session_id.as_deref())
+        (project_id.as_deref(), result.remote_session_id.as_deref().filter(|_| result.interaction == launch::InteractionMode::Terminal))
     {
         if let Err(message) = launch::remember_remote_session(&db, project_id, &launch_tool_id, launch_mode, remote_session_id) {
             result.warnings.push(format!("会话已启动，更新恢复记录失败；请勿重复新建，可通过会话 {} 核查：{}", remote_session_id, message));
@@ -6780,23 +6735,6 @@ mod tests {
         let error = upload_session_files_core(&database, "session", "remote:missing-project", &boundary, &[])
             .unwrap_err();
         assert!(error.message.contains("项目不存在"), "the boundary itself is not rejected here: {}", error.message);
-    }
-
-    #[test]
-    fn session_presence_probe_reports_only_the_exact_identity_outcome() {
-        let command = session_presence_command("cliora-probe-fixture").unwrap();
-        assert!(!command.contains('\n'));
-        // The sweep reuses the shared exact-identity probe instead of a second
-        // liveness definition.
-        assert!(command.contains(&launch::remote_mux_probe("cliora-probe-fixture")));
-        assert!(command.contains("__CLIORA_SESSION_ABSENT__"));
-        assert!(command.contains("__CLIORA_SESSION_PRESENT__"));
-        assert!(command.contains("__CLIORA_SESSION_UNKNOWN__"));
-        assert_eq!(command.matches("cliora_probe; cliora_status").count(), 1);
-
-        for invalid in ["", &"s".repeat(300), "session\nwith newline", "null\0byte"] {
-            assert!(session_presence_command(invalid).is_err(), "invalid session identity: {invalid:?}");
-        }
     }
 
     #[test]

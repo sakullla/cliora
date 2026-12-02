@@ -11,7 +11,29 @@ import time
 import uuid
 
 
-def run(source):
+def rpc(binary, home, method, params):
+    import struct
+    helper = subprocess.Popen([binary, "--stdio"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              env={**os.environ, "HOME": home, "USERPROFILE":home})
+    def call(kind,data,seq):
+        helper.stdin.write(struct.pack(">IBQ",len(data),kind,seq)+data)
+        helper.stdin.flush()
+        size, kind, _ = struct.unpack(">IBQ",helper.stdout.read(13))
+        assert kind != 5
+        return helper.stdout.read(size)
+    call(1,b'{"protocol":1}',1)
+    meta = json.dumps({"method": method, "params": params}).encode()
+    response=call(3,struct.pack(">I",len(meta))+meta,2)
+    helper.stdin.close()
+    assert helper.wait(timeout=5)==0
+    return json.loads(response[4:4+struct.unpack(">I",response[:4])[0]])
+
+
+def catalog(binary, home):
+    return rpc(binary, home, "session.list", {})
+
+
+def run(binary):
     signal.alarm(30)
     key = str(uuid.uuid4())
     with tempfile.TemporaryDirectory() as work:
@@ -40,7 +62,10 @@ for line in sys.stdin:
         entry = shlex.join([sys.executable, "-c", fixture, str(marker)])
 
         def connect(mode):
-            return subprocess.Popen([sys.executable, "-c", source, mode, key, entry],
+            args = [binary, "--session", "acp", mode, key]
+            if mode == "create":
+                args += ["fixture", work, "normal", entry]
+            return subprocess.Popen(args, env={**os.environ, "HOME": work},
                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
         def send(proc, **frame):
@@ -58,10 +83,15 @@ for line in sys.stdin:
         assert ask(first, 1, "initialize")["protocolVersion"] == 1
         pid = ask(first, 2, "session/new")["sessionId"]
         ask(first, 3, "_cliora/commit")
+        assert catalog(binary, work)[0]["nativeId"] == pid
+        competitor = connect("attach")
+        assert competitor.wait(timeout=5) != 0
+        assert catalog(binary, work)[0]["controlled"]
         send(first, id=4, method="session/prompt", params={"sessionId":pid,"prompt":[{"type":"text","text":"one turn"}]})
         first.stdin.close()
         assert first.wait() == 0
         marker.touch()
+        assert not catalog(binary, work)[0]["controlled"]
         second = connect("attach")
         assert ask(second, 1, "initialize")["protocolVersion"] == 1
         assert ask(second, 2, "_cliora/attach", sessionId=pid)["sessionId"] == pid
@@ -89,4 +119,4 @@ for line in sys.stdin:
 
 
 if __name__ == "__main__":
-    run((Path(__file__).resolve().parents[2] / "src-tauri/src/acp/ssh_owner.py").read_text())
+    run(sys.argv[1])

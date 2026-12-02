@@ -38,6 +38,7 @@ pub mod agent_protocol;
 pub mod agent_store;
 pub mod agent_bootstrap;
 pub mod agent_pool;
+pub(crate) mod session_kernel;
 pub mod transactions;
 pub mod directory_receipts;
 pub mod upload_records;
@@ -2847,42 +2848,16 @@ fn ensure_exec_success(result: RemoteCommandResult) -> Result<RemoteCommandResul
     Err(context.failure_with_exit(stage, detail, Some(result.exit_code)))
 }
 
-/// Check persistent terminal names in one agent `cli.exec_owned` call.
-pub fn active_session_ids(
-    target: &RemoteTarget,
-    session_ids: &[String],
-) -> Result<HashSet<String>, RemoteError> {
-    validate_target(target)?;
-    if session_ids.is_empty() {
-        return Ok(HashSet::new());
-    }
-    for id in session_ids {
-        if !valid_text(id, 256) || id.chars().any(|ch| ch.is_control()) {
-            return Err(RemoteError::InvalidPath);
-        }
-    }
-    let os = target_os(target)?;
-    if os.is_windows() {
-        return Ok(HashSet::new());
-    }
-    let mut script = String::from("set +e; ");
-    for id in session_ids {
-        script.push_str("printf '%s\\n' ");
-        script.push_str(&shell_quote(&format!("__CLIORA_SESSION__{id}")));
-        script.push_str("; if (command -v tmux >/dev/null 2>&1 && tmux has-session -t ");
-        script.push_str(&shell_quote(id));
-        script.push_str(" 2>/dev/null) || (command -v screen >/dev/null 2>&1 && screen -list | grep -Fq ");
-        script.push_str(&shell_quote(&format!(".{id}")));
-        script.push_str(" ); then printf '%s\\n' active; else printf '%s\\n' inactive; fi; ");
-    }
-    let result = exec_owned_shell(target, &script, Some("sh"))?;
-    let mut active = HashSet::new();
-    let mut lines = result.stdout.lines();
-    for id in session_ids {
-        let marker = lines.next().unwrap_or_default();
-        let state = lines.next().unwrap_or_default();
-        if marker == format!("__CLIORA_SESSION__{id}") && state == "active" {
-            active.insert(id.clone());
+pub(crate) fn session_presence(target:&RemoteTarget,ids:&[String])->Result<BTreeMap<String,String>,RemoteError>{
+    let response=agent_call(target,"session.presence",&serde_json::json!({"ids":ids}),&[])?;
+    serde_json::from_value(response.meta).map_err(|_|RemoteError::Storage("远端会话状态无效".into()))
+}
+
+pub fn active_session_ids(target:&RemoteTarget,session_ids:&[String])->Result<HashSet<String>,RemoteError>{
+    let mut active=HashSet::new();
+    for chunk in session_ids.chunks(512){
+        for (id,state) in session_presence(target,chunk)? {
+            if state=="present"{ active.insert(id); }
         }
     }
     Ok(active)
@@ -4062,7 +4037,7 @@ fn ssh_command(target: &RemoteTarget, binary: &str) -> Command {
     command
 }
 
-/// R6-isolated `ssh` process that runs `command_line` on the target. The ACP
+/// An `ssh` process that runs `command_line` on the target. The ACP
 /// terminal service uses it so the only local process a remote command starts
 /// is the transport itself; the wrapper it carries is built from quoted data.
 pub(crate) fn terminal_command(target: &RemoteTarget, command_line: &str) -> Command {
@@ -4074,15 +4049,25 @@ pub(crate) fn terminal_command(target: &RemoteTarget, command_line: &str) -> Com
     command
 }
 
-/// R6-isolated test-only local stand-in for ACP remote terminal commands.
+/// Test-only local stand-in for ACP remote terminal commands.
 #[cfg(test)]
 pub(crate) fn local_terminal_command(target: &RemoteTarget, command_line: &str) -> Option<Command> {
     tests::local_terminal_command(target, command_line)
 }
 
-/// R6-isolated test-only fixture transport for ACP remote SSH service tests.
+/// Test-only fixture transport for ACP remote SSH service tests.
 #[cfg(test)]
 pub(crate) fn with_fixture_target(target: &RemoteTarget, body: impl FnOnce(&str)) {
+    #[cfg(unix)]
+    tests::with_local_transport(target, |home| {
+        let key = operations::target_identity(target);
+        tests::set_fixture_terminal_home(&key, Some(home));
+        struct Guard(String);
+        impl Drop for Guard { fn drop(&mut self) { tests::set_fixture_terminal_home(&self.0,None); } }
+        let _guard=Guard(key);
+        body(home)
+    });
+    #[cfg(not(unix))]
     tests::with_acp_fixture_transport(target, body)
 }
 
@@ -4097,142 +4082,26 @@ fn ensure_remote_command(command_line: &str) -> Result<(), RemoteError> {
     }
 }
 
-fn acp_command_output(
-    target: &RemoteTarget,
-    command_line: &str,
-    stdin_payload: Option<&[u8]>,
-) -> Result<std::process::Output, RemoteError> {
-    validate_target(target)?;
-    ensure_remote_command(command_line)?;
-    #[cfg(test)]
-    if let Some(output) = tests::local_acp_transport(target, command_line, stdin_payload) {
-        return Ok(output);
-    }
-    let context = operations::current()
-        .unwrap_or_else(|| operations::Context::local(operations::Kind::Read, SSH_COMMAND_DEADLINE));
-    context.bind(target)?;
-    let _slot = operations::acquire(target, &context)?;
-    let command_line = format!("printf '%s\\n' '__CLIORA_REMOTE_STARTED__' >&2; {command_line}");
-    let mut command = ssh_command(
-        target,
-        &std::env::var("CLIORA_SSH_BINARY").unwrap_or_else(|_| "ssh".into()),
-    );
-    command.arg(&command_line);
-    let payload = stdin_payload.map(|bytes| bytes.to_vec());
-    operations::scoped(context, || {
-        wait_for_output_with_stdin(&mut command, SSH_COMMAND_DEADLINE, payload)
-    })
+/// ACP target services share the verified agent connection and its cancellation/size limits.
+pub(crate) fn run_command(target: &RemoteTarget, line: &str) -> Result<RemoteCommandResult, RemoteError> {
+    ensure_remote_command(line)?;
+    #[cfg(all(test,not(unix)))]
+    if let Some(output) = tests::local_acp_transport(target, line, None) { return fixture_acp_result(target, output); }
+    let response = agent_call(target, "cli.exec_owned", &serde_json::json!({
+        "program":"sh","args":["-c",line],"maxOutputBytes":8*1024*1024,"timeoutMs":40000
+    }), &[])?;
+    ensure_exec_success(decode_exec_owned(target,response)?)
 }
 
-fn acp_command_result(
-    target: &RemoteTarget,
-    output: std::process::Output,
-) -> Result<RemoteCommandResult, RemoteError> {
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let exit_code = output.status.code().unwrap_or(255);
-    if !output.status.success() {
-        return Err(RemoteError::Transport {
-            stage: classify_ssh_failure(&stderr, output.status.code()),
-            detail: stderr.trim().chars().take(500).collect(),
-        });
-    }
-    Ok(RemoteCommandResult {
-        target_id: target.id.clone(),
-        exit_code,
-        stdout,
-        stderr,
-    })
+#[cfg(all(test,not(unix)))]
+fn fixture_acp_result(target: &RemoteTarget, output: std::process::Output) -> Result<RemoteCommandResult, RemoteError> {
+    ensure_exec_success(RemoteCommandResult{target_id:target.id.clone(), exit_code:output.status.code().unwrap_or(255),
+        stdout:String::from_utf8_lossy(&output.stdout).into_owned(),stderr:String::from_utf8_lossy(&output.stderr).into_owned()})
 }
 
-/// R6-isolated ACP remote command runner (used exclusively by `acp::target`).
-pub(crate) fn run_command(
-    target: &RemoteTarget,
-    command_line: &str,
-) -> Result<RemoteCommandResult, RemoteError> {
-    let output = acp_command_output(target, command_line, None)?;
-    acp_command_result(target, output)
-}
-
-/// R6-isolated ACP remote binary command runner (used exclusively by `acp::target`).
-pub(crate) fn run_command_bytes(
-    target: &RemoteTarget,
-    command_line: &str,
-) -> Result<Vec<u8>, RemoteError> {
-    let context = operations::current()
-        .unwrap_or_else(|| operations::Context::local(operations::Kind::Read, SSH_COMMAND_DEADLINE));
-    operations::scoped(context, || {
-        let output = acp_command_output(target, command_line, None)?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(RemoteError::Transport {
-                stage: classify_ssh_failure(&stderr, output.status.code()),
-                detail: stderr.trim().chars().take(500).collect(),
-            });
-        }
-        Ok(output.stdout)
-    })
-}
-
-/// R6-isolated ACP remote stdin command runner (used exclusively by `acp::target`).
-pub(crate) fn run_command_with_stdin(
-    target: &RemoteTarget,
-    command_line: &str,
-    stdin_payload: &[u8],
-) -> Result<RemoteCommandResult, RemoteError> {
-    let output = acp_command_output(target, command_line, Some(stdin_payload))?;
-    acp_command_result(target, output)
-}
-
-/// R6-isolated lightweight version probe used exclusively by
-/// `launch::remote_acp_plan` when an ACP entry declares a `version_range`.
-/// Intentionally bypasses `agent_pool` and `agent_store` so ACP launch never
-/// depends on the non-terminal remote agent.
-pub(crate) fn run_acp_version_probe(
-    target: &RemoteTarget,
-    executable: &str,
-) -> Result<RemoteCommandResult, RemoteError> {
-    validate_target(target)?;
-    if !valid_text(executable, 256) {
-        return Err(RemoteError::InvalidPath);
-    }
-    let context = operations::current()
-        .unwrap_or_else(|| operations::Context::local(operations::Kind::Read, SSH_COMMAND_DEADLINE));
-    context.bind(target)?;
-    let _slot = operations::acquire(target, &context)?;
-    let binary = std::env::var_os("CLIORA_SSH_BINARY").unwrap_or_else(|| "ssh".into());
-    let mut command = Command::new(binary);
-    hide_console_window(&mut command);
-    command.args([
-        "-T",
-        "-o",
-        "ForwardAgent=no",
-        "-o",
-        "ClearAllForwardings=yes",
-    ]);
-    command.args(workbench_connection_args(target));
-    password::apply(target, &mut command);
-    let script = with_remote_user_path(&format!("{} --version", shell_quote(executable)));
-    command.arg(script);
-    let output = operations::scoped(context.clone(), || {
-        wait_for_output(&mut command, SSH_COMMAND_DEADLINE)
-    })?;
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
-    let exit_code = output.status.code().unwrap_or(255);
-    if !output.status.success() {
-        return Err(context.failure_with_exit(
-            classify_ssh_failure(&stderr, output.status.code()),
-            stderr.trim(),
-            output.status.code(),
-        ));
-    }
-    Ok(RemoteCommandResult {
-        target_id: target.id.clone(),
-        exit_code,
-        stdout,
-        stderr,
-    })
+pub(crate) fn write_acp_text(target: &RemoteTarget, path: &str, content: &[u8]) -> Result<(), RemoteError> {
+    agent_call(target,"session.write_text",&serde_json::json!({"path":path}), content)?;
+    Ok(())
 }
 
 /// One bounded control attempt for interactive terminal session termination (R6).
@@ -4538,7 +4407,7 @@ pub(crate) mod tests {
         POOLS.get_or_init(Default::default)
     }
 
-    // R6-isolated local POSIX fixture transport for ACP remote SSH service tests.
+    // Local POSIX fixture transport for ACP remote SSH service tests.
     fn local_homes() -> &'static std::sync::Mutex<BTreeMap<String, String>> {
         static HOMES: std::sync::OnceLock<std::sync::Mutex<BTreeMap<String, String>>> =
             std::sync::OnceLock::new();
@@ -4607,6 +4476,7 @@ pub(crate) mod tests {
         output
     }
 
+    #[cfg(not(unix))]
     pub(super) fn local_acp_transport(
         target: &RemoteTarget,
         command: &str,
@@ -4631,6 +4501,13 @@ pub(crate) mod tests {
         })
     }
 
+    #[cfg(unix)]
+    pub(super) fn set_fixture_terminal_home(key: &str, home: Option<&str>) {
+        let mut homes = local_homes().lock().unwrap();
+        if let Some(home) = home {homes.insert(key.into(),home.into());} else {homes.remove(key);}
+    }
+
+    #[cfg(not(unix))]
     pub(super) fn with_acp_fixture_transport(target: &RemoteTarget, run: impl FnOnce(&str)) {
         let result = posix_output("mktemp -d /tmp/cliora-local-transport-XXXXXX");
         assert!(result.status.success());
@@ -4686,7 +4563,7 @@ pub(crate) mod tests {
     }
 
     #[cfg(unix)]
-    fn real_agent_binary() -> PathBuf {
+    pub(crate) fn real_agent_binary() -> PathBuf {
         static AGENT_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         AGENT_BIN
             .get_or_init(|| {
@@ -4699,13 +4576,6 @@ pub(crate) mod tests {
                     "cliora-remote-agent"
                 };
                 let debug_bin = agent_target_dir.join("debug").join(bin_name);
-                if debug_bin.is_file() {
-                    return debug_bin;
-                }
-                let release_bin = agent_target_dir.join("release").join(bin_name);
-                if release_bin.is_file() {
-                    return release_bin;
-                }
                 let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
                 let manifest_path = agent_dir.join("Cargo.toml");
                 let output = Command::new(&cargo)

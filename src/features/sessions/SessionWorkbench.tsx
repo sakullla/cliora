@@ -919,7 +919,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // listed has no known end, so it shows no duration instead of the time since it started.
   const seenRunning = useRef(new Set<string>());
   const endedSeenAt = useRef(new Map<string, number>());
-  const autoRemoteReattachAttempted = useRef(false);
+  const autoRemoteReattachAttempted = useRef(new Set<string>());
+  useEffect(() => {
+    autoRemoteReattachAttempted.current.delete(activeTargetId);
+  }, [activeTargetId, active]);
   const autoLocalRestoreAttempted = useRef(false);
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState('');
@@ -2019,16 +2022,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       listedSessions,
       listedRemoteProjects,
       listedRemoteTargets,
-      remoteSshEnabled ? native.listRemoteSessions().catch(() => null) : Promise.resolve([]),
+      remoteSshEnabled ? native.listRemoteSessions(activeTargetId === 'local' ? undefined : activeTargetId).catch((error) => {
+        if (alive) setActionError(formatFailure(error, t('sessions.reattachFailed'), t('sessions.reattachNext')));
+        return null;
+      }) : Promise.resolve([]),
     ]).then(async ([, remoteProjects, remoteTargets, remoteSessions]) => {
-      if (!alive || !remoteSshEnabled || autoRemoteReattachAttempted.current
+      if (!alive || !remoteSshEnabled || autoRemoteReattachAttempted.current.has(activeTargetId)
         || !Array.isArray(remoteProjects) || !Array.isArray(remoteTargets) || !Array.isArray(remoteSessions)) return;
       // Discovery can finish after local restoration or a user launch. Compare
       // the index with a fresh, unscoped list instead of the startup snapshot.
       const latest = await native.listWorkbenchSessions();
-      if (!alive || autoRemoteReattachAttempted.current) return;
+      if (!alive || autoRemoteReattachAttempted.current.has(activeTargetId)) return;
       if (Array.isArray(latest)) {
-        autoRemoteReattachAttempted.current = true;
+        autoRemoteReattachAttempted.current.add(activeTargetId);
         const projectTargets = new Map(remoteProjects.map((item) => [`remote:${item.id}`, item.targetId]));
         const validTargetIds = new Set(remoteTargets.filter((item) => item.enabled).map((item) => item.id));
         const identity = (targetId: string, remoteSessionId: string) => JSON.stringify([targetId, remoteSessionId]);
@@ -2037,7 +2043,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           return targetId && session.remoteSessionId ? [identity(targetId, session.remoteSessionId)] : [];
         }));
         const indexed = remoteSessions.filter((item) => {
-            if (!item?.remoteSessionId || !item.projectId || !item.toolId || projectTargets.get(`remote:${item.projectId}`) !== item.targetId || !validTargetIds.has(item.targetId)) return false;
+            if (!item?.remoteSessionId || item.controlled || !item.projectId || !item.toolId || projectTargets.get(`remote:${item.projectId}`) !== item.targetId || !validTargetIds.has(item.targetId)) return false;
             const key = identity(item.targetId, item.remoteSessionId);
             if (attached.has(key)) return false;
             attached.add(key);
@@ -2048,6 +2054,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           projectId: `remote:${item.projectId}`,
           sessionId: null,
           remoteIntent: { kind: 'reattach', remoteSessionId: item.remoteSessionId },
+          ...(item.interaction === 'acp' ? { interaction: 'acp' as const, protocol: 'auto' as const } : {}),
           mode: item.mode ?? 'normal',
           directory: item.directory ?? null,
           initialPrompt: null,
@@ -2057,7 +2064,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (requests.length) void Promise.allSettled(requests).then((results) => {
           const failure = results.find((result) => result.status === 'rejected');
           if (failure) {
-            autoRemoteReattachAttempted.current = false;
+            autoRemoteReattachAttempted.current.delete(activeTargetId);
             if (alive) setActionError(formatFailure(failure.reason, t('sessions.reattachFailed'), t('sessions.reattachNext')));
           }
           return native.listWorkbenchSessions();
@@ -2065,7 +2072,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
     }).catch(() => { /* Session list failures are reported by the attachment above. */ });
     return () => { alive = false; offLaunchSettings(); };
-  }, [active, focusToken, focusSessionId, reload, remoteSshEnabled, t]);
+  }, [active, activeTargetId, focusToken, focusSessionId, reload, remoteSshEnabled, t]);
 
   useEffect(() => {
     // The dialog keeps only a YOLO choice this launch can express: a conversation's entry

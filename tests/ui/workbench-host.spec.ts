@@ -475,7 +475,7 @@ test('remote composer prompt SWR shows cached prompts immediately after TTL expi
 });
 
 /** Product entry-point checks; the SSH/process identity is verified separately in Rust/native runs. */
-async function installIndependentSessions(page: Page, options: { indexed?: boolean; empty?: boolean; fail?: boolean; hold?: boolean; initial?: 'local' | 'saved-a'; initialDisconnected?: boolean; holdIndex?: boolean; holdListAfterLaunch?: boolean } = {}) {
+async function installIndependentSessions(page: Page, options: { kernel?: boolean; indexed?: boolean; empty?: boolean; fail?: boolean; hold?: boolean; initial?: 'local' | 'saved-a'; initialDisconnected?: boolean; holdIndex?: boolean; holdListAfterLaunch?: boolean } = {}) {
   await page.addInitScript(({ host, options }) => {
     localStorage.setItem('cliora:remote-target', host.id);
     const project = { id: 'same-project', targetId: host.id, name: 'shared-project', path: '/srv/project', preferredTool: 'codex', updatedAt: 1 };
@@ -549,6 +549,13 @@ async function installIndependentSessions(page: Page, options: { indexed?: boole
           if (command === 'list_remote_sessions') {
             Object.assign(window, { __independentIndexPending: true });
             if (options.holdIndex) await indexReady;
+            if (options.kernel && args.targetId === host.id) {
+              return ['terminal', 'acp', 'occupied'].map(kind => ({
+                remoteSessionId: kind, targetId: host.id, projectId: project.id, toolId: 'codex',
+                directory: project.path, mode: 'normal', startedAt: 1, lastSeenAt: 1,
+                interaction: kind === 'terminal' ? 'terminal' : 'acp', controlled: kind === 'occupied',
+              }));
+            }
             return options.indexed ? ['a', 'b', 'c'].map(id => ({ remoteSessionId: `saved-${id}`, targetId: host.id, projectId: project.id, toolId: 'codex', directory: project.path, mode: 'normal', startedAt: 1, lastSeenAt: 1 })) : [];
           }
           if (command === 'launch_cli') {
@@ -674,6 +681,16 @@ test('workbench new remote session uses the same dialog and launches the host ho
   await dialog.locator('[data-dialog-save]').click();
   await expect.poll(() => independentRequests(page)).toHaveLength(1);
   expect((await independentRequests(page))[0]).toMatchObject({ projectId: 'remote:same-project', sessionId: null, remoteIntent: { kind: 'new' } });
+});
+
+test('a second desktop discovers available ACP and terminal sessions on its selected host', async ({ page }) => {
+  await installIndependentSessions(page, { kernel: true, empty: true });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect.poll(() => independentRequests(page)).toHaveLength(2);
+  const requests = await independentRequests(page);
+  expect(requests.map(item => item.remoteIntent)).toEqual(['terminal', 'acp'].map(remoteSessionId => ({ kind: 'reattach', remoteSessionId })));
+  expect(requests[1]).toMatchObject({ interaction: 'acp', protocol: 'auto' });
 });
 
 test('remote startup restores every indexed identity and never falls back to an unindexed project', async ({ page }) => {

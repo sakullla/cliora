@@ -668,7 +668,7 @@ fn terminate_process_tree(child: &mut Child) {
 }
 
 #[cfg(windows)]
-struct WindowsJobGuard {
+pub(crate) struct WindowsJobGuard {
     handle: windows_sys::Win32::Foundation::HANDLE,
 }
 
@@ -676,6 +676,9 @@ struct WindowsJobGuard {
 impl WindowsJobGuard {
     fn attach(child: &Child) -> Option<Self> {
         use std::os::windows::io::AsRawHandle;
+        Self::attach_handle(child.as_raw_handle())
+    }
+    pub(crate) fn attach_handle(process: std::os::windows::io::RawHandle) -> Option<Self> {
         use windows_sys::Win32::Foundation::CloseHandle;
         use windows_sys::Win32::System::JobObjects::{
             AssignProcessToJobObject, CreateJobObjectW, JobObjectExtendedLimitInformation,
@@ -695,7 +698,7 @@ impl WindowsJobGuard {
                 std::ptr::addr_of!(info).cast(),
                 std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
             );
-            let assigned = AssignProcessToJobObject(handle, child.as_raw_handle());
+            let assigned = AssignProcessToJobObject(handle, process);
             configured != 0 && assigned != 0
         };
         if !ok {

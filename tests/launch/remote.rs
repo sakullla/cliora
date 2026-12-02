@@ -86,7 +86,7 @@ fn remote_project_plan_uses_strict_ssh_and_remote_working_directory() {
     };
     let claude = plan(&db, &Registry::builtins(), directory.path(), claude_request).unwrap();
     let command = claude.cli_args.last().unwrap();
-    assert!(command.contains("'claude'"), "adapter command was not used: {command}");
+    assert!(command.contains("claude"), "adapter command was not used: {command}");
 }
 
 #[test]
@@ -111,17 +111,7 @@ fn remote_plan_uses_persistent_mux_and_refuses_plain_ssh_fallback() {
         interaction: None,
     }).unwrap();
     let command = plan.cli_args.last().unwrap();
-    assert!(command.contains("tmux -u new-session -d -s"));
-    assert!(!command.contains("new-session -A"));
-    assert!(command.contains("identity already exists"));
-    assert!(command.contains("export TERM=xterm-256color COLORTERM=truecolor"));
-    assert!(command.contains("LANG=C.UTF-8"));
-    assert!(command.contains("screen -U -dmS"));
-    assert!(command.contains("sh -lc"));
-    assert!(command.contains("export PATH=\"$HOME/.local/bin:$HOME/bin:$PATH\""));
-    assert!(command.contains("apt-get install -y tmux"));
-    assert!(command.contains("sudo -n"));
-    assert!(command.contains("requires tmux or screen"));
+    assert!(command.contains("--session terminal create") && command.contains("/srv/mux"));
     assert!(plan.remote_session_id.as_deref().is_some_and(|id| id.starts_with("cliora-")));
     assert!(plan.remote_end_args.is_some());
     let end_args = plan.remote_end_args.as_ref().unwrap();
@@ -137,11 +127,8 @@ fn remote_plan_uses_persistent_mux_and_refuses_plain_ssh_fallback() {
     assert!(end_args.last().unwrap().contains("CLIORA_REMOTE_ABSENT:"));
     assert!(!end_args.last().unwrap().ends_with("|| true"));
     let reattach = crate::launch::remote_reattach_command(plan.remote_session_id.as_deref().unwrap());
-    assert!(reattach.contains("tmux -u list-sessions"));
-    assert!(reattach.contains("tmux -u attach-session"));
-    assert!(reattach.contains("COLORTERM=truecolor"));
-    assert!(reattach.contains("screen -U -r"));
-    assert!(reattach.contains("exit 44"));
+    assert!(reattach.contains("--session terminal attach"));
+    assert!(end_args.last().unwrap().contains("--session terminal end"));
 }
 
 /// Execute the production shell with function-only muxes. No SSH, tmux server,
@@ -248,7 +235,7 @@ fn run_posix_shell(shell: &str) -> std::process::Output {
 /// separate shell state; fd 3 keeps test observations out of mux diagnostics.
 fn run_remote_end_shell(scenario: &str) -> std::process::Output {
     let scenario = remote_shell_quote(scenario);
-    let command = remote_end_command("cliora-fixture");
+    let command = session_mux::remote_end_command("cliora-fixture");
     run_posix_shell(&format!(r#"
 scenario={scenario}
 task_root=$(mktemp -d /tmp/cliora-end-contract-XXXXXX) || exit 80
@@ -369,7 +356,7 @@ fn remote_tmux_mouse_setup_is_exact_and_precedes_ready_on_new_and_reattach() {
         let command = if new {
             remote_persistent_command("/srv/fixture", "fixture-cli", &[], "cliora-fixture", Default::default())
         } else {
-            remote_reattach_command("cliora-fixture")
+            session_mux::remote_reattach_command("cliora-fixture")
         };
         let output = run_remote_mux_shell(&command, if new { "new" } else { "reattach" });
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -394,7 +381,7 @@ fn remote_tmux_hides_its_status_line_and_forwards_the_cli_title_on_every_attach(
         let command = if new {
             remote_persistent_command("/srv/fixture", "fixture-cli", &[], "cliora-fixture", Default::default())
         } else {
-            remote_reattach_command("cliora-fixture")
+            session_mux::remote_reattach_command("cliora-fixture")
         };
         let output = run_remote_mux_shell(&command, scenario);
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -412,7 +399,7 @@ fn remote_tmux_hides_its_status_line_and_forwards_the_cli_title_on_every_attach(
 #[cfg_attr(windows, ignore = "requires WSL POSIX shell; opt in with --include-ignored")]
 fn remote_tmux_escape_time_is_only_raised_and_never_blocks_attach() {
     for scenario in ["reattach_escape_high", "reattach_escape_unreadable"] {
-        let output = run_remote_mux_shell(&remote_reattach_command("cliora-fixture"), scenario);
+        let output = run_remote_mux_shell(&session_mux::remote_reattach_command("cliora-fixture"), scenario);
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(output.status.success(), "{scenario}: {stdout}: {}", String::from_utf8_lossy(&output.stderr));
         assert!(!stdout.contains("ESCAPE:"), "a user's higher or unknown escape-time stays: {scenario}: {stdout}");
@@ -451,8 +438,8 @@ fn remote_generated_commands_use_real_tmux_target_parsing_on_an_isolated_socket(
     // No installation, default server, user tmux config, SSH or native app is used.
     let binary = remote_shell_quote(&std::env::var("CLIORA_TEST_TMUX").unwrap_or_else(|_| "tmux".into()));
     let libraries = remote_shell_quote(&std::env::var("CLIORA_TEST_TMUX_LIBRARY_PATH").unwrap_or_default());
-    let reattach = remote_reattach_command("cliora-fixture");
-    let end = remote_end_command("cliora-fixture");
+    let reattach = session_mux::remote_reattach_command("cliora-fixture");
+    let end = session_mux::remote_end_command("cliora-fixture");
     let legacy = reattach.replace("set-option -t '=cliora-fixture:'", "set-option -t '=cliora-fixture'");
     assert_ne!(legacy, reattach, "negative control must reproduce the original target");
     let new = remote_persistent_command("/tmp", "sleep", &["60".into()], "cliora-fixture", Default::default());
@@ -558,7 +545,7 @@ fn remote_tmux_exit_during_mouse_setup_rechecks_session_before_reporting_failure
             let command = if new {
                 remote_persistent_command("/srv/fixture", "fixture-cli", &[], "cliora-fixture", Default::default())
             } else {
-                remote_reattach_command("cliora-fixture")
+                session_mux::remote_reattach_command("cliora-fixture")
             };
             let output = run_remote_mux_shell(&command, &scenario);
             let stdout = String::from_utf8_lossy(&output.stdout);
@@ -579,7 +566,7 @@ fn remote_tmux_mouse_setup_failure_and_probe_errors_never_attach_or_report_ready
         let command = if new {
             remote_persistent_command("/srv/fixture", "fixture-cli", &[], "cliora-fixture", Default::default())
         } else {
-            remote_reattach_command("cliora-fixture")
+            session_mux::remote_reattach_command("cliora-fixture")
         };
         let output = run_remote_mux_shell(&command, scenario);
         let stdout = String::from_utf8(output.stdout).unwrap();
@@ -591,7 +578,7 @@ fn remote_tmux_mouse_setup_failure_and_probe_errors_never_attach_or_report_ready
         assert!(!String::from_utf8_lossy(&output.stderr).contains("unexpected tmux command"), "must not kill or replace the remote session");
     }
     // The screen fallback keeps its own behavior and receives no tmux options.
-    let output = run_remote_mux_shell(&remote_reattach_command("cliora-fixture"), "screen");
+    let output = run_remote_mux_shell(&session_mux::remote_reattach_command("cliora-fixture"), "screen");
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert!(output.status.success(), "{stdout}: {}", String::from_utf8_lossy(&output.stderr));
     assert!(stdout.contains("SCREEN_ATTACH") && stdout.contains(";ready"), "{stdout}");

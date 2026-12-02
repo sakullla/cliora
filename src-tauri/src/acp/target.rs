@@ -1,20 +1,8 @@
 //! The SSH target a conversation runs on (ADR-7).
 //!
-//! One [`TargetChannel`] is the only way this host touches the machine an `ssh`
-//! ACP session runs on. Everything it does is a *fixed* POSIX script with
-//! quoted data arguments (`sh -c '<script>' cliora <args…>`) or a quoted heredoc
-//! on stdin: the agent's path, command and arguments are always data, never
-//! shell text, so nothing it sends can become a second command.
-//!
-//! Paths are classified **on the target**: the session directory and every
-//! additional directory are resolved there, and a requested path is resolved
-//! there too, so an approval card speaks about the target's file system — never
-//! this machine's. No local `safe_fs` call and no local terminal ever stands in
-//! for a target operation: a target that cannot be reached fails the operation
-//! and says so.
-//!
-//! The transport never carries the local environment or the secret-broker token:
-//! a remote command gets neither.
+//! Files and commands run on the target through its signed remote agent.
+//! The desktop resolves approvals against the target's session and extra roots.
+//! Streaming terminals use a separate SSH transport for their standard streams.
 
 use std::process::Command;
 
@@ -106,29 +94,16 @@ impl TargetChannel {
             remote::shell_quote(path),
             remote::shell_quote(&(MAX_READ_BYTES + 1).to_string()),
         );
-        let bytes = remote::run_command_bytes(&self.target, &line).map_err(|error| error.to_string())?;
+        let bytes = remote::run_command(&self.target, &line).map_err(|error| error.to_string())?.stdout.into_bytes();
         let decoded = decode_base64(&bytes);
         let truncated = decoded.len() > MAX_READ_BYTES;
         let text = String::from_utf8_lossy(&decoded[..decoded.len().min(MAX_READ_BYTES)]).into_owned();
         Ok((text, truncated))
     }
 
-    /// Replace a file's content on the target through stdin. The payload travels
-    /// as a quoted heredoc, so its bytes are never shell text.
+    /// The kernel atomically replaces the approved target path with the supplied bytes.
     pub(crate) fn write_text(&self, path: &str, content: &str) -> Result<(), String> {
-        let payload = base64(content.as_bytes());
-        let mut script = String::new();
-        script.push_str("p=");
-        script.push_str(&remote::shell_quote(path));
-        script.push_str("\ntmp=\"$p.cliora-tmp-$$\"\ntrap 'rm -f \"$tmp\"' EXIT HUP INT TERM\n");
-        script.push_str("base64 -d > \"$tmp\" <<'CLIORA_ACP_PAYLOAD'\n");
-        for chunk in payload.as_bytes().chunks(76) {
-            script.push_str(&String::from_utf8_lossy(chunk));
-            script.push('\n');
-        }
-        script.push_str("CLIORA_ACP_PAYLOAD\nchmod 600 \"$tmp\" 2>/dev/null || true\nmv -f \"$tmp\" \"$p\"\n");
-        remote::run_command_with_stdin(&self.target, "sh -s", script.as_bytes()).map_err(|error| error.to_string())?;
-        Ok(())
+        remote::write_acp_text(&self.target, path, content.as_bytes()).map_err(|error| error.to_string())
     }
 
     /// The files under the session directory, as relative `/`-separated paths.
@@ -158,21 +133,17 @@ impl TargetChannel {
     /// starts only the transport; the wrapper is fixed and every argument is
     /// quoted data.
     pub(crate) fn command(&self, cwd: &str, command: &str, args: &[String], shell_line: bool) -> Command {
-        let mut line = String::from("sh -c 'cd \"$1\" || exit 126; shift");
+        let mut values = vec![cwd];
         if shell_line {
-            // A whole line the agent sent as one program-less string runs through
-            // the target's own shell, exactly as a local shell line does here.
-            line.push_str("; exec sh -c \"$1\" sh");
+            values.extend(["sh", "-c", command, "sh"]);
         } else {
-            line.push_str("; exec \"$@\"");
+            values.push(command);
         }
-        line.push_str("' cliora ");
-        line.push_str(&remote::shell_quote(cwd));
-        line.push(' ');
-        line.push_str(&remote::shell_quote(command));
-        for arg in args {
+        values.extend(args.iter().map(String::as_str));
+        let mut line = String::from(r#"exec "$HOME/.cliora/agent/cliora-remote-agent" --session-child"#);
+        for value in values {
             line.push(' ');
-            line.push_str(&remote::shell_quote(arg));
+            line.push_str(&remote::shell_quote(value));
         }
         #[cfg(test)]
         if let Some(local) = remote::local_terminal_command(&self.target, &line) {
@@ -180,11 +151,6 @@ impl TargetChannel {
         }
         remote::terminal_command(&self.target, &line)
     }
-}
-
-fn base64(bytes: &[u8]) -> String {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
 
 fn decode_base64(bytes: &[u8]) -> Vec<u8> {

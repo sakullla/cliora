@@ -1,11 +1,11 @@
-"""Private POSIX ACP process owner. Invoked over SSH as python3 -c SOURCE MODE UUID [COMMAND]."""
+"""POSIX protocol replay and approval handling for a kernel-owned ACP process."""
 import asyncio
 import collections
 import contextlib
 import errno
 import json
 import os
-import select
+import subprocess
 import signal
 import socket
 import stat
@@ -30,7 +30,9 @@ def error(request, message):
 
 
 class Owner:
-    def __init__(self, agent):
+    def __init__(self, agent, key, metadata):
+        self.key = key
+        self.metadata = metadata
         self.agent = agent
         self.client = None
         self.live = False
@@ -144,6 +146,13 @@ class Owner:
                     self.done.set()
                     break
                 if method == "_cliora/commit":
+                    bind = await asyncio.create_subprocess_exec(os.environ["CLIORA_SESSION_KERNEL"], "--session", "acp", "bind",
+                                                                self.key, self.native, *self.metadata,
+                                                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+                    if await bind.wait():
+                        writer.write(encode(error(ident, "Unable to save the remote session")))
+                        await writer.drain()
+                        break
                     self.committed = True
                     writer.write(encode(result(ident, {})))
                 elif method == "initialize" and self.committed:
@@ -203,16 +212,26 @@ class Owner:
                     self.agent.stdin.write(encode(error(ident, "Desktop disconnected during client request")))
 
 
-async def run_owner(listener, command):
+async def run_owner(listener, command, key, metadata):
     agent = await asyncio.create_subprocess_exec("sh", "-c", command, stdin=asyncio.subprocess.PIPE,
                                                  stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, limit=FRAME,
                                                  start_new_session=True)
-    owner = Owner(agent)
+    owner = Owner(agent, key, metadata)
     try:
         async with await asyncio.start_unix_server(owner.serve, sock=listener, limit=FRAME):
+            print("ready", flush=True)
+            sys.stdout.close()
             diagnostics = asyncio.create_task(owner.read_diagnostics())
             task = asyncio.create_task(owner.read_agent())
-            await owner.done.wait()
+            # Reap an unclaimed launch if the creating transport died before connecting.
+            def reap_unclaimed():
+                if owner.client is None and not owner.committed:
+                    owner.done.set()
+            timer = asyncio.get_running_loop().call_later(30, reap_unclaimed)
+            try:
+                await owner.done.wait()
+            finally:
+                timer.cancel()
             task.cancel()
             diagnostics.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -223,25 +242,9 @@ async def run_owner(listener, command):
         await agent.wait()
 
 
-def bridge(sock):
-    while True:
-        ready, _, _ = select.select([0, sock], [], [])
-        if sock in ready:
-            data = sock.recv(65536)
-            if not data:
-                return
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
-        if 0 in ready:
-            data = os.read(0, 65536)
-            if not data:
-                return
-            sock.sendall(data)
-
-
 def main():
-    mode, key = sys.argv[1:3]
-    key = str(uuid.UUID(key))
+    key = str(uuid.UUID(sys.argv[2]))
+    request = json.load(sys.stdin)
     os.umask(0o077)
     directory = os.path.join("/tmp", "cliora-acp-" + str(os.getuid()))
     os.makedirs(directory, mode=0o700, exist_ok=True)
@@ -249,10 +252,7 @@ def main():
     if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise RuntimeError("Unsafe ACP socket directory")
     path = os.path.join(directory, key)
-    if mode == "create":
-        listener = socket.socket(socket.AF_UNIX)
-        # A protocol downgrade can start its replacement as the previous
-        # uncommitted attempt releases the same socket.
+    with socket.socket(socket.AF_UNIX) as listener:
         deadline = time.monotonic() + 2
         while True:
             try:
@@ -262,31 +262,11 @@ def main():
                 if exc.errno != errno.EADDRINUSE or time.monotonic() >= deadline:
                     raise
                 time.sleep(.025)
-        listener.listen(2)
-        if os.fork() == 0:
-            try:
-                os.setsid()
-                with open(os.devnull, "r+b", buffering=0) as null:
-                    for fd in (0, 1, 2):
-                        os.dup2(null.fileno(), fd)
-                asyncio.run(run_owner(listener, sys.argv[3]))
-            finally:
-                with contextlib.suppress(FileNotFoundError):
-                    os.unlink(path)
-                os._exit(0)
-        listener.close()
-    with socket.socket(socket.AF_UNIX) as sock:
-        if mode == "end":
-            try:
-                sock.connect(path)
-            except (FileNotFoundError, ConnectionRefusedError):
-                return
-            sock.sendall(encode({"jsonrpc": "2.0", "id": 1, "method": "_cliora/end"}))
-            if json.loads(sock.makefile("rb").readline()).get("result") != {}:
-                raise RuntimeError("Remote agent did not acknowledge end")
-        else:
-            sock.connect(path)
-            bridge(sock)
+        try:
+            listener.listen(2)
+            asyncio.run(run_owner(listener, request["command"], key, request["metadata"]))
+        finally:
+            os.unlink(path)
 
 
 if __name__ == "__main__":

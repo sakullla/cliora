@@ -112,6 +112,7 @@ pub mod twiglane;
 pub mod usage;
 mod windows_registry;
 #[cfg(windows)]
+#[path = "../../remote-agent/src/windows_security.rs"]
 mod windows_security;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]

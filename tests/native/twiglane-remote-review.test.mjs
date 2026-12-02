@@ -6,7 +6,7 @@ import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-const helper = fileURLToPath(new URL('../../src-tauri/src/remote/twiglane_review_metadata.py', import.meta.url));
+const helper = fileURLToPath(new URL('../../remote-agent/src/twiglane_review_metadata.py', import.meta.url));
 
 test('Windows launch records a drive checkout, keeps its original baseline, and refuses replacement', {skip: process.platform !== 'win32'}, t => {
   const dir = mkdtempSync(path.join(tmpdir(), 'cliora-review-windows-'));

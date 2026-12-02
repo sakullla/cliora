@@ -412,6 +412,10 @@ pub fn dispatch_rpc(
 ) -> Result<RpcResponse, RpcError> {
     match method {
         "sys.probe" => sys::handle_probe(env, params),
+        "session.capabilities" => RpcResponse::json(serde_json::json!({"version":1,"catalog":true})),
+        "session.write_text" => crate::session::write_text(params,binary),
+        "session.presence" => crate::session::presence(env,params,cancel),
+        "session.list" => crate::session::list(env),
         "fs.list_dirs" => fs_ops::handle_list_dirs(env, params, cancel),
         "fs.create_dir" => fs_ops::handle_create_dir(env, params),
         "fs.read_file" => fs_ops::handle_read_file(env, params, cancel),

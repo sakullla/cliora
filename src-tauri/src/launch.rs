@@ -523,6 +523,56 @@ pub fn list_remote_sessions(db: &Database) -> Result<Vec<RemoteSessionIndexEntry
     read_remote_session_index(db)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoveredSession {
+    #[serde(flatten)]
+    entry: RemoteSessionIndexEntry,
+    interaction: InteractionMode,
+    controlled: bool,
+}
+
+pub fn discover_remote_sessions(db: &Database, target_id: Option<&str>) -> Result<Vec<DiscoveredSession>, String> {
+    let mut rows: Vec<_> = read_remote_session_index(db)?.into_iter()
+        .filter(|row| row.remote_session_id.starts_with("cliora-") && target_id.is_none_or(|id| row.target_id == id))
+        .map(|entry| DiscoveredSession { entry, interaction: InteractionMode::Terminal, controlled: false })
+        .collect();
+    let Some(id) = target_id else { return Ok(rows); };
+    let target = crate::remote::list_targets(db).map_err(|err| err.to_string())?.into_iter()
+        .find(|target| target.id == id && target.enabled).ok_or("远端目标不可用")?;
+    let projects = crate::remote::list_projects(db, Some(id)).map_err(|err| err.to_string())?;
+    let saved_owners: std::collections::HashSet<_> = crate::workbench_restore::list(db)?.into_iter()
+        .filter_map(|entry| entry.ssh_owner).collect();
+    for item in crate::remote::session_kernel::list(&target)? {
+        let normalized = |path: &str| if crate::twiglane::remote_review::windows_path(path) {
+            path.replace('\\', "/").to_ascii_lowercase()
+        } else { path.to_owned() };
+        let directory = normalized(&item.directory);
+        let project = projects.iter().filter(|project| {
+            let root = normalized(&project.path);
+            let root = root.trim_end_matches('/');
+            directory == root || directory.strip_prefix(root).is_some_and(|tail| tail.starts_with('/'))
+        }).max_by_key(|project| project.path.len());
+        let Some(project) = project else { continue; };
+        let entry = RemoteSessionIndexEntry {
+            remote_session_id: item.id, project_id: project.id.clone(), target_id: id.to_owned(),
+            tool_id: item.tool_id, directory: item.directory, mode: item.mode, started_at: item.started_at,
+            last_seen_at: item.started_at, native_id: item.native_id,
+        };
+        if item.kind == InteractionMode::Terminal && !rows.iter().any(|row| row.entry.remote_session_id == entry.remote_session_id) {
+            let data = serde_json::to_string(&entry).map_err(|err| err.to_string())?;
+            db.with_connection(|conn| conn.execute(
+                "INSERT OR IGNORE INTO remote_session_index(target_id, remote_session_id, data) VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, entry.remote_session_id, data],
+            ).map(|_| ()).map_err(|err| err.to_string()))?;
+        }
+        let controlled = item.controlled || saved_owners.contains(&entry.remote_session_id);
+        rows.retain(|row| row.entry.remote_session_id != entry.remote_session_id);
+        rows.push(DiscoveredSession { entry, interaction: item.kind, controlled });
+    }
+    Ok(rows)
+}
+
 pub fn list_remote_history(db: &Database) -> Result<Vec<RemoteSessionIndexEntry>, String> {
     read_remote_session_index(db)
 }
@@ -613,11 +663,6 @@ fn remote_session_name(project_id: &str, suffix: Option<&str>) -> String {
     name
 }
 
-/// Same capability advertisement as a local Cliora PTY. Full-screen CLIs such as
-/// Codex draw braille chrome only when stdout is truecolor, and a POSIX locale
-/// drops those bytes before they reach the local terminal.
-const REMOTE_TERMINAL_ENV: &str = "export TERM=xterm-256color COLORTERM=truecolor; case \"${LC_ALL:-${LC_CTYPE:-$LANG}}\" in *.UTF-8|*.utf8) ;; *) export LANG=C.UTF-8 LC_ALL=C.UTF-8 ;; esac";
-
 fn remote_env_assignment(key: &str, value: &str) -> Option<String> {
     let name_ok = key.starts_with(|ch: char| ch.is_ascii_alphabetic() || ch == '_')
         && key.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '_');
@@ -647,98 +692,30 @@ fn remote_launch_environment_shell(environment: crate::adapters::RemoteLaunchEnv
     shell
 }
 
-fn remote_persistent_command(path: &str, executable: &str, args: &[String], session: &str, environment: crate::adapters::RemoteLaunchEnvironment) -> String {
+fn remote_cli_command(path: &str, executable: &str, args: &[String], session: &str, environment: crate::adapters::RemoteLaunchEnvironment) -> String {
     let mut cli = format!("exec {}", remote_shell_quote(executable));
     for arg in args { cli.push(' '); cli.push_str(&remote_shell_quote(arg)); }
     let prefix = remote_launch_environment_shell(environment);
-    let command = format!("{prefix}{}; if ! command -v {} >/dev/null 2>&1; then echo {}; exit 127; fi; cd -- {} && {{ {}; {cli}; }}", crate::remote::REMOTE_USER_PATH, remote_shell_quote(executable), remote_shell_quote(&format!("Cliora: remote CLI '{}' is not installed or not on PATH", executable)), remote_shell_quote(path), crate::remote::twiglane_review::record_command(session));
-    // OpenSSH on Windows may allocate a `dumb` terminal. tmux then exports
-    // its own TERM value, which is not sufficient for full-screen CLIs.
-    // Run the payload through a shell that advertises the PTY we provide.
-    let interactive = remote_shell_quote(&format!("{REMOTE_TERMINAL_ENV}; {command}"));
-    // Detached panes can run and exit before attach, dropping the CLI's
-    // startup diagnostics along with the last tmux session. Wait for a client
-    // before starting the CLI, so interactive setup and failures are visible.
-    // Keep a failed CLI's diagnostics on screen until Enter; otherwise tmux
-    // can destroy the pane before the attached client receives its final output.
-    let tmux_interactive = remote_shell_quote(&format!("{REMOTE_TMUX_STARTUP_GATE}; {REMOTE_TERMINAL_ENV}; ({command}); cliora_exit=$?; if [ \"$cliora_exit\" -ne 0 ]; then printf '\\nCliora: CLI exited with status %s. Press Enter to close this session.\\n' \"$cliora_exit\"; read -r cliora_close; fi; exit \"$cliora_exit\""));
-    let session_q = remote_shell_quote(session);
-    let path_q = remote_shell_quote(path);
-    format!(
-        "{}; if command -v tmux >/dev/null 2>&1; then tmux -u set-option -g status off >/dev/null 2>&1 || true; tmux -u set-window-option -g status off >/dev/null 2>&1 || true; tmux -u set-environment -g COLORTERM truecolor >/dev/null 2>&1 || true; tmux -u new-session -d -s {session_q} -c {path_q} -- sh -lc {tmux_interactive} || exit $?; elif command -v screen >/dev/null 2>&1; then if screen -list | grep -Fq -- {session_q}; then echo 'Cliora remote session identity already exists' >&2; exit 45; fi; screen -U -dmS {session_q} sh -lc {interactive} || exit $?; else echo 'Cliora requires tmux or screen for persistent remote sessions' >&2; exit 42; fi; {}",
-        crate::remote::LINUX_TMUX_INSTALL, remote_reattach_command(session)
-    )
+    format!("{prefix}{}; if ! command -v {} >/dev/null 2>&1; then echo {}; exit 127; fi; cd -- {} && {{ {}; {cli}; }}", crate::remote::REMOTE_USER_PATH, remote_shell_quote(executable), remote_shell_quote(&format!("Cliora: remote CLI '{}' is not installed or not on PATH", executable)), remote_shell_quote(path), crate::remote::twiglane_review::record_command(session))
 }
 
-// TMUX_PANE targets this pane even if another session is current on the server.
-const REMOTE_TMUX_STARTUP_GATE: &str = "while :; do cliora_attached=$(tmux -u display-message -p -t \"$TMUX_PANE\" '#{session_attached}') || exit 46; case \"$cliora_attached\" in 0) sleep 0.05 ;; *) break ;; esac; done";
-
-/// Minimum tmux escape-time for remote sessions; see `remote_reattach_command`.
-pub(crate) const REMOTE_TMUX_ESCAPE_TIME_MS: u32 = 150;
-
-/// tmux title format for the outer terminal: the pane title the CLI writes (OSC 0/2), or empty
-/// while it is still tmux's default, the host name, so a bare host never reads as a task title.
-pub(crate) const REMOTE_TMUX_TITLE_FORMAT: &str = "#{?#{==:#{pane_title},#{host}},,#{pane_title}}";
-
-pub(crate) fn remote_reattach_command(session: &str) -> String {
-    let session_q = remote_shell_quote(session);
-    let session_target_q = remote_shell_quote(&format!("={session}"));
-    // set-option parses a target-pane, unlike attach-session's target-session.
-    // The colon makes the exact session component explicit for the pane lookup.
-    let pane_target_q = remote_shell_quote(&format!("={session}:"));
-    // tmux owns the history while its client uses xterm's alternate screen.
-    // Enable its existing wheel/copy-mode bindings only for this exact session,
-    // on both first attach and reconnect. Keep CLI mouse reporting untouched.
-    //
-    // Windows OpenSSH reads at most 16 console records per pass, so one wheel
-    // burst (several 11-byte SGR reports) reaches the server in pieces ~35 ms
-    // apart. tmux 3.5 defaults to a 10 ms escape-time and then delivers the
-    // dangling `ESC[<64` as a bare Escape, which interrupts Claude Code and
-    // types the remainder. escape-time is server-wide: raise it to 150 ms (the
-    // pre-3.5 default was 500) only when lower, never lower a user's value, and
-    // never fail the attach over it.
-    //
-    // The workbench draws its own chrome, so this session hides tmux's status line, and
-    // forwards the CLI's own title to the client so the session can be named by its task.
-    // The global `status off` at creation is a no-op before the first server starts.
-    // Neither is worth failing an attach over.
-    // A CLI can exit between the presence probe and mouse setup. Confirm
-    // absence again on failure so a short-lived session reports ended instead
-    // of an unknown scrolling failure. Probe errors still remain unknown.
-    let ended_signal = remote_state_signal(session, "ended");
-    let title_q = remote_shell_quote(REMOTE_TMUX_TITLE_FORMAT);
-    format!(
-        "{REMOTE_TERMINAL_ENV}; {}; cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {}; exit 44; elif [ \"$cliora_status\" -ne 0 ]; then exit 46; fi; if [ \"$cliora_mux\" = tmux ]; then tmux -u set-option -t {pane_target_q} mouse on || {{ cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {ended_signal}; exit 44; fi; echo 'Cliora could not enable remote session history scrolling' >&2; exit 46; }}; tmux -u set-option -t {pane_target_q} status off 2>/dev/null || :; tmux -u set-option -t {pane_target_q} destroy-unattached off 2>/dev/null || :; tmux -u set-window-option -t {pane_target_q} allow-passthrough on 2>/dev/null || :; tmux -u set-option -t {pane_target_q} set-titles on 2>/dev/null || :; tmux -u set-option -t {pane_target_q} set-titles-string {title_q} 2>/dev/null || :; cliora_escape=$(tmux -u show-options -sv escape-time 2>/dev/null) || cliora_escape=; case \"$cliora_escape\" in ''|*[!0-9]*) ;; *) if [ \"$cliora_escape\" -lt {REMOTE_TMUX_ESCAPE_TIME_MS} ]; then tmux -u set-option -s escape-time {REMOTE_TMUX_ESCAPE_TIME_MS} 2>/dev/null || :; fi ;; esac; fi; {}; if [ \"$cliora_mux\" = tmux ]; then tmux -u attach-session -t {session_target_q}; else screen -U -r {session_q}; fi; cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then {}; elif [ \"$cliora_status\" -eq 0 ]; then {}; else exit 46; fi",
-        remote_mux_probe(session), remote_state_signal(session, "ended"), remote_state_signal(session, "ready"),
-        remote_state_signal(session, "ended"), remote_state_signal(session, "disconnected")
-    )
+#[cfg(test)]
+fn remote_persistent_command(path: &str, executable: &str, args: &[String], session: &str, environment: crate::adapters::RemoteLaunchEnvironment) -> String {
+    session_mux::create(path, session, &remote_cli_command(path, executable, args, session, environment))
 }
 
-fn remote_state_signal(session: &str, state: &str) -> String {
-    format!("printf '\\033]777;cliora;{session};{state}\\007'")
+#[cfg(test)]
+#[path = "../../remote-agent/src/session_mux.rs"]
+mod session_mux;
+#[cfg(test)]
+use session_mux::{REMOTE_TMUX_STARTUP_GATE, REMOTE_TMUX_TITLE_FORMAT};
+
+pub(crate) fn remote_reattach_command(id: &str) -> String {
+    crate::remote::session_kernel::command("terminal", "attach", id, &[])
 }
 
-/// An exact identity probe. An SSH/mux error must never count as confirmed absence.
-/// All session names originate in the validated durable index or our UUID generator.
-/// Absence diagnostics must have the mux's expected exit status and complete,
-/// single-line shape; a loader/permission error containing a phrase is unknown.
-/// Screen can append CRLF/blank lines even without a PTY. Normalize only line
-/// endings and blank padding; keep multiple nonempty lines and embedded controls.
-pub(crate) fn remote_mux_probe(session: &str) -> String {
-    let session_q = remote_shell_quote(session);
-    format!(
-        "{}; cliora_clean_absence() {{ printf '%s\\n' \"$1\" | sed -e \"$(printf 's/\\r$//')\" -e '/^[[:space:]]*$/d'; }}; cliora_probe() {{ cliora_known=0; cliora_unknown=0; if command -v tmux >/dev/null 2>&1; then cliora_known=1; cliora_list=$(LC_ALL=C tmux -u list-sessions -F '#{{session_name}}' 2>&1); cliora_rc=$?; if [ \"$cliora_rc\" -eq 0 ]; then if printf '%s\\n' \"$cliora_list\" | grep -Fxq -- {session_q}; then cliora_mux=tmux; return 0; fi; elif [ \"$cliora_rc\" -eq 1 ]; then cliora_list=$(cliora_clean_absence \"$cliora_list\"); case \"$cliora_list\" in *[[:cntrl:]]*) cliora_unknown=1 ;; 'no server running on '?*|'no sessions'|'error connecting to '?*' (No such file or directory)') ;; *) cliora_unknown=1 ;; esac; else cliora_unknown=1; fi; fi; if command -v screen >/dev/null 2>&1; then cliora_known=1; cliora_list=$(LC_ALL=C screen -ls 2>&1); cliora_rc=$?; if [ \"$cliora_rc\" -eq 0 ]; then if printf '%s\\n' \"$cliora_list\" | grep -Eq '[.]{session}[[:space:]]'; then cliora_mux=screen; return 0; fi; elif [ \"$cliora_rc\" -eq 1 ]; then cliora_list=$(cliora_clean_absence \"$cliora_list\"); case \"$cliora_list\" in *[[:cntrl:]]*) cliora_unknown=1 ;; 'No Sockets found'|'No Sockets found in '?*) ;; *) cliora_unknown=1 ;; esac; else cliora_unknown=1; fi; fi; if [ \"$cliora_known\" -eq 0 ] || [ \"$cliora_unknown\" -ne 0 ]; then return 2; fi; return 1; }}",
-        crate::remote::REMOTE_USER_PATH
-    )
-}
-
-pub(crate) fn remote_end_command(session: &str) -> String {
-    // Never replay the kill. Use the existing five read-only confirmations for
-    // transient unknowns too; only an explicit absence observation is success.
-    format!(
-        "{}; cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 0 ]; then if [ \"$cliora_mux\" = tmux ]; then tmux -u kill-session -t '={session}' || exit 47; else screen -S {} -X quit || exit 47; fi; elif [ \"$cliora_status\" -ne 1 ]; then exit 46; fi; cliora_attempt=0; while [ \"$cliora_attempt\" -lt 5 ]; do cliora_probe; cliora_status=$?; if [ \"$cliora_status\" -eq 1 ]; then printf '%s\\n' 'CLIORA_REMOTE_ABSENT:{session}'; exit 0; fi; cliora_attempt=$((cliora_attempt + 1)); sleep 1; done; if [ \"$cliora_status\" -ne 0 ]; then exit 46; fi; exit 47",
-        remote_mux_probe(session), remote_shell_quote(session)
-    )
+pub(crate) fn remote_end_command(id: &str) -> String {
+    crate::remote::session_kernel::command("terminal", "end", id, &[])
 }
 
 #[derive(Clone, Debug)]
@@ -821,11 +798,10 @@ fn resolve_remote_resume(
     if crate::twiglane::remote_review::windows_path(&origin.directory) || adapter.remote_history_layout().is_none() {
         return Err("此远程环境没有可用的原生会话读取方式".into());
     }
-    let verify = format!("{}; cliora_probe; printf '%s\\n' \"$?\"", remote_mux_probe(&origin.remote_session_id));
-    let probe = crate::remote::exec_owned_shell(target, &verify, Some("sh")).map_err(|error| error.to_string())?;
-    match probe.stdout.trim() {
-        "0" => return Err("原远程进程仍在运行，请重新连接".into()),
-        "1" => {}
+    let states=crate::remote::session_presence(target,std::slice::from_ref(&origin.remote_session_id)).map_err(|err|err.to_string())?;
+    match states.get(&origin.remote_session_id).map(String::as_str) {
+        Some("present") => return Err("原远程进程仍在运行，请重新连接".into()),
+        Some("absent") => {}
         _ => return Err("无法确认原远程进程已经结束，请检查连接后重试".into()),
     }
     let history = crate::history::remote_native::resume_sessions(adapter, target)?;
@@ -866,6 +842,19 @@ fn remote_launch_plan(
         .ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, "未注册的 CLI 不能启动".into()))?;
     let resume = matches!(request.remote_intent, Some(RemoteLaunchIntent::Resume { .. }));
     let recover = request.session_id.is_some() || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. } | RemoteLaunchIntent::Resume { .. }));
+    if let Some(RemoteLaunchIntent::Reattach {remote_session_id}) = &request.remote_intent {
+        if request.interaction == Some(InteractionMode::Acp) {
+            let entry = discover_remote_sessions(db,Some(&target.id)).map_err(|e|LaunchPlanError::new(LaunchStage::Tool,e))?
+                .into_iter().find(|row|row.entry.remote_session_id == *remote_session_id && row.entry.project_id == project_key
+                    && row.entry.tool_id == request.tool_id && row.interaction == InteractionMode::Acp)
+                .ok_or_else(||LaunchPlanError::new(LaunchStage::Tool,"远端对话已结束或不属于当前项目".into()))?.entry;
+            let mut plan = remote_acp_plan(adapter,&target,&entry.directory,request)?;
+            plan.remote_session_id = Some(entry.remote_session_id);
+            plan.resume_native_id = Some(entry.native_id.ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool,"远端对话缺少原生编号".into()))?);
+            plan.mode = entry.mode;
+            return Ok(Some(plan));
+        }
+    }
     let interaction = if recover { InteractionMode::Terminal } else if let Some(mode) = request.interaction {
         mode
     } else {
@@ -961,21 +950,23 @@ fn remote_launch_plan(
     }
     let windows = crate::twiglane::remote_review::windows_path(&session_directory);
     let remote_command = if windows {
-        if requested_session.is_some() {
-            return Err(LaunchPlanError::new(LaunchStage::Tool, "Windows SSH 会话已断开，请启动新的会话".into()));
-        }
-        crate::remote::twiglane_review::windows_launch_command(
-            &session_directory, adapter.remote_command(crate::adapters::RemoteOs::Windows), &launch_args, &session,
-            adapter.remote_launch_environment(request.mode),
-        ).map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message.into()))?
+        if recover && !resume {
+            crate::remote::session_kernel::windows("attach",&session,&[])
+        } else {
+            let payload = crate::remote::twiglane_review::windows_launch_request(&session_directory,adapter.remote_command(crate::adapters::RemoteOs::Windows),&launch_args,&session,adapter.remote_launch_environment(session_mode))
+                .map_err(|error|LaunchPlanError::new(LaunchStage::Tool,error.into()))?;
+            let mode = if session_mode == LaunchMode::Yolo {"yolo"} else {"normal"};
+            crate::remote::session_kernel::windows("create",&session,&[&request.tool_id,&session_directory,mode,&payload])
+        }.map_err(|err|LaunchPlanError::new(LaunchStage::Tool,err))?
     } else if recover && !resume {
         remote_reattach_command(&session)
     } else {
-        remote_persistent_command(&session_directory, adapter.remote_command(crate::adapters::RemoteOs::Linux), &launch_args, &session, adapter.remote_launch_environment(session_mode))
+        let line = remote_cli_command(&session_directory, adapter.remote_command(crate::adapters::RemoteOs::Linux), &launch_args, &session, adapter.remote_launch_environment(session_mode));
+        crate::remote::session_kernel::create("terminal", &session, &request.tool_id, &session_directory, session_mode, &line)
     };
     let mut remote_end_args = args.clone();
     remote_end_args[0] = "-T".into();
-    remote_end_args.push(remote_end_command(&session));
+    remote_end_args.push(if windows {crate::remote::session_kernel::windows("end",&session,&[]).map_err(|e|LaunchPlanError::new(LaunchStage::Tool,e))?} else {remote_end_command(&session)});
     args.push(remote_command);
     let terminal = if recover { TerminalId::Workbench } else {
         session_terminal(db).map_err(|error| LaunchPlanError::new(LaunchStage::Terminal, error))?
@@ -997,7 +988,7 @@ fn remote_launch_plan(
         session_markers: &[],
         credential: None,
         remote_session_id: Some(session),
-        remote_end_args: (!windows).then_some(remote_end_args),
+        remote_end_args: Some(remote_end_args),
         environment: crate::remote::password::askpass_environment(&target),
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
@@ -1029,10 +1020,9 @@ fn remote_acp_plan(
         return Err(issue(refusal.into()));
     }
     if entry.version_range.is_some() {
-        // R6: ACP launch stays independent of the non-terminal remote agent.
         let remote_os = crate::adapters::RemoteOs::Linux;
         let executable = adapter.remote_command(remote_os);
-        let result = crate::remote::run_acp_version_probe(target, executable)
+        let result = crate::remote::exec_owned_program(target, executable, &["--version"])
             .map_err(|error| issue(error.to_string()))?;
         let version = crate::adapters::remote_version_from_output(
             adapter,
@@ -2964,6 +2954,9 @@ pub(crate) fn spawn_with_baseline(db: &Database, plan: LaunchPlan, restored: Opt
     if let Some((id,context))=&plan.account_context { if Some(crate::accounts::get(db,id)?.version)!=plan.account_version {return Err("账号在计划后发生变化，请重新启动".into());} crate::accounts::validate_selected_context(db,id,&context.id)?; crate::accounts::context::check_path(&context.root)?; }
     // The stored connection key is read here, at injection time, and only
     // travels into the child process environment.
+    if let Some(target) = &plan.remote_target {
+        crate::remote::session_kernel::ensure(target)?;
+    }
     let credential = resolve_credential(&plan, &AppCredentialStore)?;
     if plan.terminal == TerminalId::Desktop {
         return spawn_desktop(&plan, credential.as_ref());

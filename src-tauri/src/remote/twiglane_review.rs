@@ -9,7 +9,7 @@ use std::{
     sync::OnceLock,
 };
 
-const SCRIPT: &[u8] = include_bytes!("twiglane_review_metadata.py");
+const SCRIPT: &[u8] = include_bytes!("../../../remote-agent/src/twiglane_review_metadata.py");
 
 fn program() -> &'static str {
     static CODE: OnceLock<String> = OnceLock::new();
@@ -23,14 +23,10 @@ fn program() -> &'static str {
 
 pub(crate) fn record_command(session: &str) -> String {
     // The actual pane captures its own checkout immediately before starting the CLI.
-    format!(
-        "python3 {} record '{}' >/dev/null 2>&1 || true",
-        program(),
-        session.replace('\'', "'\\''")
-    )
+    format!("{} >/dev/null 2>&1 || true", super::session_kernel::invoke("terminal", "record", session, &[]))
 }
 
-pub(crate) fn windows_launch_command(
+pub(crate) fn windows_launch_request(
     directory: &str,
     executable: &str,
     args: &[String],
@@ -42,13 +38,7 @@ pub(crate) fn windows_launch_command(
     }
     let request = json!({"directory":directory,"executable":executable,"args":args,"session":session,"environment":environment.environment});
     let packed = base64::engine::general_purpose::STANDARD.encode(request.to_string());
-    let command = format!("python.exe {} launch {packed}", program());
-    // Windows OpenSSH supports cmd.exe as its default shell. Keep the complete
-    // command below its 8191-character limit, including the server's wrapper.
-    if command.len() > 7800 {
-        return Err("远程启动参数超过 Windows OpenSSH 的命令长度");
-    }
-    Ok(command)
+    Ok(packed)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

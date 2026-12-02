@@ -3913,8 +3913,8 @@ pub fn close(id: &str) -> Result<(), String> {
         if let Some((key, _)) = session.ssh_owner {
             if session.request("_cliora/end", json!({})).is_err() {
                 let channel = session.channel().ok_or("无法确认远端会话已结束，恢复记录已保留")?;
-                let source = crate::remote::shell_quote(include_str!("ssh_owner.py"));
-                crate::remote::run_command(channel.target(), &format!("exec python3 -c {source} end {key}"))
+                let line = crate::remote::session_kernel::command("acp", "end", &key.to_string(), &[]);
+                crate::remote::run_command(channel.target(), &line)
                     .map_err(|error| error.to_string())?;
             }
         }
@@ -5033,10 +5033,17 @@ fn spawn_io(spec: &AcpStart) -> Result<(AcpIo, Option<crate::secrets::session::L
         let mut ssh = crate::background_process::command(program);
         if let Some((key, attaching)) = spec.ssh_owner {
             let (line, options) = spec.command.args.split_last().ok_or("缺少 SSH ACP 入口")?;
-            let source = crate::remote::shell_quote(include_str!("ssh_owner.py"));
-            let mode = if attaching { "attach" } else { "create" };
-            let entry = crate::remote::shell_quote(line);
-            ssh.args(options).arg(format!("exec python3 -c {source} {mode} {key} {entry}"));
+            let key = key.to_string();
+            let entry = if attaching {
+                crate::remote::session_kernel::command("acp", "attach", &key, &[])
+            } else {
+                crate::remote::session_kernel::create("acp", &key, &spec.tool_id, &spec.directory.to_string_lossy(), spec.mode, line)
+            };
+            #[cfg(all(test, unix))]
+            let entry = if spec.remote_target.is_none() {
+                entry.replace("\"$HOME/.cliora/agent/cliora-remote-agent\"", &crate::remote::shell_quote(&crate::remote::tests::real_agent_binary().to_string_lossy()))
+            } else { entry };
+            ssh.args(options).arg(entry);
         } else {
             ssh.args(&spec.command.args);
         }

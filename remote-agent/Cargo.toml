@@ -1,6 +1,6 @@
 [package]
 name = "cliora-remote-agent"
-version = "0.4.217"
+version = "0.4.218"
 description = "Standalone cross-platform SSH remote agent for Cliora"
 edition = "2021"
 rust-version = "1.90"
@@ -30,9 +30,13 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
+portable-pty = "0.9"
+tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Console",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     "Win32_System_JobObjects",

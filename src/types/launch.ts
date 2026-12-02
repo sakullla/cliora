@@ -191,7 +191,7 @@ export type TrayRepairTarget = {
   sequence: number;
 };
 
-export type RemoteSessionIndexEntry = { remoteSessionId: string; projectId: string; targetId: string; toolId: string; directory: string; mode: LaunchMode; startedAt: number; lastSeenAt: number; nativeId?: string };
+export type RemoteSessionIndexEntry = { interaction?: 'acp' | 'terminal'; controlled?: boolean; remoteSessionId: string; projectId: string; targetId: string; toolId: string; directory: string; mode: LaunchMode; startedAt: number; lastSeenAt: number; nativeId?: string };
 
 /** One review cliora asked Twiglane to open; only the native registry owns this state. */
 export type TwiglaneReviewStatus = 'opening' | 'preparing' | 'accepted' | 'rejected' | 'returned';
