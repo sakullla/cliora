@@ -1095,3 +1095,96 @@ test('UX refinements: picker filter clears cleanly without double composer ring,
   await input.fill('下一条跟进');
   await expect(panel.locator('[data-acp-key-hint="queue"]')).toBeVisible();
 });
+
+test('custom ACP options inside More settings render direct switches and inline choices inside the viewport without bottom clipping', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 640 });
+  const opt = (value: string, name: string, description: string | null = null) => ({ value, name, description, group: null });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    theme: 'dark',
+    conversations: [snapshot({
+      id: 'a1',
+      config: {
+        modes: null,
+        models: null,
+        options: [
+          { id: 'mode', name: 'Mode', description: null, category: 'mode', type: 'select', currentValue: 'full', options: [opt('ask', 'Ask'), opt('full', 'Full access')] },
+          { id: 'model', name: 'Model', description: null, category: 'model', type: 'select', currentValue: 'astra', options: [opt('astra', '6.2 Astra'), opt('mini', '6.2 Mini')] },
+          { id: 'effort', name: 'Thought', description: null, category: 'thought_level', type: 'select', currentValue: 'high', options: [opt('low', 'Low'), opt('high', 'High')] },
+          { id: 'fast_mode', name: 'Fast mode', description: 'Prefer lower latency turns', category: null, type: 'select', currentValue: 'off', options: [opt('off', 'Off'), opt('on', 'On')] },
+          { id: 'collab', name: 'Collaboration mode', description: null, category: null, type: 'select', currentValue: 'default', options: [
+            opt('default', 'Default', 'Apply edits directly in this session'),
+            opt('plan', 'Plan', 'Propose a step-by-step plan before editing'),
+          ] },
+          { id: 'tone', name: 'Tone', description: null, category: null, type: 'select', currentValue: 'balanced', options: [
+            opt('concise', 'Concise'),
+            opt('balanced', 'Balanced'),
+            opt('detailed', 'Detailed'),
+          ] },
+          { id: 'preset', name: 'Preset', description: null, category: null, type: 'select', currentValue: 'p1', options: [
+            opt('p1', 'Preset 1', 'First preset'),
+            opt('p2', 'Preset 2', 'Second preset'),
+            opt('p3', 'Preset 3', 'Third preset'),
+            opt('p4', 'Preset 4', 'Fourth preset'),
+            opt('p5', 'Preset 5', 'Fifth preset'),
+          ] },
+        ],
+      },
+      timeline: [agentMessage('m1', '有自定义 ACP 配置项')],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const more = panel.locator('[data-acp-settings-more]');
+  await expect(more).toBeVisible();
+  await more.click();
+
+  const popover = panel.locator('[data-acp-settings-popover]');
+  await expect(popover).toBeVisible();
+  const popBox = (await popover.boundingBox())!;
+  const moreBox = (await more.boundingBox())!;
+  // Anchored cleanly above the More button and completely inside the viewport.
+  expect(popBox.y).toBeGreaterThanOrEqual(0);
+  expect(popBox.y + popBox.height).toBeLessThanOrEqual(moreBox.y + 1);
+  expect(popBox.x).toBeGreaterThanOrEqual(0);
+  expect(popBox.x + popBox.width).toBeLessThanOrEqual(1360);
+
+  // 1) Binary Off/On select renders as a direct 1-click switch (no nested dropdown).
+  const fastSwitch = popover.locator('[data-setting="config:fast_mode"][data-control="switch"] input[role="switch"]');
+  await expect(fastSwitch).toBeVisible();
+  await expect(fastSwitch).not.toBeChecked();
+  await fastSwitch.click();
+  await expect.poll(async () => (await testState(page)).configs).toEqual([['a1', 'fast_mode', 'on']]);
+  await expect(popover).toBeVisible();
+  await expect(panel.locator('[data-acp-picker]')).toHaveCount(0);
+
+  // 2) Described 2-option select renders inline choice cards (no nested clipped dropdown).
+  const planCard = popover.locator('[data-setting="config:collab"][data-control="cards"] [role="radio"][data-value="plan"]');
+  await expect(planCard).toBeVisible();
+  await planCard.click();
+  await expect.poll(async () => (await testState(page)).configs).toEqual([
+    ['a1', 'fast_mode', 'on'],
+    ['a1', 'collab', 'plan'],
+  ]);
+  await expect(panel.locator('[data-acp-picker]')).toHaveCount(0);
+
+  // 3) Short 3-option select renders an inline segmented control.
+  const detailedSeg = popover.locator('[data-setting="config:tone"][data-control="segment"] [role="radio"][data-value="detailed"]');
+  await expect(detailedSeg).toBeVisible();
+  await detailedSeg.click();
+  await expect.poll(async () => (await testState(page)).configs).toEqual([
+    ['a1', 'fast_mode', 'on'],
+    ['a1', 'collab', 'plan'],
+    ['a1', 'tone', 'detailed'],
+  ]);
+
+  // 4) 5+ option custom select opens a viewport-safe listbox that never clips off the bottom.
+  await popover.locator('[data-setting="config:preset"] button[aria-haspopup="listbox"]').click();
+  const picker = panel.locator('[data-acp-picker="config:preset"]');
+  await expect(picker).toBeVisible();
+  const pickerBox = (await picker.boundingBox())!;
+  expect(pickerBox.y).toBeGreaterThanOrEqual(0);
+  expect(pickerBox.y + pickerBox.height).toBeLessThanOrEqual(640);
+  expect(pickerBox.x).toBeGreaterThanOrEqual(0);
+  expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(1360);
+});

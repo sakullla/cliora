@@ -1,6 +1,6 @@
-/* Grove tokens: softly green-tinted paper neutrals, calm ink typography and one leaf-green
-   identity color drawn from the brand mark (#366B49), brightened for a friendlier tone.
-   Semantic names stay stable so feature modules consume one visual language. */
+/* Cliora tokens: crisp warm-alabaster & deep-obsidian neutrals with a refined
+   sapphire-cobalt primary accent, separating primary actions from emerald success,
+   amber warning and rose danger across every desktop surface. */
 
 :root {
   color-scheme: light;
@@ -14,15 +14,15 @@
   --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 
-  /* Crisp alabaster-stone frame, pure paper surfaces and one emerald-pine identity color. */
-  --bg: #f7f8f7;
-  --sidebar: #f1f3f1;
+  /* Crisp warm alabaster frame, editorial paper surfaces and sapphire-cobalt accent. */
+  --bg: #f6f6f4;
+  --sidebar: #efefec;
   --surface: #ffffff;
-  --surface-2: #f3f5f3;
-  --surface-3: #e7ebe8;
-  --overlay: rgb(16 24 20 / 38%);
-  --wash-a: rgb(26 122 80 / 6%);
-  --wash-b: rgb(26 122 80 / 3%);
+  --surface-2: #f4f4f1;
+  --surface-3: #e8e8e3;
+  --overlay: rgb(15 17 23 / 42%);
+  --wash-a: rgb(47 95 227 / 6%);
+  --wash-b: rgb(47 95 227 / 3%);
   --surface-glass: rgb(255 255 255 / 92%);
   --surface-raised: var(--surface);
   --aurora-1: transparent;
@@ -30,61 +30,61 @@
   --aurora-3: transparent;
   --frame: var(--sidebar);
   --canvas-glow: none;
-  --sidebar-edge: color-mix(in srgb, #141d18 7%, transparent);
-  --sidebar-divider: color-mix(in srgb, #141d18 7%, transparent);
-  --sidebar-well: color-mix(in srgb, #141d18 4.5%, transparent);
+  --sidebar-edge: color-mix(in srgb, #18181b 7%, transparent);
+  --sidebar-divider: color-mix(in srgb, #18181b 7%, transparent);
+  --sidebar-well: color-mix(in srgb, #18181b 4.5%, transparent);
   --sidebar-well-hover: #ffffff;
-  --sidebar-kbd: color-mix(in srgb, #141d18 6.5%, transparent);
+  --sidebar-kbd: color-mix(in srgb, #18181b 6.5%, transparent);
   --sidebar-active: #ffffff;
-  --sidebar-active-ring: 0 0 0 1px rgb(20 29 24 / 7%), 0 1px 3px rgb(20 29 24 / 6%);
+  --sidebar-active-ring: 0 0 0 1px rgb(24 24 27 / 7%), 0 1px 3px rgb(24 24 27 / 6%);
 
-  --text: #141c17;
-  --text-2: #38443d;
-  --text-3: #59665e;
+  --text: #18181b;
+  --text-2: #3f3f46;
+  --text-3: #63636e;
 
-  --line: #e4e8e5;
-  --line-strong: #ced5d0;
-  --control-line: #d4dbd6;
-  --control-line-hover: #9faaa3;
+  --line: #e6e6e1;
+  --line-strong: #d1d1ca;
+  --control-line: #d6d6d0;
+  --control-line-hover: #a1a1aa;
 
   --surface-hover: color-mix(in srgb, var(--text) 3%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 6%, var(--surface));
   --row-hover: color-mix(in srgb, var(--text) 3.8%, transparent);
 
-  /* Emerald-pine is reserved for identity, current context, focus and primary work. */
-  --accent: #1d7a52;
-  --accent-hover: #176644;
-  --accent-bright: #34b37a;
+  /* Sapphire-cobalt is reserved for identity, current context, focus and primary work. */
+  --accent: #2f5fe3;
+  --accent-hover: #244ec9;
+  --accent-bright: #5b84f0;
   --on-accent: #ffffff;
-  --accent-soft: #eaf6f0;
-  --accent-line: #b2dec7;
-  --accent-ring: rgb(29 122 82 / 18%);
-  --selection: #d0ecdc;
+  --accent-soft: #eef3fe;
+  --accent-line: #c5d6fc;
+  --accent-ring: rgb(47 95 227 / 18%);
+  --selection: #dbe6fe;
   --accent-border: var(--accent);
   --accent-fill: var(--accent);
   --accent-fill-hover: var(--accent-hover);
   --brand-gradient: var(--accent);
 
-  --danger: #be123c;
-  --danger-soft: #fff1f3;
-  --danger-line: #fecdd6;
+  --danger: #c41e3a;
+  --danger-soft: #fef2f2;
+  --danger-line: #fecaca;
   --on-danger: #ffffff;
   --warning: #92400e;
-  --warning-soft: #fffaeb;
-  --warning-line: #fde3a0;
+  --warning-soft: #fffbeb;
+  --warning-line: #fde68a;
   --success: #15803d;
   --success-soft: #f0fdf4;
   --success-line: #bbf7d0;
-  --info: #1d4ed8;
-  --info-soft: #eff5ff;
-  --info-line: #c7dafe;
+  --info: #0e7490;
+  --info-soft: #ecfeff;
+  --info-line: #a5f3fc;
 
   --switch-thumb: #ffffff;
   /* The Windows caption close button keeps the system red in both themes. */
   --caption-close: #c42b1c;
   --on-caption-close: #ffffff;
   --on-brand: #ffffff;
-  --tool-logo-pale: #f7f9f6;
+  --tool-logo-pale: #f7f7f5;
 
   /* Whole-pixel steps keep Chinese glyphs crisp on desktop displays. */
   --fs-micro: 11px;
@@ -100,7 +100,7 @@
   --fw-semibold: 600;
   --fw-bold: 700;
 
-  /* Modern luminous data-visualization palette (Cobalt / Indigo / Violet / Emerald, >= 3:1 on surface). */
+  /* Modern luminous data-visualization palette (Cobalt / Emerald / Indigo / Violet, >= 3:1 on surface). */
   --chart-input: #2563eb;
   --chart-output: #059669;
   --chart-read: #4f46e5;
@@ -121,33 +121,33 @@
 
   /* Resting secondary controls stay quiet; cards, primary actions and overlays carry crisp depth. */
   --shadow-xs: none;
-  --shadow-sm: 0 1px 2px rgb(22 34 27 / 5%);
-  --shadow-pill-active: 0 1px 2px rgb(22 34 27 / 5%), 0 0 0 1px rgb(22 34 27 / 5%);
-  --shadow-logo: 0 1px 2px rgb(22 34 27 / 4%);
-  --shadow-md: 0 12px 28px -12px rgb(22 34 27 / 18%), 0 4px 10px -4px rgb(22 34 27 / 8%);
-  --shadow-lg: 0 24px 64px -20px rgb(22 34 27 / 24%), 0 8px 24px -10px rgb(22 34 27 / 11%);
-  --shadow-accent: 0 1px 2px rgb(39 104 69 / 26%);
+  --shadow-sm: 0 1px 2px rgb(24 24 27 / 5%);
+  --shadow-pill-active: 0 1px 2px rgb(24 24 27 / 5%), 0 0 0 1px rgb(24 24 27 / 6%);
+  --shadow-logo: 0 1px 2px rgb(24 24 27 / 4%);
+  --shadow-md: 0 12px 28px -12px rgb(24 24 27 / 16%), 0 4px 10px -4px rgb(24 24 27 / 7%);
+  --shadow-lg: 0 24px 64px -20px rgb(24 24 27 / 22%), 0 8px 24px -10px rgb(24 24 27 / 10%);
+  --shadow-accent: 0 1px 2px rgb(47 95 227 / 28%);
   --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 18%);
-  --shadow-canvas: 0 1px 3px rgb(22 34 27 / 4%);
-  --shadow-card: 0 1px 2px rgb(22 34 27 / 4%), 0 2px 6px -2px rgb(22 34 27 / 3%);
-  --shadow-card-hover: 0 6px 18px -6px rgb(22 34 27 / 11%), 0 2px 6px -2px rgb(22 34 27 / 5%);
-  --shadow-well: inset 0 1px 2px rgb(22 34 27 / 6%);
-  --shadow-well-soft: inset 0 1px 1px rgb(22 34 27 / 4%);
+  --shadow-canvas: 0 1px 3px rgb(24 24 27 / 4%);
+  --shadow-card: 0 1px 2px rgb(24 24 27 / 4%), 0 2px 6px -2px rgb(24 24 27 / 3%);
+  --shadow-card-hover: 0 6px 18px -6px rgb(24 24 27 / 10%), 0 2px 6px -2px rgb(24 24 27 / 5%);
+  --shadow-well: inset 0 1px 2px rgb(24 24 27 / 5%);
+  --shadow-well-soft: inset 0 1px 1px rgb(24 24 27 / 4%);
   --glow-accent: none;
-  --shadow-brandmark: 0 1px 2px rgb(22 34 27 / 10%);
-  --shadow-thumb: 0 1px 3px rgb(22 34 27 / 22%);
+  --shadow-brandmark: 0 1px 2px rgb(24 24 27 / 10%);
+  --shadow-thumb: 0 1px 3px rgb(24 24 27 / 22%);
   --focus-ring: 2px solid var(--accent);
 
-  --theme-preview-light-bg: #f7f8f7;
-  --theme-preview-light-rail: #eef2ed;
-  --theme-preview-light-line: #d5dcd3;
-  --theme-preview-light-ink: #364139;
-  --theme-preview-light-muted: #cfd7cc;
-  --theme-preview-dark-bg: #111513;
-  --theme-preview-dark-rail: #0d100e;
-  --theme-preview-dark-line: #2c352f;
-  --theme-preview-dark-ink: #c5cec7;
-  --theme-preview-dark-muted: #343d37;
+  --theme-preview-light-bg: #fcfcfb;
+  --theme-preview-light-rail: #efefec;
+  --theme-preview-light-line: #d6d6d0;
+  --theme-preview-light-ink: #3f3f46;
+  --theme-preview-light-muted: #d4d4ce;
+  --theme-preview-dark-bg: #0d0e11;
+  --theme-preview-dark-rail: #090a0c;
+  --theme-preview-dark-line: #282c35;
+  --theme-preview-dark-ink: #c8ceda;
+  --theme-preview-dark-muted: #343944;
 
   --space-0_5: 2px;
   --space-0_75: 3px;
@@ -182,91 +182,91 @@
   --medium: 190ms;
   --slow: 240ms;
 
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2338443d' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2359665e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233f3f46' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2363636e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #101513;
-  --sidebar: #0a0d0c;
-  --surface: #171e1b;
-  --surface-2: #1f2723;
-  --surface-3: #29332e;
-  --overlay: rgb(3 6 4 / 68%);
-  --wash-a: rgb(82 199 136 / 7%);
-  --wash-b: rgb(82 199 136 / 4%);
-  --surface-glass: rgb(23 30 27 / 92%);
-  --surface-raised: #1c2420;
+  --bg: #0e0f12;
+  --sidebar: #090a0c;
+  --surface: #14161b;
+  --surface-2: #1b1e25;
+  --surface-3: #242832;
+  --overlay: rgb(4 5 8 / 72%);
+  --wash-a: rgb(107 147 255 / 7%);
+  --wash-b: rgb(107 147 255 / 4%);
+  --surface-glass: rgb(20 22 27 / 92%);
+  --surface-raised: #191c23;
   --frame: var(--sidebar);
   --canvas-glow: none;
-  --sidebar-edge: rgb(255 255 255 / 9%);
-  --sidebar-divider: rgb(255 255 255 / 8.5%);
-  --sidebar-well: rgb(255 255 255 / 5.5%);
-  --sidebar-well-hover: rgb(255 255 255 / 9.5%);
-  --sidebar-kbd: rgb(255 255 255 / 9%);
-  --sidebar-active: #1e2622;
-  --sidebar-active-ring: 0 0 0 1px rgb(255 255 255 / 10%), 0 2px 6px -1px rgb(0 0 0 / 42%);
+  --sidebar-edge: rgb(255 255 255 / 8.5%);
+  --sidebar-divider: rgb(255 255 255 / 8%);
+  --sidebar-well: rgb(255 255 255 / 5%);
+  --sidebar-well-hover: rgb(255 255 255 / 9%);
+  --sidebar-kbd: rgb(255 255 255 / 8.5%);
+  --sidebar-active: #1a1d24;
+  --sidebar-active-ring: 0 0 0 1px rgb(255 255 255 / 10%), 0 2px 6px -1px rgb(0 0 0 / 48%);
 
-  --text: #f0f5f2;
-  --text-2: #c6d1ca;
-  --text-3: #98a79e;
+  --text: #eceef2;
+  --text-2: #c2c8d4;
+  --text-3: #939bac;
 
-  --line: #28322d;
-  --line-strong: #39463f;
-  --control-line: #334039;
-  --control-line-hover: #506158;
+  --line: #232730;
+  --line-strong: #343946;
+  --control-line: #2e3340;
+  --control-line-hover: #4a5266;
 
   --surface-hover: color-mix(in srgb, var(--text) 5%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 9%, var(--surface));
   --row-hover: color-mix(in srgb, var(--text) 5.5%, transparent);
 
-  --accent: #52c788;
-  --accent-hover: #6cd69c;
-  --accent-bright: #90e5b6;
-  --on-accent: #071e12;
-  --accent-soft: #12281d;
-  --accent-line: #244f38;
-  --accent-ring: rgb(82 199 136 / 22%);
-  --selection: #1b3a29;
+  --accent: #6b93ff;
+  --accent-hover: #84a6ff;
+  --accent-bright: #a8c0ff;
+  --on-accent: #09132b;
+  --accent-soft: #15203b;
+  --accent-line: #2a4075;
+  --accent-ring: rgb(107 147 255 / 24%);
+  --selection: #1d2d54;
   --accent-border: var(--accent);
   --accent-fill: var(--accent);
   --accent-fill-hover: var(--accent-hover);
   --brand-gradient: var(--accent);
 
-  --danger: #fda4af;
-  --danger-soft: #2e161d;
-  --danger-line: #622638;
-  --on-danger: #260b12;
-  --warning: #fcd34d;
-  --warning-soft: #2b2314;
-  --warning-line: #5e461c;
-  --success: #86efac;
-  --success-soft: #11261a;
-  --success-line: #1f4d30;
-  --info: #93c5fd;
-  --info-soft: #14223a;
-  --info-line: #26446f;
+  --danger: #f87171;
+  --danger-soft: #2b1418;
+  --danger-line: #61242e;
+  --on-danger: #260a0d;
+  --warning: #fbbf24;
+  --warning-soft: #292012;
+  --warning-line: #5c4318;
+  --success: #34d399;
+  --success-soft: #10261e;
+  --success-line: #1d4d3a;
+  --info: #38bdf8;
+  --info-soft: #102436;
+  --info-line: #1e4769;
 
   --chart-input: #60a5fa;
   --chart-output: #34d399;
   --chart-read: #818cf8;
   --chart-write: #c084fc;
 
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 32%);
-  --shadow-pill-active: 0 1px 2px rgb(0 0 0 / 32%), 0 0 0 1px rgb(255 255 255 / 7%);
-  --shadow-logo: 0 1px 2px rgb(0 0 0 / 24%);
-  --shadow-md: 0 14px 32px -14px rgb(0 0 0 / 68%), 0 4px 12px -4px rgb(0 0 0 / 40%);
-  --shadow-lg: 0 28px 68px -24px rgb(0 0 0 / 82%), 0 8px 24px -12px rgb(0 0 0 / 56%);
-  --shadow-accent: 0 1px 3px rgb(0 0 0 / 40%);
-  --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 22%);
-  --shadow-canvas: 0 1px 4px rgb(0 0 0 / 30%);
-  --shadow-card: 0 1px 2px rgb(0 0 0 / 34%), inset 0 1px 0 rgb(255 255 255 / 4%);
-  --shadow-card-hover: 0 8px 24px -8px rgb(0 0 0 / 54%), inset 0 1px 0 rgb(255 255 255 / 6%);
-  --shadow-well: inset 0 1px 2px rgb(0 0 0 / 32%);
-  --shadow-well-soft: inset 0 1px 1px rgb(0 0 0 / 22%);
-  --shadow-thumb: 0 1px 3px rgb(0 0 0 / 48%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 34%);
+  --shadow-pill-active: 0 1px 2px rgb(0 0 0 / 36%), 0 0 0 1px rgb(255 255 255 / 7%);
+  --shadow-logo: 0 1px 2px rgb(0 0 0 / 26%);
+  --shadow-md: 0 14px 32px -14px rgb(0 0 0 / 72%), 0 4px 12px -4px rgb(0 0 0 / 42%);
+  --shadow-lg: 0 28px 68px -24px rgb(0 0 0 / 84%), 0 8px 24px -12px rgb(0 0 0 / 58%);
+  --shadow-accent: 0 1px 3px rgb(0 0 0 / 42%);
+  --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 18%);
+  --shadow-canvas: 0 1px 4px rgb(0 0 0 / 32%);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 36%), inset 0 1px 0 rgb(255 255 255 / 4%);
+  --shadow-card-hover: 0 8px 24px -8px rgb(0 0 0 / 56%), inset 0 1px 0 rgb(255 255 255 / 6%);
+  --shadow-well: inset 0 1px 2px rgb(0 0 0 / 34%);
+  --shadow-well-soft: inset 0 1px 1px rgb(0 0 0 / 24%);
+  --shadow-thumb: 0 1px 3px rgb(0 0 0 / 50%);
 
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23c6d1ca' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%2398a79e' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23c2c8d4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23939bac' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }

@@ -101,6 +101,24 @@ fn skill_path_matches(item: &Value, skill_path: &Path) -> bool {
     }
 }
 
+/// `codex-acp` spawns `CODEX_PATH` through `cross-spawn` on Windows, so when
+/// the generic npm native-`.exe` lookup finds no bundled binary (for example,
+/// a custom `.cmd` wrapper), the `.cmd`/`.bat` shim itself remains usable.
+fn codex_windows_batch_fallback(installation: &Path) -> Option<PathBuf> {
+    let extension = installation
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("cmd" | "bat") => installation.is_file().then(|| installation.to_path_buf()),
+        None | Some("ps1") => ["cmd", "bat"]
+            .iter()
+            .map(|ext| installation.with_extension(ext))
+            .find(|path| path.is_file()),
+        _ => None,
+    }
+}
+
 impl CliAdapter for Codex {
     fn remote_resource_layout(&self) -> super::RemoteResourceLayout {
         super::RemoteResourceLayout { mcp: Some(super::RemoteMcpLayout { relative: ".codex/config.toml", format: "toml", table: "mcp_servers", nested: false }), skill_root: Some(".codex/skills"), agent_root: Some(".codex/agents"), agent_extension: Some("toml") }
@@ -186,6 +204,11 @@ impl CliAdapter for Codex {
                 yolo: Some(super::AcpYolo::Client),
             },
         )
+        .with_default_protocol(crate::acp::ProtocolPreference::Auto)
+    }
+
+    fn acp_bound_installation(&self, installation: &Path) -> Option<PathBuf> {
+        codex_windows_batch_fallback(installation)
     }
 
     fn npm_package(&self) -> &'static str {
@@ -775,5 +798,15 @@ mod tests {
             )
             .is_ok());
         assert!(Codex.parse_remote_accounts(r#"{"id":2,"result":{}}"#).is_err());
+    }
+
+    #[test]
+    fn windows_codex_batch_fallback_accepts_cmd_and_sibling_shims() {
+        let dir = tempfile::tempdir().unwrap();
+        let shim = dir.path().join("codex.cmd");
+        std::fs::write(&shim, "@ECHO off\r\n").unwrap();
+        assert_eq!(codex_windows_batch_fallback(&shim).as_deref(), Some(shim.as_path()));
+        assert_eq!(codex_windows_batch_fallback(&dir.path().join("codex")).as_deref(), Some(shim.as_path()));
+        assert_eq!(codex_windows_batch_fallback(&dir.path().join("codex.ps1")).as_deref(), Some(shim.as_path()));
     }
 }

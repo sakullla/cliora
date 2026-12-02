@@ -183,6 +183,8 @@ type AcpConversationProps = {
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   /** Opens a path from the conversation; absent where nothing can be opened. */
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  /** Launches Twiglane review for the conversation's worktree (local or remote SSH). */
+  onOpenTwiglane?: () => Promise<void>;
   onClose: () => Promise<void>;
   onSetMode: (modeId: string) => Promise<void>;
   onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
@@ -270,7 +272,19 @@ export const AcpConversation = forwardRef<AcpConversationHandle, AcpConversation
   store: AcpStore;
   sessionId: string;
 }>(function AcpConversation({ store, sessionId, ...props }, ref) {
-  const subscribe = useCallback((listener: () => void) => store.subscribe(sessionId, listener), [store, sessionId]);
+  const { active } = props;
+  const subscribe = useCallback((listener: () => void) => {
+    if (active) return store.subscribe(sessionId, listener);
+    // While hidden, wake only when this conversation's summary changes (turn end,
+    // approval wait, auth, title) instead of re-rendering on every streamed token.
+    let last = store.summaries().get(sessionId);
+    return store.subscribeSummaries(() => {
+      const next = store.summaries().get(sessionId);
+      if (next === last) return;
+      last = next;
+      listener();
+    });
+  }, [store, sessionId, active]);
   const read = useCallback(() => store.get(sessionId), [store, sessionId]);
   const conversation = useSyncExternalStore(subscribe, read);
   if (!conversation) return null;
@@ -297,6 +311,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onKillTerminal,
   onCancelWorkItem,
   onOpenPath,
+  onOpenTwiglane,
   onClose,
   onSetMode,
   onSetConfig,
@@ -580,7 +595,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         {/* What the turn is doing and what waits for the person share one row above the
             input, so the bottom of the pane never stacks two status bars. */}
         <div className={acpStyles.statusDock} data-acp-dock="">
-          <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} />
+          <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={active} />
           <AcpPendingBar count={waitingApprovals.length} onLocate={locatePending} />
         </div>
         {error && <p className={styles.acpError} role="alert">{error}</p>}
@@ -647,6 +662,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onClose={() => setDiffDrawer(null)}
         onLocateStep={locateDiffStep}
         onOpenPath={onOpenPath}
+        onOpenTwiglane={onOpenTwiglane}
       />}
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>

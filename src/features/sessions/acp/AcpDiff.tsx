@@ -1,22 +1,41 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import { diffLines, diffRows, splitLines, type DiffOp, type DiffPiece } from '../../../lib/textDiff';
+import { diffLineArrays, diffRows, splitLines, trimCommonLines, type DiffOp, type DiffPiece } from '../../../lib/textDiff';
 import { AcpCopyButton } from './AcpCopyButton';
 import { splitMatchRuns } from './acpSearch';
 import { displayPath, insideDirectory, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
-/** Line budget for an exact line diff; beyond it only the totals are shown. */
+/** Line budget for an exact Myers diff on the changed core; beyond it only counts + Twiglane fallback are shown. */
 const DIFF_LINE_LIMIT = 4000;
 /** Rows drawn per increment; remaining rows can be expanded on demand. */
 const ROW_LIMIT = 400;
+/** Context lines retained around the trimmed changed region. */
+const DIFF_CONTEXT = 2;
 
 type NumberedDiffRow =
   | { kind: 'skip'; count: number }
   | { kind: DiffOp; text: string; pieces?: DiffPiece[]; oldLine: number | null; newLine: number | null };
 
 type Computed = { rows: NumberedDiffRow[]; added: number; removed: number; tooLarge: boolean };
+
+function estimateMultisetCounts(before: readonly string[], after: readonly string[]): { added: number; removed: number } {
+  const remaining = new Map<string, number>();
+  for (const line of before) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  let matched = 0;
+  for (const line of after) {
+    const count = remaining.get(line) ?? 0;
+    if (count > 0) {
+      remaining.set(line, count - 1);
+      matched += 1;
+    }
+  }
+  return {
+    added: Math.max(0, after.length - matched),
+    removed: Math.max(0, before.length - matched),
+  };
+}
 
 function compute(oldText: string | null, newText: string): Computed {
   const after = splitLines(newText);
@@ -31,35 +50,54 @@ function compute(oldText: string | null, newText: string): Computed {
     return { rows, added: after.length, removed: 0, tooLarge: false };
   }
   const before = splitLines(oldText);
-  if (before.length + after.length > DIFF_LINE_LIMIT) {
-    return { rows: [], added: after.length, removed: before.length, tooLarge: true };
+  const trimmed = trimCommonLines(before, after, DIFF_CONTEXT);
+  if (trimmed.same) {
+    return { rows: [], added: 0, removed: 0, tooLarge: false };
   }
-  const lines = diffLines(oldText, newText);
+  if (trimmed.beforeSlice.length + trimmed.afterSlice.length > DIFF_LINE_LIMIT) {
+    const stats = estimateMultisetCounts(trimmed.beforeSlice, trimmed.afterSlice);
+    return { rows: [], added: stats.added, removed: stats.removed, tooLarge: true };
+  }
+  const lines = diffLineArrays(trimmed.beforeSlice, trimmed.afterSlice);
   const rawRows = diffRows(lines);
-  let oldNo = 1;
-  let newNo = 1;
-  const rows: NumberedDiffRow[] = rawRows.map((row) => {
+  let oldNo = trimmed.leadingSkipped + 1;
+  let newNo = trimmed.leadingSkipped + 1;
+  const rows: NumberedDiffRow[] = [];
+  if (trimmed.leadingSkipped > 0) {
+    rows.push({ kind: 'skip', count: trimmed.leadingSkipped });
+  }
+  for (const row of rawRows) {
     if (row.kind === 'skip') {
       oldNo += row.count;
       newNo += row.count;
-      return row;
+      const previous = rows[rows.length - 1];
+      if (previous?.kind === 'skip') previous.count += row.count;
+      else rows.push({ kind: 'skip', count: row.count });
+      continue;
     }
     if (row.kind === 'delete') {
       const current = oldNo;
       oldNo += 1;
-      return { ...row, oldLine: current, newLine: null };
+      rows.push({ ...row, oldLine: current, newLine: null });
+      continue;
     }
     if (row.kind === 'insert') {
       const current = newNo;
       newNo += 1;
-      return { ...row, oldLine: null, newLine: current };
+      rows.push({ ...row, oldLine: null, newLine: current });
+      continue;
     }
     const oldCurrent = oldNo;
     const newCurrent = newNo;
     oldNo += 1;
     newNo += 1;
-    return { ...row, oldLine: oldCurrent, newLine: newCurrent };
-  });
+    rows.push({ ...row, oldLine: oldCurrent, newLine: newCurrent });
+  }
+  if (trimmed.trailingSkipped > 0) {
+    const previous = rows[rows.length - 1];
+    if (previous?.kind === 'skip') previous.count += trimmed.trailingSkipped;
+    else rows.push({ kind: 'skip', count: trimmed.trailingSkipped });
+  }
   return {
     rows,
     added: lines.filter((line) => line.op === 'insert').length,
@@ -102,9 +140,13 @@ export function AcpDiff({
   previousOmitted = false,
   label,
   open = true,
+  embedded = false,
+  embeddedActions,
   forceOpen = false,
   directory,
   onOpenPath,
+  onOpenTwiglane,
+  twiglaneBusy = false,
   searchQuery = '',
   searchCase = false,
 }: {
@@ -116,11 +158,18 @@ export function AcpDiff({
   /** The heading; defaults to "new" or "edit" with the path. */
   label?: string;
   open?: boolean;
+  /** Slimmer embedded presentation inside AcpDiffDrawer where the drawer header already shows the filename and actions. */
+  embedded?: boolean;
+  /** Optional inline actions placed in the slim embedded header (e.g. locate step). */
+  embeddedActions?: ReactNode;
   /** Forces the diff open when search or navigation lands inside it. */
   forceOpen?: boolean;
   /** Session working directory; enables direct file opening when `path` lies inside. */
   directory?: string;
   onOpenPath?: (target: string) => Promise<void>;
+  /** Launches Twiglane review for the full worktree when inline diff is degraded or user wants full review. */
+  onOpenTwiglane?: () => void;
+  twiglaneBusy?: boolean;
   searchQuery?: string;
   searchCase?: boolean;
 }) {
@@ -178,73 +227,125 @@ export function AcpDiff({
       {headingSuffix && renderHighlighted(headingSuffix, searchQuery, searchCase)}
     </>;
 
-  return <div className={styles.diff} data-content="diff" data-open={expanded || undefined}>
-    <div className={styles.diffHead}>
-      <button
-        type="button"
-        className={styles.diffToggle}
-        aria-expanded={expanded}
-        aria-controls={bodyId}
-        onClick={() => setExpanded((value) => !value)}
-      >
-        <Icon name="chevronRight" size={12} className={styles.disclosure} />
-        <Icon name="file" size={12} className={styles.diffGlyph} />
-        <span className={styles.diffPath} title={path}>
-          {headingView}
+  return <div className={styles.diff} data-content="diff" data-open={expanded || undefined} data-embedded={embedded || undefined}>
+    {embedded
+      ? <div className={styles.diffHeadEmbedded}>
+        <span className={styles.diffPath} title={label || path}>
+          <span className={label ? styles.diffPieceTitle : styles.diffPathName}>{label ?? shownPath}</span>
         </span>
-      </button>
-      <span className={styles.diffHeadTools}>
-        {diff && <span className={styles.diffStats}>
-          <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>
-          <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>
-        </span>}
-        {canOpenPath && <button
+        <span className={styles.diffHeadTools}>
+          {diff && (diff.added > 0 || diff.removed > 0) && <span className={styles.diffStats}>
+            {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
+            {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
+          </span>}
+          {embeddedActions}
+          <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
+        </span>
+      </div>
+      : <div className={styles.diffHead}>
+        <button
           type="button"
-          className={styles.iconAction}
-          data-diff-open=""
-          aria-label={t('sessions.acpLocationOpen', { path })}
-          title={t('sessions.acpLocationOpen', { path })}
-          onClick={() => {
-            setOpenError('');
-            void onOpenPath(path).catch((value) => setOpenError(String((value as { message?: string })?.message ?? value)));
-          }}
+          className={styles.diffToggle}
+          aria-expanded={expanded}
+          aria-controls={bodyId}
+          onClick={() => setExpanded((value) => !value)}
         >
-          <Icon name="arrowUpRight" size={12} />
-        </button>}
-        <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
-      </span>
-    </div>
+          <Icon name="chevronRight" size={12} className={styles.disclosure} />
+          <Icon name="file" size={12} className={styles.diffGlyph} />
+          <span className={styles.diffPath} title={path}>
+            {headingView}
+          </span>
+        </button>
+        <span className={styles.diffHeadTools}>
+          {diff && (diff.added > 0 || diff.removed > 0) && <span className={styles.diffStats}>
+            {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
+            {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
+          </span>}
+          {canOpenPath && <button
+            type="button"
+            className={styles.iconAction}
+            data-diff-open=""
+            aria-label={t('sessions.acpLocationOpen', { path })}
+            title={t('sessions.acpLocationOpen', { path })}
+            onClick={() => {
+              setOpenError('');
+              void onOpenPath(path).catch((value) => setOpenError(String((value as { message?: string })?.message ?? value)));
+            }}
+          >
+            <Icon name="arrowUpRight" size={12} />
+          </button>}
+          <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
+        </span>
+      </div>}
     {expanded && diff && <div id={bodyId} className={styles.diffBody}>
       {openError && <p className={styles.error} role="alert">{openError}</p>}
       {previousOmitted && <p className={styles.note}>{t('sessions.acpDiffPreviousOmitted')}</p>}
       {diff.tooLarge
-        ? <p className={styles.note}>{t('sessions.acpDiffTooLarge')}</p>
-        : <div className={styles.diffRows} role="table" aria-label={heading}>
-          {shown.map((row, index) => row.kind === 'skip'
-            ? <div key={index} className={styles.diffSkip} role="row">
-              <span role="cell">{t('sessions.acpDiffSkip', { count: row.count })}</span>
-            </div>
-            : <div key={index} className={styles.diffRow} data-op={row.kind} role="row">
-              <span className={styles.diffLineNo} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
-              <span className={styles.diffLineNo} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
-              <span className={styles.diffSign} role="cell" aria-label={t(row.kind === 'insert' ? 'sessions.acpDiffInsertLine' : row.kind === 'delete' ? 'sessions.acpDiffDeleteLine' : 'sessions.acpDiffSameLine')}>
-                {row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : ' '}
-              </span>
-              <span className={styles.diffText} role="cell">{renderRowContent(row, searchQuery, searchCase)}</span>
-            </div>)}
-          {hidden > 0 && <div className={styles.diffMoreBar}>
-            <span className={styles.note}>{t('sessions.acpDiffMoreRows', { count: hidden })}</span>
-            <button
+        ? <div className={styles.diffFallbackBanner} data-acp-diff-too-large="">
+          <p className={styles.note}>{t('sessions.acpDiffTooLarge')}</p>
+          {onOpenTwiglane && <button
+            type="button"
+            className={styles.diffTwiglaneBtn}
+            data-acp-diff-open-twiglane=""
+            disabled={twiglaneBusy}
+            onClick={onOpenTwiglane}
+          >
+            <Icon name="branch" size={12} />
+            <span>{twiglaneBusy ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffOpenTwiglaneFull')}</span>
+          </button>}
+        </div>
+        : diff.rows.length === 0
+          ? <div className={styles.diffFallbackBanner}>
+            <p className={styles.note}>{t('sessions.acpDiffNoLineChanges')}</p>
+            {truncated && onOpenTwiglane && <button
               type="button"
-              className={styles.linkAction}
-              data-diff-more=""
-              onClick={() => setRowLimit((current) => Math.max(current, effectiveLimit) + ROW_LIMIT)}
+              className={styles.diffTwiglaneBtn}
+              data-acp-diff-open-twiglane=""
+              disabled={twiglaneBusy}
+              onClick={onOpenTwiglane}
             >
-              {t('sessions.acpDiffShowMore', { count: hidden })}
-            </button>
+              <Icon name="branch" size={12} />
+              <span>{twiglaneBusy ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffOpenTwiglaneFull')}</span>
+            </button>}
+          </div>
+          : <div className={styles.diffRows} role="table" aria-label={heading}>
+            {shown.map((row, index) => row.kind === 'skip'
+              ? <div key={index} className={styles.diffSkip} role="row">
+                <span role="cell">{t('sessions.acpDiffSkip', { count: row.count })}</span>
+              </div>
+              : <div key={index} className={styles.diffRow} data-op={row.kind} role="row">
+                <span className={styles.diffLineNo} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
+                <span className={styles.diffLineNo} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
+                <span className={styles.diffSign} role="cell" aria-label={t(row.kind === 'insert' ? 'sessions.acpDiffInsertLine' : row.kind === 'delete' ? 'sessions.acpDiffDeleteLine' : 'sessions.acpDiffSameLine')}>
+                  {row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : ' '}
+                </span>
+                <span className={styles.diffText} role="cell">{renderRowContent(row, searchQuery, searchCase)}</span>
+              </div>)}
+            {hidden > 0 && <div className={styles.diffMoreBar}>
+              <span className={styles.note}>{t('sessions.acpDiffMoreRows', { count: hidden })}</span>
+              <button
+                type="button"
+                className={styles.linkAction}
+                data-diff-more=""
+                onClick={() => setRowLimit((current) => Math.max(current, effectiveLimit) + ROW_LIMIT)}
+              >
+                {t('sessions.acpDiffShowMore', { count: hidden })}
+              </button>
+            </div>}
           </div>}
-        </div>}
-      {truncated && <p className={styles.truncatedNote}>{t('sessions.acpDiffTruncated')}</p>}
+      {truncated && <div className={styles.diffTruncatedBar}>
+        <p className={styles.truncatedNote}>{t('sessions.acpDiffTruncated')}</p>
+        {!diff.tooLarge && diff.rows.length > 0 && onOpenTwiglane && <button
+          type="button"
+          className={styles.diffTwiglaneBtn}
+          data-acp-diff-open-twiglane=""
+          disabled={twiglaneBusy}
+          onClick={onOpenTwiglane}
+        >
+          <Icon name="branch" size={12} />
+          <span>{twiglaneBusy ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffOpenTwiglaneFull')}</span>
+        </button>}
+      </div>}
     </div>}
   </div>;
 }

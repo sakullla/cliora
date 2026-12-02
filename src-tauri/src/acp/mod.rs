@@ -3728,6 +3728,42 @@ pub fn list() -> Vec<AcpSessionSnapshot> {
     snapshots
 }
 
+/// Minimal identity of a live SSH-hosted ACP conversation, used by remote
+/// review commands without cloning the full timeline snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RemoteReviewSession {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub remote_session_id: String,
+    pub tool_id: String,
+    pub directory: String,
+    pub mode: LaunchMode,
+}
+
+fn remote_review_from(session: &Session) -> Option<RemoteReviewSession> {
+    let (key, _) = session.ssh_owner?;
+    Some(RemoteReviewSession {
+        id: session.id.clone(),
+        project_id: session.project_id.clone(),
+        remote_session_id: key.to_string(),
+        tool_id: session.tool_id.clone(),
+        directory: session.directory.to_string_lossy().into_owned(),
+        mode: session.mode,
+    })
+}
+
+pub(crate) fn remote_review_session(id: &str) -> Option<RemoteReviewSession> {
+    let session = sessions().get(id)?.clone();
+    remote_review_from(&session)
+}
+
+pub(crate) fn remote_review_sessions() -> Vec<RemoteReviewSession> {
+    sessions()
+        .values()
+        .filter_map(|session| remote_review_from(session))
+        .collect()
+}
+
 /// Route repository operations by live host identity without cloning a transcript.
 pub(crate) fn local_directory(id: &str) -> Result<Option<PathBuf>, String> {
     let session = lookup(id)?;

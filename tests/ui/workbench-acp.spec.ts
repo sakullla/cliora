@@ -1053,3 +1053,97 @@ test('conversation context menu truncates long selection without overflow and ma
   expect(overflow.menuOverflowX).toBeLessThanOrEqual(1);
   expect(overflow.itemOverflowRight).toBeLessThanOrEqual(1);
 });
+
+test('the new-session dialog follows adapter defaultProtocol for v2 negotiation and allows overriding back to v1', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    acp: { state: 'supported', evidence: 'interactive', defaultProtocol: 'auto' },
+  });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const options = dialog.locator('[data-acp-session-options]');
+  await expect(options.getByRole('radio', { name: /自动（v2 Preview/ })).toHaveAttribute('aria-checked', 'true');
+  await dialog.locator('[data-dialog-save]').click();
+  await expect(dialog).toHaveCount(0);
+  let launch = await page.evaluate(() => (window as any).__acpTest.launches.at(-1));
+  expect(launch).toMatchObject({ interaction: 'acp', protocol: 'auto' });
+
+  // Reopening still starts from the adapter default and accepts an explicit v1 override.
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const second = page.getByRole('dialog');
+  await second.getByRole('button', { name: /^高级设置/ }).click();
+  const secondOptions = second.locator('[data-acp-session-options]');
+  await expect(secondOptions.getByRole('radio', { name: /自动（v2 Preview/ })).toHaveAttribute('aria-checked', 'true');
+  await secondOptions.getByRole('radio', { name: '仅 v1', exact: true }).click();
+  await second.locator('[data-dialog-save]').click();
+  launch = await page.evaluate(() => (window as any).__acpTest.launches.at(-1));
+  expect(launch).toMatchObject({ interaction: 'acp', protocol: 'v1' });
+});
+
+test('starting a fallback terminal from a YOLO ACP session downgrades to normal mode when terminal YOLO is unavailable', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    yoloAvailable: false,
+    acp: {
+      state: 'supported',
+      evidence: 'interactive',
+      entry: { executable: 'pi-acp', args: [], origin: 'bridge', yolo: { kind: 'client' } },
+    },
+    conversations: [snapshot({
+      id: 'a1',
+      mode: 'yolo',
+      state: 'ended',
+      endReason: 'exited',
+    })],
+  });
+  await openWorkbench(page);
+  const stage = page.getByRole('region', { name: '当前会话' });
+
+  // Stage menu fallback terminal downgrades mode to normal instead of requesting unsupported terminal YOLO.
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menuitem', { name: '改用终端在此目录启动', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(1);
+  let launches = await page.evaluate(() => (window as any).__acpTest.launches);
+  expect(launches[0]).toMatchObject({ interaction: 'terminal', mode: 'normal' });
+
+  // Starting a fresh ACP conversation in the same directory keeps YOLO because ACP declares client YOLO.
+  await page.getByRole('tab', { name: /YOLO/ }).click();
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menuitem', { name: '新开一个对话', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(2);
+  launches = await page.evaluate(() => (window as any).__acpTest.launches);
+  expect(launches[1]).toMatchObject({ interaction: 'acp', mode: 'yolo' });
+});
+
+test('clicking terminal login on a local restore failure while on a remote host switches scope instead of getting stuck loading', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    remoteHost: true,
+    restoreFailures: [{
+      session: {
+        id: 'saved-local-1',
+        toolId: 'codex',
+        projectId: null,
+        directory: 'C:\\Users\\demo\\project\\TideEcho',
+        mode: 'normal',
+        interaction: 'acp',
+        startedAt: 1,
+        stoppedAt: null,
+        nativeId: null,
+        accountId: null,
+        contextId: null,
+      },
+      detail: '无法以 ACP 对话启动',
+    }],
+  });
+  await openWorkbench(page);
+  const row = page.locator('[data-restore-row="saved-local-1"]');
+  await expect(row).toBeVisible();
+  await row.locator('[data-restore-terminal]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(1);
+  // Switches to the local scope where the new terminal lives and never stays stuck on "正在读取会话".
+  await expect(page.getByText('正在读取会话')).toHaveCount(0);
+  await expect(page.getByRole('region', { name: '当前会话' })).toBeVisible();
+});

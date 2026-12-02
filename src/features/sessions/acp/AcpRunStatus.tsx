@@ -26,12 +26,14 @@ function activityKey(activity: ProcessActivity): string {
   }
 }
 
-export function AcpRunStatus({ snapshot, toolName, activity = null }: {
+export function AcpRunStatus({ snapshot, toolName, activity = null, active = true }: {
   snapshot: AcpSessionSnapshot;
   toolName: string;
   /** What the open turn is doing now (the last process's activity): while it outputs,
    *  the line names it ("正在执行 npm run build") instead of a generic wait. */
   activity?: ProcessActivity | null;
+  /** Pause the 1-second wait timer while the pane is hidden in the background. */
+  active?: boolean;
 }) {
   const { t } = useTranslation();
   const phase = acpRunPhase(snapshot);
@@ -51,12 +53,12 @@ export function AcpRunStatus({ snapshot, toolName, activity = null }: {
   prevWaitRef.current = waitOnAgent;
 
   const [, setTick] = useState(0);
-  // Only a wait on the agent ticks, once per second, so streaming chunks trigger zero extra renders.
+  // Only a visible wait on the agent ticks, once per second, so streaming chunks and hidden tabs trigger zero extra renders.
   useEffect(() => {
-    if (!waitOnAgent) return undefined;
+    if (!waitOnAgent || !active) return undefined;
     const timer = window.setInterval(() => setTick((value) => value + 1), 1_000);
     return () => window.clearInterval(timer);
-  }, [waitOnAgent]);
+  }, [waitOnAgent, active]);
   if (snapshot.state === 'ready' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;
   const waited = waitOnAgent ? waitedSpan(Date.now() - sinceRef.current) : null;
   // The activity speaks for an output phase only: a question or an approval keeps its

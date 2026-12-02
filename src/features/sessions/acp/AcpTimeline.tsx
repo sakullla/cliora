@@ -8,6 +8,7 @@ import { displayPath } from '../../../lib/paths';
 import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
+import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiffDrawer } from './AcpDiffDrawer';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
@@ -402,7 +403,18 @@ const SegmentRow = memo(function SegmentRow({
           located={isLocated}
         />;
       case 'notice': {
-        const icon = item.code === 'yolo_allowed' ? 'shield' : item.level === 'error' ? 'alert' : item.level === 'warning' ? 'alert' : 'info';
+        if (item.code === 'yolo_allowed') {
+          return <AcpAutoApproval
+            item={item}
+            forceOpen={isFindActive || isLocated}
+            locateNonce={isLocated ? locateNonce : 0}
+            searchQuery={searchQuery}
+            searchCase={searchCase}
+            findActive={isFindActive}
+            located={isLocated}
+          />;
+        }
+        const icon = item.level === 'error' ? 'alert' : item.level === 'warning' ? 'alert' : 'info';
         return <p
           className={styles.notice}
           data-item-id={item.id}
@@ -951,7 +963,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   /** Synchronously writes scrollTop to bottom and keeps tracking refs aligned. */
   const scrollToBottomNow = useCallback((node: HTMLDivElement) => {
     node.scrollTop = node.scrollHeight;
-    lastTopRef.current = node.scrollTop;
+    const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    lastTopRef.current = Math.max(0, Math.min(node.scrollTop, maxTop));
     lastHeightRef.current = node.scrollHeight;
   }, []);
 
@@ -991,6 +1004,23 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     anchorRef.current = next;
     writeTimelineAnchor(sessionId, next);
   }, [sessionId]);
+
+  /** Restores auto-follow once the reader is back at the bottom (or content fits). */
+  const resumeFollowing = useCallback((node: HTMLDivElement, scroll = false) => {
+    if (scroll) {
+      scrollToBottomNow(node);
+    } else {
+      const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+      lastTopRef.current = Math.max(0, Math.min(node.scrollTop, maxTop));
+      lastHeightRef.current = node.scrollHeight;
+    }
+    rememberPosition(node, true);
+    if (!followRef.current) {
+      followRef.current = true;
+      setFollowing(true);
+      setAnchor(null);
+    }
+  }, [rememberPosition, scrollToBottomNow]);
 
   // Coming back to a hidden pane (or mounting again): restore scroll position and sync refs.
   useLayoutEffect(() => {
@@ -1035,23 +1065,34 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const innerNode = innerRef.current;
     if (!logNode || !innerNode || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      // Runs after layout, before the scroll event the browser queues for it. Content that
-      // shrank clamps the position to the very bottom; output that grows before that event
-      // arrives would otherwise make the clamp read as the reader scrolling up. A position
-      // exactly at the bottom while following is the layout's: it becomes the baseline.
-      if (followRef.current && !pinningRef.current && !scrollbarDragRef.current
-        && logNode.clientHeight > 0 && logNode.scrollHeight - logNode.scrollTop - logNode.clientHeight <= 1) {
-        lastTopRef.current = logNode.scrollTop;
-        lastHeightRef.current = logNode.scrollHeight;
-      }
-      if (followRef.current && !pinningRef.current && logNode.clientHeight > 0) {
+      if (pinningRef.current || logNode.clientHeight === 0) return;
+      const maxTop = Math.max(0, logNode.scrollHeight - logNode.clientHeight);
+      const clampedTop = Math.max(0, Math.min(logNode.scrollTop, maxTop));
+      const distance = maxTop - clampedTop;
+      if (followRef.current) {
+        // Runs after layout, before the scroll event the browser queues for it. Content that
+        // shrank clamps the position to the very bottom; output that grows before that event
+        // arrives would otherwise make the clamp read as the reader scrolling up. A position
+        // exactly at the bottom while following is the layout's: it becomes the baseline.
+        if (!scrollbarDragRef.current && distance <= 1) {
+          lastTopRef.current = clampedTop;
+          lastHeightRef.current = logNode.scrollHeight;
+        }
         scheduleFollowBottom();
+        return;
+      }
+      // Content shrank (e.g. a process folded) or the pane grew so the viewport is already
+      // at the bottom without scrollTop changing: no browser scroll event fires, so recover
+      // auto-follow here instead of leaving "back to latest" stuck over the bottom row.
+      if (!scrollbarDragRef.current && distance <= FOLLOW_SLACK
+        && (maxTop <= FOLLOW_SLACK || performance.now() - upIntentRef.current >= USER_SCROLL_WINDOW_MS)) {
+        resumeFollowing(logNode, false);
       }
     });
     observer.observe(logNode);
     observer.observe(innerNode);
     return () => observer.disconnect();
-  }, [scheduleFollowBottom]);
+  }, [scheduleFollowBottom, resumeFollowing]);
 
   /**
    * Brings one item into view and then runs `run` on it. A row outside the rendered
@@ -1257,6 +1298,11 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
             <span className={styles.emptyActionLabel}>{t('sessions.acpQuickPrompts')}</span>
           </button>}
         </div>}
+        <div className={styles.emptyShortcuts} aria-hidden="true">
+          <span><kbd>Enter</kbd> {t('sessions.acpKeySend')}</span>
+          <span><kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}</span>
+          <span><kbd>Esc</kbd> {t('sessions.acpStop')}</span>
+        </div>
       </div>;
     }
     const failed = snapshot.state === 'failed';
@@ -1288,11 +1334,22 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       aria-label={t('sessions.acpLog', { tool: toolName })}
       tabIndex={0}
       onWheel={(event) => {
-        if (event.deltaY < 0 && innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
+        if (event.deltaY < 0) {
+          if (innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
+            return;
+          }
+          stopPin();
+          upIntentRef.current = performance.now();
           return;
         }
-        stopPin();
-        if (event.deltaY < 0) upIntentRef.current = performance.now();
+        if (event.deltaY > 0 && !innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
+          upIntentRef.current = -Infinity;
+          const node = event.currentTarget;
+          if (!followRef.current && !pinningRef.current && node.clientHeight > 0
+            && node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK) {
+            resumeFollowing(node, true);
+          }
+        }
       }}
       onPointerDown={(event) => {
         stopPin();
@@ -1316,32 +1373,46 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home' || (event.key === ' ' && event.shiftKey)) {
           stopPin();
           upIntentRef.current = performance.now();
+          return;
+        }
+        if (event.key === 'ArrowDown' || event.key === 'PageDown' || event.key === 'End' || (event.key === ' ' && !event.shiftKey)) {
+          upIntentRef.current = -Infinity;
+          const node = event.currentTarget;
+          if (!followRef.current && !pinningRef.current && node.clientHeight > 0
+            && node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK) {
+            resumeFollowing(node, true);
+          }
         }
       }}
       onScroll={(event) => {
         const node = event.currentTarget;
         if (!active || node.clientHeight === 0) return;
-        let atBottom = node.scrollHeight - node.scrollTop - node.clientHeight <= FOLLOW_SLACK;
+        const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+        // Clamp against macOS WebKit rubber-band overscroll so bounce-back from beyond
+        // maxTop never registers as a user upward scroll.
+        const clampedTop = Math.max(0, Math.min(node.scrollTop, maxTop));
+        let atBottom = maxTop <= FOLLOW_SLACK || maxTop - clampedTop <= FOLLOW_SLACK;
         if (pinningRef.current) {
-          lastTopRef.current = node.scrollTop;
+          lastTopRef.current = clampedTop;
           lastHeightRef.current = node.scrollHeight;
           return;
         }
         const prevTop = lastTopRef.current;
         const prevHeight = lastHeightRef.current;
         const shrink = Math.max(0, prevHeight - node.scrollHeight);
-        if (scrollbarDragRef.current && node.scrollTop < prevTop - shrink - 1) {
+        if (scrollbarDragRef.current && clampedTop < prevTop - shrink - 1) {
           upIntentRef.current = performance.now();
         }
         const userUp = performance.now() - upIntentRef.current < USER_SCROLL_WINDOW_MS;
         // Height shrinkage clamps scrollTop downward without user upward intent; only a scrollTop
         // decrease exceeding any height shrinkage (or explicit userUp) exits auto-follow (R3).
-        const movedUpBeyondShrink = node.scrollTop < prevTop - shrink - 2;
+        const movedUpBeyondShrink = clampedTop < prevTop - shrink - 2;
         if (!atBottom && followRef.current && !userUp && !movedUpBeyondShrink) {
           scrollToBottomNow(node);
           atBottom = true;
         }
-        lastTopRef.current = node.scrollTop;
+        const nextMaxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+        lastTopRef.current = Math.max(0, Math.min(node.scrollTop, nextMaxTop));
         lastHeightRef.current = node.scrollHeight;
         rememberPosition(node, atBottom);
         if (atBottom === followRef.current) return;

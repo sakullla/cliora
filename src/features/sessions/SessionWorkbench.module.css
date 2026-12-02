@@ -43,24 +43,24 @@
 .root {
   /* Fixed artwork inks: the theme swatches mirror the terminal palettes below, and the
      empty-state glyph is a small dark terminal in every app theme. */
-  --wb-preview-dark-bg: #0c0f0e;
-  --wb-preview-dark-line: #334039;
-  --wb-preview-dark-accent: #52c788;
-  --wb-preview-light-bg: #ffffff;
-  --wb-preview-light-frame: #d5dcd7;
-  --wb-preview-light-line: #cfd7d2;
-  --wb-preview-light-accent: #1d7a52;
-  --wb-preview-auto-line: #6b7a71;
-  --wb-preview-auto-accent: #34b37a;
-  --wb-glyph-top: #18211c;
-  --wb-glyph-bottom: #0c100e;
+  --wb-preview-dark-bg: #0d0e11;
+  --wb-preview-dark-line: #2d323e;
+  --wb-preview-dark-accent: #6b93ff;
+  --wb-preview-light-bg: #fcfcfb;
+  --wb-preview-light-frame: #d6d6d0;
+  --wb-preview-light-line: #e2e2dc;
+  --wb-preview-light-accent: #2f5fe3;
+  --wb-preview-auto-line: #6b7280;
+  --wb-preview-auto-accent: #5b84f0;
+  --wb-glyph-top: #181c24;
+  --wb-glyph-bottom: #0d0e11;
   --wb-glyph-border: rgb(255 255 255 / 12%);
   --wb-glyph-shadow: 0 24px 48px -24px rgb(15 23 42 / 55%), 0 0 0 1px rgb(255 255 255 / 8%) inset;
   --wb-glyph-dot: rgb(255 255 255 / 20%);
   --wb-glyph-red: #f87171;
   --wb-glyph-yellow: #fbbf24;
-  --wb-glyph-green: #7fcf9b;
-  --wb-glyph-ink: #6ee7b7;
+  --wb-glyph-green: #34d399;
+  --wb-glyph-ink: #93b4ff;
   --wb-raise-highlight: rgb(255 255 255 / 6%);
   --wb-grid-dot: rgb(15 23 42 / 8%);
   display: flex;
@@ -84,64 +84,85 @@
 :global([data-theme='dark']) .rail[data-docked] { --wb-rail-bg: var(--sidebar); }
 
 .root[data-term-theme='dark'] {
-  /* Deep obsidian-pine; matches DARK_THEME background in terminalTheme.ts. */
-  --term-bg: #0c0f0e;
-  /* Chrome tint around the terminal card; matches the dark app sidebar. */
-  --term-chrome: #0c0f0e;
-  --term-bar: #121715;
-  --term-raise: #19201d;
+  /* Deep neutral obsidian charcoal; matches DARK_THEME background in terminalTheme.ts. */
+  --term-bg: #0d0e11;
+  /* Chrome tint around the session card; matches the dark app sidebar. */
+  --term-chrome: #090a0c;
+  --term-bar: #12141a;
+  --term-raise: #161920;
   --term-well: rgb(255 255 255 / 4.5%);
-  --term-fg: #eef3f0;
-  --term-text-2: #c2cdc6;
-  --term-text-3: #85948b;
+  --term-fg: #eceef2;
+  --term-text-2: #b8bfcc;
+  --term-text-3: #808899;
   --term-line: rgb(255 255 255 / 7.5%);
-  --term-frame: rgb(255 255 255 / 11%);
-  --term-cursor: #52c788;
+  --term-frame: rgb(255 255 255 / 11.5%);
+  --term-cursor: #6b93ff;
   --term-hover: rgb(255 255 255 / 7%);
   --term-press: rgb(255 255 255 / 11%);
   --term-thumb: rgb(255 255 255 / 20%);
-  --term-float: #19211e;
-  --term-float-line: rgb(255 255 255 / 13%);
-  --term-accent: #52c788;
+  --term-float: #1a1e27;
+  --term-float-line: rgb(255 255 255 / 13.5%);
+  --term-accent: #6b93ff;
   --term-accent-2: #38bdf8;
-  --term-on-accent: #061b10;
-  --term-success: #4ade80;
+  --term-on-accent: #09132b;
+  --term-success: #34d399;
   --term-warning: #fbbf24;
   --term-danger: #f87171;
-  --term-on-danger: #1d0c0a;
-  --term-shadow: rgb(0 0 0 / 56%);
-  --term-glow: rgb(82 199 136 / 20%);
-  --term-card-shadow: 0 1px 0 rgb(255 255 255 / 5%) inset, 0 18px 40px -24px rgb(0 0 0 / 85%);
+  --term-on-danger: #260a0d;
+  --term-user-bg: #1b202c;
+  --term-user-line: rgb(148 176 255 / 18%);
+  --term-code-bg: #111318;
+  --term-code-head: #161920;
+  --term-syn-keyword: #c084fc;
+  --term-syn-string: #34d399;
+  --term-syn-number: #fbbf24;
+  --term-syn-type: #38bdf8;
+  --term-syn-fn: #7aa2ff;
+  --term-syn-prop: #cbd5e1;
+  --term-shadow: rgb(0 0 0 / 60%);
+  --term-glow: rgb(107 147 255 / 22%);
+  --term-card-shadow: 0 1px 0 rgb(255 255 255 / 5%) inset, 0 18px 40px -24px rgb(0 0 0 / 88%);
 }
 
 .root[data-term-theme='light'] {
-  --term-bg: #ffffff;
-  /* Chrome tint around the terminal card; harmonized with the light app sidebar. */
-  --term-chrome: #f1f3f1;
-  --term-bar: #f8faf8;
+  /* Warm alabaster editorial paper; matches LIGHT_THEME background in terminalTheme.ts. */
+  --term-bg: #fcfcfb;
+  /* Chrome tint around the session card; harmonized with the light app sidebar. */
+  --term-chrome: #efefec;
+  --term-bar: #f6f6f3;
   --term-raise: #ffffff;
-  --term-well: rgb(20 29 24 / 4%);
-  --term-fg: #141c17;
-  --term-text-2: #38443d;
-  --term-text-3: #637068;
-  --term-line: #e4e8e5;
-  --term-frame: #d4dcd6;
-  --term-cursor: #1d7a52;
-  --term-hover: rgb(20 29 24 / 5%);
-  --term-press: rgb(20 29 24 / 9%);
-  --term-thumb: rgb(20 29 24 / 18%);
+  --term-well: rgb(24 24 27 / 4%);
+  --term-fg: #18181b;
+  --term-text-2: #3f3f46;
+  --term-text-3: #686873;
+  --term-line: #e6e6e1;
+  --term-frame: #d5d5ce;
+  --term-cursor: #2f5fe3;
+  --term-hover: rgb(24 24 27 / 4.8%);
+  --term-press: rgb(24 24 27 / 8.5%);
+  --term-thumb: rgb(24 24 27 / 18%);
   --term-float: #ffffff;
-  --term-float-line: #d4dcd6;
-  --term-accent: #1d7a52;
-  --term-accent-2: #0284c7;
+  --term-float-line: #d5d5ce;
+  --term-accent: #2f5fe3;
+  --term-accent-2: #0e7490;
   --term-on-accent: #ffffff;
   --term-success: #15803d;
-  --term-warning: #a16207;
+  --term-warning: #b45309;
   --term-danger: #dc2626;
   --term-on-danger: #ffffff;
-  --term-shadow: rgb(20 29 24 / 12%);
-  --term-glow: rgb(29 122 82 / 14%);
-  --term-card-shadow: 0 1px 2px rgb(20 29 24 / 4%), 0 12px 28px -18px rgb(20 29 24 / 16%);
+  --term-user-bg: #f1f3f9;
+  --term-user-line: #dce3f5;
+  --term-code-bg: #f7f7f4;
+  --term-code-head: #f0f0ec;
+  --term-syn-keyword: #7c3aed;
+  --term-syn-string: #15803d;
+  --term-syn-number: #b45309;
+  --term-syn-type: #0e7490;
+  --term-syn-fn: #244ec9;
+  --term-syn-prop: #3f3f46;
+  --term-shadow: rgb(24 24 27 / 11%);
+  --term-glow: rgb(47 95 227 / 14%);
+  --term-card-shadow: 0 1px 2px rgb(24 24 27 / 4%), 0 12px 28px -18px rgb(24 24 27 / 15%);
 }
 
 .srOnly {

@@ -170,6 +170,58 @@ test('output that lands between the follow scroll and its scroll event keeps a r
   await expect(panel.locator('[data-acp-jump]')).toBeVisible();
 });
 
+test('auto-follow recovers when content shrinks to bottom or the reader scrolls down at bottom', async ({ page }) => {
+  // Start with an open multi-step running process plus a long diff so the timeline overflows.
+  const oldText = Array.from({ length: 80 }, (_, index) => `const before${index} = ${index};`).join('\n');
+  const newText = Array.from({ length: 80 }, (_, index) => `const after${index} = ${index};`).join('\n');
+  const initial = [
+    userMessage('u1', '检查改动'),
+    toolItem('edit-1', {
+      title: '编辑 src/app.ts',
+      toolKind: 'edit',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/app.ts', oldText, newText, truncated: false }],
+    }),
+    toolItem('run-1', { title: 'npm run build', toolKind: 'execute', status: 'in_progress' }),
+  ];
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: initial as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const jump = panel.locator('[data-acp-jump]');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+
+  // Open the long diff so the timeline scrolls, then scroll to the top to pause auto-follow.
+  const editStep = panel.locator('[data-item-id="tool:edit-1"]');
+  await editStep.getByRole('button', { name: /编辑 src\/app\.ts/ }).click();
+  await expect(editStep.locator('[data-content="diff"]')).toBeVisible();
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(jump).toBeVisible();
+
+  // Fold the diff while scrollTop is already 0: scrollHeight shrinks below clientHeight with
+  // no scroll event firing, yet the reader is now at the bottom and auto-follow must recover.
+  await editStep.getByRole('button', { name: /编辑 src\/app\.ts/ }).first().click();
+  await expect(editStep.locator('[data-content="diff"]')).toHaveCount(0);
+  await expect(jump).toHaveCount(0);
+
+  // New streaming output keeps following automatically once recovered.
+  let seq = 2;
+  for (let index = 0; index < 20; index += 1) {
+    await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'live', role: 'agent', text: `后续输出行 ${index}，用来撑出滚动条。\n\n`, truncated: false, turnId: 'turn-1', subagent: null });
+  }
+  await expect(panel.locator('[data-item-id="live"]')).toContainText('后续输出行 19');
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(jump).toHaveCount(0);
+
+  // Wheeling down when already at the bottom (no scrollTop change) also recovers if paused.
+  await log.hover();
+  await page.mouse.wheel(0, -600);
+  await expect(jump).toBeVisible();
+  await log.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  await page.mouse.wheel(0, 240);
+  await expect(jump).toHaveCount(0);
+});
+
 /** A running turn with a long diff and a long interim note, both opened, so its row is
  *  far taller than any row estimate the virtualizer could start from. */
 function longDiffTurn() {
@@ -1848,4 +1900,55 @@ test('a long plan keeps its head and the step in progress in view, and only says
     .filter((text) => !text.startsWith('步骤')));
   expect(shownWords.sort()).toEqual(['进行中', '高优先'].sort());
   await expect(current).toContainText('进行中');
+});
+
+test('long YOLO auto-approval notices render as compact single-line expandable rows inside the work process', async ({ page }) => {
+  const longCommand = [
+    'echo "=== PWD & /srv/project ==="',
+    'pwd && ls -la /srv/project && du -sh /srv/project/* 2>/dev/null || true',
+    'echo "=== DISK USAGE ===" && df -h && du -sh ~/.cargo/* ~/.rustup/* 2>/dev/null || true',
+  ].join('\n');
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      mode: 'yolo',
+      state: 'running',
+      timeline: [
+        userMessage('u1', '清理缓存'),
+        toolItem('exec-1', { title: 'echo "=== PWD & /srv/project ==="', toolKind: 'execute', status: 'completed' }),
+        { kind: 'notice', id: 'n-auto-long', level: 'info', code: 'yolo_allowed', text: `已自动允许：${longCommand}（Allow）`, turnId: 'turn-1' },
+        { kind: 'message', id: 'th-after', role: 'thought', text: '正在分析目录占用…', truncated: false, turnId: 'turn-1', subagent: null },
+      ] as any,
+    })],
+  });
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const process = panel.locator('[data-acp-process]');
+  await expect(process).toBeVisible();
+
+  // Both the trailing auto-approval and the thought after it stay inside the work process container.
+  const row = process.locator('[data-item-id="n-auto-long"]');
+  await expect(row).toBeVisible();
+  await expect(process.locator('[data-item-id="th-after"]')).toBeVisible();
+
+  // Collapsed by default into a single compact line (not a multi-line amber wall).
+  const collapsedHeight = await row.evaluate((node) => node.getBoundingClientRect().height);
+  expect(collapsedHeight).toBeLessThan(44);
+  await expect(row.locator('[data-auto-approve-body]')).toHaveCount(0);
+  await expect(row).toContainText('已自动允许');
+  await expect(row).toContainText('Allow');
+
+  // Clicking expands the full multi-line command with a copy action, and clicking again collapses it.
+  const toggle = row.getByRole('button').first();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const body = row.locator('[data-auto-approve-body]');
+  await expect(body).toBeVisible();
+  await expect(body).toContainText('DISK USAGE');
+  await expect(body.getByRole('button', { name: '复制已自动允许的内容' })).toBeVisible();
+  await toggle.click();
+  await expect(body).toHaveCount(0);
 });

@@ -12,6 +12,7 @@ type AcpDeclaration = {
   state: 'supported' | 'unverified' | 'unsupported';
   evidence?: 'interactive' | 'handshake' | 'documented' | 'none';
   reason?: string;
+  defaultProtocol?: 'v1' | 'auto';
   entry?: { executable: string; args: string[]; origin: 'native' | 'vendor' | 'bridge'; dependency?: { name: string; installHint: string; installer?: 'npm' | 'pipx' }; capabilities?: Record<string, boolean>; yolo?: { kind: 'client' } | { kind: 'args'; args: string[] } | { kind: 'mode'; modeId: string } };
 };
 
@@ -58,6 +59,8 @@ type Config = {
   endpointTest?: EndpointTest;
   /** acp_save_endpoint rejects with this reason while set. */
   failEndpointSave?: string | null;
+  /** Saved sessions whose startup restore fails with a detail message. */
+  restoreFailures?: Array<{ session: Record<string, unknown>; detail: string; candidates?: unknown[] }>;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -174,6 +177,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
         state: declared.state,
         evidence: declared.evidence ?? (declared.state === 'unsupported' ? 'none' : 'handshake'),
         reason: declared.reason ?? '',
+        ...(declared.defaultProtocol ? { defaultProtocol: declared.defaultProtocol } : {}),
         ...(declared.entry ? { entry: { capabilities: { session: true, authorization: true, cancel: true, resume: false }, args: [], origin: 'native', executable: 'codex-acp', ...declared.entry } } : {}),
       };
     };
@@ -243,7 +247,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'set_preferred_terminal') return settings();
           if (command === 'get_tray_status') return { available: true, error: null };
           if (command === 'list_workbench_sessions') return state.sessions;
-          if (command === 'list_workbench_restore_sessions') return [];
+          if (command === 'list_workbench_restore_sessions') return (config.restoreFailures ?? []).map((item) => item.session);
+          if (command === 'restore_workbench_sessions') return { restored: {}, failures: (config.restoreFailures ?? []).map((item) => ({ session: item.session, detail: item.detail, candidates: item.candidates ?? [] })) };
           if (command === 'list_projects') return [];
           if (command === 'list_business_workspaces' || command === 'list_workspace_session_contexts') return [];
           if (command === 'list_remote_projects') return config.remoteHost ? [{ id: 'folder', targetId: 'ssh-fixture', name: 'repo', path: '/srv/repo', updatedAt: 1 }] : [];

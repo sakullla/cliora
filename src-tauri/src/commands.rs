@@ -4368,12 +4368,77 @@ pub async fn git_worktrees(directory: String) -> Result<Vec<crate::git_context::
     }).await
 }
 
-fn live_remote_origin(db: &Database, session: &crate::session_host::SessionSnapshot) -> Result<launch::RemoteSessionIndexEntry, ApiError> {
-    let (Some(project_id), Some(remote_id)) = (session.project_id.as_deref().and_then(|id| id.strip_prefix("remote:")), session.remote_session_id.as_deref()) else {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveRemoteKind {
+    Terminal,
+    Acp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct LiveRemoteSession {
+    kind: LiveRemoteKind,
+    id: String,
+    project_id: Option<String>,
+    remote_session_id: String,
+    tool_id: String,
+    directory: String,
+    mode: crate::adapters::LaunchMode,
+}
+
+fn find_live_remote_session(session_id: &str) -> Option<LiveRemoteSession> {
+    if let Some(session) = crate::session_host::list()
+        .into_iter()
+        .find(|session| session.id == session_id && session.remote_session_id.is_some())
+    {
+        let remote_session_id = session.remote_session_id?;
+        return Some(LiveRemoteSession {
+            kind: LiveRemoteKind::Terminal,
+            id: session.id,
+            project_id: session.project_id,
+            remote_session_id,
+            tool_id: session.tool_id,
+            directory: session.directory,
+            mode: session.mode,
+        });
+    }
+    crate::acp::remote_review_session(session_id).map(|session| LiveRemoteSession {
+        kind: LiveRemoteKind::Acp,
+        id: session.id,
+        project_id: session.project_id,
+        remote_session_id: session.remote_session_id,
+        tool_id: session.tool_id,
+        directory: session.directory,
+        mode: session.mode,
+    })
+}
+
+fn live_remote_origin(db: &Database, session: &LiveRemoteSession) -> Result<launch::RemoteSessionIndexEntry, ApiError> {
+    let Some(project_id) = session.project_id.as_deref().and_then(|id| id.strip_prefix("remote:")) else {
         return Err(crate::twiglane::api_error("target_changed"));
     };
+    if session.kind == LiveRemoteKind::Acp {
+        if !crate::twiglane::remote_review::id(&session.remote_session_id) {
+            return Err(crate::twiglane::api_error("target_changed"));
+        }
+        let project = crate::remote::list_projects(db, None)
+            .map_err(|error| native_error(error.to_string()))?
+            .into_iter()
+            .find(|item| item.id == project_id)
+            .ok_or_else(|| crate::twiglane::api_error("target_changed"))?;
+        return Ok(launch::RemoteSessionIndexEntry {
+            remote_session_id: session.remote_session_id.clone(),
+            project_id: project.id,
+            target_id: project.target_id,
+            tool_id: session.tool_id.clone(),
+            directory: session.directory.clone(),
+            mode: session.mode,
+            started_at: 0,
+            last_seen_at: 0,
+            native_id: None,
+        });
+    }
     let mut origins = launch::list_remote_sessions(db).map_err(native_error)?.into_iter().filter(|entry| {
-        entry.remote_session_id == remote_id && entry.project_id == project_id
+        entry.remote_session_id == session.remote_session_id && entry.project_id == project_id
             && entry.tool_id == session.tool_id && entry.directory == session.directory
     });
     let origin = origins.next().ok_or_else(|| crate::twiglane::api_error("target_changed"))?;
@@ -4382,9 +4447,56 @@ fn live_remote_origin(db: &Database, session: &crate::session_host::SessionSnaps
 }
 
 fn bound_remote_origin(db: &Database, binding: &crate::remote::twiglane_review::Binding) -> Result<launch::RemoteSessionIndexEntry, ApiError> {
-    launch::list_remote_sessions(db).map_err(native_error)?.into_iter()
+    if let Some(origin) = launch::list_remote_sessions(db)
+        .map_err(native_error)?
+        .into_iter()
         .find(|origin| binding.matches_origin(origin))
-        .ok_or_else(|| crate::twiglane::api_error("target_changed"))
+    {
+        return Ok(origin);
+    }
+    if !crate::twiglane::remote_review::id(&binding.remote_session) {
+        return Err(crate::twiglane::api_error("target_changed"));
+    }
+    let project = crate::remote::list_projects(db, Some(&binding.target_id))
+        .map_err(|error| native_error(error.to_string()))?
+        .into_iter()
+        .find(|item| item.id == binding.project_id)
+        .ok_or_else(|| crate::twiglane::api_error("target_changed"))?;
+    let origin = launch::RemoteSessionIndexEntry {
+        remote_session_id: binding.remote_session.clone(),
+        project_id: project.id,
+        target_id: project.target_id,
+        tool_id: binding.tool_id.clone(),
+        directory: binding.directory.clone(),
+        mode: crate::adapters::LaunchMode::Normal,
+        started_at: 0,
+        last_seen_at: 0,
+        native_id: None,
+    };
+    let live_acp = crate::acp::remote_review_sessions().into_iter().any(|session| {
+        session.remote_session_id == binding.remote_session
+            && session.project_id.as_deref().and_then(|id| id.strip_prefix("remote:")) == Some(binding.project_id.as_str())
+            && session.tool_id == binding.tool_id
+            && session.directory == binding.directory
+    });
+    let saved_acp = live_acp || crate::workbench_restore::list(db)
+        .map_err(native_error)?
+        .into_iter()
+        .any(|saved| {
+            saved.interaction == launch::InteractionMode::Acp
+                && saved.ssh_owner.as_deref() == Some(binding.remote_session.as_str())
+                && saved.project_id.as_deref().and_then(|id| id.strip_prefix("remote:")) == Some(binding.project_id.as_str())
+                && saved.tool_id == binding.tool_id
+                && saved.directory == binding.directory
+        });
+    let persisted_review = saved_acp || crate::twiglane::remote_review::source_for_origin(db, &origin)
+        .map_err(native_error)?
+        .is_some();
+    if persisted_review {
+        Ok(origin)
+    } else {
+        Err(crate::twiglane::api_error("target_changed"))
+    }
 }
 
 fn read_remote_review(
@@ -4409,10 +4521,8 @@ fn read_remote_review(
 #[tauri::command]
 pub async fn workbench_code_status(app: AppHandle, session_id: String) -> Result<crate::twiglane::CodeStatus, ApiError> {
     blocking(move || {
-        if crate::session_host::remote_session_id(&session_id).is_some() {
+        if let Some(session) = find_live_remote_session(&session_id) {
             let db = app.state::<AppState>().database(&app)?;
-            let session = crate::session_host::list().into_iter().find(|s| s.id == session_id)
-                .ok_or_else(|| crate::twiglane::api_error("session_unknown"))?;
             let origin = live_remote_origin(&db, &session)?;
             let latest = crate::twiglane::remote_review::source_for_origin(&db, &origin).map_err(native_error)?;
             let pinned = latest.as_ref().and_then(|s| s.remote_binding.as_ref());
@@ -4437,14 +4547,17 @@ pub async fn twiglane_start_review(
     session_id: String,
 ) -> Result<crate::twiglane::ReviewState, ApiError> {
     blocking(move || {
-        if crate::session_host::remote_session_id(&session_id).is_some() {
+        if let Some(session) = find_live_remote_session(&session_id) {
             let db = app.state::<AppState>().database(&app)?;
-            let session = crate::session_host::list().into_iter().find(|s| s.id == session_id)
-                .ok_or_else(|| crate::twiglane::api_error("session_unknown"))?;
             let origin = live_remote_origin(&db, &session)?;
             let (binding, status) = read_remote_review(&db, &origin, &session_id, None)?;
-            let active = crate::session_host::list().into_iter().any(|s| s.id == session_id && s.project_id == session.project_id
-                && s.remote_session_id == session.remote_session_id && s.tool_id == session.tool_id && s.directory == session.directory);
+            let active = find_live_remote_session(&session_id).is_some_and(|current| {
+                current.kind == session.kind
+                    && current.project_id == session.project_id
+                    && current.remote_session_id == session.remote_session_id
+                    && current.tool_id == session.tool_id
+                    && current.directory == session.directory
+            });
             if !active { return Err(crate::twiglane::api_error("target_changed")); }
             let root = status.worktree_path.as_deref().ok_or_else(|| crate::twiglane::api_error("not_a_worktree"))?;
             let mut state = crate::twiglane::new_review(&session_id, root, status.session_base.clone());
@@ -4490,10 +4603,7 @@ pub async fn twiglane_review_state(
 ) -> Result<Option<crate::twiglane::ReviewState>, ApiError> {
     blocking(move || {
         let state = app.state::<AppState>();
-        let remote = crate::session_host::list().into_iter().find(|session| {
-            session.id == session_id && session.remote_session_id.is_some()
-        });
-        if let Some(session) = remote {
+        if let Some(session) = find_live_remote_session(&session_id) {
             let db = state.database(&app)?;
             let origin = live_remote_origin(&db, &session)?;
             let saved = crate::twiglane::remote_review::source_for_origin(&db, &origin).map_err(native_error)?;
@@ -4544,9 +4654,15 @@ pub async fn twiglane_review_link(
                     session.remote_session_id.as_deref() == Some(binding.remote_session.as_str())
                         && session.project_id.as_deref().and_then(|id| id.strip_prefix("remote:")) == Some(binding.project_id.as_str())
                         && session.tool_id == binding.tool_id && session.directory == binding.directory
-                });
-                if let Some(session) = attached.next() {
-                    if attached.next().is_none() { outcome.session_id = Some(session.id); }
+                }).map(|session| session.id).chain(
+                    crate::acp::remote_review_sessions().into_iter().filter(|session| {
+                        session.remote_session_id == binding.remote_session
+                            && session.project_id.as_deref().and_then(|id| id.strip_prefix("remote:")) == Some(binding.project_id.as_str())
+                            && session.tool_id == binding.tool_id && session.directory == binding.directory
+                    }).map(|session| session.id)
+                );
+                if let Some(session_id) = attached.next() {
+                    if attached.next().is_none() { outcome.session_id = Some(session_id); }
                 }
             }
             return Ok(outcome);
@@ -6709,6 +6825,118 @@ pub fn set_tool_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_acp_twiglane_origins_resolve_live_restored_and_persisted_reviews() {
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let target = crate::remote::save_target(
+            &db,
+            crate::remote::RemoteTarget {
+                id: String::new(),
+                name: "Build box".into(),
+                host: "build.example".into(),
+                user: "dev".into(),
+                port: 22,
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: None,
+                enabled: true,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let project = crate::remote::save_project(
+            &db,
+            crate::remote::RemoteProject {
+                id: String::new(),
+                target_id: target.id.clone(),
+                name: "cliora".into(),
+                path: "/src/project/cliora".into(),
+                preferred_tool: None,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let owner_id = uuid::Uuid::new_v4().hyphenated().to_string();
+        let live = LiveRemoteSession {
+            kind: LiveRemoteKind::Acp,
+            id: uuid::Uuid::new_v4().hyphenated().to_string(),
+            project_id: Some(format!("remote:{}", project.id)),
+            remote_session_id: owner_id.clone(),
+            tool_id: "claude_code".into(),
+            directory: project.path.clone(),
+            mode: crate::adapters::LaunchMode::Normal,
+        };
+        let origin = live_remote_origin(&db, &live).unwrap();
+        assert_eq!(origin.target_id, target.id);
+        assert_eq!(origin.project_id, project.id);
+        assert_eq!(origin.remote_session_id, owner_id);
+        assert_eq!(origin.directory, project.path);
+
+        let binding = crate::remote::twiglane_review::Binding {
+            target_id: target.id.clone(),
+            target_revision: "a".repeat(64),
+            peer_revision: "b".repeat(64),
+            peer_identity: "c".repeat(64),
+            remote_session: owner_id.clone(),
+            project_id: project.id.clone(),
+            tool_id: "claude_code".into(),
+            directory: project.path.clone(),
+            worktree_key: "d".repeat(64),
+            worktree_identity: "e".repeat(64),
+        };
+        // Unknown ACP session without live tab, restore record, or persisted review is refused.
+        assert_eq!(bound_remote_origin(&db, &binding).unwrap_err().code, "target_changed");
+
+        // A saved restore record for the remote ACP session resolves the bound origin.
+        crate::workbench_restore::save(
+            &db,
+            &crate::workbench_restore::SavedSession {
+                id: live.id.clone(),
+                tool_id: "claude_code".into(),
+                project_id: Some(format!("remote:{}", project.id)),
+                directory: project.path.clone(),
+                mode: crate::adapters::LaunchMode::Normal,
+                interaction: launch::InteractionMode::Acp,
+                started_at: 1,
+                stopped_at: None,
+                native_id: Some("native-1".into()),
+                ssh_owner: Some(owner_id.clone()),
+                program_resume_cleared: false,
+                account_id: None,
+                context_id: None,
+                protocol: crate::acp::ProtocolPreference::V1Only,
+                additional_directories: Vec::new(),
+                system_prompt: None,
+                mcp_servers: Vec::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(bound_remote_origin(&db, &binding).unwrap().remote_session_id, owner_id);
+
+        // Even after the tab is closed (restore record forgotten), a persisted review source
+        // still resolves for a cold-start Twiglane return.
+        let mut review = crate::twiglane::new_review(&live.id, &project.path, Some("1".repeat(40)));
+        review.protocol_version = 1;
+        review.remote_binding = Some(binding.clone());
+        crate::twiglane::remote_review::publish(&db, review, || Ok(())).unwrap();
+        crate::workbench_restore::forget(&db, &live.id).unwrap();
+        assert_eq!(bound_remote_origin(&db, &binding).unwrap().remote_session_id, owner_id);
+
+        // Removing the remote project invalidates both live and bound resolution.
+        crate::remote::delete_project(&db, &project.id).unwrap();
+        assert_eq!(live_remote_origin(&db, &live).unwrap_err().code, "target_changed");
+        assert_eq!(bound_remote_origin(&db, &binding).unwrap_err().code, "target_changed");
+
+        // Forgotten terminal sessions (`cliora-*`) remain refused.
+        let terminal_binding = crate::remote::twiglane_review::Binding {
+            remote_session: "cliora-forgotten".into(),
+            ..binding
+        };
+        assert_eq!(bound_remote_origin(&db, &terminal_binding).unwrap_err().code, "target_changed");
+    }
 
     #[test]
     fn upload_session_files_rejects_more_files_than_one_record_can_hold() {

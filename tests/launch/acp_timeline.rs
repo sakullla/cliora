@@ -250,6 +250,57 @@ fn tool_content_keeps_kind_locations_input_diff_terminal_and_image() {
 }
 
 #[test]
+fn large_file_edit_focuses_on_changed_window_instead_of_truncating_from_head() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let prefix: String = (1..=8500).map(|i| format!("// line {i:05} padding text for large file\n")).collect();
+    let suffix: String = (8502..=9000).map(|i| format!("// line {i:05} tail text\n")).collect();
+    assert!(prefix.len() > MAX_DIFF_CHARS, "fixture must exceed MAX_DIFF_CHARS before the edit");
+    let old_text = format!("{prefix}fn old_behavior() {{}}\n{suffix}");
+    let new_text = format!("{prefix}fn new_behavior() {{\n    run_twiglane();\n}}\n{suffix}");
+    let huge_old = "a\n".repeat(MAX_DIFF_CHARS);
+    let huge_new = "b\n".repeat(MAX_DIFF_CHARS);
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        update(&agent, "session-1", json!({
+            "sessionUpdate": "tool_call", "toolCallId": "big-1", "title": "编辑 commands.rs", "kind": "edit",
+            "status": "completed",
+            "content": [
+                { "type": "diff", "path": "/work/src/commands.rs", "oldText": old_text, "newText": new_text },
+                { "type": "diff", "path": "/work/src/rewrite.rs", "oldText": huge_old, "newText": huge_new },
+            ],
+        }));
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(spec(directory.path()), io).unwrap();
+    prompt(&snapshot.id, "编辑大文件").unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let current = snapshot_of(&snapshot.id);
+    let calls = tools(&current);
+    match &calls[0].content[0] {
+        AcpToolContent::Diff { old_text, new_text, truncated, partial, .. } => {
+            assert!(!*truncated, "localized edit inside a large file must not be truncated");
+            assert!(*partial, "trimmed large-file diff should mark partial");
+            let old = old_text.as_deref().unwrap();
+            assert!(old.contains("fn old_behavior()"), "kept old hunk: {old}");
+            assert!(new_text.contains("run_twiglane();"), "kept new hunk: {new_text}");
+            assert!(old.lines().count() < 20, "only the changed window + context should be stored");
+        }
+        other => panic!("expected focused diff, got {other:?}"),
+    }
+    match &calls[0].content[1] {
+        AcpToolContent::Diff { truncated, .. } => {
+            assert!(*truncated, "genuinely huge rewrite still caps and sets truncated");
+        }
+        other => panic!("expected truncated diff, got {other:?}"),
+    }
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
 fn a_permission_tool_call_merges_into_the_same_tool_item() {
     let directory = temp_dir();
     let (io, mut agent) = pair();

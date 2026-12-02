@@ -453,14 +453,13 @@ export default function App() {
         action: t('sessions.reviewReturnExpiredAction'),
       });
     };
-    // 只有该 session 仍在工作台里且是本地会话时才跳转；否则停在当前页并说明原因。
+    // 只有该 session 仍在工作台里且位于预期主机（本机或远端）时才跳转；否则停在当前页并说明原因。
     const sessionAvailable = async (sessionId: string, remote: boolean) => native.listWorkbenchSessions()
       .then(async (list) => {
         if (!Array.isArray(list)) return !remote;
         if (list.some(item => item.id === sessionId && !!item.projectId?.startsWith('remote:') === remote)) return true;
-        if (remote) return false;
         const conversation = await acp.session(sessionId).catch(() => null);
-        return conversation?.id === sessionId && !conversation.projectId?.startsWith('remote:');
+        return conversation?.id === sessionId && !!conversation.projectId?.startsWith('remote:') === remote;
       })
       // 读不到列表不是"会话已失效"的证据，保持原行为。
       .catch(() => !remote);

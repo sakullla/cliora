@@ -85,6 +85,26 @@ impl Session {
         self.approve(expect, requested, |path| self.authorize_outside_for_user(kind, path, user_path))
     }
 
+    /// Approve reading an absolute local file for a remote SSH or endpoint
+    /// session that has no local session root: every target is treated as
+    /// outside and goes through `authorize_outside_for_user` plus a post-wait
+    /// canonical target re-check.
+    pub(super) fn approve_local_user_path(
+        &self,
+        kind: AccessKind,
+        expect: Expect,
+        requested: &Path,
+        user_path: &str,
+    ) -> Result<(PathBuf, Option<String>), String> {
+        let path = safe_fs::resolve_local_target(requested, expect)?;
+        let record = self.authorize_outside_for_user(kind, &safe_fs::display(&path), user_path)?;
+        let again = safe_fs::resolve_local_target(requested, expect)?;
+        if again != path {
+            return Err("审批期间路径指向发生变化，已拒绝".into());
+        }
+        Ok((path, Some(record)))
+    }
+
     fn approve(
         &self,
         expect: Expect,

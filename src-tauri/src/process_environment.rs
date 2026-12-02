@@ -20,30 +20,52 @@ pub(crate) fn windows_spawn_suffixes() -> &'static [&'static str] {
     &[".exe", ".cmd", ".bat"]
 }
 
-/// The native program an npm batch shim (`name.cmd`, or its extensionless
-/// sibling) starts, when that program is an `.exe` inside the same installation.
-/// A child process spawned without a shell cannot run a batch file (Node rejects
-/// it with `EINVAL`), so a variable that names "the CLI to execute" must name
-/// the image the shim forwards to. Returns `None` when the shim runs a script
-/// through an interpreter, points outside its `node_modules`, or is unreadable.
+/// The native `.exe` image an npm Windows shim (`name.cmd`, `name.bat`,
+/// `name.ps1`, or its extensionless sibling) resolves to inside the same
+/// installation.
+///
+/// Supports both npm packaging shapes:
+/// 1. Direct `.exe` shims (`"%dp0%\node_modules\pkg\bin\cli.exe" %*`), and
+/// 2. JS wrapper shims (`"%_prog%" "%dp0%\node_modules\pkg\bin\cli.js" %*`)
+///    whose package ships a native `<name>.exe` in a Windows platform
+///    `optionalDependencies` / `dependencies` package (nested, hoisted, or
+///    pnpm-sibling) or under its own `vendor/` or `bin/` directory.
+///
+/// A child process spawned without a shell (`execFile` / `spawn`) cannot run a
+/// batch file on Windows (`EINVAL`), so any bridge binding the selected CLI
+/// installation resolves through here first. Returns `None` for pure-JS CLIs
+/// with no bundled `.exe`, paths escaping `node_modules`, or unreadable shims.
 pub(crate) fn npm_shim_native_entry(shim: &std::path::Path) -> Option<PathBuf> {
+    npm_shim_native_entry_for_arch(shim, std::env::consts::ARCH)
+}
+
+fn npm_shim_native_entry_for_arch(shim: &std::path::Path, arch: &str) -> Option<PathBuf> {
     use std::io::Read;
     use std::path::Component;
-    let is_batch = |path: &std::path::Path| {
+    let ext_lower = |path: &std::path::Path| {
         path.extension()
             .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("cmd") || ext.eq_ignore_ascii_case("bat"))
+            .map(str::to_ascii_lowercase)
     };
-    let script_path = if is_batch(shim) {
-        shim.to_path_buf()
-    } else if shim.extension().is_none() {
-        ["cmd", "bat"].iter().map(|ext| shim.with_extension(ext)).find(|path| path.is_file())?
-    } else {
-        return None;
+    let script_path = match ext_lower(shim).as_deref() {
+        Some("cmd" | "bat") => shim.to_path_buf(),
+        None | Some("ps1") => ["cmd", "bat"]
+            .iter()
+            .map(|ext| shim.with_extension(ext))
+            .find(|path| path.is_file())?,
+        _ => return None,
     };
     let directory = script_path.parent()?;
+    let stem = script_path.file_stem()?.to_str()?;
+    if stem.is_empty() {
+        return None;
+    }
     let mut script = String::new();
-    std::fs::File::open(&script_path).ok()?.take(16_384).read_to_string(&mut script).ok()?;
+    std::fs::File::open(&script_path)
+        .ok()?
+        .take(16_384)
+        .read_to_string(&mut script)
+        .ok()?;
     let script = script.replace('\\', "/");
     let invocation = script.trim_end().lines().last()?;
     let target = invocation
@@ -55,21 +77,228 @@ pub(crate) fn npm_shim_native_entry(shim: &std::path::Path) -> Option<PathBuf> {
         .rsplit_once("\"%dp0%/")
         .or_else(|| target.rsplit_once("\"%~dp0/"))
         .or_else(|| target.rsplit_once("\"%~dp0"))?;
-    // A launcher before the target (`"%_prog%"`) means an interpreter runs a
-    // script; only a shim that starts the image itself is accepted.
-    if !launcher.trim().trim_start_matches('@').trim().is_empty() {
-        return None;
-    }
-    let relative = std::path::Path::new(relative);
-    let mut parts = relative.components();
+    let relative_path = std::path::Path::new(relative);
+    let mut parts = relative_path.components();
     if !matches!(parts.next(), Some(Component::Normal(first)) if first == "node_modules")
-        || !relative.components().all(|part| matches!(part, Component::Normal(_)))
-        || !relative.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        || !relative_path
+            .components()
+            .all(|part| matches!(part, Component::Normal(_)))
     {
         return None;
     }
-    let entry = directory.join(relative);
-    entry.is_file().then_some(entry)
+    let target_ext = ext_lower(relative_path);
+    // Shape 1: direct `.exe` invocation without an interpreter launcher.
+    if target_ext.as_deref() == Some("exe") {
+        if !launcher.trim().trim_start_matches('@').trim().is_empty() {
+            return None;
+        }
+        let entry = directory.join(relative_path);
+        return entry.is_file().then_some(entry);
+    }
+    // Shape 2: Node JS wrapper (`*.js` / `*.mjs` / `*.cjs`) that launches a
+    // platform `.exe` bundled in the same npm installation.
+    if !matches!(target_ext.as_deref(), Some("js" | "mjs" | "cjs")) {
+        return None;
+    }
+    let pkg_name = npm_package_name_from_relative(relative_path)?;
+    let pkg_root = directory.join("node_modules").join(&pkg_name);
+    if !pkg_root.is_dir() {
+        return None;
+    }
+    let target_exe = format!("{stem}.exe");
+    find_npm_package_windows_exe(directory, &pkg_root, &target_exe, arch)
+}
+
+fn npm_package_name_from_relative(relative: &std::path::Path) -> Option<PathBuf> {
+    use std::path::Component;
+    let mut parts = relative.components();
+    if !matches!(parts.next(), Some(Component::Normal(first)) if first == "node_modules") {
+        return None;
+    }
+    let first = match parts.next()? {
+        Component::Normal(name) => name,
+        _ => return None,
+    };
+    if first.to_string_lossy().starts_with('@') {
+        let second = match parts.next()? {
+            Component::Normal(name) => name,
+            _ => return None,
+        };
+        Some(PathBuf::from(first).join(second))
+    } else {
+        Some(PathBuf::from(first))
+    }
+}
+
+fn is_safe_npm_dep_name(name: &str) -> bool {
+    let mut parts = name.split('/');
+    let Some(first) = parts.next() else {
+        return false;
+    };
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && !part.contains('\\')
+            && !part.chars().any(char::is_control)
+    };
+    if first.starts_with('@') {
+        let Some(second) = parts.next() else {
+            return false;
+        };
+        parts.next().is_none() && valid_part(first) && valid_part(second)
+    } else {
+        parts.next().is_none() && valid_part(first)
+    }
+}
+
+fn matches_windows_arch_package(name: &str, arch: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    let has_win = lower.contains("win32") || lower.contains("windows");
+    if !has_win {
+        return false;
+    }
+    match arch {
+        "aarch64" => lower.contains("arm64") || lower.contains("aarch64"),
+        _ => lower.contains("x64") || lower.contains("x86_64") || lower.contains("amd64"),
+    }
+}
+
+fn find_npm_package_windows_exe(
+    install_dir: &std::path::Path,
+    pkg_root: &std::path::Path,
+    target_exe: &str,
+    arch: &str,
+) -> Option<PathBuf> {
+    use std::io::Read;
+    let mut roots = Vec::new();
+    let canonical_pkg = pkg_root.canonicalize().ok();
+    let pnpm_node_modules = canonical_pkg.as_deref().and_then(|path| {
+        let parent = path.parent()?;
+        // Scoped package `@scope/name` has `node_modules` two levels up.
+        if parent.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with('@')) {
+            parent.parent().filter(|gp| gp.file_name().and_then(|n| n.to_str()) == Some("node_modules"))
+        } else {
+            Some(parent).filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("node_modules"))
+        }
+    });
+
+    if let Ok(file) = std::fs::File::open(pkg_root.join("package.json")) {
+        let mut raw = String::new();
+        if file.take(65_536).read_to_string(&mut raw).is_ok() {
+            if let Ok(manifest) = serde_json::from_str::<serde_json::Value>(&raw) {
+                for section in ["optionalDependencies", "dependencies"] {
+                    if let Some(map) = manifest.get(section).and_then(serde_json::Value::as_object) {
+                        for dep in map.keys() {
+                            if !is_safe_npm_dep_name(dep) || !matches_windows_arch_package(dep, arch) {
+                                continue;
+                            }
+                            for candidate in [
+                                pkg_root.join("node_modules").join(dep),
+                                install_dir.join("node_modules").join(dep),
+                            ] {
+                                if candidate.is_dir() && !roots.contains(&candidate) {
+                                    roots.push(candidate);
+                                }
+                            }
+                            if let Some(nm) = pnpm_node_modules {
+                                let sibling = nm.join(dep);
+                                if sibling.is_dir() && !roots.contains(&sibling) {
+                                    roots.push(sibling);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for local in [pkg_root.join("vendor"), pkg_root.join("bin")] {
+        if local.is_dir() && !roots.contains(&local) {
+            roots.push(local);
+        }
+    }
+
+    let arch_hint = if arch == "aarch64" { "aarch64" } else { "x86_64" };
+    let mut fallback: Option<PathBuf> = None;
+    for root in roots {
+        if let Some(found) = search_exe_bounded(&root, target_exe, arch_hint, 4, &mut 64) {
+            let lower = found.to_string_lossy().to_ascii_lowercase();
+            if lower.contains(arch_hint)
+                || (arch == "aarch64" && lower.contains("arm64"))
+                || (arch != "aarch64" && lower.contains("x64"))
+                || !lower.contains("vendor")
+            {
+                return Some(found);
+            }
+            fallback.get_or_insert(found);
+        }
+    }
+    fallback
+}
+
+fn search_exe_bounded(
+    dir: &std::path::Path,
+    target_exe: &str,
+    arch_hint: &str,
+    depth: usize,
+    budget: &mut usize,
+) -> Option<PathBuf> {
+    if *budget == 0 {
+        return None;
+    }
+    let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .collect();
+    entries.sort();
+    let mut subdirs = Vec::new();
+    for path in entries {
+        if *budget == 0 {
+            break;
+        }
+        *budget -= 1;
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_file() {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case(target_exe))
+            {
+                return Some(path);
+            }
+        } else if meta.is_dir() && depth > 0 {
+            if path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("node_modules"))
+            {
+                continue;
+            }
+            subdirs.push(path);
+        }
+    }
+    // Prefer subdirectories matching the target architecture first.
+    subdirs.sort_by_key(|path| {
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        let matches = lower.contains(arch_hint)
+            || (arch_hint == "aarch64" && lower.contains("arm64"))
+            || (arch_hint == "x86_64" && lower.contains("x64"));
+        !matches
+    });
+    for subdir in subdirs {
+        if let Some(found) = search_exe_bounded(&subdir, target_exe, arch_hint, depth - 1, budget) {
+            return Some(found);
+        }
+    }
+    None
 }
 
 /// Finder-launched macOS apps do not inherit the user's terminal PATH. Keep the
@@ -229,6 +458,45 @@ mod tests {
         std::fs::write(&escape, "\"%dp0%\\..\\evil.exe\" %*\r\n").unwrap();
         assert_eq!(npm_shim_native_entry(&escape), None);
         assert_eq!(npm_shim_native_entry(&exe), None);
+
+        // Generic JS wrapper shim + platform optionalDependencies (e.g. `@openai/codex`,
+        // `@anthropic-ai/claude-code`, or any other npm-wrapped native CLI) resolves its
+        // matching `<cmd>.exe` automatically for both x64 and arm64.
+        let pkg = root.path().join("node_modules/@openai/codex");
+        std::fs::create_dir_all(pkg.join("bin")).unwrap();
+        std::fs::write(pkg.join("bin/codex.js"), "#!/usr/bin/env node\n").unwrap();
+        std::fs::write(
+            pkg.join("package.json"),
+            r#"{"name":"@openai/codex","optionalDependencies":{"@openai/codex-win32-x64":"1.0.0","@openai/codex-win32-arm64":"1.0.0"}}"#,
+        )
+        .unwrap();
+        let x64_exe = root
+            .path()
+            .join("node_modules/@openai/codex-win32-x64/vendor/x86_64-pc-windows-msvc/bin/codex.exe");
+        std::fs::create_dir_all(x64_exe.parent().unwrap()).unwrap();
+        std::fs::write(&x64_exe, b"MZ").unwrap();
+        let arm_exe = pkg
+            .join("node_modules/@openai/codex-win32-arm64/vendor/aarch64-pc-windows-msvc/bin/codex.exe");
+        std::fs::create_dir_all(arm_exe.parent().unwrap()).unwrap();
+        std::fs::write(&arm_exe, b"MZ").unwrap();
+        let codex_shim = root.path().join("codex.cmd");
+        std::fs::write(
+            &codex_shim,
+            "@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & \"%_prog%\"  \"%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js\" %*\r\n",
+        )
+        .unwrap();
+        assert_eq!(npm_shim_native_entry_for_arch(&codex_shim, "x86_64").as_deref(), Some(x64_exe.as_path()));
+        assert_eq!(npm_shim_native_entry_for_arch(&root.path().join("codex.ps1"), "x86_64").as_deref(), Some(x64_exe.as_path()));
+        assert_eq!(npm_shim_native_entry_for_arch(&codex_shim, "aarch64").as_deref(), Some(arm_exe.as_path()));
+
+        // A JS wrapper that bundles its binary directly in `<pkg>/vendor` also resolves.
+        let bundled = root.path().join("node_modules/tool-cli");
+        std::fs::create_dir_all(bundled.join("vendor/x86_64-pc-windows-msvc")).unwrap();
+        let bundled_exe = bundled.join("vendor/x86_64-pc-windows-msvc/tool.exe");
+        std::fs::write(&bundled_exe, b"MZ").unwrap();
+        let tool_shim = root.path().join("tool.cmd");
+        std::fs::write(&tool_shim, "\"%_prog%\" \"%dp0%\\node_modules\\tool-cli\\cli.js\" %*\r\n").unwrap();
+        assert_eq!(npm_shim_native_entry_for_arch(&tool_shim, "x86_64").as_deref(), Some(bundled_exe.as_path()));
     }
 
     #[test]

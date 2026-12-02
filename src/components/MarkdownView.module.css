@@ -64,12 +64,12 @@
 .prose[data-tone='terminal'] hr { margin: var(--space-5) 0; border-top-color: color-mix(in srgb, var(--term-line) 85%, transparent); }
 .prose[data-tone='terminal'] :not(pre) > code {
   padding: 1px var(--space-1_5); border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--term-well) 85%, var(--term-raise));
+  background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 85%, var(--term-raise)));
   color: var(--term-fg);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-line) 85%, transparent);
+  box-shadow: inset 0 0 0 1px var(--term-line);
   font-size: .87em;
 }
-.prose[data-tone='terminal'] .codeBlock { margin: var(--space-3_5) 0; padding: var(--space-3_5) var(--space-4); border-color: var(--term-line); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--term-well) 62%, var(--term-bg)); }
+.prose[data-tone='terminal'] .codeBlock { margin: var(--space-3_5) 0; padding: var(--space-3_5) var(--space-4); border-color: var(--term-line); border-radius: var(--radius-lg); background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 62%, var(--term-bg))); }
 .prose[data-tone='terminal'] .codeBlock code { color: var(--term-fg); }
 .prose[data-tone='terminal'] .tableScroll {
   margin: var(--space-3_5) 0;

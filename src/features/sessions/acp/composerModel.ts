@@ -408,6 +408,48 @@ export function isBinarySwitchSetting(setting: AcpSetting): boolean {
 }
 
 /**
+ * Resolves a boolean or 2-option On/Off select into direct switch metadata so the
+ * custom-options popover can toggle it in one click without a nested dropdown.
+ */
+export function binarySwitchInfo(
+  setting: AcpSetting,
+  value: string | boolean = setting.value,
+): { checked: boolean; offValue: string | boolean; onValue: string | boolean; currentLabel: string | null } | null {
+  if (setting.type === 'boolean') {
+    return { checked: value === true, offValue: false, onValue: true, currentLabel: null };
+  }
+  if (setting.options.length !== 2) return null;
+  const isInactive = (option: AcpSetting['options'][number]) =>
+    GENERIC_INACTIVE_VALUES.has(option.name.trim().toLowerCase()) || GENERIC_INACTIVE_VALUES.has(option.value.trim().toLowerCase());
+  const isActive = (option: AcpSetting['options'][number]) =>
+    GENERIC_ACTIVE_VALUES.has(option.name.trim().toLowerCase()) || GENERIC_ACTIVE_VALUES.has(option.value.trim().toLowerCase());
+  const [first, second] = setting.options;
+  const offOption = isInactive(first) && isActive(second) ? first : isInactive(second) && isActive(first) ? second : null;
+  const onOption = offOption === first ? second : offOption === second ? first : null;
+  if (!offOption || !onOption) return null;
+  const checked = String(value) === onOption.value;
+  return {
+    checked,
+    offValue: offOption.value,
+    onValue: onOption.value,
+    currentLabel: checked ? onOption.name : offOption.name,
+  };
+}
+
+/** Direct control presentation for a custom (non-primary) ACP option inside the popover panel. */
+export type CustomSettingControlKind = 'switch' | 'segment' | 'cards' | 'listbox';
+
+export function customSettingControlKind(setting: AcpSetting): CustomSettingControlKind {
+  if (binarySwitchInfo(setting) !== null) return 'switch';
+  if (setting.type === 'select' && setting.options.length >= 2 && setting.options.length <= 4) {
+    const hasDescriptions = setting.options.some((option) => !!option.description?.trim());
+    const allShort = setting.options.every((option) => option.name.trim().length <= 16);
+    return !hasDescriptions && allShort ? 'segment' : 'cards';
+  }
+  return 'listbox';
+}
+
+/**
  * Inline trigger text for a setting pill: prefixes `setting.name` whenever the value label
  * is generic (Off/On/Default/Auto/None/True/False) or the select is a binary switch,
  * eliminating ambiguous unlabeled `Off v` pills (R8).

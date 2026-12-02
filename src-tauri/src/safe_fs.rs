@@ -296,6 +296,26 @@ pub fn resolve_target_protected(root: &Path, path: &Path, expect: Expect, protec
     Ok(resolved)
 }
 
+/// Resolve an absolute local path without a local session root (for example,
+/// a local image a user attaches to a remote SSH or endpoint ACP session).
+/// Applies the same syntax, canonicalization, device/UNC, protected-directory
+/// and target-kind guards as `resolve_target`.
+pub fn resolve_local_target(path: &Path, expect: Expect) -> Result<PathBuf, String> {
+    resolve_local_target_protected(path, expect, &protected_roots())
+}
+
+/// `resolve_local_target` with an explicit protected set.
+pub fn resolve_local_target_protected(path: &Path, expect: Expect, protected: &[PathBuf]) -> Result<PathBuf, String> {
+    check_syntax(path)?;
+    let target = canonical_target(path)?;
+    check_target(&target)?;
+    if is_protected(&target, protected) || is_protected(path, protected) {
+        return Err(PROTECTED_MESSAGE.into());
+    }
+    check_kind(&target, expect)?;
+    Ok(target)
+}
+
 /// The file must exist and be a regular file (a link is followed first).
 fn regular_file(path: &Path) -> Result<std::fs::Metadata, String> {
     let metadata = std::fs::metadata(path).map_err(|error| match error.kind() {

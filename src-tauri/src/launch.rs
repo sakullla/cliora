@@ -1102,7 +1102,7 @@ fn remote_acp_plan(
         executable: ssh, cli_args: Vec::new(), environment: crate::remote::password::askpass_environment(target),
         account_context: None, account_version: None, credential: None, session_markers: &[],
         remote_session_id: Some(uuid::Uuid::new_v4().to_string()), remote_end_args: None,
-        protocol: crate::acp::ProtocolPreference::V1Only,
+        protocol: capability.default_protocol,
         session_environment: crate::acp::SessionEnvironment::default(),
         remote_target: Some(target.clone()),
     })
@@ -1753,7 +1753,7 @@ pub fn plan_envelope_with_progress(
     let mut envelope = envelope;
     // This launch's ACP session options are read before the request is moved:
     // the plan keeps them for the host and for the restore record.
-    let protocol = envelope.protocol.unwrap_or_default();
+    let requested_protocol = envelope.protocol;
     let session_environment = crate::acp::SessionEnvironment {
         additional_directories: envelope.additional_directories.clone(),
         system_prompt: envelope.system_prompt.clone(),
@@ -1802,7 +1802,7 @@ pub fn plan_envelope_with_progress(
     // conversation. A terminal launch refuses them by field instead of
     // silently dropping what the user typed.
     if plan.interaction != InteractionMode::Acp {
-        if protocol != crate::acp::ProtocolPreference::V1Only {
+        if matches!(requested_protocol, Some(value) if value != crate::acp::ProtocolPreference::V1Only) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "protocol：只有 ACP 对话可以选择协议版本".into()));
         }
         if !session_environment.is_empty() {
@@ -1811,8 +1811,10 @@ pub fn plan_envelope_with_progress(
                 "additionalDirectories / systemPrompt / mcpServers：只有 ACP 对话可以使用会话环境".into(),
             ));
         }
+        plan.protocol = crate::acp::ProtocolPreference::V1Only;
+    } else if let Some(protocol) = requested_protocol {
+        plan.protocol = protocol;
     }
-    plan.protocol = protocol;
     plan.session_environment = session_environment;
     Ok(plan)
 }
@@ -2400,7 +2402,11 @@ fn plan_with_stage_at(
         remote_session_id: None,
         remote_end_args: None,
         environment: Vec::new(),
-        protocol: crate::acp::ProtocolPreference::V1Only,
+        protocol: if interaction == InteractionMode::Acp {
+            adapter.acp().default_protocol
+        } else {
+            crate::acp::ProtocolPreference::V1Only
+        },
         session_environment: crate::acp::SessionEnvironment::default(),
         remote_target: None,
     })
@@ -4315,5 +4321,92 @@ b".into()),
             refuse(&mut request);
             assert!(conversation_resume(&mut request).is_err());
         }
+    }
+
+    #[test]
+    fn codex_and_claude_code_default_to_acp_v2_negotiation_via_adapter_metadata() {
+        let registry = Registry::builtins();
+        assert_eq!(
+            registry.get("codex").unwrap().acp().default_protocol,
+            crate::acp::ProtocolPreference::Auto
+        );
+        assert_eq!(
+            registry.get("claude_code").unwrap().acp().default_protocol,
+            crate::acp::ProtocolPreference::Auto
+        );
+        assert_eq!(
+            registry.get("open_code").unwrap().acp().default_protocol,
+            crate::acp::ProtocolPreference::V1Only
+        );
+
+        let target = crate::remote::RemoteTarget {
+            id: "t1".into(),
+            name: "host".into(),
+            host: "example.invalid".into(),
+            port: 22,
+            user: "dev".into(),
+            auth_method: "key".into(),
+            identity_file: None,
+            ssh_config: None,
+            default_path: None,
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let remote_req = |tool_id: &str| LaunchRequest {
+            tool_id: tool_id.into(),
+            project_id: Some("remote:p1".into()),
+            session_id: None,
+            directory: None,
+            initial_prompt: None,
+            mode: LaunchMode::Normal,
+            resume_latest: false,
+            remote_intent: Some(RemoteLaunchIntent::New),
+            agent: None,
+            session_options: None,
+            interaction: Some(InteractionMode::Acp),
+        };
+        let codex_remote = remote_acp_plan(registry.get("codex").unwrap(), &target, "/srv/work", &remote_req("codex")).unwrap();
+        assert_eq!(codex_remote.protocol, crate::acp::ProtocolPreference::Auto);
+        let claude_remote = remote_acp_plan(registry.get("claude_code").unwrap(), &target, "/srv/work", &remote_req("claude_code")).unwrap();
+        assert_eq!(claude_remote.protocol, crate::acp::ProtocolPreference::Auto);
+        let opencode_remote = remote_acp_plan(registry.get("open_code").unwrap(), &target, "/srv/work", &remote_req("open_code")).unwrap();
+        assert_eq!(opencode_remote.protocol, crate::acp::ProtocolPreference::V1Only);
+
+        // Local terminal launch on an Auto-default adapter must still succeed when protocol is omitted,
+        // and refuse only an explicit Auto preference.
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let local_registry = Registry::builtins().with_fixture_installation("codex", "0.165.0");
+        let work = temp.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let mut terminal_env = envelope();
+        terminal_env.request.tool_id = "codex".into();
+        terminal_env.request.directory = Some(work.display().to_string());
+        terminal_env.request.interaction = Some(InteractionMode::Terminal);
+        let terminal_plan = plan_envelope(&db, &local_registry, temp.path(), terminal_env.clone()).unwrap();
+        assert_eq!(terminal_plan.interaction, InteractionMode::Terminal);
+        assert_eq!(terminal_plan.protocol, crate::acp::ProtocolPreference::V1Only);
+
+        terminal_env.protocol = Some(crate::acp::ProtocolPreference::Auto);
+        assert!(plan_envelope(&db, &local_registry, temp.path(), terminal_env).is_err());
+
+        // Local ACP launch with omitted protocol uses adapter default_protocol,
+        // while an explicit v1 override is respected.
+        let bin = temp.path().join(".cliora").join("acp").join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let bridge = bin.join(if cfg!(windows) { "codex-acp.exe" } else { "codex-acp" });
+        std::fs::write(&bridge, "#!/bin/sh\n").unwrap();
+        let mut acp_env = envelope();
+        acp_env.request.tool_id = "codex".into();
+        acp_env.request.directory = Some(work.display().to_string());
+        acp_env.request.interaction = Some(InteractionMode::Acp);
+        let default_acp = plan_envelope(&db, &local_registry, temp.path(), acp_env.clone()).unwrap();
+        assert_eq!(default_acp.interaction, InteractionMode::Acp);
+        assert_eq!(default_acp.protocol, crate::acp::ProtocolPreference::Auto);
+
+        acp_env.protocol = Some(crate::acp::ProtocolPreference::V1Only);
+        let explicit_v1 = plan_envelope(&db, &local_registry, temp.path(), acp_env).unwrap();
+        assert_eq!(explicit_v1.protocol, crate::acp::ProtocolPreference::V1Only);
     }
 }

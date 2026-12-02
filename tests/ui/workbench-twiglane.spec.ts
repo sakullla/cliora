@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
-import { agentMessage, snapshot } from './acpMock';
+import { agentMessage, snapshot, toolItem } from './acpMock';
 
 const BASE = '4f3c2b1a0f9e8d7c6b5a4938271605f4e3d2c1b0';
 const NEXT = '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d';
@@ -11,7 +11,7 @@ const NEXT = '1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d';
  * reviewId rules as the Rust registry (only the latest review of a session is
  * accepted) and records every call the tests assert on.
  */
-async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair' | 'remote'; tool?: 'claude_code' | 'codex'; replay?: string; ended?: boolean; resume?: 'available' | 'unsupported'; remotePath?: string; coldReview?: { reviewId: string; sessionId: string; headOid: string }; conversations?: ReturnType<typeof snapshot>[] } = {}) {
+async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair' | 'remote' | 'remote-acp'; tool?: 'claude_code' | 'codex'; replay?: string; ended?: boolean; resume?: 'available' | 'unsupported'; remotePath?: string; coldReview?: { reviewId: string; sessionId: string; headOid: string }; conversations?: ReturnType<typeof snapshot>[] } = {}) {
   await page.addInitScript(({ base, pairing, tool, replay, ended, resume, remotePath, coldReview, conversations }) => {
     type Review = {
       reviewId: string;
@@ -29,11 +29,11 @@ async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair
       meta?: Record<string, string>;
       createdAt: number;
     };
-    const pairingRemote = pairing === 'remote';
+    const pairingRemote = pairing === 'remote' || pairing === 'remote-acp';
     if (pairingRemote) {
       try { localStorage.setItem('cliora:remote-target', 'r1'); } catch { /* storage may be unavailable */ }
     }
-    const sessions = (coldReview ? [] : pairing === 'pair'
+    const sessions = (coldReview || pairing === 'remote-acp' ? [] : pairing === 'pair'
       ? [
           { id: 's1', toolId: 'claude_code', projectId: null, directory: 'C:/work/alpha', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 60_000 },
           { id: 's2', toolId: 'codex', projectId: null, directory: 'C:/work/beta', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 30_000 },
@@ -113,6 +113,11 @@ async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair
           if (command === 'get_tray_status') return { available: false, error: null };
           if (command === 'list_workbench_sessions') return harness.sessionClosed ? [] : sessions.map((item) => ({ ...item }));
           if (command === 'list_acp_sessions') return conversations;
+          if (command === 'acp_session') {
+            const match = conversations.find((item) => item.id === args.sessionId);
+            if (!match) throw { code: 'session_unknown', message: 'not found' };
+            return match;
+          }
           if (command === 'launch_cli') throw { code: 'unexpected_launch', message: 'the review link must never start a session' };
           if (command === 'replay_workbench_session') return btoa(String.fromCharCode(...new TextEncoder().encode(harness.replayText)));
           // feedback-v1 接收只产生预览：这里同步记录它没有启动会话、没有写终端、没有写 Git。
@@ -166,11 +171,12 @@ async function installDesktop(page: Page, options: { sessions?: 'single' | 'pair
           : null;
           if (command === 'git_worktrees') return [];
           if (command === 'workbench_code_status') {
-            if (args.sessionId !== 's1' && args.sessionId !== 's2') throw { code: 'session_unknown', message: '找不到这个会话' };
+            const knownConversation = conversations.some((item) => item.id === args.sessionId);
+            if (args.sessionId !== 's1' && args.sessionId !== 's2' && !knownConversation) throw { code: 'session_unknown', message: '找不到这个会话' };
             return {
               sessionId: args.sessionId,
               worktreePath: pairingRemote ? remotePath : args.sessionId === 's1' ? 'C:/work/alpha' : 'C:/work/beta',
-              branch: args.sessionId === 's1' ? 'feature/twiglane' : 'feature/beta',
+              branch: args.sessionId === 's1' || knownConversation ? 'feature/twiglane' : 'feature/beta',
               headOid: harness.headOid,
               uncommittedFiles: harness.files,
               state: 'ready',
@@ -1096,5 +1102,126 @@ test('a remote session only offers a copy with the reason, never a native send',
   await expect(panel.getByRole('button', { name: '复制意见', exact: true })).toBeVisible();
   const sends = await page.evaluate(() => (window as unknown as { __harness: { feedbackSends: string[] } }).__harness.feedbackSends);
   expect(sends).toEqual([]);
+});
+
+test('a remote SSH ACP conversation reviews its worktree and jumps back to the live pane on return', async ({ page }) => {
+  await installDesktop(page, {
+    sessions: 'remote-acp',
+    remotePath: '/srv/alpha',
+    conversations: [
+      snapshot({
+        id: 'acp-remote-1',
+        toolId: 'claude_code',
+        projectId: 'remote:p1',
+        directory: '/srv/alpha',
+        timeline: [agentMessage('reply', '远端 ACP 对话内容')],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  await expect(page.getByText('远端 ACP 对话内容', { exact: true })).toBeVisible();
+
+  // Status bar offers the remote Twiglane review menu, matching remote terminal sessions.
+  const reviewButton = page.getByRole('region', { name: '当前会话' }).locator('footer').getByRole('button', { name: '在 Twiglane 中审查', exact: true });
+  await expect(reviewButton).toBeVisible();
+  await reviewButton.click();
+  const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '在 Twiglane 中审查' });
+  await expect(group).toContainText('Build box · /srv/alpha');
+  await expect(group).toContainText('feature/twiglane · 4f3c2b1 · 46 个未提交文件');
+  await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
+
+  const reviewId = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ sessionId: string; reviewId: string }> } }).__harness.starts[0]);
+  expect(reviewId.sessionId).toBe('acp-remote-1');
+  const send = (tail: string) => page.evaluate(
+    (url) => (window as unknown as { __emitDeepLink: (value: string) => void }).__emitDeepLink(url),
+    'cliora://remote-review?v=1&reviewId=' + reviewId.reviewId + '&sessionId=acp-remote-1&' + tail,
+  );
+  await send('event=opening');
+  await expect(group.getByRole('status')).toHaveText('Twiglane 正在连接远端，或等待确认安装 agent。');
+
+  // Switch away from the workbench and verify the return deep link jumps straight back to the live remote ACP pane.
+  await page.keyboard.press('Escape');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
+  await page.evaluate((oid) => {
+    const harness = (window as unknown as { __harness: { headOid: string; files: number } }).__harness;
+    harness.headOid = oid;
+    harness.files = 0;
+  }, NEXT);
+  await send('event=returned&outcome=committed&headOid=' + NEXT + '&worktreeState=clean&resultRevision=1');
+  await expect(page.getByText('远端 ACP 对话内容', { exact: true })).toBeVisible();
+  await expect(page.getByText('Twiglane 已提交 ' + NEXT.slice(0, 7) + '。').first()).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Twiglane 审查结果' })).toHaveCount(0);
+
+  // Reopening the status-bar review menu reflects the verified remote commit state.
+  await reviewButton.click();
+  await expect(group.getByRole('status')).toHaveText('Twiglane 已提交 ' + NEXT.slice(0, 7) + '。');
+  await expect(group).toContainText(NEXT.slice(0, 7) + ' · 0 个未提交文件');
+});
+
+test('diff drawer renders localized large-file edits accurately and launches Twiglane when diff is oversized or missing', async ({ page }) => {
+  const bigLines = Array.from({ length: 5000 }, (_, i) => `// line ${i + 1}`);
+  const bigBefore = bigLines.join('\n') + '\n';
+  const bigAfter = [...bigLines.slice(0, 4499), 'const updatedLine = 1;', 'const extraLine = 2;', ...bigLines.slice(4500)].join('\n') + '\n';
+  const hugeBefore = Array.from({ length: 2200 }, (_, i) => `old_rewrite_${i}`).join('\n') + '\n';
+  const hugeAfter = Array.from({ length: 2200 }, (_, i) => `new_rewrite_${i}`).join('\n') + '\n';
+
+  await installDesktop(page, {
+    sessions: 'remote-acp',
+    remotePath: '/srv/alpha',
+    conversations: [
+      snapshot({
+        id: 'acp-remote-diff',
+        toolId: 'claude_code',
+        projectId: 'remote:p1',
+        directory: '/srv/alpha',
+        lastTurnReason: 'end_turn',
+        timeline: [
+          { kind: 'message', id: 'u1', role: 'user', text: '修改大文件', truncated: false, turnId: 'turn-1', subagent: null },
+          toolItem('e1', {
+            title: '修改 src/big.rs',
+            toolKind: 'edit',
+            status: 'completed',
+            content: [{ type: 'diff', path: '/srv/alpha/src/big.rs', oldText: bigBefore, newText: bigAfter, truncated: false }],
+          }),
+          toolItem('e2', {
+            title: '重写 src/huge.rs',
+            toolKind: 'edit',
+            status: 'completed',
+            content: [{ type: 'diff', path: '/srv/alpha/src/huge.rs', oldText: hugeBefore, newText: hugeAfter, truncated: true }],
+          }),
+          toolItem('e3', {
+            title: '更新 assets/data.bin',
+            toolKind: 'edit',
+            status: 'completed',
+            locations: [{ path: '/srv/alpha/assets/data.bin', line: null }],
+          }),
+          agentMessage('m1', '已完成修改。'),
+          { kind: 'turn', id: 'turn-1', reason: 'end_turn', turnId: 'turn-1', subagent: null },
+        ] as any,
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  // Opening a 5000-line file with a localized edit shows the real inline diff (not "改动太大").
+  await page.locator('[data-acp-changed-file="/srv/alpha/src/big.rs"]').click();
+  const drawer = page.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText('const updatedLine = 1;');
+  await expect(drawer).toContainText('4500');
+  await expect(drawer.locator('[data-acp-diff-too-large]')).toHaveCount(0);
+
+  // Header exposes the Twiglane review action for remote ACP sessions too.
+  await expect(drawer.locator('[data-acp-diff-drawer-twiglane]')).toBeVisible();
+
+  // Switching to a genuinely oversized/truncated diff shows the Twiglane handoff button and starts a review on click.
+  await drawer.locator('[data-acp-diff-drawer-file="/srv/alpha/src/huge.rs"]').click();
+  await expect(drawer.locator('[data-acp-diff-too-large]')).toBeVisible();
+  await drawer.locator('[data-acp-diff-open-twiglane]').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ sessionId: string }> } }).__harness.starts.map((s) => s.sessionId))).toEqual(['acp-remote-diff']);
+
+  // Switching to a file without a structured diff snapshot also offers Twiglane.
+  await drawer.locator('[data-acp-diff-drawer-file="/srv/alpha/assets/data.bin"]').click();
+  await expect(drawer.locator('[data-acp-diff-drawer-fallback] [data-acp-diff-open-twiglane]')).toBeVisible();
 });
 

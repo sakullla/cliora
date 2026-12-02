@@ -139,9 +139,9 @@ export function oklchHex(color: Oklch): string {
   }) as Rgb);
 }
 
-const HUE_ANGLES = [25, 150, 82, 255, 322, 195] as const;
+const HUE_ANGLES = [25, 152, 82, 260, 316, 200] as const;
 const BRIGHT_HUE_TURN = 6;
-const NEUTRAL_HUE = 160;
+const NEUTRAL_HUE = 258;
 
 type PaletteSpec = {
   /** Canvas and cursor are the app's own `--term-bg` and `--accent`, so the chrome matches. */
@@ -186,33 +186,33 @@ function generateTheme(spec: PaletteSpec): ITheme {
 }
 
 const DARK_THEME = generateTheme({
-  canvas: '#0c0f0e',
-  ink: [0.93, 0.008, NEUTRAL_HUE],
+  canvas: '#0d0e11',
+  ink: [0.93, 0.006, NEUTRAL_HUE],
   // Raised surface, so `black` fills (status bars, badges) stay visible on the canvas.
-  black: [0.25, 0.012, NEUTRAL_HUE],
-  white: [0.83, 0.012, NEUTRAL_HUE],
-  brightWhite: [0.96, 0.006, NEUTRAL_HUE],
-  hint: [0.67, 0.019, NEUTRAL_HUE],
+  black: [0.24, 0.01, NEUTRAL_HUE],
+  white: [0.83, 0.01, NEUTRAL_HUE],
+  brightWhite: [0.96, 0.005, NEUTRAL_HUE],
+  hint: [0.68, 0.016, NEUTRAL_HUE],
   normal: { l: 0.8, c: 0.125 },
   bright: { l: 0.89, c: 0.085 },
-  cursor: '#52c788',
+  cursor: '#6b93ff',
   selection: ['4d', '24'],
 });
 
 /**
- * Light palette on a paper canvas. `white` and `brightWhite` stay greys (GitHub Light convention) so
+ * Light palette on a warm paper canvas. `white` and `brightWhite` stay greys (GitHub Light convention) so
  * `white` text stays readable and `47`/`107` fills still look like fills; black is the ink.
  */
 const LIGHT_THEME = generateTheme({
-  canvas: '#ffffff',
-  ink: [0.22, 0.015, 157],
-  black: [0.22, 0.015, 157],
-  white: [0.54, 0.019, NEUTRAL_HUE],
-  brightWhite: [0.66, 0.017, NEUTRAL_HUE],
-  hint: [0.49, 0.021, NEUTRAL_HUE],
-  normal: { l: 0.5, c: 0.15 },
-  bright: { l: 0.545, c: 0.17 },
-  cursor: '#1d7a52',
+  canvas: '#fcfcfb',
+  ink: [0.22, 0.008, NEUTRAL_HUE],
+  black: [0.22, 0.008, NEUTRAL_HUE],
+  white: [0.54, 0.012, NEUTRAL_HUE],
+  brightWhite: [0.66, 0.01, NEUTRAL_HUE],
+  hint: [0.49, 0.014, NEUTRAL_HUE],
+  normal: { l: 0.49, c: 0.15 },
+  bright: { l: 0.535, c: 0.17 },
+  cursor: '#2f5fe3',
   selection: ['30', '16'],
 });
 

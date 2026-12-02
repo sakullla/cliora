@@ -1,10 +1,11 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionConfig } from '../../../types/acp';
 import {
-  acpSettings, inlineSettingBudget, isPrimarySettingCategory, listboxPlacement, partitionAcpSettings, selectableRows,
-  settingInlineLabel, settingLabel, settingRows, settingTriggerLabel, typeaheadRow,
+  acpSettings, binarySwitchInfo, customSettingControlKind, inlineSettingBudget, isPrimarySettingCategory,
+  listboxPlacement, partitionAcpSettings, selectableRows, settingInlineLabel, settingLabel, settingRows,
+  settingTriggerLabel, typeaheadRow,
   type AcpSetting, type SettingRow,
 } from './composerModel';
 import styles from './acpComposer.module.css';
@@ -38,8 +39,10 @@ function fittedInlineBudget(
 
 /** From this many options on, the open list carries a filter field. */
 const FILTER_FROM = 8;
-/** How tall one option row reads, for the estimate the placement needs. */
+/** How tall one compact option row reads, for the initial estimate. */
 const ROW_HEIGHT = 30;
+/** How tall one described option row reads, for the initial estimate. */
+const DESCRIBED_ROW_HEIGHT = 56;
 
 /** Where the open list's button was when it was pressed. Kept as numbers, not as the
  *  node: in a folded menu the trigger unmounts when its list opens (the menu closes),
@@ -51,10 +54,10 @@ type OpenState = { key: string; filter: string; active: number; anchor: AnchorRe
 /**
  * Capability-driven session selectors declared by the agent (R8, R19):
  * - High-priority protocol categories (`mode`, `model`, `thought_level`) stay inline
- *   up to the live width budget; extra negotiated options fold cleanly into a unified
- *   "More settings" popover with an active badge when non-default choices are enabled.
- * - Generic select values (`Off`/`On`/`Default`/`Auto`) and binary selects always include
- *   the setting name inline so no ambiguous unlabeled `Off v` pills appear.
+ *   up to the live width budget; extra negotiated options fold cleanly into a redesigned
+ *   "More settings" panel anchored to its trigger with direct 1-click switches, inline
+ *   segmented/choice controls (zero nested popovers), and viewport-safe listbox fallback
+ *   for long 5+ option lists.
  * - Narrow panes fold all selectors into the compact summary menu trigger.
  */
 export function AcpSettings({ config, compact, containerWidth, availableWidth, disabled, onSetMode, onSetConfig, onError }: {
@@ -81,6 +84,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
   const [error, setError] = useState('');
   const [menuOpen, setMenuOpen] = useState(false);
   const [open, setOpen] = useState<OpenState | null>(null);
+  const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLButtonElement | null>(null);
@@ -91,6 +95,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
   const { inline, overflow, overflowActiveCount } = partitionAcpSettings(settings, budget, valueOf);
   const menuOnly = compact || inline.length === 0;
   const hasPopover = menuOnly || overflow.length > 0;
+  const popoverSettings = menuOnly ? settings : overflow;
 
   // A config the host published replaces every value shown optimistically.
   useEffect(() => { setShown({}); }, [config]);
@@ -114,6 +119,57 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
     document.addEventListener('pointerdown', close, true);
     return () => document.removeEventListener('pointerdown', close, true);
   }, [menuOpen, listOpen]);
+
+  const hasDescribedCustom = popoverSettings.some(
+    (setting) => !isPrimarySettingCategory(setting.category) && (!!setting.description || setting.options.some((option) => !!option.description)),
+  );
+
+  // Anchor the settings popover directly to its trigger button in viewport coordinates so it
+  // sits cleanly above the composer action bar and never clips off any screen edge.
+  useLayoutEffect(() => {
+    if (!menuOpen) {
+      setMenuStyle(null);
+      return undefined;
+    }
+    const place = () => {
+      const button = summaryRef.current;
+      if (!button) return;
+      const rect = button.getBoundingClientRect();
+      const margin = 12;
+      const gap = 8;
+      const preferredWidth = hasDescribedCustom ? 344 : 316;
+      const width = Math.min(preferredWidth, Math.max(220, window.innerWidth - margin * 2));
+      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
+      const aboveRoom = rect.top - margin - gap;
+      const belowRoom = window.innerHeight - rect.bottom - margin - gap;
+      if (aboveRoom >= 160 || aboveRoom >= belowRoom) {
+        setMenuStyle({
+          position: 'fixed',
+          left,
+          bottom: Math.max(margin, window.innerHeight - rect.top + gap),
+          top: 'auto',
+          width,
+          maxHeight: Math.max(120, aboveRoom),
+        });
+      } else {
+        setMenuStyle({
+          position: 'fixed',
+          left,
+          top: rect.bottom + gap,
+          bottom: 'auto',
+          width,
+          maxHeight: Math.max(120, belowRoom),
+        });
+      }
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [menuOpen, hasDescribedCustom, popoverSettings.length]);
 
   if (!settings.length) return null;
 
@@ -248,11 +304,153 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
     </button>;
   }
 
+  function renderPopoverSetting(setting: AcpSetting) {
+    // Primary protocol categories folded in narrow menu-only mode keep their listbox triggers.
+    if (isPrimarySettingCategory(setting.category)) {
+      return <div key={setting.key} className={styles.settingRow} data-setting={setting.key} data-type={setting.type}>
+        <div className={styles.settingRowCopy}>
+          <span className={styles.settingRowTitle} title={setting.description ?? undefined}>{setting.name}</span>
+          {setting.description && <span className={styles.settingRowDesc} title={setting.description}>{setting.description}</span>}
+        </div>
+        {trigger(setting, true)}
+      </div>;
+    }
+
+    const value = valueOf(setting);
+    const off = disabled || !!busy;
+    const kind = customSettingControlKind(setting);
+
+    if (kind === 'switch') {
+      const info = binarySwitchInfo(setting, value);
+      if (info) {
+        const stateLabel = info.currentLabel ?? t(info.checked ? 'sessions.acpSettingOn' : 'sessions.acpSettingOff');
+        return <label
+          key={setting.key}
+          className={styles.customSwitchRow}
+          data-setting={setting.key}
+          data-type={setting.type}
+          data-control="switch"
+          data-checked={info.checked || undefined}
+          title={setting.description ?? undefined}
+        >
+          <span className={styles.settingRowCopy}>
+            <span className={styles.settingRowTitle}>{setting.name}</span>
+            {setting.description && <span className={styles.settingRowDesc} title={setting.description}>{setting.description}</span>}
+          </span>
+          <span className={styles.customSwitchControl}>
+            <span className={styles.customSwitchState}>{stateLabel}</span>
+            <input
+              type="checkbox"
+              role="switch"
+              className={styles.settingSwitch}
+              checked={info.checked}
+              disabled={disabled}
+              aria-label={setting.name}
+              aria-disabled={off ? true : undefined}
+              aria-busy={busy === setting.key || undefined}
+              onChange={(event) => {
+                if (off) {
+                  event.preventDefault();
+                  return;
+                }
+                void change(setting, event.currentTarget.checked ? info.onValue : info.offValue);
+              }}
+            />
+          </span>
+        </label>;
+      }
+    }
+
+    if (kind === 'segment' || kind === 'cards') {
+      const currentValue = String(value);
+      const stepOption = (index: number, delta: -1 | 1, container: HTMLElement | null) => {
+        if (off || !setting.options.length) return;
+        const nextIndex = (index + delta + setting.options.length) % setting.options.length;
+        const nextOption = setting.options[nextIndex];
+        if (!nextOption) return;
+        const buttons = container?.querySelectorAll<HTMLButtonElement>('[role="radio"]');
+        buttons?.[nextIndex]?.focus();
+        if (nextOption.value !== currentValue) void change(setting, nextOption.value);
+      };
+      return <div
+        key={setting.key}
+        className={styles.customOptionSection}
+        data-setting={setting.key}
+        data-type={setting.type}
+        data-control={kind}
+      >
+        <div className={styles.settingRowCopy}>
+          <span className={styles.settingRowTitle}>{setting.name}</span>
+          {setting.description && <span className={styles.settingRowDesc} title={setting.description}>{setting.description}</span>}
+        </div>
+        <div
+          className={kind === 'segment' ? styles.customSegmentTrack : styles.customChoiceList}
+          role="radiogroup"
+          aria-label={setting.name}
+        >
+          {setting.options.map((option, index) => {
+            const selected = option.value === currentValue;
+            return <button
+              key={option.value}
+              type="button"
+              role="radio"
+              aria-checked={selected}
+              className={kind === 'segment' ? styles.customSegmentOption : styles.customChoiceCard}
+              data-value={option.value}
+              data-selected={selected || undefined}
+              disabled={disabled}
+              aria-disabled={busy ? true : undefined}
+              aria-busy={busy === setting.key && selected ? true : undefined}
+              title={option.description ? `${option.name} — ${option.description}` : option.name}
+              onClick={() => {
+                if (off || selected) return;
+                void change(setting, option.value);
+              }}
+              onKeyDown={(event) => {
+                const container = event.currentTarget.parentElement;
+                if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+                  event.preventDefault();
+                  stepOption(index, 1, container);
+                } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+                  event.preventDefault();
+                  stepOption(index, -1, container);
+                }
+              }}
+            >
+              {kind === 'segment'
+                ? <>
+                  {selected && <Icon name="check" size={11} className={styles.customChoiceCheck} />}
+                  <span className={styles.customSegmentLabel}>{option.name}</span>
+                </>
+                : <>
+                  <span className={styles.customChoiceIndicator} aria-hidden="true">
+                    {selected && <Icon name="check" size={11} />}
+                  </span>
+                  <span className={styles.customChoiceCopy}>
+                    <span className={styles.customChoiceName}>{option.name}</span>
+                    {option.description && <span className={styles.customChoiceDesc}>{option.description}</span>}
+                  </span>
+                </>}
+            </button>;
+          })}
+        </div>
+      </div>;
+    }
+
+    // Long custom select (5+ choices): clean trigger row opening viewport-safe SettingListbox.
+    return <div key={setting.key} className={styles.settingRow} data-setting={setting.key} data-type={setting.type} data-control="listbox">
+      <div className={styles.settingRowCopy}>
+        <span className={styles.settingRowTitle} title={setting.description ?? undefined}>{setting.name}</span>
+        {setting.description && <span className={styles.settingRowDesc} title={setting.description}>{setting.description}</span>}
+      </div>
+      {trigger(setting, true)}
+    </div>;
+  }
+
   const compactTitle = summary ? t('sessions.acpSettingsSummary', { summary }) : t('sessions.acpSettings');
   const moreTitle = overflowActiveCount > 0
     ? t('sessions.acpSettingsMoreActive', { active: overflowActiveCount })
     : t('sessions.acpSettingsMoreHint', { count: overflow.length });
-  const popoverSettings = menuOnly ? settings : overflow;
 
   return <div ref={rootRef} className={styles.settings} data-acp-settings={menuOnly ? 'menu' : 'inline'}>
     {menuOnly ? <>
@@ -296,6 +494,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
     {menuOpen && popoverSettings.length > 0 && <div
       id={menuId}
       className={styles.settingsMenu}
+      style={menuStyle ?? undefined}
       data-acp-settings-popover=""
       role="group"
       aria-label={menuOnly ? t('sessions.acpSettings') : t('sessions.acpSettingsMore')}
@@ -308,10 +507,30 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
         }
       }}
     >
-      {popoverSettings.map((setting) => <div key={setting.key} className={styles.settingRow} data-setting={setting.key} data-type={setting.type}>
-        <span className={styles.settingName} title={setting.description ?? undefined}>{setting.name}</span>
-        {trigger(setting, true)}
-      </div>)}
+      <div className={styles.settingsMenuHead}>
+        <span className={styles.settingsMenuTitle}>
+          <Icon name="sliders" size={12} />
+          <strong>{menuOnly ? t('sessions.acpSettings') : t('sessions.acpSettingsMore')}</strong>
+          {!menuOnly && overflowActiveCount > 0 && <span className={styles.settingsMenuBadge}>
+            {t('sessions.acpSettingsActiveBadge', { count: overflowActiveCount })}
+          </span>}
+        </span>
+        <button
+          type="button"
+          className={styles.pickerClose}
+          aria-label={t('sessions.acpSettingsClose')}
+          title={t('sessions.acpSettingsClose')}
+          onClick={() => {
+            setMenuOpen(false);
+            summaryRef.current?.focus();
+          }}
+        >
+          <Icon name="close" size={11} />
+        </button>
+      </div>
+      <div className={styles.settingsMenuBody}>
+        {popoverSettings.map(renderPopoverSetting)}
+      </div>
     </div>}
     {!onError && error && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{error}</p>}
     {open && openSetting && <SettingListbox
@@ -329,8 +548,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
 
 /**
  * One selector's open list, fixed against the window so it is not clipped by the input
- * card and can be placed inside it: below its button, or above it when there is no room
- * below, with the height limited to the room it has.
+ * card and measures its real height to flip upward whenever the space below is tight.
  */
 function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onChoose, onClose }: {
   setting: AcpSetting;
@@ -344,6 +562,7 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
 }) {
   const { t } = useTranslation();
   const listId = useId();
+  const pickerRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const fieldRef = useRef<HTMLInputElement | null>(null);
   const [placement, setPlacement] = useState<{ top: number; left: number; placement: 'below' | 'above'; maxHeight: number; width: number } | null>(null);
@@ -360,12 +579,27 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
     const place = () => {
       const floor = described ? 320 : 220;
       const width = Math.min(Math.max(anchor.width, floor), Math.max(220, window.innerWidth - 24));
-      const height = Math.min(360, rows.length * ROW_HEIGHT + (filterable ? 34 : 0) + 44);
-      setPlacement(listboxPlacement({
+      const rowHeight = described ? DESCRIBED_ROW_HEIGHT : ROW_HEIGHT;
+      const estimated = Math.min(360, rows.length * rowHeight + (filterable ? 44 : 0) + 46);
+      const measured = pickerRef.current ? Math.min(360, pickerRef.current.scrollHeight + 2) : 0;
+      const height = Math.max(estimated, measured);
+      let next = listboxPlacement({
         anchor,
         popup: { width, height },
         viewport: { width: window.innerWidth, height: window.innerHeight },
-      }));
+      });
+      // Guarantee the rendered popup never clips past the bottom edge even on described lists.
+      if (next.placement === 'below' && next.top + next.maxHeight > window.innerHeight - 8) {
+        const aboveRoom = anchor.top - 12;
+        const belowRoom = window.innerHeight - anchor.bottom - 12;
+        if (aboveRoom > belowRoom) {
+          const maxHeight = Math.min(height, Math.max(80, aboveRoom));
+          next = { ...next, placement: 'above', maxHeight, top: Math.max(8, anchor.top - 4 - maxHeight) };
+        } else {
+          next = { ...next, maxHeight: Math.max(80, belowRoom) };
+        }
+      }
+      setPlacement(next);
     };
     place();
     window.addEventListener('resize', place);
@@ -431,6 +665,7 @@ function SettingListbox({ setting, value, state, anchor, onFilter, onActive, onC
   const box = placement ?? { top: 0, left: 0, placement: 'below' as const, maxHeight: 320, width: 240 };
   const optionIds = (index: number) => `${listId}-option-${index}`;
   return <div
+    ref={pickerRef}
     className={styles.picker}
     data-acp-picker={setting.key}
     data-placement={box.placement}

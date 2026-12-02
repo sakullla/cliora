@@ -19,8 +19,53 @@ export function splitLines(text: string) {
   return lines;
 }
 
+export function diffLineArrays(before: string[], after: string[]): DiffLine[] {
+  return markEdits(myers(before, after));
+}
+
 export function diffLines(before: string, after: string): DiffLine[] {
-  return markEdits(myers(splitLines(before), splitLines(after)));
+  return diffLineArrays(splitLines(before), splitLines(after));
+}
+
+/**
+ * Strips identical leading and trailing lines in O(N) so large-file edits
+ * diff only the changed core (plus optional context lines) instead of
+ * running Myers across thousands of untouched lines.
+ */
+export function trimCommonLines(
+  before: readonly string[],
+  after: readonly string[],
+  context = 0,
+): {
+  leadingSkipped: number;
+  trailingSkipped: number;
+  beforeSlice: string[];
+  afterSlice: string[];
+  same: boolean;
+} {
+  let prefix = 0;
+  const minLen = Math.min(before.length, after.length);
+  while (prefix < minLen && before[prefix] === after[prefix]) prefix += 1;
+  let suffix = 0;
+  while (
+    suffix < before.length - prefix
+    && suffix < after.length - prefix
+    && before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
+  ) {
+    suffix += 1;
+  }
+  if (prefix === before.length && prefix === after.length) {
+    return { leadingSkipped: before.length, trailingSkipped: 0, beforeSlice: [], afterSlice: [], same: true };
+  }
+  const lead = Math.max(0, prefix - context);
+  const trail = Math.max(0, suffix - context);
+  return {
+    leadingSkipped: lead,
+    trailingSkipped: trail,
+    beforeSlice: before.slice(lead, before.length - trail),
+    afterSlice: after.slice(lead, after.length - trail),
+    same: false,
+  };
 }
 
 export function compareText(before: string, after: string, format: string) {

@@ -1,3 +1,4 @@
+import type { AcpProtocolPreference } from './acp';
 import type { ConfigurationDescriptor, EditingState } from './configuration';
 import type { CliId } from './domain';
 
@@ -189,7 +190,14 @@ export type AcpCapability = {
   evidence: 'interactive' | 'handshake' | 'documented' | 'none';
   reason: string;
   entry?: AcpEntry;
+  /** Protocol preference used when a launch does not specify one; absent means v1. */
+  defaultProtocol?: AcpProtocolPreference;
 };
+
+/** The adapter-declared default ACP protocol preference when a launch does not override it. */
+export function defaultAcpProtocol(descriptor: AdapterDescriptor | null | undefined): AcpProtocolPreference {
+  return descriptor?.acp?.defaultProtocol ?? 'v1';
+}
 
 /** Why an ACP launch cannot start. The code is a closed set. */
 export type AcpFailureCode =

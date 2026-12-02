@@ -141,6 +141,7 @@ impl CliAdapter for Claude {
                 yolo: Some(super::AcpYolo::Client),
             },
         )
+        .with_default_protocol(crate::acp::ProtocolPreference::Auto)
     }
 
     fn npm_package(&self) -> &'static str {

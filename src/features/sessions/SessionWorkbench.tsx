@@ -28,7 +28,7 @@ import type { LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, 
 import { preferredLaunchMode } from '../../types/launch';
 import type { PromptContext } from '../../types/prompts';
 import { inferWorkspaceScope } from '../../lib/workspaceScope';
-import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
+import { defaultAcpProtocol, launchInteraction, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 import type { TerminalSemantics } from '../../adapters/contract';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
 import { SessionTitle, stableTitle } from './SessionTitle';
@@ -652,7 +652,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const previous = selectedByTarget.current.get('local') ?? readStoredSelection();
     if (previous && restored[previous]) rememberSelection('local', restored[previous]);
   }
-  function selectPendingSession(id: string) {
+  function targetIdOfProject(projectId: string | null | undefined): string {
+    if (!projectId || !projectId.startsWith('remote:')) return 'local';
+    const remoteId = projectId.slice('remote:'.length);
+    return remoteProjects.find((item) => item.id === remoteId)?.targetId ?? activeTargetId;
+  }
+  function selectPendingSession(id: string, projectId?: string | null) {
+    if (projectId !== undefined) {
+      const target = targetIdOfProject(projectId);
+      if (target && target !== activeTargetId) {
+        selectionTarget.current = target;
+        setActiveTargetId(target);
+        onRemoteTargetChange?.(target);
+      }
+    }
     pendingSelectionId.current = id;
     setSelectedId(id);
   }
@@ -792,10 +805,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [initialPrompt, setInitialPrompt] = useState('');
   // ACP session options of the next conversation: the protocol preference, the
-  // extra working directories, the system prompt and the MCP servers. Every
-  // opening starts from v1 and an empty environment, which is what an older
-  // launch did; the user opts in per launch.
+  // extra working directories, the system prompt and the MCP servers. The
+  // protocol follows the selected tool's adapter declaration until the user
+  // picks one for this launch; the environment starts empty.
   const [acpProtocol, setAcpProtocol] = useState<AcpProtocolPreference>('v1');
+  const acpProtocolTouched = useRef(false);
   const [acpDirectories, setAcpDirectories] = useState<string[]>([]);
   const [acpDirectoryDraft, setAcpDirectoryDraft] = useState('');
   const [acpPrompt, setAcpPrompt] = useState('');
@@ -830,7 +844,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (pendingSelectionId.current === current) pendingSelectionId.current = null;
         return current;
       }
-      if (current && pendingSelectionId.current === current) return current;
+      if (current && pendingSelectionId.current === current) {
+        const existsElsewhere = sessions.some((item) => item.id === current)
+          || conversationRows.some((item) => item.id === current);
+        if (!existsElsewhere) return current;
+        // The pending session belongs to another host scope; never trap this host
+        // on "正在读取会话" waiting for an item that cannot enter `scopedSessions`.
+        pendingSelectionId.current = null;
+      }
       const remembered = selectedByTarget.current.get(activeTargetId) ?? readStoredSelection(activeTargetId);
       const restored = remembered && scopedSessions.find((item) => item.id === remembered
         || (item.remoteSessionId && `remote:${item.remoteSessionId}` === remembered));
@@ -1430,6 +1451,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  (every registered entry approves on the client side), a terminal the adapter's
    *  YOLO arguments. */
   const dialogYolo = useMemo(() => launchYoloSupport(selectedLaunchTool, dialogInteraction), [selectedLaunchTool, dialogInteraction]);
+  useEffect(() => {
+    if (!newDialogOpen || acpProtocolTouched.current) return;
+    setAcpProtocol(defaultAcpProtocol(selectedLaunchTool));
+  }, [newDialogOpen, selectedLaunchTool]);
   const selected = scopedSessions.find((item) => item.id === selectedId) ?? null;
   // Refresh the cheap branch hint while visible; enumerate checkouts only in the open menu.
   // A newly created worktree is read on each opening and while that menu remains visible.
@@ -1910,12 +1935,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     window.clearTimeout(findRefreshTimer.current);
   }, []);
 
+  const hasRunningScoped = scopedSessions.some((item) => item.running);
   useEffect(() => {
-    if (!active || !scopedSessions.some((item) => item.running)) return;
+    if (!active || !hasRunningScoped) return;
     setClock(Date.now());
     const timer = window.setInterval(() => setClock(Date.now()), 15_000);
     return () => window.clearInterval(timer);
-  }, [active, scopedSessions]);
+  }, [active, hasRunningScoped]);
 
   useEffect(() => {
     if (!nativeAvailable) { setLoading(false); return; }
@@ -1988,7 +2014,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setSelectedId((current) => {
         if (takeFocus) return focusSessionId;
         if (current && next.some((item) => item.id === current)) return current;
-        if (current && pendingSelectionId.current === current) return current;
+        if (current && pendingSelectionId.current === current && (acpStore.known(current) || newLaunchPending.current)) return current;
+        if (current && pendingSelectionId.current === current) pendingSelectionId.current = null;
         // Only the scoped selection effect may choose a fallback. The global
         // list can arrive before remote projects and must not pick another host.
         return null;
@@ -2565,7 +2592,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const opened = await adoptLaunchResult(result);
       if (opened) {
         onFailure(null);
-        selectPendingSession(opened);
+        selectPendingSession(opened, result.projectId);
         const listed = await native.listWorkbenchSessions().catch(() => sessionsRef.current);
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
@@ -2672,9 +2699,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     launchModeTouched.current = false;
     applyPreferredMode(launchSettings, prefill ? (prefill.projectId || prefill.remoteProjectId ? 'project' : 'cli') : dialogModeTarget(inheritedValue), nextToolId);
     setAdvancedOpen(false);
-    // Every opening starts from the historical conversation shape: v1 only, one
-    // directory, no system prompt and no MCP server. The user opts in here.
-    setAcpProtocol('v1');
+    // Every opening starts from the tool's declared default protocol (until the
+    // user changes it in this dialog) and an empty session environment.
+    acpProtocolTouched.current = false;
+    setAcpProtocol(defaultAcpProtocol(terminalTools.find((item) => item.id === nextToolId)));
     setAcpDirectories([]);
     setAcpDirectoryDraft('');
     setAcpPrompt('');
@@ -2746,7 +2774,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (opened) {
         onFailure(null);
         setNewDialogOpen(false);
-        selectPendingSession(opened);
+        selectPendingSession(opened, result.projectId);
         const listed = await native.listWorkbenchSessions().catch(() => sessionsRef.current);
         if (Array.isArray(listed)) applyListedSessions(listed);
       } else {
@@ -3033,7 +3061,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         onFailure(null);
         setNewDialogOpen(false);
         setInitialPrompt('');
-        selectPendingSession(opened);
+        selectPendingSession(opened, result.projectId);
         const listed = await native.listWorkbenchSessions().catch(() => sessions);
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
@@ -3054,7 +3082,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       : item));
     if (result.warnings?.length) setNotice(result.warnings.join('\n'));
     // Adopt the new session only if the user has not chosen another one since.
-    const adopt = () => { if (opened && selectedIdRef.current === watched) selectPendingSession(opened); };
+    const adopt = () => { if (opened && selectedIdRef.current === watched) selectPendingSession(opened, result.projectId); };
     void native.listWorkbenchSessions().then((listed) => {
       if (Array.isArray(listed)) applyListedSessions(listed);
       adopt();
@@ -3167,7 +3195,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
     if (result.warnings?.length) setNotice(result.warnings.join('\n'));
     const opened = await adoptLaunchResult(result);
-    if (opened) { onFailure(null); selectPendingSession(opened); }
+    if (opened) { onFailure(null); selectPendingSession(opened, result.projectId); }
   }
 
   /** Withdraw the turn: pending authorizations are withdrawn by the host until the turn
@@ -3232,12 +3260,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setActionError('');
     setNotice('');
     try {
+      const tool = tools.find((item) => item.id === session.toolId);
       if (interaction === 'acp') {
         const target = libraryHostId(session.projectId, remoteProjects);
         if (!target) throw new Error(t('sessions.workspaceUnavailable', { path: session.directory }));
-        if (!await ensureAcpDependency(terminalTools.find(tool => tool.id === session.toolId), target,
+        if (!await ensureAcpDependency(tool, target,
           () => launchSelection.current.host === target)) return;
       }
+      // Keep YOLO only when the target interaction declares it: an ACP session
+      // started with client-side YOLO opens in normal mode when switched to a
+      // terminal whose adapter declares no YOLO arguments.
+      const mode: LaunchMode = session.mode === 'yolo'
+        && (!tool || launchYoloSupport(tool, interaction).available)
+        ? 'yolo'
+        : 'normal';
       const result = await native.launchCli(login
         // The confirmed preview and this launch send the same request.
         ? terminalLoginRequest(session)
@@ -3246,7 +3282,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           toolId: session.toolId,
           projectId: session.projectId,
           sessionId: null,
-          mode: session.mode,
+          mode,
           directory: session.directory || null,
           worktreeIntent: 'given',
           initialPrompt: null,
@@ -3266,7 +3302,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           applyListedSessions(listed);
         }
         onFailure(null);
-        selectPendingSession(opened);
+        selectPendingSession(opened, result.projectId);
         return;
       }
       setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
@@ -3292,12 +3328,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const intent = wantsNew && useWorkbench ? 'preference' : 'given';
       const taskLine = intent === 'preference' ? firstTaskLine(taskTitle(session)) : null;
       const resumeRemoteId = replaceEnded && remote && session.connectionState === 'remote_ended' ? session.remoteSessionId : null;
+      const tool = tools.find((item) => item.id === session.toolId);
+      const nextInteraction = launchInteraction(tool, launchSettings, { remote, resume: !!resumeRemoteId });
+      const mode: LaunchMode = session.mode === 'yolo'
+        && (!tool || launchYoloSupport(tool, nextInteraction).available)
+        ? 'yolo'
+        : 'normal';
       const result = await native.launchCli({
         ...inheritedBinding(session),
         toolId: session.toolId,
         projectId: session.projectId,
         sessionId: null,
-        mode: session.mode,
+        mode,
         directory: session.directory || null,
         worktreeIntent: intent,
         ...(resumeRemoteId ? { remoteIntent: { kind: 'resume', remoteSessionId: resumeRemoteId } } : {}),
@@ -3312,7 +3354,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           forgetSession(session.id);
         }
         onFailure(null);
-        selectPendingSession(opened);
+        selectPendingSession(opened, result.projectId);
         const listed = await native.listWorkbenchSessions().catch(() => sessions);
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
@@ -3461,7 +3503,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onFeedbackChange?.(null);
   }
 
-  async function startReview(session: WorkbenchSession) {
+  async function startReview(session: WorkbenchSession, rethrow = false) {
     setReviewError('');
     setReviewBusy(session.id);
     try {
@@ -3469,7 +3511,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setReviewStates((current) => { const map = new Map(current); map.set(state.sessionId, state); return map; });
       setReviewClock(Date.now());
     } catch (error) {
-      setReviewError([t('sessions.reviewFailed'), reviewReasonText(t, (error as { code?: string } | null)?.code)].join(' · '));
+      const message = [t('sessions.reviewFailed'), reviewReasonText(t, (error as { code?: string } | null)?.code)].join(' · ');
+      setReviewError(message);
+      if (rethrow) throw new Error(message);
     } finally {
       setReviewBusy(null);
     }
@@ -4708,7 +4752,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const canSwitchWorktree = !!current && !remote && worktrees.length > 1;
           const { shown: shownTrees, matched: matchedTrees, hits: worktreeHits } = menuWorktrees(worktrees, worktreeQuery);
           // 只有一个 checkout 时菜单没有别的选择，但仍然要提供审查入口和真实状态。
-          const canOpenGitMenu = !!current && !(remote && currentIsAcp) && (remote || canSwitchWorktree || !!gitLabel);
+          const canOpenGitMenu = !!current && (remote || canSwitchWorktree || !!gitLabel);
           const review = current ? reviewStates.get(current.id) ?? null : null;
           const codeStatus = review?.remoteCheck ?? (current ? codeStatuses.get(current.id) ?? null : null);
           const codeStatusStale = !!current && (!!codeStatusUnknown.get(current.id) || !codeStatus || codeStatus.state !== 'ready');
@@ -4881,7 +4925,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
                     promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id}
                     onSend={(text, attachments) => promptConversation(session.id, text, attachments)} onStop={() => stopConversation(session.id)} onAnswer={(requestId, optionId) => answerConversation(session.id, requestId, optionId)}
-                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target, subagent) => acp.cancelWorkItem(session.id, kind, target, subagent)} onOpenPath={nativeAvailable && !remotePane ? (target, options) => openConversationPath(session.id, target, options) : undefined} onClose={() => endSession(session)}
+                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target, subagent) => acp.cancelWorkItem(session.id, kind, target, subagent)} onOpenPath={nativeAvailable && !remotePane ? (target, options) => openConversationPath(session.id, target, options) : undefined} onOpenTwiglane={nativeAvailable && session.directory ? () => startReview(session, true) : undefined} onClose={() => endSession(session)}
                     onSetMode={(modeId) => acp.setMode(session.id, modeId)} onSetConfig={(configId, value) => acp.setConfig(session.id, configId, value)}
                     onAuthenticate={(methodId) => acp.authenticate(session.id, methodId)} onLoginTerminal={() => launchInDirectory(session, 'terminal', true)} onOpenTerminal={() => launchInDirectory(session, 'terminal')}
                     onPreviewTerminalLogin={() => native.previewLaunch(terminalLoginRequest(session))}
@@ -5114,7 +5158,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         </> : menu.kind === 'terminal' ? <>
           {/* Title-bar menu: the next step for this session. Text actions live on right-click,
               list arrangement on the session list, the interrupt and display on the toolbar. */}
-          {session.directory && !(conversation && session.projectId?.startsWith('remote:')) && <button role="menuitem" disabled={!!reviewBusy || !!busy} title={t('sessions.reviewHint')} onClick={() => { selectSession(session.id, false); void startReview(session); }}><Icon name="branch" size={14} /><span>{t('sessions.taskChanges')}</span></button>}
+          {session.directory && <button role="menuitem" disabled={!!reviewBusy || !!busy} title={t('sessions.reviewHint')} onClick={() => { selectSession(session.id, false); void startReview(session); }}><Icon name="branch" size={14} /><span>{t('sessions.taskChanges')}</span></button>}
           {session.projectId && !session.projectId.startsWith('remote:') && <button role="menuitem" onClick={() => void native.openProjectDirectory(session.projectId!).catch(() => {})}><Icon name="arrowUpRight" size={14} /><span>{t('sessions.openFolder')}</span></button>}
           {session.directory && <button role="menuitem" onClick={() => void copySessionPath(session)}><Icon name="folder" size={14} /><span>{t('sessions.copyPath')}</span></button>}
           <span className={styles.menuDivider} role="separator" />
@@ -5393,8 +5437,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             <div className={styles.baseRow}>
               <span className={styles.baseLabel}>{t('sessions.acpProtocolLabel')}</span>
               <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.acpProtocolLabel')}>
-                <button type="button" role="radio" aria-checked={acpProtocol === 'v1'} data-acp-protocol="v1" className={styles.placeOption} onClick={() => setAcpProtocol('v1')}><span>{t('sessions.acpProtocolV1')}</span></button>
-                <button type="button" role="radio" aria-checked={acpProtocol === 'auto'} data-acp-protocol="auto" className={styles.placeOption} onClick={() => setAcpProtocol('auto')}><span>{t('sessions.acpProtocolAuto')}</span></button>
+                <button type="button" role="radio" aria-checked={acpProtocol === 'v1'} data-acp-protocol="v1" className={styles.placeOption} onClick={() => { acpProtocolTouched.current = true; setAcpProtocol('v1'); }}><span>{t('sessions.acpProtocolV1')}</span></button>
+                <button type="button" role="radio" aria-checked={acpProtocol === 'auto'} data-acp-protocol="auto" className={styles.placeOption} onClick={() => { acpProtocolTouched.current = true; setAcpProtocol('auto'); }}><span>{t('sessions.acpProtocolAuto')}</span></button>
               </div>
             </div>
             <span className={styles.baseHint} data-acp-protocol-hint="">{acpProtocol === 'auto' ? t('sessions.acpProtocolAutoHint') : t('sessions.acpProtocolV1Hint')}</span>

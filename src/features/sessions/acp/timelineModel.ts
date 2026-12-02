@@ -353,16 +353,19 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     const last = lastTool >= 0 ? timeline[lastTool] : null;
     const interrupted = ended && (reason === 'cancelled' || reason === 'disconnected' || (last?.kind === 'tool' && toolActive(last)));
 
-    // Thoughts right after the last tool call (before any reply text) are still the
-    // work: they join the process instead of standing apart under it, so the process
-    // does not change shape when the reply starts or the turn ends. Nested child-session
-    // items are ignored here so they never strand trailing thoughts outside the process.
+    // Thoughts and host auto-approval notices right after the last tool call (before any
+    // reply text) are still part of the work: they join the process instead of standing
+    // apart under it, so the process does not split or strand trailing thoughts outside
+    // the rail. Nested child-session items are ignored here too.
     let processEnd = lastTool;
     if (lastTool >= 0) {
       for (let index = lastTool + 1; index < end; index += 1) {
         if (nestedChild.has(index)) continue;
         const item = timeline[index];
-        if (!member(item) || item.kind !== 'message' || item.role !== 'thought') break;
+        const trailingThought = member(item) && item.kind === 'message' && item.role === 'thought';
+        const trailingAutoApproval = item.kind === 'notice' && item.code === 'yolo_allowed'
+          && ownSubagent(item) == null && (item.turnId === turnId || item.turnId === '');
+        if (!trailingThought && !trailingAutoApproval) break;
         processEnd = index;
       }
     }
@@ -494,6 +497,49 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     segments[index] = { ...segment, tail: true, activity: rounds[round].activity };
   }
   return segments;
+}
+
+export type AutoApprovalSummary = {
+  /** Leading badge text parsed from the notice (e.g. '已自动允许'), or empty when absent. */
+  label: string;
+  /** Separator between the parsed label and subject (e.g. '：'). */
+  separator: string;
+  /** Full approved action/command text without the prefix and trailing option label. */
+  subject: string;
+  /** Single-line collapsed summary of `subject`. */
+  compact: string;
+  /** Trailing option label (e.g. 'Allow', '允许一次'), or empty when absent. */
+  option: string;
+  /** Whether the subject is multi-line or long enough to offer click-to-expand. */
+  expandable: boolean;
+};
+
+const AUTO_APPROVE_EXPAND_LENGTH = 72;
+
+/**
+ * Parse a `yolo_allowed` notice (`已自动允许：{title}（{option}）`) into structured
+ * badge, single-line preview, full command text, and decision pill so multi-line
+ * commands render as a quiet 1-line audit row instead of an amber warning wall.
+ */
+export function parseAutoApprovalNotice(text: string): AutoApprovalSummary {
+  const trimmed = text.trim();
+  const prefixMatch = trimmed.match(/^(已自动允许)([：:])\s*([\s\S]*)$/);
+  const label = prefixMatch ? prefixMatch[1] : '';
+  const separator = prefixMatch ? prefixMatch[2] : '';
+  let body = prefixMatch ? prefixMatch[3].trim() : trimmed;
+  let option = '';
+  if (body) {
+    const trailingFull = body.match(/^([\s\S]*?)（([^（）\n]{1,40})）$/);
+    const trailingAscii = !trailingFull ? body.match(/^([\s\S]*?)\s+\(([^()\n]{1,40})\)$/) : null;
+    const matched = trailingFull ?? trailingAscii;
+    if (matched && matched[1].trim()) {
+      body = matched[1].trim();
+      option = matched[2].trim();
+    }
+  }
+  const compact = body.replace(/\s+/g, ' ').trim();
+  const expandable = body.includes('\n') || compact.length > AUTO_APPROVE_EXPAND_LENGTH;
+  return { label, separator, subject: body, compact, option, expandable };
 }
 
 /** A step's folded summary (its first location or diff path), unless the title already

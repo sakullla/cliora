@@ -264,7 +264,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** `@` needs a target-side read channel: the host publishes one for a local
    *  session and for an SSH target whose channel verified this attempt, and says
    *  why not for an endpoint or a target that did not answer. */
-  const localFiles = snapshot.services?.files ?? !snapshot.projectId?.startsWith('remote:');
+  const canListFiles = snapshot.services?.files ?? !snapshot.projectId?.startsWith('remote:');
+  /** Whether the conversation runs on this local machine (so local non-image
+   *  file paths can be attached directly). Remote SSH and endpoint sessions
+   *  still accept local images because images are sent inline as base64 bytes. */
+  const sessionTarget = snapshot.services?.kind ?? snapshot.transport?.target;
+  const isLocalSession = sessionTarget ? sessionTarget === 'local' : !snapshot.projectId?.startsWith('remote:');
   /** Why this target cannot list files; said instead of a made-up local list. */
   const fileTargetReason = snapshot.services?.reason ?? null;
   const imageAllowed = !!snapshot.agent?.promptCapabilities?.image;
@@ -361,9 +366,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   const slash = commands.length ? slashQuery(draft, caret) : null;
   const slashMatches = useMemo(() => (slash == null ? [] : matchCommands(commands, slash)), [commands, slash]);
-  const mention = localFiles && slash == null && live ? mentionQuery(draft, caret) : null;
+  const mention = canListFiles && slash == null && live ? mentionQuery(draft, caret) : null;
   // A `@` typed where nothing can be listed says why, instead of opening an empty list.
-  const mentionBlocked = !localFiles && live && slash == null && mentionQuery(draft, caret) != null;
+  const mentionBlocked = !canListFiles && live && slash == null && mentionQuery(draft, caret) != null;
   const slashKey = slash != null ? `slash:${slash}` : null;
   const mentionKey = mention ? `mention:${mention.start}` : null;
   const slashOpen = slash != null && dismissed !== slashKey;
@@ -637,7 +642,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   useEffect(() => { withdrawAbandoned(); }, [snapshot.timeline, snapshot.pending]);
 
   function addPaths(paths: string[]) {
-    if (!localFiles) { setNotices([t('sessions.acpRemoteFilePath')]); return; }
     const reasons: string[] = [];
     const known = new Set([
       ...attachmentsRef.current.flatMap((item) => (item.type === 'file' ? [item.path] : item.source ? [item.source] : [])),
@@ -651,13 +655,18 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (!path.trim() || known.has(path)) continue;
       known.add(path);
       if (isImagePath(path)) {
-        // A dropped picture is still a picture: without the image capability it is
-        // refused for the same reason a pasted one is; with it, the host reads it
-        // and it is previewed and sent as an image.
+        // A dropped picture is still a picture (including for remote SSH and endpoint
+        // sessions, where images travel inline as base64 bytes): without the image
+        // capability it is refused for the same reason a pasted one is; with it, the
+        // host reads it and it is previewed and sent as an image.
         if (!imageAllowed) { reasons.push(t('sessions.acpImageUnsupported', { tool: toolName })); continue; }
         if (images >= ACP_IMAGE_LIMIT) { tooMany = true; continue; }
         images += 1;
         toRead.push({ id: nextAttachmentId(), name: baseName(path), path });
+        continue;
+      }
+      if (!isLocalSession) {
+        reasons.push(t('sessions.acpRemoteFilePath'));
         continue;
       }
       added.push({ id: nextAttachmentId(), type: 'file', name: baseName(path), path });
@@ -1071,7 +1080,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   }
 
-  const placeholder = composerPlaceholder({ commands: commands.length > 0, files: localFiles, image: imageAllowed }, {
+  const placeholder = composerPlaceholder({ commands: commands.length > 0, files: canListFiles, image: imageAllowed }, {
     base: t('sessions.acpPlaceholderBase'), command: t('sessions.acpPlaceholderCommand'), file: t('sessions.acpPlaceholderFile'), image: t('sessions.acpPlaceholderImage'),
     lead: t('sessions.acpPlaceholderLead'), separator: t('sessions.acpPlaceholderSeparator'),
   });
@@ -1307,11 +1316,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 <Icon name="command" size={13} />
                 <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
               </button>}
-              {(localFiles || imageAllowed) && <>
+              {(isLocalSession || imageAllowed) && <>
                 <input
                   ref={imageInputRef}
                   type="file"
-                  accept={localFiles ? undefined : ACP_IMAGE_TYPES.join(',')}
+                  accept={isLocalSession ? undefined : ACP_IMAGE_TYPES.join(',')}
                   multiple
                   hidden
                   onChange={(event) => {
@@ -1326,10 +1335,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   className={styles.toolButton}
                   data-acp-attach-image=""
                   disabled={!live}
-                  aria-label={t(localFiles ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}
-                  title={t(localFiles ? (imageAllowed ? 'sessions.acpAttachFileOrImageHint' : 'sessions.acpAttachFilePickHint') : 'sessions.acpAttachImageHint')}
+                  aria-label={t(isLocalSession ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}
+                  title={t(isLocalSession ? (imageAllowed ? 'sessions.acpAttachFileOrImageHint' : 'sessions.acpAttachFilePickHint') : 'sessions.acpAttachImageHint')}
                   onClick={() => {
-                    if (nativeAvailable && localFiles) {
+                    if (nativeAvailable && isLocalSession) {
                       void openFileDialog({
                         multiple: true,
                         directory: false,
@@ -1348,7 +1357,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   }}
                 >
                   <Icon name="upload" size={13} />
-                  <span className={styles.toolLabel} aria-hidden="true">{t(localFiles ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}</span>
+                  <span className={styles.toolLabel} aria-hidden="true">{t(isLocalSession ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}</span>
                 </button>
               </>}
             </div>

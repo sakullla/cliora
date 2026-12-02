@@ -6,6 +6,7 @@ import {
   buildSegments,
   createSegmentBuilder,
   groupIdByItem,
+  parseAutoApprovalNotice,
   processItemKind,
   stepSummaryShown,
   groupTimelineItems,
@@ -28,7 +29,7 @@ import {
   splitMatchRuns,
 } from '../../src/features/sessions/acp/acpSearch.ts';
 import {
-  acpSettings, composerPlaceholder, countActiveOverflowSettings, distinguishingLabels, draftReferences, fieldChoices,
+  acpSettings, binarySwitchInfo, composerPlaceholder, countActiveOverflowSettings, customSettingControlKind, distinguishingLabels, draftReferences, fieldChoices,
   filesUnavailableKey, findImageReferences, submittedImageText, fuzzyMatch, imageAttachmentLabel, imageReferenceTag,
   inlineSettingBudget, insertImageReference, isBinarySwitchSetting, isGenericImageName, isGenericSettingValue,
   isPrimarySettingCategory, isSettingOverflowActive, listboxPlacement, mentionOptions, nextImageIndex,
@@ -39,7 +40,17 @@ import {
   ACP_WAITED_AFTER_MS, activityCommandTitle, acpRunPhase, classifyAcpMessage, displayPath, formatTokens, inlineRuns, isAskUserItem,
   pendingApprovalItems, pendingAskUserItems, previewText, stripOuterCodeFence, usageLevel, visibleMessageText, waitedSpan,
 } from '../../src/features/sessions/acp/acpView.ts';
-import { toolBodyPropsEqual, toolBodySnapshotEqual } from '../../src/features/sessions/acp/acpRenderCache.ts';
+import {
+  HIGHLIGHT_MAX_CODE_CHARS,
+  VIEW_MEMORY_LIMIT,
+  clearAcpRenderCache,
+  readHighlight,
+  readViewMemory,
+  toolBodyPropsEqual,
+  toolBodySnapshotEqual,
+  writeHighlight,
+  writeViewMemory,
+} from '../../src/features/sessions/acp/acpRenderCache.ts';
 
 test('only the final generated legacy map of a user image message is hidden', () => {
   const read = (text, count, role = 'user') => visibleMessageText({
@@ -1518,6 +1529,9 @@ test('changedFilesModel aggregates per-file diffs, change kinds, line counts, st
 
   // Large-file O(N) fallback above DIFF_EXACT_LINE_LIMIT stays exact for localized edits.
   const bigBefore = Array.from({ length: DIFF_EXACT_LINE_LIMIT }, (_, i) => `line-${i}`).join('\n');
+  const hugeLines = Array.from({ length: 6000 }, (_, i) => `const v${i} = ${i};`);
+  const hugeAfter = [...hugeLines.slice(0, 4500), 'const updatedA = 1;', 'const updatedB = 2;', 'const updatedC = 3;', ...hugeLines.slice(4501)];
+  assert.deepEqual(estimateDiffStats(hugeLines.join('\n'), hugeAfter.join('\n')), { added: 3, removed: 1 });
   const bigAfter = `${bigBefore}\nextra-1\nextra-2`;
   assert.deepEqual(estimateDiffStats(bigBefore, bigAfter), { added: 2, removed: 0 });
 });
@@ -1751,6 +1765,37 @@ test('composerModel tiers ACP settings by capability priority and prefixes gener
   assert.equal(isSettingOverflowActive(fast, 'off'), false);
   assert.equal(isSettingOverflowActive(fast, 'on'), true);
   assert.equal(countActiveOverflowSettings(wide.overflow, (s) => (s.key === 'config:verbose' ? true : s.value)), 2);
+
+  // Custom option controls map cleanly to direct switches, segments, choice cards, or listbox.
+  assert.deepEqual(binarySwitchInfo(fast, 'off'), { checked: false, offValue: 'off', onValue: 'on', currentLabel: 'Off' });
+  assert.deepEqual(binarySwitchInfo(fast, 'on'), { checked: true, offValue: 'off', onValue: 'on', currentLabel: 'On' });
+  assert.equal(customSettingControlKind(fast), 'switch');
+  const [collab, tone, preset] = acpSettings({
+    modes: null,
+    models: null,
+    options: [
+      { id: 'collab', name: 'Collaboration mode', description: null, category: null, type: 'select', currentValue: 'default', options: [
+        { value: 'default', name: 'Default', description: 'Standard editing', group: null },
+        { value: 'plan', name: 'Plan', description: 'Plan before editing', group: null },
+      ] },
+      { id: 'tone', name: 'Tone', description: null, category: null, type: 'select', currentValue: 'balanced', options: [
+        { value: 'concise', name: 'Concise', description: null, group: null },
+        { value: 'balanced', name: 'Balanced', description: null, group: null },
+        { value: 'detailed', name: 'Detailed', description: null, group: null },
+      ] },
+      { id: 'preset', name: 'Preset', description: null, category: null, type: 'select', currentValue: 'p1', options: [
+        { value: 'p1', name: 'P1', description: null, group: null },
+        { value: 'p2', name: 'P2', description: null, group: null },
+        { value: 'p3', name: 'P3', description: null, group: null },
+        { value: 'p4', name: 'P4', description: null, group: null },
+        { value: 'p5', name: 'P5', description: null, group: null },
+      ] },
+    ],
+  }, '_model', settingLabels);
+  assert.equal(binarySwitchInfo(collab, 'default'), null);
+  assert.equal(customSettingControlKind(collab), 'cards');
+  assert.equal(customSettingControlKind(tone), 'segment');
+  assert.equal(customSettingControlKind(preset), 'listbox');
 });
 
 test('composerModel numbered image references insert, remove cleanly, and match the submitted image order', () => {
@@ -1796,4 +1841,55 @@ test('the status line names a running command without repeating the verb', () =>
   assert.equal(activityCommandTitle('运行样式检查'), '运行样式检查');
   assert.equal(activityCommandTitle('runtime check'), 'runtime check');
   assert.equal(activityCommandTitle('运行 '), '运行 ');
+});
+
+test('parseAutoApprovalNotice extracts structured parts and trailing yolo_allowed stays inside process', () => {
+  const short = parseAutoApprovalNotice('已自动允许：运行 npm test（允许一次）');
+  assert.deepEqual(short, {
+    label: '已自动允许',
+    separator: '：',
+    subject: '运行 npm test',
+    compact: '运行 npm test',
+    option: '允许一次',
+    expandable: false,
+  });
+
+  const longCmd = 'echo "=== PWD ==="\npwd && du -sh /srv/project/* /srv/project/.[!.]* 2>/dev/null || true && df -h';
+  const long = parseAutoApprovalNotice(`已自动允许：${longCmd}（Allow）`);
+  assert.equal(long.label, '已自动允许');
+  assert.equal(long.option, 'Allow');
+  assert.equal(long.expandable, true);
+  assert.equal(long.subject, longCmd);
+  assert.ok(!long.compact.includes('\n'));
+
+  const asciiOption = parseAutoApprovalNotice('已自动允许：ls -la /srv/project (Allow)');
+  assert.equal(asciiOption.subject, 'ls -la /srv/project');
+  assert.equal(asciiOption.option, 'Allow');
+
+  // Trailing yolo_allowed and subsequent thought stay inside the work process rail instead of leaking outside.
+  const timeline = [
+    user('u1'),
+    toolItem('x1', { toolKind: 'execute' }),
+    { kind: 'notice', id: 'n-yolo', level: 'info', code: 'yolo_allowed', text: '已自动允许：echo hi（Allow）', turnId: 'turn-1' },
+    thought('th-after'),
+  ];
+  assert.deepEqual(shape(buildSegments(timeline, { turnOpen: true })), ['u1', 'process[tool:x1,n-yolo,th-after]']);
+});
+
+test('acpRenderCache bounds per-session view memory and skips oversized highlight keys', () => {
+  const sid = 'cache-bound-test';
+  clearAcpRenderCache(sid);
+  for (let i = 0; i < VIEW_MEMORY_LIMIT + 5; i += 1) {
+    writeViewMemory(sid, `step:${i}`, true);
+  }
+  assert.equal(readViewMemory(sid, 'step:0'), undefined);
+  assert.equal(readViewMemory(sid, `step:${VIEW_MEMORY_LIMIT + 4}`), true);
+
+  const huge = 'x'.repeat(HIGHLIGHT_MAX_CODE_CHARS + 1);
+  writeHighlight(sid, huge, 'ts', [{ text: huge, kind: 'plain' }]);
+  assert.equal(readHighlight(sid, huge, 'ts'), null);
+
+  writeHighlight(sid, 'const a = 1;', 'ts', [{ text: 'const a = 1;', kind: 'plain' }]);
+  assert.ok(readHighlight(sid, 'const a = 1;', 'ts'));
+  clearAcpRenderCache(sid);
 });

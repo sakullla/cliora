@@ -625,26 +625,69 @@ pub fn block_text(block: &Value) -> Option<String> {
     }
 }
 
+/// When an edit touches a large file whose full before/after text exceeds
+/// `MAX_DIFF_CHARS`, focus on the changed line window (plus 3 lines of context)
+/// instead of blindly cutting both sides at the front of the file.
+fn focus_large_diff(old: &str, new: &str) -> (String, String, bool, bool) {
+    if old.len() <= MAX_DIFF_CHARS && new.len() <= MAX_DIFF_CHARS {
+        return (old.to_owned(), new.to_owned(), false, false);
+    }
+    if old.chars().count() <= MAX_DIFF_CHARS && new.chars().count() <= MAX_DIFF_CHARS {
+        return (old.to_owned(), new.to_owned(), false, false);
+    }
+    let old_lines: Vec<&str> = old.split_inclusive('\n').collect();
+    let new_lines: Vec<&str> = new.split_inclusive('\n').collect();
+    let mut prefix = 0;
+    while prefix < old_lines.len() && prefix < new_lines.len() && old_lines[prefix] == new_lines[prefix] {
+        prefix += 1;
+    }
+    let mut suffix = 0;
+    while suffix < old_lines.len() - prefix
+        && suffix < new_lines.len() - prefix
+        && old_lines[old_lines.len() - 1 - suffix] == new_lines[new_lines.len() - 1 - suffix]
+    {
+        suffix += 1;
+    }
+    if prefix == 0 && suffix == 0 {
+        let (old_text, old_cut) = cap(old, MAX_DIFF_CHARS);
+        let (new_text, new_cut) = cap(new, MAX_DIFF_CHARS);
+        return (old_text, new_text, old_cut || new_cut, false);
+    }
+    const CONTEXT: usize = 3;
+    let start = prefix.saturating_sub(CONTEXT);
+    let old_end = (old_lines.len() - suffix + CONTEXT).min(old_lines.len());
+    let new_end = (new_lines.len() - suffix + CONTEXT).min(new_lines.len());
+    let old_focused: String = old_lines[start..old_end].concat();
+    let new_focused: String = new_lines[start..new_end].concat();
+    let (old_text, old_cut) = cap(&old_focused, MAX_DIFF_CHARS);
+    let (new_text, new_cut) = cap(&new_focused, MAX_DIFF_CHARS);
+    let trimmed = start > 0 || old_end < old_lines.len() || new_end < new_lines.len();
+    (old_text, new_text, old_cut || new_cut, trimmed)
+}
+
 fn parse_diff(item: &Value) -> Option<AcpToolContent> {
     let path = item.get("path").and_then(Value::as_str)?;
-    let (old_text, old_cut) = match item.get("oldText").and_then(Value::as_str) {
-        Some(text) => {
-            let (text, cut) = cap(text, MAX_DIFF_CHARS);
-            (Some(text), cut)
+    let raw_new = item.get("newText").and_then(Value::as_str).unwrap_or_default();
+    let (old_text, new_text, truncated, focused_partial) = match item.get("oldText").and_then(Value::as_str) {
+        Some(raw_old) => {
+            let (old_text, new_text, cut, trimmed) = focus_large_diff(raw_old, raw_new);
+            (Some(old_text), new_text, cut, trimmed)
         }
-        None => (None, false),
+        None => {
+            let (new_text, new_cut) = cap(raw_new, MAX_DIFF_CHARS);
+            (None, new_text, new_cut, false)
+        }
     };
-    let (new_text, new_cut) = cap(item.get("newText").and_then(Value::as_str).unwrap_or_default(), MAX_DIFF_CHARS);
     let change = diff_change(item);
     Some(AcpToolContent::Diff {
         path: cap(path, 4_096).0,
         old_text,
         new_text,
-        truncated: old_cut || new_cut,
+        truncated,
         change,
         old_path: item.get("oldPath").and_then(Value::as_str).filter(|old| !old.is_empty()).map(|old| cap(old, 4_096).0),
         is_binary: change == "binary",
-        partial: change == "patch" || item.get("partial").and_then(Value::as_bool) == Some(true),
+        partial: focused_partial || change == "patch" || item.get("partial").and_then(Value::as_bool) == Some(true),
     })
 }
 

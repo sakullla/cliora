@@ -826,6 +826,78 @@ test('a desktop drop of an image path is read by the host, previewed, removable 
   await expect(panel.locator('[data-attachment]')).toHaveCount(0);
 });
 
+test('remote SSH conversations attach dropped local images while refusing non-image local paths', async ({ page }) => {
+  const localShot = 'C:/Users/alice/2026-10-27T20-24-02.744.png';
+  const localNotes = 'C:/Users/alice/notes.md';
+  const remoteSession = snapshot({
+    id: 'r1',
+    projectId: 'remote:folder',
+    directory: '/srv/repo',
+    agent: imageAgent,
+    services: { kind: 'remote', fs: true, terminal: false, files: true, reason: null },
+  });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    remoteHost: true,
+    images: { [localShot]: { mimeType: 'image/png', dataBase64: PNG } },
+    conversations: [remoteSession],
+  });
+  await openWorkbench(page);
+
+  const remotePanel = panelOf(page, 'r1');
+  await expect(remotePanel.locator('[data-acp-attach-image]')).toHaveAttribute('aria-label', '附加图片');
+  await dropPaths(page, remotePanel, [localShot, localNotes]);
+  await expect(remotePanel.locator('[data-acp-attach-notice]')).toContainText('远端对话无法引用本机文件路径');
+  await expect(remotePanel.locator('[data-attachment="file"]')).toHaveCount(0);
+  await expect(remotePanel.getByRole('img', { name: '图片 图片 1 · 2026-10-27T20-24-02.744.png' })).toHaveAttribute('src', `data:image/png;base64,${PNG}`);
+  await inputOf(remotePanel).press('Enter');
+  await expect.poll(async () => (await testState(page)).attachments).toEqual([
+    ['r1', [{ type: 'image', mimeType: 'image/png', dataBase64: PNG }]],
+  ]);
+});
+
+test('endpoint conversations attach dropped local images while refusing non-image local paths', async ({ page }) => {
+  const localShot = 'C:/Users/alice/2026-10-27T20-24-02.744.png';
+  const localNotes = 'C:/Users/alice/notes.md';
+  const endpointSession = snapshot({
+    id: 'e1',
+    projectId: null,
+    directory: '',
+    agent: imageAgent,
+    services: { kind: 'endpoint', fs: false, terminal: false, files: false, reason: 'endpoint' },
+    transport: {
+      kind: 'websocket',
+      target: 'endpoint',
+      name: 'Remote Agent',
+      host: 'agent.example.com',
+      scheme: 'wss',
+      secure: true,
+      auth: 'bearer',
+      generation: 1,
+      phase: 'ready',
+      retryAt: null,
+      error: null,
+    },
+  });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    images: { [localShot]: { mimeType: 'image/png', dataBase64: PNG } },
+    conversations: [endpointSession],
+  });
+  await openWorkbench(page);
+
+  const endpointPanel = panelOf(page, 'e1');
+  await expect(endpointPanel.locator('[data-acp-attach-image]')).toHaveAttribute('aria-label', '附加图片');
+  await dropPaths(page, endpointPanel, [localShot, localNotes]);
+  await expect(endpointPanel.locator('[data-acp-attach-notice]')).toContainText('远端对话无法引用本机文件路径');
+  await expect(endpointPanel.locator('[data-attachment="file"]')).toHaveCount(0);
+  await expect(endpointPanel.getByRole('img', { name: '图片 图片 1 · 2026-10-27T20-24-02.744.png' })).toHaveAttribute('src', `data:image/png;base64,${PNG}`);
+  await inputOf(endpointPanel).press('Enter');
+  await expect.poll(async () => (await testState(page)).attachments).toEqual([
+    ['e1', [{ type: 'image', mimeType: 'image/png', dataBase64: PNG }]],
+  ]);
+});
+
 test('Enter while the @ lookup is still running waits for it instead of sending the bare text', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', files: ['src/lib/native.ts'], conversations: [snapshot({ id: 'a1' })] });
   await openWorkbench(page);

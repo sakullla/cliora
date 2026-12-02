@@ -325,11 +325,11 @@ export function guardReplayReplies(term: Terminal): { replaying: boolean; dispos
 const TERMINAL_SCROLLBACK_ACTIVE = 3500;
 // Background panes share these history rows across hosts. The visible screen
 // is separate from scrollback and remains available to each live parser.
-const BACKGROUND_SCROLLBACK_ROWS = 6000;
+const BACKGROUND_SCROLLBACK_ROWS = 4000;
 export function backgroundScrollbackRows(panes: number): number {
-  return Math.min(1000, Math.floor(BACKGROUND_SCROLLBACK_ROWS / Math.max(1, panes)));
+  return Math.min(800, Math.floor(BACKGROUND_SCROLLBACK_ROWS / Math.max(1, panes)));
 }
-const HIDDEN_SCROLLBACK_TRIM_MS = 15_000;
+const HIDDEN_SCROLLBACK_TRIM_MS = 5_000;
 const ACTIVE_WRITE_FLUSH_MS = 16;
 const HIDDEN_WRITE_FLUSH_MS = 80;
 const ACTIVE_ACTIVITY_INSPECT_MS = 80;

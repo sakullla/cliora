@@ -104,7 +104,7 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
         <Icon name="file" size={11} />
         <span>{t('sessions.acpChangedFilesSummary', { count: totals.files })}</span>
       </span>
-      {(totals.added > 0 || totals.removed > 0) && <span className={styles.changedFilesStats}>
+      {files.length > 1 && (totals.added > 0 || totals.removed > 0) && <span className={styles.changedFilesStats}>
         {totals.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: totals.added })}</span>}
         {totals.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: totals.removed })}</span>}
       </span>}
@@ -128,6 +128,7 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
               {entry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
               {entry.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
             </span>}
+            {onOpenDiff && <Icon name="chevronRight" size={10} className={styles.changedFileOpenIcon} />}
           </button>;
         })}
         {hasMany && <button

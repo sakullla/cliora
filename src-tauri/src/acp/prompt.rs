@@ -271,13 +271,16 @@ impl Session {
         }
     }
 
-    /// Read an image file the user dropped, for the tray's preview and an
-    /// `image` block. Refused, with the reason, when the agent did not declare
-    /// images, the format is not one an agent is sent, the header does not
-    /// match the extension or the file is over the limit. Everything that can
-    /// be refused is refused before an approval card is opened.
+    /// Read an image file the user dropped or picked, for the tray's preview
+    /// and an `image` block. Works for local, remote SSH and endpoint sessions
+    /// (the image is sent inline as base64 bytes, never as a local path); remote
+    /// and endpoint sessions require an absolute local path and authorize every
+    /// read through the user's outside-directory approval flow. Refused, with
+    /// the reason, when the agent did not declare images, the format is not one
+    /// an agent is sent, the header does not match the extension or the file is
+    /// over the limit. Everything that can be refused is refused before an
+    /// approval card is opened.
     pub(super) fn read_image(&self, requested: &str) -> Result<AcpImageFile, String> {
-        if !self.is_local() { return Err("远程 ACP 与端点会话不读取本机图片路径".into()); }
         if requested.trim().is_empty() {
             return Err("图片路径为空".into());
         }
@@ -287,16 +290,34 @@ impl Session {
         if !guard(&self.agent).prompt_capabilities.image {
             return Err("该 agent 没有声明接受图片，不能附带图片".into());
         }
-        let requested_path = self.requested_path(requested);
+        let local = self.is_local();
+        let requested_path = if local {
+            self.requested_path(requested)
+        } else {
+            PathBuf::from(requested)
+        };
         let mime = image_type_of(&requested_path).ok_or("只支持 PNG、JPEG、GIF 或 WebP 图片")?;
         let failed = |error: String| format!("无法附带图片 {requested}：{error}");
         // Size first: nobody is asked about a file that would be refused.
-        let target = safe_fs::resolve_target(&self.directory, &requested_path, Expect::File).map_err(failed)?;
-        let size = std::fs::metadata(target.path()).map_err(|error| failed(error.to_string()))?.len();
+        let target_path = if local {
+            safe_fs::resolve_target(&self.directory, &requested_path, Expect::File)
+                .map_err(failed)?
+                .path()
+                .to_path_buf()
+        } else {
+            safe_fs::resolve_local_target(&requested_path, Expect::File).map_err(failed)?
+        };
+        let size = std::fs::metadata(&target_path).map_err(|error| failed(error.to_string()))?.len();
         if size > MAX_IMAGE_BYTES as u64 {
             return Err(too_large());
         }
-        let (path, _) = self.approve_user_path(AccessKind::Read, Expect::File, &requested_path, requested).map_err(failed)?;
+        let (path, _) = if local {
+            self.approve_user_path(AccessKind::Read, Expect::File, &requested_path, requested)
+                .map_err(failed)?
+        } else {
+            self.approve_local_user_path(AccessKind::Read, Expect::File, &requested_path, requested)
+                .map_err(failed)?
+        };
         let file = std::fs::File::open(&path).map_err(|error| failed(error.to_string()))?;
         // Bounded: a file that grew after the check is still refused.
         let mut bytes = Vec::new();

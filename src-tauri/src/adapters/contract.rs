@@ -398,10 +398,15 @@ pub fn acp_needs_command_interpreter(path: &Path) -> bool {
 
 /// The path a bridge receives as "the CLI to execute". A bridge spawns it
 /// without a shell, so on Windows an npm batch shim is replaced by the native
-/// image of the same installation; a shim that runs a script through an
-/// interpreter cannot be spawned that way and is reported instead of failing
+/// image of the same installation (or an adapter-resolved entry when the bridge
+/// or package layout handles it); a shim that runs a script through an
+/// interpreter cannot be spawned directly and is reported instead of failing
 /// later with an opaque `spawn EINVAL`.
-fn bound_installation(installation: &Path, entry: &AcpEntry) -> Result<PathBuf, AcpIssue> {
+fn bound_installation<T: CliAdapter + ?Sized>(
+    adapter: &T,
+    installation: &Path,
+    entry: &AcpEntry,
+) -> Result<PathBuf, AcpIssue> {
     if !cfg!(windows) {
         return Ok(installation.to_path_buf());
     }
@@ -414,6 +419,9 @@ fn bound_installation(installation: &Path, entry: &AcpEntry) -> Result<PathBuf, 
     }
     if let Some(native) = crate::process_environment::npm_shim_native_entry(installation) {
         return Ok(native);
+    }
+    if let Some(resolved) = adapter.acp_bound_installation(installation) {
+        return Ok(resolved);
     }
     if matches!(extension.as_deref(), None | Some("cmd" | "bat" | "ps1")) {
         return Err(AcpIssue {
@@ -598,21 +606,30 @@ pub struct AcpCapability {
     pub reason: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub entry: Option<AcpEntry>,
+    /// Protocol preference used when a launch does not override it.
+    pub default_protocol: crate::acp::ProtocolPreference,
 }
 
 impl AcpCapability {
     pub fn unsupported(reason: &'static str) -> Self {
-        Self { state: "unsupported", evidence: "none", reason, entry: None }
+        Self { state: "unsupported", evidence: "none", reason, entry: None, default_protocol: crate::acp::ProtocolPreference::V1Only }
     }
 
     /// A declared entry point that has not yet completed a real turn.
     pub fn unverified(evidence: &'static str, reason: &'static str, entry: AcpEntry) -> Self {
-        Self { state: "unverified", evidence, reason, entry: Some(entry) }
+        Self { state: "unverified", evidence, reason, entry: Some(entry), default_protocol: crate::acp::ProtocolPreference::V1Only }
     }
 
     /// A declared entry point with a recorded interactive acceptance.
     pub fn supported(reason: &'static str, entry: AcpEntry) -> Self {
-        Self { state: "supported", evidence: "interactive", reason, entry: Some(entry) }
+        Self { state: "supported", evidence: "interactive", reason, entry: Some(entry), default_protocol: crate::acp::ProtocolPreference::V1Only }
+    }
+
+    /// Declare the default protocol preference for launches that do not pass an
+    /// explicit override.
+    pub fn with_default_protocol(mut self, protocol: crate::acp::ProtocolPreference) -> Self {
+        self.default_protocol = protocol;
+        self
     }
 
     /// ACP can be attempted: the entry exists and its version line was already
@@ -1958,6 +1975,14 @@ pub trait CliAdapter: Sync {
     fn acp(&self) -> AcpCapability {
         AcpCapability::unsupported(ACP_UNSUPPORTED_REASON)
     }
+    /// Adapter-owned resolution of the executable path passed through
+    /// `AcpEnvironmentPolicy::bind_installation` on Windows when the shared
+    /// direct-`.exe` npm shim check does not match (for example, an npm JS
+    /// wrapper that bundles a platform `.exe` under `node_modules`, or a bridge
+    /// that invokes `.cmd` shims via `cross-spawn`).
+    fn acp_bound_installation(&self, _installation: &Path) -> Option<PathBuf> {
+        None
+    }
     /// Why this ACP route cannot run against a remote target, when it cannot.
     ///
     /// A bridge that Cliora patches and verifies locally has no verified
@@ -2079,7 +2104,7 @@ pub trait CliAdapter: Sync {
                 ),
                 help: entry.dependency.map(|item| item.help_url).unwrap_or(""),
             })?;
-            let value = bound_installation(installation, &entry)?.to_string_lossy().to_string();
+            let value = bound_installation(self, installation, &entry)?.to_string_lossy().to_string();
             environment.extend(
                 entry
                     .environment

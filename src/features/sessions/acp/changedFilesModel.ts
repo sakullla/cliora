@@ -1,5 +1,5 @@
 import type { AcpDiffChange, AcpTimelineItem, AcpToolContent } from '../../../types/acp';
-import { diffLines, splitLines } from '../../../lib/textDiff.ts';
+import { diffLineArrays, splitLines, trimCommonLines } from '../../../lib/textDiff.ts';
 import { displayPath } from './acpView.ts';
 
 /** Above this combined line count, estimate added/removed via O(N) multiset instead of Myers. */
@@ -106,8 +106,11 @@ export function estimateDiffStats(
 
   const before = splitLines(oldText);
   const after = splitLines(newText);
-  if (before.length + after.length <= DIFF_EXACT_LINE_LIMIT) {
-    const lines = diffLines(oldText, newText);
+  const trimmed = trimCommonLines(before, after, 0);
+  if (trimmed.same) return { added: 0, removed: 0 };
+
+  if (trimmed.beforeSlice.length + trimmed.afterSlice.length <= DIFF_EXACT_LINE_LIMIT) {
+    const lines = diffLineArrays(trimmed.beforeSlice, trimmed.afterSlice);
     let added = 0;
     let removed = 0;
     for (const line of lines) {
@@ -118,9 +121,9 @@ export function estimateDiffStats(
   }
 
   const remaining = new Map<string, number>();
-  for (const line of before) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  for (const line of trimmed.beforeSlice) remaining.set(line, (remaining.get(line) ?? 0) + 1);
   let matched = 0;
-  for (const line of after) {
+  for (const line of trimmed.afterSlice) {
     const count = remaining.get(line) ?? 0;
     if (count > 0) {
       remaining.set(line, count - 1);
@@ -128,8 +131,8 @@ export function estimateDiffStats(
     }
   }
   return {
-    added: Math.max(0, after.length - matched),
-    removed: Math.max(0, before.length - matched),
+    added: Math.max(0, trimmed.afterSlice.length - matched),
+    removed: Math.max(0, trimmed.beforeSlice.length - matched),
   };
 }
 

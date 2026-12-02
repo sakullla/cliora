@@ -186,7 +186,7 @@ pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
         return crate::windows_terminal::run(action, id, rest, &dir);
     }
     #[cfg(unix)]
-    if kind == "terminal" && action == "record" {
+    if matches!(kind.as_str(), "terminal" | "acp") && action == "record" {
         return Ok(std::process::Command::new("python3")
             .args([
                 "-I",
@@ -316,6 +316,21 @@ fn acp_bridge(action: &str, id: &str, args: &[String]) -> Result<i32, Box<dyn st
         let [tool, directory, mode, line] = args else {
             return Err("Missing ACP launch arguments".into());
         };
+        // Record the worktree baseline before starting the ACP owner so remote
+        // Twiglane reviews capture the session's initial checkout and HEAD.
+        let _ = Command::new("python3")
+            .args([
+                "-I",
+                "-c",
+                include_str!("twiglane_review_metadata.py"),
+                "record",
+                id,
+            ])
+            .current_dir(directory)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
         let mut cmd = Command::new(std::env::current_exe()?);
         cmd.args(["--session", "acp", "owner", id])
             .stdin(Stdio::piped())

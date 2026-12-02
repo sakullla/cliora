@@ -26,7 +26,11 @@ type SessionCache = {
 };
 
 /** A long conversation keeps this many highlighted blocks; older ones highlight again. */
-export const HIGHLIGHT_CACHE_LIMIT = 300;
+export const HIGHLIGHT_CACHE_LIMIT = 160;
+/** Skip caching huge source blobs as Map keys to keep JS heap bounded. */
+export const HIGHLIGHT_MAX_CODE_CHARS = 24_000;
+/** Bound per-session fold/open UI memory so long runs never leak unbounded keys. */
+export const VIEW_MEMORY_LIMIT = 1_200;
 
 const sessions = new Map<string, SessionCache>();
 
@@ -41,7 +45,14 @@ export function readViewMemory<T>(sessionId: string, key: string): T | undefined
 }
 
 export function writeViewMemory(sessionId: string, key: string, value: unknown) {
-  cacheOf(sessionId).memory.set(key, value);
+  const memory = cacheOf(sessionId).memory;
+  memory.delete(key);
+  memory.set(key, value);
+  while (memory.size > VIEW_MEMORY_LIMIT) {
+    const oldest = memory.keys().next().value;
+    if (oldest === undefined) break;
+    memory.delete(oldest);
+  }
 }
 
 function highlightKey(code: string, language: string): string {
@@ -49,10 +60,19 @@ function highlightKey(code: string, language: string): string {
 }
 
 export function readHighlight(sessionId: string, code: string, language: string): HighlightRun[] | null {
-  return sessions.get(sessionId)?.highlights.get(highlightKey(code, language)) ?? null;
+  if (code.length > HIGHLIGHT_MAX_CODE_CHARS) return null;
+  const highlights = sessions.get(sessionId)?.highlights;
+  if (!highlights) return null;
+  const key = highlightKey(code, language);
+  const runs = highlights.get(key);
+  if (!runs) return null;
+  highlights.delete(key);
+  highlights.set(key, runs);
+  return runs;
 }
 
 export function writeHighlight(sessionId: string, code: string, language: string, runs: HighlightRun[]) {
+  if (code.length > HIGHLIGHT_MAX_CODE_CHARS) return;
   const highlights = cacheOf(sessionId).highlights;
   const key = highlightKey(code, language);
   highlights.delete(key);

@@ -113,8 +113,13 @@ def location(path):
     return root, key, hashlib.sha256(wire).hexdigest()
 
 
+TERMINAL_SESSION_RE = re.compile(r"cliora-[A-Za-z0-9_-]{1,194}")
+ACP_SESSION_RE = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
+
+
 def record_file(session, create=False):
-    if not re.fullmatch(r"cliora-[A-Za-z0-9_-]{1,194}", session): raise ValueError("unknown_session")
+    if not (TERMINAL_SESSION_RE.fullmatch(session) or ACP_SESSION_RE.fullmatch(session)):
+        raise ValueError("unknown_session")
     store = Path.home() / ".local/state/cliora/session-review"
     if create: store.mkdir(mode=0o700, parents=True, exist_ok=True)
     if store.exists() or store.is_symlink():
@@ -209,7 +214,7 @@ def read(session, path):
     try:
         fd = open_record(dest)
     except FileNotFoundError:
-        if WINDOWS:
+        if WINDOWS or ACP_SESSION_RE.fullmatch(session):
             raise ValueError("remote_review_restart") from None
         try:
             root, key, worktree_identity = location(path)
@@ -255,6 +260,8 @@ def launch_windows(encoded):
         raise ValueError("unsupported_action")
     request = json.loads(base64.b64decode(encoded, validate=True).decode("utf-8"))
     session = request["session"]
+    if not TERMINAL_SESSION_RE.fullmatch(session):
+        raise ValueError("unknown_session")
     record_file(session)
     executable = request["executable"]
     if not re.fullmatch(r"[A-Za-z0-9_-]+(?:\.exe)?", executable, re.IGNORECASE):

@@ -115,7 +115,7 @@
 .busyFeedback > svg { flex: none; color: var(--term-accent); }
 .busyFeedback > span { min-width: 0; overflow-wrap: anywhere; }
 
-.button, .iconButton, .toolButton, .settingsTrigger, .trayRemove, .trayPreviewButton { appearance: none; box-shadow: none; }
+.button, .iconButton, .toolButton, .settingsTrigger, .trayRemove, .trayPreviewButton, .customSegmentOption, .customChoiceCard { appearance: none; box-shadow: none; }
 .button {
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1_25);
   min-height: var(--control-h-sm); max-width: 100%; padding: 0 var(--space-3);
@@ -176,7 +176,7 @@
 .iconButton[aria-expanded='true'] { border-color: var(--term-accent); background: color-mix(in srgb, var(--term-accent) 10%, var(--term-hover)); color: var(--term-accent); }
 
 .button:focus-visible, .iconButton:focus-visible, .toolButton:focus-visible, .settingsTrigger:focus-visible,
-.settingsMoreButton:focus-visible, .settingTrigger:focus-visible, .pickerClose:focus-visible, .pickerFilterClear:focus-visible, .pickerOption:focus-visible,
+.settingsMoreButton:focus-visible, .settingTrigger:focus-visible, .pickerClose:focus-visible, .pickerFilterClear:focus-visible, .pickerOption:focus-visible, .customSegmentOption:focus-visible, .customChoiceCard:focus-visible,
 .pickerList:focus-visible, .trayInsertRef:focus-visible, .askHeadAction:focus-visible, .askExpandButton:focus-visible, .askIconAction:focus-visible,
 .askTab:focus-visible, .choiceCard:focus-visible,
 .trayRemove:focus-visible, .trayPreviewButton:focus-visible, .settingSwitch:focus-visible, .grant:focus-visible, .usage:focus-visible,
@@ -269,15 +269,18 @@
 .menuKeys { margin-left: auto; color: var(--term-text-3); font-weight: var(--fw-regular); white-space: nowrap; }
 .menuList { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-1_5); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .menuOption {
-  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0;
-  padding: var(--space-2) var(--space-2_5); border-radius: var(--radius); cursor: pointer;
+  position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2_5); min-width: 0;
+  padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); cursor: pointer;
   transition: background-color var(--fast) var(--ease);
 }
 .menuOption[aria-selected='true'] {
-  background: color-mix(in srgb, var(--term-accent) 11%, var(--term-hover));
-  box-shadow: inset 2px 0 0 var(--term-accent);
+  background: color-mix(in srgb, var(--term-accent) 12%, var(--term-hover));
 }
-.menuLabel { min-width: 0; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
+.menuOption[aria-selected='true']::before {
+  content: ''; position: absolute; left: 3px; top: 6px; bottom: 6px; width: 3px;
+  border-radius: var(--radius-pill); background: var(--term-accent);
+}
+.menuLabel { min-width: 0; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
 .menuLabel mark { background: none; color: var(--term-accent); font-weight: var(--fw-semibold); }
 .menuPath { flex: 1 1 auto; }
 /* Two lines per command keep a long list scannable; the whole description is in the hover text. */
@@ -423,6 +426,18 @@
   color: var(--term-fg); box-shadow: none;
 }
 .settingsMoreButton[aria-expanded='true'] > svg { color: var(--term-accent); }
+.settingsMoreButton[data-active-count] {
+  border-color: color-mix(in srgb, var(--term-accent) 36%, var(--term-line));
+  color: var(--term-fg);
+}
+.settingsMoreButton[data-active-count]::after {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--term-accent);
+}
 .settingsMoreLabel { white-space: nowrap; }
 .settingsInline .setting { flex: 0 1 auto; }
 .settingsInline .setting[data-type='boolean'] {
@@ -462,7 +477,7 @@
 
 /* The open list (R19): modern floating command-style listbox inside the window. */
 .picker {
-  position: fixed; z-index: 24; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
+  position: fixed; z-index: 35; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
   border: 1px solid var(--term-float-line); border-radius: var(--radius-xl);
   background: var(--term-float); color: var(--term-fg);
   box-shadow: 0 20px 44px -16px var(--term-shadow), 0 4px 10px -4px color-mix(in srgb, var(--term-shadow) 38%, transparent);
@@ -503,14 +518,17 @@
 .pickerGroup { margin: var(--space-2) 0 var(--space-1); padding: var(--space-0_5) var(--space-2_5) 0; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .04em; text-transform: uppercase; }
 .pickerGroup:first-child { margin-top: var(--space-0_5); }
 .pickerOption {
-  display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0;
-  padding: var(--space-2) var(--space-2_5); border-radius: var(--radius); cursor: pointer;
+  position: relative; display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0;
+  padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); cursor: pointer;
   transition: background-color var(--fast) var(--ease);
 }
-.pickerOption[aria-selected='true'] { background: color-mix(in srgb, var(--term-accent) 7%, transparent); }
+.pickerOption[aria-selected='true'] { background: color-mix(in srgb, var(--term-accent) 8%, transparent); }
 .pickerOption[data-active] {
-  background: color-mix(in srgb, var(--term-accent) 12%, var(--term-hover));
-  box-shadow: inset 2px 0 0 var(--term-accent);
+  background: color-mix(in srgb, var(--term-accent) 13%, var(--term-hover));
+}
+.pickerOption[data-active]::before {
+  content: ''; position: absolute; left: 3px; top: 7px; bottom: 7px; width: 3px;
+  border-radius: var(--radius-pill); background: var(--term-accent);
 }
 .pickerOption[aria-selected='true'] .pickerLabel { color: var(--term-fg); font-weight: var(--fw-semibold); }
 .pickerCheck { display: inline-grid; flex: none; place-items: center; width: 16px; height: 18px; color: var(--term-accent); }
@@ -533,13 +551,144 @@
 .settingsTrigger[aria-expanded='true'] { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .settingsSummary { min-width: 0; max-width: 14ch; overflow: hidden; color: var(--term-fg); text-overflow: ellipsis; white-space: nowrap; }
 .settingsMenu {
-  position: absolute; bottom: 100%; left: var(--space-2); z-index: 3; margin-bottom: var(--space-2);
-  display: flex; flex-direction: column; align-items: stretch; gap: var(--space-2_5); width: max-content; max-width: min(320px, calc(100% - var(--space-4))); padding: var(--space-3_5);
+  position: fixed; z-index: 30;
+  display: flex; flex-direction: column; align-items: stretch; min-width: 0; overflow: hidden;
   border: 1px solid var(--term-float-line); border-radius: var(--radius-xl); background: var(--term-float);
-  box-shadow: 0 20px 44px -16px var(--term-shadow);
+  box-shadow: 0 22px 48px -16px var(--term-shadow);
+}
+.settingsMenuHead {
+  display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-2_5) var(--space-2_5) var(--space-2) var(--space-3_5);
+  border-bottom: 1px solid var(--term-line);
+}
+.settingsMenuTitle {
+  display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0;
+  color: var(--term-text-2); font-size: var(--fs-micro);
+}
+.settingsMenuTitle > svg { flex: none; color: var(--term-accent); }
+.settingsMenuTitle > strong { color: var(--term-fg); font-weight: var(--fw-semibold); letter-spacing: .01em; }
+.settingsMenuBadge {
+  flex: none; padding: 1px var(--space-1_5); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-accent) 14%, transparent);
+  color: var(--term-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.35;
+}
+.settingsMenuBody {
+  display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+}
+.settingsMenuBody > * {
+  padding: var(--space-2_5) var(--space-3_5);
+}
+.settingsMenuBody > * + * {
+  border-top: 1px solid var(--term-line);
+}
+.settingRowCopy {
+  display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-0_5); min-width: 0;
+}
+.settingRowTitle {
+  color: var(--term-fg); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 1.3; overflow-wrap: anywhere;
+}
+.settingRowDesc {
+  display: -webkit-box; overflow: hidden;
+  color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.4; overflow-wrap: anywhere;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+}
+.customSwitchRow {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0;
+  cursor: pointer; transition: background-color var(--fast) var(--ease);
+}
+.customSwitchRow:hover { background: color-mix(in srgb, var(--term-hover) 72%, transparent); }
+.customSwitchControl {
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-2);
+}
+.customSwitchState {
+  color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap;
+}
+.customSwitchRow[data-checked] .customSwitchState { color: var(--term-accent); font-weight: var(--fw-semibold); }
+.customOptionSection {
+  display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
+}
+.customSegmentTrack {
+  display: flex; align-items: stretch; gap: var(--space-1); padding: var(--space-0_5);
+  border: 1px solid var(--term-line); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--term-well) 74%, var(--term-bg));
+}
+.customSegmentOption {
+  display: inline-flex; flex: 1 1 0; align-items: center; justify-content: center; gap: var(--space-1);
+  min-width: 0; min-height: 28px; padding: var(--space-0_5) var(--space-2);
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--term-text-2);
+  font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.customSegmentOption:hover:not(:disabled) {
+  background: var(--term-hover); color: var(--term-fg);
+}
+.customSegmentOption[data-selected] {
+  border-color: color-mix(in srgb, var(--term-accent) 44%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 14%, var(--term-bg));
+  color: var(--term-fg); font-weight: var(--fw-semibold);
+}
+.customSegmentOption:active:not(:disabled), .customChoiceCard:active:not(:disabled) { transform: none; box-shadow: none; }
+.customSegmentOption:disabled, .customChoiceCard:disabled { opacity: .5; cursor: not-allowed; }
+.customSegmentLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.customChoiceList {
+  display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0;
+}
+.customChoiceCard {
+  display: flex; align-items: flex-start; justify-content: flex-start; gap: var(--space-2);
+  width: 100%; min-width: 0; min-height: 34px; padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--term-line); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--term-well) 48%, var(--term-bg));
+  color: var(--term-text-2); font: inherit; text-align: left; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.customChoiceCard:hover:not(:disabled) {
+  border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg);
+}
+.customChoiceCard[data-selected] {
+  border-color: color-mix(in srgb, var(--term-accent) 46%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 11%, var(--term-bg));
+  color: var(--term-fg);
+}
+.customChoiceIndicator {
+  display: inline-grid; flex: none; place-items: center;
+  width: 16px; height: 16px; margin-top: 1px;
+  border: 1px solid var(--term-frame); border-radius: var(--radius-pill);
+  background: var(--term-bg); color: var(--term-accent);
+}
+.customChoiceCard[data-selected] .customChoiceIndicator {
+  border-color: var(--term-accent);
+  background: color-mix(in srgb, var(--term-accent) 16%, var(--term-bg));
+}
+.customChoiceCheck { flex: none; color: var(--term-accent); }
+.customChoiceCopy { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
+.customChoiceName { color: var(--term-fg); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1.3; overflow-wrap: anywhere; }
+.customChoiceCard[data-selected] .customChoiceName { font-weight: var(--fw-semibold); }
+.customChoiceDesc {
+  display: -webkit-box; overflow: hidden;
+  color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.4; overflow-wrap: anywhere;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
 }
 .settingsMenu .setting { display: flex; width: 100%; justify-content: space-between; }
 .settingsMenu .setting[data-type='boolean'] { justify-content: flex-start; }
+.customSwitchRow input[type='checkbox'][role='switch'].settingSwitch {
+  flex: none; margin: 0; width: 28px; height: 16px;
+  border: 1px solid var(--term-frame); border-radius: var(--radius-pill);
+  background: var(--term-well); box-shadow: none; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after {
+  top: 2px; left: 2px; width: 10px; height: 10px;
+  background: var(--term-text-3); box-shadow: none;
+  transition: transform var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.customSwitchRow input[type='checkbox'][role='switch'].settingSwitch:checked {
+  border-color: var(--term-accent); background: var(--term-accent); box-shadow: none;
+}
+:global(:root) .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch:checked::after {
+  transform: translateX(12px); background: var(--term-on-accent);
+}
 .settingsError { flex-basis: 100%; margin: 0; color: var(--term-danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 .setting { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-medium); }
 .settingName { flex: none; white-space: nowrap; }
@@ -592,9 +741,9 @@
   display: flex; flex: none; flex-direction: column; gap: var(--space-3);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-4) var(--space-5);
-  border: 1px solid color-mix(in srgb, var(--term-warning) 34%, var(--term-line)); border-radius: var(--radius-2xl);
-  background: color-mix(in srgb, var(--term-warning) 4.5%, var(--term-raise)); color: var(--term-fg);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 36%, transparent), 0 14px 32px -20px var(--term-shadow);
+  border: 1px solid color-mix(in srgb, var(--term-warning) 38%, var(--term-frame)); border-radius: var(--radius-2xl);
+  background: var(--term-raise); color: var(--term-fg);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 32%, transparent), 0 14px 32px -20px var(--term-shadow);
 }
 .authHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .authTitle { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--fs-control); font-weight: var(--fw-semibold); letter-spacing: -.01em; overflow-wrap: anywhere; }
@@ -622,12 +771,12 @@
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 36%, transparent), 0 14px 32px -20px var(--term-shadow);
 }
 .endedBar[data-failed] {
-  border-color: color-mix(in srgb, var(--term-danger) 34%, var(--term-line));
-  background: color-mix(in srgb, var(--term-danger) 4%, var(--term-raise));
+  border-color: color-mix(in srgb, var(--term-danger) 38%, var(--term-frame));
+  background: var(--term-raise);
 }
 .endedBar[data-disconnected] {
-  border-color: color-mix(in srgb, var(--term-warning) 34%, var(--term-line));
-  background: color-mix(in srgb, var(--term-warning) 4%, var(--term-raise));
+  border-color: color-mix(in srgb, var(--term-warning) 38%, var(--term-frame));
+  background: var(--term-raise);
 }
 .endedMain { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2_5) var(--space-3_5); min-width: 0; }
 .endedGlyph {
@@ -679,19 +828,22 @@
    260px of it, while at 720px it stops where the timeline would drop below 160px. */
 .unsent > .queueList { max-height: min(260px, max(14vh, 100vh - 608px)); overflow-y: auto; overscroll-behavior: contain; padding-right: var(--space-0_5); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .queueItem {
-  display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 30px;
-  padding: var(--space-0_5) var(--space-1_5) var(--space-0_5) var(--space-2);
-  border: 1px solid transparent; border-radius: var(--radius);
-  background: color-mix(in srgb, var(--term-bg) 45%, transparent);
+  position: relative; display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 30px;
+  padding: var(--space-0_5) var(--space-1_5) var(--space-0_5) var(--space-2_5);
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--term-bg) 52%, transparent);
   color: var(--term-text-2); font-size: var(--fs-caption);
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .queueItem:hover, .queueItem:focus-within { border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); }
 .queueItem[data-immediate] {
-  border-color: color-mix(in srgb, var(--term-accent) 26%, transparent);
+  border-color: color-mix(in srgb, var(--term-accent) 28%, transparent);
   background: color-mix(in srgb, var(--term-accent) 9%, var(--term-bg));
-  box-shadow: inset 2px 0 0 var(--term-accent);
   color: var(--term-fg);
+}
+.queueItem[data-immediate]::before {
+  content: ''; position: absolute; left: 3px; top: 5px; bottom: 5px; width: 3px;
+  border-radius: var(--radius-pill); background: var(--term-accent);
 }
 .queueGlyph { flex: none; color: var(--term-text-3); }
 .queueItem[data-immediate] .queueGlyph { color: var(--term-accent); }
@@ -1034,6 +1186,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .button, .toolButton, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
+  .composerCard, .button, .toolButton, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
   .trayReading::after { animation: none; }
 }

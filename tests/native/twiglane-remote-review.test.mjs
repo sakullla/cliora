@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, mkdtempSync, mkdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import path from 'node:path';
@@ -183,4 +183,46 @@ test('reads dirty submodules and rejects a recorded start commit that no longer 
   git(repo,'rebase','--onto','upstream',parent,'topic');
   assert.equal(git(repo,'merge-base',original,'HEAD'),parent);
   assert.equal(read(2).error,'invalid_baseline');
+});
+
+test('supports UUID remote ACP sessions with recorded baselines and requires a receipt', {skip: process.platform === 'win32'}, t => {
+  const dir = mkdtempSync(path.join(tmpdir(),'cliora-review-acp-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const repo = path.join(dir,'repo'), other = path.join(dir,'other');
+  mkdirSync(repo); mkdirSync(other);
+  const env = {...process.env, HOME: dir, LC_ALL: 'C'};
+  const run = (bin,args,cwd,input='') => spawnSync(bin,args,{cwd,env,input,encoding:'utf8',timeout:15000});
+  const git = (cwd,...args) => {
+    const r = run('git',args,cwd);
+    assert.equal(r.status,0,r.stderr);
+    return r.stdout.trim();
+  };
+  for (const folder of [repo, other]) {
+    git(folder,'init','-qb','main');
+    git(folder,'config','user.name','Fixture');
+    git(folder,'config','user.email','test@example.invalid');
+    writeFileSync(path.join(folder,'file'),'one\n');
+    git(folder,'add','.');
+    git(folder,'commit','-qm','one');
+  }
+  const base = git(repo,'rev-parse','HEAD');
+  const acpId = randomUUID();
+  assert.equal(run('python3',['-I',helper,'record',acpId],repo).status,0);
+  // Second record must never overwrite the original launch baseline.
+  git(repo,'commit','--allow-empty','-qm','two');
+  assert.notEqual(run('python3',['-I',helper,'record',acpId],repo).status,0);
+  const inspect = (session,project) => {
+    const r = run('python3',['-I',helper,'inspect'],dir,JSON.stringify({session,directory:project})+'\n');
+    assert.ok(r.stdout.startsWith('cliora-review/1\n'), r.stderr);
+    return {status: r.status, ...JSON.parse(r.stdout.slice('cliora-review/1\n'.length))};
+  };
+  const recorded = inspect(acpId, repo);
+  assert.equal(recorded.status, 0, JSON.stringify(recorded));
+  assert.equal(recorded.baseline, base);
+  assert.equal(recorded.headOid, git(repo,'rev-parse','HEAD'));
+  assert.equal(inspect(acpId, other).error, 'worktree_changed');
+
+  // An ACP session without a recorded checkout receipt must restart instead of falling back.
+  const missingId = randomUUID();
+  assert.equal(inspect(missingId, repo).error, 'remote_review_restart');
 });

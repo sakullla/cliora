@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable, acpTerminal } from '../acpSession';
+import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpInboundImages } from './AcpImagePreview';
 import { rememberStep, stepRunning } from './acpStepMemory';
@@ -171,7 +172,19 @@ export const AcpStep = memo(function AcpStep({
   const findState = findActive ? 'active' : undefined;
 
   if (item.kind === 'notice') {
-    const icon = item.code === 'yolo_allowed' ? 'shield' : item.level === 'warning' ? 'alert' : 'info';
+    if (item.code === 'yolo_allowed') {
+      return <AcpAutoApproval
+        item={item}
+        embedded
+        forceOpen={forceOpen}
+        locateNonce={locateNonce}
+        searchQuery={searchQuery}
+        searchCase={searchCase}
+        findActive={findActive}
+        located={located}
+      />;
+    }
+    const icon = item.level === 'warning' ? 'alert' : 'info';
     return <p
       className={styles.notice}
       data-item-id={item.id}

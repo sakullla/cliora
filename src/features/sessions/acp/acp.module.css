@@ -34,7 +34,7 @@ details[open] > summary > .disclosure,
 .action, .linkAction, .iconAction, .toolToggle, .toolGroupToggle, .diffToggle,
 .locationLink, .jumpLatest, .codeToggle, .pendingLocate, .emptyAction, .emptyDir,
 .stepToggle, .processToggle, .processEarlier, .startupToggle, .collapseRail,
-.changedFileChip, .changedFilesMoreToggle, .diffDrawerActionBtn, .diffDrawerFileBtn,
+.changedFileChip, .changedFilesMoreToggle, .diffDrawerActionBtn, .diffDrawerFileBtn, .diffTwiglaneBtn,
 .subagentToggle, .structuredMessageToggle { appearance: none; box-shadow: none; }
 .linkAction, .toolToggle, .toolGroupToggle, .diffToggle, .locationLink,
 .stepToggle, .processToggle, .processEarlier, .startupToggle, .subagentToggle,
@@ -51,7 +51,7 @@ details[open] > summary > .disclosure,
 .startupToggle:active:not(:disabled), .subagentToggle:active:not(:disabled),
 .structuredMessageToggle:active:not(:disabled), .collapseRail:active:not(:disabled),
 .changedFileChip:active:not(:disabled), .changedFilesMoreToggle:active:not(:disabled),
-.diffDrawerActionBtn:active:not(:disabled), .diffDrawerFileBtn:active:not(:disabled),
+.diffDrawerActionBtn:active:not(:disabled), .diffDrawerFileBtn:active:not(:disabled), .diffTwiglaneBtn:active:not(:disabled),
 .toolToggle:active:not(:disabled), .toolGroupToggle:active:not(:disabled), .diffToggle:active:not(:disabled),
 .locationLink:active:not(:disabled), .codeToggle:active:not(:disabled),
 .pendingLocate:active:not(:disabled), .emptyAction:active:not(:disabled), .emptyDir:active:not(:disabled) { transform: none; box-shadow: none; }
@@ -59,7 +59,7 @@ details[open] > summary > .disclosure,
 .jumpLatest:hover:not(:disabled), .codeToggle:hover:not(:disabled), .pendingLocate:hover:not(:disabled),
 .emptyAction:hover:not(:disabled), .emptyDir:hover:not(:disabled),
 .changedFileChip:hover:not(:disabled), .changedFilesMoreToggle:hover:not(:disabled),
-.diffDrawerActionBtn:hover:not(:disabled), .diffDrawerFileBtn:hover:not(:disabled) { box-shadow: none; }
+.diffDrawerActionBtn:hover:not(:disabled), .diffDrawerFileBtn:hover:not(:disabled), .diffTwiglaneBtn:hover:not(:disabled) { box-shadow: none; }
 
 .action {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1_5);
@@ -109,7 +109,7 @@ details[open] > summary > .disclosure,
 .terminalOutput:focus-visible, .stepToggle:focus-visible, .processToggle:focus-visible,
 .processEarlier:focus-visible, .startupToggle:focus-visible, .collapseRail:focus-visible,
 .changedFileChip:focus-visible, .changedFilesMoreToggle:focus-visible,
-.diffDrawerActionBtn:focus-visible, .diffDrawerFileBtn:focus-visible,
+.diffDrawerActionBtn:focus-visible, .diffDrawerFileBtn:focus-visible, .diffTwiglaneBtn:focus-visible,
 .subagentToggle:focus-visible, .structuredMessageToggle:focus-visible {
   outline: 2px solid var(--term-accent); outline-offset: 1px;
 }
@@ -132,22 +132,23 @@ details[open] > summary > .disclosure,
 .plan {
   flex: none; width: 100%; max-width: var(--acp-column, 860px); max-height: 25%; margin-inline: auto; min-width: 0; overflow: auto;
   padding: var(--space-1_5) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--term-frame) 72%, var(--term-line));
-  border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--term-raise) 76%, var(--term-bg));
-  box-shadow: 0 2px 10px -8px var(--term-shadow);
+  border: 1px solid color-mix(in srgb, var(--term-frame) 75%, var(--term-line));
+  border-radius: var(--radius-lg);
+  background: var(--term-raise);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 24%, transparent), 0 8px 20px -14px var(--term-shadow);
   font-size: var(--fs-micro);
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
 .plan[data-finished]:not([open]) {
-  border-color: color-mix(in srgb, var(--term-success) 24%, var(--term-line));
-  background: color-mix(in srgb, var(--term-success) 3.5%, var(--term-bg));
+  padding-block: var(--space-1);
+  border-color: var(--term-line);
+  background: color-mix(in srgb, var(--term-raise) 72%, var(--term-bg));
   box-shadow: none;
 }
 .plan[data-finished]:not([open]):hover {
-  border-color: color-mix(in srgb, var(--term-success) 38%, var(--term-line));
-  background: color-mix(in srgb, var(--term-success) 6%, var(--term-bg));
+  border-color: color-mix(in srgb, var(--term-success) 40%, var(--term-line));
+  background: var(--term-raise);
 }
 .planHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 26px; color: var(--term-fg); font-weight: var(--fw-semibold); cursor: pointer; border-radius: var(--radius-sm); }
 /* A long plan scrolls inside its panel; the head (count and progress) stays put. */
@@ -155,7 +156,7 @@ details[open] > summary > .disclosure,
   position: sticky; top: calc(-1 * var(--space-1_5)); z-index: 1;
   margin-top: calc(-1 * var(--space-1_5)); padding-top: var(--space-1_5);
   /* Same fill as the panel: a summary inherits through the details' shadow slot, not the panel. */
-  border-radius: 0; background: color-mix(in srgb, var(--term-raise) 76%, var(--term-bg));
+  border-radius: 0; background: var(--term-raise);
 }
 .planIcon {
   display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px;
@@ -180,20 +181,24 @@ details[open] > summary > .disclosure,
 }
 .planCurrentText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .planMeter {
-  position: relative; flex: 0 1 96px; height: 5px; min-width: 40px; margin-left: auto; overflow: hidden;
-  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-line) 90%, transparent);
+  position: relative; flex: 0 1 88px; height: 4px; min-width: 40px; margin-left: auto; overflow: hidden;
+  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-line) 95%, transparent);
 }
-.planMeter > span { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); background: var(--term-success); transition: width var(--medium) var(--ease); }
+.planMeter > span { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); background: var(--term-accent); transition: width var(--medium) var(--ease); }
+.plan[data-finished] .planMeter > span { background: var(--term-success); }
 .planList { display: flex; flex-direction: column; gap: var(--space-0_5); margin: var(--space-1_5) 0 0; padding: var(--space-1_5) 0 0; border-top: 1px solid var(--term-line); list-style: none; }
 .planList li {
-  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0;
-  padding: var(--space-1) var(--space-2); border-radius: var(--radius);
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0;
+  padding: var(--space-1_25) var(--space-2_5); border-radius: var(--radius-sm);
   color: var(--term-text-2);
   transition: background-color var(--fast) var(--ease);
 }
 .planList li[data-status='in_progress'] {
-  background: color-mix(in srgb, var(--term-accent) 9%, transparent);
-  box-shadow: inset 2px 0 0 var(--term-accent);
+  background: color-mix(in srgb, var(--term-accent) 10%, transparent);
+}
+.planList li[data-status='in_progress']::before {
+  content: ''; position: absolute; left: 3px; top: 6px; bottom: 6px; width: 3px;
+  border-radius: var(--radius-pill); background: var(--term-accent);
 }
 .planStatus { display: inline-grid; flex: none; place-items: center; align-self: center; width: 18px; height: 18px; border-radius: var(--radius-pill); background: var(--term-well); color: var(--term-text-3); }
 .planList li[data-status='in_progress'] .planStatus { background: color-mix(in srgb, var(--term-accent) 18%, transparent); color: var(--term-accent); }
@@ -362,6 +367,17 @@ details[open] > summary > .disclosure,
   color: var(--term-accent);
 }
 .emptyActionLabel { white-space: nowrap; }
+.emptyShortcuts {
+  display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: var(--space-1_5) var(--space-4);
+  margin-top: var(--space-2); color: var(--term-text-3); font-size: var(--fs-micro);
+}
+.emptyShortcuts > span { display: inline-flex; align-items: center; gap: var(--space-1); }
+.emptyShortcuts kbd {
+  display: inline-block; padding: 1px var(--space-1_5);
+  border: 1px solid var(--term-line); border-radius: var(--radius-xs);
+  background: var(--term-well); color: var(--term-text-2);
+  font-family: var(--font-mono); font-size: .9em; line-height: 1.4;
+}
 
 /* Floating overlay anchored at the bottom of the timeline frame (R3): mounting or
    unmounting never alters `.timeline` clientHeight, eliminating the 36px flicker loop. */
@@ -378,15 +394,15 @@ details[open] > summary > .disclosure,
 .jumpLatest:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-accent) 52%, var(--term-line)); background: color-mix(in srgb, var(--term-accent) 7%, var(--term-float)); color: var(--term-fg); }
 .unread { min-width: 18px; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--term-accent); color: var(--term-on-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
 
-/* Messages: clean flat user surface on the right, editorial stream for agent replies (R1, R10). */
+/* Messages: calm elevated neutral-indigo user surface on the right, editorial stream for agent replies (R1, R10). */
 .message { position: relative; display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; border-radius: var(--radius); }
 .message[data-role='user'] { flex-direction: row-reverse; align-items: flex-start; gap: var(--space-2); }
 .userBubble {
   display: flex; flex-direction: column; gap: var(--space-2); max-width: min(82%, 68ch); min-width: 0;
-  padding: var(--space-2_5) var(--space-3_5);
-  border: 1px solid color-mix(in srgb, var(--term-accent) 20%, var(--term-line));
+  padding: var(--space-2_5) var(--space-4);
+  border: 1px solid var(--term-user-line, var(--term-line));
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
-  background: color-mix(in srgb, var(--term-accent) 7.5%, var(--term-raise));
+  background: var(--term-user-bg, var(--term-raise));
 }
 .userCommandHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .messageHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 26px; }
@@ -543,12 +559,12 @@ details[open] > summary > .disclosure,
   background: color-mix(in srgb, var(--term-well) 36%, var(--term-bg));
 }
 /* A command or skill the user sent is still the user's turn: it sits on the right like any
-   user message, with the bubble's tint, and opens to the full prompt in place. */
+   user message, with the bubble's surface, and opens to the full prompt in place. */
 .structuredMessage[data-role='user'] {
   align-self: flex-end; max-width: min(82%, 68ch);
-  border-color: color-mix(in srgb, var(--term-accent) 22%, var(--term-line));
+  border-color: var(--term-user-line, var(--term-line));
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
-  background: color-mix(in srgb, var(--term-accent) 7.5%, var(--term-raise));
+  background: var(--term-user-bg, var(--term-raise));
 }
 .structuredMessage[data-role='user'][data-open] { width: min(82%, 68ch); }
 .structuredMessage[data-role='user'] .structuredMessageBar { padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-2_5); }
@@ -632,15 +648,15 @@ details[open] > summary > .disclosure,
 /* Code blocks: crisp IDE-grade card with language badge, line count, wrap toggle and copy. */
 .codeBlock {
   margin: var(--space-3_5) 0; min-width: 0; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--term-frame) 72%, var(--term-line));
+  border: 1px solid color-mix(in srgb, var(--term-frame) 75%, var(--term-line));
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--term-well) 46%, var(--term-bg));
+  background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 46%, var(--term-bg)));
 }
 .codeHead {
   display: flex; align-items: center; gap: var(--space-2); min-height: 34px;
   padding: 0 var(--space-2) 0 var(--space-3);
   border-bottom: 1px solid var(--term-line);
-  background: color-mix(in srgb, var(--term-well) 88%, var(--term-bg));
+  background: var(--term-code-head, color-mix(in srgb, var(--term-well) 88%, var(--term-bg)));
   color: var(--term-text-3); font-size: var(--fs-micro);
 }
 .codeLanguage {
@@ -680,13 +696,13 @@ details[open] > summary > .disclosure,
 .codeBody { max-height: max(440px, 42vh); margin: 0; padding: var(--space-3_5) var(--space-4); overflow: auto; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: var(--acp-line-height, 1.55); white-space: pre; tab-size: 2; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .codeBody[data-wrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
 .codeBody code { font: inherit; color: inherit; background: none; box-shadow: none; padding: 0; }
-.codeBody :global(.tok-keyword), .codeBody :global(.tok-operatorKeyword), .codeBody :global(.tok-modifier) { color: var(--term-accent); }
-.codeBody :global(.tok-string), .codeBody :global(.tok-string2), .codeBody :global(.tok-regexp) { color: var(--term-success); }
-.codeBody :global(.tok-number), .codeBody :global(.tok-bool), .codeBody :global(.tok-atom), .codeBody :global(.tok-literal) { color: var(--term-warning); }
+.codeBody :global(.tok-keyword), .codeBody :global(.tok-operatorKeyword), .codeBody :global(.tok-modifier) { color: var(--term-syn-keyword, var(--term-accent)); }
+.codeBody :global(.tok-string), .codeBody :global(.tok-string2), .codeBody :global(.tok-regexp) { color: var(--term-syn-string, var(--term-success)); }
+.codeBody :global(.tok-number), .codeBody :global(.tok-bool), .codeBody :global(.tok-atom), .codeBody :global(.tok-literal) { color: var(--term-syn-number, var(--term-warning)); }
 .codeBody :global(.tok-comment), .codeBody :global(.tok-meta) { color: var(--term-text-3); font-style: italic; }
-.codeBody :global(.tok-typeName), .codeBody :global(.tok-className), .codeBody :global(.tok-namespace), .codeBody :global(.tok-tagName) { color: var(--term-accent-2); }
-.codeBody :global(.tok-propertyName), .codeBody :global(.tok-attributeName), .codeBody :global(.tok-labelName) { color: var(--term-text-2); }
-.codeBody :global(.tok-definition), .codeBody :global(.tok-function) { color: var(--term-fg); font-weight: var(--fw-semibold); }
+.codeBody :global(.tok-typeName), .codeBody :global(.tok-className), .codeBody :global(.tok-namespace), .codeBody :global(.tok-tagName) { color: var(--term-syn-type, var(--term-accent-2)); }
+.codeBody :global(.tok-propertyName), .codeBody :global(.tok-attributeName), .codeBody :global(.tok-labelName) { color: var(--term-syn-prop, var(--term-text-2)); }
+.codeBody :global(.tok-definition), .codeBody :global(.tok-function) { color: var(--term-syn-fn, var(--term-fg)); font-weight: var(--fw-medium); }
 .codeBody :global(.tok-invalid) { color: var(--term-danger); }
 
 /* Session startup info (R4): what the agent said before the first prompt, one clean pill until opened. */
@@ -751,9 +767,9 @@ details[open] > summary > .disclosure,
 .changedFilesStrip {
   display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0;
   padding: var(--space-1_5) var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--term-line) 88%, transparent);
+  border: 1px solid var(--term-line);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--term-well) 36%, var(--term-bg));
+  background: color-mix(in srgb, var(--term-raise) 65%, var(--term-bg));
 }
 .changedFilesHead {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0;
@@ -771,17 +787,19 @@ details[open] > summary > .disclosure,
 .changedFilesRemoved { color: var(--term-danger); }
 .changedFilesChips { display: flex; flex: 1 1 200px; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; }
 .changedFileChip {
-  display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; max-width: min(100%, 360px); min-height: 24px;
+  display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_25); min-width: 0; max-width: min(100%, 380px); min-height: 26px;
   padding: 0 var(--space-2);
-  border: 1px solid color-mix(in srgb, var(--term-line) 92%, transparent); border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--term-frame) 72%, var(--term-line)); border-radius: var(--radius-sm);
   background: var(--term-bg); color: var(--term-fg);
   font: inherit; font-size: var(--fs-micro); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .changedFileChip:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--term-accent) 46%, var(--term-line));
-  background: var(--term-hover);
+  border-color: color-mix(in srgb, var(--term-accent) 52%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 6%, var(--term-bg));
 }
+.changedFileOpenIcon { flex: none; color: var(--term-text-3); opacity: .68; transition: color var(--fast) var(--ease), opacity var(--fast) var(--ease); }
+.changedFileChip:hover:not(:disabled) .changedFileOpenIcon { color: var(--term-accent); opacity: 1; }
 .changedFileName { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-weight: var(--fw-medium); }
 .changedFileFolder { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--term-text-3); font-family: var(--font-mono); }
 .changedFileBadge {
@@ -1145,29 +1163,57 @@ details[open] > summary > .disclosure,
 /* Diffs: crisp code-review card with left-accented insert/delete rows and clean stats. */
 .diff {
   min-width: 0; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--term-frame) 72%, var(--term-line));
-  border-radius: var(--radius-lg); background: var(--term-bg);
+  border: 1px solid color-mix(in srgb, var(--term-frame) 75%, var(--term-line));
+  border-radius: var(--radius-lg); background: var(--term-code-bg, var(--term-bg));
 }
 /* The heading reads in words; only the path itself is set in mono. */
-.diffHead {
+.diffHead,
+.diffHeadEmbedded {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2);
   min-width: 0; min-height: 36px;
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  background: color-mix(in srgb, var(--term-well) 82%, var(--term-bg));
+  background: var(--term-code-head, color-mix(in srgb, var(--term-well) 82%, var(--term-bg)));
   color: var(--term-text-2); font-size: var(--fs-micro);
 }
+.diffHeadEmbedded { min-height: 32px; justify-content: space-between; }
 .diffToggle { display: flex; flex: 1 1 12em; align-items: center; justify-content: flex-start; gap: var(--space-1_5); min-width: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .diffGlyph { flex: none; color: var(--term-warning); opacity: .85; }
 .diffToggle:hover .diffPath { color: var(--term-fg); }
 .diffPath { min-width: 0; color: var(--term-text-2); overflow-wrap: anywhere; }
 .diffPathName { color: var(--term-fg); font-family: var(--font-mono); font-weight: var(--fw-semibold); }
+.diffPieceTitle { color: var(--term-fg); font-size: var(--fs-micro); font-weight: var(--fw-medium); }
 .diffHeadTools { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; }
 .diffStats { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-right: var(--space-1); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .diffAdded { padding: 1px var(--space-1_5); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-success) 14%, transparent); color: var(--term-success); line-height: 1.45; }
 .diffRemoved { padding: 1px var(--space-1_5); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-danger) 14%, transparent); color: var(--term-danger); line-height: 1.45; }
 .diffBody { min-width: 0; }
 .diffBody > .note, .diffBody > .truncatedNote, .diffBody > .error { padding: var(--space-1_5) var(--space-3); border-top: 1px solid var(--term-line); }
+.diffFallbackBanner {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-2_5) var(--space-3); border-top: 1px solid var(--term-line);
+  background: color-mix(in srgb, var(--term-well) 44%, var(--term-bg));
+}
+.diffTruncatedBar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);
+  padding: var(--space-1_5) var(--space-3); border-top: 1px solid var(--term-line);
+  background: color-mix(in srgb, var(--term-warning) 7%, var(--term-bg));
+}
+.diffTwiglaneBtn {
+  display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1);
+  min-height: 26px; padding: 0 var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-accent) 42%, var(--term-line)); border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--term-accent) 12%, var(--term-bg)); color: var(--term-accent);
+  font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-semibold); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.diffTwiglaneBtn:hover:not(:disabled) {
+  border-color: var(--term-accent);
+  background: color-mix(in srgb, var(--term-accent) 20%, var(--term-bg));
+  color: var(--term-fg);
+}
+.diffTwiglaneBtn:disabled { opacity: .45; cursor: not-allowed; }
 .diffRows { max-height: max(380px, 38vh); padding-block: var(--space-1); overflow: auto; border-top: 1px solid var(--term-line); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+.diffDrawerContent .diffRows { max-height: none; }
 .diffRow { display: flex; min-width: 0; }
 .diffRow:hover { background: color-mix(in srgb, var(--term-hover) 72%, transparent); }
 .diffRow[data-op='insert'] { background: color-mix(in srgb, var(--term-success) 9.5%, transparent); box-shadow: inset 2px 0 0 color-mix(in srgb, var(--term-success) 72%, transparent); }
@@ -1175,7 +1221,7 @@ details[open] > summary > .disclosure,
 .diffRow[data-op='delete'] { background: color-mix(in srgb, var(--term-danger) 9.5%, transparent); box-shadow: inset 2px 0 0 color-mix(in srgb, var(--term-danger) 72%, transparent); }
 .diffRow[data-op='delete']:hover { background: color-mix(in srgb, var(--term-danger) 14%, transparent); }
 .diffLineNo {
-  flex: none; width: 4ch; padding: 0 var(--space-1_25);
+  flex: none; min-width: 4.5ch; padding: 0 var(--space-1_25);
   background: color-mix(in srgb, var(--term-well) 36%, transparent);
   color: var(--term-text-3); font-variant-numeric: tabular-nums; text-align: right; user-select: none; opacity: .78;
 }
@@ -1221,14 +1267,14 @@ details[open] > summary > .disclosure,
 .terminal .terminalStatus[data-failed] { background: color-mix(in srgb, var(--term-danger) 15%, transparent); color: var(--term-danger); }
 .terminalOutput { max-height: max(240px, 24vh); margin: 0; padding: var(--space-2_5) var(--space-3); overflow: auto; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 
-/* Interactive decision cards (R4): high-trust desktop confirmation surfaces with clear
-   semantic badge, structured facts well, and unmistakable primary/secondary hierarchy. */
+/* Interactive decision cards (R4): calm, authoritative desktop confirmation surfaces
+   with crisp semantic header identity, structured facts well, and unmistakable action hierarchy. */
 .card {
   display: flex; flex-direction: column; gap: var(--space-3); min-width: 0;
   padding: var(--space-3_5) var(--space-4);
   border: 1px solid var(--term-frame); border-radius: var(--radius-xl);
   background: var(--term-raise);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 38%, transparent), 0 12px 28px -18px var(--term-shadow);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 32%, transparent), 0 12px 28px -18px var(--term-shadow);
   scroll-margin: var(--space-4);
 }
 .cardHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -1243,42 +1289,42 @@ details[open] > summary > .disclosure,
 [data-card='question'] .action { justify-content: flex-start; white-space: normal; text-align: start; overflow-wrap: anywhere; }
 .cardActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-top: var(--space-1); }
 
-/* 1) Agent protocol permission: crisp emerald accent treatment. */
+/* 1) Agent protocol permission: crisp sapphire-cobalt accent treatment. */
 .card[data-card='permission'] {
-  border-color: color-mix(in srgb, var(--term-accent) 34%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 4.5%, var(--term-raise));
+  border-color: color-mix(in srgb, var(--term-accent) 36%, var(--term-frame));
+  background: var(--term-raise);
 }
-.card[data-card='permission'] .cardTitle > svg { background: color-mix(in srgb, var(--term-accent) 16%, transparent); color: var(--term-accent); }
+.card[data-card='permission'] .cardTitle > svg { background: color-mix(in srgb, var(--term-accent) 14%, transparent); color: var(--term-accent); }
 .card[data-card='permission'] .cardTag {
-  border-color: color-mix(in srgb, var(--term-accent) 22%, transparent);
-  background: color-mix(in srgb, var(--term-accent) 11%, transparent);
+  border-color: color-mix(in srgb, var(--term-accent) 26%, transparent);
+  background: color-mix(in srgb, var(--term-accent) 10%, transparent);
   color: var(--term-accent);
 }
 
-/* 2) Cliora out-of-directory access approval: calm amber semantic treatment. */
+/* 2) Cliora out-of-directory access approval: clean elevated card with crisp amber framing. */
 .card[data-card='access'] {
-  border-color: color-mix(in srgb, var(--term-warning) 36%, var(--term-line));
-  background: color-mix(in srgb, var(--term-warning) 4.5%, var(--term-raise));
+  border-color: color-mix(in srgb, var(--term-warning) 40%, var(--term-frame));
+  background: var(--term-raise);
 }
-.card[data-card='access'] .cardTitle > svg { background: color-mix(in srgb, var(--term-warning) 16%, transparent); color: var(--term-warning); }
+.card[data-card='access'] .cardTitle > svg { background: color-mix(in srgb, var(--term-warning) 15%, transparent); color: var(--term-warning); }
 .card[data-card='access'] .cardTag {
-  border-color: color-mix(in srgb, var(--term-warning) 24%, transparent);
-  background: color-mix(in srgb, var(--term-warning) 11%, transparent);
+  border-color: color-mix(in srgb, var(--term-warning) 26%, transparent);
+  background: color-mix(in srgb, var(--term-warning) 10%, transparent);
   color: var(--term-warning);
 }
 
 /* 3) Structured elicitation form: calm info (--term-accent-2) semantic treatment. */
 .card[data-card='elicitation'],
 .card[data-card='url-elicitation'] {
-  border-color: color-mix(in srgb, var(--term-accent-2) 32%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent-2) 4%, var(--term-raise));
+  border-color: color-mix(in srgb, var(--term-accent-2) 36%, var(--term-frame));
+  background: var(--term-raise);
 }
 .card[data-card='elicitation'] .cardTitle > svg,
-.card[data-card='url-elicitation'] .cardTitle > svg { background: color-mix(in srgb, var(--term-accent-2) 16%, transparent); color: var(--term-accent-2); }
+.card[data-card='url-elicitation'] .cardTitle > svg { background: color-mix(in srgb, var(--term-accent-2) 15%, transparent); color: var(--term-accent-2); }
 .card[data-card='elicitation'] .cardTag,
 .card[data-card='url-elicitation'] .cardTag {
-  border-color: color-mix(in srgb, var(--term-accent-2) 22%, transparent);
-  background: color-mix(in srgb, var(--term-accent-2) 11%, transparent);
+  border-color: color-mix(in srgb, var(--term-accent-2) 24%, transparent);
+  background: color-mix(in srgb, var(--term-accent-2) 10%, transparent);
   color: var(--term-accent-2);
 }
 .elicitationWrap { min-width: 0; border-radius: var(--radius-xl); }
@@ -1286,26 +1332,35 @@ details[open] > summary > .disclosure,
 .accessFacts {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--space-1_5) var(--space-3);
   margin: 0; padding: var(--space-2_5) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--term-line) 85%, transparent); border-radius: var(--radius);
-  background: color-mix(in srgb, var(--term-bg) 72%, var(--term-well));
+  border: 1px solid var(--term-line); border-radius: var(--radius);
+  background: var(--term-code-bg, color-mix(in srgb, var(--term-bg) 72%, var(--term-well)));
   font-size: var(--fs-micro);
 }
 .accessFacts dt { color: var(--term-text-3); font-weight: var(--fw-semibold); }
 .accessFacts dd { min-width: 0; margin: 0; }
 .accessFacts code { display: inline-block; max-width: 100%; padding: 1px var(--space-1_5); border-radius: var(--radius-xs); background: color-mix(in srgb, var(--term-well) 85%, transparent); color: var(--term-fg); font-family: var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap; }
-.accessRecord { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-1) 0; color: var(--term-text-2); font-size: var(--fs-micro); border-radius: var(--radius-sm); }
+.accessRecord { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; padding: var(--space-1) 0; color: var(--term-text-2); font-size: var(--fs-micro); border-radius: var(--radius-sm); }
 .accessLine { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); min-width: 0; }
 .accessLine > svg { flex: none; color: var(--term-success); }
-.accessRecord[data-automatic] .accessLine > svg, .accessRecord[data-automatic] .accessDecision { color: var(--term-warning); }
+.accessRecord[data-automatic] .accessLine > svg { color: color-mix(in srgb, var(--term-warning) 82%, var(--term-text-2)); }
+.accessRecord[data-automatic] .accessDecision {
+  padding: 0 var(--space-1_5);
+  border: 1px solid color-mix(in srgb, var(--term-warning) 22%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-warning) 9%, transparent);
+  color: color-mix(in srgb, var(--term-warning) 84%, var(--term-text-2));
+  font-weight: var(--fw-medium);
+}
 .accessRecord[data-decision='denied'] .accessLine > svg, .accessRecord[data-decision='withdrawn'] .accessLine > svg,
 .accessRecord[data-decision='denied'] .accessDecision, .accessRecord[data-decision='withdrawn'] .accessDecision { color: var(--term-danger); }
 .accessDecision { font-weight: var(--fw-semibold); color: var(--term-fg); }
 .accessKind { color: var(--term-text-3); }
 .accessPath, .accessDetail {
-  min-width: 0; padding: 1px var(--space-2);
+  min-width: 0; padding: var(--space-0_5) var(--space-2);
   border: 1px solid color-mix(in srgb, var(--term-line) 80%, transparent); border-radius: var(--radius-pill);
   background: var(--term-well); color: var(--term-fg); font-family: var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap;
 }
+.accessDetail { max-height: 140px; overflow: auto; border-radius: var(--radius-sm); }
 
 /* Lighter entries. */
 .notice { display: flex; align-items: flex-start; gap: var(--space-1_5); margin: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.5; overflow-wrap: anywhere; }
@@ -1313,7 +1368,70 @@ details[open] > summary > .disclosure,
 .notice > span { min-width: 0; }
 .notice[data-level='warning'] { background: color-mix(in srgb, var(--term-warning) 7%, transparent); color: var(--term-warning); }
 .notice[data-level='error'] { background: color-mix(in srgb, var(--term-danger) 8%, transparent); color: var(--term-danger); }
-.notice[data-code='yolo_allowed'] { background: color-mix(in srgb, var(--term-warning) 7%, transparent); color: var(--term-warning); }
+/* Quiet single-line auto-approval row (replaces multi-line amber warning walls). */
+.autoApprove {
+  display: flex; flex-direction: column; min-width: 0;
+  border-radius: var(--radius-sm);
+}
+.autoApprove:not([data-embedded]) {
+  border: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent);
+  background: color-mix(in srgb, var(--term-well) 56%, var(--term-bg));
+}
+.autoApproveRow {
+  appearance: none; box-shadow: none;
+  display: flex; align-items: center; gap: var(--space-1_5); width: 100%; min-width: 0; min-height: 24px;
+  padding: var(--space-0_5) var(--space-2);
+  border: 0; border-radius: var(--radius-sm); background: transparent;
+  color: var(--term-text-3); font: inherit; font-size: var(--fs-micro); line-height: 1.4; text-align: left;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.autoApprove[data-embedded] > .autoApproveRow { padding: var(--space-0_5) var(--space-1_5); }
+button.autoApproveRow { cursor: pointer; }
+button.autoApproveRow:hover { background: var(--term-hover); color: var(--term-text-2); box-shadow: none; }
+button.autoApproveRow:active { transform: none; box-shadow: none; }
+button.autoApproveRow:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+.autoApproveChevron { flex: none; color: var(--term-text-3); opacity: 0.72; transition: transform var(--fast) var(--ease), opacity var(--fast) var(--ease); }
+.autoApprove[data-open] .autoApproveChevron { transform: rotate(90deg); opacity: 1; }
+.autoApproveBadge {
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
+  padding: 0 var(--space-1_5);
+  border: 1px solid color-mix(in srgb, var(--term-warning) 22%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-warning) 9%, transparent);
+  color: color-mix(in srgb, var(--term-warning) 84%, var(--term-text-2));
+  font-weight: var(--fw-medium); white-space: nowrap;
+}
+.autoApproveBadge > svg { flex: none; }
+.autoApproveSubject {
+  flex: 1 1 auto; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono); color: var(--term-text-3);
+}
+button.autoApproveRow:hover .autoApproveSubject,
+.autoApprove[data-open] .autoApproveSubject { color: var(--term-text-2); }
+.autoApproveOption {
+  flex: none; padding: 0 var(--space-1_5);
+  border: 1px solid color-mix(in srgb, var(--term-line) 78%, transparent);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-well) 82%, transparent);
+  color: var(--term-text-3); white-space: nowrap;
+}
+.autoApproveBody {
+  position: relative; min-width: 0;
+  margin: var(--space-0_5) var(--space-1_5) var(--space-1) var(--space-4);
+  padding: var(--space-1_5) var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--term-line) 80%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--term-well) 74%, var(--term-bg));
+}
+.autoApprovePre {
+  margin: 0; max-height: 180px; overflow: auto;
+  padding-right: var(--space-6);
+  color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+}
+.autoApproveCopy { position: absolute; top: var(--space-1); right: var(--space-1); }
 /* A turn that ended other than normally says why, with an icon; a normal end says nothing. */
 .turn { display: flex; align-items: flex-start; gap: var(--space-1_5); margin: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.5; }
 .turn > svg { flex: none; margin-top: var(--space-0_5); }
@@ -1449,6 +1567,16 @@ details[open] > summary > .disclosure,
 }
 .diffDrawerActionBtn:hover:not(:disabled) { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); }
 .diffDrawerActionBtn:disabled { opacity: .45; cursor: not-allowed; }
+.diffDrawerTwiglaneBtn {
+  border-color: color-mix(in srgb, var(--term-accent) 42%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 10%, var(--term-bg));
+  color: var(--term-accent);
+}
+.diffDrawerTwiglaneBtn:hover:not(:disabled) {
+  border-color: var(--term-accent);
+  background: color-mix(in srgb, var(--term-accent) 18%, var(--term-bg));
+  color: var(--term-fg);
+}
 .diffDrawerError {
   display: flex; align-items: flex-start; gap: var(--space-1_5); flex: none;
   padding: var(--space-2) var(--space-3);
@@ -1470,21 +1598,37 @@ details[open] > summary > .disclosure,
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
 .diffDrawerFileItem {
-  display: flex; align-items: center; gap: var(--space-0_5); min-width: 0;
+  position: relative; display: flex; align-items: center; gap: var(--space-0_5); min-width: 0;
   border-radius: var(--radius-sm);
   transition: background-color var(--fast) var(--ease);
 }
 .diffDrawerFileItem:hover { background: var(--term-hover); }
 .diffDrawerFileItem[data-selected] { background: color-mix(in srgb, var(--term-accent) 12%, transparent); }
+.diffDrawerFileItem[data-selected]::before {
+  content: ''; position: absolute; left: 2px; top: 5px; bottom: 5px; width: 3px;
+  border-radius: var(--radius-pill); background: var(--term-accent);
+}
 .diffDrawerFileBtn {
-  display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; min-height: 28px;
-  padding: var(--space-0_5) var(--space-1_5); border: 0; border-radius: var(--radius-sm); background: transparent;
+  display: flex; flex: 1 1 auto; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: var(--space-0_5);
+  min-width: 0; min-height: 36px;
+  padding: var(--space-1_25) var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent;
   color: var(--term-text-2); font: inherit; font-size: var(--fs-micro); text-align: left; cursor: pointer;
 }
+.diffDrawerFileTop {
+  display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; width: 100%;
+}
+.diffDrawerChangeDot {
+  flex: none; width: 6px; height: 6px; border-radius: var(--radius-pill); background: var(--term-warning);
+}
+.diffDrawerChangeDot[data-change='add'] { background: var(--term-success); }
+.diffDrawerChangeDot[data-change='delete'] { background: var(--term-danger); }
+.diffDrawerChangeDot[data-change='rename'],
+.diffDrawerChangeDot[data-change='copy'] { background: var(--term-accent); }
 .diffDrawerFileItem[data-selected] .diffDrawerFileBtn { color: var(--term-fg); font-weight: var(--fw-semibold); }
-.diffDrawerFileName { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--term-fg); }
-.diffDrawerFileFolder { flex: 1 1 100%; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--term-text-3); font-family: var(--font-mono); }
-.diffDrawerFileHoverActions { display: inline-flex; flex: none; align-items: center; opacity: 0; transition: opacity var(--fast) var(--ease); }
+.diffDrawerFileName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--term-fg); text-align: left; }
+.diffDrawerFileDelta { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; font-family: var(--font-mono); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
+.diffDrawerFileFolder { display: block; min-width: 0; width: 100%; padding-left: var(--space-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--term-text-3); font-family: var(--font-mono); text-align: left; }
+.diffDrawerFileHoverActions { display: inline-flex; flex: none; align-items: center; padding-right: var(--space-1); opacity: 0; transition: opacity var(--fast) var(--ease); }
 .diffDrawerFileItem:hover .diffDrawerFileHoverActions, .diffDrawerFileItem:focus-within .diffDrawerFileHoverActions { opacity: 1; }
 @media (hover: none) { .diffDrawerFileHoverActions { opacity: 1; } }
 .diffDrawerContent {
@@ -1492,6 +1636,7 @@ details[open] > summary > .disclosure,
   overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2_5) var(--space-3);
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
+.diffDrawerPieceMeta { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
 .diffDrawerPiece { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
 .diffDrawerPieceHead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
 .diffDrawerFallback {
@@ -1638,7 +1783,7 @@ details[open] > summary > .disclosure,
 
 @media (prefers-reduced-motion: reduce) {
   .cursor, .thoughtPulse, .planCurrentDot, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner > svg, [data-located], .runStatusPulse, .subagentPulse { animation: none; }
-  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFilesMoreToggle, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .subagentToggle, .structuredMessageToggle, .codeFoldChevron { transition: none; }
+  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .codeFoldChevron, .autoApproveRow, .autoApproveChevron { transition: none; }
 }
 /* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
 .thoughtBody strong, .stepThought strong { color: var(--term-fg); font-weight: var(--fw-semibold); }

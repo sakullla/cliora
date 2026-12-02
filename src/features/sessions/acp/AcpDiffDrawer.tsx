@@ -44,12 +44,14 @@ export type AcpDiffDrawerProps = {
   onClose: () => void;
   onLocateStep?: (stepId: string) => void;
   onOpenPath?: (target: string) => Promise<void>;
+  /** Launches Twiglane review for this session's worktree (local or remote SSH). */
+  onOpenTwiglane?: () => Promise<void>;
 };
 
 /**
  * Built-in Diff preview drawer (R5). Clicking any changed file opens this drawer
  * focused on that file, supporting multi-file switching (↑/↓, Esc, filter when > 12 files),
- * Myers diffs via AcpDiff, step locate, and explicit error reporting on external open failures.
+ * Myers diffs via AcpDiff, step locate, Twiglane handoff, and explicit error reporting.
  */
 export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   open,
@@ -61,12 +63,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   onClose,
   onLocateStep,
   onOpenPath,
+  onOpenTwiglane,
 }: AcpDiffDrawerProps) {
   const { t } = useTranslation();
   const drawerRef = useRef<HTMLElement | null>(null);
   const [filter, setFilter] = useState('');
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState(false);
+  const [openingTwiglane, setOpeningTwiglane] = useState(false);
 
   const filtered = useMemo(
     () => (files.length > DRAWER_FILTER_THRESHOLD ? filterChangedFiles(files, filter, directory) : [...files]),
@@ -156,6 +160,17 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       .finally(() => setOpening(false));
   }
 
+  function handleOpenTwiglane() {
+    if (!onOpenTwiglane || openingTwiglane) return;
+    setOpenError('');
+    setOpeningTwiglane(true);
+    void onOpenTwiglane()
+      .catch((value) => {
+        setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
+      })
+      .finally(() => setOpeningTwiglane(false));
+  }
+
   return <aside
     ref={drawerRef}
     className={styles.diffDrawer}
@@ -204,6 +219,18 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             <Icon name="arrowDown" size={12} />
           </button>
         </>}
+        {onOpenTwiglane && <button
+          type="button"
+          className={`${styles.diffDrawerActionBtn} ${styles.diffDrawerTwiglaneBtn}`}
+          data-acp-diff-drawer-twiglane=""
+          disabled={openingTwiglane}
+          aria-label={t('sessions.acpDiffDrawerTwiglane')}
+          title={t('sessions.reviewHint')}
+          onClick={handleOpenTwiglane}
+        >
+          <Icon name="branch" size={12} />
+          <span>{openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffDrawerTwiglane')}</span>
+        </button>}
         {onLocateStep && <button
           type="button"
           className={styles.diffDrawerActionBtn}
@@ -283,12 +310,15 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                 title={entry.path}
                 onClick={() => onSelectPath(entry.path)}
               >
-                <span className={styles.diffDrawerFileName}>{name}</span>
+                <span className={styles.diffDrawerFileTop}>
+                  <span className={styles.diffDrawerChangeDot} data-change={entry.change} aria-hidden="true" />
+                  <span className={styles.diffDrawerFileName}>{name}</span>
+                  {(entry.added > 0 || entry.removed > 0) && <span className={styles.diffDrawerFileDelta}>
+                    {entry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
+                    {entry.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
+                  </span>}
+                </span>
                 {folder && <span className={styles.diffDrawerFileFolder}>{folder}</span>}
-                {(entry.added > 0 || entry.removed > 0) && <span className={styles.changedFileRowDelta}>
-                  {entry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
-                  {entry.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
-                </span>}
               </button>
               <div className={styles.diffDrawerFileHoverActions}>
                 {onLocateStep && <button
@@ -316,38 +346,63 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       </div>}
 
       <div className={styles.diffDrawerContent}>
-        {activeEntry.diffs.length > 1 && <p className={styles.note}>
-          {t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}
-        </p>}
+        {activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
+          <p className={styles.note}>{t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}</p>
+        </div>}
 
         {activeEntry.diffs.length > 0
           ? activeEntry.diffs.map((piece, index) => {
               const noticeKey = diffNoticeKey(piece.change);
+              const multi = activeEntry.diffs.length > 1;
               return <div key={`${activeEntry.path}:${piece.stepId}:${index}`} className={styles.diffDrawerPiece} data-diff-change={piece.change}>
-                {activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceHead}>
-                  <span className={styles.fieldLabel}>
-                    {t('sessions.acpDiffDrawerStepHeading', { index: index + 1, title: piece.stepTitle })}
-                  </span>
-                  {onLocateStep && <button
-                    type="button"
-                    className={styles.linkAction}
-                    onClick={() => onLocateStep(piece.stepId)}
-                  >
-                    {t('sessions.acpDiffDrawerLocate')}
-                  </button>}
-                </div>}
                 {noticeKey && <p className={styles.fieldLabel} data-diff-label="">
                   {t(noticeKey, { path: piece.path, old: piece.oldPath ?? '' })}
                 </p>}
-                {!piece.isBinary && <AcpDiff
-                  path={piece.path}
-                  oldText={piece.oldText}
-                  newText={piece.newText}
-                  truncated={piece.truncated}
-                  open
-                  directory={directory}
-                  onOpenPath={onOpenPath}
-                />}
+                {piece.isBinary
+                  ? <div className={styles.diffDrawerFallback}>
+                    <p className={styles.note}>{t('sessions.acpDiffBinary', { path: shownPath })}</p>
+                    <div className={styles.inlineActions}>
+                      {onOpenTwiglane && <button
+                        type="button"
+                        className={styles.diffTwiglaneBtn}
+                        data-acp-diff-open-twiglane=""
+                        disabled={openingTwiglane}
+                        onClick={handleOpenTwiglane}
+                      >
+                        <Icon name="branch" size={12} />
+                        <span>{openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffOpenTwiglaneFull')}</span>
+                      </button>}
+                      {onLocateStep && <button
+                        type="button"
+                        className={styles.action}
+                        data-variant="secondary"
+                        onClick={() => onLocateStep(piece.stepId)}
+                      >
+                        <Icon name="arrowDown" size={12} />
+                        {t('sessions.acpDiffDrawerLocate')}
+                      </button>}
+                    </div>
+                  </div>
+                  : <AcpDiff
+                    path={piece.path}
+                    oldText={piece.oldText}
+                    newText={piece.newText}
+                    truncated={piece.truncated}
+                    label={multi ? t('sessions.acpDiffDrawerStepHeading', { index: index + 1, title: piece.stepTitle }) : undefined}
+                    open
+                    embedded
+                    embeddedActions={multi && onLocateStep ? <button
+                      type="button"
+                      className={styles.linkAction}
+                      onClick={() => onLocateStep(piece.stepId)}
+                    >
+                      {t('sessions.acpDiffDrawerLocate')}
+                    </button> : undefined}
+                    directory={directory}
+                    onOpenPath={onOpenPath}
+                    onOpenTwiglane={onOpenTwiglane ? handleOpenTwiglane : undefined}
+                    twiglaneBusy={openingTwiglane}
+                  />}
               </div>;
             })
           : <div className={styles.diffDrawerFallback} data-acp-diff-drawer-fallback="">
@@ -356,8 +411,18 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               {activeEntry.summaries.length > 0 && <ul className={styles.diffDrawerSummaryList}>
                 {activeEntry.summaries.map((summary, index) => <li key={index}>{summary}</li>)}
               </ul>}
-              {onLocateStep && <div className={styles.inlineActions}>
-                <button
+              {(onOpenTwiglane || onLocateStep) && <div className={styles.inlineActions}>
+                {onOpenTwiglane && <button
+                  type="button"
+                  className={styles.diffTwiglaneBtn}
+                  data-acp-diff-open-twiglane=""
+                  disabled={openingTwiglane}
+                  onClick={handleOpenTwiglane}
+                >
+                  <Icon name="branch" size={12} />
+                  <span>{openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffOpenTwiglaneFull')}</span>
+                </button>}
+                {onLocateStep && <button
                   type="button"
                   className={styles.action}
                   data-variant="secondary"
@@ -365,7 +430,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                 >
                   <Icon name="arrowDown" size={12} />
                   {t('sessions.acpDiffDrawerLocate')}
-                </button>
+                </button>}
               </div>}
             </div>}
       </div>

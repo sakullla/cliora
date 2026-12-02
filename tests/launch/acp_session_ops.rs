@@ -805,6 +805,65 @@ fn a_dropped_image_file_is_read_inside_checked_and_asks_outside_between_turns() 
     worker.join().unwrap();
 }
 
+#[test]
+fn remote_and_endpoint_sessions_read_absolute_local_images_through_user_approval() {
+    let temp = temp_dir();
+    let local_image = temp.path().join("2026-10-27T20-24-02.744.png");
+    std::fs::write(&local_image, PNG_BYTES).unwrap();
+    let local_text = temp.path().join("notes.txt");
+    std::fs::write(&local_text, "plain text").unwrap();
+    let remote_dir = temp.path().join("remote-only");
+    let open_remote = |image: bool, mode: LaunchMode| {
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            initialize(
+                &mut agent,
+                json!({ "protocolVersion": 1, "agentCapabilities": { "promptCapabilities": { "image": image } } }),
+            );
+            create(&mut agent, "session-1");
+            agent.stay_connected();
+        });
+        let mut start = spec(&remote_dir);
+        start.project_id = Some("remote:fixture".into());
+        start.mode = mode;
+        (open(start, io).unwrap().id, worker)
+    };
+
+    // Normal mode: relative paths and non-image files fail before any card; an
+    // absolute local image asks for once-only user approval and reads cleanly.
+    let (id, worker) = open_remote(true, LaunchMode::Normal);
+    assert!(read_image(&id, "2026-10-27T20-24-02.744.png").unwrap_err().contains("绝对路径"));
+    assert!(read_image(&id, &local_text.display().to_string()).unwrap_err().contains("PNG"));
+    assert!(snapshot_of(&id).pending.is_empty());
+
+    let done = read_image_later(&id, &local_image.display().to_string());
+    let card = wait_for(|| snapshot_of(&id).pending.first().cloned(), "远端会话本机图片审批卡");
+    assert!(respond_access(&id, &card, "session").unwrap_err().contains("允许一次"));
+    respond_access(&id, &card, "once").unwrap();
+    let image = done.recv_timeout(Duration::from_secs(8)).unwrap().unwrap();
+    assert_eq!(image.name, "2026-10-27T20-24-02.744.png");
+    assert_eq!(image.mime_type, "image/png");
+    assert_eq!(image.size, PNG_BYTES.len() as u64);
+    assert_eq!(image.data_base64, png());
+    assert!(snapshot_of(&id).grants.is_empty());
+    close(&id).unwrap();
+    worker.join().unwrap();
+
+    // YOLO mode: reads the absolute local image immediately.
+    let (yolo_id, yolo_worker) = open_remote(true, LaunchMode::Yolo);
+    let image = read_image(&yolo_id, &local_image.display().to_string()).unwrap();
+    assert_eq!(image.name, "2026-10-27T20-24-02.744.png");
+    assert_eq!(image.data_base64, png());
+    close(&yolo_id).unwrap();
+    yolo_worker.join().unwrap();
+
+    // Without the image capability, nothing is read.
+    let (plain_id, plain_worker) = open_remote(false, LaunchMode::Yolo);
+    assert!(read_image(&plain_id, &local_image.display().to_string()).unwrap_err().contains("没有声明"));
+    close(&plain_id).unwrap();
+    plain_worker.join().unwrap();
+}
+
 fn access_records(snapshot: &AcpSessionSnapshot) -> Vec<AcpAccess> {
     snapshot
         .timeline
