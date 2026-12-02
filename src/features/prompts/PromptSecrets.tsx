@@ -136,8 +136,15 @@ type Form = { kind: 'create'; referenceId?: string } | { kind: 'rename'; id: str
  * placeholder; "AI access" holds the broker metadata (connections, saved scripts and
  * activity) that a controlled use is defined by.
  */
-export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReference, onLocateReference }: {
+/** `${NAME}` written in the body. It reads like a variable but is plain text no AI can resolve. */
+export function bodyPlaceholders(body: string): string[] {
+  return [...new Set([...body.matchAll(/\$\{([^${}\n]{1,80})\}/g)].map(match => match[1].trim()).filter(Boolean))].slice(0, 20);
+}
+
+export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReference, onLocateReference, onReplacePlaceholders }: {
   local: boolean; body: string; disabled?: boolean;
+  /** Turn `${NAME}` text into the reference of the local secret with that name. */
+  onReplacePlaceholders?: (pairs: { text: string; reference: string }[]) => void;
   /** `atCaret` marks a bare reference, which belongs where the writer was typing. */
   onInsert: (reference: string, atCaret?: boolean) => void;
   onRemoveReference?: (id: string) => void;
@@ -195,6 +202,9 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
   const tokens = useMemo(() => promptSecretTokens(body), [body]);
   const referenceText = tokens.join(' ');
   const referencedIds = useMemo(() => new Set(tokens.map(token => compactId(token.slice('{{cliora-secret:'.length, -2)))), [tokens]);
+  const placeholders = useMemo(() => bodyPlaceholders(body), [body]);
+  const placeholderKey = placeholders.join('\n');
+  const [placeholderSecrets, setPlaceholderSecrets] = useState<Record<string, PromptSecret | null>>({});
 
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -213,6 +223,21 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
     const timer = window.setTimeout(() => void reload(), search ? 150 : 0);
     return () => { window.clearTimeout(timer); pageRequest.current++; };
   }, [local, tab, search, offset, referenceText, revision]);
+
+  // Each `${NAME}` is looked up by its exact name; only an available secret can replace it.
+  useEffect(() => {
+    if (!local || !placeholderKey) { setPlaceholderSecrets({}); return; }
+    let current = true;
+    const timer = window.setTimeout(() => {
+      void Promise.all(placeholderKey.split('\n').map(async name => {
+        try {
+          const page = await native.listPromptSecretPage(name, 0, '');
+          return [name, page?.items?.find(item => item.alias === name && item.status === 'available') ?? null] as const;
+        } catch { return [name, null] as const; }
+      })).then(entries => { if (current && mounted.current) setPlaceholderSecrets(Object.fromEntries(entries)); });
+    }, 300);
+    return () => { current = false; window.clearTimeout(timer); };
+  }, [local, placeholderKey, revision]);
 
   useEffect(() => {
     if (!local || !referenceText) { setReferences([]); return; }
@@ -327,6 +352,9 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
     } catch (failure) {
       if (mounted.current) setError(formatFailure(failure, t('library.secrets.saveFailed'), t('library.secrets.retry')));
     } finally { if (mounted.current) setBusy(false); }
+  }
+  function insert(secret: PromptSecret) {
+    setError(''); onInsert(secret.reference, true); announce(t('library.secrets.inserted', { name: secret.alias }));
   }
   function openCreate(referenceId?: string) { setError(''); setAlias(''); setValue(''); setValueShown(false); setGrantSecretId(''); setTab('secrets'); setForm({ kind: 'create', referenceId }); }
   function openRename(secret: PromptSecret) { setError(''); setAlias(secret.alias); setValue(''); setValueShown(false); setForm({ kind: 'rename', id: secret.id }); }
@@ -492,9 +520,22 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
   const brokerState = !brokerReady || !brokerChecked ? 'unknown' : broker.running ? 'running' : 'offline';
   const locale = i18n.language?.startsWith('en') ? 'en' : 'zh-CN';
   const problems = references.filter(item => item.status !== 'available').length;
+  // A reference already shown as a row with 已在正文 needs no second chip; the bar keeps the
+  // broken ones and those outside the current page or search.
+  const listedIds = new Set(secrets.map(secret => compactId(secret.id)));
+  const chipReferences = references.filter(item => item.status !== 'available' || !listedIds.has(compactId(item.id)));
+  const convertible = placeholders.flatMap(name => {
+    const secret = placeholderSecrets[name];
+    return secret ? [{ name, secret }] : [];
+  });
+  function convertPlaceholders() {
+    if (!onReplacePlaceholders || !convertible.length) return;
+    onReplacePlaceholders(convertible.map(({ name, secret }) => ({ text: '${' + name + '}', reference: secret.reference })));
+    announce(t('library.secrets.placeholdersConverted', { count: convertible.length }));
+  }
   // Broken references come first: they are the ones that need a decision.
-  const orderedReferences = useMemo(() => references.map((item, index) => ({ item, index }))
-    .sort((a, b) => statusRank[a.item.status] - statusRank[b.item.status] || a.index - b.index).map(entry => entry.item), [references]);
+  const orderedReferences = chipReferences.map((item, index) => ({ item, index }))
+    .sort((a, b) => statusRank[a.item.status] - statusRank[b.item.status] || a.index - b.index).map(entry => entry.item);
   // Aliases are unique on this device. The loaded page catches the common case early;
   // the store still rejects a clash outside it.
   const trimmedAlias = alias.trim();
@@ -550,7 +591,12 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
 
     {tab === 'secrets' ? <div className={styles.panel} role="tabpanel" aria-label={t('library.secrets.tabs.secrets')}>
       {pageError && <div className={styles.alert} role="alert" data-secret-page-error><Icon name="alert" size={14} /><span>{pageError}</span><Button size="sm" variant="ghost" disabled={loading} onClick={() => void reload()}>{t('library.secrets.retry')}</Button></div>}
-      {references.length > 0 && <div className={styles.refs} data-secret-references data-problem={problems > 0 || undefined}>
+      {convertible.length > 0 && onReplacePlaceholders && <div className={styles.placeholders} data-secret-placeholders>
+        <Icon name="info" size={14} />
+        <span>{t('library.secrets.placeholdersHint', { names: convertible.map(entry => '${' + entry.name + '}').join('、'), count: convertible.length })}</span>
+        <Button size="sm" variant="primary" data-secret-placeholders-convert disabled={disabled || busy} onClick={convertPlaceholders}>{t('library.secrets.placeholdersConvert')}</Button>
+      </div>}
+      {orderedReferences.length > 0 && <div className={styles.refs} data-secret-references data-problem={problems > 0 || undefined}>
         <span className={styles.refsLabel}>{problems > 0 && <Icon name="alert" size={12} />}{problems > 0 ? t('library.secrets.referencesProblem', { count: problems }) : t('library.secrets.references')}</span>
         {orderedReferences.map(item => {
           return <span className={styles.ref} key={item.id} title={item.reference} data-secret-reference={item.reference} data-secret-reference-status={item.status}>
@@ -626,10 +672,13 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
                 {secret.status === 'missing'
                   ? <Button size="sm" data-secret-refill-row={secret.id} disabled={disabled || busy} icon={<Icon name="lock" size={12} />} onClick={() => openValue(secret)}>{t('library.secrets.refillValue')}</Button>
                   : <>
-                    {!referenced && <Button size="sm" variant="ghost" data-secret-insert title={t('library.secrets.insertTitle', { name: secret.alias })} disabled={disabled || busy || secret.status !== 'available'} onClick={() => { setError(''); onInsert(secret.reference, true); announce(t('library.secrets.inserted', { name: secret.alias })); }}>{t('library.secrets.insert')}</Button>}
-                    {!(direct && referenced) && <Button size="sm" data-secret-direct title={t('library.secrets.directHint')} disabled={disabled || busy || secret.status !== 'available'} onClick={() => void setDirectUse(secret, true)}>{t('library.secrets.directUse')}</Button>}
+                    {/* One action per row: AI use also inserts the reference; inserting alone stays in the menu. */}
+                    {direct && !referenced && <Button size="sm" data-secret-insert title={t('library.secrets.insertTitle', { name: secret.alias })} disabled={disabled || busy || secret.status !== 'available'} onClick={() => insert(secret)}>{t('library.secrets.insert')}</Button>}
+                    {!direct && <Button size="sm" data-secret-direct title={t('library.secrets.directHint')} disabled={disabled || busy || secret.status !== 'available'} onClick={() => void setDirectUse(secret, true)}>{t('library.secrets.directUse')}</Button>}
                   </>}
                 <RowMenu label={t('library.secrets.manage', { name: secret.alias })}>
+                  {!direct && !referenced && secret.status === 'available' && <button role="menuitem" data-secret-insert title={t('library.secrets.insertTitle', { name: secret.alias })} disabled={disabled || busy} onClick={() => insert(secret)}>{t('library.secrets.insertOnly')}</button>}
+                  {referenced && onRemoveReference && <button role="menuitem" data-secret-row-remove-reference disabled={disabled || busy} onClick={() => { onRemoveReference(secret.id); announce(t('library.secrets.referenceRemoved')); }}>{t('library.secrets.removeFromBody')}</button>}
                   {!grantCount && <button role="menuitem" data-secret-grant disabled={disabled || busy} onClick={() => setGrantSecretId(secret.id)}>{t('library.secrets.broker.grant')}</button>}
                   {direct && <button role="menuitem" data-secret-direct-revoke disabled={disabled || busy} onClick={() => void setDirectUse(secret, false)}>{t('library.secrets.revokeDirect')}</button>}
                   <button role="menuitem" data-secret-copy-reference onClick={() => void copyReference(secret)}>{t('library.secrets.copyReference')}</button>

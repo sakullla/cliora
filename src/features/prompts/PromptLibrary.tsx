@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { native } from '../../lib/native';
 import { FOCUS_REFRESH_INTERVAL, WORKSPACES_CHANGED } from '../../lib/workspaceEvents';
@@ -43,6 +43,15 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
   // The body caret survives a click into the secret panel so a reference lands where the writer stopped.
   const bodyRef = useRef<HTMLTextAreaElement | null>(null);
   const bodyCaret = useRef<BodySelection | null>(null);
+  // WebKit resets a textarea's scroll when React replaces its value, so a reference inserted or
+  // removed from the panel would throw the reader back to the top of the body.
+  const bodyScroll = useRef<number | null>(null);
+  function keepBodyScroll() { if (bodyRef.current) bodyScroll.current = bodyRef.current.scrollTop; }
+  useLayoutEffect(() => {
+    const node = bodyRef.current; const top = bodyScroll.current;
+    bodyScroll.current = null;
+    if (node && top !== null && node.scrollTop !== top) node.scrollTop = top;
+  }, [draft?.body]);
   const [tagText, setTagText] = useState('');
   const [savedText, setSavedText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -135,6 +144,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
     bodyCaret.current = { start: selectionStart, end: selectionEnd };
   }
   function insertIntoBody(reference: string, atCaret?: boolean) {
+    keepBodyScroll();
     setDraft(current => {
       if (!current) return current;
       const next = insertReferenceAt(current.body, reference, atCaret ? bodyCaret.current : null);
@@ -360,7 +370,7 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
         {draft.scope.kind === 'unresolved' && <p className={styles.warning}>{t('prompts.oldScope')}</p>}
         <label><span className={styles.labelRow}>{t('prompts.body')}<span className={styles.hint}>{t('prompts.chars', { count: draft.body.length })}</span></span><textarea ref={bindBody} aria-label={t('library.page.bodyEditorLabel')} rows={14} value={draft.body} onSelect={rememberCaret} onChange={event => { rememberCaret(event); setDraft({ ...draft, body: event.target.value }); }} /></label>
         {/* Secret values never enter the draft: only the canonical reference text does. */}
-        <PromptSecrets local={!context.targetId || context.targetId === 'local'} body={draft.body} disabled={busy} onInsert={insertIntoBody} onRemoveReference={id => { bodyCaret.current = null; setDraft(current => current ? { ...current, body: removeReference(current.body, id) } : current); }} onLocateReference={locateInBody} />
+        <PromptSecrets local={!context.targetId || context.targetId === 'local'} body={draft.body} disabled={busy} onInsert={insertIntoBody} onRemoveReference={id => { bodyCaret.current = null; keepBodyScroll(); setDraft(current => current ? { ...current, body: removeReference(current.body, id) } : current); }} onLocateReference={locateInBody} onReplacePlaceholders={pairs => { bodyCaret.current = null; keepBodyScroll(); setDraft(current => current ? { ...current, body: pairs.reduce((text, pair) => text.split(pair.text).join(pair.reference), current.body) } : current); }} />
         <div className="dialog-footer">
           <Badge tone={dirty ? 'warning' : 'neutral'} dot={dirty}>{dirty ? t('prompts.unsaved') : t('prompts.saved')}</Badge>
           <span className="dialog-footer-gap" />

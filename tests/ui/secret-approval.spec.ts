@@ -188,6 +188,7 @@ test('the broker panel lists local metadata and inserts portable instructions', 
   await expect(broker.locator('[data-secret-audit-code="declined"]')).toContainText('生产口令');
   await expect(broker.locator('[data-secret-audit-code="declined"]')).toContainText('已拒绝');
   await openSecrets(dialog);
+  await dialog.locator('[data-secret-id] button[aria-haspopup="menu"]').first().click();
   await dialog.locator('[data-secret-insert]').click();
   await expect(dialog.locator('[data-secret-id]')).toContainText('1 项授权');
   await dialog.locator('[data-secret-grant]').click();
@@ -216,6 +217,7 @@ test('inserted instructions pick the installation that carries a grant', async (
   await install(page, { idleInstallation: true });
   await library(page);
   const dialog = await newPrompt(page, '多个安装标识');
+  await dialog.locator('[data-secret-id] button[aria-haspopup="menu"]').first().click();
   await dialog.locator('[data-secret-insert]').click();
   const broker = await openBroker(dialog);
   await expect(broker.locator('[data-secret-installation]')).toHaveCount(2);
@@ -335,6 +337,7 @@ test('an offline broker is reported before any secret is used', async ({ page })
   await install(page, { running: false });
   await library(page);
   const dialog = await newPrompt(page, '代理离线');
+  await dialog.locator('[data-secret-id] button[aria-haspopup="menu"]').first().click();
   await dialog.locator('[data-secret-insert]').click();
   const broker = await openBroker(dialog);
   await expect(broker).toHaveAttribute('data-secret-broker-running', 'false');
@@ -525,9 +528,12 @@ test('a large vault searches across pages without loading the broker', async ({ 
   await expect(rows).toHaveCount(1);
   await expect(rows).toContainText('fixture-0419');
   const lateId = await rows.getAttribute('data-secret-id');
-  await rows.locator('[data-secret-insert]').click();
+  await rows.locator('button[aria-haspopup="menu"]').click();
+  await dialog.locator('[data-secret-insert]').click();
+  // The listed row says it is in the body; a chip appears only once the row is off the page.
+  await expect(rows.locator('[data-secret-in-body]')).toBeVisible();
   const chip = dialog.locator('[data-secret-reference]').filter({ hasText: 'fixture-0419' });
-  await expect(chip).toBeVisible();
+  await expect(chip).toHaveCount(0);
   await dialog.locator('[data-secret-search]').fill('');
   await expect(rows).toHaveCount(30);
   await dialog.locator('.guide-dialog-body').evaluate(element => { element.scrollTop = element.scrollHeight; });
@@ -536,13 +542,20 @@ test('a large vault searches across pages without loading the broker', async ({ 
   await testInfo.attach('420 条本机密码与正文引用', { path: vaultCapture, contentType: 'image/png' });
   await dialog.locator('[data-secret-pagination]').getByRole('button', { name: '下一页' }).click();
   await expect(dialog.locator('[data-secret-pagination]')).toContainText('31–60');
+  await expect(chip).toBeVisible();
   await chip.getByRole('button', { name: 'fixture-0419', exact: true }).click();
   await expect(rows).toHaveCount(1);
   await expect(rows).toHaveAttribute('data-secret-id', lateId!);
   await expect(rows).toBeFocused();
-  await chip.locator('[data-secret-reference-remove]').click();
+  // Once its row is listed, the chip steps aside and the row menu removes the reference.
+  await expect(chip).toHaveCount(0);
+  await rows.locator('button[aria-haspopup="menu"]').click();
+  await dialog.locator('[data-secret-row-remove-reference]').click();
   await expect(bodyOf(dialog)).toHaveValue('');
-  await expect(rows.locator('[data-secret-insert]')).toBeEnabled();
+  await expect(rows.locator('[data-secret-in-body]')).toHaveCount(0);
+  await rows.locator('button[aria-haspopup="menu"]').click();
+  await expect(dialog.locator('[data-secret-insert]')).toBeEnabled();
+  await page.keyboard.press('Escape');
   await dialog.locator('[data-secret-search]').fill('不存在');
   await expect(rows).toHaveCount(0);
   const calls: Call[] = await page.evaluate(() => (window as any).__secretBroker.calls);

@@ -147,7 +147,9 @@ test('a created secret inserts only its reference and never reaches prompt conte
   const reference = referenceOf(id!);
   await expect(row).toHaveAttribute('data-secret-status', 'available');
   await expect(bodyOf(dialog)).toHaveValue(reference);
-  await expect(secretPanel(dialog).locator(`[data-secret-reference="${reference}"]`)).toHaveAttribute('data-secret-reference-status', 'available');
+  // A healthy reference whose row is listed is shown once, as the row's tag, not again as a chip.
+  await expect(row.locator('[data-secret-in-body]')).toBeVisible();
+  await expect(secretPanel(dialog).locator(`[data-secret-reference="${reference}"]`)).toHaveCount(0);
   await dialog.getByRole('button', { name: '保存', exact: true }).click();
   await expect(dialog).not.toBeVisible();
   const saved = await page.evaluate(() => (window as unknown as { __promptFixture: any }).__promptFixture.documents.local.find((item: any) => item.title === '部署步骤'));
@@ -178,7 +180,7 @@ test('alias and value updates keep the same reference and never render the store
   await panel.locator('[data-secret-rename-value]').fill('新别名');
   await panel.locator('[data-secret-rename-save]').click();
   await expect(panel.locator('[data-secret-id]').filter({ hasText: '新别名' })).toHaveCount(1);
-  await expect(panel.locator(`[data-secret-reference="${reference}"]`)).toContainText('新别名');
+  await expect(panel.locator('[data-secret-id]').filter({ hasText: '新别名' }).locator('[data-secret-in-body]')).toBeVisible();
   await expect(bodyOf(dialog)).toHaveValue(reference);
 
   await panel.locator('[data-secret-id] button[aria-haspopup="menu"]').click();
@@ -217,7 +219,7 @@ test('deleting a secret invalidates old references even after recreating the ali
   const fresh = referenceOf((await recreated.getAttribute('data-secret-id'))!);
   expect(fresh).not.toBe(reference);
   await expect(panel.locator(`[data-secret-reference="${reference}"]`)).toHaveAttribute('data-secret-reference-status', 'unknown');
-  await expect(panel.locator(`[data-secret-reference="${fresh}"]`)).toHaveAttribute('data-secret-reference-status', 'available');
+  await expect(recreated.locator('[data-secret-in-body]')).toBeVisible();
 });
 
 test('a failed secret save keeps the draft and inserts no reference', async ({ page }) => {
@@ -422,7 +424,8 @@ test('a synchronized reference can be configured and authorized without changing
   await editor.locator('[data-secret-alias]').fill('本机凭据');
   await editor.locator('[data-secret-value]').fill(CANARY);
   await editor.locator('[data-secret-submit]').click();
-  await expect(editor.locator('[data-secret-reference-status="available"]')).toHaveCount(1);
+  await expect(editor.locator('[data-secret-id]').locator('[data-secret-in-body]')).toBeVisible();
+  await expect(editor.locator('[data-secret-reference-status]')).toHaveCount(0);
   await expect(bodyOf(editor)).toHaveValue(body);
   await editor.locator('[data-secret-id] button[aria-haspopup=menu]').click();
   await editor.getByRole('menuitem', { name: '脚本授权' }).click();
@@ -448,8 +451,9 @@ test('a stale reference can be removed from the body and a known one copied or l
   await staleChip.locator('[data-secret-reference-remove]').click();
   await expect(bodyOf(dialog)).toHaveValue(`登录 后部署 ${reference}`);
   await expect(staleChip).toHaveCount(0);
-  await panel.locator(`[data-secret-reference="${reference}"]`).getByRole('button', { name: '部署口令', exact: true }).click();
-  await expect(row).toHaveAttribute('data-flash', 'true');
+  // The row's in-body tag selects that reference in the body.
+  await row.locator('[data-secret-in-body]').click();
+  expect(await bodyOf(dialog).evaluate((node: HTMLTextAreaElement) => node.value.slice(node.selectionStart, node.selectionEnd))).toBe(reference);
 
   await row.locator('button[aria-haspopup="menu"]').click();
   await dialog.locator('[data-secret-copy-reference]').click();
@@ -576,4 +580,28 @@ test('a reference without a caret still appends and an unknown one can be found 
   const state = await bodyOf(dialog).evaluate((node: HTMLTextAreaElement) => ({ text: node.value.slice(node.selectionStart, node.selectionEnd), top: node.scrollTop }));
   expect(state.text).toBe(referenceOf(stale));
   expect(state.top).toBeGreaterThan(0);
+});
+test('${NAME} text matching a local secret is offered as a reference and each row has one action', async ({ page }) => {
+  await install(page);
+  await library(page);
+  const dialog = await newPrompt(page);
+  const panel = secretPanel(dialog);
+  const row = await createSecret(dialog, 'DEMO_TOKEN', CANARY);
+  const reference = referenceOf((await row.getAttribute('data-secret-id'))!);
+  await bodyOf(dialog).fill('令牌：${DEMO_TOKEN}；另一个：${NOT_A_SECRET}；再用一次 ${DEMO_TOKEN}');
+  // Plain text is not a reference: the row is not in the body and offers a single action.
+  await expect(row.locator('[data-secret-in-body]')).toHaveCount(0);
+  await expect(row.locator('[data-secret-direct]')).toBeVisible();
+  await expect(row.locator('[data-secret-insert]')).toHaveCount(0);
+  const banner = panel.locator('[data-secret-placeholders]');
+  await expect(banner).toContainText('${DEMO_TOKEN}');
+  await expect(banner).not.toContainText('NOT_A_SECRET');
+  await banner.locator('[data-secret-placeholders-convert]').click();
+  await expect(bodyOf(dialog)).toHaveValue(`令牌：${reference}；另一个：\${NOT_A_SECRET}；再用一次 ${reference}`);
+  await expect(banner).toHaveCount(0);
+  await expect(row.locator('[data-secret-in-body]')).toBeVisible();
+  // Removing the reference is a row menu action now that the row stands for it.
+  await row.locator('button[aria-haspopup="menu"]').click();
+  await dialog.locator('[data-secret-row-remove-reference]').click();
+  await expect(row.locator('[data-secret-in-body]')).toHaveCount(0);
 });
