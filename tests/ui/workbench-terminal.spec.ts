@@ -1730,7 +1730,7 @@ test('the terminal has a slim inset scrollbar and a working return-to-latest act
   });
   await expect.poll(async () => {
     const metrics = await measure();
-    return metrics.hasOverflow && metrics.contentClear && metrics.nativeHidden && metrics.background === 'rgb(255, 255, 255)';
+    return metrics.hasOverflow && metrics.contentClear && metrics.nativeHidden && metrics.background === 'rgb(252, 252, 251)';
   }).toBe(true);
   await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
   const scrollbar = page.getByRole('scrollbar', { name: '终端滚动条', exact: true });
