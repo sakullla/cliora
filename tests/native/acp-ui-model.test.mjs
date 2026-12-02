@@ -1893,3 +1893,12 @@ test('acpRenderCache bounds per-session view memory and skips oversized highligh
   assert.ok(readHighlight(sid, 'const a = 1;', 'ts'));
   clearAcpRenderCache(sid);
 });
+
+test('a subagent summary that is a JSON result reads as its text and settled status', async () => {
+  const { subagentSummaryView } = await import('../../src/features/sessions/acp/acpView.ts');
+  assert.deepEqual(subagentSummaryView('{ "context_type": "worker", "status": "completed", "summary": "已补充回归测试" }'), { text: '已补充回归测试', status: 'completed' });
+  assert.deepEqual(subagentSummaryView('{"status":"failed","message":"构建失败"}'), { text: '构建失败', status: 'failed' });
+  assert.deepEqual(subagentSummaryView('... 再串行重试一次'), { text: '再串行重试一次', status: null });
+  assert.deepEqual(subagentSummaryView('{ not json'), { text: '{ not json', status: null });
+  assert.deepEqual(subagentSummaryView(null), { text: '', status: null });
+});

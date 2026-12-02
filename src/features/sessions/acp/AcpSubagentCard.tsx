@@ -13,7 +13,7 @@ import { AcpStep } from './AcpStep';
 import { AcpToolCard } from './AcpToolCard';
 import { useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { formatTokens, previewText, subagentStateKey, visibleControls } from './acpView';
+import { formatTokens, previewText, subagentStateKey, subagentSummaryView, visibleControls } from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import type { TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
@@ -121,8 +121,11 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
 
   const open = choice ?? hasLiveCard;
 
-  const isFailed = item.state === 'failed' || item.stopReason === 'failed';
-  const isDone = !isFailed && (item.state === 'completed' || (item.state === 'idle' && item.stopReason === 'end_turn'));
+  const summaryView = useMemo(() => subagentSummaryView(item.summary), [item.summary]);
+  // A stopped or unreported run may still say how it ended in its own result.
+  const settled = item.state !== 'running' && item.state !== 'requires_action';
+  const isFailed = item.state === 'failed' || item.stopReason === 'failed' || (settled && summaryView.status === 'failed');
+  const isDone = !isFailed && (item.state === 'completed' || (item.state === 'idle' && item.stopReason === 'end_turn') || (settled && summaryView.status === 'completed'));
   const running = !isFailed && item.state === 'running';
   const needsAction = !isFailed && item.state === 'requires_action';
   const visualState = isFailed ? 'failed' : running ? 'running' : needsAction ? 'action' : isDone ? 'done' : 'idle';
@@ -153,14 +156,16 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   const title = item.title || t('sessions.acpSubagentFallback');
   const childToolName = item.title || toolName;
   const livePreview = activeToolTitle
-    || (item.summary ? previewText(item.summary) : '')
+    || summaryView.text
     || latestChildText
     || (item.description ? previewText(item.description) : '');
+  // No reported state is not worth a badge that says so on every row.
+  const stateKey = subagentStateKey(item.state);
   const stateLabel = isFailed
     ? t('sessions.acpSubagentFailed')
     : isDone
       ? t('sessions.acpSubagentDone')
-      : t(subagentStateKey(item.state));
+      : stateKey === 'sessions.acpSubagentUnknown' ? '' : t(stateKey);
   const isFindActive = activeFindItemId === item.id;
   const isLocated = locatedId === item.id;
 
@@ -339,18 +344,18 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       <Icon name="branch" size={12} className={styles.subagentBranchIcon} />
       {running && <span className={styles.subagentPulse} aria-hidden="true" />}
       <strong className={styles.subagentTitle}>{renderRuns(title, searchQuery, searchCase)}</strong>
-      <span
+      {stateLabel && <span
         className={styles.subagentState}
         data-state={visualState}
       >
         {stateLabel}
-      </span>
+      </span>}
       {!open && livePreview && <span className={styles.subagentLivePreview} title={livePreview}>
         {renderRuns(livePreview, searchQuery, searchCase)}
       </span>}
       <span className={styles.subagentMeta}>
         {stepCount > 0 && <span className={styles.subagentMetric}>{t('sessions.acpSubagentSteps', { count: stepCount })}</span>}
-        {item.usage && item.usage.used > 0 && <span className={styles.subagentMetric}>{formatTokens(item.usage.used)}</span>}
+        {item.usage && item.usage.used > 0 && <span className={styles.subagentMetric} title={t('sessions.acpSubagentTokens', { value: formatTokens(item.usage.used) })}>{formatTokens(item.usage.used)}</span>}
       </span>
     </button>
 

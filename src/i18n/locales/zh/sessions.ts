@@ -600,6 +600,7 @@ export default {
   acpSubagentRunning: '进行中',
   acpSubagentIdle: '已停下',
   acpSubagentAction: '等你处理',
+  acpSubagentTokens: '已用上下文 {{value}} tokens',
   acpSubagentUnknown: '状态未知',
   acpUsage: '上下文 {{used}} / {{size}}',
   acpUsageLabel: '上下文用量',

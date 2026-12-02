@@ -116,6 +116,29 @@ export function subagentStateKey(state: AcpSubagent['state']): string {
   }
 }
 
+/**
+ * A subagent summary as one readable line. Some agents report the worker's final JSON result
+ * as the summary; its `summary`/`message`/`result` text is what a person wants to read, and its
+ * `status` says whether the run finished. A tail cut short by the agent loses its leading ellipsis.
+ */
+export function subagentSummaryView(summary: string | null | undefined): { text: string; status: 'completed' | 'failed' | null } {
+  const raw = (summary ?? '').trim();
+  if (raw.startsWith('{')) {
+    try {
+      const value = JSON.parse(raw) as Record<string, unknown>;
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const text = [value.summary, value.message, value.result].find((entry): entry is string => typeof entry === 'string' && !!entry.trim());
+        const status = typeof value.status === 'string' ? value.status.toLowerCase() : '';
+        return {
+          text: text ? previewText(text) : previewText(raw),
+          status: ['completed', 'complete', 'done', 'success', 'succeeded'].includes(status) ? 'completed' : ['failed', 'error'].includes(status) ? 'failed' : null,
+        };
+      }
+    } catch { /* not JSON after all: show it as text */ }
+  }
+  return { text: previewText(raw.replace(/^(?:\.{3}|…)\s*/, '')), status: null };
+}
+
 export function accessKindKey(kind: AcpAccessKind): string {
   switch (kind) {
     case 'write': return 'sessions.acpAccessKindWrite';

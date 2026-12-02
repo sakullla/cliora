@@ -600,6 +600,7 @@ export default {
   acpSubagentRunning: 'Running',
   acpSubagentIdle: 'Stopped',
   acpSubagentAction: 'Needs you',
+  acpSubagentTokens: '{{value}} tokens of context used',
   acpSubagentUnknown: 'State unknown',
   acpUsage: 'Context {{used}} / {{size}}',
   acpUsageLabel: 'Context usage',

@@ -740,25 +740,14 @@ details[open] > summary > .disclosure,
   background: var(--term-hover);
   color: var(--term-fg);
 }
-.process[data-state='running'] > .processToggle {
-  border-color: color-mix(in srgb, var(--term-accent) 26%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 5%, transparent);
-}
-.process[data-open] > .processToggle {
-  background: color-mix(in srgb, var(--term-well) 48%, transparent);
-}
-.process[data-open] > .processToggle:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--term-line) 85%, transparent);
-  background: var(--term-hover);
-}
+/* Summary rows stay quiet text in every state, so a run of process and subagent rows reads
+   as one list instead of a stack of outlined boxes. */
+.process > .processToggle { width: 100%; }
+.processToggle:hover:not(:disabled) { border-color: transparent; }
 .processLine { flex: 1 1 auto; min-width: 0; line-height: var(--acp-line-height, 1.55); overflow-wrap: anywhere; }
-.processTitle { color: var(--term-fg); font-weight: var(--fw-semibold); }
+.processTitle { color: var(--term-text-2); font-weight: var(--fw-medium); }
 .processKinds { color: var(--term-text-3); }
-.processFailed {
-  display: inline-block; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--term-danger) 12%, transparent);
-  color: var(--term-danger); font-weight: var(--fw-semibold);
-}
+.processFailed { color: var(--term-danger); font-weight: var(--fw-medium); }
 .processFiles {
   display: inline-block; padding: 0 var(--space-1_5); border-radius: var(--radius-xs);
   color: var(--term-text-2); font-weight: var(--fw-medium);
@@ -1468,37 +1457,22 @@ button.autoApproveRow:hover .autoApproveSubject,
   overflow-wrap: anywhere; white-space: pre-wrap;
 }
 /* Real-time nested Subagent execution card (R6). */
-.subagent {
-  display: flex; flex-direction: column; min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--term-accent-2) 24%, var(--term-line));
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--term-accent-2) 3%, var(--term-bg));
-}
-.subagent[data-subagent-status='running'] {
-  border-color: color-mix(in srgb, var(--term-accent) 34%, var(--term-line));
-}
-.subagent[data-subagent-status='failed'] {
-  border-color: color-mix(in srgb, var(--term-danger) 38%, var(--term-line));
-  background: color-mix(in srgb, var(--term-danger) 4%, var(--term-bg));
-}
+.subagent { display: flex; flex-direction: column; min-width: 0; }
 .subagentToggle {
-  display: flex; align-items: center; gap: var(--space-1_5); width: 100%; min-width: 0; min-height: 32px;
-  padding: var(--space-1) var(--space-2_5);
-  border: 0; border-radius: var(--radius); background: none;
+  display: flex; align-items: center; gap: var(--space-1_5); width: 100%; min-width: 0; min-height: 28px;
+  padding: var(--space-0_5) var(--space-2) var(--space-0_5) var(--space-1);
+  border: 0; border-radius: var(--radius-sm); background: none;
   color: var(--term-text-2); font: inherit; font-size: var(--fs-micro); text-align: left; cursor: pointer;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .subagentToggle:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); }
 .subagentBranchIcon { flex: none; color: var(--term-accent-2); }
 .subagentPulse { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--term-accent); animation: acpPulse 1.4s ease-in-out infinite; }
-.subagentTitle { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--term-fg); font-size: var(--fs-caption); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
-.subagentState {
-  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-xs);
-  background: var(--term-well); color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap;
-}
-.subagentState[data-state='running'] { background: color-mix(in srgb, var(--term-accent) 12%, transparent); color: var(--term-accent); }
-.subagentState[data-state='action'] { background: color-mix(in srgb, var(--term-warning) 14%, transparent); color: var(--term-warning); }
-.subagentState[data-state='failed'] { background: color-mix(in srgb, var(--term-danger) 14%, transparent); color: var(--term-danger); font-weight: var(--fw-semibold); }
+.subagentTitle { flex: 0 1 auto; min-width: 0; overflow: hidden; color: var(--term-fg); font-size: var(--fs-micro); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.subagentState { flex: none; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; }
+.subagentState[data-state='running'] { color: var(--term-accent); }
+.subagentState[data-state='action'] { color: var(--term-warning); }
+.subagentState[data-state='failed'] { color: var(--term-danger); font-weight: var(--fw-semibold); }
 .subagentLivePreview {
   flex: 1 1 8em; min-width: 0; overflow: hidden; color: var(--term-text-3);
   text-overflow: ellipsis; white-space: nowrap;
@@ -1509,9 +1483,8 @@ button.autoApproveRow:hover .autoApproveSubject,
 }
 .subagentBody {
   position: relative; display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
-  margin: 0 var(--space-2) var(--space-2) var(--space-2_5);
-  padding: var(--space-1_5) 0 0 var(--space-4);
-  border-top: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent);
+  margin: var(--space-0_5) 0 var(--space-1) var(--space-1_5);
+  padding: var(--space-0_5) 0 var(--space-0_5) var(--space-4);
 }
 .subagentDesc { margin: 0; color: var(--term-text-2); font-size: var(--fs-caption); line-height: var(--acp-line-height, 1.55); white-space: pre-wrap; overflow-wrap: anywhere; }
 .subagentSummary { margin: 0; color: var(--term-text-2); font-family: var(--font-mono); font-size: var(--fs-micro); white-space: pre-wrap; overflow-wrap: anywhere; }
