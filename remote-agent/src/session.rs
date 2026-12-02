@@ -389,12 +389,29 @@ fn acp_bridge(action: &str, id: &str, args: &[String]) -> Result<i32, Box<dyn st
     } else {
         let mut input = socket.try_clone()?;
         std::thread::spawn(move || {
-            let _ = io::copy(&mut io::stdin().lock(), &mut input);
+            let _ = relay_frames(io::stdin().lock(), &mut input);
             let _ = input.shutdown(Shutdown::Write);
         });
-        io::copy(&mut socket, &mut io::stdout().lock())?;
+        relay_frames(socket, io::stdout().lock())?;
     }
     Ok(0)
+}
+
+/// Flush short ACP messages immediately, including the very first handshake.
+#[cfg(unix)]
+fn relay_frames(mut from: impl io::Read, mut to: impl io::Write) -> io::Result<()> {
+    let mut buf = [0u8; 8192];
+    loop {
+        let n = match from.read(&mut buf) {
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            result => result?,
+        };
+        if n == 0 {
+            return Ok(());
+        }
+        to.write_all(&buf[..n])?;
+        to.flush()?;
+    }
 }
 
 /// Only reached after the ACP host has checked its live session grant.

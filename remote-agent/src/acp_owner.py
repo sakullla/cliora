@@ -218,7 +218,10 @@ async def run_owner(listener, command, key, metadata):
                                                  start_new_session=True)
     owner = Owner(agent, key, metadata)
     try:
-        async with await asyncio.start_unix_server(owner.serve, sock=listener, limit=FRAME):
+        # The socket is the liveness marker. Remove it only after reaping the
+        # agent, including on Python 3.13+ which otherwise unlinks it on close.
+        options = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
+        async with await asyncio.start_unix_server(owner.serve, sock=listener, limit=FRAME, **options):
             print("ready", flush=True)
             sys.stdout.close()
             diagnostics = asyncio.create_task(owner.read_diagnostics())

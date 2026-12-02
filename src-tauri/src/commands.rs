@@ -5003,13 +5003,23 @@ pub(crate) enum RemoteSessionPresence {
     Unknown,
 }
 
-fn probe_session_presence(target:&crate::remote::RemoteTarget,id:&str)->RemoteSessionPresence {
-    let context=crate::remote::operations::Context::background(crate::remote::operations::Kind::Read,std::time::Duration::from_secs(40));
-    let result=crate::remote::operations::scoped(context,||crate::remote::session_presence(target,&[id.to_owned()]));
-    match result.as_ref().ok().and_then(|states|states.get(id)).map(String::as_str) {
-        Some("absent")=>RemoteSessionPresence::Absent,
-        Some("present")=>RemoteSessionPresence::Present,
-        _=>RemoteSessionPresence::Unknown
+fn probe_session_presence(target: &crate::remote::RemoteTarget, id: &str) -> RemoteSessionPresence {
+    let context = crate::remote::operations::Context::background(
+        crate::remote::operations::Kind::Read,
+        std::time::Duration::from_secs(40),
+    );
+    let result = crate::remote::operations::scoped(context, || {
+        crate::remote::session_presence(target, &[id.to_owned()])
+    });
+    match result
+        .as_ref()
+        .ok()
+        .and_then(|states| states.get(id))
+        .map(String::as_str)
+    {
+        Some("absent") => RemoteSessionPresence::Absent,
+        Some("present") => RemoteSessionPresence::Present,
+        _ => RemoteSessionPresence::Unknown,
     }
 }
 

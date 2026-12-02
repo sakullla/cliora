@@ -1,4 +1,5 @@
 """Exercise the real POSIX owner and two independent desktop transports."""
+import faulthandler
 import json
 import os
 from pathlib import Path
@@ -34,6 +35,9 @@ def catalog(binary, home):
 
 
 def run(binary):
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+    faulthandler.dump_traceback_later(28, exit=True)
     signal.alarm(30)
     key = str(uuid.uuid4())
     with tempfile.TemporaryDirectory() as work:
@@ -59,7 +63,7 @@ for line in sys.stdin:
     elif msg.get("id") == "approval" and "result" in msg:
         send({"id":prompt,"result":{"stopReason":"end_turn"}})
 """
-        entry = shlex.join([sys.executable, "-c", fixture, str(marker)])
+        entry = "exec " + shlex.join([sys.executable, "-c", fixture, str(marker)])
 
         def connect(mode):
             args = [binary, "--session", "acp", mode, key]
@@ -79,42 +83,52 @@ for line in sys.stdin:
             send(proc, id=ident, method=method, params=params)
             return read(proc)["result"]
 
-        first = connect("create")
-        assert ask(first, 1, "initialize")["protocolVersion"] == 1
-        pid = ask(first, 2, "session/new")["sessionId"]
-        ask(first, 3, "_cliora/commit")
-        assert catalog(binary, work)[0]["nativeId"] == pid
-        competitor = connect("attach")
-        assert competitor.wait(timeout=5) != 0
-        assert catalog(binary, work)[0]["controlled"]
-        send(first, id=4, method="session/prompt", params={"sessionId":pid,"prompt":[{"type":"text","text":"one turn"}]})
-        first.stdin.close()
-        assert first.wait() == 0
-        marker.touch()
-        assert not catalog(binary, work)[0]["controlled"]
-        second = connect("attach")
-        assert ask(second, 1, "initialize")["protocolVersion"] == 1
-        assert ask(second, 2, "_cliora/attach", sessionId=pid)["sessionId"] == pid
-        send(second, id=3, method="_cliora/live")
-        messages = []
-        while not (any(msg.get("id") == "approval" for msg in messages)
-                   and any(msg.get("id") == 3 for msg in messages)):
-            messages.append(read(second))
-        assert any(msg.get("method") == "_cliora/turn" and msg["params"]["running"] for msg in messages)
-        assert [m["params"]["update"]["content"]["text"] for m in messages if m.get("method") == "session/update"] == ["one turn", "ran while detached"]
-        send(second, id="approval", result={"outcome":{"outcome":"cancelled"}})
-        assert read(second)["params"]["stopReason"] == "end_turn"
-        ask(second, 4, "_cliora/end")
-        assert second.wait() == 0
-        owner_socket = Path("/tmp") / ("cliora-acp-" + str(os.getuid())) / key
-        while owner_socket.exists():
-            time.sleep(.01)
+        first = second = None
         try:
-            os.kill(int(pid), 0)
-        except ProcessLookupError:
-            pass
-        else:
-            raise AssertionError("explicit End did not reap the agent")
+            first = connect("create")
+            assert ask(first, 1, "initialize")["protocolVersion"] == 1
+            pid = ask(first, 2, "session/new")["sessionId"]
+            ask(first, 3, "_cliora/commit")
+            assert catalog(binary, work)[0]["nativeId"] == pid
+            competitor = connect("attach")
+            assert competitor.wait(timeout=5) != 0
+            assert catalog(binary, work)[0]["controlled"]
+            send(first, id=4, method="session/prompt", params={"sessionId":pid,"prompt":[{"type":"text","text":"one turn"}]})
+            first.stdin.close()
+            assert first.wait() == 0
+            marker.touch()
+            assert not catalog(binary, work)[0]["controlled"]
+            second = connect("attach")
+            assert ask(second, 1, "initialize")["protocolVersion"] == 1
+            assert ask(second, 2, "_cliora/attach", sessionId=pid)["sessionId"] == pid
+            send(second, id=3, method="_cliora/live")
+            messages = []
+            while not (any(msg.get("id") == "approval" for msg in messages)
+                       and any(msg.get("id") == 3 for msg in messages)):
+                messages.append(read(second))
+            assert any(msg.get("method") == "_cliora/turn" and msg["params"]["running"] for msg in messages)
+            assert [m["params"]["update"]["content"]["text"] for m in messages if m.get("method") == "session/update"] == ["one turn", "ran while detached"]
+            send(second, id="approval", result={"outcome":{"outcome":"cancelled"}})
+            assert read(second)["params"]["stopReason"] == "end_turn"
+            ask(second, 4, "_cliora/end")
+            assert second.wait() == 0
+            owner_socket = Path("/tmp") / ("cliora-acp-" + str(os.getuid())) / key
+            while owner_socket.exists():
+                time.sleep(.01)
+            try:
+                os.kill(int(pid), 0)
+            except ProcessLookupError:
+                pass
+            else:
+                raise AssertionError("explicit End did not reap the agent")
+        finally:
+            for client in (first, second):
+                if client is not None and client.poll() is None:
+                    client.kill()
+                    client.wait(timeout=3)
+            subprocess.run([binary, "--session", "acp", "end", key], env={**os.environ, "HOME": work},
+                           stdout=subprocess.DEVNULL, timeout=7)
+            faulthandler.cancel_dump_traceback_later()
     print("Detached turn, replay, permission, identity and exit verified")
 
 

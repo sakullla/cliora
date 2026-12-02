@@ -532,34 +532,82 @@ pub struct DiscoveredSession {
     controlled: bool,
 }
 
-pub fn discover_remote_sessions(db: &Database, target_id: Option<&str>) -> Result<Vec<DiscoveredSession>, String> {
-    let mut rows: Vec<_> = read_remote_session_index(db)?.into_iter()
-        .filter(|row| row.remote_session_id.starts_with("cliora-") && target_id.is_none_or(|id| row.target_id == id))
-        .map(|entry| DiscoveredSession { entry, interaction: InteractionMode::Terminal, controlled: false })
+pub fn discover_remote_sessions(
+    db: &Database,
+    target_id: Option<&str>,
+) -> Result<Vec<DiscoveredSession>, String> {
+    let mut rows: Vec<_> = read_remote_session_index(db)?
+        .into_iter()
+        .filter(|row| {
+            row.remote_session_id.starts_with("cliora-")
+                && target_id.is_none_or(|id| row.target_id == id)
+        })
+        .map(|entry| DiscoveredSession {
+            entry,
+            interaction: InteractionMode::Terminal,
+            controlled: false,
+        })
         .collect();
-    let Some(id) = target_id else { return Ok(rows); };
-    let target = crate::remote::list_targets(db).map_err(|err| err.to_string())?.into_iter()
-        .find(|target| target.id == id && target.enabled).ok_or("远端目标不可用")?;
+    let Some(id) = target_id else {
+        return Ok(rows);
+    };
+    let target = crate::remote::list_targets(db)
+        .map_err(|err| err.to_string())?
+        .into_iter()
+        .find(|target| target.id == id && target.enabled)
+        .ok_or("远端目标不可用")?;
     let projects = crate::remote::list_projects(db, Some(id)).map_err(|err| err.to_string())?;
-    let saved_owners: std::collections::HashSet<_> = crate::workbench_restore::list(db)?.into_iter()
-        .filter_map(|entry| entry.ssh_owner).collect();
-    for item in crate::remote::session_kernel::list(&target)? {
-        let normalized = |path: &str| if crate::twiglane::remote_review::windows_path(path) {
-            path.replace('\\', "/").to_ascii_lowercase()
-        } else { path.to_owned() };
-        let directory = normalized(&item.directory);
-        let project = projects.iter().filter(|project| {
-            let root = normalized(&project.path);
-            let root = root.trim_end_matches('/');
-            directory == root || directory.strip_prefix(root).is_some_and(|tail| tail.starts_with('/'))
-        }).max_by_key(|project| project.path.len());
-        let Some(project) = project else { continue; };
-        let entry = RemoteSessionIndexEntry {
-            remote_session_id: item.id, project_id: project.id.clone(), target_id: id.to_owned(),
-            tool_id: item.tool_id, directory: item.directory, mode: item.mode, started_at: item.started_at,
-            last_seen_at: item.started_at, native_id: item.native_id,
+    let saved_owners: std::collections::HashSet<_> = crate::workbench_restore::list(db)?
+        .into_iter()
+        .filter_map(|entry| entry.ssh_owner)
+        .collect();
+    let catalog = crate::remote::session_kernel::list(&target)?;
+    // Older terminal sessions predate the kernel catalog. A saved row can
+    // be restored automatically once the host confirms its process still exists.
+    let known: std::collections::HashSet<_> = catalog.iter().map(|item| item.id.as_str()).collect();
+    let legacy: Vec<_> = rows.iter().map(|row| &row.entry.remote_session_id)
+        .filter(|id| !known.contains(id.as_str())).cloned().collect();
+    let active_legacy = crate::remote::active_session_ids(&target, &legacy).map_err(|err| err.to_string())?;
+    rows.retain(|row| known.contains(row.entry.remote_session_id.as_str()) || active_legacy.contains(&row.entry.remote_session_id));
+    for item in catalog {
+        let normalized = |path: &str| {
+            if crate::twiglane::remote_review::windows_path(path) {
+                path.replace('\\', "/").to_ascii_lowercase()
+            } else {
+                path.to_owned()
+            }
         };
-        if item.kind == InteractionMode::Terminal && !rows.iter().any(|row| row.entry.remote_session_id == entry.remote_session_id) {
+        let directory = normalized(&item.directory);
+        let project = projects
+            .iter()
+            .filter(|project| {
+                let root = normalized(&project.path);
+                let root = root.trim_end_matches('/');
+                directory == root
+                    || directory
+                        .strip_prefix(root)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            })
+            .max_by_key(|project| project.path.len());
+        let Some(project) = project else {
+            continue;
+        };
+        let entry = RemoteSessionIndexEntry {
+            remote_session_id: item.id,
+            project_id: project.id.clone(),
+            target_id: id.to_owned(),
+            tool_id: item.tool_id,
+            directory: item.directory,
+            mode: item.mode,
+            started_at: item.started_at,
+            last_seen_at: item.started_at,
+            native_id: item.native_id,
+        };
+        if item.kind == InteractionMode::Terminal
+            && !rows
+                .iter()
+                .any(|row| row.entry.remote_session_id == entry.remote_session_id)
+        {
             let data = serde_json::to_string(&entry).map_err(|err| err.to_string())?;
             db.with_connection(|conn| conn.execute(
                 "INSERT OR IGNORE INTO remote_session_index(target_id, remote_session_id, data) VALUES (?1, ?2, ?3)",
@@ -568,7 +616,11 @@ pub fn discover_remote_sessions(db: &Database, target_id: Option<&str>) -> Resul
         }
         let controlled = item.controlled || saved_owners.contains(&entry.remote_session_id);
         rows.retain(|row| row.entry.remote_session_id != entry.remote_session_id);
-        rows.push(DiscoveredSession { entry, interaction: item.kind, controlled });
+        rows.push(DiscoveredSession {
+            entry,
+            interaction: item.kind,
+            controlled,
+        });
     }
     Ok(rows)
 }

@@ -2022,7 +2022,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       listedSessions,
       listedRemoteProjects,
       listedRemoteTargets,
-      remoteSshEnabled ? native.listRemoteSessions(activeTargetId === 'local' ? undefined : activeTargetId).catch((error) => {
+      remoteSshEnabled && activeTargetId !== 'local' ? native.listRemoteSessions(activeTargetId).catch((error) => {
         if (alive) setActionError(formatFailure(error, t('sessions.reattachFailed'), t('sessions.reattachNext')));
         return null;
       }) : Promise.resolve([]),

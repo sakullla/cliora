@@ -25,11 +25,12 @@ def run(binary):
         session = "cliora-" + uuid.uuid4().hex
         root = Path(work)
         script = root / "fixture.py"
-        script.write_text("import time\nfrom pathlib import Path\nprint('ready-for-input',flush=True)\nwhile not Path('release').exists(): time.sleep(.05)\nprint('output-while-detached',flush=True)\nPath('progress').touch()\nwhile True: time.sleep(1)\n")
+        script.write_text("import time\nfrom pathlib import Path\nPath('started').touch()\nprint('ready-for-input',flush=True)\nwhile not Path('release').exists(): time.sleep(.05)\nprint('output-while-detached',flush=True)\nPath('progress').touch()\nwhile True: time.sleep(1)\n")
         request = dict(session=session, directory=work, executable="python", args=["-u",str(script)],environment={})
         packed = base64.b64encode(json.dumps(request).encode()).decode()
         def bridge(action, args=()):
-            return subprocess.Popen([binary,"--session","terminal",action,session,*args],env=env,
+            request = base64.b64encode(json.dumps(["terminal", action, session, *args]).encode()).decode()
+            return subprocess.Popen([binary, "--session-request", request], env=env,
                                     stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
         def presence():
             return rpc(binary, work, "session.presence", {"ids": [session]})[session]
@@ -40,6 +41,8 @@ def run(binary):
             assert first.poll() is None, first.stderr.read()
             assert catalog(binary,work)[0]["controlled"]
             assert bridge("attach").wait(timeout=5) != 0
+            wait_until(lambda: (root/"started").exists() or first.poll() is not None)
+            assert (root/"started").exists(), first.stdout.read()
             first.stdin.close()
             assert first.wait(timeout=5) == 0
             assert presence() == "present"

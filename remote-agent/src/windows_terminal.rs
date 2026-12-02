@@ -254,20 +254,43 @@ async fn serve(id: &str, args: &[String], dir: &Path, end: &Path) -> Result<i32>
     }
     let _job = job;
     let mut reader = pair.master.try_clone_reader()?;
-    let mut writer = pair.master.take_writer()?;
+    let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
+    let bootstrap_input = writer.clone();
     let (tx, _) = broadcast::channel(256);
     let history: Arc<Mutex<History>> = Arc::new(Mutex::new((VecDeque::new(), 0, tx)));
     let output = history.clone();
     let (closed, mut stopped) = watch::channel(false);
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
+        // The fresh ConPTY starts at (1,1). Older conhost versions wait for
+        // this inherited-cursor response before starting the CLI.
+        let mut prefix = Some(Vec::new());
         while let Ok(n) = reader.read(&mut buf) {
             if n == 0 {
                 break;
             }
-            let bytes: Arc<[u8]> = Arc::from(&buf[..n]);
+            let bytes: Arc<[u8]> = if let Some(mut first) = prefix.take() {
+                first.extend_from_slice(&buf[..n]);
+                let query = b"\x1b[6n";
+                if first.len() < query.len() && query.starts_with(&first) {
+                    prefix = Some(first);
+                    continue;
+                }
+                if let Some(rest) = first.strip_prefix(query) {
+                    let mut input = bootstrap_input.lock().unwrap_or_else(|e| e.into_inner());
+                    let _ = input.write_all(b"\x1b[1;1R").and_then(|()| input.flush());
+                    if rest.is_empty() {
+                        continue;
+                    }
+                    Arc::from(rest)
+                } else {
+                    Arc::from(first)
+                }
+            } else {
+                Arc::from(&buf[..n])
+            };
             let mut h = output.lock().unwrap_or_else(|e| e.into_inner());
-            h.1 += n;
+            h.1 += bytes.len();
             h.0.push_back(bytes.clone());
             while h.1 > 4 * 1024 * 1024 {
                 if let Some(old) = h.0.pop_front() {
@@ -318,6 +341,7 @@ async fn serve(id: &str, args: &[String], dir: &Path, end: &Path) -> Result<i32>
                     from.read_exact(&mut data).await?;
                     match (kind, data.as_slice()) {
                         (1, bytes) => {
+                            let mut writer = writer.lock().unwrap_or_else(|e| e.into_inner());
                             writer.write_all(bytes)?;
                             writer.flush()?;
                         }

@@ -2848,16 +2848,30 @@ fn ensure_exec_success(result: RemoteCommandResult) -> Result<RemoteCommandResul
     Err(context.failure_with_exit(stage, detail, Some(result.exit_code)))
 }
 
-pub(crate) fn session_presence(target:&RemoteTarget,ids:&[String])->Result<BTreeMap<String,String>,RemoteError>{
-    let response=agent_call(target,"session.presence",&serde_json::json!({"ids":ids}),&[])?;
-    serde_json::from_value(response.meta).map_err(|_|RemoteError::Storage("远端会话状态无效".into()))
+pub(crate) fn session_presence(
+    target: &RemoteTarget,
+    ids: &[String],
+) -> Result<BTreeMap<String, String>, RemoteError> {
+    let response = agent_call(
+        target,
+        "session.presence",
+        &serde_json::json!({"ids":ids}),
+        &[],
+    )?;
+    serde_json::from_value(response.meta)
+        .map_err(|_| RemoteError::Storage("远端会话状态无效".into()))
 }
 
-pub fn active_session_ids(target:&RemoteTarget,session_ids:&[String])->Result<HashSet<String>,RemoteError>{
-    let mut active=HashSet::new();
-    for chunk in session_ids.chunks(512){
-        for (id,state) in session_presence(target,chunk)? {
-            if state=="present"{ active.insert(id); }
+pub fn active_session_ids(
+    target: &RemoteTarget,
+    session_ids: &[String],
+) -> Result<HashSet<String>, RemoteError> {
+    let mut active = HashSet::new();
+    for chunk in session_ids.chunks(512) {
+        for (id, state) in session_presence(target, chunk)? {
+            if state == "present" {
+                active.insert(id);
+            }
         }
     }
     Ok(active)
@@ -4063,8 +4077,12 @@ pub(crate) fn with_fixture_target(target: &RemoteTarget, body: impl FnOnce(&str)
         let key = operations::target_identity(target);
         tests::set_fixture_terminal_home(&key, Some(home));
         struct Guard(String);
-        impl Drop for Guard { fn drop(&mut self) { tests::set_fixture_terminal_home(&self.0,None); } }
-        let _guard=Guard(key);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                tests::set_fixture_terminal_home(&self.0, None);
+            }
+        }
+        let _guard = Guard(key);
         body(home)
     });
     #[cfg(not(unix))]
@@ -4083,24 +4101,50 @@ fn ensure_remote_command(command_line: &str) -> Result<(), RemoteError> {
 }
 
 /// ACP target services share the verified agent connection and its cancellation/size limits.
-pub(crate) fn run_command(target: &RemoteTarget, line: &str) -> Result<RemoteCommandResult, RemoteError> {
+pub(crate) fn run_command(
+    target: &RemoteTarget,
+    line: &str,
+) -> Result<RemoteCommandResult, RemoteError> {
     ensure_remote_command(line)?;
-    #[cfg(all(test,not(unix)))]
-    if let Some(output) = tests::local_acp_transport(target, line, None) { return fixture_acp_result(target, output); }
-    let response = agent_call(target, "cli.exec_owned", &serde_json::json!({
-        "program":"sh","args":["-c",line],"maxOutputBytes":8*1024*1024,"timeoutMs":40000
-    }), &[])?;
-    ensure_exec_success(decode_exec_owned(target,response)?)
+    #[cfg(all(test, not(unix)))]
+    if let Some(output) = tests::local_acp_transport(target, line, None) {
+        return fixture_acp_result(target, output);
+    }
+    let response = agent_call(
+        target,
+        "cli.exec_owned",
+        &serde_json::json!({
+            "program":"sh","args":["-c",line],"maxOutputBytes":8*1024*1024,"timeoutMs":40000
+        }),
+        &[],
+    )?;
+    ensure_exec_success(decode_exec_owned(target, response)?)
 }
 
-#[cfg(all(test,not(unix)))]
-fn fixture_acp_result(target: &RemoteTarget, output: std::process::Output) -> Result<RemoteCommandResult, RemoteError> {
-    ensure_exec_success(RemoteCommandResult{target_id:target.id.clone(), exit_code:output.status.code().unwrap_or(255),
-        stdout:String::from_utf8_lossy(&output.stdout).into_owned(),stderr:String::from_utf8_lossy(&output.stderr).into_owned()})
+#[cfg(all(test, not(unix)))]
+fn fixture_acp_result(
+    target: &RemoteTarget,
+    output: std::process::Output,
+) -> Result<RemoteCommandResult, RemoteError> {
+    ensure_exec_success(RemoteCommandResult {
+        target_id: target.id.clone(),
+        exit_code: output.status.code().unwrap_or(255),
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+    })
 }
 
-pub(crate) fn write_acp_text(target: &RemoteTarget, path: &str, content: &[u8]) -> Result<(), RemoteError> {
-    agent_call(target,"session.write_text",&serde_json::json!({"path":path}), content)?;
+pub(crate) fn write_acp_text(
+    target: &RemoteTarget,
+    path: &str,
+    content: &[u8],
+) -> Result<(), RemoteError> {
+    agent_call(
+        target,
+        "session.write_text",
+        &serde_json::json!({"path":path}),
+        content,
+    )?;
     Ok(())
 }
 
@@ -4504,7 +4548,11 @@ pub(crate) mod tests {
     #[cfg(unix)]
     pub(super) fn set_fixture_terminal_home(key: &str, home: Option<&str>) {
         let mut homes = local_homes().lock().unwrap();
-        if let Some(home) = home {homes.insert(key.into(),home.into());} else {homes.remove(key);}
+        if let Some(home) = home {
+            homes.insert(key.into(), home.into());
+        } else {
+            homes.remove(key);
+        }
     }
 
     #[cfg(not(unix))]

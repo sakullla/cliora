@@ -124,7 +124,7 @@ fn remote_plan_uses_persistent_mux_and_refuses_plain_ssh_fallback() {
         }
         assert!(!args.iter().any(|arg| arg == "ControlMaster=auto"));
     }
-    assert!(end_args.last().unwrap().contains("CLIORA_REMOTE_ABSENT:"));
+    assert!(end_args.last().unwrap().contains(plan.remote_session_id.as_deref().unwrap()));
     assert!(!end_args.last().unwrap().ends_with("|| true"));
     let reattach = crate::launch::remote_reattach_command(plan.remote_session_id.as_deref().unwrap());
     assert!(reattach.contains("--session terminal attach"));
@@ -661,7 +661,7 @@ fn same_directory_new_launch_never_reuses_or_probes_indexed_sessions() {
     for command in [a.cli_args.last().unwrap(), b.cli_args.last().unwrap()] {
         assert!(!command.contains("new-session -A"));
         assert!(!command.contains("cliora-existing-a"));
-        assert!(command.find("new-session -d -s").unwrap() < command.find("attach-session").unwrap());
+        assert!(command.contains("--session terminal create"));
     }
     // The fixture host is unreachable; listing remains local and lossless.
     assert_eq!(list_remote_sessions(&db).unwrap()[0].remote_session_id, "cliora-existing-a");
@@ -675,7 +675,7 @@ fn remote_restore_requires_exact_indexed_identity_and_never_falls_back_to_new() 
     request.remote_intent = Some(RemoteLaunchIntent::Reattach { remote_session_id: "cliora-existing-a".into() });
     let restored = plan(&db, &Registry::builtins(), directory.path(), request.clone()).unwrap();
     assert_eq!(restored.remote_session_id.as_deref(), Some("cliora-existing-a"));
-    assert!(restored.cli_args.last().unwrap().contains("attach-session"));
+    assert!(restored.cli_args.last().unwrap().contains("--session terminal attach"));
     assert!(!restored.cli_args.last().unwrap().contains("new-session"));
     request.tool_id = "claude_code".into();
     assert!(plan(&db, &Registry::builtins(), directory.path(), request.clone()).is_err());
