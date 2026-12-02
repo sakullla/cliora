@@ -4873,6 +4873,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     onRespondUrlElicitation={(requestId, action) => acp.respondUrlElicitation(session.id, requestId, action)}
                     onOpenUrlElicitation={(elicitationId) => acp.openElicitationUrl(session.id, elicitationId)}
                     onListFiles={(query) => acp.listFiles(session.id, query, 50)} onReadImage={(path) => acp.readImage(session.id, path)} onNativeSessions={(cursor) => acp.nativeSessions(session.id, cursor)}
+                    onReattachRemote={session.projectId?.startsWith('remote:') ? () => reconnectLocalSession(session) : undefined}
                     onDeleteNativeSession={(nativeId) => acp.deleteNativeSession(session.id, nativeId)} onResumeNative={(nativeId) => resumeNativeConversation(session, nativeId)} onNewConversation={() => launchInDirectory(session, 'acp')}
                     onReconnect={() => acp.reconnect(session.id).then(() => undefined)}
                     onResumeHistory={() => acp.resumeSession(session.id).then(() => undefined)}

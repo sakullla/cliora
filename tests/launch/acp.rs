@@ -205,6 +205,7 @@ pub(super) fn spec(directory: &Path) -> AcpStart {
         session_environment: crate::acp::SessionEnvironment::default(),
         endpoint: None,
         remote_target: None,
+        ssh_owner: None,
     }
 }
 
@@ -1191,4 +1192,42 @@ fn a_conversation_id_opens_paths_inside_its_own_directory() {
     worker.join().unwrap();
     // An id no host knows is refused instead of resolving against anything.
     assert!(crate::terminal_paths::resolve_for_session(&snapshot.id, home.path(), "src/a.ts").is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn ssh_owner_restores_the_original_process_without_native_load_support() {
+    let key = uuid::Uuid::new_v4();
+    let mut spec = spec(Path::new("/tmp"));
+    spec.project_id = Some("remote:owner-fixture".into());
+    spec.ssh_owner = Some((key, false));
+    spec.command.program = "/bin/sh".into();
+    let fixture = r#"import json, os, sys
+for line in sys.stdin:
+    frame = json.loads(line)
+    if frame["method"] == "initialize":
+        value = {"protocolVersion": 1, "agentCapabilities": {}}
+    elif frame["method"] == "session/new":
+        value = {"sessionId": str(os.getpid())}
+    elif frame["method"] == "session/prompt":
+        value = {"stopReason": "end_turn"}
+    else:
+        raise RuntimeError("unexpected request")
+    print(json.dumps({"jsonrpc": "2.0", "id": frame["id"], "result": value}), flush=True)
+"#;
+    spec.command.args = vec!["-c".into(), format!("exec python3 -c {}", crate::remote::shell_quote(fixture))];
+    let opened = start(spec.clone(), None, None).unwrap();
+    retain_ssh_owner(&opened.id).unwrap();
+    prompt(&opened.id, "first turn").unwrap();
+    wait_for(|| (snapshot_of(&opened.id).last_turn_reason == "end_turn").then_some(()), "远端轮次已结束");
+    detach(&opened.id);
+    spec.ssh_owner = Some((key, true));
+    spec.resume_native_id = opened.native_session_id.clone();
+    let resumed = start(spec, None, Some(None)).unwrap();
+    assert_eq!(resumed.native_session_id, opened.native_session_id);
+    assert_eq!(resumed.resume, "resumed");
+    assert!(messages(&resumed).iter().any(|message| message.text == "first turn"));
+    prompt(&resumed.id, "second turn").unwrap();
+    wait_for(|| (snapshot_of(&resumed.id).last_turn_reason == "end_turn").then_some(()), "远端轮次已结束");
+    close(&resumed.id).unwrap();
 }

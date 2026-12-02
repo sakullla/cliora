@@ -378,13 +378,6 @@
 }
 .settingsMoreButton[aria-expanded='true'] > svg { color: var(--term-accent); }
 .settingsMoreLabel { white-space: nowrap; }
-.settingsMoreBadge {
-  display: inline-flex; flex: none; align-items: center; justify-content: center;
-  min-width: 16px; height: 16px; padding: 0 var(--space-1);
-  border-radius: var(--radius-pill); background: var(--term-accent); color: var(--term-on-accent);
-  font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; line-height: 1;
-}
-.settingsMoreDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--term-accent); }
 .settingsInline .setting { flex: 0 1 auto; }
 .settingsInline .setting[data-type='boolean'] {
   height: 28px; padding: 0 var(--space-2_5) 0 var(--space-2);

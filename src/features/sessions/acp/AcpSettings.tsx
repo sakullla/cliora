@@ -272,7 +272,6 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       >
         <Icon name="sliders" size={13} />
         {summary && <span className={styles.settingsSummary} aria-hidden="true">{summary}</span>}
-        {overflowActiveCount > 0 && <span className={styles.settingsMoreDot} aria-hidden="true" />}
       </button>
     </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>
       {inline.map((setting) => trigger(setting, false))}
@@ -292,7 +291,6 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       >
         <Icon name="sliders" size={12} />
         <span className={styles.settingsMoreLabel}>{t('sessions.acpSettingsMore')}</span>
-        {overflowActiveCount > 0 && <span className={styles.settingsMoreBadge} data-acp-settings-more-badge="" aria-hidden="true">{overflowActiveCount}</span>}
       </button>}
     </div>}
     {menuOpen && popoverSettings.length > 0 && <div

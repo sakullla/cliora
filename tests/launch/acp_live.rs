@@ -313,6 +313,7 @@ fn run_session(adapter: &dyn crate::adapters::CliAdapter, command: &AcpCommand, 
         session_environment: crate::acp::SessionEnvironment::default(),
         endpoint: None,
         remote_target: None,
+        ssh_owner: None,
     };
     let probe = Arc::new(Mutex::new(Probe::default()));
     let started = Instant::now();

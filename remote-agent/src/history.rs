@@ -207,6 +207,7 @@ struct DiscoveredFile {
     path: PathBuf,
     database: bool,
     size: u64,
+    modified: Option<std::time::SystemTime>,
 }
 
 #[derive(Clone, Debug)]
@@ -225,6 +226,16 @@ pub fn export_history(
     env: &HostEnv,
     layout: &HistoryLayoutSpec,
     previous: &str,
+    cancel: &CancelToken,
+) -> Result<RpcResponse, RpcError> {
+    export_with_budget(env, layout, previous, ARCHIVE_CAP, cancel)
+}
+
+fn export_with_budget(
+    env: &HostEnv,
+    layout: &HistoryLayoutSpec,
+    previous: &str,
+    mut budget: usize,
     cancel: &CancelToken,
 ) -> Result<RpcResponse, RpcError> {
     validate_layout(layout, previous)?;
@@ -389,13 +400,22 @@ pub fn export_history(
         })?;
 
     let mut exports: Vec<(String, PathBuf, usize)> = Vec::new();
-    let mut budget = ARCHIVE_CAP;
     let sqlite_index_path = layout
         .sqlite
         .as_ref()
         .map(|sq| join_relative(&root, &sq.index));
 
-    for (number, (relative, entry)) in files.iter().enumerate() {
+    // The index is required to discover every SQLite-backed session. Reserve its
+    // bytes before optional transcripts or usage snapshots consume the budget.
+    let mut ordered: Vec<_> = files.iter().collect();
+    if sqlite_index_path.is_some() {
+        ordered.sort_by_key(|(_, entry)| (
+            sqlite_index_path.as_ref() != Some(&entry.path),
+            entry.database,
+            std::cmp::Reverse(entry.modified),
+        ));
+    }
+    for (number, (relative, entry)) in ordered.into_iter().enumerate() {
         cancel.check()?;
         let mut exported_path = entry.path.clone();
         let mut size = entry.size as usize;
@@ -754,6 +774,7 @@ fn add_file(
             path: path.to_path_buf(),
             database,
             size: meta.len(),
+            modified: meta.modified().ok(),
         },
     );
     if database {
@@ -1891,6 +1912,15 @@ mod tests {
         assert!(!entries
             .keys()
             .any(|k| k.contains("antigravity-oauth-token")));
+
+        // A transcript ahead of the index in lexical order used to consume the
+        // last bytes and leave a valid archive with zero discoverable sessions.
+        let index_name = ".gemini/antigravity-cli/conversation_summaries.db";
+        let tight = export_with_budget(&env, &layout, "", entries[index_name].len(), &CancelToken::new()).unwrap();
+        let limited = decode_gzip_entries(&tight.binary);
+        assert_eq!(limited.len(), 1);
+        assert!(limited.contains_key(index_name));
+        assert!(!tight.meta["partial"].as_array().unwrap().is_empty());
 
         // Verify projected SQLite dropped private_tokens and unused_secret, and rebuilt index
         let verify_dir = tempfile::tempdir().unwrap();

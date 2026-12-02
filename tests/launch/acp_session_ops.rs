@@ -1238,7 +1238,7 @@ fn saved(id: &str, directory: &Path) -> crate::workbench_restore::SavedSession {
         started_at: 1,
         stopped_at: None,
         native_id: Some("session-1".into()),
-        program_resume_cleared: false,
+        ssh_owner: None, program_resume_cleared: false,
         protocol: Default::default(),
         additional_directories: Vec::new(),
         system_prompt: None,

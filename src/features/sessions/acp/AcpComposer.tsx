@@ -77,20 +77,14 @@ function formatImageSize(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-/** Extracts clipboard file payloads from both `files` and `items` (R9). */
+// WebView2 can expose the same screenshot as two File objects with different
+// metadata. Each clipboard view describes the whole paste.
 function extractClipboardFiles(data: DataTransfer): File[] {
-  const combined = Array.from(data.files ?? []);
-  if (data.items) {
-    for (const item of Array.from(data.items)) {
-      if (item.kind !== 'file') continue;
-      const file = item.getAsFile();
-      if (!file) continue;
-      const duplicate = combined.some((existing) => existing === file
-        || (existing.name === file.name && existing.size === file.size && existing.type === file.type && existing.lastModified === file.lastModified));
-      if (!duplicate) combined.push(file);
-    }
-  }
-  return combined;
+  if (data.files?.length) return Array.from(data.files);
+  return Array.from(data.items ?? []).flatMap((item) => {
+    const file = item.kind === 'file' ? item.getAsFile() : null;
+    return file ? [file] : [];
+  });
 }
 
 /** Verifies that an image data URL actually decodes to non-zero pixels before attaching (R9). */

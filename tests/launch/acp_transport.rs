@@ -76,6 +76,7 @@ fn spec(protocol: ProtocolPreference) -> AcpStart {
         session_environment: SessionEnvironment::default(),
         endpoint: None,
         remote_target: None,
+        ssh_owner: None,
     }
 }
 

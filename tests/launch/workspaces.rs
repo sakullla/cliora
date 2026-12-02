@@ -465,7 +465,7 @@ fn old_checkpoint_gets_exact_project_scope_without_rewriting_account_or_director
         account_id: Some("account".into()),
         context_id: Some("context".into()),
         interaction: crate::launch::InteractionMode::Terminal,
-        program_resume_cleared: false,
+        ssh_owner: None, program_resume_cleared: false,
         protocol: Default::default(),
         additional_directories: Vec::new(),
         system_prompt: None,

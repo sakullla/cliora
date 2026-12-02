@@ -210,6 +210,7 @@ type AcpConversationProps = {
   onDeleteNativeSession: (nativeId: string) => Promise<void>;
   /** Opens the chosen native session in a new pane. */
   onResumeNative: (nativeId: string) => Promise<void>;
+  onReattachRemote?: () => Promise<void>;
   /** Starts a new conversation in the same directory (the pane menu / ended banner action). */
   onNewConversation?: () => Promise<void>;
   /** Opens a new connection generation for an endpoint conversation (HTTP/WS). */
@@ -313,6 +314,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onNativeSessions,
   onDeleteNativeSession,
   onResumeNative,
+  onReattachRemote,
   onNewConversation,
   onReconnect,
   onResumeHistory,
@@ -627,7 +629,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           <AcpEndedBar
             snapshot={snapshot}
             busy={!!pending}
-            onResume={resumableId ? () => onResumeNative(resumableId) : undefined}
+            onResume={onReattachRemote ?? (resumableId ? () => onResumeNative(resumableId) : undefined)}
             onNewConversation={onNewConversation}
             onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
             onClose={onClose}

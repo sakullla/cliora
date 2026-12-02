@@ -52,7 +52,10 @@ fn remote_project_plan_uses_strict_ssh_and_remote_working_directory() {
     let acp = plan(&db, &Registry::builtins(), directory.path(), chat).unwrap();
     let ssh = acp.acp.as_ref().unwrap();
     assert_eq!(acp.interaction, InteractionMode::Acp);
-    assert!(acp.remote_session_id.is_none());
+    let owner = acp.remote_session_id.as_deref().unwrap();
+    assert!(uuid::Uuid::parse_str(owner).is_ok());
+    let saved = crate::workbench_restore::from_plan(&acp).unwrap();
+    assert_eq!(saved.ssh_owner.as_deref(), Some(owner));
     assert!(acp.account_context.is_none() && acp.credential.is_none());
     assert_eq!(acp.initial_prompt.as_deref(), Some("hello remote"));
     assert_eq!(ssh.args[0], "-T");

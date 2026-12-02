@@ -32,6 +32,8 @@ pub struct SavedSession {
     pub started_at: u64,
     pub stopped_at: Option<u64>,
     pub native_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_owner: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub program_resume_cleared: bool,
     pub account_id: Option<String>,
@@ -119,14 +121,14 @@ pub struct RestoreReport {
 fn now() -> u64 { SystemTime::now().duration_since(UNIX_EPOCH).map(|time| time.as_millis() as u64).unwrap_or(0) }
 
 pub fn from_plan(plan: &LaunchPlan) -> Option<SavedSession> {
-    if plan.terminal != TerminalId::Workbench || plan.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")) { return None; }
+    if plan.terminal != TerminalId::Workbench || (plan.interaction != crate::launch::InteractionMode::Acp && crate::acp::remote_project(plan.project_id.as_deref())) { return None; }
     let additional_directories = plan.session_environment.additional_directories.clone();
     Some(SavedSession {
         id: String::new(), tool_id: plan.tool_id.clone(), project_id: plan.project_id.clone(),
         directory: plan.directory.display().to_string(), mode: plan.mode, interaction: plan.interaction,
         started_at: now(), stopped_at: None,
         native_id: plan.resume_native_id.clone(),
-        program_resume_cleared: false,
+        ssh_owner: plan.remote_session_id.clone(), program_resume_cleared: false,
         account_id: plan.account_context.as_ref().map(|(id, _)| id.clone()),
         context_id: plan.account_context.as_ref().map(|(_, context)| context.id.clone()),
         protocol: plan.protocol,
@@ -165,12 +167,10 @@ pub fn forget(db: &Database, id: &str) -> Result<(), String> {
 }
 
 /// The user closed a conversation tab: end the agent and drop its restore
-/// record, so a restart does not bring the tab back. The record is dropped
-/// even when a failed handshake has already removed the agent.
+/// record once the end is confirmed. A failed SSH call keeps the recovery key.
 pub fn close_conversation(db: &Database, id: &str) -> Result<(), String> {
-    let closed = crate::acp::close(id);
-    forget(db, id)?;
-    closed
+    crate::acp::close(id)?;
+    forget(db, id)
 }
 
 /// Log a conversation in, then record the native session it now has: a
@@ -180,6 +180,7 @@ pub fn authenticate_conversation(db: &Database, id: &str, method_id: &str) -> Re
     crate::acp::authenticate(id, method_id)?;
     if let Some(native) = crate::acp::native_session_id(id) {
         record_native_id(db, id, &native)?;
+        crate::acp::retain_ssh_owner(id)?;
     }
     Ok(())
 }
@@ -457,7 +458,7 @@ fn restore_inner(db: &Database, registry: &Registry, home: &Path, selection: Opt
     let all = list(db)?;
     // Automatic startup restoration skips every existing tab. An explicit
     // reconnect may replace an exited local tab, never a running transport.
-    let saved: Vec<_> = all.iter().filter(|session| !live.contains_key(&session.id)
+    let saved: Vec<_> = all.iter().filter(|session| !crate::acp::is_live(&session.id)).filter(|session| !live.contains_key(&session.id)
         || (selection.is_some_and(|(id, _)| id == session.id)
             && live.get(&session.id).is_some_and(|item| !item.running && !item.project_id.as_deref().is_some_and(|id| id.starts_with("remote:")))))
         .cloned().collect();
@@ -659,7 +660,10 @@ fn restore_items(
                 let _ = forget(db, &id);
                 return Err(error);
             }
-            let cleanup = if live.contains_key(&session.id) { crate::session_host::close(&session.id) } else { Ok(()) };
+            let cleanup = if session.ssh_owner.is_some() {
+                crate::acp::detach(&session.id);
+                Ok(())
+            } else if live.contains_key(&session.id) { crate::session_host::close(&session.id) } else { Ok(()) };
             if let Err(error) = cleanup.and_then(|()| forget(db, &session.id)) {
                 let _ = crate::session_host::close(&id);
                 let _ = forget(db, &id);
@@ -726,7 +730,7 @@ fn restore_conversation_items(
                 .ok_or("原对话缺少会话编号，无法恢复")?;
             let claim = (
                 (session.tool_id.clone(), session.account_id.clone(), session.context_id.clone(), session.interaction),
-                native.clone(),
+                session.ssh_owner.clone().unwrap_or_else(|| native.clone()),
             );
             if !claimed.lock().unwrap_or_else(|error| error.into_inner()).insert(claim) {
                 return Err("此会话已经恢复".into());
@@ -755,6 +759,12 @@ fn restore_conversation_items(
             .map_err(|error| error.message)?;
             // The conversation is identified by the protocol's own session id,
             // not by a CLI resume flag.
+            if let Some(owner) = &session.ssh_owner {
+                if plan.directory != Path::new(&session.directory) || plan.remote_target.is_none() {
+                    return Err("原远程项目或工作目录已改变，无法重连".into());
+                }
+                plan.remote_session_id = Some(owner.clone());
+            }
             plan.resume_native_id = Some(native);
             // The same version and the same environment it started with: a
             // restore resends the whole current set, and an entry the user
@@ -767,6 +777,10 @@ fn restore_conversation_items(
             };
             let result = launch::spawn_with_baseline(db, plan, Some(saved_baseline(db, &session.id)?))?;
             let id = result.session_id.ok_or("未创建恢复会话")?;
+            let discard_attempt = || {
+                if session.ssh_owner.is_some() { crate::acp::detach(&id); }
+                else { let _ = crate::acp::close(&id); }
+            };
             // Starting the agent is not the restore. Only the load the agent
             // itself negotiated continues the old conversation; a fresh session
             // must not take over the old record and report success.
@@ -775,13 +789,13 @@ fn restore_conversation_items(
                 Ok(snapshot) if snapshot.state == "auth_required" => ("auth_required", None),
                 Ok(snapshot) => (snapshot.resume, snapshot.native_session_id),
                 Err(error) => {
-                    let _ = crate::acp::close(&id);
+                    discard_attempt();
                     let _ = forget(db, &id);
                     return Err(format!("无法读取新会话的状态：{error}"));
                 }
             };
             if let Some(detail) = conversation_resume_failure(resume.0, resume.1.as_deref()) {
-                let _ = crate::acp::close(&id);
+                discard_attempt();
                 let _ = forget(db, &id);
                 return Err(detail);
             }
@@ -798,17 +812,20 @@ fn restore_conversation_items(
                 );
             }
             if let Err(error) = crate::workspaces::restore_session_context(db, &session.id, &id) {
-                let _ = crate::acp::close(&id);
+                discard_attempt();
                 let _ = forget(db, &id);
                 return Err(error);
             }
-            let cleanup = if live.contains_key(&session.id) {
+            let cleanup = if session.ssh_owner.is_some() {
+                crate::acp::detach(&session.id);
+                Ok(())
+            } else if live.contains_key(&session.id) {
                 crate::acp::close(&session.id)
             } else {
                 Ok(())
             };
             if let Err(error) = cleanup.and_then(|()| forget(db, &session.id)) {
-                let _ = crate::acp::close(&id);
+                discard_attempt();
                 let _ = forget(db, &id);
                 return Err(error);
             }
@@ -856,7 +873,7 @@ mod tests {
             project_id: None, directory: root.display().to_string(), mode: LaunchMode::Normal,
             started_at: 0, stopped_at: None, native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
-            program_resume_cleared: false,
+            ssh_owner: None, program_resume_cleared: false,
             protocol: Default::default(),
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -916,7 +933,7 @@ mod tests {
             directory: identities[0].cwd.clone().unwrap(), mode: LaunchMode::Normal,
             started_at: 0, stopped_at: None, native_id: identities[0].native_id.clone(), account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
-            program_resume_cleared: false,
+            ssh_owner: None, program_resume_cleared: false,
             protocol: Default::default(),
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -933,7 +950,7 @@ mod tests {
         let db = Database::open(&temp.path().join("restore.db")).unwrap();
         let session = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
-        program_resume_cleared: false,
+        ssh_owner: None, program_resume_cleared: false,
         protocol: Default::default(),
         additional_directories: Vec::new(),
         system_prompt: None,
@@ -948,7 +965,7 @@ mod tests {
     fn matching_requires_directory_time_and_native_identity() {
         let saved = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
-        program_resume_cleared: false,
+        ssh_owner: None, program_resume_cleared: false,
         protocol: Default::default(),
         additional_directories: Vec::new(),
         system_prompt: None,
@@ -987,7 +1004,7 @@ mod tests {
         // opened earlier can see a sibling's conversation inside its window.
         let legacy = SavedSession { id: "legacy".into(), tool_id: "claude".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 10_000, stopped_at: Some(20_000), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
-        program_resume_cleared: false,
+        ssh_owner: None, program_resume_cleared: false,
         protocol: Default::default(),
         additional_directories: Vec::new(),
         system_prompt: None,
@@ -1016,7 +1033,7 @@ mod tests {
         let saved = |id: &str, interaction| SavedSession {
             id: id.into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(),
             mode: LaunchMode::Normal, started_at: 1, stopped_at: None, native_id: None,
-            account_id: Some("account".into()), context_id: Some("ctx".into()), interaction, program_resume_cleared: false,
+            account_id: Some("account".into()), context_id: Some("ctx".into()), interaction, ssh_owner: None, program_resume_cleared: false,
             protocol: Default::default(),
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -1081,7 +1098,7 @@ mod tests {
         let saved = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(),
             mode: LaunchMode::Normal, started_at: 1, stopped_at: None, native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
-            program_resume_cleared: false,
+            ssh_owner: None, program_resume_cleared: false,
             protocol: Default::default(),
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -1152,7 +1169,7 @@ mod tests {
             native_id: Some("native-1".into()),
             account_id: None,
             context_id: None,
-            program_resume_cleared: false,
+            ssh_owner: None, program_resume_cleared: false,
             protocol: crate::acp::ProtocolPreference::Auto,
             additional_directories: vec!["/work/docs".into()],
             system_prompt: Some(crate::acp::SystemPromptSpec {
@@ -1259,7 +1276,7 @@ mod tests {
             directory: home.display().to_string(), mode: LaunchMode::Normal, started_at, stopped_at: Some(now()),
             native_id: Some(native.into()), account_id: Some(account.id.clone()), context_id: Some(context.id.clone()),
             interaction: crate::launch::InteractionMode::Terminal,
-            program_resume_cleared: false,
+            ssh_owner: None, program_resume_cleared: false,
             protocol: Default::default(),
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -1332,7 +1349,7 @@ mod tests {
         let restorable = SavedSession { id: "codex-tab".into(), tool_id: "codex".into(), project_id: None, directory: directory.clone(),
             mode: LaunchMode::Normal, started_at, stopped_at: Some(now()), native_id: None, account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
-            program_resume_cleared: false,
+            ssh_owner: None, program_resume_cleared: false,
             protocol: Default::default(),
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -1343,7 +1360,7 @@ mod tests {
             mode: LaunchMode::Normal, started_at, stopped_at: Some(now()), native_id: Some("22222222-2222-4222-8222-222222222222".into()),
             account_id: None, context_id: None,
             interaction: crate::launch::InteractionMode::Terminal,
-            program_resume_cleared: false,
+            ssh_owner: None, program_resume_cleared: false,
             protocol: Default::default(),
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -1400,7 +1417,7 @@ mod tests {
         std::fs::write(&program, "[Console]::WriteLine('restored-args:' + ($args -join '|')); $null = [Console]::ReadLine(); [Console]::WriteLine('RESTORE_EXIT_TAIL')").unwrap();
         let saved = SavedSession { id: "previous-process".into(), tool_id: "codex".into(), project_id: None, directory: home.display().to_string(), mode: LaunchMode::Normal, started_at, stopped_at: Some(now()), native_id: None, account_id: None, context_id: None,
         interaction: crate::launch::InteractionMode::Terminal,
-        program_resume_cleared: false,
+        ssh_owner: None, program_resume_cleared: false,
         protocol: Default::default(),
         additional_directories: Vec::new(),
         system_prompt: None,
@@ -1536,7 +1553,7 @@ mod restore_fixture {
                 directory: directory.clone(), mode: LaunchMode::Normal, started_at: 10_000 + index as u64 * 1_000,
                 stopped_at: Some(20_000), native_id: Some((*native).into()), account_id: None, context_id: None,
                 interaction: crate::launch::InteractionMode::Terminal,
-                program_resume_cleared: false,
+                ssh_owner: None, program_resume_cleared: false,
                 protocol: Default::default(),
                 additional_directories: Vec::new(),
                 system_prompt: None,
@@ -1549,7 +1566,7 @@ mod restore_fixture {
                 directory: directory.clone(), mode: LaunchMode::Normal, started_at: 10_000 + index as u64 * 1_000,
                 stopped_at: Some(20_000), native_id: Some((*native).into()), account_id: None, context_id: None,
                 interaction: crate::launch::InteractionMode::Terminal,
-                program_resume_cleared: false,
+                ssh_owner: None, program_resume_cleared: false,
                 protocol: Default::default(),
                 additional_directories: Vec::new(),
                 system_prompt: None,

@@ -1809,7 +1809,7 @@ test('six negotiated ACP options fold extras into More settings, label generic O
   const panel = panelOf(page);
   const more = panel.locator('[data-acp-settings-more]');
   await expect(more).toBeVisible();
-  // Active badge reflects non-default enabled overflow options (Ultracode=on, web=true).
+  await expect(more).toHaveText('更多配置');
   await expect(more).toHaveAttribute('data-active-count', '2');
   // No unlabeled generic "Off" pill appears inline.
   const inlineLabels = await panel.locator('[data-acp-settings-inline] button').allInnerTexts();
@@ -1858,7 +1858,9 @@ test('mixed text+image clipboard paste keeps images, auto-numbers generic screen
     const transfer = new DataTransfer();
     transfer.setData('text/plain', 'Clipboard caption');
     const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
-    transfer.items.add(new File([bytes], 'image.png', { type: 'image/png' }));
+    transfer.items.add(new File([bytes], 'image.png', { type: 'image/png', lastModified: 1 }));
+    // The two projections of one clipboard entry can disagree on file metadata.
+    Object.defineProperty(transfer, 'files', { value: [new File([bytes], 'image.png', { type: 'image/png', lastModified: 2 })] });
     node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
   }, PNG);
   await pasteImages(input, ['image.png']);

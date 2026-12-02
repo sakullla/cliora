@@ -340,8 +340,10 @@ impl EnvironmentSupport {
     }
 }
 
-fn absolute(path: &str) -> bool {
-    !path.trim().is_empty() && Path::new(path.trim()).is_absolute()
+fn absolute(path: &str, root: &Path) -> bool {
+    let path = path.trim();
+    if root.to_string_lossy().starts_with('/') { path.starts_with('/') }
+    else { Path::new(path).is_absolute() }
 }
 
 /// What may go on the wire for one attempt, already in the version's own shape.
@@ -389,7 +391,7 @@ pub fn plan_environment(
     let mut seen: Vec<String> = Vec::new();
     for (index, directory) in environment.additional_directories.iter().enumerate() {
         let field = format!("additionalDirectories[{index}]");
-        if !absolute(directory) {
+        if !absolute(directory, root) {
             // A remote target still needs an absolute path on that host; the
             // local filesystem is never consulted for it.
             plan.blocking.push(EnvironmentIssue::new(field, "附加目录必须是绝对路径"));

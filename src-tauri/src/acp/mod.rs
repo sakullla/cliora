@@ -275,6 +275,8 @@ pub struct AcpStart {
     /// store), so nothing secret can travel in it. Every target-side operation
     /// goes through the channel opened from it.
     pub remote_target: Option<crate::remote::RemoteTarget>,
+    /// Private remote process owner and whether this connection is reattaching.
+    pub(crate) ssh_owner: Option<(uuid::Uuid, bool)>,
 }
 
 pub(crate) fn remote_project(project_id: Option<&str>) -> bool {
@@ -330,6 +332,7 @@ impl AcpStart {
             // A target row carries no credential: the password is read from the
             // shared store by the launch path, never copied here.
             remote_target: plan.remote_target.clone(),
+            ssh_owner: None,
         })
     }
 
@@ -744,6 +747,7 @@ enum Scope {
 }
 
 pub(crate) struct Session {
+    ssh_owner: Option<(uuid::Uuid, bool)>,
     id: String,
     tool_id: String,
     project_id: Option<String>,
@@ -949,6 +953,7 @@ impl Session {
         let ConnectionStart { version, generation, downgrade } = start;
         Self {
             id,
+            ssh_owner: spec.ssh_owner,
             tool_id: spec.tool_id.clone(),
             project_id: spec.project_id.clone(),
             directory: spec.directory.clone(),
@@ -1688,6 +1693,18 @@ impl Session {
 
     fn handle_notification(&self, method: &str, params: Value) {
         match method {
+            "_cliora/diagnostic" if self.ssh_owner.is_some() => {
+                if let Some(text) = params["text"].as_str() { self.diagnostic(&redact(text)); }
+            }
+            "_cliora/turn" if self.ssh_owner.is_some_and(|(_, attaching)| attaching) => {
+                if params["running"] == true {
+                    *guard(&self.turn) = Some(Turn { id: format!("turn-{}", self.next_seq()), phase: TurnPhase::Sent,
+                        cancel_requested: false, ended_while_sending: None });
+                    self.settle_state();
+                } else if let Some(id) = { let turn = guard(&self.turn); turn.as_ref().map(|turn| turn.id.clone()) } {
+                    self.finish_turn(&id, stop_reason(params["stopReason"].as_str()));
+                }
+            }
             "session/update" => self.apply_update(params),
             "elicitation/complete" => self.complete_url_elicitation(&params),
             "$/cancel_request" => self.cancel_client_request(&params),
@@ -3685,6 +3702,10 @@ pub(crate) fn running_local_directories() -> Vec<(String, PathBuf)> {
         .map(|s| (s.id.clone(), s.directory.clone())).collect()
 }
 
+pub(crate) fn is_live(id: &str) -> bool {
+    sessions().get(id).is_some_and(|session| !matches!(*guard(&session.state), "closed" | "failed"))
+}
+
 pub fn snapshot(id: &str) -> Result<AcpSessionSnapshot, String> {
     Ok(lookup(id)?.snapshot())
 }
@@ -3864,12 +3885,38 @@ pub fn set_config(id: &str, config_id: &str, value: &Value) -> Result<(), String
     lookup(id)?.set_config(config_id, value)
 }
 
-pub fn close(id: &str) -> Result<(), String> {
+/// The remote owner may outlive SSH once its recovery key is durable.
+pub(crate) fn retain_ssh_owner(id: &str) -> Result<(), String> {
+    let session = lookup(id)?;
+    if session.ssh_owner.is_some_and(|(_, attaching)| !attaching) && guard(&session.native_session_id).is_some() {
+        session.request("_cliora/commit", json!({}))?;
+    }
+    Ok(())
+}
+
+/// Release this desktop's transport without ending a persistent SSH agent.
+pub(crate) fn detach(id: &str) {
     let session = sessions().remove(id);
     if let Some(session) = session {
-        session.close_protocol();
+        guard(&session.writer).take();
         crate::session_baseline::forget(id);
         session.exited(None, "closed");
+    }
+}
+
+pub fn close(id: &str) -> Result<(), String> {
+    let session = sessions().get(id).cloned();
+    if let Some(session) = session {
+        session.close_protocol();
+        if let Some((key, _)) = session.ssh_owner {
+            if session.request("_cliora/end", json!({})).is_err() {
+                let channel = session.channel().ok_or("无法确认远端会话已结束，恢复记录已保留")?;
+                let source = crate::remote::shell_quote(include_str!("ssh_owner.py"));
+                crate::remote::run_command(channel.target(), &format!("exec python3 -c {source} end {key}"))
+                    .map_err(|error| error.to_string())?;
+            }
+        }
+        detach(id);
     }
     Ok(())
 }
@@ -3939,6 +3986,7 @@ fn endpoint_spec() -> AcpStart {
         session_environment: SessionEnvironment::default(),
         endpoint: None,
         remote_target: None,
+        ssh_owner: None,
     }
 }
 
@@ -4009,7 +4057,12 @@ pub fn test_endpoint(settings: &transport::AcpEndpointSettings, credential: Opti
 pub fn shutdown() {
     let all: Vec<Arc<Session>> = sessions().drain().map(|(_, session)| session).collect();
     for session in all {
-        session.close_protocol();
+        if session.ssh_owner.is_none() {
+            session.close_protocol();
+        } else {
+            // Detach before local cleanup can answer a pending desktop approval.
+            guard(&session.writer).take();
+        }
         crate::session_baseline::forget(&session.id);
         // The app is going away: nobody is left to be reminded.
         session.exited(None, "closed");
@@ -4414,6 +4467,14 @@ impl Session {
     /// the user, and the launch's first prompt is never resent into it.
     /// Returns whether the requested session was continued.
     fn establish(&self) -> Result<bool, SetupError> {
+        if self.ssh_owner.is_some_and(|(_, attaching)| attaching) {
+            let native = self.resume_target.clone().ok_or_else(|| SetupError::Failed("缺少原远端会话编号".into()))?;
+            let setup = self.request("_cliora/attach", json!({"sessionId": native})).map_err(SetupError::Failed)?;
+            self.set_native(Some(native));
+            self.apply_session_setup(&setup);
+            *guard(&self.resume) = "resumed";
+            return Ok(true);
+        }
         self.establish_with(self.resume_target.clone())
     }
 
@@ -4559,6 +4620,13 @@ impl Session {
             *state = "ready";
         }
         self.publish();
+        if self.ssh_owner.is_some_and(|(_, attaching)| attaching) {
+            let replay = self.request("_cliora/live", json!({}))?;
+            if replay.get("truncated") == Some(&Value::Bool(true)) {
+                self.notice("warning", "remote_replay_truncated", "远端回放已达到保留上限，仅显示最近的消息");
+            }
+            return Ok(());
+        }
         // A YOLO entry that declares a mode switches to it before the first
         // turn. A refusal is reported, and the host still approves on the
         // client side.
@@ -4961,7 +5029,15 @@ fn spawn_io(spec: &AcpStart) -> Result<(AcpIo, Option<crate::secrets::session::L
     // share the same wrapping.
     let mut command = if remote {
         let mut ssh = crate::background_process::command(program);
-        ssh.args(&spec.command.args);
+        if let Some((key, attaching)) = spec.ssh_owner {
+            let (line, options) = spec.command.args.split_last().ok_or("缺少 SSH ACP 入口")?;
+            let source = crate::remote::shell_quote(include_str!("ssh_owner.py"));
+            let mode = if attaching { "attach" } else { "create" };
+            let entry = crate::remote::shell_quote(line);
+            ssh.args(options).arg(format!("exec python3 -c {source} {mode} {key} {entry}"));
+        } else {
+            ssh.args(&spec.command.args);
+        }
         ssh
     } else {
         let mut agent = terminal::program_command(program, &spec.command.args);

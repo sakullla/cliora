@@ -1059,7 +1059,7 @@ fn remote_acp_plan(
         acp: Some(command), initial_prompt: request.initial_prompt.clone(), resume_native_id: None,
         executable: ssh, cli_args: Vec::new(), environment: crate::remote::password::askpass_environment(target),
         account_context: None, account_version: None, credential: None, session_markers: &[],
-        remote_session_id: None, remote_end_args: None,
+        remote_session_id: Some(uuid::Uuid::new_v4().to_string()), remote_end_args: None,
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
         remote_target: Some(target.clone()),
@@ -2973,13 +2973,19 @@ pub(crate) fn spawn_with_baseline(db: &Database, plan: LaunchPlan, restored: Opt
     // goes through the PTY host.
     if plan.interaction == InteractionMode::Acp {
         let saved = crate::workbench_restore::from_plan(&plan);
-        let spec = crate::acp::AcpStart::from_plan(&plan, None)?;
+        let mut spec = crate::acp::AcpStart::from_plan(&plan, None)?;
+        if plan.remote_target.is_some() {
+            let key = plan.remote_session_id.as_deref().ok_or("缺少远端进程编号")?;
+            spec.ssh_owner = Some((uuid::Uuid::parse_str(key).map_err(|_| "远端进程编号无效")?, restored.is_some()));
+        }
+        let reattaching = spec.ssh_owner.is_some_and(|(_, attaching)| attaching);
         let snapshot = crate::acp::start(spec, credential, restored)?;
         if let Some(mut saved) = saved {
             saved.id = snapshot.id.clone();
             saved.native_id = snapshot.native_session_id.clone();
-            if let Err(error) = crate::workbench_restore::save(db, &saved) {
-                let _ = crate::acp::close(&snapshot.id);
+            if let Err(error) = crate::workbench_restore::save(db, &saved).and_then(|()| crate::acp::retain_ssh_owner(&snapshot.id)) {
+                if reattaching { crate::acp::detach(&snapshot.id); }
+                else { let _ = crate::acp::close(&snapshot.id); }
                 return Err(format!("无法保存会话恢复记录：{error}"));
             }
         }
