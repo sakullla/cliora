@@ -2,19 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { AcpCopyButton } from './AcpCopyButton';
-import { acpQueueSending, editAcpEntry, moveAcpEntry, queueCopyText, queuePreview, readAcpQueue, subscribeAcpQueue, takeAcpEntry, updateAcpEntry, type AcpQueueState, type QueuedPrompt } from './acpQueue.ts';
+import type { AcpQueueOp } from '../../../types/acp';
+import { acpQueueSending, queueCopyText, queuePreview, subscribeAcpSending, type AcpQueueState, type QueuedPrompt } from './acpQueue.ts';
 import styles from './acpComposer.module.css';
-
-/** The queue of one session, re-rendered only when that queue changes. */
-export function useAcpQueue(sessionId: string): AcpQueueState {
-  const subscribe = useCallback((listener: () => void) => subscribeAcpQueue(sessionId, listener), [sessionId]);
-  const read = useCallback(() => readAcpQueue(sessionId), [sessionId]);
-  return useSyncExternalStore(subscribe, read);
-}
 
 /** Whether a send of this session waits for the host, whichever view started it. */
 export function useAcpQueueSending(sessionId: string): boolean {
-  const subscribe = useCallback((listener: () => void) => subscribeAcpQueue(sessionId, listener), [sessionId]);
+  const subscribe = useCallback((listener: () => void) => subscribeAcpSending(sessionId, listener), [sessionId]);
   const read = useCallback(() => acpQueueSending(sessionId), [sessionId]);
   return useSyncExternalStore(subscribe, read);
 }
@@ -100,15 +94,17 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
  * the heading says so. A paused queue says why a send failed and waits for "continue
  * sending".
  */
-export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
-  sessionId: string;
+export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume }: {
+  /** The queue the host holds for this session. */
+  queue: AcpQueueState;
+  /** One change, sent to the host (which answers with the whole queue). */
+  onChange: (op: AcpQueueOp) => void;
   /** Takes the entry out of the queue into the input. */
   onEdit: (entry: QueuedPrompt) => void;
   onSendNow: (entry: QueuedPrompt) => void;
   onResume: () => void;
 }) {
   const { t } = useTranslation();
-  const queue = useAcpQueue(sessionId);
   const listRef = useRef<HTMLOListElement | null>(null);
   // The editor closed: the keyboard goes back to that row's edit button.
   const refocus = useRef<string | null>(null);
@@ -121,8 +117,8 @@ export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
   if (!queue.items.length) return null;
   const closeEditor = (entry: QueuedPrompt, text?: string) => {
     refocus.current = entry.id;
-    if (text === undefined) editAcpEntry(sessionId, null);
-    else updateAcpEntry(sessionId, entry.id, text);
+    if (text === undefined) onChange({ op: 'edit', id: null });
+    else onChange({ op: 'update', id: entry.id, text });
   };
   return <section className={styles.queue} aria-label={t('sessions.acpQueueLabel', { count: queue.items.length })} data-acp-queue="" data-paused={queue.paused || undefined}>
     {queue.paused && <div className={styles.queuePaused} role="status" data-acp-queue-paused="">
@@ -157,20 +153,20 @@ export function AcpQueue({ sessionId, onEdit, onSendNow, onResume }: {
         }
         return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-immediate={entry.immediate || undefined}>
           <Icon name={entry.immediate ? 'arrowUp' : 'clock'} size={12} className={styles.queueGlyph} />
-          <span className={styles.queueText} title={entry.text} onDoubleClick={() => editAcpEntry(sessionId, entry.id)}>{preview}</span>
+          <span className={styles.queueText} title={entry.text} onDoubleClick={() => onChange({ op: 'edit', id: entry.id })}>{preview}</span>
           {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
           {entry.immediate && <span className={styles.queueMeta}>{t('sessions.acpQueueNext')}</span>}
           <span className={styles.queueActions}>
-            <button type="button" className={styles.trayRemove} data-acp-queue-up="" disabled={first} aria-label={t('sessions.acpQueueMoveUp', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => moveAcpEntry(sessionId, entry.id, -1)}>
+            <button type="button" className={styles.trayRemove} data-acp-queue-up="" disabled={first} aria-label={t('sessions.acpQueueMoveUp', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => onChange({ op: 'move', id: entry.id, delta: -1 })}>
               <Icon name="arrowUp" size={11} />
             </button>
-            <button type="button" className={styles.trayRemove} data-acp-queue-down="" disabled={last} aria-label={t('sessions.acpQueueMoveDown', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => moveAcpEntry(sessionId, entry.id, 1)}>
+            <button type="button" className={styles.trayRemove} data-acp-queue-down="" disabled={last} aria-label={t('sessions.acpQueueMoveDown', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => onChange({ op: 'move', id: entry.id, delta: 1 })}>
               <Icon name="arrowDown" size={11} />
             </button>
-            <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => editAcpEntry(sessionId, entry.id)}>
+            <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => onChange({ op: 'edit', id: entry.id })}>
               <Icon name="pencil" size={11} />
             </button>
-            <button type="button" className={styles.trayRemove} data-acp-queue-delete="" data-tone="danger" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => { takeAcpEntry(sessionId, entry.id); }}>
+            <button type="button" className={styles.trayRemove} data-acp-queue-delete="" data-tone="danger" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => onChange({ op: 'remove', id: entry.id })}>
               <Icon name="trash" size={11} />
             </button>
             {!entry.immediate && <button type="button" className={styles.trayRemove} data-acp-queue-now="" data-tone="accent" aria-label={t('sessions.acpQueueSendNow', { text: preview })} title={t('sessions.acpQueueSendNowHint')} onClick={() => onSendNow(entry)}>
@@ -192,9 +188,8 @@ function folds(text: string): boolean {
  * is sent. Each prompt reads in full (a long one folds until expanded) and can be
  * copied, alone or all together separated by blank lines.
  */
-export function AcpUnsentQueue({ sessionId }: { sessionId: string }) {
+export function AcpUnsentQueue({ queue }: { queue: AcpQueueState }) {
   const { t } = useTranslation();
-  const queue = useAcpQueue(sessionId);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set());
   if (!queue.items.length) return null;
   const title = t('sessions.acpQueueUnsent', { count: queue.items.length });

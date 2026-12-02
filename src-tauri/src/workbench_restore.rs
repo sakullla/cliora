@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, HashSet}, path::Path, sync::{Mutex, atomic::{AtomicU64, AtomicUsize, Ordering}}, time::{SystemTime, UNIX_EPOCH}};
 
 const PREFIX: &str = "workbench_session_v1:";
+/// A local conversation's waiting prompts, kept apart from its record so the
+/// restore list never reads their attachments.
+const QUEUE_PREFIX: &str = "workbench_queue_v1:";
 /// Bounds how many CLI/account contexts discover and start at the same time.
 const MAX_PARALLEL_CONTEXTS: usize = 4;
 static RESTORING: Mutex<()> = Mutex::new(());
@@ -163,7 +166,28 @@ fn saved_baseline(db: &Database, id: &str) -> Result<Option<crate::session_basel
 }
 
 pub fn forget(db: &Database, id: &str) -> Result<(), String> {
-    db.with_connection(|conn| conn.execute("DELETE FROM app_settings WHERE key=?1", [format!("{PREFIX}{id}")]).map(|_| ()).map_err(|error| error.to_string()))
+    db.with_connection(|conn| conn.execute("DELETE FROM app_settings WHERE key IN (?1, ?2)",
+        [format!("{PREFIX}{id}"), format!("{QUEUE_PREFIX}{id}")]).map(|_| ()).map_err(|error| error.to_string()))
+}
+
+/// Keep a local conversation's waiting prompts; an empty queue leaves nothing.
+/// Only a conversation that still has a restore record keeps one.
+pub fn save_queue(db: &Database, id: &str, state: &crate::acp::queue::QueueState) -> Result<(), String> {
+    let key = format!("{QUEUE_PREFIX}{id}");
+    if state.items.is_empty() {
+        return db.with_connection(|conn| conn.execute("DELETE FROM app_settings WHERE key=?1", [key]).map(|_| ()).map_err(|error| error.to_string()));
+    }
+    let text = serde_json::to_string(state).map_err(|error| error.to_string())?;
+    db.with_connection(|conn| conn.execute(
+        "INSERT INTO app_settings(key,value) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM app_settings WHERE key=?3) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+        rusqlite::params![key, text, format!("{PREFIX}{id}")]).map(|_| ()).map_err(|error| error.to_string()))
+}
+
+pub fn load_queue(db: &Database, id: &str) -> Result<Option<crate::acp::queue::QueueState>, String> {
+    use rusqlite::OptionalExtension;
+    let text: Option<String> = db.with_read_connection(|conn| conn.query_row("SELECT value FROM app_settings WHERE key=?1",
+        [format!("{QUEUE_PREFIX}{id}")], |row| row.get(0)).optional().map_err(|error| error.to_string()))?;
+    Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
 }
 
 /// The user closed a conversation tab: end the agent and drop its restore
@@ -655,6 +679,12 @@ fn restore_items(
             let baseline = saved_baseline(db, &session.id)?;
             let result = launch::spawn_with_baseline(db, plan, Some(baseline))?;
             let id = result.session_id.ok_or("未创建恢复终端")?;
+            // The prompts that waited in the old tab wait again in the new one.
+            if session.ssh_owner.is_none() {
+                if let Some(queue) = load_queue(db, &session.id)? {
+                    crate::acp::restore_queue(&id, queue);
+                }
+            }
             if let Err(error) = crate::workspaces::restore_session_context(db, &session.id, &id) {
                 let _ = crate::session_host::close(&id);
                 let _ = forget(db, &id);
@@ -960,6 +990,29 @@ mod tests {
         assert_eq!(list(&db).unwrap()[0].id, "tab");
         forget(&db, "tab").unwrap();
         assert!(list(&db).unwrap().is_empty());
+    }
+    #[test]
+    fn a_conversation_queue_is_kept_with_its_record_and_forgotten_with_it() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("restore.db")).unwrap();
+        let mut queue = crate::acp::queue::QueueState::default();
+        crate::acp::queue::apply(&mut queue, crate::acp::queue::QueueOp::Add { text: "later".into(), attachments: vec![], labels: vec![], immediate: false }).unwrap();
+        // No record, no queue: a closed tab never leaves prompts behind.
+        save_queue(&db, "tab", &queue).unwrap();
+        assert!(load_queue(&db, "tab").unwrap().is_none());
+        let session = SavedSession { id: "tab".into(), tool_id: "codex".into(), project_id: None, directory: "/work".into(), mode: LaunchMode::Normal, started_at: 1, stopped_at: None, native_id: None, account_id: None, context_id: None,
+            interaction: crate::launch::InteractionMode::Acp, ssh_owner: None, program_resume_cleared: false, protocol: Default::default(),
+            additional_directories: Vec::new(), system_prompt: None, mcp_servers: Vec::new() };
+        save(&db, &session).unwrap();
+        save_queue(&db, "tab", &queue).unwrap();
+        assert_eq!(load_queue(&db, "tab").unwrap().unwrap(), queue);
+        // The restore list never reads the queue as a session.
+        assert_eq!(list(&db).unwrap().len(), 1);
+        save_queue(&db, "tab", &crate::acp::queue::QueueState::default()).unwrap();
+        assert!(load_queue(&db, "tab").unwrap().is_none());
+        save_queue(&db, "tab", &queue).unwrap();
+        forget(&db, "tab").unwrap();
+        assert!(load_queue(&db, "tab").unwrap().is_none());
     }
     #[test]
     fn matching_requires_directory_time_and_native_identity() {

@@ -15,14 +15,21 @@ import { AcpGrantBadges } from './AcpGrantBadges';
 import { AcpImagePreview } from './AcpImagePreview';
 // acpQueue.ts and AcpQueue.tsx differ only in case: their extensions keep a
 // case-insensitive file system from resolving one for the other.
-import { AcpQueue, useAcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
+import { AcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
 import { AcpSettings } from './AcpSettings';
 import { AcpTelemetryMeter } from './AcpTelemetryMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
 import {
-  beginAcpSend, dispatchAcpHead, endAcpSend, enqueueAcpPrompt, pauseAcpQueue, readAcpQueue, resumeAcpQueue, sendAcpEntryNext, stepAcpQueue, takeAcpEntry,
-  type AcpTurnEnd, type QueuedPrompt,
+  beginAcpSend, composerAttachments, endAcpSend, queueOf, queuedLabels,
+  type QueuedPrompt,
 } from './acpQueue.ts';
+import { acp } from '../../../lib/native';
+import type { AcpQueueChange, AcpQueueOp } from '../../../types/acp';
+
+/** One change to the queue, answered with the whole queue (and a removed prompt). */
+function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChange> {
+  return acp.queue(sessionId, op);
+}
 import {
   ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, baseName, composerPlaceholder, draftReferences, draftTokens, filesUnavailableKey,
   submittedImageText, imageAttachmentLabel, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands, mentionOptions,
@@ -31,13 +38,6 @@ import {
 } from './composerModel';
 import { acpRunPhase } from './acpView';
 import styles from './acpComposer.module.css';
-
-/** The timeline's turn ends, in order, as the queue's scheduler reads them. */
-function queueTurnEnds(timeline: AcpSessionSnapshot['timeline']): AcpTurnEnd[] {
-  const turns: AcpTurnEnd[] = [];
-  for (const item of timeline) if (item.kind === 'turn') turns.push({ id: item.id, reason: item.reason });
-  return turns;
-}
 
 /** Below this pane width (one half of a split), or in a window this narrow, the
  *  selectors fold into the compact menu trigger. */
@@ -126,11 +126,12 @@ type ReadingImage = { id: string; name: string; path: string };
  *
  * While a turn runs the draft stays editable: Enter (or "Queue") adds it, with its
  * attachments, to this session's queue above the card, and Ctrl/Cmd+Enter sends it
- * now, which stops the running turn first. The queue sends its head once the session
- * is idle and the queue is not paused: after a turn that ended normally, after the
- * stop a "send now" asked for, or when the person continues a paused queue. A stop,
- * a turn that ended any other way, a failed send or a login pauses it. One prompt is
- * in flight at a time. With an empty draft the main button stops the turn; with a
+ * now, which stops the running turn first. The session host owns the queue (over SSH,
+ * the remote session kernel, which keeps sending while this desktop is away) and sends
+ * its head once the session is idle and the queue is not paused: after a turn that ended
+ * normally, after the stop a "send now" asked for, or when the person continues a paused
+ * queue. A stop, a turn that ended any other way, a failed send or a login pauses it. A
+ * local queue survives a restart with the restore record and comes back paused. With an empty draft the main button stops the turn; with a
  * draft it queues, and a stop icon stays next to it.
  *
  * A send that fails keeps the draft and its attachments, and so does a turn the agent
@@ -254,12 +255,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [rateFits, setRateFits] = useState(true);
   const [rowMetrics, setRowMetrics] = useState<{ tools: number; rightCore: number }>({ tools: 0, rightCore: 0 });
   const sessionId = snapshot.id;
-  const queue = useAcpQueue(sessionId);
-  /** A send of this session waits for the host. Kept with the queue, not in this view,
-   *  so a pane mounted again neither sends twice nor forgets a send in flight. */
+  /** The waiting prompts, as the host (or the remote session kernel) holds them. */
+  const queue = queueOf(snapshot);
+  /** A send of this session waits for the host. Kept outside this view, so a pane
+   *  mounted again neither sends twice nor forgets a send in flight. */
   const sending = useAcpQueueSending(sessionId);
-  const turnEnds = useMemo(() => queueTurnEnds(snapshot.timeline), [snapshot.timeline]);
-  const login = snapshot.state === 'auth_required';
 
   /** `@` needs a target-side read channel: the host publishes one for a local
    *  session and for an SSH target whose channel verified this attempt, and says
@@ -605,11 +605,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     return new Set(snapshotRef.current.timeline.filter((item) => item.kind === 'turn').map((item) => item.id));
   }
 
-  /** The turn ends of the latest snapshot, for a send that starts now. */
-  function currentTurnEnds(): AcpTurnEnd[] {
-    return queueTurnEnds(snapshotRef.current.timeline);
-  }
-
   /** The sent prompt's turn has ended: one the agent answered with an error gives
    *  the prompt and its attachments back to an input that is still empty. */
   function restoreFailedPrompt() {
@@ -776,7 +771,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (fromDraft) return;
       throw new Error(t('sessions.acpImageReadingBusy'));
     }
-    if (!beginAcpSend(sessionId, currentTurnEnds())) {
+    if (!beginAcpSend(sessionId)) {
       if (fromDraft) return;
       throw new Error(t('sessions.acpSendBusy'));
     }
@@ -798,56 +793,74 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (fromDraft) setError(errorText(value));
       throw value;
     } finally {
-      endAcpSend(sessionId, accepted);
+      void accepted;
+      endAcpSend(sessionId);
     }
   }
 
   /** Queues a prompt with the tray's attachments while a turn runs; sent now, it goes
-   *  first and the running turn is stopped. The input and tray are cleared. */
-  function enqueue(text: string, fromDraft: boolean, immediate: boolean) {
+   *  first and the running turn is stopped. The host keeps the queue and sends its head
+   *  when the turn ends; only what was queued leaves the input and tray. */
+  async function enqueue(text: string, fromDraft: boolean, immediate: boolean) {
     if (imagesBusyNow()) {
       if (fromDraft) { setBlocked('reading'); return; }
       throw new Error(t('sessions.acpImageReadingBusy'));
     }
     const items = attachmentsRef.current;
     if (!text && !items.length) return;
-    enqueueAcpPrompt(sessionId, { text, attachments: items }, immediate);
-    attachmentsRef.current = [];
-    setAttachments([]);
+    const sentDraft = draftRef.current;
+    try {
+      await changeAcpQueue(sessionId, {
+        op: 'add', text: submittedImageText(text, items), attachments: attachmentPayload(items), labels: queuedLabels(items), immediate,
+      });
+    } catch (value) {
+      if (fromDraft) { setError(errorText(value)); return; }
+      throw value;
+    }
+    const ids = new Set(items.map((item) => item.id));
+    const remaining = attachmentsRef.current.filter((item) => !ids.has(item.id));
+    attachmentsRef.current = remaining;
+    setAttachments(remaining);
     setBrokenImages({});
-    resetImageSeqIfEmpty([]);
+    resetImageSeqIfEmpty(remaining);
     setNotices([]);
     setError('');
     setBlocked(null);
     if (fromDraft) {
-      setDraft('');
-      setCaret(0);
+      setDraft((current) => (current === sentDraft ? '' : current));
+      if (draftRef.current === sentDraft) setCaret(0);
       historyIndex.current = null;
     }
     if (immediate && snapshotRef.current.state !== 'stopping') onStop();
   }
 
-  /** The person stops the turn: the queue waits for them, unless its head is the
-   *  prompt they asked to send now. */
+  /** The person stops the turn. The host pauses the queue on that stop, unless its head
+   *  is the prompt they asked to send now. */
   function stopTurn() {
     setBlocked(null);
-    const current = readAcpQueue(sessionId);
-    if (current.items.length && !current.items[0].immediate) pauseAcpQueue(sessionId);
     onStop();
   }
 
-  /** Sends the queue's head; a refusal puts it back first, paused, with the reason. */
-  function dispatchHead() {
-    void dispatchAcpHead(sessionId, currentTurnEnds(), (head) => deliver(head.text, head.attachments), errorText);
+  /** One change to the queue; a refusal is shown above the input. */
+  function changeQueue(op: AcpQueueOp) {
+    void changeAcpQueue(sessionId, op).catch((value) => setError(errorText(value)));
   }
 
   /** A queued prompt goes back into the input (after any text already there). */
-  function editQueued(entry: QueuedPrompt) {
-    if (!takeAcpEntry(sessionId, entry.id)) return;
+  async function editQueued(entry: QueuedPrompt) {
+    let taken;
+    try {
+      taken = (await changeAcpQueue(sessionId, { op: 'remove', id: entry.id })).taken;
+    } catch (value) {
+      setError(errorText(value));
+      return;
+    }
+    if (!taken) return;
     const current = draftRef.current;
-    const text = current.trim() ? (entry.text ? `${current}\n${entry.text}` : current) : entry.text;
-    if (entry.attachments.length) {
-      const next = [...attachmentsRef.current, ...entry.attachments];
+    const text = current.trim() ? (taken.text ? `${current}\n${taken.text}` : current) : taken.text;
+    const restored = composerAttachments(taken.attachments, taken.labels);
+    if (restored.length) {
+      const next = [...attachmentsRef.current, ...restored];
       attachmentsRef.current = next;
       setAttachments(next);
       imageSeqRef.current = Math.max(imageSeqRef.current, nextImageIndex(next, 0) - 1);
@@ -860,20 +873,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   /** "Send now" on a queued prompt: it goes first, and a running turn is stopped. */
   function sendQueuedNow(entry: QueuedPrompt) {
-    sendAcpEntryNext(sessionId, entry.id);
-    if (turnBusy && live && snapshotRef.current.state !== 'stopping') onStop();
+    void changeAcpQueue(sessionId, { op: 'sendNow', id: entry.id }).then(() => {
+      if (turnBusy && live && snapshotRef.current.state !== 'stopping') onStop();
+    }).catch((value) => setError(errorText(value)));
   }
-
-  // The queue's scheduler: it acts on turn ends once the session is idle, and sends the
-  // head whenever the session is idle and the queue is not paused (see nextQueueAction).
-  // What it handled and what is in flight live in the session's queue store
-  // (stepAcpQueue), so this view only reports what the session shows.
-  useEffect(() => {
-    const action = stepAcpQueue(sessionId, { turns: turnEnds, turnBusy, canSend, login, live });
-    if (action.kind === 'send') dispatchHead();
-    // dispatchHead reads the queue and the snapshot at call time.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [turnEnds, snapshot.state, turnBusy, canSend, live, login, queue, sending, sessionId]);
 
   // Pictures sent with a prompt bind to its message once the host publishes it.
   useEffect(() => { bindAcpImages(sessionId, snapshot.timeline); }, [sessionId, snapshot.timeline]);
@@ -953,7 +956,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       return;
     }
     if (turnBusy) {
-      enqueue(draft.trim(), true, now);
+      void enqueue(draft.trim(), true, now);
       return;
     }
     void send(draft.trim(), true).catch(() => {});
@@ -963,7 +966,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     addFiles: (files) => { void addFiles(files); },
     addPaths,
     submitText: async (text) => {
-      if (canSend && turnBusy) { enqueue(text.trim(), false, false); return; }
+      if (canSend && turnBusy) { await enqueue(text.trim(), false, false); return; }
       await send(text.trim(), false);
     },
     fillDraft,
@@ -1158,7 +1161,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       <Icon name="info" size={12} />
       <span>{blocked === 'starting' ? t('sessions.acpStartingEnterHint') : t('sessions.acpImageReadingBusy')}</span>
     </p>}
-    {live && <AcpQueue sessionId={sessionId} onEdit={editQueued} onSendNow={sendQueuedNow} onResume={() => resumeAcpQueue(sessionId)} />}
+    {live && <AcpQueue queue={queue} onChange={changeQueue} onEdit={(entry) => void editQueued(entry)} onSendNow={sendQueuedNow} onResume={() => changeQueue({ op: 'resume' })} />}
     <div className={styles.composerCard} data-acp-composer-card="">
       {(attachments.length > 0 || reading.length > 0) && <ul className={styles.tray} aria-label={t('sessions.acpAttachments')} aria-busy={reading.length > 0 || undefined}>
         {attachments.map((item) => <li key={item.id} className={styles.trayItem} data-attachment={item.type} data-image-index={item.type === 'image' ? item.index : undefined}>

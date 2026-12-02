@@ -191,6 +191,114 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       presets: [],
     });
     const find = (id: string) => conversations.find((item) => item.id === id);
+    /* The host's queue (src-tauri/src/acp/queue.rs): it lives with the session and sends
+       its head when a turn ends. Tests drive the host's state with __acpSessionState; the
+       mock acts on each change the way the host acts on its own turn ends. */
+    type MockQueued = { id: string; text: string; attachments: unknown[]; labels: Array<{ kind: string; name: string }>; immediate?: boolean; editing?: boolean };
+    type MockQueue = { items: MockQueued[]; paused: boolean; error: string };
+    const schedules: Record<string, { handled: string | null; inFlight: string | null | undefined; sending: boolean; stopped?: boolean }> = {};
+    let queueSeq = 0;
+    const queueOf = (id: string): MockQueue => {
+      const snapshot = find(id) as any;
+      if (!snapshot) return { items: [], paused: false, error: '' };
+      snapshot.queue ??= { items: [], paused: false, error: '' };
+      return snapshot.queue;
+    };
+    const view = (queue: MockQueue) => ({
+      items: queue.items.map(({ id, text, labels, immediate, editing }) => ({ id, text, attachments: labels, ...(immediate ? { immediate } : {}), ...(editing ? { editing } : {}) })),
+      paused: queue.paused, error: queue.error,
+    });
+    const publishQueue = (id: string, next: MockQueue) => {
+      const snapshot = find(id) as any;
+      if (!snapshot) return;
+      snapshot.queue = next.items.length ? next : { items: [], paused: false, error: '' };
+      emit('cliora:acp-event', { sessionId: id, seq: Number(snapshot.seq ?? 1), kind: 'snapshot', snapshot: { ...snapshot, queue: view(snapshot.queue) } });
+    };
+    const turnEnds = (id: string) => ((find(id)?.timeline ?? []) as Array<{ kind: string; id: string; reason?: string }>).filter((item) => item.kind === 'turn');
+    const pauseQueue = (queue: MockQueue): MockQueue => ({ ...queue, paused: true, items: queue.items.map(({ immediate, ...rest }) => (void immediate, rest)) });
+    const deliver = async (id: string, text: string, attachments: unknown[]) => {
+      if (state.failPrompt) throw { message: state.failPrompt };
+      if (state.holdPrompt) {
+        await new Promise((resolve, reject) => {
+          (window as any).__acpReleasePrompt = (reason?: string) => {
+            state.holdPrompt = false;
+            if (reason) { reject({ message: reason }); return; }
+            resolve(null);
+          };
+        });
+      }
+      state.prompts.push([id, text]); state.attachments.push([id, attachments]);
+    };
+    const stepQueue = (id: string) => {
+      const snapshot = find(id) as any;
+      if (!snapshot) return;
+      const turns = turnEnds(id);
+      const schedule = schedules[id] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false };
+      const live = !['closed', 'failed'].includes(snapshot.state);
+      const busy = ['running', 'stopping', 'waiting_permission'].includes(snapshot.state);
+      const login = snapshot.state === 'auth_required';
+      const idle = snapshot.state === 'ready';
+      const after = (handled: string | null) => { const at = turns.findIndex((turn) => turn.id === handled); return handled === null ? turns : turns.slice(at + 1); };
+      if (schedule.inFlight !== undefined && (busy || after(schedule.inFlight).length)) schedule.inFlight = undefined;
+      let reason: string | null = null;
+      const fresh = after(schedule.handled);
+      if (fresh.length && (idle || login || !live)) { schedule.handled = fresh.at(-1)!.id; reason = fresh.at(-1)!.reason ?? 'unknown'; schedule.stopped = false; }
+      // A stop ends the turn as cancelled even when a test publishes only the state.
+      else if (schedule.stopped && idle) { reason = 'cancelled'; schedule.stopped = false; }
+      const queue = queueOf(id);
+      if (!queue.items.length || !live) return;
+      if (login) { if (!queue.paused) publishQueue(id, pauseQueue(queue)); return; }
+      const head = queue.items[0];
+      if (reason && reason !== 'end_turn' && !(reason === 'cancelled' && head.immediate)) {
+        if (!queue.paused || head.immediate) publishQueue(id, pauseQueue(queue));
+        return;
+      }
+      if (schedule.inFlight !== undefined || schedule.sending || !idle || head.editing) return;
+      if (queue.paused && !head.immediate) return;
+      schedule.sending = true;
+      schedule.inFlight = turns.at(-1)?.id ?? null;
+      publishQueue(id, { ...queue, items: queue.items.slice(1) });
+      void deliver(id, head.text, head.attachments).then(() => {
+        schedule.sending = false;
+        stepQueue(id);
+      }, (failure: { message?: string }) => {
+        schedule.sending = false;
+        schedule.inFlight = undefined;
+        const current = queueOf(id);
+        const { immediate, ...rest } = head; void immediate;
+        publishQueue(id, { paused: true, error: String(failure?.message ?? failure), items: [rest, ...current.items.map(({ immediate: _, ...item }) => (void _, item))] });
+      });
+    };
+    const applyQueue = (id: string, op: Record<string, any>) => {
+      const queue = queueOf(id);
+      let items = [...queue.items];
+      let next: MockQueue = { ...queue, items };
+      let taken: MockQueued | null = null;
+      const index = items.findIndex((item) => item.id === op.id);
+      if (op.op === 'add') {
+        const entry: MockQueued = { id: `queued-${++queueSeq}`, text: op.text, attachments: op.attachments ?? [], labels: op.labels ?? [], ...(op.immediate ? { immediate: true } : {}) };
+        next.items = op.immediate ? [entry, ...items.map(({ immediate, ...rest }) => (void immediate, rest))] : [...items, entry];
+      } else if (op.op === 'update' && index >= 0) {
+        const { editing, ...rest } = items[index]; void editing;
+        items[index] = { ...rest, text: op.text };
+      } else if (op.op === 'edit') {
+        next.items = items.map(({ editing, ...rest }) => (void editing, rest.id === op.id ? { ...rest, editing: true } : rest));
+      } else if (op.op === 'move' && index >= 0) {
+        const target = index + (op.delta > 0 ? 1 : -1);
+        if (target >= 0 && target < items.length) { const [entry] = items.splice(index, 1); items.splice(target, 0, entry); }
+      } else if (op.op === 'remove' && index >= 0) {
+        [taken] = items.splice(index, 1);
+        if (!items.length) next = { items: [], paused: false, error: '' };
+      } else if (op.op === 'sendNow' && index >= 0) {
+        const [entry] = items.splice(index, 1);
+        const { editing, ...rest } = entry; void editing;
+        next.items = [{ ...rest, immediate: true }, ...items.map(({ immediate, ...item }) => (void immediate, item))];
+      } else if (op.op === 'pause') next = pauseQueue(queue);
+      else if (op.op === 'resume') next = { ...queue, paused: false, error: '' };
+      publishQueue(id, next);
+      stepQueue(id);
+      return { queue: view(queueOf(id)), taken: taken ? { id: taken.id, text: taken.text, attachments: taken.attachments, labels: taken.labels } : null };
+    };
     Object.assign(window, {
       isTauri: true,
       __acpTest: state,
@@ -211,14 +319,19 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (at < 0) media.push(record as { id: string });
           else media[at] = record as { id: string };
         }
-        emit('cliora:acp-event', event);
+        const published = snapshot && event.kind === 'snapshot' && event.snapshot
+          ? { ...event, snapshot: { ...(event.snapshot as object), queue: view(queueOf(snapshot.id)) } }
+          : event;
+        emit('cliora:acp-event', published);
+        if (snapshot) setTimeout(() => stepQueue(snapshot.id), 0);
       },
       /** A native (desktop) drop: the webview delivers paths at a physical position. */
       __acpDrop: (paths: string[], position: { x: number; y: number }) => emit('tauri://drag-drop', { type: 'drop', paths, position }),
       __acpSessionState: (id: string, patch: Record<string, unknown>) => {
         const snapshot = find(id);
         if (snapshot) Object.assign(snapshot, patch);
-        emit('cliora:acp-event', { sessionId: id, seq: Number(patch.seq ?? snapshot?.seq ?? 1), kind: 'snapshot', snapshot });
+        emit('cliora:acp-event', { sessionId: id, seq: Number(patch.seq ?? snapshot?.seq ?? 1), kind: 'snapshot', snapshot: snapshot && { ...snapshot, queue: view(queueOf(id)) } });
+        if (snapshot) setTimeout(() => stepQueue(id), 0);
       },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
@@ -260,8 +373,9 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'list_remote_sessions') return [];
           if (command === 'list_worktree_ledger') return [];
-          if (command === 'list_acp_sessions') return conversations;
-          if (command === 'acp_session') return find(args.sessionId) ?? null;
+          if (command === 'list_acp_sessions') return conversations.map((item) => ({ ...item, queue: view(queueOf(item.id)) }));
+          if (command === 'acp_session') { const found = find(args.sessionId); return found ? { ...found, queue: view(queueOf(found.id)) } : null; }
+          if (command === 'acp_queue') return applyQueue(args.sessionId, args.op);
           if (command === 'acp_prompt') {
             if (state.failPrompt) throw { message: state.failPrompt };
             // A prompt whose attachment waits for an approval card: it answers only when
@@ -367,7 +481,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             return answer();
           }
           if (command === 'acp_delete_native_session') { state.deletions.push([args.sessionId, args.nativeId]); return null; }
-          if (command === 'acp_cancel') { state.cancels.push(args.sessionId); return null; }
+          if (command === 'acp_cancel') {
+            state.cancels.push(args.sessionId);
+            const turns = turnEnds(args.sessionId);
+            (schedules[args.sessionId] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false }).stopped = true;
+            return null;
+          }
           if (command === 'acp_respond_permission') { state.answers.push([args.sessionId, args.requestId, args.optionId ?? null]); return null; }
           if (command === 'acp_respond_access') { state.accessAnswers.push([args.sessionId, args.accessId, args.decision]); return null; }
           if (command === 'acp_revoke_grants') {
@@ -487,6 +606,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               transport: String(request.projectId ?? '').startsWith('remote:')
                 ? { kind: 'sshStdio', target: 'remote', name: null, host: 'ssh-fixture', scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null }
                 : { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+              queue: { items: [], paused: false, error: '' },
             };
             if (!find(id)) conversations.push(snapshot);
             return { toolId: request.toolId, projectId: request.projectId ?? null, mode: snapshot.mode, terminal: 'workbench', interaction: 'acp', status: 'acp_started', sessionId: id };
@@ -523,6 +643,7 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     diagnostics: [], lastTurnReason: '', endReason: '', seq: 1,
     services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
     transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+    queue: { items: [], paused: false, error: '' },
     ...overrides,
   };
 }

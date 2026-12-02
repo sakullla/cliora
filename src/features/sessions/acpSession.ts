@@ -258,6 +258,10 @@ function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | nu
       const next = index < 0 ? [...media, event.record] : media.map((entry, at) => (at === index ? event.record : entry));
       return { ...base, media: next };
     }
+    case 'queue': {
+      if (!event.queue || !Array.isArray(event.queue.items)) return snapshot;
+      return { ...base, queue: event.queue };
+    }
     default:
       return snapshot;
   }

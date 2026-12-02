@@ -895,6 +895,11 @@ fn open_database(directory: &Path) -> Result<Database, ApiError> {
     })
 }
 
+/// The app database for code outside a command (a background hook).
+pub(crate) fn app_database(app: &AppHandle) -> Option<Arc<Database>> {
+    app.try_state::<AppState>()?.database(app).ok()
+}
+
 impl AppState {
     fn database(&self, app: &AppHandle) -> Result<Arc<Database>, ApiError> {
         let mut current = self.database.lock().map_err(|_| ApiError {
@@ -3873,6 +3878,13 @@ pub async fn acp_prompt(
             .map_err(native_error)
     })
     .await
+}
+
+/// One change to a conversation's queue of waiting prompts. A local queue may
+/// send its head at once; a remote one is changed by its session kernel.
+#[tauri::command]
+pub async fn acp_queue(session_id: String, op: crate::acp::queue::QueueOp) -> Result<crate::acp::queue::QueueChange, ApiError> {
+    blocking(move || crate::acp::queue(&session_id, op).map_err(native_error)).await
 }
 
 /// Log in with one of the agent's declared methods, then create the session.

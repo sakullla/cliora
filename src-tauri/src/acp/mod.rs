@@ -67,6 +67,7 @@ pub mod history;
 pub mod media;
 pub mod prompt;
 pub mod protocol;
+pub mod queue;
 pub mod services;
 pub mod target;
 pub mod terminal;
@@ -502,6 +503,8 @@ pub struct AcpSessionSnapshot {    pub id: String,
     /// the host, the authentication mode, the generation and the one error that
     /// broke it.
     pub transport: TransportStatus,
+    /// Prompts waiting for the running turn to end, without attachment bytes.
+    pub queue: queue::AcpQueue,
 }
 
 /// One ordered event. A chunk carries only the text the agent just appended;
@@ -545,6 +548,8 @@ pub enum AcpUpdate {
     Media { record: AcpMediaRecord },
     /// Output appended to a terminal: drop `dropped` UTF-16 code units from the head of (held output + text); exit and release are reported here too.
     TerminalOutput { terminal_id: String, text: String, dropped: usize, truncated: bool, exit_status: Option<AcpTerminalExit>, released: bool },
+    /// The whole queue of waiting prompts.
+    Queue { queue: queue::AcpQueue },
 }
 
 /// The streams a session talks to. A subprocess supplies its pipes; a test
@@ -830,6 +835,9 @@ pub(crate) struct Session {
     /// The project files offered to `@` references, briefly cached.
     files: Mutex<Option<files::FileIndex>>,
     turn: Mutex<Option<Turn>>,
+    /// Prompts waiting for the running turn to end (see `queue`). A remote
+    /// conversation's copy mirrors its kernel's.
+    queue: Mutex<queue::QueueState>,
     /// Active ACP v2 local prompt tracking for deduplicating server user echoes.
     prompt_echo: Mutex<Option<LocalPromptEcho>>,
     /// Maps a local provisional message id to its early-echo rekeyed id until `finish_insertion`
@@ -1013,6 +1021,7 @@ impl Session {
             url_reopen: Mutex::new(Vec::new()),
             files: Mutex::new(None),
             turn: Mutex::new(None),
+            queue: Mutex::new(queue::QueueState::default()),
             prompt_echo: Mutex::new(None),
             prompt_echo_aliases: Mutex::new(HashMap::new()),
             timeout: spec.timeout,
@@ -1146,6 +1155,7 @@ impl Session {
             // carried: two statements the view shows before the user acts.
             services: self.services(),
             transport: guard(&self.transport_status).clone(),
+            queue: self.queue_view(),
         }
     }
 
@@ -1702,10 +1712,17 @@ impl Session {
             "_cliora/diagnostic" if self.ssh_owner.is_some() => {
                 if let Some(text) = params["text"].as_str() { self.diagnostic(&redact(text)); }
             }
-            "_cliora/turn" if self.ssh_owner.is_some_and(|(_, attaching)| attaching) => {
+            "_cliora/queue" if self.ssh_owner.is_some() => self.remote_queue_report(&params),
+            // A turn the kernel started (a queued prompt, or one still running
+            // when this desktop attached). A turn this host started is its own.
+            "_cliora/turn" if self.ssh_owner.is_some() => {
                 if params["running"] == true {
-                    *guard(&self.turn) = Some(Turn { id: format!("turn-{}", self.next_seq()), phase: TurnPhase::Sent,
-                        cancel_requested: false, ended_while_sending: None });
+                    {
+                        let mut turn = guard(&self.turn);
+                        if turn.is_some() { return; }
+                        *turn = Some(Turn { id: format!("turn-{}", self.next_seq()), phase: TurnPhase::Sent,
+                            cancel_requested: false, ended_while_sending: None });
+                    }
                     self.settle_state();
                 } else if let Some(id) = { let turn = guard(&self.turn); turn.as_ref().map(|turn| turn.id.clone()) } {
                     self.finish_turn(&id, stop_reason(params["stopReason"].as_str()));
@@ -3126,6 +3143,16 @@ impl Session {
             self.emit_update(AcpUpdate::Item { item });
         }
         self.settle_state();
+        // The queue acts on the end once the session has settled, on its own
+        // thread: the caller may hold this session's order while another
+        // thread holds the session list.
+        if self.ssh_owner.is_none() && !guard(&self.queue).items.is_empty() {
+            let id = self.id.clone();
+            std::thread::spawn(move || {
+                let session = sessions().get(&id).cloned();
+                if let Some(session) = session { session.queue_after_turn(reason); }
+            });
+        }
     }
 
     fn cancel_turn(&self) -> Result<(), String> {
@@ -3815,6 +3842,21 @@ pub fn list_ids() -> Vec<String> {
     let mut ids: Vec<String> = sessions().keys().cloned().collect();
     ids.sort();
     ids
+}
+
+/// One change to a conversation's queue of waiting prompts.
+pub fn queue(id: &str, op: queue::QueueOp) -> Result<queue::QueueChange, String> {
+    lookup(id)?.queue_apply(op)
+}
+
+/// Put back the queue a local conversation had before a restart. It waits for
+/// the person (see `QueueState::restored`).
+pub(crate) fn restore_queue(id: &str, state: queue::QueueState) {
+    if let Ok(session) = lookup(id) {
+        if session.ssh_owner.is_none() && !state.items.is_empty() {
+            session.set_queue(state.restored());
+        }
+    }
 }
 
 /// Submit one turn of plain text.
@@ -4711,6 +4753,9 @@ impl Session {
         self.publish();
         if self.ssh_owner.is_some_and(|(_, attaching)| attaching) {
             let replay = self.request("_cliora/live", json!({}))?;
+            if let Some(queue) = replay.get("queue") {
+                self.remote_queue_report(queue);
+            }
             if replay.get("truncated") == Some(&Value::Bool(true)) {
                 self.notice("warning", "remote_replay_truncated", "远端回放已达到保留上限，仅显示最近的消息");
             }
@@ -4741,6 +4786,7 @@ impl Session {
         self.diagnostic(&format!("agent 要求先登录：{reason}"));
         *guard(&self.auth_error) = Some(reason);
         *guard(&self.state) = "auth_required";
+        self.queue_pause();
         self.notice("warning", "auth_required", "该 agent 需要先登录，请选择一种登录方式");
         self.publish();
     }

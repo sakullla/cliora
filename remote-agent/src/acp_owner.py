@@ -15,6 +15,7 @@ import uuid
 
 FRAME = 32 * 1024 * 1024
 HISTORY = 16 * 1024 * 1024
+QUEUE_ITEMS = 50
 
 
 def encode(frame):
@@ -49,6 +50,9 @@ class Owner:
         self.clipped = False
         self.active = False
         self.following = False
+        # Prompts waiting for the running turn to end. The kernel sends the next one
+        # itself, also while no desktop is attached (see src-tauri/src/acp/queue.rs).
+        self.queue = {"items": [], "paused": False, "error": ""}
 
     def remember(self, frame):
         data = encode(frame)
@@ -63,12 +67,137 @@ class Owner:
             self.client.write(encode(frame))
 
     def turn(self, running, reason=None):
+        was = self.active
         self.active = running
         if self.following:
             self.notify({"jsonrpc": "2.0", "method": "_cliora/turn",
                          "params": {"running": running, "stopReason": reason}})
             if not running:
                 self.following = False
+        if was and not running:
+            self.after_turn(reason)
+
+    def queue_changed(self):
+        self.notify({"jsonrpc": "2.0", "method": "_cliora/queue", "params": self.queue})
+
+    def pause_queue(self):
+        self.queue["paused"] = True
+        for item in self.queue["items"]:
+            item.pop("immediate", None)
+
+    def after_turn(self, reason):
+        """The same rule as the desktop host: a normal end sends the head, a stop
+        for "send now" sends it, any other end pauses the queue."""
+        items = self.queue["items"]
+        if not items:
+            return
+        head = items[0]
+        if reason == "end_turn":
+            self.dispatch_soon()
+        elif reason in ("cancelled", "canceled") and head.get("immediate"):
+            self.dispatch_soon()
+        elif not self.queue["paused"] or head.get("immediate"):
+            self.pause_queue()
+            self.queue_changed()
+
+    def dispatch_soon(self):
+        asyncio.get_running_loop().call_soon(lambda: asyncio.ensure_future(self.dispatch()))
+
+    async def dispatch(self):
+        items = self.queue["items"]
+        if self.active or not self.native or not items:
+            return
+        head = items[0]
+        if head.get("editing") or (self.queue["paused"] and not head.get("immediate")):
+            return
+        params = head.get("params")
+        if not isinstance(params, dict):
+            self.pause_queue()
+            self.queue["error"] = "排队消息缺少发送内容"
+            self.queue_changed()
+            return
+        items.pop(0)
+        params = dict(params, sessionId=self.native)
+        self.sequence += 1
+        self.requests[self.sequence] = (None, None, "session/prompt", self.native)
+        self.active = True
+        v2 = bool(self.initialized) and self.initialized.get("protocolVersion") == 2
+        for block in params.get("prompt", []):
+            if isinstance(block, dict) and block.get("type") in ("text", "image"):
+                frame = {"jsonrpc": "2.0", "method": "session/update", "params": {
+                    "sessionId": self.native, "update": {"sessionUpdate": "user_message_chunk", "content": block}}}
+                self.remember(frame)
+                # A v2 agent echoes the user's message itself.
+                if not v2:
+                    self.notify(frame)
+        self.following = True
+        self.turn(True)
+        self.queue_changed()
+        try:
+            self.agent.stdin.write(encode({"jsonrpc": "2.0", "id": self.sequence, "method": "session/prompt", "params": params}))
+            await self.agent.stdin.drain()
+        except (OSError, RuntimeError) as exc:
+            self.requests.pop(self.sequence, None)
+            self.active = False
+            self.following = False
+            items.insert(0, head)
+            self.pause_queue()
+            self.queue["error"] = str(exc)
+            self.queue_changed()
+
+    def apply_queue(self, params):
+        """One change the desktop forwarded. Returns the prompt a removal took out."""
+        op = params.get("op")
+        items = self.queue["items"]
+        index = next((i for i, item in enumerate(items) if item.get("id") == params.get("id")), -1)
+        taken = None
+        if op == "add":
+            item = params.get("item")
+            if not isinstance(item, dict) or not isinstance(item.get("params"), dict):
+                raise ValueError("排队消息无效")
+            if len(items) >= QUEUE_ITEMS:
+                raise ValueError("最多排队 %d 条消息" % QUEUE_ITEMS)
+            item = {key: value for key, value in item.items() if value not in (None, False)}
+            if item.get("immediate"):
+                for other in items:
+                    other.pop("immediate", None)
+                items.insert(0, item)
+            else:
+                items.append(item)
+        elif op == "update" and index >= 0:
+            items[index]["text"] = params.get("text", "")
+            items[index]["params"] = params.get("params")
+            items[index].pop("editing", None)
+        elif op == "edit":
+            for item in items:
+                if item.get("id") == params.get("id"):
+                    item["editing"] = True
+                else:
+                    item.pop("editing", None)
+        elif op == "move" and index >= 0:
+            target = index + (1 if params.get("delta", 0) > 0 else -1)
+            if 0 <= target < len(items):
+                items.insert(target, items.pop(index))
+        elif op == "remove" and index >= 0:
+            taken = items.pop(index)
+            if not items:
+                self.queue = {"items": [], "paused": False, "error": ""}
+        elif op == "sendNow" and index >= 0:
+            item = items.pop(index)
+            item.pop("editing", None)
+            for other in items:
+                other.pop("immediate", None)
+            item["immediate"] = True
+            items.insert(0, item)
+        elif op == "pause":
+            self.pause_queue()
+        elif op == "resume":
+            self.queue["paused"] = False
+            self.queue["error"] = ""
+        # Idle and not paused, the head goes out at once.
+        if not self.active:
+            self.dispatch_soon()
+        return taken
 
     async def read_diagnostics(self):
         while chunk := await self.agent.stderr.read(4096):
@@ -99,9 +228,10 @@ class Owner:
                         if params.get("sessionId") == self.native and update.get("sessionUpdate") == "state_update":
                             state = update.get("state")
                             name = state.get("state") if isinstance(state, dict) else state
-                            if name in ("idle", "cancelled", "canceled", "failed", "error"):
+                            if name in ("idle", "cancelled", "canceled", "failed", "error") and self.active:
                                 self.active = False
                                 self.following = False
+                                self.after_turn({"idle": "end_turn", "canceled": "cancelled"}.get(name, name))
                     elif method == "$/cancel_request":
                         self.pending.pop(params.get("requestId"), None)
                     self.notify(frame)
@@ -121,7 +251,7 @@ class Owner:
                             self.setup["configOptions"] = value["configOptions"]
                     if method == "session/prompt" and (not self.initialized or self.initialized.get("protocolVersion") != 2 or "error" in frame):
                         self.turn(False, (value or {}).get("stopReason") if isinstance(value, dict) else "error")
-                    if self.client is client:
+                    if client is not None and self.client is client:
                         self.notify(dict(frame, id=original))
                 if self.client and self.client.transport.get_write_buffer_size() > FRAME:
                     self.client.close()
@@ -173,7 +303,13 @@ class Owner:
                         self.turn(True)
                     for request in self.pending.values():
                         self.notify(request)
-                    writer.write(encode(result(ident, {"truncated": self.clipped})))
+                    writer.write(encode(result(ident, {"truncated": self.clipped, "queue": self.queue})))
+                elif method == "_cliora/queue" and self.live:
+                    try:
+                        taken = self.apply_queue(params)
+                        writer.write(encode(result(ident, {"queue": self.queue, "taken": taken})))
+                    except (ValueError, TypeError) as exc:
+                        writer.write(encode(error(ident, str(exc))))
                 elif not self.live:
                     if ident is not None:
                         writer.write(encode(error(ident, "远端会话尚未连接")))

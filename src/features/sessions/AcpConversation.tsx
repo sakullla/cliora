@@ -25,6 +25,7 @@ import { AcpHistoryDialog } from './acp/AcpHistoryDialog';
 import { AcpPendingBar } from './acp/AcpPendingBar';
 import { AcpPlan } from './acp/AcpPlan';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
+import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
@@ -640,7 +641,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             onRevokeGrants={onRevokeGrants}
           />
         </> : <>
-          <AcpUnsentQueue sessionId={snapshot.id} />
+          <AcpUnsentQueue queue={queueOf(snapshot)} />
           <AcpEndedBar
             snapshot={snapshot}
             busy={!!pending}

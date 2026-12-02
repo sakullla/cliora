@@ -49,7 +49,6 @@ import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpImages } from './acp/acpImageCache';
 import { releaseAcpMedia } from './acp/acpMediaCache';
-import { clearAcpQueue } from './acp/acpQueue.ts';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import type {
   AcpAttachment,
@@ -3227,7 +3226,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const order = arrangedSessions.map((item) => item.id);
     await acp.close(sessionId);
     acpStore.retire(sessionId);
-    clearAcpQueue(sessionId);
     releaseAcpImages(sessionId);
     releaseAcpMedia(sessionId);
     forgetSession(sessionId);

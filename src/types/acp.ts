@@ -716,7 +716,26 @@ export type AcpSessionSnapshot = {
   services: AcpClientServices;
   /** How the connection is carried: stdio, sshStdio, http or websocket. */
   transport: AcpTransportStatus;
+  /** Prompts waiting for the running turn to end. The host (or, over SSH, the
+   *  remote session kernel) owns and sends them; the view only shows and edits. */
+  queue: AcpQueue;
 };
+
+/** One waiting prompt's attachment, as the queue shows it. */
+export type AcpQueuedAttachment = { kind: 'image' | 'audio' | 'file' | string; name: string };
+export type AcpQueuedPrompt = { id: string; text: string; attachments: AcpQueuedAttachment[]; immediate?: boolean; editing?: boolean };
+export type AcpQueue = { items: AcpQueuedPrompt[]; paused: boolean; error: string };
+/** One change to the queue. */
+export type AcpQueueOp =
+  | { op: 'add'; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[]; immediate: boolean }
+  | { op: 'update'; id: string; text: string }
+  | { op: 'edit'; id: string | null }
+  | { op: 'move'; id: string; delta: -1 | 1 }
+  | { op: 'remove'; id: string }
+  | { op: 'sendNow'; id: string }
+  | { op: 'pause' }
+  | { op: 'resume' };
+export type AcpQueueChange = { queue: AcpQueue; taken: { id: string; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[] } | null };
 
 /** One ordered event. The session id scopes it, so two panels never mix. */
 export type AcpUpdate =
@@ -731,6 +750,7 @@ export type AcpUpdate =
   | { kind: 'pending'; pending: string[] }
   | { kind: 'terminal'; terminal: AcpTerminal }
   | { kind: 'media'; record: AcpMediaRecord }
+  | { kind: 'queue'; queue: AcpQueue }
   | { kind: 'terminalOutput'; terminalId: string; text: string; dropped: number; truncated: boolean; exitStatus: AcpTerminalExit | null; released: boolean };
 
 export type AcpEvent = { sessionId: string; seq: number } & AcpUpdate;

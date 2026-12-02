@@ -1194,6 +1194,136 @@ fn a_conversation_id_opens_paths_inside_its_own_directory() {
     assert!(crate::terminal_paths::resolve_for_session(&snapshot.id, home.path(), "src/a.ts").is_err());
 }
 
+/// A scripted agent: the prompt "first" waits for `marker`, every other prompt
+/// answers `echo:<text>` and ends its turn; "broken" fails.
+#[cfg(unix)]
+fn queue_fixture(marker: &Path) -> Vec<String> {
+    let fixture = r#"import json, os, sys, time
+from pathlib import Path
+def send(frame):
+    print(json.dumps(dict(jsonrpc="2.0", **frame)), flush=True)
+for line in sys.stdin:
+    frame = json.loads(line)
+    method = frame.get("method")
+    if method == "initialize":
+        send({"id": frame["id"], "result": {"protocolVersion": 1, "agentCapabilities": {}}})
+    elif method == "session/new":
+        send({"id": frame["id"], "result": {"sessionId": str(os.getpid())}})
+    elif method == "session/prompt":
+        text = frame["params"]["prompt"][0]["text"]
+        if text == "first":
+            while not Path(sys.argv[1]).exists():
+                time.sleep(.01)
+        if text == "broken":
+            send({"id": frame["id"], "error": {"code": -32603, "message": "model overloaded"}})
+            continue
+        send({"method": "session/update", "params": {"sessionId": str(os.getpid()), "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "echo:" + text}}}})
+        send({"id": frame["id"], "result": {"stopReason": "end_turn"}})
+"#;
+    vec!["-c".into(), format!("exec python3 -c {} {}", crate::remote::shell_quote(fixture), crate::remote::shell_quote(&marker.to_string_lossy()))]
+}
+
+#[cfg(unix)]
+fn queue_add(id: &str, text: &str) -> queue::QueueChange {
+    super::queue(id, queue::QueueOp::Add { text: text.into(), attachments: vec![], labels: vec![], immediate: false }).unwrap()
+}
+
+#[cfg(unix)]
+fn said(id: &str, text: &str) -> bool {
+    messages(&snapshot_of(id)).iter().any(|message| message.text == text)
+}
+
+#[cfg(unix)]
+#[test]
+fn a_local_queue_sends_its_head_when_the_turn_ends_and_pauses_after_a_failure() {
+    let directory = temp_dir();
+    let marker = directory.path().join("release");
+    let mut spec = spec(directory.path());
+    spec.command.program = "/bin/sh".into();
+    spec.command.args = queue_fixture(&marker);
+    let opened = start(spec, None, None).unwrap();
+    prompt(&opened.id, "first").unwrap();
+    let change = queue_add(&opened.id, "second");
+    assert_eq!(change.queue.items.iter().map(|item| item.text.as_str()).collect::<Vec<_>>(), ["second"]);
+    assert_eq!(snapshot_of(&opened.id).queue.items.len(), 1, "运行中的轮次结束前不会发出");
+    std::fs::write(&marker, "").unwrap();
+    wait_for(|| said(&opened.id, "echo:second").then_some(()), "排队消息在轮次结束后发出");
+    wait_for(|| (snapshot_of(&opened.id).queue.items.is_empty() && snapshot_of(&opened.id).state == "ready").then_some(()), "队列已清空");
+    assert!(events_of(&opened.id).iter().any(|event| matches!(&event.update, AcpUpdate::Queue { queue } if queue.items.len() == 1)));
+
+    // A failed turn pauses the queue; the next prompt waits for "continue".
+    super::queue(&opened.id, queue::QueueOp::Pause).unwrap();
+    queue_add(&opened.id, "broken");
+    queue_add(&opened.id, "third");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(snapshot_of(&opened.id).queue.items.len(), 2, "暂停的队列不会自动发出");
+    super::queue(&opened.id, queue::QueueOp::Resume).unwrap();
+    wait_for(|| {
+        let queue = snapshot_of(&opened.id).queue;
+        (queue.paused && queue.items.len() == 1 && queue.items[0].text == "third").then_some(())
+    }, "失败后队列暂停");
+    assert!(!said(&opened.id, "echo:third"));
+    super::queue(&opened.id, queue::QueueOp::Resume).unwrap();
+    wait_for(|| said(&opened.id, "echo:third").then_some(()), "继续后发出");
+    close(&opened.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restored_local_queue_waits_for_the_person() {
+    let directory = temp_dir();
+    let marker = directory.path().join("release");
+    std::fs::write(&marker, "").unwrap();
+    let mut spec = spec(directory.path());
+    spec.command.program = "/bin/sh".into();
+    spec.command.args = queue_fixture(&marker);
+    let opened = start(spec, None, None).unwrap();
+    let mut saved = queue::QueueState::default();
+    queue::apply(&mut saved, queue::QueueOp::Add { text: "kept".into(), attachments: vec![], labels: vec![], immediate: false }).unwrap();
+    restore_queue(&opened.id, saved);
+    std::thread::sleep(Duration::from_millis(150));
+    let restored = snapshot_of(&opened.id).queue;
+    assert!(restored.paused);
+    assert_eq!(restored.items[0].text, "kept");
+    super::queue(&opened.id, queue::QueueOp::Resume).unwrap();
+    wait_for(|| said(&opened.id, "echo:kept").then_some(()), "恢复的队列在继续后发出");
+    close(&opened.id).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn an_ssh_owner_sends_the_queue_while_the_desktop_is_away() {
+    let key = uuid::Uuid::new_v4();
+    let directory = temp_dir();
+    let marker = directory.path().join("release");
+    let mut spec = spec(Path::new("/tmp"));
+    spec.project_id = Some("remote:owner-fixture".into());
+    spec.ssh_owner = Some((key, false));
+    spec.command.program = "/bin/sh".into();
+    spec.command.args = queue_fixture(&marker);
+    let opened = start(spec.clone(), None, None).unwrap();
+    retain_ssh_owner(&opened.id).unwrap();
+    prompt(&opened.id, "first").unwrap();
+    let change = queue_add(&opened.id, "second");
+    assert_eq!(change.queue.items.len(), 1);
+    detach(&opened.id);
+    std::fs::write(&marker, "").unwrap();
+    spec.ssh_owner = Some((key, true));
+    spec.resume_native_id = opened.native_session_id.clone();
+    let resumed = start(spec, None, Some(None)).unwrap();
+    wait_for(|| said(&resumed.id, "echo:second").then_some(()), "桌面离开时远端发出排队消息");
+    wait_for(|| snapshot_of(&resumed.id).queue.items.is_empty().then_some(()), "远端队列已清空");
+    // An edit on the reattached desktop reaches the kernel's queue.
+    super::queue(&resumed.id, queue::QueueOp::Pause).unwrap();
+    let change = queue_add(&resumed.id, "third");
+    assert!(change.queue.paused);
+    assert_eq!(change.queue.items[0].text, "third");
+    let taken = super::queue(&resumed.id, queue::QueueOp::Remove { id: change.queue.items[0].id.clone() }).unwrap();
+    assert_eq!(taken.taken.unwrap().text, "third");
+    assert!(snapshot_of(&resumed.id).queue.items.is_empty());
+    close(&resumed.id).unwrap();
+}
+
 #[cfg(unix)]
 #[test]
 fn ssh_owner_restores_the_original_process_without_native_load_support() {

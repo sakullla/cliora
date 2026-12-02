@@ -143,6 +143,15 @@ pub fn run() {
             app.manage(commands::AppState::default());
             session_host::install(app.handle().clone());
             acp::install(app.handle().clone());
+            {
+                // A local conversation's waiting prompts are kept with its restore record.
+                let handle = app.handle().clone();
+                acp::queue::install_sink(Box::new(move |id, state| {
+                    if let Some(db) = commands::app_database(&handle) {
+                        let _ = workbench_restore::save_queue(&db, id, state);
+                    }
+                }));
+            }
             register_deep_link(app.handle());
             // Windows and Linux draw their own title bar (src/components/WindowControls.tsx), so the
             // native frame goes before the first paint. macOS keeps its Overlay title bar and traffic
@@ -416,6 +425,7 @@ pub fn run() {
             commands::list_acp_sessions,
             commands::acp_session,
             commands::acp_prompt,
+            commands::acp_queue,
             commands::acp_authenticate,
             commands::acp_respond_elicitation,
             commands::acp_respond_url_elicitation,

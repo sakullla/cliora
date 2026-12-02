@@ -62,6 +62,7 @@ fn event_kind(event: &AcpEvent) -> &'static str {
         AcpUpdate::Terminal { .. } => "terminal",
         AcpUpdate::TerminalOutput { .. } => "terminalOutput",
         AcpUpdate::Media { .. } => "media",
+        AcpUpdate::Queue { .. } => "queue",
     }
 }
 

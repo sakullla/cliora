@@ -490,6 +490,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       seq: 24,
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+      queue: { items: [], paused: false, error: '' },
     }, ...(acpMode === 'split' ? [{
       id: 'acp2', toolId: 'claude_code', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'yolo', interaction: 'acp',
       state: 'ready', nativeSessionId: 'native-acp-2', resume: 'none', authError: null,
@@ -509,6 +510,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       diagnostics: [], lastTurnReason: 'end_turn', endReason: '', seq: 12,
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+      queue: { items: [], paused: false, error: '' },
     }] : []), ...(acpPerf ? ['acp2', 'acp3'].map((id, index) => ({
       id, toolId: index ? 'claude_code' : 'pi', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'normal', interaction: 'acp',
       state: 'running', nativeSessionId: 'native-' + id, resume: 'none', authError: null,
@@ -529,6 +531,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       diagnostics: [], lastTurnReason: '', endReason: '', seq: 2,
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+      queue: { items: [], paused: false, error: '' },
     })) : [])] : null;
     if (acpMode) {
       localStorage.setItem('cliora:workbench-selected', acpPerf ? 'acp2' : 'acp1');
@@ -616,6 +619,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           }
           // What the scenes sent or stopped, so a screenshot can be checked against the
           // commands it claims to have produced (the queue's remaining entries, R20).
+          if (command === 'acp_queue') return { queue: { items: [], paused: false, error: '' }, taken: null };
           if (command === 'acp_prompt') { acpLog.prompts.push([args.sessionId, String(args.text ?? '')]); return null; }
           if (command === 'acp_cancel') { acpLog.cancels.push(args.sessionId); return null; }
           if (command === 'acp_respond_permission' || command === 'acp_respond_access' || command === 'acp_revoke_grants' || command === 'acp_kill_terminal' || command === 'acp_set_mode' || command === 'acp_set_config' || command === 'acp_close'

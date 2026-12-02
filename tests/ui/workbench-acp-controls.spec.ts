@@ -697,12 +697,12 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
     await input.fill(text);
     await input.press('Enter');
   }
-  expect(await texts()).toEqual(['第一件', '第二件', '第三件']);
+  await expect.poll(texts).toEqual(['第一件', '第二件', '第三件']);
 
   // Moving one entry changes the order the queue sends in; the ends stay put.
   await queue.getByRole('button', { name: '前移：第三件', exact: true }).click();
   await queue.getByRole('button', { name: '前移：第三件', exact: true }).click();
-  expect(await texts()).toEqual(['第三件', '第一件', '第二件']);
+  await expect.poll(texts).toEqual(['第三件', '第一件', '第二件']);
   await expect(queue.getByRole('button', { name: '前移：第三件', exact: true })).toBeDisabled();
   await expect(queue.getByRole('button', { name: '后移：第二件', exact: true })).toBeDisabled();
 
@@ -714,12 +714,12 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
   await editor.fill('第一件改过');
   await queue.getByRole('button', { name: '保存', exact: true }).click();
   await expect(editor).toHaveCount(0);
-  expect(await texts()).toEqual(['第三件', '第一件改过', '第二件']);
+  await expect.poll(texts).toEqual(['第三件', '第一件改过', '第二件']);
 
   // Deleting removes exactly one entry.
   await queue.getByRole('button', { name: '删除：第一件改过', exact: true }).click();
   await expect(items()).toHaveCount(2);
-  expect(await texts()).toEqual(['第三件', '第二件']);
+  await expect.poll(texts).toEqual(['第三件', '第二件']);
 
   // Stop is the same size and the same kind of target as Send (R20).
   const stopBox = (await panel.getByRole('button', { name: '停止', exact: true }).boundingBox())!;
@@ -727,7 +727,7 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
   // Send now marks one entry as next and stops the running turn.
   await queue.getByRole('button', { name: '立即发送：第二件', exact: true }).click();
   await expect.poll(async () => (await testState(page)).cancels).toEqual(['a1']);
-  expect(await texts()).toEqual(['第二件', '第三件']);
+  await expect.poll(texts).toEqual(['第二件', '第三件']);
   await expect(items().first()).toContainText('停止后发送');
   await expect(queue.getByRole('button', { name: '立即发送：第二件', exact: true })).toHaveCount(0);
 
@@ -739,7 +739,7 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
     seq: 9,
   }), [userMessage('u1', '开始'), agentMessage('m1', '做了一半'), { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'cancelled' }]);
   await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '第二件']]);
-  expect(await texts()).toEqual(['第三件']);
+  await expect.poll(texts).toEqual(['第三件']);
 
   // Send is the same size as the Stop that stood in its place.
   const sendBox = (await panel.getByRole('button', { name: '发送', exact: true }).boundingBox())!;
