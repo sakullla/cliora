@@ -249,7 +249,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const awaitingRef = useRef<{ text: string; items: ComposerAttachment[]; before: Set<string> } | null>(null);
   /** The prompt of the last turn that ended so that it can be retried, as this input
    *  sent it (text before image renumbering, attachments with their data). */
-  const retryRef = useRef<{ turnItemId: string; text: string; items: ComposerAttachment[] } | null>(null);
+  /** The last failed send, kept for 重试. `restored` marks that its attachments went back
+   *  into the tray, which then decides which of them the user still wants sent. */
+  const retryRef = useRef<{ turnItemId: string; text: string; items: ComposerAttachment[]; restored: boolean } | null>(null);
   /** Synchronously reserved image slots while FileReader / decode validation runs (prevents concurrent paste races, R9). */
   const inFlightImagesRef = useRef(0);
   const [inFlightImages, setInFlightImages] = useState(0);
@@ -628,9 +630,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const ended = snapshotRef.current.timeline.find((item) => item.kind === 'turn' && !awaiting.before.has(item.id));
     if (!ended || ended.kind !== 'turn') return;
     awaitingRef.current = null;
-    retryRef.current = ended.reason === 'failed' || ended.reason === 'limit' || ended.reason === 'unknown'
-      ? { turnItemId: ended.id, text: awaiting.text, items: awaiting.items }
+    const record = ended.reason === 'failed' || ended.reason === 'limit' || ended.reason === 'unknown'
+      ? { turnItemId: ended.id, text: awaiting.text, items: awaiting.items, restored: false }
       : null;
+    retryRef.current = record;
     if (ended.reason !== 'failed') return;
     if (awaiting.text) {
       setDraft((current) => (current ? current : awaiting.text));
@@ -639,6 +642,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     if (awaiting.items.length) {
       setAttachments((current) => {
         if (current.length) return current;
+        if (record) record.restored = true;
         attachmentsRef.current = awaiting.items;
         imageSeqRef.current = Math.max(imageSeqRef.current, nextImageIndex(awaiting.items, 0) - 1);
         return awaiting.items;
@@ -826,19 +830,24 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const record = retryRef.current;
     const kept = record && record.turnItemId === target.turnItemId
       && submittedImageText(record.text, record.items).trim() === target.text.trim() ? record : null;
-    const items = kept?.items ?? [];
+    // Attachments given back to the tray are sent only while they are still there:
+    // one the user removed from it is not sent again, and that is no loss.
+    const present = new Set(attachmentsRef.current.map((item) => item.id));
+    const items = kept ? (kept.restored ? kept.items.filter((item) => present.has(item.id)) : kept.items) : [];
     const text = kept ? kept.text : target.text.trim();
-    const lost = target.hasAttachments && !items.length;
+    const lost = target.hasAttachments && !kept?.items.length;
     if (!text && !items.length) {
-      setNotices([t('sessions.acpRetryAttachmentsLost')]);
+      if (lost) setNotices([t('sessions.acpRetryAttachmentsLost')]);
       return;
     }
     if (!beginAcpSend(sessionId)) { setError(t('sessions.acpSendBusy')); return; }
     setError('');
     setBlocked(null);
+    // Forget the old record first: the retried turn may end before the send resolves,
+    // and deliver() then records that turn as the next retry target.
+    retryRef.current = null;
     try {
       await deliver(text, items);
-      retryRef.current = null;
       if (items.length) {
         const ids = new Set(items.map((item) => item.id));
         const remaining = attachmentsRef.current.filter((item) => !ids.has(item.id));
@@ -853,6 +862,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         setCaret(0);
       }
     } catch (value) {
+      // Not sent: the failed turn can still be retried with what it kept.
+      if (retryRef.current === null) retryRef.current = record;
       setError(errorText(value));
     } finally {
       endAcpSend(sessionId);

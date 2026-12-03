@@ -2233,6 +2233,66 @@ test('retry resends the pictures this input still holds from the failed send; wi
   await expect(other.locator('[data-acp-attach-notice]')).toContainText('附件未能重新发送');
 });
 
+test('retry leaves out a restored picture the user removed from the tray, and says nothing was lost', async ({ page }) => {
+  const imageLabel = { attachments: [{ type: 'image', name: 'image/png', delivery: null }] };
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', agent: imageAgent })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await input.fill('看这张图 ');
+  await pasteImages(input, ['shot.png']);
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '看这张图 [图片 1]']]);
+
+  await hostState(page, { state: 'ready', lastTurnReason: 'failed', timeline: failedRound(1, '看这张图 [图片 1]', 'failed', imageLabel), seq: 5 });
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
+  await panel.getByRole('button', { name: /^移除附件 图片 1/ }).click();
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(0);
+
+  await panel.locator('[data-acp-turn-retry]').getByRole('button', { name: '重试', exact: true }).click();
+  await expect.poll(async () => (await testState(page)).prompts.length).toBe(2);
+  const state = await testState(page);
+  expect(state.prompts.at(-1)).toEqual(['a1', '看这张图 [图片 1]']);
+  expect(state.attachments.at(-1)).toEqual(['a1', []]);
+  await expect(panel.locator('[data-acp-attach-notice]')).toHaveCount(0);
+});
+
+test('a retried turn that fails before its send resolves can be retried again with the same picture', async ({ page }) => {
+  const imageLabel = { attachments: [{ type: 'image', name: 'image/png', delivery: null }] };
+  const sentImage = [{ type: 'image', mimeType: 'image/png', dataBase64: PNG }];
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', agent: imageAgent })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await input.fill('看这张图 ');
+  await pasteImages(input, ['shot.png']);
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '看这张图 [图片 1]']]);
+  await hostState(page, { state: 'ready', lastTurnReason: 'failed', timeline: failedRound(1, '看这张图 [图片 1]', 'failed', imageLabel), seq: 5 });
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
+
+  // The retried send is held; its turn fails and is published before acp_prompt answers.
+  await page.evaluate(() => { (window as any).__acpTest.holdPrompt = true; });
+  await panel.locator('[data-acp-turn-retry]').getByRole('button', { name: '重试', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => typeof (window as any).__acpReleasePrompt)).toBe('function');
+  const twoRounds = [...failedRound(1, '看这张图 [图片 1]', 'failed', imageLabel), ...failedRound(2, '看这张图 [图片 1]', 'failed', imageLabel)];
+  await hostState(page, { state: 'ready', lastTurnReason: 'failed', timeline: twoRounds, seq: 6 });
+  await expect(panel.locator('[data-item-id="turn-2-end"]')).toBeVisible();
+  await page.evaluate(() => (window as any).__acpReleasePrompt());
+  await expect.poll(async () => (await testState(page)).prompts.length).toBe(2);
+  expect((await testState(page)).attachments.at(-1)).toEqual(['a1', sentImage]);
+
+  // The second retry still has the picture: it goes again and nothing is reported lost.
+  const again = panel.locator('[data-item-id="turn-2-end"] [data-acp-turn-retry]').getByRole('button', { name: '重试', exact: true });
+  await expect(again).toBeEnabled();
+  await again.click();
+  await expect.poll(async () => (await testState(page)).prompts.length).toBe(3);
+  const state = await testState(page);
+  expect(state.prompts.at(-1)).toEqual(['a1', '看这张图 [图片 1]']);
+  expect(state.attachments.at(-1)).toEqual(['a1', sentImage]);
+  await expect(panel.locator('[data-acp-attach-notice]')).toHaveCount(0);
+});
+
 test('the prompt and upload tools are named and titled, the composer fits 720px, and ↑ with the @ list open never recalls history', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', files: ['src/main.ts', 'src/lib/native.ts', 'README.md'], conversations: [snapshot({ id: 'a1', agent: imageAgent })] });
   await page.addInitScript(installPromptFixtureBridge);
