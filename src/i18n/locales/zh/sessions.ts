@@ -813,6 +813,7 @@ export default {
   acpAutoAllowedExpand: '展开查看完整的自动允许内容',
   acpAutoAllowedCollapse: '收起自动允许详情',
   acpAccessInside: '会话目录内',
+  acpAccessOutsideBadge: '目录外 · {{decision}}',
   acpAccessDenied: '已拒绝',
   acpAccessWithdrawn: '审批已撤回',
   acpAccessWrote: '{{tool}} 通过 Cliora 写入 {{path}}',

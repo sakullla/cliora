@@ -139,6 +139,7 @@ export function AcpDiff({
   truncated,
   previousOmitted = false,
   label,
+  badge,
   open = true,
   embedded = false,
   embeddedActions,
@@ -157,6 +158,8 @@ export function AcpDiff({
   previousOmitted?: boolean;
   /** The heading; defaults to "new" or "edit" with the path. */
   label?: string;
+  /** A small badge in the heading, e.g. the decision behind a write the host made. */
+  badge?: ReactNode;
   open?: boolean;
   /** Slimmer embedded presentation inside AcpDiffDrawer where the drawer header already shows the filename and actions. */
   embedded?: boolean;
@@ -257,6 +260,7 @@ export function AcpDiff({
           </span>
         </button>
         <span className={styles.diffHeadTools}>
+          {badge}
           {diff && (diff.added > 0 || diff.removed > 0) && <span className={styles.diffStats}>
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}

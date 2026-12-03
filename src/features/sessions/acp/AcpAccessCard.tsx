@@ -18,6 +18,18 @@ function decisionIcon(access: AcpAccess): IconName {
   }
 }
 
+/** The tone of a write's decision badge: a write inside the session directory is
+ *  ordinary; one outside it stays visible, and an unasked YOLO write most of all. */
+function decisionTone(access: AcpAccess): 'neutral' | 'warning' | 'danger' {
+  switch (access.decision) {
+    case 'inside': return 'neutral';
+    case 'allowed_once':
+    case 'allowed_session':
+    case 'granted': return 'warning';
+    default: return 'danger';
+  }
+}
+
 function renderRuns(text: string, query: string, caseSensitive: boolean) {
   const safe = visibleControls(text);
   if (!query.trim()) return safe;
@@ -98,6 +110,18 @@ export function AcpAccessCard({
   }
   // A pending card the host no longer lists reads as waiting, not as answerable.
   const wrote = access.accessKind === 'write' && !!access.diff;
+  // A write that kept its diff names its path once, in the diff heading, with the
+  // decision as a badge there. While finding, a record path that differs from the
+  // diff's stays visible so every counted hit can be seen.
+  const recordPathShown = !wrote || (!!searchQuery.trim() && access.diff?.path !== access.path);
+  const decisionText = t(accessDecisionKey(access.decision));
+  const badgeText = access.decision === 'inside' ? decisionText : t('sessions.acpAccessOutsideBadge', { decision: decisionText });
+  const badge = wrote
+    ? <span className={styles.accessBadge} data-access-badge="" data-tone={decisionTone(access)} title={badgeText}>
+      <Icon name={decisionIcon(access)} size={11} />
+      <span>{badgeText}</span>
+    </span>
+    : null;
   return <div
     className={styles.accessRecord}
     data-item-id={access.id}
@@ -109,12 +133,13 @@ export function AcpAccessCard({
     data-find-hit={findActive ? 'active' : undefined}
     data-located={located || undefined}
   >
-    <div className={styles.accessLine}>
+    {!wrote && <div className={styles.accessLine}>
       <Icon name={decisionIcon(access)} size={12} />
-      <span className={styles.accessDecision}>{t(accessDecisionKey(access.decision))}</span>
+      <span className={styles.accessDecision}>{decisionText}</span>
       <span className={styles.accessKind}>{kind}</span>
       <code className={styles.accessPath} title={access.path}>{renderRuns(searchQuery.trim() ? access.path : displayPath(directory, access.path), searchQuery, searchCase)}</code>
-    </div>
+    </div>}
+    {wrote && recordPathShown && <code className={styles.accessPath} title={access.path}>{renderRuns(access.path, searchQuery, searchCase)}</code>}
     {access.detail && <code className={styles.accessDetail}>{renderRuns(access.detail, searchQuery, searchCase)}</code>}
     {wrote && access.diff && <AcpDiff
       path={access.diff.path}
@@ -123,6 +148,7 @@ export function AcpAccessCard({
       truncated={access.diff.truncated}
       previousOmitted={access.diff.previousOmitted}
       label={t('sessions.acpAccessWrote', { tool: toolName, path: access.diff.path })}
+      badge={badge}
       forceOpen={findActive}
       directory={directory}
       onOpenPath={onOpenPath}

@@ -122,6 +122,14 @@
   --term-shadow: rgb(0 0 0 / 60%);
   --term-glow: rgb(95 184 138 / 22%);
   --term-card-shadow: 0 1px 0 rgb(255 255 255 / 5%) inset, 0 18px 40px -24px rgb(0 0 0 / 88%);
+  /* ACP semantic states (R6): one colour per meaning across cards, rows and docks. */
+  --acp-waiting: var(--term-warning);
+  --acp-failed: var(--term-danger);
+  --acp-running: var(--term-accent);
+  --acp-done: var(--term-success);
+  --acp-card-radius: var(--radius-lg);
+  /* The one emphasis line of anything that waits for the person. */
+  --acp-waiting-line: color-mix(in srgb, var(--acp-waiting) 38%, var(--term-frame));
 }
 
 .root[data-term-theme='light'] {
@@ -163,6 +171,14 @@
   --term-shadow: rgb(24 24 27 / 10%);
   --term-glow: rgb(46 106 79 / 14%);
   --term-card-shadow: 0 1px 2px rgb(24 24 27 / 4%), 0 10px 26px -18px rgb(24 24 27 / 14%);
+  /* ACP semantic states (R6): one colour per meaning across cards, rows and docks. */
+  --acp-waiting: var(--term-warning);
+  --acp-failed: var(--term-danger);
+  --acp-running: var(--term-accent);
+  --acp-done: var(--term-success);
+  --acp-card-radius: var(--radius-lg);
+  /* The one emphasis line of anything that waits for the person. */
+  --acp-waiting-line: color-mix(in srgb, var(--acp-waiting) 38%, var(--term-frame));
 }
 
 .srOnly {

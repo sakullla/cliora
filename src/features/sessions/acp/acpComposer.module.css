@@ -850,7 +850,7 @@
   display: flex; flex: none; flex-direction: column; gap: var(--space-3);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-4) var(--space-5);
-  border: 1px solid color-mix(in srgb, var(--term-warning) 38%, var(--term-frame)); border-radius: var(--radius-2xl);
+  border: 1px solid color-mix(in srgb, var(--acp-waiting) 38%, var(--term-frame)); border-radius: var(--acp-card-radius);
   background: var(--term-raise); color: var(--term-fg);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 32%, transparent), 0 14px 32px -20px var(--term-shadow);
 }
@@ -875,16 +875,18 @@
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-3_5) var(--space-4);
-  border: 1px solid var(--term-frame); border-radius: var(--radius-2xl);
+  border: 1px solid var(--term-frame); border-radius: var(--acp-card-radius);
   background: var(--term-raise); color: var(--term-text-2);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 36%, transparent), 0 14px 32px -20px var(--term-shadow);
 }
 .endedBar[data-failed] {
-  border-color: color-mix(in srgb, var(--term-danger) 38%, var(--term-frame));
+  border-color: color-mix(in srgb, var(--acp-failed) 38%, var(--term-frame));
   background: var(--term-raise);
 }
+/* A lost connection is not a failure of the person's work: a neutral frame, with only
+   the small glyph keeping the warning. */
 .endedBar[data-disconnected] {
-  border-color: color-mix(in srgb, var(--term-warning) 38%, var(--term-frame));
+  border-color: var(--term-frame);
   background: var(--term-raise);
 }
 .endedMain { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2_5) var(--space-3_5); min-width: 0; }
@@ -893,7 +895,7 @@
   width: 36px; height: 36px; border-radius: var(--radius-lg);
   background: var(--term-well); color: var(--term-text-2);
 }
-.endedBar[data-failed] .endedGlyph { background: color-mix(in srgb, var(--term-danger) 15%, transparent); color: var(--term-danger); }
+.endedBar[data-failed] .endedGlyph { background: color-mix(in srgb, var(--acp-failed) 15%, transparent); color: var(--acp-failed); }
 .endedBar[data-disconnected] .endedGlyph { background: color-mix(in srgb, var(--term-warning) 15%, transparent); color: var(--term-warning); }
 .endedCopy { display: flex; flex: 1 1 14em; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
 .endedTitle { color: var(--term-fg); font-size: var(--fs-control); font-weight: var(--fw-semibold); line-height: 1.35; letter-spacing: -.01em; overflow-wrap: anywhere; }
@@ -998,7 +1000,7 @@
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--term-line); border-radius: var(--radius-2xl); background: var(--term-raise);
+  border: 1px solid var(--term-line); border-radius: var(--acp-card-radius); background: var(--term-raise);
 }
 .unsentHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
 .unsentTitle { color: var(--term-fg); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
@@ -1067,7 +1069,7 @@
 .askDock {
   position: relative; z-index: 4; display: flex; flex: none; flex-direction: column;
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--term-accent) 36%, var(--term-frame)); border-radius: var(--radius-xl);
+  border: 1px solid var(--acp-waiting-line); border-radius: var(--acp-card-radius);
   background: var(--term-raise); color: var(--term-fg);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 28%, transparent), 0 10px 26px -18px var(--term-shadow);
   overflow: hidden;
@@ -1082,7 +1084,7 @@
 .askDockHeadRight { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .askDockBadge, .askMinBadge {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
-  color: var(--term-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); white-space: nowrap;
+  color: var(--acp-waiting); font-size: var(--fs-micro); font-weight: var(--fw-semibold); white-space: nowrap;
 }
 .askSourceTag {
   display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; max-width: 24ch;
@@ -1155,7 +1157,7 @@
   position: relative; z-index: 4; display: flex; flex: none; align-items: center; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-1_5) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--term-accent) 36%, var(--term-frame)); border-radius: var(--radius-xl);
+  border: 1px solid var(--acp-waiting-line); border-radius: var(--acp-card-radius);
   background: var(--term-raise); color: var(--term-fg);
 }
 .askMinSummary { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }

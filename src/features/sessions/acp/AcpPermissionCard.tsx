@@ -14,6 +14,22 @@ function optionVariant(kind: string): 'primary' | 'secondary' | 'quiet' {
   return kind.startsWith('allow') ? 'primary' : 'quiet';
 }
 
+/** A lasting choice never gets a single key: it must be a deliberate click or Enter. */
+function lastingOption(kind: string): boolean {
+  return kind.startsWith('allow_always') || kind.includes('always');
+}
+
+/** Digits 1..9 for the one-off options in their order; a lasting option gets none. */
+function digitShortcuts(options: AcpPermissionRequest['options']): Array<number | null> {
+  let next = 1;
+  return options.map((option) => {
+    if (lastingOption(option.kind) || next > 9) return null;
+    const digit = next;
+    next += 1;
+    return digit;
+  });
+}
+
 /**
  * An open authorization request (on the tool call that asked) or a userQuestion
  * prompt (docked in AcpAskUserDock or rendered inline). It answers exactly its own
@@ -123,7 +139,30 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
     </section>;
   }
 
-  return <section className={cardStyles.card} role="group" aria-label={title} data-request-id={request.requestId} data-card="permission">
+  const digits = digitShortcuts(request.options);
+
+  // Keys act only while focus is inside this card: no global listener, so typing a
+  // digit in the input never answers an approval.
+  function handleCardKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (busy || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const target = event.target as HTMLElement | null;
+    if (target && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      void onAnswer(request.requestId, null);
+      return;
+    }
+    if (!/^[1-9]$/.test(event.key)) return;
+    const index = digits.indexOf(Number(event.key));
+    if (index < 0) return;
+    event.preventDefault();
+    permActionRefs.current[index]?.focus();
+    void onAnswer(request.requestId, request.options[index].optionId);
+  }
+
+  return <section className={cardStyles.card} role="group" aria-label={title} data-request-id={request.requestId} data-card="permission" onKeyDown={handleCardKeyDown}>
     <div className={cardStyles.cardHead}>
       <strong className={cardStyles.cardTitle}><Icon name="shield" size={13} />{t('sessions.acpPermissionTitle')}</strong>
       <span className={cardStyles.cardTag}>{t('sessions.acpCardPermission')}</span>
@@ -141,8 +180,10 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
         data-option-kind={option.kind}
         disabled={busy}
         onClick={() => onAnswer(request.requestId, option.optionId)}
+        data-shortcut={digits[index] ?? undefined}
+        aria-keyshortcuts={digits[index] != null ? String(digits[index]) : undefined}
         onKeyDown={(event) => handlePermActionKeyDown(event, index, request.options.length + 1)}
-      >{option.name}</button>)}
+      >{option.name}{digits[index] != null && <kbd className={cardStyles.actionKbd} aria-hidden="true">{digits[index]}</kbd>}</button>)}
       <button
         ref={(node) => { permActionRefs.current[request.options.length] = node; }}
         type="button"
@@ -150,8 +191,9 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
         data-variant="quiet"
         disabled={busy}
         onClick={() => onAnswer(request.requestId, null)}
+        aria-keyshortcuts="Escape"
         onKeyDown={(event) => handlePermActionKeyDown(event, request.options.length, request.options.length + 1)}
-      >{t('sessions.acpPermissionDismiss')}</button>
+      >{t('sessions.acpPermissionDismiss')}<kbd className={cardStyles.actionKbd} aria-hidden="true">Esc</kbd></button>
     </div>
   </section>;
 }

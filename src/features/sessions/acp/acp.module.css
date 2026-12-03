@@ -89,6 +89,12 @@ details[open] > summary > .disclosure,
 .action[data-variant='quiet']:hover:not(:disabled) { border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); }
 .action[data-variant='danger'] { border-color: color-mix(in srgb, var(--term-danger) 42%, var(--term-frame)); background: color-mix(in srgb, var(--term-danger) 8%, transparent); color: var(--term-danger); }
 .action[data-variant='danger']:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-danger) 60%, var(--term-frame)); background: color-mix(in srgb, var(--term-danger) 16%, transparent); }
+/* A quiet key hint inside an approval button: it reads as a hint, never as a second label. */
+.actionKbd {
+  flex: none; min-width: 1.5em; padding: 0 var(--space-1); border: 1px solid currentColor; border-radius: var(--radius-xs);
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.35; text-align: center;
+  opacity: .55;
+}
 
 .linkAction { align-self: flex-start; justify-content: flex-start; width: fit-content; max-width: 100%; padding: 0; border: 0; background: none; color: var(--term-accent); font-size: var(--fs-micro); font-weight: var(--fw-medium); text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--term-accent) 42%, transparent); text-underline-offset: 2px; }
 /* A raw-input disclosure reads as a quiet toggle, not a link in the middle of the row. */
@@ -148,7 +154,7 @@ details[open] > summary > .disclosure,
   flex: none; width: 100%; max-width: var(--acp-column, 860px); max-height: 25%; margin-inline: auto; min-width: 0; overflow: auto;
   padding: var(--space-1_5) var(--space-3);
   border: 1px solid color-mix(in srgb, var(--term-frame) 75%, var(--term-line));
-  border-radius: var(--radius-lg);
+  border-radius: var(--acp-card-radius);
   background: var(--term-raise);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 24%, transparent), 0 8px 20px -14px var(--term-shadow);
   font-size: var(--fs-micro);
@@ -163,7 +169,7 @@ details[open] > summary > .disclosure,
 }
 .plan[data-finished]:not([open]) > .planHead { min-height: 24px; color: var(--term-text-2); }
 .plan[data-finished]:not([open]):hover {
-  border-color: color-mix(in srgb, var(--term-success) 38%, var(--term-line));
+  border-color: color-mix(in srgb, var(--acp-done) 38%, var(--term-line));
   background: color-mix(in srgb, var(--term-raise) 85%, var(--term-bg));
 }
 .planHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 26px; color: var(--term-fg); font-weight: var(--fw-semibold); cursor: pointer; border-radius: var(--radius-sm); }
@@ -181,8 +187,8 @@ details[open] > summary > .disclosure,
   color: var(--term-accent);
 }
 .plan[data-finished] .planIcon {
-  background: color-mix(in srgb, var(--term-success) 14%, transparent);
-  color: var(--term-success);
+  background: color-mix(in srgb, var(--acp-done) 14%, transparent);
+  color: var(--acp-done);
 }
 .planCount { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.005em; }
 .planCurrent {
@@ -200,8 +206,8 @@ details[open] > summary > .disclosure,
   position: relative; flex: 0 1 88px; height: 4px; min-width: 40px; margin-left: auto; overflow: hidden;
   border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-line) 95%, transparent);
 }
-.planMeter > span { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); background: var(--term-accent); transition: width var(--medium) var(--ease); }
-.plan[data-finished] .planMeter > span { background: var(--term-success); }
+.planMeter > span { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); background: var(--acp-running); transition: width var(--medium) var(--ease); }
+.plan[data-finished] .planMeter > span { background: var(--acp-done); }
 .planList { display: flex; flex-direction: column; gap: var(--space-0_5); margin: var(--space-1_5) 0 0; padding: var(--space-1_5) 0 0; border-top: 1px solid var(--term-line); list-style: none; }
 .planList li {
   position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0;
@@ -217,8 +223,8 @@ details[open] > summary > .disclosure,
   border-radius: var(--radius-pill); background: var(--term-accent);
 }
 .planStatus { display: inline-grid; flex: none; place-items: center; align-self: center; width: 18px; height: 18px; border-radius: var(--radius-pill); background: var(--term-well); color: var(--term-text-3); }
-.planList li[data-status='in_progress'] .planStatus { background: color-mix(in srgb, var(--term-accent) 18%, transparent); color: var(--term-accent); }
-.planList li[data-status='completed'] .planStatus { background: color-mix(in srgb, var(--term-success) 13%, transparent); color: var(--term-success); }
+.planList li[data-status='in_progress'] .planStatus { background: color-mix(in srgb, var(--acp-running) 18%, transparent); color: var(--acp-running); }
+.planList li[data-status='completed'] .planStatus { background: color-mix(in srgb, var(--acp-done) 13%, transparent); color: var(--acp-done); }
 .planText { flex: 1 1 12em; min-width: 0; color: var(--term-fg); overflow-wrap: anywhere; }
 .planList li[data-status='in_progress'] .planText { font-weight: var(--fw-medium); }
 .planList li[data-status='completed'] .planText { color: var(--term-text-3); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--term-line) 90%, transparent); }
@@ -227,7 +233,7 @@ details[open] > summary > .disclosure,
 .planPriority[data-priority='high'] { background: color-mix(in srgb, var(--term-warning) 11%, transparent); color: var(--term-warning); opacity: 1; font-weight: var(--fw-medium); }
 .planList li[data-status='completed'] .planPriority { background: transparent; color: var(--term-text-3); opacity: .45; }
 .planState { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); color: var(--term-text-3); line-height: 1.55; opacity: .7; }
-.planList li[data-status='in_progress'] .planState { background: color-mix(in srgb, var(--term-accent) 14%, transparent); color: var(--term-accent); font-weight: var(--fw-semibold); opacity: 1; }
+.planList li[data-status='in_progress'] .planState { background: color-mix(in srgb, var(--acp-running) 14%, transparent); color: var(--acp-running); font-weight: var(--fw-semibold); opacity: 1; }
 
 /* A plan that is its own timeline entry (v2 keys plans by id) keeps its place in
    the conversation; the panel itself is the same as the pinned one. */
@@ -917,7 +923,7 @@ details[open] > summary > .disclosure,
   display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0;
   padding: var(--space-1_25) var(--space-2);
   border: 1px solid color-mix(in srgb, var(--term-line) 76%, transparent);
-  border-radius: var(--radius);
+  border-radius: var(--acp-card-radius);
   background: color-mix(in srgb, var(--term-well) 44%, transparent);
 }
 .changedFilesHead {
@@ -1258,15 +1264,17 @@ details[open] > summary > .disclosure,
   background: color-mix(in srgb, var(--term-well) 28%, var(--term-bg));
 }
 .tool[data-status='failed'] {
-  border-color: color-mix(in srgb, var(--term-danger) 28%, var(--term-line));
-  background: color-mix(in srgb, var(--term-danger) 4%, var(--term-bg));
+  border-color: color-mix(in srgb, var(--acp-failed) 28%, var(--term-line));
+  background: color-mix(in srgb, var(--acp-failed) 4%, var(--term-bg));
 }
 .tool[data-status='in_progress'] {
-  border-color: color-mix(in srgb, var(--term-accent) 30%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 4%, var(--term-bg));
+  border-color: color-mix(in srgb, var(--acp-running) 30%, var(--term-line));
+  background: color-mix(in srgb, var(--acp-running) 4%, var(--term-bg));
 }
+/* A call that waits for an approval is the approval card itself: card radius, waiting line. */
 .tool[data-waiting] {
-  border-color: color-mix(in srgb, var(--term-warning) 36%, var(--term-frame));
+  border-color: var(--acp-waiting-line);
+  border-radius: var(--acp-card-radius);
   background: var(--term-raise);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 28%, transparent), 0 10px 24px -18px var(--term-shadow);
 }
@@ -1297,9 +1305,9 @@ details[open] > summary > .disclosure,
   padding: 1px var(--space-2); border-radius: var(--radius-pill);
   background: var(--term-well); color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-medium);
 }
-.toolStatus[data-status='failed'] { background: color-mix(in srgb, var(--term-danger) 12%, transparent); color: var(--term-danger); }
-.toolStatus[data-status='in_progress'] { background: color-mix(in srgb, var(--term-accent) 12%, transparent); color: var(--term-accent); }
-.toolStatus[data-status='waiting'] { background: color-mix(in srgb, var(--term-warning) 14%, transparent); color: var(--term-warning); }
+.toolStatus[data-status='failed'] { background: color-mix(in srgb, var(--acp-failed) 12%, transparent); color: var(--acp-failed); }
+.toolStatus[data-status='in_progress'] { background: color-mix(in srgb, var(--acp-running) 12%, transparent); color: var(--acp-running); }
+.toolStatus[data-status='waiting'] { background: color-mix(in srgb, var(--acp-waiting) 14%, transparent); color: var(--acp-waiting); }
 .toolBodyRail {
   position: relative; min-width: 0;
   padding: var(--space-1) 0 var(--space-1) var(--space-5);
@@ -1427,7 +1435,7 @@ details[open] > summary > .disclosure,
 .diffPath { min-width: 0; color: var(--term-text-2); overflow-wrap: anywhere; }
 .diffPathName { color: var(--term-fg); font-family: var(--font-mono); font-weight: var(--fw-semibold); }
 .diffPieceTitle { color: var(--term-fg); font-size: var(--fs-micro); font-weight: var(--fw-medium); }
-.diffHeadTools { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; }
+.diffHeadTools { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); max-width: 100%; min-width: 0; margin-left: auto; }
 .diffStats { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-right: var(--space-1); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .diffAdded { padding: 1px var(--space-1_5); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-success) 14%, transparent); color: var(--term-success); line-height: 1.45; }
 .diffRemoved { padding: 1px var(--space-1_5); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-danger) 14%, transparent); color: var(--term-danger); line-height: 1.45; }
@@ -1518,7 +1526,7 @@ details[open] > summary > .disclosure,
 .card {
   display: flex; flex-direction: column; gap: var(--space-3); min-width: 0;
   padding: var(--space-3_5) var(--space-4);
-  border: 1px solid var(--term-frame); border-radius: var(--radius-xl);
+  border: 1px solid var(--term-frame); border-radius: var(--acp-card-radius);
   background: var(--term-raise);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 32%, transparent), 0 12px 28px -18px var(--term-shadow);
   scroll-margin: var(--space-4);
@@ -1535,45 +1543,28 @@ details[open] > summary > .disclosure,
 [data-card='question'] .action { justify-content: flex-start; white-space: normal; text-align: start; overflow-wrap: anywhere; }
 .cardActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-top: var(--space-1); }
 
-/* 1) Agent protocol permission: crisp sapphire-cobalt accent treatment. */
-.card[data-card='permission'] {
-  border-color: color-mix(in srgb, var(--term-accent) 36%, var(--term-frame));
-  background: var(--term-raise);
-}
-.card[data-card='permission'] .cardTitle > svg { background: color-mix(in srgb, var(--term-accent) 14%, transparent); color: var(--term-accent); }
-.card[data-card='permission'] .cardTag {
-  border-color: color-mix(in srgb, var(--term-accent) 26%, transparent);
-  background: color-mix(in srgb, var(--term-accent) 10%, transparent);
-  color: var(--term-accent);
-}
-
-/* 2) Cliora out-of-directory access approval: clean elevated card with crisp amber framing. */
-.card[data-card='access'] {
-  border-color: color-mix(in srgb, var(--term-warning) 40%, var(--term-frame));
-  background: var(--term-raise);
-}
-.card[data-card='access'] .cardTitle > svg { background: color-mix(in srgb, var(--term-warning) 15%, transparent); color: var(--term-warning); }
-.card[data-card='access'] .cardTag {
-  border-color: color-mix(in srgb, var(--term-warning) 26%, transparent);
-  background: color-mix(in srgb, var(--term-warning) 10%, transparent);
-  color: var(--term-warning);
-}
-
-/* 3) Structured elicitation form: calm info (--term-accent-2) semantic treatment. */
+/* Everything that waits for the person (an agent permission, a Cliora access approval,
+   an elicitation form) shares one waiting colour, so "等你处理" reads the same everywhere. */
+.card[data-card='permission'],
+.card[data-card='access'],
 .card[data-card='elicitation'],
 .card[data-card='url-elicitation'] {
-  border-color: color-mix(in srgb, var(--term-accent-2) 36%, var(--term-frame));
+  border-color: var(--acp-waiting-line);
   background: var(--term-raise);
 }
+.card[data-card='permission'] .cardTitle > svg,
+.card[data-card='access'] .cardTitle > svg,
 .card[data-card='elicitation'] .cardTitle > svg,
-.card[data-card='url-elicitation'] .cardTitle > svg { background: color-mix(in srgb, var(--term-accent-2) 15%, transparent); color: var(--term-accent-2); }
+.card[data-card='url-elicitation'] .cardTitle > svg { background: color-mix(in srgb, var(--acp-waiting) 15%, transparent); color: var(--acp-waiting); }
+.card[data-card='permission'] .cardTag,
+.card[data-card='access'] .cardTag,
 .card[data-card='elicitation'] .cardTag,
 .card[data-card='url-elicitation'] .cardTag {
-  border-color: color-mix(in srgb, var(--term-accent-2) 24%, transparent);
-  background: color-mix(in srgb, var(--term-accent-2) 10%, transparent);
-  color: var(--term-accent-2);
+  border-color: color-mix(in srgb, var(--acp-waiting) 26%, transparent);
+  background: color-mix(in srgb, var(--acp-waiting) 10%, transparent);
+  color: var(--acp-waiting);
 }
-.elicitationWrap { min-width: 0; border-radius: var(--radius-xl); }
+.elicitationWrap { min-width: 0; border-radius: var(--acp-card-radius); }
 
 .accessFacts {
   display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: var(--space-1_5) var(--space-3);
@@ -1607,6 +1598,27 @@ details[open] > summary > .disclosure,
   background: var(--term-well); color: var(--term-fg); font-family: var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap;
 }
 .accessDetail { max-height: 140px; overflow: auto; border-radius: var(--radius-sm); }
+/* The decision of a write that kept its diff, shown once in the diff heading. A write
+   outside the session directory keeps a warning (or, for YOLO, danger) tone. */
+.accessRecord > .accessPath { align-self: flex-start; max-width: 100%; }
+.accessBadge {
+  display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%;
+  padding: 0 var(--space-1_5); border: 1px solid color-mix(in srgb, var(--term-line) 90%, transparent); border-radius: var(--radius-pill);
+  background: var(--term-well); color: var(--term-text-2);
+  font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.55; white-space: nowrap;
+}
+.accessBadge > svg { flex: none; }
+.accessBadge > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.accessBadge[data-tone='warning'] {
+  border-color: color-mix(in srgb, var(--acp-waiting) 30%, transparent);
+  background: color-mix(in srgb, var(--acp-waiting) 10%, transparent);
+  color: var(--acp-waiting);
+}
+.accessBadge[data-tone='danger'] {
+  border-color: color-mix(in srgb, var(--acp-failed) 32%, transparent);
+  background: color-mix(in srgb, var(--acp-failed) 10%, transparent);
+  color: var(--acp-failed);
+}
 
 /* Lighter entries. */
 .notice { display: flex; align-items: flex-start; gap: var(--space-1_5); margin: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.5; overflow-wrap: anywhere; }
@@ -1751,16 +1763,8 @@ button.autoApproveRow:hover .autoApproveSubject,
 .subagentChildren { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .subagentFoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
 
-/* Lightweight single-line timeline context anchor for bottom-docked AskUser requests (R7). */
-.askAnchor {
-  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0;
-  padding: var(--space-1_5) var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--term-accent-2) 28%, var(--term-line));
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--term-accent-2) 5%, var(--term-bg));
-  color: var(--term-text-2); font-size: var(--fs-micro);
-}
-.askAnchor > svg { flex: none; color: var(--term-accent-2); }
+/* The quiet line that keeps a docked question's place; it reads as a .turn row and
+   borrows the shared [data-located] ring when the dock's "查看上下文" lands on it. */
 .askAnchorText { flex: 1 1 12em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--term-fg); }
 
 /* Built-in Diff preview drawer (R5): docked side panel at >= 1040px, overlay drawer below. */
@@ -1914,8 +1918,8 @@ button.autoApproveRow:hover .autoApproveSubject,
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5);
   margin-left: auto; min-width: 0; min-height: 28px;
   padding: 0 var(--space-1) 0 var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--term-warning) 34%, var(--term-line)); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--term-warning) 10%, var(--term-raise)); color: var(--term-warning); font-size: var(--fs-micro);
+  border: 1px solid color-mix(in srgb, var(--acp-waiting) 34%, var(--term-line)); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--acp-waiting) 10%, var(--term-raise)); color: var(--acp-waiting); font-size: var(--fs-micro);
   box-shadow: 0 2px 10px -8px var(--term-shadow);
 }
 .pendingBar > svg { flex: none; }
@@ -1923,7 +1927,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .pendingLocate {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); min-height: 22px; padding: 0 var(--space-2_5);
   border: 0; border-radius: var(--radius-pill);
-  background: var(--term-warning); color: var(--term-on-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+  background: var(--acp-waiting); color: var(--term-on-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
   cursor: pointer; transition: opacity var(--fast) var(--ease);
 }
 .pendingLocate:hover:not(:disabled) { opacity: .88; }

@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import { agentMessage, installAcpMock, openWorkbench, snapshot } from './acpMock';
+import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 
 /**
  * 显示设置 in the conversation (R16/R17): the one shared preference reaches the pane
@@ -10,7 +10,7 @@ import { agentMessage, installAcpMock, openWorkbench, snapshot } from './acpMock
  */
 
 const MOD = process.platform === 'darwin' ? 'Meta' : 'Control';
-const panelOf = (page: Page) => page.locator('[data-acp="true"][data-pane-session="a1"]');
+const panelOf = (page: Page, id = 'a1') => page.locator(`[data-acp="true"][data-pane-session="${id}"]`);
 const proseOf = (page: Page) => panelOf(page).locator('[data-role="agent"] p').first();
 const codeOf = (page: Page) => panelOf(page).locator('[data-acp-code] pre').first();
 const tableOf = (page: Page) => panelOf(page).locator('[data-role="agent"] table').first();
@@ -389,4 +389,116 @@ test('a conversation that already finished a turn still reminds about a lost con
   await page.evaluate(() => (window as any).__acpSessionState('a3', { state: 'closed', endReason: 'closed', seq: 23 }));
   await page.waitForTimeout(500);
   expect(await chimes()).toBe(1);
+});
+
+// R6: one card radius and one waiting colour across the conversation, in both themes.
+for (const theme of ['light', 'dark'] as const) {
+  test(`cards share one radius, waiting surfaces share one colour and a lost connection reads neutral in the ${theme} theme`, async ({ page }) => {
+    const user = (id: string, text: string) => ({ kind: 'message', id, role: 'user', text, truncated: false, turnId: 'turn-1', subagent: null });
+    const permission = { requestId: 'r1', turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' }] };
+    const question = toolItem('q1', { title: '下一步？', toolKind: 'other', status: 'pending',
+      permission: { requestId: 'ask-1', turnId: 'turn-1', userQuestion: true, options: [{ optionId: 'c0', name: '继续', kind: 'allow_once' }] } });
+    const access = { kind: 'access', id: 'access-1', accessKind: 'read', path: 'D:/outside/notes.md', detail: null, decision: 'pending', requestId: 'acc-1', diff: null, turnId: 'turn-1', subagent: null, userPath: null };
+    const url = { kind: 'elicitation', id: 'url-1', mode: 'url', message: '请在浏览器里完成授权', requestedSchema: null, toolCallId: null, elicitationId: 'auth-a', url: 'https://auth.example.test/cb', site: 'auth.example.test', detail: null, decision: 'pending', requestId: null, turnId: 'turn-1', subagent: null };
+    await installAcpMock(page, {
+      interaction: 'acp',
+      theme,
+      conversations: [
+        snapshot({
+          id: 'a1', state: 'waiting_permission', directory: 'C:/work', pending: ['r1', 'acc-1', 'ask-1'],
+          plan: [{ content: '改样式', priority: 'high', status: 'in_progress' }],
+          timeline: [
+            user('u1', '改一下 a.css'),
+            toolItem('e1', { title: '编辑 src/a.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: 'src/a.css', oldText: 'a\n', newText: 'b\n', truncated: false }] }),
+            toolItem('c2', { title: '写入 src/b.ts', toolKind: 'edit', status: 'pending', permission }),
+            access,
+            url,
+            question,
+          ] as never,
+        }),
+        snapshot({ id: 'a2', state: 'closed', lastTurnReason: 'disconnected', timeline: [agentMessage('m1', '之前的回复')] }),
+      ],
+    });
+    await openWorkbench(page);
+    await expect(page.locator('[data-term-theme]')).toHaveAttribute('data-term-theme', theme);
+    const panel = panelOf(page);
+    const work = panel.locator('[data-acp-process]').first();
+    await work.locator(':scope > button[aria-expanded]').click();
+    const surfaces = {
+      plan: panel.locator('[data-acp-plan]').first(),
+      changed: panel.locator('[data-acp-changed-files]').first(),
+      permission: panel.locator('[data-item-id="tool:c2"]'),
+      access: panel.locator('[data-card="access"]'),
+      elicitation: panel.locator('[data-card="url-elicitation"]'),
+      ask: panel.locator('[data-acp-ask-dock="expanded"]'),
+    };
+    for (const locator of Object.values(surfaces)) await expect(locator).toBeVisible();
+    const style = (locator: ReturnType<Page['locator']>) => locator.evaluate((node) => {
+      const css = getComputedStyle(node);
+      return { radius: css.borderTopLeftRadius, border: css.borderTopColor };
+    });
+    // What a token resolves to on the workbench root.
+    const resolve = (property: 'borderTopColor' | 'borderTopLeftRadius', value: string) => page.locator('[data-term-theme]').evaluate((root, [name, css]) => {
+      const probe = document.createElement('div');
+      probe.style.border = '1px solid transparent';
+      probe.style.setProperty(name === 'borderTopColor' ? 'border-color' : 'border-radius', css);
+      root.appendChild(probe);
+      const result = (getComputedStyle(probe) as unknown as Record<string, string>)[name];
+      probe.remove();
+      return result;
+    }, [property, value] as const);
+    const radius = await resolve('borderTopLeftRadius', 'var(--acp-card-radius)');
+    expect(radius).toBe('12px');
+    for (const [name, locator] of Object.entries(surfaces)) {
+      expect(`${name}:${(await style(locator)).radius}`).toBe(`${name}:${radius}`);
+    }
+    // Everything that waits for the person draws the same waiting line.
+    const waitingLine = await resolve('borderTopColor', 'var(--acp-waiting-line)');
+    for (const name of ['permission', 'access', 'elicitation', 'ask'] as const) {
+      expect(`${name}:${(await style(surfaces[name])).border}`).toBe(`${name}:${waitingLine}`);
+    }
+    // ...and that line comes from --acp-waiting: changing the token changes every one of them.
+    await page.locator('[data-term-theme]').evaluate((root) => (root as HTMLElement).style.setProperty('--acp-waiting', 'rgb(255, 0, 255)'));
+    const magentaLine = await resolve('borderTopColor', 'var(--acp-waiting-line)');
+    expect(magentaLine).not.toBe(waitingLine);
+    for (const name of ['permission', 'access', 'elicitation', 'ask'] as const) {
+      // Polled: a card may ease its border colour into the new value.
+      await expect.poll(async () => `${name}:${(await style(surfaces[name])).border}`).toBe(`${name}:${magentaLine}`);
+    }
+    await page.locator('[data-term-theme]').evaluate((root) => (root as HTMLElement).style.removeProperty('--acp-waiting'));
+
+    // A lost connection ends on a neutral frame with the same card radius.
+    await page.locator('[role="tab"][data-session-id="a2"]').click();
+    const ended = panelOf(page, 'a2').locator('[data-acp-ended]');
+    await expect(ended).toHaveAttribute('data-disconnected', 'true');
+    const endedStyle = await style(ended);
+    expect(endedStyle.radius).toBe(radius);
+    expect(endedStyle.border).toBe(await resolve('borderTopColor', 'var(--term-frame)'));
+    expect(endedStyle.border).not.toBe(await resolve('borderTopColor', 'color-mix(in srgb, var(--term-warning) 38%, var(--term-frame))'));
+  });
+}
+
+test('viewing the context of a docked question rings its quiet timeline line', async ({ page }) => {
+  const requestedSchema = { type: 'object', properties: { note: { type: 'string', title: '说明' } } };
+  const form = { kind: 'elicitation', id: 'e1', message: '补充发布信息', requestedSchema, toolCallId: null, decision: 'pending', requestId: 'q1', turnId: 'turn-1', subagent: null };
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', timeline: [agentMessage('m1', '先确认一下'), form] as never, pending: ['q1'] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const anchor = panel.locator('[data-acp-ask-anchor="q1"]');
+  await expect(anchor).toBeVisible();
+  // At rest the line is quiet: no frame and no ring.
+  expect(await anchor.evaluate((node) => getComputedStyle(node).boxShadow)).toBe('none');
+  await panel.locator('[data-acp-ask-dock="expanded"] [data-acp-ask-context]').click();
+  await expect(anchor).toHaveAttribute('data-located', 'true');
+  // Located, it carries the shared accent ring like every other located item.
+  const accent = await anchor.evaluate((node) => {
+    const probe = document.createElement('span');
+    probe.style.color = 'var(--term-accent)';
+    node.appendChild(probe);
+    const value = getComputedStyle(probe).color;
+    probe.remove();
+    return value;
+  });
+  // Polled: the ring may ease in.
+  await expect.poll(() => anchor.evaluate((node) => getComputedStyle(node).boxShadow)).toContain(`${accent} 0px 0px 0px 2px`);
 });

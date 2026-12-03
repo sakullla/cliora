@@ -813,6 +813,7 @@ export default {
   acpAutoAllowedExpand: 'Expand full auto-approved action',
   acpAutoAllowedCollapse: 'Collapse auto-approved details',
   acpAccessInside: 'Inside the session directory',
+  acpAccessOutsideBadge: 'Outside the directory · {{decision}}',
   acpAccessDenied: 'Denied',
   acpAccessWithdrawn: 'Approval withdrawn',
   acpAccessWrote: '{{tool}} wrote {{path}} through Cliora',

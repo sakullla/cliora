@@ -959,6 +959,9 @@ test('a YOLO conversation shows its badge without single-pane duplication and re
           { kind: 'access', id: 'access-1', accessKind: 'write', path: 'D:/outside/out.txt', detail: null, decision: 'yolo', requestId: null, diff: null, turnId: 'turn-1', subagent: null } as any,
           { kind: 'notice', id: 'n1', level: 'info', code: 'yolo_allowed', text: '已自动允许：运行 npm test（允许一次）', turnId: 'turn-1' },
           { kind: 'access', id: 'access-2', accessKind: 'write', path: 'C:/work/src/a.ts', detail: null, decision: 'inside', requestId: null, diff: { path: 'src/a.ts', oldText: 'a\n', newText: 'b\n', truncated: false, previousOmitted: false }, turnId: 'turn-1', subagent: null } as any,
+          { kind: 'access', id: 'access-3', accessKind: 'write', path: 'D:/outside/gen.md', detail: null, decision: 'yolo', requestId: null, diff: { path: 'D:/outside/gen.md', oldText: null, newText: '# gen\n', truncated: false, previousOmitted: false }, turnId: 'turn-1', subagent: null } as any,
+          { kind: 'access', id: 'access-4', accessKind: 'write', path: 'D:/outside/notes.md', detail: null, decision: 'allowed_once', requestId: null, diff: { path: 'D:/outside/notes.md', oldText: 'a\n', newText: 'b\n', truncated: false, previousOmitted: false }, turnId: 'turn-1', subagent: null } as any,
+          { kind: 'access', id: 'access-5', accessKind: 'write', path: 'D:/outside/granted.md', detail: null, decision: 'granted', requestId: null, diff: { path: 'D:/outside/granted.md', oldText: 'a\n', newText: 'c\n', truncated: false, previousOmitted: false }, turnId: 'turn-1', subagent: null } as any,
         ],
       }),
       snapshot({ id: 'a2', mode: 'normal', info: { title: '普通对话', updatedAt: null, usage: null }, timeline: [agentMessage('m2', '普通的回答')] }),
@@ -977,6 +980,33 @@ test('a YOLO conversation shows its badge without single-pane duplication and re
   const wrote = panel.locator('[data-item-id="access-2"]');
   await expect(wrote).toContainText('Codex 通过 Cliora 写入 src/a.ts');
   await expect(wrote.locator('[data-op="insert"]')).toHaveCount(1);
+  // The path reads once, in the diff heading; the decision is a badge there (R5).
+  const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
+  expect(occurrences(await wrote.innerText(), 'src/a.ts')).toBe(1);
+  await expect(wrote.locator('[data-content="diff"] [data-access-badge]')).toHaveText('会话目录内');
+  await expect(wrote.locator('[data-access-badge]')).toHaveAttribute('data-tone', 'neutral');
+  // A write outside the session directory keeps a warning tone, an unasked YOLO write a danger one.
+  for (const [id, path, tone, decision] of [
+    ['access-3', 'D:/outside/gen.md', 'danger', '已自动允许（YOLO）'],
+    ['access-4', 'D:/outside/notes.md', 'warning', '已允许一次'],
+    ['access-5', 'D:/outside/granted.md', 'warning', '已按本会话放行自动允许'],
+  ] as const) {
+    const outside = panel.locator(`[data-item-id="${id}"]`);
+    expect(occurrences(await outside.innerText(), path)).toBe(1);
+    const badge = outside.locator('[data-content="diff"] [data-access-badge]');
+    await expect(badge).toHaveAttribute('data-tone', tone);
+    await expect(badge).toHaveText(`目录外 · ${decision}`);
+    const color = await badge.evaluate((node) => getComputedStyle(node).color);
+    const expected = await badge.evaluate((node, token) => {
+      const probe = document.createElement('span');
+      probe.style.color = `var(${token})`;
+      node.parentElement!.appendChild(probe);
+      const value = getComputedStyle(probe).color;
+      probe.remove();
+      return value;
+    }, tone === 'danger' ? '--acp-failed' : '--acp-waiting');
+    expect(color).toBe(expected);
+  }
   await expect(panel.locator('[data-acp-pending]')).toHaveCount(0);
   // Split view: each pane's shared head names its own conversation, so the panes stay distinct
   // without a strip inside either; the YOLO state stays on the shared stage bar for the pane in front.
@@ -1467,6 +1497,59 @@ test('a waiting authorization card stays outside the running process and answers
   await send(page, { sessionId: 'a1', seq: 3, kind: 'pending', pending: [] });
   await expect(work.locator('[data-item-id="tool:c2"]')).toHaveAttribute('data-step', 'tool');
   await expect(panel.getByRole('group', { name: '写入 src/a.ts' })).toHaveCount(0);
+});
+
+test('an approval answers its one-off options by digit and Escape, never a lasting one, and never from the input', async ({ page }) => {
+  const permission = { requestId: 'r1', turnId: 'turn-1', options: [
+    { optionId: 'always', name: '总是允许', kind: 'allow_always' },
+    { optionId: 'allow', name: '允许一次', kind: 'allow_once' },
+    { optionId: 'reject', name: '拒绝', kind: 'reject_once' },
+  ] };
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', pending: ['r1'], timeline: [
+    userMessage('u1', '改一下 a.ts'),
+    toolItem('c2', { title: '写入 src/a.ts', toolKind: 'edit', status: 'pending', permission }),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const card = panel.locator('[data-item-id="tool:c2"] [data-card="permission"]');
+  const answers = () => page.evaluate(() => (window as any).__acpTest.answers);
+  await expect(card).toBeVisible();
+  // Numbers follow the one-off options in order; the lasting option has no number and no hint.
+  const always = card.getByRole('button', { name: '总是允许', exact: true });
+  const once = card.getByRole('button', { name: '允许一次', exact: true });
+  const reject = card.getByRole('button', { name: '拒绝', exact: true });
+  const dismiss = card.getByRole('button', { name: '暂不处理', exact: true });
+  await expect(always.locator('kbd')).toHaveCount(0);
+  await expect(always).not.toHaveAttribute('aria-keyshortcuts', /.+/);
+  await expect(once.locator('kbd')).toHaveText('1');
+  await expect(reject.locator('kbd')).toHaveText('2');
+  await expect(dismiss.locator('kbd')).toHaveText('Esc');
+  await expect(card.locator('kbd')).toHaveCount(3);
+
+  // A digit typed in the input stays in the input.
+  const input = panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true });
+  await input.focus();
+  await page.keyboard.press('1');
+  await expect(input).toHaveValue('1');
+  // Deliberately waits: nothing may reach the host within this window.
+  await page.waitForTimeout(150);
+  expect(await answers()).toEqual([]);
+
+  // With focus in the card, 1 answers the first one-off option by its own id, not the lasting one.
+  await always.focus();
+  await page.keyboard.press('1');
+  await expect.poll(answers).toEqual([['a1', 'r1', 'allow']]);
+  await expect(once).toBeEnabled();
+  // 2 is the next one-off option; no digit reaches the lasting option.
+  await once.focus();
+  await page.keyboard.press('2');
+  await expect.poll(answers).toEqual([['a1', 'r1', 'allow'], ['a1', 'r1', 'reject']]);
+  await expect(once).toBeEnabled();
+  await once.focus();
+  await page.keyboard.press('3');
+  // Escape answers "暂不处理", which is null.
+  await page.keyboard.press('Escape');
+  await expect.poll(answers).toEqual([['a1', 'r1', 'allow'], ['a1', 'r1', 'reject'], ['a1', 'r1', null]]);
 });
 
 test('finding a command inside a folded process opens it and highlights the step', async ({ page }) => {
