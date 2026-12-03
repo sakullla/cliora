@@ -5,12 +5,13 @@ import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable, acpTerminal } from '../acpSession';
 import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCollapseRail } from './AcpCollapseRail';
+import { AcpCopyButton } from './AcpCopyButton';
 import { AcpInboundImages } from './AcpImagePreview';
 import { rememberStep, stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
-import { acpInputStreaming, inlineRuns, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
+import { acpInputStreaming, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
@@ -52,13 +53,21 @@ function failedStepHint(call: AcpToolCall, snapshot: AcpSessionSnapshot, t: (key
   }
   for (const content of call.content) {
     if (content.type === 'text' && content.text.trim()) {
-      const firstLine = stripOuterCodeFence(content.text)
+      const parsed = call.toolKind === 'execute' ? parseCommandOutput(content.text) : null;
+      if (parsed && parsed.exitCode !== null && parsed.exitCode !== 0 && !parsed.body.trim()) {
+        return t('sessions.acpTerminalExit', { code: parsed.exitCode });
+      }
+      const source = parsed ? (parsed.body || parsed.raw) : stripOuterCodeFence(content.text);
+      const firstLine = source
         .split('\n')
         .map((line) => line.trim())
         .find(Boolean);
       if (firstLine) {
         const compact = previewText(firstLine);
-        return compact.length > 80 ? `${compact.slice(0, 79)}…` : compact;
+        const line = compact.length > 80 ? `${compact.slice(0, 79)}…` : compact;
+        return parsed && parsed.exitCode !== null && parsed.exitCode !== 0
+          ? `${t('sessions.acpTerminalExit', { code: parsed.exitCode })} · ${line}`
+          : line;
       }
     }
   }
@@ -248,10 +257,13 @@ export const AcpStep = memo(function AcpStep({
       </button>
       {open && <div id={bodyId} className={styles.stepBodyRail}>
         <AcpCollapseRail label={t('sessions.acpRoleThought')} onCollapse={() => setOverride(false)} headerRef={toggleRef} className={styles.stepCollapseRail} />
-        <p className={styles.stepThought}>
-          {renderInline(item.text, searchQuery, searchCase)}
-          {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
-        </p>
+        <div className={styles.stepThoughtWrap}>
+          <p className={styles.stepThought}>
+            {renderInline(item.text, searchQuery, searchCase)}
+            {item.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
+          </p>
+          {item.text && <AcpCopyButton text={item.text} label={t('sessions.acpCopyThought')} className={styles.stepThoughtCopy} />}
+        </div>
         <AcpInboundImages messageId={item.id} media={snapshot.media} />
       </div>}
     </div>;

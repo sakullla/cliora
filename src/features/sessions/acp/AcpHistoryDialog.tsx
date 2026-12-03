@@ -209,7 +209,17 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
             placeholder={t('sessions.acpHistoryFilterPlaceholder')}
             aria-label={t('sessions.acpHistoryFilterPlaceholder')}
             onChange={(event) => setFilter(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape' && filter) {
+                event.preventDefault();
+                event.stopPropagation();
+                setFilter('');
+              }
+            }}
           />
+          {trimmedFilter && <span className={styles.historyFilterCount} data-acp-history-filter-count="">
+            {t('sessions.acpHistoryFilterCount', { matched: visibleSessions.length, total: sessions.length })}
+          </span>}
           {filter && <button
             type="button"
             className={styles.historyFilterClear}

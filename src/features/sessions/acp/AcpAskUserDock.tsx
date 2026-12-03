@@ -369,6 +369,8 @@ export function AcpAskUserDock({
         const id = requestIdOf(item);
         const selected = id === activeId;
         const tabSummary = summarizeAskItem(item, `${index + 1}`);
+        const draft = drafts[id];
+        const dirty = !!draft && Object.values(draft).some((val) => (Array.isArray(val) ? val.length > 0 : typeof val === 'string' ? val.trim().length > 0 : val === true));
         return <button
           key={id}
           type="button"
@@ -376,11 +378,13 @@ export function AcpAskUserDock({
           aria-selected={selected}
           className={styles.askTab}
           data-ask-tab={id}
+          data-dirty={dirty || undefined}
           title={tabSummary}
           onClick={() => { setActiveRequestId(id); setExpiredNotice(''); }}
         >
           <span className={styles.askTabNum}>{index + 1}</span>
           <span className={styles.askTabLabel}>{visibleControls(tabSummary)}</span>
+          {dirty && <span className={styles.askTabDot} aria-hidden="true" />}
         </button>;
       })}
     </div>}

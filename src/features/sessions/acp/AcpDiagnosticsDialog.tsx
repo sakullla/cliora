@@ -126,7 +126,9 @@ export function AcpDiagnosticsDialog({ open, snapshot, toolName, onClose, onReco
           }} icon={<Icon name={result === 'copied' ? 'check' : 'copy'} size={13} />}>{copyLabel}</Button>
         </div>
       </div>
-      <pre className={styles.diagnosticsText} tabIndex={0} aria-label={t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })}>{text}</pre>
+      {text
+        ? <pre className={styles.diagnosticsText} tabIndex={0} aria-label={t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })}>{text}</pre>
+        : <p className={styles.diagnosticsEmpty} role="status" data-acp-diagnostics-empty="">{t('sessions.acpDiagnosticsEmpty')}</p>}
     </div>
   </GuideDialog>;
 }

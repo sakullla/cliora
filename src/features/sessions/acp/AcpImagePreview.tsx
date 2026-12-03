@@ -1,8 +1,9 @@
-import { useCallback, useContext, useState, useSyncExternalStore } from 'react';
+import { useCallback, useContext, useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { AcpCopyButton } from './AcpCopyButton';
 import { GuideDialog } from '../../../components/GuideDialog';
+import { Icon } from '../../../components/Icon';
 import type { AcpMediaRecord } from '../../../types/acp';
 import { AcpSessionContext, readAcpImages, subscribeAcpImages, type CachedImage } from './acpImageCache';
 import { failAcpMedia, mediaFailure, mediaFailureMessage, useAcpMedia, type MediaFailure } from './acpMediaCache';
@@ -60,10 +61,12 @@ function ImagePlaceholder({ failure, name }: { failure: MediaFailure; name: stri
  * the host hands over its bytes, and the stated reason when it cannot. The picture
  * opens at its own size; Escape closes it and focus returns to the thumbnail.
  */
-export function AcpMediaThumb({ mediaId, record, name }: {
+export function AcpMediaThumb({ mediaId, record, name, onOpen }: {
   mediaId: string | null;
   record: AcpMediaRecord | null;
   name?: string | null;
+  /** Optional parent-managed lightbox handler (enables multi-image gallery navigation). */
+  onOpen?: (image: CachedImage) => void;
 }) {
   const { t } = useTranslation();
   const sessionId = useContext(AcpSessionContext);
@@ -87,11 +90,14 @@ export function AcpMediaThumb({ mediaId, record, name }: {
       data-acp-image-thumb=""
       title={label}
       aria-label={t('sessions.acpImageOpen', { name: label })}
-      onClick={() => setOpen(true)}
+      onClick={() => (onOpen ? onOpen({ url: view.url, name: label }) : setOpen(true))}
     >
       <img src={view.url} alt={label} onError={() => failAcpMedia(sessionId, mediaId, { code: 'undecodable' })} />
+      <span className={styles.imageThumbZoom} aria-hidden="true">
+        <Icon name="maximize" size={11} />
+      </span>
     </button>
-    {open && createPortal(<AcpImagePreview image={{ url: view.url, name: label }} name={label} onClose={() => setOpen(false)} />, document.body)}
+    {!onOpen && open && createPortal(<AcpImagePreview image={{ url: view.url, name: label }} name={label} onClose={() => setOpen(false)} />, document.body)}
   </>;
 }
 
@@ -121,6 +127,10 @@ export function AcpUserImages({ messageId, count, media = [], names = [] }: {
   if (total <= 0) return null;
   const label = (image: CachedImage | undefined) => image?.name || t('sessions.acpImageUnnamed');
   const shown = open != null ? images[open] : undefined;
+  const gallery = images
+    .map((entry, idx) => ({ entry, idx }))
+    .filter(({ entry }) => !broken.has(entry.url));
+  const galleryPos = open != null ? gallery.findIndex(({ idx }) => idx === open) : -1;
   return <>
     <ul className={styles.imageGrid} aria-label={t('sessions.acpImages')} data-acp-images="">
       {Array.from({ length: total }, (_, index) => {
@@ -131,12 +141,23 @@ export function AcpUserImages({ messageId, count, media = [], names = [] }: {
           {image
             ? <button type="button" className={styles.imageThumb} data-acp-image-thumb="" title={label(image)} aria-label={t('sessions.acpImageOpen', { name: label(image) })} onClick={() => setOpen(index)}>
                 <img src={image.url} alt={label(image)} onError={() => setBroken((current) => new Set(current).add(image.url))} />
+                <span className={styles.imageThumbZoom} aria-hidden="true">
+                  <Icon name="maximize" size={11} />
+                </span>
               </button>
             : <AcpMediaThumb mediaId={record?.id ?? null} record={record ?? null} name={names[index] ?? cached?.name ?? null} />}
         </li>;
       })}
     </ul>
-    {shown && createPortal(<AcpImagePreview image={shown} name={label(shown)} onClose={() => setOpen(null)} />, document.body)}
+    {shown && createPortal(<AcpImagePreview
+      image={shown}
+      name={label(shown)}
+      index={gallery.length > 1 && galleryPos >= 0 ? galleryPos : undefined}
+      total={gallery.length > 1 ? gallery.length : undefined}
+      onPrev={gallery.length > 1 && galleryPos > 0 ? () => setOpen(gallery[galleryPos - 1].idx) : undefined}
+      onNext={gallery.length > 1 && galleryPos >= 0 && galleryPos < gallery.length - 1 ? () => setOpen(gallery[galleryPos + 1].idx) : undefined}
+      onClose={() => setOpen(null)}
+    />, document.body)}
   </>;
 }
 
@@ -181,11 +202,89 @@ export function AcpToolImages({ images, media }: {
   </ul>;
 }
 
-/** The full picture over the app; Escape or the close button returns to the message. */
-export function AcpImagePreview({ image, name, onClose }: { image: CachedImage; name: string; onClose: () => void }) {
+/** The full picture over the app; click toggles 1:1 zoom, ←/→ steps through multi-image galleries, Escape closes. */
+export function AcpImagePreview({
+  image,
+  name,
+  index,
+  total,
+  onPrev,
+  onNext,
+  onClose,
+}: {
+  image: CachedImage;
+  name: string;
+  index?: number;
+  total?: number;
+  onPrev?: () => void;
+  onNext?: () => void;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const [zoomed, setZoomed] = useState(false);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    setZoomed(false);
+    setDims(null);
+  }, [image.url]);
+
+  useEffect(() => {
+    if (!onPrev && !onNext) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'ArrowLeft' && onPrev) {
+        event.preventDefault();
+        onPrev();
+      } else if (event.key === 'ArrowRight' && onNext) {
+        event.preventDefault();
+        onNext();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onPrev, onNext]);
+
   return <GuideDialog open wide title={name} onClose={onClose}>
-    <div className={styles.imagePreview} data-acp-image-preview="">
-      <img src={image.url} alt={name} />
+    <div className={styles.imagePreviewWrap} data-acp-image-preview="" data-zoomed={zoomed || undefined}>
+      <div className={styles.imagePreviewBar}>
+        {dims && <span className={styles.imagePreviewMeta}>{dims.w} × {dims.h}</span>}
+        {total != null && index != null && <span className={styles.imagePreviewMeta} data-acp-image-index="">{index + 1} / {total}</span>}
+        <div className={styles.imagePreviewTools}>
+          {total != null && total > 1 && <>
+            <button type="button" className={styles.imagePreviewBtn} disabled={!onPrev} aria-label={t('sessions.acpImagePrev')} title={t('sessions.acpImagePrev')} onClick={onPrev}>
+              <Icon name="chevronLeft" size={13} />
+            </button>
+            <button type="button" className={styles.imagePreviewBtn} disabled={!onNext} aria-label={t('sessions.acpImageNext')} title={t('sessions.acpImageNext')} onClick={onNext}>
+              <Icon name="chevronRight" size={13} />
+            </button>
+          </>}
+          <button
+            type="button"
+            className={styles.imagePreviewBtn}
+            data-acp-image-zoom=""
+            aria-pressed={zoomed}
+            aria-label={t(zoomed ? 'sessions.acpImageZoomOut' : 'sessions.acpImageZoomIn')}
+            title={t(zoomed ? 'sessions.acpImageZoomOut' : 'sessions.acpImageZoomIn')}
+            onClick={() => setZoomed((current) => !current)}
+          >
+            <Icon name={zoomed ? 'minimize' : 'maximize'} size={13} />
+            <span>{t(zoomed ? 'sessions.acpImageZoomOut' : 'sessions.acpImageZoomIn')}</span>
+          </button>
+        </div>
+      </div>
+      <div className={styles.imagePreview} data-zoomed={zoomed || undefined}>
+        <img
+          src={image.url}
+          alt={name}
+          onClick={() => setZoomed((current) => !current)}
+          onLoad={(event) => {
+            const img = event.currentTarget;
+            if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+              setDims({ w: img.naturalWidth, h: img.naturalHeight });
+            }
+          }}
+        />
+      </div>
     </div>
   </GuideDialog>;
 }

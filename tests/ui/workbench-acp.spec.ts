@@ -975,10 +975,53 @@ test('host-reported background tasks render a compact expandable strip above the
   await expect(bg.locator('[data-background-id="bg-sub-1"]')).toContainText('子代理审查样式令牌');
   await noHorizontalOverflow(page);
 
-  // Clearing background work hides the bar cleanly.
+  // A bare exec-* background entry enriches from its live terminal, previews output inline,
+  // and disappears automatically once the terminal exits (never lingering permanently).
   await page.evaluate(() => (window as any).__acpSessionState('a1', {
     seq: 2,
-    background: { known: true, items: [] },
+    terminals: [{
+      terminalId: 'exec-8e3f170f-dc4f',
+      command: 'npm run build',
+      cwd: '/repo',
+      output: 'dist/index.js 42 kB\n',
+      truncated: false,
+      exitStatus: null,
+      released: false,
+      agentOwned: true,
+      cancel: true,
+    }],
+    background: {
+      known: true,
+      items: [
+        { kind: 'other', id: 'exec-8e3f170f-dc4f', title: '', state: '', session: null },
+      ],
+    },
+  }));
+  await expect(bg).toContainText('后台任务（1）');
+  await expect(bg.locator('[data-background-id="exec-8e3f170f-dc4f"]')).toContainText('npm run build');
+  await bg.locator('[data-acp-background-output="exec-8e3f170f-dc4f"]').click();
+  await expect(bg).toContainText('dist/index.js 42 kB');
+
+  // Once the linked terminal exits, the background strip hides even if background.items wasn't cleared yet.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', {
+    seq: 3,
+    terminals: [{
+      terminalId: 'exec-8e3f170f-dc4f',
+      command: 'npm run build',
+      cwd: '/repo',
+      output: 'dist/index.js 42 kB\n',
+      truncated: false,
+      exitStatus: { exitCode: 0, signal: null },
+      released: true,
+      agentOwned: true,
+      cancel: false,
+    }],
+    background: {
+      known: true,
+      items: [
+        { kind: 'other', id: 'exec-8e3f170f-dc4f', title: '', state: '', session: null },
+      ],
+    },
   }));
   await expect(bg).toHaveCount(0);
 });

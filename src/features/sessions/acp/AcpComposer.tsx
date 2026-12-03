@@ -224,7 +224,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
    *  spend another removed reading on it. */
   const withdrawnRef = useRef(new Set<string>());
   const [notices, setNotices] = useState<string[]>([]);
-  const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
+  const [previewImageId, setPreviewImageId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
   const [settingError, setSettingError] = useState('');
@@ -254,6 +254,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [composerWidth, setComposerWidth] = useState<number | null>(null);
   const [rateFits, setRateFits] = useState(true);
   const [rowMetrics, setRowMetrics] = useState<{ tools: number; rightCore: number }>({ tools: 0, rightCore: 0 });
+  const [expandedInput, setExpandedInput] = useState(false);
+  const [tallDraft, setTallDraft] = useState(false);
   const sessionId = snapshot.id;
   /** The waiting prompts, as the host (or the remote session kernel) holds them. */
   const queue = queueOf(snapshot);
@@ -277,16 +279,24 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The one phase the status line and the main button both read (R21). */
   const phase = acpRunPhase(snapshot);
 
-  // Auto-grow up to a comfortable bound, then scroll inside.
+  // Auto-grow up to a comfortable bound, then scroll inside; users with long prompts
+  // can expand the editor to ~50vh and collapse it back cleanly.
   useLayoutEffect(() => {
     const node = inputRef.current;
     if (!node) return;
+    if (!draft && expandedInput) setExpandedInput(false);
     node.style.height = 'auto';
-    const height = Math.min(240, Math.max(40, node.scrollHeight + 2));
+    const raw = node.scrollHeight + 2;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const maxH = expandedInput
+      ? Math.min(460, Math.max(280, Math.round(viewportH * 0.48)))
+      : Math.min(260, Math.max(180, Math.round(viewportH * 0.3)));
+    const height = Math.min(maxH, Math.max(40, raw));
     node.style.height = `${height}px`;
-    node.style.overflowY = node.scrollHeight + 2 > height ? 'auto' : 'hidden';
+    node.style.overflowY = raw > height ? 'auto' : 'hidden';
+    setTallDraft(raw > 140 || expandedInput);
     syncBackdrop();
-  }, [draft]);
+  }, [draft, expandedInput]);
 
   /** The marked spans under the draft: a recognized `/command`, `@` files, `[图片 N]`. */
   const commandNames = useMemo(() => commands.map((item) => item.name), [commands]);
@@ -1164,48 +1174,70 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     {live && <AcpQueue queue={queue} onChange={changeQueue} onEdit={(entry) => void editQueued(entry)} onSendNow={sendQueuedNow} onResume={() => changeQueue({ op: 'resume' })} />}
     <div className={styles.composerCard} data-acp-composer-card="">
       {(attachments.length > 0 || reading.length > 0) && <ul className={styles.tray} aria-label={t('sessions.acpAttachments')} aria-busy={reading.length > 0 || undefined}>
-        {attachments.map((item) => <li key={item.id} className={styles.trayItem} data-attachment={item.type} data-image-index={item.type === 'image' ? item.index : undefined}>
-          {item.type === 'image'
-            ? brokenImages[item.id]
-              ? <span className={styles.trayBroken} data-acp-image-broken="" title={t('sessions.acpImageBroken')} aria-label={t('sessions.acpImageBroken')}>
-                  <Icon name="alert" size={14} />
-                  {item.index != null && <span className={styles.trayIndexBadge} aria-hidden="true">#{item.index}</span>}
-                </span>
-              : <button
-                type="button"
-                className={styles.trayPreviewButton}
-                aria-label={t('sessions.acpImageOpen', { name: item.name })}
-                title={t('sessions.acpImageOpen', { name: item.name })}
-                onClick={() => setPreviewImage({ url: `data:${item.mimeType};base64,${item.dataBase64}`, name: item.name })}
-              >
-                <img
-                  className={styles.trayPreview}
-                  src={`data:${item.mimeType};base64,${item.dataBase64}`}
-                  alt={t('sessions.acpAttachmentImage', { name: item.name })}
-                  onError={() => setBrokenImages((current) => ({ ...current, [item.id]: true }))}
-                />
-                {item.index != null && <span className={styles.trayIndexBadge} aria-hidden="true">#{item.index}</span>}
-              </button>
-            : <Icon name="file" size={12} />}
-          {/* An image says its index on the thumbnail; its name and size are in the tooltip. */}
-          {item.type === 'file'
-            ? <span className={styles.trayName} title={displayPath(item.path)}>{item.name}</span>
-            : <span className={styles.srOnly}>{[item.name, formatImageSize(item.size)].filter(Boolean).join(' · ')}</span>}
-          {item.type === 'image' && item.index != null && <button
-            type="button"
-            className={styles.trayInsertRef}
-            data-acp-insert-ref={item.index}
-            aria-label={t('sessions.acpImageRefInsert', { index: item.index })}
-            title={t('sessions.acpImageRefInsert', { index: item.index })}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => insertImageRefs([item.index!])}
-          >
-            <Icon name="quote" size={11} />
-          </button>}
-          <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => removeAttachment(item)}>
-            <Icon name="close" size={10} />
-          </button>
-        </li>)}
+        {attachments.map((item) => {
+          if (item.type === 'image') {
+            const indexLabel = item.index != null
+              ? t('sessions.acpImageNumbered', { index: item.index })
+              : t('sessions.acpImageUnnamed');
+            const strippedName = item.name.replace(/^(?:图片|Image)\s+\d+\s*·\s*/i, '').trim();
+            const shortName = strippedName && strippedName !== indexLabel ? strippedName : '';
+            const sizeText = formatImageSize(item.size);
+            const mimeLabel = item.mimeType.split('/')[1]?.toUpperCase() || '';
+            const metaText = shortName
+              ? [shortName, sizeText].filter(Boolean).join(' · ')
+              : [mimeLabel, sizeText].filter(Boolean).join(' · ');
+            return <li key={item.id} className={styles.trayItem} data-attachment="image" data-image-index={item.index}>
+              {brokenImages[item.id]
+                ? <span className={styles.trayBroken} data-acp-image-broken="" title={t('sessions.acpImageBroken')} aria-label={t('sessions.acpImageBroken')}>
+                    <Icon name="alert" size={14} />
+                  </span>
+                : <button
+                  type="button"
+                  className={styles.trayPreviewButton}
+                  aria-label={t('sessions.acpImageOpen', { name: item.name })}
+                  title={t('sessions.acpImageOpen', { name: item.name })}
+                  onClick={() => setPreviewImageId(item.id)}
+                >
+                  <img
+                    className={styles.trayPreview}
+                    src={`data:${item.mimeType};base64,${item.dataBase64}`}
+                    alt={t('sessions.acpAttachmentImage', { name: item.name })}
+                    onError={() => setBrokenImages((current) => ({ ...current, [item.id]: true }))}
+                  />
+                  <span className={styles.trayPreviewZoom} aria-hidden="true">
+                    <Icon name="maximize" size={11} />
+                  </span>
+                </button>}
+              <div className={styles.trayImageMeta}>
+                <span className={styles.trayIndexPill}>{indexLabel}</span>
+                {metaText && <span className={styles.trayImageSub} title={[item.name, sizeText].filter(Boolean).join(' · ')}>{metaText}</span>}
+              </div>
+              <div className={styles.trayImageActions}>
+                {item.index != null && <button
+                  type="button"
+                  className={styles.trayInsertRef}
+                  data-acp-insert-ref={item.index}
+                  aria-label={t('sessions.acpImageRefInsert', { index: item.index })}
+                  title={t('sessions.acpImageRefInsert', { index: item.index })}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => insertImageRefs([item.index!])}
+                >
+                  <Icon name="quote" size={11} />
+                </button>}
+                <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => removeAttachment(item)}>
+                  <Icon name="close" size={10} />
+                </button>
+              </div>
+            </li>;
+          }
+          return <li key={item.id} className={styles.trayItem} data-attachment={item.type}>
+            <Icon name="file" size={12} />
+            <span className={styles.trayName} title={displayPath(item.path)}>{item.name}</span>
+            <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => removeAttachment(item)}>
+              <Icon name="close" size={10} />
+            </button>
+          </li>;
+        })}
         {reading.map((item) => <li key={item.id} className={styles.trayItem} data-attachment="reading" title={t('sessions.acpImageReading', { name: item.name })}>
           <span className={styles.trayReading} role="status" aria-label={t('sessions.acpImageReading', { name: item.name })} />
           <span className={styles.trayName}>{item.name}</span>
@@ -1231,7 +1263,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <Icon name="info" size={12} />
         <span>{t(filesUnavailableKey(fileTargetReason))} {t('sessions.acpFilesTargetHint')}</span>
       </p>}
-      <div className={styles.inputWrap} data-acp-input-wrap="">
+      <div className={styles.inputWrap} data-acp-input-wrap="" data-expanded={expandedInput || undefined}>
+      {tallDraft && live && <button
+        type="button"
+        className={styles.inputExpandBtn}
+        data-acp-composer-expand=""
+        aria-pressed={expandedInput}
+        aria-label={t(expandedInput ? 'sessions.acpComposerCollapse' : 'sessions.acpComposerExpand')}
+        title={t(expandedInput ? 'sessions.acpComposerCollapse' : 'sessions.acpComposerExpand')}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={() => setExpandedInput((current) => !current)}
+      >
+        <Icon name={expandedInput ? 'minimize' : 'maximize'} size={11} />
+      </button>}
       {tokens.length > 0 && <div ref={backdropRef} className={styles.inputBackdrop} aria-hidden="true" data-acp-draft-marks="">
         {(() => {
           const parts: ReactNode[] = [];
@@ -1257,6 +1301,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         value={draft}
         rows={1}
         disabled={!live}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
         onChange={(event) => {
           setDraft(event.target.value);
           setCaret(event.target.selectionStart ?? event.target.value.length);
@@ -1407,6 +1454,23 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         {settingError && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{settingError}</p>}
       </div>
     </div>
-    {previewImage && createPortal(<AcpImagePreview image={previewImage} name={previewImage.name} onClose={() => setPreviewImage(null)} />, document.body)}
+    {(() => {
+      if (!previewImageId) return null;
+      const gallery = attachments.filter(
+        (entry): entry is Extract<typeof entry, { type: 'image' }> => entry.type === 'image' && !brokenImages[entry.id],
+      );
+      const pos = gallery.findIndex((entry) => entry.id === previewImageId);
+      if (pos < 0) return null;
+      const current = gallery[pos];
+      return createPortal(<AcpImagePreview
+        image={{ url: `data:${current.mimeType};base64,${current.dataBase64}`, name: current.name }}
+        name={current.name}
+        index={gallery.length > 1 ? pos : undefined}
+        total={gallery.length > 1 ? gallery.length : undefined}
+        onPrev={gallery.length > 1 && pos > 0 ? () => setPreviewImageId(gallery[pos - 1].id) : undefined}
+        onNext={gallery.length > 1 && pos < gallery.length - 1 ? () => setPreviewImageId(gallery[pos + 1].id) : undefined}
+        onClose={() => setPreviewImageId(null)}
+      />, document.body);
+    })()}
   </div>;
 });

@@ -725,3 +725,126 @@ export function splitImageSources(text: string): { text: string; sources: string
   const rest = text.replace(IMAGE_SOURCE_LINE, (_, path: string) => { sources.push(path.trim()); return ''; });
   return sources.length ? { text: rest.replace(/\n{3,}/g, '\n\n').trim(), sources } : { text, sources };
 }
+
+export type ParsedCommandOutput = {
+  /** Whether a recognized command metadata header envelope was parsed. */
+  structured: boolean;
+  /** Parsed exit code when reported in the metadata envelope. */
+  exitCode: number | null;
+  /** Elapsed duration in milliseconds when both start and end timestamps were present. */
+  durationMs: number | null;
+  /** The command output body (without the metadata header), or the cleaned raw text. */
+  body: string;
+  /** Number of output lines in `body` (0 when empty). */
+  lineCount: number;
+  /** Cleaned raw text (with outer Markdown code fence stripped). */
+  raw: string;
+};
+
+/**
+ * Parses common structured shell-execution envelopes (`Created At:` / `Completed At:` /
+ * `Command exited with code N.` / `Command output:`) into clean metadata + body so the
+ * command console card can show semantic exit badges and concise output without CLI IDs.
+ */
+export function parseCommandOutput(raw: string): ParsedCommandOutput {
+  const cleaned = stripOuterCodeFence(raw).replace(/\r\n/g, '\n');
+  const lines = cleaned.split('\n');
+  let index = 0;
+  let startedAt: number | null = null;
+  let completedAt: number | null = null;
+  let exitCode: number | null = null;
+  let metaLines = 0;
+  let sawOutputMarker = false;
+
+  // Scan up to 12 leading header lines (skipping blank separators between header fields).
+  while (index < lines.length && index < 12) {
+    const line = lines[index].trim();
+    if (!line) {
+      if (metaLines === 0) {
+        index += 1;
+        continue;
+      }
+      // Blank line after metadata: peek ahead to see if another header / output marker follows.
+      const next = (lines[index + 1] ?? '').trim();
+      if (/^(?:Completed At|Finished At|Command exited|Process exited|Exit (?:code|status)|Command output|Stdout|Stderr|Output)\b/i.test(next)) {
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    const createdMatch = /^(?:Created|Started) At:\s*(.+)$/i.exec(line);
+    if (createdMatch) {
+      const parsed = Date.parse(createdMatch[1].trim());
+      if (Number.isFinite(parsed)) startedAt = parsed;
+      metaLines += 1;
+      index += 1;
+      continue;
+    }
+    const completedMatch = /^(?:Completed|Finished) At:\s*(.+)$/i.exec(line);
+    if (completedMatch) {
+      const parsed = Date.parse(completedMatch[1].trim());
+      if (Number.isFinite(parsed)) completedAt = parsed;
+      metaLines += 1;
+      index += 1;
+      continue;
+    }
+    const exitMatch = /^(?:(?:Command|Process) exited with code|Exit (?:code|status)\s*:)\s*(-?\d+)\.?$/i.exec(line);
+    if (exitMatch) {
+      const parsed = Number.parseInt(exitMatch[1], 10);
+      if (Number.isFinite(parsed)) exitCode = parsed;
+      metaLines += 1;
+      index += 1;
+      continue;
+    }
+    if (/^(?:Command output|Output|Stdout):\s*$/i.test(line)) {
+      metaLines += 1;
+      sawOutputMarker = true;
+      index += 1;
+      break;
+    }
+    break;
+  }
+
+  const structured = metaLines > 0 && (exitCode !== null || sawOutputMarker || (startedAt !== null && completedAt !== null));
+  if (!structured) {
+    const trimmed = cleaned.trim();
+    return {
+      structured: false,
+      exitCode: null,
+      durationMs: null,
+      body: cleaned,
+      lineCount: trimmed ? cleaned.replace(/\n+$/, '').split('\n').length : 0,
+      raw: cleaned,
+    };
+  }
+
+  // Drop at most one blank separator line right after the header envelope.
+  if (index < lines.length && lines[index].trim() === '') index += 1;
+  const body = lines.slice(index).join('\n').replace(/\n+$/, '');
+  const durationMs = startedAt !== null && completedAt !== null && completedAt >= startedAt
+    ? completedAt - startedAt
+    : null;
+  const lineCount = body.trim() ? body.split('\n').length : 0;
+  return {
+    structured: true,
+    exitCode,
+    durationMs,
+    body,
+    lineCount,
+    raw: cleaned,
+  };
+}
+
+/** Compact duration label for command/step headers (`420ms`, `2s`, `1m 12s`). */
+export function formatCommandDuration(ms: number): string {
+  if (!Number.isFinite(ms) || ms < 0) return '';
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const seconds = Math.round(ms / 1000);
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes < 60) return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes ? `${hours}h ${remMinutes}m` : `${hours}h`;
+}

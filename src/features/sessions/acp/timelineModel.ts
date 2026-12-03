@@ -496,7 +496,73 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     if (segment.kind !== 'process') continue;
     segments[index] = { ...segment, tail: true, activity: rounds[round].activity };
   }
-  return segments;
+  return deduplicateRoundAgentSegments(segments);
+}
+
+function isNonTrivialDuplicateText(trimmed: string): boolean {
+  if (!(trimmed.length >= 24 || (trimmed.includes('\n') && trimmed.length >= 12))) return false;
+  const unique = new Set<string>();
+  for (const ch of trimmed) {
+    if (/\s/.test(ch)) continue;
+    unique.add(ch);
+    if (unique.size >= 6) return true;
+  }
+  return false;
+}
+
+/**
+ * Defense-in-depth view filter: if a snapshot (e.g. restored or replayed) carries
+ * duplicate verbatim standalone agent messages within the same assistant round
+ * (no intervening user message, no attachments/sender/recipient), suppress the repeat.
+ */
+function deduplicateRoundAgentSegments(segments: TimelineSegment[]): TimelineSegment[] {
+  let out: TimelineSegment[] | null = null;
+  let lastAgentText = '';
+  let adjacent = false;
+  const seenNonTrivial = new Set<string>();
+  for (let index = 0; index < segments.length; index += 1) {
+    const segment = segments[index];
+    if (segment.kind === 'item') {
+      const item = segment.item;
+      if (item.kind === 'turn') {
+        if (out) out.push(segment);
+        continue;
+      }
+      if (startsRound(item)) {
+        lastAgentText = '';
+        adjacent = false;
+        seenNonTrivial.clear();
+        if (out) out.push(segment);
+        continue;
+      }
+      if (
+        item.kind === 'message'
+        && item.role === 'agent'
+        && item.subagent == null
+        && !item.attachments?.length
+        && !item.sender
+        && !item.recipient
+      ) {
+        const trimmed = item.text.trim();
+        const duplicate = trimmed.length > 0 && (
+          (adjacent && trimmed === lastAgentText)
+          || (isNonTrivialDuplicateText(trimmed) && seenNonTrivial.has(trimmed))
+        );
+        if (duplicate) {
+          out ??= segments.slice(0, index);
+          continue;
+        }
+        lastAgentText = trimmed;
+        adjacent = true;
+        if (isNonTrivialDuplicateText(trimmed)) seenNonTrivial.add(trimmed);
+        if (out) out.push(segment);
+        continue;
+      }
+    }
+    adjacent = false;
+    if (out) out.push(segment);
+  }
+  return out ?? segments;
 }
 
 export type AutoApprovalSummary = {

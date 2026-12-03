@@ -29,6 +29,7 @@ import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
+import { AcpTerminalOutput } from './acp/AcpTerminalOutput';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { pendingApprovalItems, pendingRequest, visibleControls } from './acp/acpView';
 import type { ChangedFileEntry } from './acp/changedFilesModel';
@@ -80,6 +81,14 @@ function acpWheelScroller(target: EventTarget | null, root: HTMLElement, deltaY:
   return null;
 }
 
+const TERMINAL_BG_STATES = new Set([
+  'completed', 'complete', 'done', 'exited', 'stopped', 'cancelled', 'canceled', 'failed', 'error', 'idle', 'released', 'finished', 'closed',
+]);
+
+function isTerminalBgState(state: string): boolean {
+  return TERMINAL_BG_STATES.has(state.trim().toLowerCase());
+}
+
 function backgroundKindIcon(kind: AcpBackground['items'][number]['kind']) {
   switch (kind) {
     case 'terminal': return 'terminal' as const;
@@ -89,46 +98,239 @@ function backgroundKindIcon(kind: AcpBackground['items'][number]['kind']) {
   }
 }
 
-/** Compact expandable status strip for host-reported background work (R6). */
-function AcpBackgroundBar({ background }: { background?: AcpBackground | null }) {
+function backgroundStateLabel(state: string, t: (key: string) => string): string {
+  const lower = state.trim().toLowerCase();
+  if (!lower || lower === 'running' || lower === 'in_progress') return t('sessions.acpBackgroundRunning');
+  if (lower === 'pending') return t('sessions.acpToolPending');
+  if (lower === 'idle' || lower === 'completed' || lower === 'done' || lower === 'exited' || lower === 'released') {
+    return t('sessions.acpBackgroundDone');
+  }
+  return visibleControls(state);
+}
+
+/** Expandable background work manager above the status dock (R6):
+ *  cross-references terminals/timeline to resolve raw exec-* IDs into commands,
+ *  automatically hides finished items, and offers live output preview, locate, stop & dismiss. */
+function AcpBackgroundBar({
+  snapshot,
+  live,
+  onKillTerminal,
+  onCancelWorkItem,
+  onLocateItem,
+}: {
+  snapshot: AcpSessionSnapshot;
+  live: boolean;
+  onKillTerminal: (terminalId: string) => Promise<void>;
+  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
+  onLocateItem?: (itemId: string) => void;
+}) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
-  const items = background?.known ? background.items : [];
-  if (!items.length) return null;
-  const first = items[0];
-  const preview = visibleControls(first.title || first.id);
+  const [expandedOutputId, setExpandedOutputId] = useState<string | null>(null);
+  const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [stoppingId, setStoppingId] = useState<string>('');
+  const [stopError, setStopError] = useState('');
+
+  useEffect(() => {
+    setDismissedIds(new Set());
+    setExpandedOutputId(null);
+    setStopError('');
+  }, [snapshot.id]);
+
+  const background = snapshot.background;
+  const rawItems = live && background?.known ? background.items : [];
+
+  const resolvedItems = rawItems.flatMap((item) => {
+    if (dismissedIds.has(item.id) || isTerminalBgState(item.state)) return [];
+    const terminal = (snapshot.terminals ?? []).find((entry) => entry.terminalId === item.id) ?? null;
+    if (terminal && (terminal.exitStatus || terminal.released)) return [];
+
+    let tool: Extract<AcpSessionSnapshot['timeline'][number], { kind: 'tool' }> | null = null;
+    let subagent: Extract<AcpSessionSnapshot['timeline'][number], { kind: 'subagent' }> | null = null;
+    for (const entry of snapshot.timeline) {
+      if (entry.kind === 'tool' && (
+        entry.callId === item.id
+        || entry.content.some((block) => block.type === 'terminal' && block.terminalId === item.id)
+      )) {
+        tool = entry;
+      } else if (entry.kind === 'subagent' && (entry.sessionId === item.id || (item.session && entry.sessionId === item.session))) {
+        subagent = entry;
+      }
+    }
+    if (tool && (tool.status === 'completed' || tool.status === 'failed' || tool.status === 'cancelled')) return [];
+    if (subagent && (subagent.state === 'idle' || subagent.state === 'cancelled' || subagent.state === 'failed')) return [];
+
+    const inferredKind: AcpBackground['items'][number]['kind'] = item.kind !== 'other'
+      ? item.kind
+      : terminal || item.id.startsWith('exec-') || item.id.startsWith('term-')
+        ? 'terminal'
+        : subagent
+          ? 'session'
+          : tool
+            ? (tool.toolKind === 'execute' ? 'terminal' : 'tool')
+            : 'other';
+
+    const title = item.title
+      || terminal?.command
+      || tool?.title
+      || subagent?.title
+      || item.id;
+    const rawState = item.state || (terminal ? 'running' : tool?.status || subagent?.state || '');
+    const timelineItemId = tool?.id ?? subagent?.id ?? null;
+
+    let stopAction: (() => Promise<void>) | null = null;
+    if (terminal && !terminal.agentOwned) {
+      stopAction = () => onKillTerminal(terminal.terminalId);
+    } else if (terminal && terminal.agentOwned && terminal.cancel && onCancelWorkItem) {
+      stopAction = () => onCancelWorkItem('terminal', terminal.terminalId, null);
+    } else if (tool && (tool.capabilities ?? []).includes('cancel') && onCancelWorkItem) {
+      stopAction = () => onCancelWorkItem('tool', tool.callId, tool.subagent);
+    } else if (subagent && (subagent.capabilities ?? []).includes('cancel') && onCancelWorkItem) {
+      stopAction = () => onCancelWorkItem('session', subagent.sessionId, null);
+    }
+
+    return [{
+      item,
+      kind: inferredKind,
+      title,
+      rawState,
+      terminal,
+      timelineItemId,
+      stopAction,
+    }];
+  });
+
+  if (!resolvedItems.length) return null;
+  const first = resolvedItems[0];
+  const preview = visibleControls(first.title);
+  const dismissOne = (id: string) => {
+    setDismissedIds((current) => new Set(current).add(id));
+    if (expandedOutputId === id) setExpandedOutputId(null);
+  };
+  const dismissAll = () => {
+    setDismissedIds((current) => {
+      const next = new Set(current);
+      for (const entry of resolvedItems) next.add(entry.item.id);
+      return next;
+    });
+    setExpandedOutputId(null);
+  };
+
   return <div
     className={styles.acpBackground}
     data-acp-background=""
     data-open={open || undefined}
     role="region"
-    aria-label={t('sessions.acpBackgroundTasks', { count: items.length })}
+    aria-label={t('sessions.acpBackgroundTasks', { count: resolvedItems.length })}
   >
-    <button
-      type="button"
-      className={styles.acpBackgroundToggle}
-      data-acp-background-toggle=""
-      aria-expanded={open}
-      aria-label={t(open ? 'sessions.acpBackgroundCollapse' : 'sessions.acpBackgroundExpand')}
-      onClick={() => setOpen((current) => !current)}
-    >
-      <Icon name="chevronRight" size={11} className={styles.acpBackgroundChevron} />
-      <span className={styles.acpBackgroundDot} aria-hidden="true" />
-      <span className={styles.acpBackgroundTitle}>{t('sessions.acpBackgroundTasks', { count: items.length })}</span>
-      {!open && preview && <span className={styles.acpBackgroundPreview} title={preview}>{preview}</span>}
-    </button>
-    {open && <ul className={styles.acpBackgroundList} data-acp-background-list="">
-      {items.map((item) => <li
-        key={`${item.kind}:${item.id}`}
-        className={styles.acpBackgroundItem}
-        data-background-kind={item.kind}
-        data-background-id={item.id}
+    <div className={styles.acpBackgroundHead}>
+      <button
+        type="button"
+        className={styles.acpBackgroundToggle}
+        data-acp-background-toggle=""
+        aria-expanded={open}
+        aria-label={t(open ? 'sessions.acpBackgroundCollapse' : 'sessions.acpBackgroundExpand')}
+        onClick={() => setOpen((current) => !current)}
       >
-        <Icon name={backgroundKindIcon(item.kind)} size={11} className={styles.acpBackgroundGlyph} />
-        <span className={styles.acpBackgroundName} title={item.title || item.id}>{visibleControls(item.title || item.id)}</span>
-        {item.state && <span className={styles.acpBackgroundState}>{visibleControls(item.state)}</span>}
-      </li>)}
+        <Icon name="chevronRight" size={11} className={styles.acpBackgroundChevron} />
+        <span className={styles.acpBackgroundDot} aria-hidden="true" />
+        <span className={styles.acpBackgroundTitle}>{t('sessions.acpBackgroundTasks', { count: resolvedItems.length })}</span>
+        {!open && preview && <span className={styles.acpBackgroundPreview} data-mono={first.kind === 'terminal' || undefined} title={preview}>{preview}</span>}
+      </button>
+      {open && resolvedItems.length > 1 && <button
+        type="button"
+        className={styles.acpBackgroundClear}
+        data-acp-background-clear=""
+        onClick={dismissAll}
+      >
+        {t('sessions.acpBackgroundDismissAll')}
+      </button>}
+    </div>
+    {open && <ul className={styles.acpBackgroundList} data-acp-background-list="">
+      {resolvedItems.map(({ item, kind, title, rawState, terminal, timelineItemId, stopAction }) => {
+        const showOutput = !!terminal && expandedOutputId === item.id;
+        const displayTitle = visibleControls(title);
+        const stateText = rawState ? backgroundStateLabel(rawState, t) : '';
+        return <li
+          key={`${kind}:${item.id}`}
+          className={styles.acpBackgroundItem}
+          data-background-kind={kind}
+          data-background-id={item.id}
+        >
+          <div className={styles.acpBackgroundRow}>
+            <Icon name={backgroundKindIcon(kind)} size={12} className={styles.acpBackgroundGlyph} />
+            <span className={styles.acpBackgroundName} data-mono={kind === 'terminal' || title === item.id || undefined} title={displayTitle}>
+              {displayTitle}
+            </span>
+            {stateText && <span className={styles.acpBackgroundState} data-running={!rawState || rawState === 'running' || rawState === 'in_progress' || undefined}>
+              {stateText}
+            </span>}
+            <div className={styles.acpBackgroundActions}>
+              {terminal && <button
+                type="button"
+                className={styles.acpBackgroundAction}
+                data-acp-background-output={item.id}
+                aria-expanded={showOutput}
+                title={t(showOutput ? 'sessions.acpBackgroundHideOutput' : 'sessions.acpBackgroundOutput')}
+                onClick={() => setExpandedOutputId((current) => (current === item.id ? null : item.id))}
+              >
+                <Icon name="terminal" size={11} />
+                <span>{t(showOutput ? 'sessions.acpBackgroundHideOutput' : 'sessions.acpBackgroundOutput')}</span>
+              </button>}
+              {timelineItemId && onLocateItem && <button
+                type="button"
+                className={styles.acpBackgroundIconBtn}
+                data-acp-background-locate={item.id}
+                aria-label={t('sessions.acpBackgroundLocate')}
+                title={t('sessions.acpBackgroundLocate')}
+                onClick={() => onLocateItem(timelineItemId)}
+              >
+                <Icon name="arrowUpRight" size={11} />
+              </button>}
+              <AcpCopyButton text={title} label={t('sessions.acpBackgroundCopy')} />
+              {stopAction && <button
+                type="button"
+                className={styles.acpBackgroundStop}
+                data-acp-background-stop={item.id}
+                disabled={stoppingId === item.id}
+                onClick={() => {
+                  setStoppingId(item.id);
+                  setStopError('');
+                  void stopAction()
+                    .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
+                    .finally(() => setStoppingId(''));
+                }}
+              >
+                <Icon name="square" size={10} />
+                <span>{t('sessions.acpTerminalKill')}</span>
+              </button>}
+              <button
+                type="button"
+                className={styles.acpBackgroundIconBtn}
+                data-acp-background-dismiss={item.id}
+                aria-label={t('sessions.acpBackgroundDismiss')}
+                title={t('sessions.acpBackgroundDismiss')}
+                onClick={() => dismissOne(item.id)}
+              >
+                <Icon name="close" size={11} />
+              </button>
+            </div>
+          </div>
+          {showOutput && terminal && <div className={styles.acpBackgroundConsole}>
+            <AcpTerminalOutput
+              terminalId={terminal.terminalId}
+              terminal={terminal}
+              live={live}
+              active
+              onKill={onKillTerminal}
+              onCancel={onCancelWorkItem ? (terminalId) => onCancelWorkItem('terminal', terminalId, null) : undefined}
+              shownCommand={title}
+            />
+          </div>}
+        </li>;
+      })}
     </ul>}
+    {stopError && <p className={styles.acpBackgroundError} role="alert">{stopError}</p>}
   </div>;
 }
 
@@ -592,7 +794,13 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
           </div>}
         </div>}
-        <AcpBackgroundBar background={snapshot.background} />
+        <AcpBackgroundBar
+          snapshot={snapshot}
+          live={live}
+          onKillTerminal={onKillTerminal}
+          onCancelWorkItem={onCancelWorkItem}
+          onLocateItem={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
+        />
         {/* What the turn is doing and what waits for the person share one row above the
             input, so the bottom of the pane never stacks two status bars. */}
         <div className={acpStyles.statusDock} data-acp-dock="">

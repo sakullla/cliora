@@ -141,8 +141,10 @@ export function oklchHex(color: Oklch): string {
 
 const HUE_ANGLES = [25, 152, 82, 260, 316, 200] as const;
 const BRIGHT_HUE_TURN = 6;
-// Warm neutrals, matching the app's paper and charcoal greys.
-const NEUTRAL_HUE = 80;
+// Warm charcoal neutrals for dark mode; crisp cool-neutral charcoal for light mode so the
+// white terminal canvas stays free of yellow/khaki cast against pure white chrome cards.
+const DARK_NEUTRAL_HUE = 80;
+const LIGHT_NEUTRAL_HUE = 250;
 
 type PaletteSpec = {
   /** Canvas and cursor are the app's own `--term-bg` and `--accent`, so the chrome matches. */
@@ -188,12 +190,12 @@ function generateTheme(spec: PaletteSpec): ITheme {
 
 const DARK_THEME = generateTheme({
   canvas: '#121211',
-  ink: [0.93, 0.006, NEUTRAL_HUE],
+  ink: [0.93, 0.006, DARK_NEUTRAL_HUE],
   // Raised surface, so `black` fills (status bars, badges) stay visible on the canvas.
-  black: [0.24, 0.01, NEUTRAL_HUE],
-  white: [0.83, 0.01, NEUTRAL_HUE],
-  brightWhite: [0.96, 0.005, NEUTRAL_HUE],
-  hint: [0.68, 0.016, NEUTRAL_HUE],
+  black: [0.24, 0.01, DARK_NEUTRAL_HUE],
+  white: [0.83, 0.01, DARK_NEUTRAL_HUE],
+  brightWhite: [0.96, 0.005, DARK_NEUTRAL_HUE],
+  hint: [0.68, 0.016, DARK_NEUTRAL_HUE],
   normal: { l: 0.8, c: 0.125 },
   bright: { l: 0.89, c: 0.085 },
   cursor: '#5fb88a',
@@ -201,20 +203,22 @@ const DARK_THEME = generateTheme({
 });
 
 /**
- * Light palette on a warm paper canvas. `white` and `brightWhite` stay greys (GitHub Light convention) so
- * `white` text stays readable and `47`/`107` fills still look like fills; black is the ink.
+ * Light palette on a crisp neutral white canvas (matching VS Code Light Modern, GitHub Light,
+ * Cursor and Cliora's own `--surface: #ffffff`). Neutral charcoal inks keep muted logs and
+ * 256-colour TUI bars clean instead of khaki/sepia; `white` and `brightWhite` stay readable
+ * greys (GitHub Light convention) while `black` is the primary ink.
  */
 const LIGHT_THEME = generateTheme({
-  canvas: '#fcfbf8',
-  ink: [0.22, 0.008, NEUTRAL_HUE],
-  black: [0.22, 0.008, NEUTRAL_HUE],
-  white: [0.54, 0.012, NEUTRAL_HUE],
-  brightWhite: [0.66, 0.01, NEUTRAL_HUE],
-  hint: [0.49, 0.014, NEUTRAL_HUE],
-  normal: { l: 0.49, c: 0.15 },
-  bright: { l: 0.535, c: 0.17 },
+  canvas: '#ffffff',
+  ink: [0.22, 0.004, LIGHT_NEUTRAL_HUE],
+  black: [0.22, 0.004, LIGHT_NEUTRAL_HUE],
+  white: [0.54, 0.005, LIGHT_NEUTRAL_HUE],
+  brightWhite: [0.66, 0.004, LIGHT_NEUTRAL_HUE],
+  hint: [0.49, 0.006, LIGHT_NEUTRAL_HUE],
+  normal: { l: 0.49, c: 0.155 },
+  bright: { l: 0.535, c: 0.175 },
   cursor: '#2e6a4f',
-  selection: ['30', '16'],
+  selection: ['2e', '16'],
 });
 
 export function terminalTheme(mode: TerminalTheme): ITheme {

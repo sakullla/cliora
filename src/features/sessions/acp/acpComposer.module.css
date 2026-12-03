@@ -52,6 +52,24 @@
    input, so typing, caret and selection are the textarea's own. */
 .inputWrap { position: relative; min-width: 0; }
 .inputWrap > .input { position: relative; z-index: 1; }
+.inputWrap:has(.inputExpandBtn) > .input,
+.inputWrap:has(.inputExpandBtn) > .inputBackdrop { padding-right: calc(var(--space-3_5) + var(--space-6) + var(--space-0_5)); }
+.inputExpandBtn {
+  appearance: none; box-shadow: none;
+  position: absolute; top: var(--space-2); right: var(--space-2); z-index: 2;
+  display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0;
+  border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--term-raise) 88%, transparent); color: var(--term-text-3);
+  cursor: pointer; opacity: .72;
+  transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.inputExpandBtn:hover:not(:disabled),
+.inputExpandBtn:focus-visible,
+.inputExpandBtn[aria-pressed='true'] {
+  opacity: 1; border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); box-shadow: none;
+}
+.inputExpandBtn[aria-pressed='true'] { color: var(--term-accent); border-color: color-mix(in srgb, var(--term-accent) 40%, var(--term-line)); }
+.inputExpandBtn:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 .inputBackdrop {
   position: absolute; top: 0; left: 0; z-index: 0; overflow: hidden; pointer-events: none;
   padding: var(--space-2_5) var(--space-3_5) var(--space-1);
@@ -65,7 +83,10 @@
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--term-accent) 28%, transparent);
 }
 .draftMark[data-kind='command'] { background: color-mix(in srgb, var(--term-accent) 20%, transparent); }
-.draftMark[data-kind='image'] { background: color-mix(in srgb, var(--term-accent-2, var(--term-accent)) 16%, transparent); }
+.draftMark[data-kind='image'] {
+  background: color-mix(in srgb, var(--term-accent-2, var(--term-accent)) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--term-accent-2, var(--term-accent)) 32%, transparent);
+}
 .input::placeholder { color: var(--term-text-3); }
 .input:disabled { color: var(--term-text-3); opacity: 1; }
 
@@ -207,13 +228,24 @@
 .usageText { min-width: 0; }
 .usageTip {
   position: absolute; right: 0; bottom: calc(100% + var(--space-1_5)); z-index: 4;
-  width: max-content; max-width: min(320px, 70vw); padding: var(--space-1_5) var(--space-2_5);
+  width: max-content; max-width: min(320px, 70vw); padding: var(--space-2) var(--space-2_5);
   border: 1px solid var(--term-float-line); border-radius: var(--radius);
-  background: var(--term-float); color: var(--term-fg); box-shadow: 0 12px 28px -12px var(--term-shadow);
+  background: var(--term-float); color: var(--term-fg); box-shadow: 0 14px 32px -12px var(--term-shadow);
   font-size: var(--fs-micro); line-height: 1.45; white-space: normal; overflow-wrap: anywhere;
-  visibility: hidden; opacity: 0; pointer-events: none; transition: opacity var(--fast) var(--ease);
+  visibility: hidden; opacity: 0; transform: translateY(3px); pointer-events: none;
+  transition: opacity var(--fast) var(--ease), transform var(--fast) var(--ease);
 }
-.usage:hover .usageTip, .usage:focus-visible .usageTip, .telemetry[data-open='true'] .usageTip { visibility: visible; opacity: 1; }
+.usage:hover .usageTip, .usage:focus-visible .usageTip, .telemetry[data-open='true'] .usageTip { visibility: visible; opacity: 1; transform: translateY(0); }
+.telemetryBar {
+  position: relative; display: block; width: 100%; min-width: 140px; height: 4px; margin-top: var(--space-0_5);
+  overflow: hidden; border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-line) 92%, transparent);
+}
+.telemetryBarFill {
+  display: block; height: 100%; border-radius: var(--radius-pill);
+  background: var(--term-accent-2); transition: width var(--medium) var(--ease);
+}
+.telemetryBarFill[data-level='high'] { background: var(--term-warning); }
 .telemetry[data-open='true'] .usageTip { pointer-events: auto; }
 .telemetry { cursor: pointer; }
 .telemetry[data-acp-telemetry='streaming'] { background: color-mix(in srgb, var(--term-accent) 9%, transparent); color: var(--term-fg); }
@@ -289,7 +321,8 @@
 /* Two lines per command keep a long list scannable; the whole description is in the hover text. */
 .menuDetail { display: -webkit-box; flex: 1 1 12em; min-width: 0; overflow: hidden; color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .menuHint { color: var(--term-text-3); font-size: var(--fs-micro); font-style: normal; overflow-wrap: anywhere; }
-.menuGlyph { flex: none; margin-top: var(--space-0_5); color: var(--term-text-3); }
+.menuGlyph { flex: none; color: var(--term-text-3); }
+.menuOption[data-mention-kind] { align-items: center; }
 .menuOption[data-mention-kind='directory'] .menuLabel { color: var(--term-text-2); font-weight: var(--fw-medium); }
 .menuOption[aria-selected='true'] .menuGlyph { color: var(--term-accent); }
 .menuStatus { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3_5); color: var(--term-danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
@@ -308,7 +341,7 @@
 
 /* `@` references the draft holds but no tray attachment covers: removable chips, so a
    reference is deleted where it is written (R20). */
-.references { display: flex; flex-wrap: wrap; gap: var(--space-1_5); margin: 0; padding: var(--space-2_5) var(--space-3_5) var(--space-2); border-bottom: 1px solid var(--term-line); list-style: none; min-width: 0; }
+.references { display: flex; flex-wrap: wrap; gap: var(--space-1_5); margin: 0; padding: var(--space-2) var(--space-3) var(--space-1_5); border-bottom: 1px solid color-mix(in srgb, var(--term-line) 68%, transparent); list-style: none; min-width: 0; }
 .referenceItem {
   display: inline-flex; align-items: center; gap: var(--space-1_25); max-width: 100%; min-width: 0;
   padding: var(--space-0_5) var(--space-0_75) var(--space-0_5) var(--space-2);
@@ -320,7 +353,7 @@
 .referencePath { min-width: 0; max-width: 32ch; overflow: hidden; font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
 
 /* Attachment tray and its notices. */
-.tray { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3_5) var(--space-2); border-bottom: 1px solid var(--term-line); list-style: none; min-width: 0; }
+.tray { display: flex; flex-wrap: wrap; gap: var(--space-2); margin: 0; padding: var(--space-2) var(--space-3) var(--space-1_5); border-bottom: 1px solid color-mix(in srgb, var(--term-line) 68%, transparent); list-style: none; min-width: 0; }
 .trayItem {
   display: inline-flex; align-items: center; gap: var(--space-1_5); max-width: 100%; min-width: 0;
   padding: var(--space-1) var(--space-1_25) var(--space-1) var(--space-1_5);
@@ -330,63 +363,73 @@
 .trayItem > svg { flex: none; color: var(--term-accent); }
 .trayPreviewButton {
   position: relative;
-  display: block; flex: none; min-height: 0; padding: 0; border: 1px solid transparent; border-radius: var(--radius-sm);
-  background: transparent; cursor: zoom-in; line-height: 0; overflow: hidden;
+  display: block; flex: none; min-height: 0; padding: 0; border: 1px solid color-mix(in srgb, var(--term-frame) 72%, var(--term-line)); border-radius: var(--radius-sm);
+  background: var(--term-bg); cursor: zoom-in; line-height: 0; overflow: hidden;
   transition: border-color var(--fast) var(--ease);
 }
-.trayPreviewButton:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-accent) 55%, var(--term-frame)); box-shadow: none; }
+.trayPreviewButton:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-accent) 60%, var(--term-frame)); box-shadow: none; }
 .trayPreviewButton:active:not(:disabled) { transform: none; box-shadow: none; }
-.trayPreview { display: block; flex: none; width: 38px; height: 38px; object-fit: cover; border-radius: var(--radius-xs); background: var(--term-hover); }
-.trayIndexBadge {
-  position: absolute; top: 2px; left: 2px;
-  padding: 0 var(--space-0_75); border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--term-bg) 88%, transparent); color: var(--term-fg);
-  font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.35;
-  pointer-events: none;
+.trayPreview { display: block; flex: none; width: 64px; height: 44px; object-fit: cover; background: var(--term-hover); transition: transform var(--fast) var(--ease); }
+.trayPreviewButton:hover:not(:disabled) .trayPreview { transform: scale(1.03); }
+.trayPreviewZoom {
+  position: absolute; inset: 0;
+  display: inline-grid; place-items: center;
+  background: color-mix(in srgb, var(--term-bg) 42%, transparent); color: var(--term-fg);
+  opacity: 0; pointer-events: none; transition: opacity var(--fast) var(--ease);
 }
+.trayPreviewButton:hover:not(:disabled) .trayPreviewZoom,
+.trayPreviewButton:focus-visible .trayPreviewZoom { opacity: 1; }
 .trayBroken {
-  position: relative; display: inline-grid; place-items: center; flex: none; width: 38px; height: 38px;
-  border: 1px dashed color-mix(in srgb, var(--term-danger) 50%, var(--term-line)); border-radius: var(--radius-xs);
+  position: relative; display: inline-grid; place-items: center; flex: none; width: 64px; height: 44px;
+  border: 1px dashed color-mix(in srgb, var(--term-danger) 50%, var(--term-line)); border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--term-danger) 8%, var(--term-well)); color: var(--term-danger);
+}
+.trayImageMeta {
+  display: flex; flex: 1 1 auto; flex-direction: column; align-items: flex-start; gap: var(--space-0_5); min-width: 0; max-width: 148px;
+}
+.trayIndexPill {
+  display: inline-flex; align-items: center; padding: 0 var(--space-1_5); border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--term-accent-2, var(--term-accent)) 13%, transparent);
+  color: var(--term-accent-2, var(--term-accent));
+  font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.45; white-space: nowrap;
+}
+.trayImageSub {
+  max-width: 100%; overflow: hidden; color: var(--term-text-3);
+  font-family: var(--font-mono); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap;
+}
+.trayImageActions {
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); margin-left: var(--space-0_5);
 }
 .trayInsertRef {
   appearance: none; box-shadow: none;
-  display: inline-flex; flex: none; align-items: center; gap: var(--space-0_75);
-  height: 22px; min-height: 0; padding: 0 var(--space-1_5);
-  border: 1px solid var(--term-line); border-radius: var(--radius-sm);
-  background: transparent; color: var(--term-text-2);
-  font: inherit; font-size: var(--fs-micro); line-height: 1; white-space: nowrap; cursor: pointer;
+  display: inline-grid; flex: none; place-items: center;
+  width: 22px; height: 22px; min-height: 0; padding: 0;
+  border: 1px solid transparent; border-radius: var(--radius-xs);
+  background: transparent; color: var(--term-text-3);
+  cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .trayInsertRef:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--term-accent) 45%, var(--term-line));
+  border-color: color-mix(in srgb, var(--term-accent) 36%, var(--term-line));
   background: color-mix(in srgb, var(--term-accent) 10%, transparent);
   color: var(--term-accent); box-shadow: none;
 }
-/* An image is a thumbnail tile: its index sits on the picture, removing and quoting
-   it are small corner controls, so a row of screenshots takes one line. */
+/* Compact horizontal media card: clean 16:10 thumbnail, index pill + size meta, and
+   inline quote/remove actions with zero protruding controls. */
 .trayItem[data-attachment='image'] {
-  position: relative; gap: 0; padding: 0; border-color: transparent; background: transparent;
+  gap: var(--space-2); padding: var(--space-1) var(--space-1_5) var(--space-1) var(--space-1);
+  border-color: color-mix(in srgb, var(--term-frame) 70%, var(--term-line));
+  border-radius: var(--radius-lg);
+  background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 62%, var(--term-bg)));
 }
-.trayItem[data-attachment='image'] .trayPreview,
-.trayItem[data-attachment='image'] .trayBroken { width: 48px; height: 48px; border-radius: var(--radius-sm); }
-.trayItem[data-attachment='image'] .trayPreviewButton { border-color: var(--term-line); }
-.trayItem[data-attachment='image'] .trayIndexBadge { top: auto; bottom: 3px; left: 3px; }
-.trayItem[data-attachment='image'] .trayRemove,
-.trayItem[data-attachment='image'] .trayInsertRef {
-  position: absolute; display: inline-grid; place-items: center;
-  width: 20px; height: 20px; padding: 0; gap: 0;
-  border: 1px solid var(--term-line); border-radius: var(--radius-pill);
-  background: var(--term-raise); color: var(--term-text-2);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--term-shadow) 40%, transparent);
+.trayItem[data-attachment='image'] .trayRemove {
+  width: 22px; height: 22px; border-radius: var(--radius-xs);
 }
-.trayItem[data-attachment='image'] .trayRemove { top: -7px; right: -7px; }
-.trayItem[data-attachment='image'] .trayInsertRef { bottom: -7px; right: -7px; opacity: 0; transition: opacity var(--fast) var(--ease); }
-.trayItem[data-attachment='image']:hover .trayInsertRef,
-.trayItem[data-attachment='image']:focus-within .trayInsertRef { opacity: 1; }
-.trayItem[data-attachment='image'] .trayRemove:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-danger) 45%, var(--term-line)); background: var(--term-raise); color: var(--term-danger); }
-@media (hover: none) { .trayItem[data-attachment='image'] .trayInsertRef { opacity: 1; } }
-.tray:has(.trayItem[data-attachment='image']) { gap: var(--space-3); padding-top: var(--space-3); }
+.trayItem[data-attachment='image'] .trayRemove:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--term-danger) 12%, transparent);
+  color: var(--term-danger);
+}
+.tray:has(.trayItem[data-attachment='image']) { gap: var(--space-2); padding: var(--space-2_5) var(--space-3) var(--space-2); }
 /* A file is a compact chip: icon, name, remove. */
 .trayItem[data-attachment='file'] { padding: var(--space-0_5) var(--space-0_75) var(--space-0_5) var(--space-2); border-radius: var(--radius-pill); }
 
@@ -409,8 +452,12 @@
    `position: static` lets `.settingsMenu` anchor inside `.actions` without overflowing the card. */
 .settings { position: static; display: flex; flex: 0 1 auto; flex-wrap: nowrap; align-items: center; gap: var(--space-1_5); min-width: 0; margin-left: var(--space-1); }
 .settings[data-acp-settings='menu'] { position: static; }
-/* The session's selectors sit apart from the insert tools by a quiet rule. */
-.tools > .settings:not(:empty) { margin-left: var(--space-1); padding-left: var(--space-2_5); border-left: 1px solid var(--term-line); }
+/* The session's selectors sit apart from the insert tools by a centered 16px hairline. */
+.tools > .settings:not(:empty) { position: relative; margin-left: var(--space-1); padding-left: var(--space-2_5); }
+.tools > .settings:not(:empty)::before {
+  content: ''; position: absolute; left: 0; top: 50%; width: 1px; height: 16px;
+  transform: translateY(-50%); background: var(--term-line);
+}
 .settingsInline { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .settingsMoreButton {
   appearance: none; box-shadow: none;
@@ -483,13 +530,44 @@
   position: fixed; z-index: 35; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
   border: 1px solid var(--term-float-line); border-radius: var(--radius-xl);
   background: var(--term-float); color: var(--term-fg);
-  box-shadow: 0 20px 44px -16px var(--term-shadow), 0 4px 10px -4px color-mix(in srgb, var(--term-shadow) 38%, transparent);
+  box-shadow: 0 22px 48px -16px var(--term-shadow), 0 6px 14px -6px color-mix(in srgb, var(--term-shadow) 42%, transparent);
 }
-.pickerHead { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; padding: var(--space-2_5) var(--space-2_5) var(--space-1_5) var(--space-3_5); background: transparent; }
+.pickerHead { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; padding: var(--space-2) var(--space-2_5) var(--space-1_5) var(--space-3); background: transparent; }
+.pickerBack {
+  appearance: none; box-shadow: none;
+  display: inline-grid; flex: none; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0;
+  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--term-text-2); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.pickerBack:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .pickerTitle { flex: 1 1 auto; min-width: 0; color: var(--term-fg); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .01em; overflow-wrap: anywhere; }
+.pickerCount {
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
+  background: var(--term-well); color: var(--term-text-3);
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 .pickerClose { display: inline-grid; flex: none; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--term-text-3); cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .pickerClose:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
-.pickerFilterWrap { padding: 0 var(--space-3) var(--space-2_5); border-bottom: 1px solid var(--term-line); }
+.pickerFilterWrap { display: flex; flex-direction: column; gap: var(--space-1_5); padding: 0 var(--space-3) var(--space-2); border-bottom: 1px solid var(--term-line); }
+.pickerGroupChips {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-1); overflow-x: auto; padding-bottom: var(--space-0_5);
+  scrollbar-width: none;
+}
+.pickerGroupChips::-webkit-scrollbar { display: none; }
+.pickerGroupChip {
+  appearance: none; box-shadow: none;
+  display: inline-flex; flex: none; align-items: center; height: 22px; min-height: 0; padding: 0 var(--space-2);
+  border: 1px solid var(--term-line); border-radius: var(--radius-pill);
+  background: var(--term-well); color: var(--term-text-2);
+  font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.pickerGroupChip:hover:not(:disabled) { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
+.pickerGroupChip[data-selected] {
+  border-color: color-mix(in srgb, var(--term-accent) 45%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 13%, transparent);
+  color: var(--term-accent); font-weight: var(--fw-semibold);
+}
 .pickerFilterBox {
   display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 30px; padding: 0 var(--space-1_5) 0 var(--space-2_5);
   border: 1px solid var(--term-line); border-radius: var(--radius); background: var(--term-well);
@@ -517,9 +595,15 @@
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .pickerFilterClear:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
-.pickerList { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-1_5); outline: none; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
-.pickerGroup { margin: var(--space-2) 0 var(--space-1); padding: var(--space-0_5) var(--space-2_5) 0; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .04em; text-transform: uppercase; }
-.pickerGroup:first-child { margin-top: var(--space-0_5); }
+.pickerList { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-1_5) var(--space-1_5) var(--space-2); outline: none; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+.pickerGroup {
+  position: sticky; top: 0; z-index: 1;
+  margin: var(--space-1_5) 0 var(--space-0_5); padding: var(--space-1) var(--space-2_5);
+  background: color-mix(in srgb, var(--term-float) 94%, transparent);
+  backdrop-filter: blur(4px);
+  color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .04em; text-transform: uppercase;
+}
+.pickerGroup:first-child { margin-top: 0; }
 .pickerOption {
   position: relative; display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0;
   padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); cursor: pointer;
@@ -561,8 +645,14 @@
 }
 .settingsMenuHead {
   display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-2);
-  padding: var(--space-2_5) var(--space-2_5) var(--space-2) var(--space-3_5);
+  padding: var(--space-2) var(--space-2_5) var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--term-line);
+  background: color-mix(in srgb, var(--term-well) 52%, var(--term-float));
+}
+.settingsMenuFilterWrap {
+  flex: none; padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--term-line);
+  background: var(--term-float);
 }
 .settingsMenuTitle {
   display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0;
@@ -571,30 +661,43 @@
 .settingsMenuTitle > svg { flex: none; color: var(--term-accent); }
 .settingsMenuTitle > strong { color: var(--term-fg); font-weight: var(--fw-semibold); letter-spacing: .01em; }
 .settingsMenuBadge {
-  flex: none; padding: 1px var(--space-1_5); border-radius: var(--radius-pill);
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-accent) 14%, transparent);
-  color: var(--term-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.35;
+  color: var(--term-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.45;
+}
+.settingsMenuCount {
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
+  background: var(--term-well); color: var(--term-text-3);
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; line-height: 1.45;
 }
 .settingsMenuBody {
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
 .settingsMenuBody > * {
-  padding: var(--space-2_5) var(--space-3_5);
+  padding: var(--space-2) var(--space-3);
 }
 .settingsMenuBody > * + * {
-  border-top: 1px solid var(--term-line);
+  border-top: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent);
 }
 .settingRowCopy {
   display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-0_5); min-width: 0;
+}
+.settingRowTitleWrap {
+  display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0;
+}
+.settingCountChip {
+  flex: none; padding: 0 var(--space-1_25); border-radius: var(--radius-pill);
+  background: var(--term-well); color: var(--term-text-3);
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; line-height: 1.4;
 }
 .settingRowTitle {
   color: var(--term-fg); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 1.3; overflow-wrap: anywhere;
 }
 .settingRowDesc {
   display: -webkit-box; overflow: hidden;
-  color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.4; overflow-wrap: anywhere;
-  -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2;
+  color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.35; overflow-wrap: anywhere;
+  -webkit-box-orient: vertical; -webkit-line-clamp: 1; line-clamp: 1;
 }
 .customSwitchRow {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-width: 0;
@@ -638,9 +741,12 @@
 .customChoiceList {
   display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0;
 }
+.customChoiceList[data-columns='2'] {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1_5);
+}
 .customChoiceCard {
-  display: flex; align-items: flex-start; justify-content: flex-start; gap: var(--space-2);
-  width: 100%; min-width: 0; min-height: 34px; padding: var(--space-2) var(--space-2_5);
+  display: flex; align-items: flex-start; justify-content: flex-start; gap: var(--space-1_5);
+  width: 100%; min-width: 0; min-height: 32px; padding: var(--space-1_5) var(--space-2);
   border: 1px solid var(--term-line); border-radius: var(--radius);
   background: color-mix(in srgb, var(--term-well) 48%, var(--term-bg));
   color: var(--term-text-2); font: inherit; text-align: left; cursor: pointer;
@@ -850,6 +956,15 @@
 }
 .queueGlyph { flex: none; color: var(--term-text-3); }
 .queueItem[data-immediate] .queueGlyph { color: var(--term-accent); }
+.queueOrdinal {
+  display: inline-grid; flex: none; place-items: center;
+  min-width: 17px; height: 17px; padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  background: var(--term-well); color: var(--term-text-3);
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; line-height: 1;
+}
+.queueItem:hover .queueOrdinal { color: var(--term-fg); }
 .queueText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .queueMeta { flex: none; padding: 1px var(--space-2); border-radius: var(--radius-pill); background: var(--term-well); color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.45; white-space: nowrap; }
 .queueItem[data-immediate] .queueMeta { background: color-mix(in srgb, var(--term-accent) 16%, transparent); color: var(--term-accent); font-weight: var(--fw-semibold); }
@@ -1022,6 +1137,7 @@
 .askTabNum { flex: none; font-family: var(--font-mono); color: var(--term-text-3); }
 .askTab[aria-selected='true'] .askTabNum { color: var(--term-accent); }
 .askTabLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.askTabDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--term-accent); }
 .askDockBody {
   max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3);
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
@@ -1107,6 +1223,10 @@
   font: inherit; font-size: var(--fs-caption); box-shadow: none; outline: none;
 }
 .historyFilter::placeholder { color: var(--text-3); }
+.historyFilterCount {
+  flex: none; padding: 0 var(--space-1); color: var(--text-3);
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
 .historyFilterClear {
   appearance: none; box-shadow: none;
   display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; min-height: 0; padding: 0;
@@ -1174,7 +1294,10 @@
 
 /* Diagnostics dialog (an app dialog: app tokens). */
 .diagnostics { display: flex; flex-direction: column; gap: var(--space-2_5); min-width: 0; }
-.diagnosticsHead { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-3); min-width: 0; }
+.diagnosticsHead {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2) var(--space-3); min-width: 0;
+  padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2);
+}
 .diagnosticsMeta { display: flex; flex: 1 1 20em; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .diagnosticsActions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin-left: auto; }
 .diagnosticsAgent { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; }
@@ -1187,8 +1310,14 @@
   color: var(--text); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.55;
   white-space: pre-wrap; overflow-wrap: anywhere;
 }
+.diagnosticsEmpty {
+  margin: 0; padding: var(--space-6) var(--space-4);
+  border: 1px dashed var(--line-strong); border-radius: var(--radius-sm);
+  background: var(--surface-2); color: var(--text-3);
+  font-size: var(--fs-caption); text-align: center;
+}
 
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .button, .toolButton, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
+  .composerCard, .inputExpandBtn, .button, .toolButton, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .telemetryBarFill, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
   .trayReading::after { animation: none; }
 }

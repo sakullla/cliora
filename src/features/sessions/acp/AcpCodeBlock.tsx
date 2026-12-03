@@ -69,6 +69,12 @@ export const AcpCodeBlock = memo(function AcpCodeBlock({
   const current = cached ?? (runs && runs.code === code && runs.language === language ? runs.runs : null);
   const lineCount = code ? code.split('\n').length : 0;
   const fold = useMemo(() => codeFold(code, language), [code, language]);
+  const firstLinePreview = useMemo(() => {
+    if (fold.summary || !fold.foldable) return '';
+    const line = code.split('\n').map((entry) => entry.trim()).find(Boolean) ?? '';
+    return line.length > 72 ? `${line.slice(0, 71)}…` : line;
+  }, [code, fold.foldable, fold.summary]);
+  const foldSummary = fold.summary || firstLinePreview;
   const bodyId = useId();
   const [foldChoice, setFoldChoice] = useViewMemory<boolean | null>(`code-fold:${codeKey(code)}`, null);
   const matches = !!searchQuery.trim() && (searchCase ? code.includes(searchQuery) : code.toLowerCase().includes(searchQuery.toLowerCase()));
@@ -93,7 +99,7 @@ export const AcpCodeBlock = memo(function AcpCodeBlock({
         >
           <Icon name="chevronRight" size={12} className={styles.codeFoldChevron} />
           {head}
-          {folded && fold.summary && <span className={styles.codeSummary} title={fold.summary}>{fold.summary}</span>}
+          {folded && foldSummary && <span className={styles.codeSummary} title={foldSummary}>{foldSummary}</span>}
         </button>
         : head}
       <span className={styles.codeActions}>

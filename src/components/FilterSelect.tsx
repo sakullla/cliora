@@ -271,7 +271,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     {open && box && createPortal(<div ref={panel} className={styles.panel} style={{ top: box.top, bottom: box.bottom, left: box.left, width: box.width }} tabIndex={-1} aria-activedescendant={!showSearch && activeId ? activeId : undefined} onKeyDown={onPanelKey}>
       {showSearch && <div className={styles.searchRow} data-field-frame="">
         <Icon name="search" size={14} />
-        <input ref={searchInputRef} aria-label={searchLabel ?? t('common.filterSelect.search', { label: stripLabelVerb(label) })} placeholder={searchPlaceholder ?? t('common.filterSelect.searchPlaceholder')} value={query} aria-controls={listId} aria-activedescendant={activeId} autoFocus onChange={(event) => changeQuery(event.target.value)} />
+        <input ref={searchInputRef} aria-label={searchLabel ?? t('common.filterSelect.search', { label: stripLabelVerb(label) })} placeholder={searchPlaceholder ?? t('common.filterSelect.searchPlaceholder')} value={query} aria-controls={listId} aria-activedescendant={activeId} autoFocus spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" onChange={(event) => changeQuery(event.target.value)} />
         {needle && options.length > 20 && <span className={styles.searchCount} aria-live="polite">{t('common.filterSelect.matchCount', { count: matches.length })}</span>}
         {query && <button type="button" className={styles.searchClear} aria-label={t('common.search.clear')} title={t('common.search.clear')} onClick={() => { changeQuery(''); searchInputRef.current?.focus(); }}><Icon name="close" size={14} /></button>}
       </div>}

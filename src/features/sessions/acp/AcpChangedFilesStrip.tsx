@@ -121,6 +121,7 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
             title={t('sessions.acpChangedFilesOpenDiff', { path: entry.path })}
             onClick={(event) => openPreview(entry, event.currentTarget)}
           >
+            <span className={styles.changedFileDot} data-change={entry.change} aria-hidden="true" />
             <span className={styles.changedFileName}>{name}</span>
             {folder && <span className={styles.changedFileFolder}>{folder}</span>}
             {entry.change !== 'modify' && <span className={styles.changedFileBadge} data-change={entry.change}>{t(changeBadgeKey(entry.change))}</span>}
@@ -144,6 +145,15 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
           {listOpen
             ? t('sessions.acpProcessFilesHide')
             : t('sessions.acpProcessFilesAll', { count: files.length })}
+        </button>}
+        {onOpenDiff && files.length > 1 && <button
+          type="button"
+          className={styles.changedFilesReviewBtn}
+          data-acp-changed-files-review=""
+          onClick={(event) => openPreview(files[0], event.currentTarget)}
+        >
+          <span>{t('sessions.acpChangedFilesReviewAll')}</span>
+          <Icon name="chevronRight" size={10} />
         </button>}
       </div>
     </div>

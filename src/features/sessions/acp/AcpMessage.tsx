@@ -150,6 +150,7 @@ export const AcpMessage = memo(function AcpMessage({
     return text === storedMessage.text ? storedMessage : { ...storedMessage, text };
   }, [storedMessage]);
   const structuredBodyId = useId();
+  const messageRef = useRef<HTMLDivElement | null>(null);
   const thoughtSummaryRef = useRef<HTMLElement | null>(null);
   const structuredHeadRef = useRef<HTMLButtonElement | null>(null);
   const [thoughtOpen, setThoughtOpen] = useViewMemory(`thought:${message.id}`, false);
@@ -207,7 +208,9 @@ export const AcpMessage = memo(function AcpMessage({
       : role === 'session' ? t('sessions.acpRoleSession')
         : t('sessions.acpRoleAgent', { tool: toolName });
   const truncated = message.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>;
-  const cursor = streaming && <span className={styles.cursor} role="img" aria-label={t('sessions.acpStreaming')} />;
+  const cursor = streaming && <span className={styles.cursor} role="img" aria-label={t('sessions.acpStreaming')}>
+    <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
+  </span>;
   const copy = message.text ? <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} className={styles.messageCopy} /> : null;
   const hasMatch = findActive || containsQuery(message.text, searchQuery, searchCase);
   const findState = findActive ? 'active' : hasMatch ? 'match' : undefined;
@@ -399,13 +402,31 @@ export const AcpMessage = memo(function AcpMessage({
   }
 
   const showQuote = role === 'agent' && canReuse && !!onQuote && !streaming && message.text.trim().length > 0;
+  function handleQuoteClick() {
+    if (!onQuote) return;
+    // If the user highlighted a passage inside this reply, quote only that excerpt.
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    const container = messageRef.current;
+    if (sel && !sel.isCollapsed && container && sel.rangeCount > 0) {
+      const range = sel.getRangeAt(0);
+      if (container.contains(range.commonAncestorContainer)) {
+        const picked = sel.toString().trim();
+        if (picked) {
+          onQuote(picked);
+          return;
+        }
+      }
+    }
+    onQuote(message.text);
+  }
   const quote = showQuote ? <button
     type="button"
     className={`${styles.iconAction} ${styles.messageAction}`}
     data-acp-quote=""
     aria-label={t('sessions.acpQuoteSelection')}
     title={t('sessions.acpQuoteSelection')}
-    onClick={() => onQuote(message.text)}
+    onMouseDown={(event) => event.preventDefault()}
+    onClick={handleQuoteClick}
   >
     <Icon name="quote" size={12} />
   </button> : null;
@@ -413,6 +434,7 @@ export const AcpMessage = memo(function AcpMessage({
 
   const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
   return <div
+    ref={messageRef}
     className={styles.message}
     data-item-id={message.id}
     data-role={role}

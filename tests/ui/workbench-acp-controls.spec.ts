@@ -1188,3 +1188,61 @@ test('custom ACP options inside More settings render direct switches and inline 
   expect(pickerBox.x).toBeGreaterThanOrEqual(0);
   expect(pickerBox.x + pickerBox.width).toBeLessThanOrEqual(1360);
 });
+
+test('dense More settings popover supports filtering and grouped agent pickers with back navigation', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 760 });
+  const opt = (value: string, name: string, description: string | null = null, group: string | null = null) => ({ value, name, description, group });
+  const agents = [
+    ...Array.from({ length: 6 }, (_, i) => opt(`builtin-${i}`, `Built-in Agent ${i + 1}`, `Core helper ${i + 1}`, 'Built-in')),
+    ...Array.from({ length: 6 }, (_, i) => opt(`custom-${i}`, `Project Specialist ${i + 1}`, `Repo workflow ${i + 1}`, 'Project')),
+  ];
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      config: {
+        modes: null,
+        models: null,
+        options: [
+          { id: 'mode', name: 'Mode', description: null, category: 'mode', type: 'select', currentValue: 'default', options: [opt('default', 'Default')] },
+          { id: 'model', name: 'Model', description: null, category: 'model', type: 'select', currentValue: 'opus', options: [opt('opus', 'Opus 4.6')] },
+          { id: 'fast_mode', name: 'Fast mode', description: '1.5x speed', category: null, type: 'boolean', currentValue: false, options: [] },
+          { id: 'web_search', name: 'Web search', description: 'Allow live search', category: null, type: 'boolean', currentValue: true, options: [] },
+          { id: 'compact_mode', name: 'Auto compact', description: 'Compact long context', category: null, type: 'boolean', currentValue: false, options: [] },
+          { id: 'sandbox', name: 'Sandbox', description: 'Isolate shell commands', category: null, type: 'boolean', currentValue: true, options: [] },
+          { id: 'collab', name: 'Collaboration mode', description: 'How turns collaborate', category: null, type: 'select', currentValue: 'default', options: [
+            opt('default', 'Default', 'Edit directly'),
+            opt('plan', 'Plan', 'Plan before edits'),
+          ] },
+          { id: 'agent', name: 'Active agent', description: 'Choose specialist agent', category: null, type: 'select', currentValue: 'builtin-0', options: agents },
+        ],
+      },
+      timeline: [agentMessage('m1', '超多配置项与多 Agent 测试')],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await panel.locator('[data-acp-settings-more]').click();
+  const popover = panel.locator('[data-acp-settings-popover]');
+  await expect(popover).toBeVisible();
+
+  // Dense popover (6+ overflow settings) shows a live settings filter without spellcheck.
+  const filter = popover.locator('[data-acp-settings-filter]');
+  await expect(filter).toBeVisible();
+  await expect(filter).toHaveAttribute('spellcheck', 'false');
+  await expect(filter).toHaveAttribute('autocorrect', 'off');
+  await filter.fill('agent');
+  await expect(popover.locator('[data-setting="config:agent"][data-control="listbox"]')).toBeVisible();
+  await expect(popover.locator('[data-setting="config:fast_mode"]')).toHaveCount(0);
+
+  // Open the grouped agent picker: group chips narrow the list and back button returns to More settings.
+  await popover.locator('[data-setting="config:agent"] button[aria-haspopup="listbox"]').click();
+  const picker = panel.locator('[data-acp-picker="config:agent"]');
+  await expect(picker).toBeVisible();
+  const groups = picker.locator('[data-acp-picker-groups]');
+  await expect(groups).toBeVisible();
+  await groups.getByRole('button', { name: 'Project', exact: true }).click();
+  await expect(picker.locator('[role="option"]')).toHaveCount(6);
+  await picker.locator('[data-acp-picker-back]').click();
+  await expect(popover).toBeVisible();
+});

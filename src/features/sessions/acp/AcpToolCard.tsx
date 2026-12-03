@@ -97,7 +97,7 @@ export const AcpToolCard = memo(function AcpToolCard({
       <button type="button" className={styles.toolToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <span className={styles.toolKind} title={t(view.key)}><Icon name={view.icon} size={13} /><span className={styles.srOnly}>{t(view.key)}</span></span>
-        <strong className={styles.toolTitle}>{renderRuns(title, searchQuery, searchCase)}</strong>
+        <strong className={styles.toolTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</strong>
         {!open && summary && <span className={styles.toolSummary} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
         {/* The write parameter is still arriving: say how much has, instead of drawing
             the half-written JSON over and over (R24). */}

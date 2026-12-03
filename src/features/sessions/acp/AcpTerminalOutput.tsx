@@ -50,6 +50,7 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [wrap, setWrap] = useState(true);
   // Every arriving line is drawn in the frame it arrives (R24): the text is read once per
   // output value, so a growing command costs a string read and a text update, not a rescan.
   const output = terminal?.output ?? '';
@@ -83,6 +84,15 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
         ? <span className={styles.terminalLabel} title={terminal.cwd}>{t('sessions.acpTerminalOutputLabel')}</span>
         : <code className={styles.terminalCommand} title={terminal.cwd}>{renderRuns(visibleControls(terminal.command), searchQuery, searchCase)}</code>}
       <span className={styles.terminalStatus} data-failed={failed || undefined} role="status">{status}</span>
+      {text && <button
+        type="button"
+        className={styles.codeToggle}
+        data-acp-terminal-wrap=""
+        aria-pressed={wrap}
+        onClick={() => setWrap((current) => !current)}
+      >
+        {t('sessions.acpCodeWrap')}
+      </button>}
       <AcpCopyButton text={terminalText(terminal.output)} label={t('sessions.acpCopyOutput')} />
       {running && live && !terminal.agentOwned && <button type="button" className={styles.action} data-variant="danger" disabled={busy} onClick={() => {
         setBusy(true);
@@ -102,7 +112,7 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
       }}><Icon name="square" size={11} />{t('sessions.acpCancelItem')}</button>}
     </div>
     {terminal.truncated && <p className={styles.truncatedNote}>{t('sessions.acpTerminalTruncated')}</p>}
-    <pre ref={outputRef} className={styles.terminalOutput} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {
+    <pre ref={outputRef} className={styles.terminalOutput} data-wrap={wrap || undefined} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {
       const node = event.currentTarget;
       followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 8;
     }}>{text ? renderRuns(text, searchQuery, searchCase) : <span className={styles.muted} data-terminal-state={running ? 'waiting' : 'empty'}>{running ? t('sessions.acpTerminalWaiting') : t('sessions.acpTerminalNoOutput')}</span>}</pre>

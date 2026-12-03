@@ -573,6 +573,54 @@ fn sessions() -> MutexGuard<'static, HashMap<String, Arc<Session>>> {
     guard(&SESSIONS)
 }
 
+/// Known benign upstream agent stderr telemetry that is neither an error nor an
+/// actionable warning and would otherwise flood the bounded diagnostics buffer.
+fn is_benign_diagnostic_noise(line: &str) -> bool {
+    if line.starts_with("[idle-compaction] skip:") {
+        return true;
+    }
+    if line.starts_with("Unexpected case:") && line.contains("\"subtype\":\"vcs_state_changed\"") {
+        return true;
+    }
+    false
+}
+
+/// Collapses consecutive identical diagnostic lines into `<line> (×N)` so
+/// repeated warnings never evict earlier actionable diagnostics.
+fn collapse_repeated_diagnostic(previous: &str, incoming: &str) -> Option<String> {
+    if previous == incoming {
+        return Some(format!("{incoming} (×2)"));
+    }
+    if let Some(rest) = previous.strip_prefix(incoming) {
+        if let Some(count_str) = rest.strip_prefix(" (×").and_then(|s| s.strip_suffix(')')) {
+            if let Ok(count) = count_str.parse::<usize>() {
+                return Some(format!("{incoming} (×{})", count.saturating_add(1)));
+            }
+        }
+    }
+    None
+}
+
+/// Background item states that mean the work item has already finished.
+fn is_terminal_background_state(state: &str) -> bool {
+    matches!(
+        state.trim().to_ascii_lowercase().as_str(),
+        "completed"
+            | "complete"
+            | "done"
+            | "exited"
+            | "stopped"
+            | "cancelled"
+            | "canceled"
+            | "failed"
+            | "error"
+            | "idle"
+            | "released"
+            | "finished"
+            | "closed"
+    )
+}
+
 /// A diagnostic line never carries a secret reference or a token-shaped run.
 pub fn redact(line: &str) -> String {
     let mut text = String::with_capacity(line.len());
@@ -1211,10 +1259,17 @@ impl Session {
 
     fn diagnostic(&self, line: &str) {
         let line = redact(line.trim_end_matches('\r'));
-        if line.trim().is_empty() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || is_benign_diagnostic_noise(trimmed) {
             return;
         }
         let mut diagnostics = guard(&self.diagnostics);
+        if let Some(last) = diagnostics.last_mut() {
+            if let Some(collapsed) = collapse_repeated_diagnostic(last, &line) {
+                *last = collapsed;
+                return;
+            }
+        }
         diagnostics.push(line);
         let overflow = diagnostics.len().saturating_sub(MAX_DIAGNOSTICS);
         if overflow > 0 {
@@ -1731,7 +1786,43 @@ impl Session {
             "session/update" => self.apply_update(params),
             "elicitation/complete" => self.complete_url_elicitation(&params),
             "$/cancel_request" => self.cancel_client_request(&params),
+            "auth/status_update" | "_auth/status_update" => self.apply_auth_status_update(&params),
+            "$/progress" | "notifications/progress" | "session/status_update" => {}
             _ => self.diagnostic(&format!("未处理的通知：{method}")),
+        }
+    }
+
+    /// Standard and vendor-prefixed authentication status notifications
+    /// (`auth/status_update`, `_auth/status_update`). Settles an open login wall
+    /// when the agent reports authentication succeeded, and logs only genuine
+    /// error messages rather than flooding diagnostics with "unhandled".
+    fn apply_auth_status_update(&self, params: &Value) {
+        let status = params
+            .get("status")
+            .or_else(|| params.get("state"))
+            .and_then(Value::as_str)
+            .map(str::to_ascii_lowercase)
+            .unwrap_or_default();
+        let authenticated = params.get("authenticated").and_then(Value::as_bool);
+        let detail = params
+            .get("error")
+            .and_then(|value| value.as_str().or_else(|| value.get("message").and_then(Value::as_str)))
+            .or_else(|| params.get("message").and_then(Value::as_str))
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+
+        if authenticated == Some(true) || matches!(status.as_str(), "authenticated" | "ready" | "ok" | "logged_in") {
+            let needs_auth = *guard(&self.state) == "auth_required";
+            if needs_auth {
+                *guard(&self.auth_error) = None;
+                self.publish();
+            }
+            return;
+        }
+        if let Some(detail) = detail {
+            if authenticated == Some(false) || matches!(status.as_str(), "error" | "failed" | "expired" | "unauthenticated") {
+                self.diagnostic(&format!("认证状态更新：{detail}"));
+            }
         }
     }
 
@@ -1890,6 +1981,38 @@ impl Session {
                 };
                 self.emit_update(AcpUpdate::Info { info });
             }
+            "background_update" | "background_tasks_update" => {
+                self.apply_background(&update);
+                self.publish();
+            }
+            "session_title_update" | "title_update" => {
+                if let Some(title) = update.get("title").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()) {
+                    let info = {
+                        let mut info = guard(&self.info);
+                        info.title = Some(timeline::cap(title, 200).0);
+                        info.clone()
+                    };
+                    self.emit_update(AcpUpdate::Info { info });
+                }
+            }
+            "current_model_update" => {
+                if let Some(model_id) = update
+                    .get("currentModelId")
+                    .or_else(|| update.get("modelId"))
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty())
+                {
+                    let config = {
+                        let mut config = guard(&self.config);
+                        if let Some(models) = config.models.as_mut() {
+                            models.current_model_id = model_id.to_owned();
+                        }
+                        config.clone()
+                    };
+                    self.emit_update(AcpUpdate::Config { config });
+                }
+            }
+            "vcs_state_changed" | "heartbeat" | "ping" => {}
             other => self.diagnostic(&format!("未处理的会话更新：{other}")),
         }
     }
@@ -2027,7 +2150,6 @@ impl Session {
         }
         if role == "user"
             && subagent.is_none()
-            && self.version() == WireVersion::V2
             && !self.replaying.load(Ordering::SeqCst)
             && self.try_merge_user_echo(update, &text, &inbound)
         {
@@ -2079,7 +2201,9 @@ impl Session {
                 }
             }
         }
-        if !outcome.text.is_empty() {
+        if outcome.collapsed_duplicate {
+            self.publish();
+        } else if !outcome.text.is_empty() {
             self.emit_update(AcpUpdate::Chunk {
                 message_id: outcome.id,
                 role: outcome.role,
@@ -2096,31 +2220,41 @@ impl Session {
     }
 
     /// An agent message or thought delivered whole rather than as chunks. With
-    /// a message id and a content array (or `null`) the content replaces what
-    /// that message held, so repeated deliveries never duplicate the text. A
-    /// single content block, or no id, is read as one chunk.
+    /// a message id and a content array, single content object, or `null`, the
+    /// content replaces what that message held (adopting a preceding auto-ID'd
+    /// streamed message of the same round when one matches) so repeated
+    /// deliveries never duplicate the text. Without an id it is read as a chunk.
     fn whole_message(&self, role: &'static str, update: &Value, subagent: Option<&str>) {
         let message_id = update.get("messageId").and_then(Value::as_str).filter(|id| !id.is_empty());
         let content = update.get("content");
-        let (Some(message_id), Some(content @ (Value::Array(_) | Value::Null))) = (message_id, content) else {
+        let (Some(message_id), Some(content @ (Value::Array(_) | Value::Object(_) | Value::Null))) = (message_id, content) else {
             self.append_chunk(role, update, subagent);
             return;
         };
-        let text = content
-            .as_array()
-            .map(|blocks| blocks.iter().filter_map(timeline::block_text).collect::<Vec<_>>().join("\n"));
+        let text = match content {
+            Value::Array(blocks) => Some(blocks.iter().filter_map(timeline::block_text).collect::<Vec<_>>().join("\n")),
+            Value::Object(_) => Some(timeline::block_text(content).unwrap_or_default()),
+            Value::Null => None,
+            _ => None,
+        };
         let turn_id = self.current_turn_id();
-        let (item, refreshed) = {
+        let (item, refreshed, adopted) = {
             let mut timeline = guard(&self.timeline);
+            let adopted = timeline.adopt_auto_message(role, message_id, subagent, text.as_deref());
             let item = timeline.set_message(role, message_id, subagent, &turn_id, text.as_deref(), None, None);
             let refreshed = if role == "agent" {
                 subagent.and_then(|child| timeline.refresh_subagent_summary(child))
             } else {
                 None
             };
-            (item, refreshed)
+            (item, refreshed, adopted)
         };
-        self.emit_update(AcpUpdate::Item { item });
+        if let Some(old_id) = adopted {
+            guard(&self.media).rebind_message(&old_id, item.id());
+            self.publish();
+        } else {
+            self.emit_update(AcpUpdate::Item { item });
+        }
         if let Some(entry) = refreshed {
             self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
         }
@@ -2202,9 +2336,37 @@ impl Session {
         // A command the agent ran itself, reported through `_meta`: its terminal
         // record goes out before the card that embeds it.
         self.observe_agent_terminal(update, &call, subagent);
+        let call_id = call.call_id.clone();
+        let call_status = call.status;
+        let call_title = call.title.clone();
+        let terminal_ids: Vec<String> = call
+            .content
+            .iter()
+            .filter_map(|content| match content {
+                AcpToolContent::Terminal { terminal_id } => Some(terminal_id.clone()),
+                _ => None,
+            })
+            .collect();
         self.emit_update(AcpUpdate::Tool { call });
         if let Some(entry) = refreshed_subagent {
             self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+        }
+        if matches!(call_status, "completed" | "failed" | "cancelled") {
+            let mut pruned = self.prune_background_item(&call_id);
+            for term_id in &terminal_ids {
+                pruned |= self.prune_background_item(term_id);
+            }
+            if pruned {
+                self.publish();
+            }
+        } else if !call_title.is_empty() {
+            let mut changed = self.enrich_background_item(&call_id, "tool", &call_title, call_status);
+            for term_id in &terminal_ids {
+                changed |= self.enrich_background_item(term_id, "terminal", &call_title, call_status);
+            }
+            if changed {
+                self.publish();
+            }
         }
         self.trim_timeline();
     }
@@ -2321,6 +2483,9 @@ impl Session {
                 AcpTimelineItem::Subagent(entry)
             };
             self.emit_update(AcpUpdate::Item { item });
+            if matches!(state, "idle" | "cancelled" | "failed") && self.prune_background_item(child) {
+                self.publish();
+            }
             return;
         }
         {
@@ -2374,35 +2539,191 @@ impl Session {
     /// The agent's background list, when it published one. An update that omits
     /// it leaves the previous report alone; an empty array is a report that
     /// nothing is running, which is not the same as never having reported.
+    ///
+    /// Lightweight background references (e.g. `exec-<uuid>` without kind/title)
+    /// are enriched from live terminals and timeline records, and entries whose
+    /// own state or linked terminal/tool/subagent has already ended are pruned so
+    /// finished work never lingers permanently above the composer.
     fn apply_background(&self, update: &Value) {
-        let Some(list) = update.get("background") else { return };
+        let Some(list) = update
+            .get("background")
+            .or_else(|| update.get("tasks"))
+            .or_else(|| update.get("items"))
+        else {
+            return;
+        };
+        let terminals = guard(&self.terminals).states();
+        let timeline_items = guard(&self.timeline).items().to_vec();
+        let mut seen = std::collections::HashSet::new();
         let mut items = Vec::new();
         for item in list.as_array().into_iter().flatten().take(timeline::MAX_BACKGROUND_ITEMS) {
-            let kind = match item.get("kind").and_then(Value::as_str) {
-                Some("tool") => "tool",
-                Some("terminal") => "terminal",
-                Some("session") => "session",
-                _ => "other",
+            let id = if let Some(raw_id) = item.as_str() {
+                timeline::cap(raw_id.trim(), 200).0
+            } else {
+                item.get("id")
+                    .or_else(|| item.get("toolCallId"))
+                    .or_else(|| item.get("terminalId"))
+                    .or_else(|| item.get("sessionId"))
+                    .or_else(|| item.get("processId"))
+                    .or_else(|| item.get("taskId"))
+                    .and_then(Value::as_str)
+                    .map(|id| timeline::cap(id.trim(), 200).0)
+                    .unwrap_or_default()
             };
-            let id = item
-                .get("id")
-                .or_else(|| item.get("toolCallId"))
-                .or_else(|| item.get("terminalId"))
-                .or_else(|| item.get("sessionId"))
+            if id.is_empty() || !seen.insert(id.clone()) {
+                continue;
+            }
+            let raw_kind = item
+                .get("kind")
+                .or_else(|| item.get("type"))
                 .and_then(Value::as_str)
-                .map(|id| timeline::cap(id, 200).0)
+                .map(str::to_ascii_lowercase);
+            let mut kind = match raw_kind.as_deref() {
+                Some("tool" | "tool_call") => "tool",
+                Some("terminal" | "exec" | "command" | "shell" | "process" | "bash") => "terminal",
+                Some("session" | "subagent" | "agent") => "session",
+                _ => {
+                    if item.get("terminalId").is_some() {
+                        "terminal"
+                    } else if item.get("toolCallId").is_some() {
+                        "tool"
+                    } else if item.get("sessionId").is_some() {
+                        "session"
+                    } else {
+                        "other"
+                    }
+                }
+            };
+            let mut title = item
+                .get("title")
+                .or_else(|| item.get("command"))
+                .or_else(|| item.get("description"))
+                .or_else(|| item.get("label"))
+                .or_else(|| item.get("name"))
+                .and_then(Value::as_str)
+                .map(|title| timeline::cap(title.trim(), 300).0)
                 .unwrap_or_default();
-            items.push(AcpBackgroundItem {
-                kind,
-                id,
-                title: item.get("title").and_then(Value::as_str).map(|title| timeline::cap(title, 300).0).unwrap_or_default(),
-                state: item.get("state").and_then(Value::as_str).map(|state| timeline::cap(state, 100).0).unwrap_or_default(),
-                session: item.get("sessionId").and_then(Value::as_str).map(|id| timeline::cap(id, 200).0),
-            });
+            let mut state = item
+                .get("state")
+                .or_else(|| item.get("status"))
+                .and_then(Value::as_str)
+                .map(|state| timeline::cap(state.trim(), 100).0)
+                .unwrap_or_default();
+            let mut session = item.get("sessionId").and_then(Value::as_str).map(|sid| timeline::cap(sid, 200).0);
+
+            if is_terminal_background_state(&state) {
+                continue;
+            }
+
+            // Cross-reference with known terminals & timeline items to enrich title/kind and drop finished ones.
+            if let Some(term) = terminals.iter().find(|term| term.terminal_id == id) {
+                if term.exit_status.is_some() || term.released {
+                    continue;
+                }
+                if kind == "other" {
+                    kind = "terminal";
+                }
+                if title.is_empty() && !term.command.is_empty() {
+                    title = timeline::cap(&term.command, 300).0;
+                }
+                if state.is_empty() {
+                    state = "running".to_owned();
+                }
+            }
+            let mut ended = false;
+            for entry in &timeline_items {
+                match entry {
+                    AcpTimelineItem::Tool(call)
+                        if call.call_id == id
+                            || call.content.iter().any(|content| {
+                                matches!(content, AcpToolContent::Terminal { terminal_id } if terminal_id == &id)
+                            }) =>
+                    {
+                        if matches!(call.status, "completed" | "failed" | "cancelled") {
+                            ended = true;
+                            break;
+                        }
+                        if kind == "other" {
+                            kind = if call.tool_kind == "execute" { "terminal" } else { "tool" };
+                        }
+                        if title.is_empty() && !call.title.is_empty() {
+                            title = timeline::cap(&call.title, 300).0;
+                        }
+                        if state.is_empty() {
+                            state = call.status.to_owned();
+                        }
+                    }
+                    AcpTimelineItem::Subagent(sub) if sub.session_id == id => {
+                        if matches!(sub.state.as_deref(), Some("idle" | "cancelled" | "failed")) {
+                            ended = true;
+                            break;
+                        }
+                        if kind == "other" {
+                            kind = "session";
+                        }
+                        if title.is_empty() {
+                            if let Some(sub_title) = sub.title.as_deref().filter(|t| !t.is_empty()) {
+                                title = timeline::cap(sub_title, 300).0;
+                            }
+                        }
+                        if state.is_empty() {
+                            if let Some(sub_state) = sub.state.as_deref() {
+                                state = sub_state.to_owned();
+                            }
+                        }
+                        if session.is_none() {
+                            session = Some(sub.session_id.clone());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if ended {
+                continue;
+            }
+            if kind == "other" && (id.starts_with("exec-") || id.starts_with("term-") || id.starts_with("cmd-")) {
+                kind = "terminal";
+            }
+            items.push(AcpBackgroundItem { kind, id, title, state, session });
         }
         let mut background = guard(&self.background);
         background.known = true;
         background.items = items;
+    }
+
+    fn prune_background_item(&self, id: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let mut background = guard(&self.background);
+        let before = background.items.len();
+        background.items.retain(|item| item.id != id && item.session.as_deref() != Some(id));
+        background.items.len() != before
+    }
+
+    fn enrich_background_item(&self, id: &str, kind: &'static str, title: &str, state: &str) -> bool {
+        if id.is_empty() {
+            return false;
+        }
+        let mut background = guard(&self.background);
+        let mut changed = false;
+        for item in &mut background.items {
+            if item.id == id || item.session.as_deref() == Some(id) {
+                if item.kind == "other" && kind != "other" {
+                    item.kind = kind;
+                    changed = true;
+                }
+                if item.title.is_empty() && !title.is_empty() {
+                    item.title = timeline::cap(title, 300).0;
+                    changed = true;
+                }
+                if item.state.is_empty() && !state.is_empty() && !is_terminal_background_state(state) {
+                    item.state = timeline::cap(state, 100).0;
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     /// `replay_complete` closes the replay it belongs to and nothing else: it
@@ -2674,7 +2995,8 @@ impl Session {
                 exit_code: report.get("exitCode").and_then(Value::as_i64).and_then(|code| i32::try_from(code).ok()),
                 signal: report.get("signal").and_then(Value::as_str).map(|signal| timeline::cap(signal, 100).0),
             };
-            if let Some(terminal) = guard(&self.terminals).display_exit(&id, status, true) {
+            let exited = guard(&self.terminals).display_exit(&id, status, true);
+            if let Some(terminal) = exited {
                 self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
                 self.emit_update(AcpUpdate::TerminalOutput {
                     terminal_id: id.clone(),
@@ -2684,6 +3006,9 @@ impl Session {
                     exit_status: terminal.exit_status.clone(),
                     released: terminal.released,
                 });
+                if self.prune_background_item(&id) {
+                    self.publish();
+                }
             }
         } else if released {
             if let Some((text, dropped, truncated)) = guard(&self.terminals).display_flush(&id) {
@@ -2696,7 +3021,8 @@ impl Session {
                     released: false,
                 });
             }
-            if let Some(terminal) = guard(&self.terminals).release_display(&id) {
+            let released_term = guard(&self.terminals).release_display(&id);
+            if let Some(terminal) = released_term {
                 self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
                 self.emit_update(AcpUpdate::TerminalOutput {
                     terminal_id: id.clone(),
@@ -2706,6 +3032,13 @@ impl Session {
                     exit_status: terminal.exit_status.clone(),
                     released: true,
                 });
+                if self.prune_background_item(&id) {
+                    self.publish();
+                }
+            }
+        } else if let Some(command) = update.get("command").and_then(Value::as_str).filter(|cmd| !cmd.is_empty()) {
+            if self.enrich_background_item(&id, "terminal", command, "running") {
+                self.publish();
             }
         }
     }
@@ -2939,11 +3272,7 @@ impl Session {
             foreground.insertion.message_id = Some(message_id.clone());
             foreground.insertion.idempotency_key = idempotency.clone();
         }
-        *guard(&self.prompt_echo) = if self.version() == WireVersion::V2 {
-            Some(LocalPromptEcho::new(turn_id.clone(), message_id.clone(), &capped, attachments))
-        } else {
-            None
-        };
+        *guard(&self.prompt_echo) = Some(LocalPromptEcho::new(turn_id.clone(), message_id.clone(), &capped, attachments));
         // The prompt must be written before this returns: a stop or a second
         // turn issued right after must never overtake it on the wire.
         let (_, receiver) = match self.send_request("session/prompt", params) {
@@ -3110,6 +3439,12 @@ impl Session {
             let mut turn = guard(&self.turn);
             if turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
                 *turn = None;
+            }
+        }
+        if self.version() == WireVersion::V1 {
+            let mut slot = guard(&self.prompt_echo);
+            if slot.as_ref().is_some_and(|echo| echo.turn_id == turn_id) {
+                *slot = None;
             }
         }
         // A card of a finished turn can no longer be answered: the turn it
@@ -3426,6 +3761,7 @@ impl Session {
         self.withdraw_elicitations(|_| true);
         self.withdraw_urls(|_| true);
         guard(&self.url_reopen).clear();
+        guard(&self.background).items.clear();
         guard(&self.writer).take();
         if let Some(mut shutdown) = guard(&self.shutdown).take() {
             shutdown();
@@ -6052,6 +6388,167 @@ mod refinement_tests {
                 messages(&s).iter().any(|m| m.role == "user" && m.id == "later-2").then_some(())
             },
             "失败轮次清理 prompt_echo 后不再吞掉后续用户消息",
+        );
+
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v1_duplicate_agent_question_and_user_echo_and_single_object_whole_message_do_not_duplicate() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let (post_end_tx, post_end_rx) = std::sync::mpsc::channel::<()>();
+        let questions = "关于「零存留」的具体行为，您希望采用哪种模式？\n- [1] (Recommended) 仅内存保留\n- [2] 立即清理";
+        let q_clone = questions.to_owned();
+        let worker = std::thread::spawn(move || {
+            agent.handshake(false);
+            let p1 = agent.next_line();
+            // v1 agent echoes user prompt during active turn
+            update(&agent, "session-1", json!({
+                "sessionUpdate": "user_message_chunk",
+                "content": { "type": "text", "text": "优化部署方案" },
+            }));
+            // Agent streams questions, then finishes turn, then re-emits the same questions out-of-turn
+            // AND sends a whole-message single object carrying the same content.
+            update(&agent, "session-1", json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": q_clone },
+            }));
+            reply(&agent, &p1, json!({ "stopReason": "end_turn" }));
+            let _ = post_end_rx.recv_timeout(Duration::from_secs(8));
+            // Single-chunk duplicate after end_turn
+            update(&agent, "session-1", json!({
+                "sessionUpdate": "agent_message_chunk",
+                "content": { "type": "text", "text": q_clone },
+            }));
+            // Named whole message with single-object content matching the streamed reply
+            update(&agent, "session-1", json!({
+                "sessionUpdate": "agent_message",
+                "messageId": "srv-q-1",
+                "content": { "type": "text", "text": q_clone },
+            }));
+            // Repeated named whole message with single-object content must replace, never append
+            update(&agent, "session-1", json!({
+                "sessionUpdate": "agent_message",
+                "messageId": "srv-q-1",
+                "content": { "type": "text", "text": q_clone },
+            }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(spec(directory.path()), io).unwrap();
+        prompt(&snapshot.id, "优化部署方案").unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let _ = post_end_tx.send(());
+        wait_for(
+            || {
+                let s = snapshot_of(&snapshot.id);
+                messages(&s).iter().any(|m| m.role == "agent" && m.id == "srv-q-1").then_some(())
+            },
+            "等待服务端整条消息归并到原回复",
+        );
+
+        let current = snapshot_of(&snapshot.id);
+        let users: Vec<_> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
+        let agents: Vec<_> = messages(&current).into_iter().filter(|m| m.role == "agent").collect();
+        assert_eq!(users.len(), 1, "v1 活跃轮次用户回显不得重复：{users:?}");
+        assert_eq!(agents.len(), 1, "同轮及轮次结束后重复的提问/回复不得产生多条气泡：{agents:?}");
+        assert_eq!(agents[0].text, questions, "重复整条消息不得把正文拼接成两份");
+
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn auth_status_updates_and_benign_noise_do_not_pollute_diagnostics_and_background_tasks_prune_on_exit() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            agent.handshake(false);
+            // Auth status & progress notifications should be handled without "未处理的通知".
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "_auth/status_update",
+                "params": { "status": "authenticated" },
+            }));
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "auth/status_update",
+                "params": { "authenticated": true },
+            }));
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "$/progress",
+                "params": { "token": "t1", "value": { "kind": "report" } },
+            }));
+            // Benign session update should not emit "未处理的会话更新".
+            update(&agent, "session-1", json!({ "sessionUpdate": "vcs_state_changed", "kind": "push" }));
+            // Display terminal + bare background reference (`exec-...` without kind/title)
+            update(&agent, "session-1", json!({
+                "sessionUpdate": "terminal_update",
+                "terminalId": "exec-8e3f170f-dc4f",
+                "command": "npm run build",
+                "cwd": "/repo",
+            }));
+            update(&agent, "session-1", json!({
+                "sessionUpdate": "state_update",
+                "state": "running",
+                "background": [
+                    { "id": "exec-8e3f170f-dc4f" },
+                    { "id": "exec-done-1", "state": "completed" }
+                ],
+            }));
+            // Wait until prompt arrives so test can assert enriched running background task first.
+            let p1 = agent.next_line();
+            // Terminal exits: background task must automatically prune even without a new background: [].
+            update(&agent, "session-1", json!({
+                "sessionUpdate": "terminal_update",
+                "terminalId": "exec-8e3f170f-dc4f",
+                "exitStatus": { "exitCode": 0 },
+            }));
+            reply(&agent, &p1, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(spec(directory.path()), io).unwrap();
+        wait_for(
+            || {
+                let s = snapshot_of(&snapshot.id);
+                (s.background.known && s.background.items.len() == 1).then_some(())
+            },
+            "等待后台任务按终端信息补全并过滤已完成项",
+        );
+        let running = snapshot_of(&snapshot.id);
+        assert_eq!(running.background.items[0].kind, "terminal");
+        assert_eq!(running.background.items[0].title, "npm run build");
+        assert_eq!(running.background.items[0].state, "running");
+        assert!(
+            !running.diagnostics.iter().any(|line| line.contains("未处理的通知") || line.contains("未处理的会话更新")),
+            "认证状态和进度通知不应产生未处理告警：{:?}",
+            running.diagnostics
+        );
+
+        prompt(&snapshot.id, "继续").unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        wait_for(
+            || snapshot_of(&snapshot.id).background.items.is_empty().then_some(()),
+            "终端退出后应自动清理对应后台任务",
+        );
+
+        // Verify benign noise filter and consecutive diagnostic collapsing directly.
+        assert!(is_benign_diagnostic_noise("[idle-compaction] skip: cache TTL is unknown, not 1h"));
+        assert!(is_benign_diagnostic_noise(
+            "Unexpected case: {\"type\":\"system\",\"subtype\":\"vcs_state_changed\",\"kind\":\"push\"}"
+        ));
+        assert!(!is_benign_diagnostic_noise("fatal: connection refused"));
+        assert_eq!(
+            collapse_repeated_diagnostic("warn: retry", "warn: retry").as_deref(),
+            Some("warn: retry (×2)")
+        );
+        assert_eq!(
+            collapse_repeated_diagnostic("warn: retry (×2)", "warn: retry").as_deref(),
+            Some("warn: retry (×3)")
         );
 
         close(&snapshot.id).unwrap();

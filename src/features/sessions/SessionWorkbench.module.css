@@ -46,9 +46,9 @@
   --wb-preview-dark-bg: #121211;
   --wb-preview-dark-line: #2e2d29;
   --wb-preview-dark-accent: #5fb88a;
-  --wb-preview-light-bg: #fcfbf8;
-  --wb-preview-light-frame: #d5d2ca;
-  --wb-preview-light-line: #e2e0da;
+  --wb-preview-light-bg: #ffffff;
+  --wb-preview-light-frame: #dcdad5;
+  --wb-preview-light-line: #e4e3df;
   --wb-preview-light-accent: #2e6a4f;
   --wb-preview-auto-line: #77736a;
   --wb-preview-auto-accent: #4f8f70;
@@ -125,24 +125,24 @@
 }
 
 .root[data-term-theme='light'] {
-  /* Warm paper; matches LIGHT_THEME background in terminalTheme.ts. */
-  --term-bg: #fcfbf8;
+  /* Crisp white canvas; matches LIGHT_THEME background in terminalTheme.ts and Cliora's --surface. */
+  --term-bg: #ffffff;
   /* Chrome tint around the session card; harmonized with the light app sidebar. */
   --term-chrome: #edebe6;
-  --term-bar: #f5f4f0;
+  --term-bar: #f7f7f6;
   --term-raise: #ffffff;
-  --term-well: rgb(28 27 24 / 4%);
-  --term-fg: #1c1b18;
-  --term-text-2: #44423c;
-  --term-text-3: #6a675f;
-  --term-line: #e5e3dd;
-  --term-frame: #d4d1c9;
+  --term-well: rgb(24 24 27 / 3.8%);
+  --term-fg: #1a1b1d;
+  --term-text-2: #434549;
+  --term-text-3: #66696e;
+  --term-line: #e9e8e4;
+  --term-frame: #dcdad5;
   --term-cursor: #2e6a4f;
-  --term-hover: rgb(28 27 24 / 4.8%);
-  --term-press: rgb(28 27 24 / 8.5%);
-  --term-thumb: rgb(28 27 24 / 18%);
+  --term-hover: rgb(24 24 27 / 4.5%);
+  --term-press: rgb(24 24 27 / 8%);
+  --term-thumb: rgb(24 24 27 / 17%);
   --term-float: #ffffff;
-  --term-float-line: #d4d1c9;
+  --term-float-line: #dad9d4;
   --term-accent: #2e6a4f;
   --term-accent-2: #0e7490;
   --term-on-accent: #ffffff;
@@ -150,19 +150,19 @@
   --term-warning: #b45309;
   --term-danger: #dc2626;
   --term-on-danger: #ffffff;
-  --term-user-bg: #eef3ef;
-  --term-user-line: #d5e4da;
-  --term-code-bg: #f7f6f2;
-  --term-code-head: #efeee9;
+  --term-user-bg: #edf4ef;
+  --term-user-line: #d3e4d8;
+  --term-code-bg: #f6f6f5;
+  --term-code-head: #efefed;
   --term-syn-keyword: #7c3aed;
   --term-syn-string: #3d7a1c;
   --term-syn-number: #b45309;
   --term-syn-type: #0e7490;
   --term-syn-fn: #1f5fa8;
-  --term-syn-prop: #44423c;
-  --term-shadow: rgb(28 27 24 / 11%);
+  --term-syn-prop: #434549;
+  --term-shadow: rgb(24 24 27 / 10%);
   --term-glow: rgb(46 106 79 / 14%);
-  --term-card-shadow: 0 1px 2px rgb(28 27 24 / 4%), 0 12px 28px -18px rgb(28 27 24 / 15%);
+  --term-card-shadow: 0 1px 2px rgb(24 24 27 / 4%), 0 10px 26px -18px rgb(24 24 27 / 14%);
 }
 
 .srOnly {

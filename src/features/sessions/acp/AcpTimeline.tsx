@@ -745,8 +745,18 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const toolId = useContext(AcpToolContext) || snapshot.toolId;
   const [dirCopied, setDirCopied] = useState(false);
   const dirCopyTimerRef = useRef<number | undefined>(undefined);
+  const frameRef = useRef<HTMLDivElement | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
+  const outlineRef = useRef<HTMLDivElement | null>(null);
+  const outlineToggleRef = useRef<HTMLButtonElement | null>(null);
+  const outlineMenuRef = useRef<HTMLDivElement | null>(null);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [outlineActive, setOutlineActive] = useState(0);
+  const [selectionBar, setSelectionBar] = useState<{ text: string; top: number; left: number; below: boolean } | null>(null);
+  const [selectionCopied, setSelectionCopied] = useState(false);
+  const selectionCopyTimerRef = useRef<number | undefined>(undefined);
+  const lastTurnJumpRef = useRef<number | null>(null);
   /** Where this session's reader was, from an earlier mount of this view. */
   const [initialAnchor] = useState<TimelineAnchor | null>(() => readTimelineAnchor(sessionId));
   const followRef = useRef(initialAnchor?.following ?? true);
@@ -756,9 +766,10 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const pinFrameRef = useRef(0);
   /** Single RAF lock for programmatic bottom writes (R3). */
   const followRafRef = useRef(0);
-  /** The scroll position & height left behind by the last scroll event or follow write. */
+  /** The scroll position & dimensions left behind by the last scroll event or follow write. */
   const lastTopRef = useRef(0);
   const lastHeightRef = useRef(0);
+  const lastClientHeightRef = useRef(0);
   /** When the reader last explicitly asked to scroll up (main wheel, key, touch, scrollbar drag). */
   const upIntentRef = useRef(-Infinity);
   const scrollbarDragRef = useRef(false);
@@ -778,6 +789,16 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const [metrics, setMetrics] = useState({ gap: 12, margin: 8 });
 
   const timeline = snapshot.timeline;
+  const userTurns = useMemo(() => {
+    const turns: Array<{ id: string; index: number; preview: string }> = [];
+    for (const item of timeline) {
+      if (item.kind === 'message' && item.role === 'user' && !item.subagent) {
+        const preview = previewText(item.text) || (item.attachments?.length ? `[${item.attachments.length}]` : '');
+        turns.push({ id: item.id, index: turns.length + 1, preview });
+      }
+    }
+    return turns;
+  }, [timeline]);
   const last = timeline[timeline.length - 1];
   const running = snapshot.state === 'running';
   const live = acpIsLive(snapshot);
@@ -966,6 +987,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
     lastTopRef.current = Math.max(0, Math.min(node.scrollTop, maxTop));
     lastHeightRef.current = node.scrollHeight;
+    lastClientHeightRef.current = node.clientHeight;
   }, []);
 
   /** Coalesces programmatic follow-bottom writes behind a single RAF lock (R3). */
@@ -984,16 +1006,104 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     window.cancelAnimationFrame(followRafRef.current);
     window.clearTimeout(locateTimerRef.current);
     window.clearTimeout(dirCopyTimerRef.current);
+    window.clearTimeout(selectionCopyTimerRef.current);
     if (revealRef.current) window.cancelAnimationFrame(revealRef.current.frame);
   }, []);
+
+  useEffect(() => {
+    if (!active) {
+      setOutlineOpen(false);
+      setSelectionBar(null);
+    }
+  }, [active]);
+
+  useEffect(() => {
+    if (!outlineOpen) return undefined;
+    outlineMenuRef.current?.focus({ preventScroll: true });
+    const close = (event: PointerEvent) => {
+      if (outlineRef.current && !outlineRef.current.contains(event.target as Node)) {
+        setOutlineOpen(false);
+      }
+    };
+    document.addEventListener('pointerdown', close, true);
+    return () => document.removeEventListener('pointerdown', close, true);
+  }, [outlineOpen]);
+
+  const readSelectionBar = useCallback(() => {
+    if (!active || !live || login || !onQuoteMessage) {
+      setSelectionBar(null);
+      return;
+    }
+    const log = logRef.current;
+    const frame = frameRef.current;
+    const sel = typeof window !== 'undefined' ? window.getSelection() : null;
+    if (!log || !frame || !sel || sel.isCollapsed || sel.rangeCount === 0) {
+      setSelectionBar(null);
+      return;
+    }
+    const range = sel.getRangeAt(0);
+    if (!log.contains(range.commonAncestorContainer)) {
+      setSelectionBar(null);
+      return;
+    }
+    const anchorEl = range.commonAncestorContainer instanceof Element
+      ? range.commonAncestorContainer
+      : range.commonAncestorContainer.parentElement;
+    if (anchorEl?.closest('input, textarea, [data-acp-selection-bar]')) {
+      setSelectionBar(null);
+      return;
+    }
+    const text = sel.toString().trim();
+    if (!text) {
+      setSelectionBar(null);
+      return;
+    }
+    const rect = range.getBoundingClientRect();
+    if (rect.width === 0 && rect.height === 0) {
+      setSelectionBar(null);
+      return;
+    }
+    const frameRect = frame.getBoundingClientRect();
+    const rawTop = rect.top - frameRect.top;
+    const below = rawTop < 44;
+    const top = below
+      ? Math.min(frameRect.height - 42, rect.bottom - frameRect.top + 8)
+      : Math.max(8, rawTop - 38);
+    const center = rect.left - frameRect.left + rect.width / 2;
+    const left = Math.max(88, Math.min(frameRect.width - 88, center));
+    setSelectionCopied(false);
+    setSelectionBar({ text, top, left, below });
+  }, [active, live, login, onQuoteMessage]);
+
+  useEffect(() => {
+    if (!selectionBar) return undefined;
+    const onSelectionChange = () => {
+      const sel = window.getSelection();
+      const log = logRef.current;
+      if (!sel || sel.isCollapsed || !log || sel.rangeCount === 0 || !log.contains(sel.getRangeAt(0).commonAncestorContainer)) {
+        setSelectionBar(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setSelectionBar(null);
+    };
+    document.addEventListener('selectionchange', onSelectionChange);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('selectionchange', onSelectionChange);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [selectionBar]);
 
   useEffect(() => {
     const clearDrag = () => { scrollbarDragRef.current = false; };
     window.addEventListener('pointerup', clearDrag);
     window.addEventListener('pointercancel', clearDrag);
+    window.addEventListener('blur', clearDrag);
     return () => {
       window.removeEventListener('pointerup', clearDrag);
       window.removeEventListener('pointercancel', clearDrag);
+      window.removeEventListener('blur', clearDrag);
     };
   }, []);
 
@@ -1013,6 +1123,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
       lastTopRef.current = Math.max(0, Math.min(node.scrollTop, maxTop));
       lastHeightRef.current = node.scrollHeight;
+      lastClientHeightRef.current = node.clientHeight;
     }
     rememberPosition(node, true);
     if (!followRef.current) {
@@ -1035,9 +1146,21 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       if (item) node.scrollTop = item.start + saved.offset;
       lastTopRef.current = node.scrollTop;
       lastHeightRef.current = node.scrollHeight;
+      lastClientHeightRef.current = node.clientHeight;
     }
     queueMicrotask(() => node.dispatchEvent(new Event('scroll')));
   }, [active, keyIndex, scrollToBottomNow]);
+
+  // Keep following synchronously as timeline content grows (eliminating 1-frame lag during streaming).
+  const lastItemTail = last
+    ? (last.kind === 'message' ? `${last.id}:${last.text.length}` : `${last.id}:${last.kind}`)
+    : '';
+  useLayoutEffect(() => {
+    const node = logRef.current;
+    if (!node || !active || !followRef.current || pinningRef.current || scrollbarDragRef.current || node.clientHeight === 0) return;
+    scrollToBottomNow(node);
+    scheduleFollowBottom();
+  }, [active, timeline.length, lastItemTail, scrollToBottomNow, scheduleFollowBottom]);
 
   // A host trim drops the oldest entries: keep scrolled-up reading position anchored.
   const firstKey = segments.length ? segmentKey(segments[0]) : null;
@@ -1077,6 +1200,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         if (!scrollbarDragRef.current && distance <= 1) {
           lastTopRef.current = clampedTop;
           lastHeightRef.current = logNode.scrollHeight;
+          lastClientHeightRef.current = logNode.clientHeight;
         }
         scheduleFollowBottom();
         return;
@@ -1176,10 +1300,11 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     }
   }
 
-  function jumpToLatest() {
+  const jumpToLatest = useCallback(() => {
     const node = logRef.current;
     if (!node) return;
     stopPin();
+    scrollbarDragRef.current = false;
     upIntentRef.current = -Infinity;
     pinningRef.current = true;
     followRef.current = true;
@@ -1188,14 +1313,16 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const lastIndex = segmentsRef.current.length - 1;
     if (lastIndex >= 0) {
       const offset = virtualRef.current.getOffsetForIndex(lastIndex, 'end');
-      if (offset) node.scrollTop = offset[0];
+      if (offset) node.scrollTop = Math.max(offset[0], node.scrollHeight);
     }
+    scrollToBottomNow(node);
     pinToBottom();
-  }
+  }, [scrollToBottomNow]);
 
   function pinToBottom() {
     let lastHeight = -1;
     let stable = 0;
+    let arrivedFrames = 0;
     let frames = 0;
     const settle = () => {
       pinFrameRef.current = 0;
@@ -1207,10 +1334,13 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       scrollToBottomNow(target);
       const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
       const arrived = distance <= 2;
+      arrivedFrames = arrived ? arrivedFrames + 1 : 0;
       stable = arrived && Math.abs(target.scrollHeight - lastHeight) <= 1 ? stable + 1 : 0;
       lastHeight = target.scrollHeight;
       frames += 1;
-      if (stable >= 2 || frames > PIN_FRAMES) {
+      // Finish as soon as height stabilizes OR we've stayed pinned at the bottom for 4
+      // consecutive frames (so continuous AI streaming hands back cleanly to auto-follow).
+      if (stable >= 2 || arrivedFrames >= 4 || frames > PIN_FRAMES) {
         pinningRef.current = false;
         followRef.current = true;
         setFollowing(true);
@@ -1223,8 +1353,33 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     settle();
   }
 
+  // Sending a new user prompt in a live session always resumes auto-follow so the
+  // person immediately sees their new turn and the streaming reply.
+  const latestUserTurnId = userTurns.length > 0 ? userTurns[userTurns.length - 1].id : null;
+  const seenUserTurnIdRef = useRef<string | null>(latestUserTurnId);
+  useLayoutEffect(() => {
+    const previous = seenUserTurnIdRef.current;
+    seenUserTurnIdRef.current = latestUserTurnId;
+    if (!latestUserTurnId || latestUserTurnId === previous) return;
+    if (live && active && !followRef.current && last?.kind === 'message' && last.role === 'user' && last.id === latestUserTurnId) {
+      jumpToLatest();
+    }
+  }, [latestUserTurnId, live, active, last, jumpToLatest]);
+
   const anchorIndex = anchor ? timeline.findIndex((item) => item.id === anchor) : -1;
-  const unread = following ? 0 : anchor == null ? 0 : anchorIndex >= 0 ? timeline.length - 1 - anchorIndex : timeline.length;
+  const unread = following || anchor == null
+    ? 0
+    : (() => {
+      const start = anchorIndex >= 0 ? anchorIndex + 1 : 0;
+      let count = 0;
+      for (let index = start; index < timeline.length; index += 1) {
+        const item = timeline[index];
+        // A normal end_turn marker renders nothing; never show "1" unread for an invisible turn close.
+        if (item.kind === 'turn' && item.reason === 'end_turn') continue;
+        count += 1;
+      }
+      return count;
+    })();
 
   function renderDirectoryChip() {
     if (!snapshot.directory) return null;
@@ -1272,7 +1427,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     }
     if (live) {
       const hasCommands = (snapshot.commands?.length ?? 0) > 0;
-      const mentionAvailable = !!onQuickTrigger && !snapshot.projectId?.startsWith('remote:');
+      const canListFiles = snapshot.services?.files ?? !snapshot.projectId?.startsWith('remote:');
+      const mentionAvailable = !!onQuickTrigger && canListFiles;
       const hasQuickActions = (hasCommands && onQuickTrigger) || mentionAvailable || onOpenPromptPicker;
       return <div className={styles.emptyCard} data-acp-empty="ready">
         <div className={styles.emptyHead}>
@@ -1288,10 +1444,12 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
           {hasCommands && onQuickTrigger && <button type="button" className={styles.emptyAction} onClick={() => onQuickTrigger('/')}>
             <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="command" size={14} /></span>
             <span className={styles.emptyActionLabel}>{t('sessions.acpQuickCommand')}</span>
+            <kbd className={styles.emptyActionKey} aria-hidden="true">/</kbd>
           </button>}
           {mentionAvailable && <button type="button" className={styles.emptyAction} onClick={() => onQuickTrigger('@')}>
             <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="file" size={14} /></span>
             <span className={styles.emptyActionLabel}>{t('sessions.acpQuickMention')}</span>
+            <kbd className={styles.emptyActionKey} aria-hidden="true">@</kbd>
           </button>}
           {onOpenPromptPicker && <button type="button" className={styles.emptyAction} onClick={onOpenPromptPicker}>
             <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="library" size={14} /></span>
@@ -1325,7 +1483,92 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const padBottom = rows.length ? Math.max(0, Math.round(total - (rows[rows.length - 1].end - metrics.margin))) : Math.round(total);
   const contains = (key: string, id: string | null) => !!id && (key === id || groupByItem?.get(id) === key || turnKeyByNoticeId.get(id) === key);
 
-  return <div className={styles.timelineFrame}>
+  function jumpTurn(delta: -1 | 1) {
+    if (userTurns.length < 2) return;
+    let base = lastTurnJumpRef.current;
+    if (base == null || base < 0 || base >= userTurns.length) {
+      base = delta < 0 ? userTurns.length : -1;
+    }
+    const next = Math.max(0, Math.min(userTurns.length - 1, base + delta));
+    lastTurnJumpRef.current = next;
+    scrollToItem(userTurns[next].id, { focus: false });
+  }
+
+  return <div ref={frameRef} className={styles.timelineFrame}>
+    {userTurns.length >= 2 && <div ref={outlineRef} className={styles.outlineWrap} data-open={outlineOpen || undefined}>
+      <button
+        ref={outlineToggleRef}
+        type="button"
+        className={styles.outlineToggle}
+        data-acp-outline-toggle=""
+        aria-haspopup="menu"
+        aria-expanded={outlineOpen}
+        aria-label={t('sessions.acpOutlineTitle')}
+        title={`${t('sessions.acpOutlineTitle')} · ${t('sessions.acpOutlineHint')}`}
+        onClick={() => {
+          setOutlineOpen((current) => {
+            if (!current) setOutlineActive(userTurns.length - 1);
+            return !current;
+          });
+        }}
+      >
+        <Icon name="list" size={12} />
+        <span>{t('sessions.acpOutlineButton', { count: userTurns.length })}</span>
+      </button>
+      {outlineOpen && <div
+        ref={outlineMenuRef}
+        tabIndex={-1}
+        className={styles.outlineMenu}
+        data-acp-outline-menu=""
+        role="menu"
+        aria-label={t('sessions.acpOutlineTitle')}
+        onKeyDown={(event) => {
+          if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            setOutlineOpen(false);
+            outlineToggleRef.current?.focus();
+          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+            event.preventDefault();
+            const step = event.key === 'ArrowDown' ? 1 : -1;
+            setOutlineActive((current) => (current + step + userTurns.length) % userTurns.length);
+          } else if (event.key === 'Enter') {
+            event.preventDefault();
+            const target = userTurns[outlineActive];
+            if (target) {
+              lastTurnJumpRef.current = outlineActive;
+              setOutlineOpen(false);
+              scrollToItem(target.id, { focus: false });
+            }
+          }
+        }}
+      >
+        <div className={styles.outlineHead}>
+          <strong>{t('sessions.acpOutlineTitle')}</strong>
+          <span>{t('sessions.acpOutlineHint')}</span>
+        </div>
+        <div className={styles.outlineList}>
+          {userTurns.map((turn, index) => <button
+            key={turn.id}
+            type="button"
+            role="menuitem"
+            className={styles.outlineItem}
+            data-acp-outline-item={turn.id}
+            data-active={index === outlineActive || undefined}
+            title={turn.preview}
+            onMouseMove={() => setOutlineActive(index)}
+            onClick={() => {
+              lastTurnJumpRef.current = index;
+              setOutlineOpen(false);
+              scrollToItem(turn.id, { focus: false });
+            }}
+          >
+            <span className={styles.outlineNum}>#{turn.index}</span>
+            <span className={styles.outlineText}>{turn.preview || t('sessions.acpRoleUser')}</span>
+          </button>)}
+        </div>
+      </div>}
+    </div>}
     <div
       ref={logRef}
       className={styles.timeline}
@@ -1333,6 +1576,10 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       aria-live={following ? 'polite' : 'off'}
       aria-label={t('sessions.acpLog', { tool: toolName })}
       tabIndex={0}
+      onMouseUp={readSelectionBar}
+      onKeyUp={(event) => {
+        if (event.shiftKey && event.key.startsWith('Arrow')) readSelectionBar();
+      }}
       onWheel={(event) => {
         if (event.deltaY < 0) {
           if (innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
@@ -1352,8 +1599,14 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         }
       }}
       onPointerDown={(event) => {
-        stopPin();
-        if (event.target === event.currentTarget) scrollbarDragRef.current = true;
+        if (event.target === event.currentTarget) {
+          const rect = event.currentTarget.getBoundingClientRect();
+          const nearScrollbar = event.clientX >= rect.right - 22 || event.clientX <= rect.left + 22;
+          if (nearScrollbar) {
+            stopPin();
+            scrollbarDragRef.current = true;
+          }
+        }
       }}
       onTouchStart={(event) => {
         stopPin();
@@ -1370,6 +1623,13 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         touchStartYRef.current = null;
       }}
       onKeyDown={(event) => {
+        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+          if (userTurns.length >= 2) {
+            event.preventDefault();
+            jumpTurn(event.key === 'ArrowUp' ? -1 : 1);
+            return;
+          }
+        }
         if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home' || (event.key === ' ' && event.shiftKey)) {
           stopPin();
           upIntentRef.current = performance.now();
@@ -1385,6 +1645,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         }
       }}
       onScroll={(event) => {
+        if (selectionBar) setSelectionBar(null);
         const node = event.currentTarget;
         if (!active || node.clientHeight === 0) return;
         const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
@@ -1395,25 +1656,31 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         if (pinningRef.current) {
           lastTopRef.current = clampedTop;
           lastHeightRef.current = node.scrollHeight;
+          lastClientHeightRef.current = node.clientHeight;
           return;
         }
         const prevTop = lastTopRef.current;
         const prevHeight = lastHeightRef.current;
+        const prevClientHeight = lastClientHeightRef.current;
         const shrink = Math.max(0, prevHeight - node.scrollHeight);
+        const layoutChanged = Math.abs(node.scrollHeight - prevHeight) > 1
+          || Math.abs(node.clientHeight - prevClientHeight) > 1;
         if (scrollbarDragRef.current && clampedTop < prevTop - shrink - 1) {
           upIntentRef.current = performance.now();
         }
         const userUp = performance.now() - upIntentRef.current < USER_SCROLL_WINDOW_MS;
-        // Height shrinkage clamps scrollTop downward without user upward intent; only a scrollTop
-        // decrease exceeding any height shrinkage (or explicit userUp) exits auto-follow (R3).
+        // Layout shifts (height growth, process collapse + reply growth in the same frame,
+        // or dock appearance shrinking clientHeight) never count as the reader scrolling up;
+        // only explicit userUp or an upward scrollTop move with unchanged layout exits follow.
         const movedUpBeyondShrink = clampedTop < prevTop - shrink - 2;
-        if (!atBottom && followRef.current && !userUp && !movedUpBeyondShrink) {
+        if (!atBottom && followRef.current && !userUp && !scrollbarDragRef.current && (layoutChanged || !movedUpBeyondShrink)) {
           scrollToBottomNow(node);
           atBottom = true;
         }
         const nextMaxTop = Math.max(0, node.scrollHeight - node.clientHeight);
         lastTopRef.current = Math.max(0, Math.min(node.scrollTop, nextMaxTop));
         lastHeightRef.current = node.scrollHeight;
+        lastClientHeightRef.current = node.clientHeight;
         rememberPosition(node, atBottom);
         if (atBottom === followRef.current) return;
         followRef.current = atBottom;
@@ -1467,7 +1734,58 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         })}
       </div>
     </div>
-    {!following && timeline.length > 0 && <button type="button" className={styles.jumpLatest} data-acp-jump="" onClick={jumpToLatest}>
+    {selectionBar && onQuoteMessage && <div
+      className={styles.selectionBar}
+      data-acp-selection-bar=""
+      data-placement={selectionBar.below ? 'below' : 'above'}
+      style={{ top: selectionBar.top, left: selectionBar.left }}
+      role="toolbar"
+      aria-label={t('sessions.acpSelectionQuote')}
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      <button
+        type="button"
+        className={styles.selectionAction}
+        data-acp-selection-quote=""
+        onClick={() => {
+          const text = selectionBar.text;
+          setSelectionBar(null);
+          window.getSelection()?.removeAllRanges();
+          onQuoteMessage(text);
+        }}
+      >
+        <Icon name="quote" size={12} />
+        <span>{t('sessions.acpSelectionQuote')}</span>
+      </button>
+      <span className={styles.selectionSep} aria-hidden="true" />
+      <button
+        type="button"
+        className={styles.selectionAction}
+        data-acp-selection-copy=""
+        data-copied={selectionCopied || undefined}
+        onClick={() => {
+          void writeClipboard(selectionBar.text).then((ok) => {
+            if (!ok) return;
+            setSelectionCopied(true);
+            window.clearTimeout(selectionCopyTimerRef.current);
+            selectionCopyTimerRef.current = window.setTimeout(() => {
+              setSelectionCopied(false);
+              setSelectionBar(null);
+            }, 900);
+          });
+        }}
+      >
+        <Icon name={selectionCopied ? 'check' : 'copy'} size={12} />
+        <span>{selectionCopied ? t('sessions.acpCopied') : t('sessions.acpSelectionCopy')}</span>
+      </button>
+    </div>}
+    {!following && timeline.length > 0 && <button
+      type="button"
+      className={styles.jumpLatest}
+      data-acp-jump=""
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={jumpToLatest}
+    >
       <Icon name="arrowDown" size={13} />
       <span>{t('sessions.acpJumpLatest')}</span>
       {unread > 0 && <span className={styles.unread} aria-label={t('sessions.acpUnread', { count: unread })}>{unread > 99 ? '99+' : unread}</span>}

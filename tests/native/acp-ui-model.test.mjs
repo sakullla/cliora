@@ -1902,3 +1902,59 @@ test('a subagent summary that is a JSON result reads as its text and settled sta
   assert.deepEqual(subagentSummaryView('{ not json'), { text: '{ not json', status: null });
   assert.deepEqual(subagentSummaryView(null), { text: '', status: null });
 });
+
+test('buildSegments suppresses duplicate verbatim standalone agent replies in the same round but keeps distinct turns', () => {
+  const repeatedQuestions = '关于「零存留」的具体行为，您希望采用哪种模式？\n- [1] (Recommended) 仅内存保留\n- [2] 立即清理';
+  const timeline = [
+    user('u1', 'turn-1'),
+    toolItem('t1', { turnId: 'turn-1', toolKind: 'read' }),
+    messageItem('a1', repeatedQuestions, { turnId: 'turn-1' }),
+    { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'end_turn' },
+    messageItem('a2', repeatedQuestions, { turnId: '' }),
+    user('u2', 'turn-2'),
+    messageItem('a3', repeatedQuestions, { turnId: 'turn-2' }),
+  ];
+  assert.deepEqual(shape(buildSegments(timeline, { turnOpen: false })), [
+    'u1',
+    'process[tool:t1]',
+    'a1',
+    'turn-1-end',
+    'u2',
+    'a3',
+  ]);
+});
+
+test('parseCommandOutput extracts exit code, duration, and body from structured shell envelopes without CLI IDs', async () => {
+  const { parseCommandOutput, formatCommandDuration } = await import('../../src/features/sessions/acp/acpView.ts');
+  const structured = [
+    'Created At: 2026-12-03T00:16:59Z',
+    'Completed At: 2026-12-03T00:17:01Z',
+    'Command exited with code 0.',
+    '',
+    'Command output:',
+    '11: background: var(--sidebar);',
+    '18: :root { --chrome-h: 50px; }',
+  ].join('\n');
+  const parsed = parseCommandOutput(structured);
+  assert.equal(parsed.structured, true);
+  assert.equal(parsed.exitCode, 0);
+  assert.equal(parsed.durationMs, 2000);
+  assert.equal(parsed.lineCount, 2);
+  assert.equal(parsed.body, '11: background: var(--sidebar);\n18: :root { --chrome-h: 50px; }');
+  assert.equal(formatCommandDuration(parsed.durationMs), '2s');
+  assert.equal(formatCommandDuration(450), '450ms');
+  assert.equal(formatCommandDuration(65000), '1m 5s');
+
+  const plain = parseCommandOutput('Error: token mismatch');
+  assert.equal(plain.structured, false);
+  assert.equal(plain.exitCode, null);
+  assert.equal(plain.durationMs, null);
+  assert.equal(plain.body, 'Error: token mismatch');
+  assert.equal(plain.lineCount, 1);
+
+  const emptyFailed = parseCommandOutput('Command exited with code 127.\n\nCommand output:\n');
+  assert.equal(emptyFailed.structured, true);
+  assert.equal(emptyFailed.exitCode, 127);
+  assert.equal(emptyFailed.body, '');
+  assert.equal(emptyFailed.lineCount, 0);
+});

@@ -392,6 +392,13 @@ export function AcpElicitationForm({
     aria-label={t('sessions.acpElicitationTitle', { tool: toolName })}
     aria-busy={!!busy || undefined}
     noValidate
+    onKeyDown={(event) => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        void respond('accept');
+      }
+    }}
     onSubmit={(event) => { event.preventDefault(); void respond('accept'); }}
   >
     {!docked && <div className={cardStyles.cardHead}>

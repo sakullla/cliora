@@ -53,6 +53,35 @@ class Owner:
         # Prompts waiting for the running turn to end. The kernel sends the next one
         # itself, also while no desktop is attached (see src-tauri/src/acp/queue.rs).
         self.queue = {"items": [], "paused": False, "error": ""}
+        # Synthetic user_message_chunk texts already recorded for v1 replay so an
+        # agent that also echoes user_message_chunk never stores the prompt twice.
+        self.synthetic_user_echo = collections.deque(maxlen=16)
+
+    def remember_synthetic_user(self, block):
+        """Record a prompt block for replay on v1 agents; v2 agents echo their own."""
+        if bool(self.initialized) and self.initialized.get("protocolVersion") == 2:
+            return None
+        frame = {"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": self.native, "update": {"sessionUpdate": "user_message_chunk", "content": block}}}
+        self.remember(frame)
+        if block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"]:
+            self.synthetic_user_echo.append(block["text"].replace("\r\n", "\n").strip())
+        return frame
+
+    def consumes_synthetic_user(self, update):
+        if update.get("sessionUpdate") != "user_message_chunk" or not self.synthetic_user_echo:
+            return False
+        content = update.get("content")
+        if not isinstance(content, dict) or content.get("type") != "text":
+            return False
+        text = content.get("text")
+        if not isinstance(text, str):
+            return False
+        norm = text.replace("\r\n", "\n").strip()
+        if norm and self.synthetic_user_echo[0] == norm:
+            self.synthetic_user_echo.popleft()
+            return True
+        return False
 
     def remember(self, frame):
         data = encode(frame)
@@ -121,14 +150,11 @@ class Owner:
         self.sequence += 1
         self.requests[self.sequence] = (None, None, "session/prompt", self.native)
         self.active = True
-        v2 = bool(self.initialized) and self.initialized.get("protocolVersion") == 2
         for block in params.get("prompt", []):
             if isinstance(block, dict) and block.get("type") in ("text", "image"):
-                frame = {"jsonrpc": "2.0", "method": "session/update", "params": {
-                    "sessionId": self.native, "update": {"sessionUpdate": "user_message_chunk", "content": block}}}
-                self.remember(frame)
+                frame = self.remember_synthetic_user(block)
                 # A v2 agent echoes the user's message itself.
-                if not v2:
+                if frame is not None:
                     self.notify(frame)
         self.following = True
         self.turn(True)
@@ -223,8 +249,9 @@ class Owner:
                     if "id" in frame:
                         self.pending[frame["id"]] = frame
                     elif method == "session/update":
-                        self.remember(frame)
                         update = params.get("update") or {}
+                        if not (params.get("sessionId") == self.native and self.consumes_synthetic_user(update)):
+                            self.remember(frame)
                         if params.get("sessionId") == self.native and update.get("sessionUpdate") == "state_update":
                             state = update.get("state")
                             name = state.get("state") if isinstance(state, dict) else state
@@ -321,10 +348,8 @@ class Owner:
                         if method == "session/prompt":
                             self.active = True
                             for block in params.get("prompt", []):
-                                if block.get("type") == "text":
-                                    self.remember({"jsonrpc": "2.0", "method": "session/update",
-                                                   "params": {"sessionId": self.native, "update": {
-                                                       "sessionUpdate": "user_message_chunk", "content": block}}})
+                                if isinstance(block, dict) and block.get("type") == "text":
+                                    self.remember_synthetic_user(block)
                     elif not method and ident is not None:
                         if self.pending.pop(ident, None) is None:
                             continue

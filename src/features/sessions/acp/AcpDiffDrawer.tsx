@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpDiffChange } from '../../../types/acp';
+import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff } from './AcpDiff';
 import { displayPath, fileChipParts, insideDirectory } from './acpView';
 import { filterChangedFiles, type ChangedFileEntry } from './changedFilesModel';
@@ -67,10 +68,13 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 }: AcpDiffDrawerProps) {
   const { t } = useTranslation();
   const drawerRef = useRef<HTMLElement | null>(null);
+  const fileListRef = useRef<HTMLDivElement | null>(null);
   const [filter, setFilter] = useState('');
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState(false);
   const [openingTwiglane, setOpeningTwiglane] = useState(false);
+  const [customWidth, setCustomWidth] = useState<number | null>(null);
+  const [resizing, setResizing] = useState(false);
 
   const filtered = useMemo(
     () => (files.length > DRAWER_FILTER_THRESHOLD ? filterChangedFiles(files, filter, directory) : [...files]),
@@ -93,6 +97,12 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   }, [activeEntry?.path, open]);
 
   useEffect(() => {
+    if (!open || !activeEntry) return;
+    const item = fileListRef.current?.querySelector<HTMLElement>('[data-selected="true"]');
+    item?.scrollIntoView({ block: 'nearest' });
+  }, [open, activeEntry?.path]);
+
+  useEffect(() => {
     if (!open) {
       setFilter('');
       setOpenError('');
@@ -100,6 +110,31 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     }
     drawerRef.current?.focus({ preventScroll: true });
   }, [open]);
+
+  function startResize(event: React.PointerEvent<HTMLDivElement>) {
+    if (mode === 'overlay') return;
+    const drawer = drawerRef.current;
+    const parent = drawer?.parentElement;
+    if (!drawer || !parent || parent.clientWidth < 1040) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = drawer.getBoundingClientRect().width;
+    const maxW = Math.max(360, Math.round(parent.clientWidth * 0.72));
+    setResizing(true);
+    const onMove = (moveEvent: PointerEvent) => {
+      const next = Math.max(320, Math.min(maxW, Math.round(startWidth + (startX - moveEvent.clientX))));
+      setCustomWidth(next);
+    };
+    const onUp = () => {
+      setResizing(false);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
 
   if (!open || !activeEntry) return null;
 
@@ -174,13 +209,25 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   return <aside
     ref={drawerRef}
     className={styles.diffDrawer}
+    style={mode !== 'overlay' && customWidth != null ? { width: customWidth } : undefined}
     data-acp-diff-drawer=""
     data-mode={mode}
+    data-resizing={resizing || undefined}
     role="region"
     aria-label={t('sessions.acpDiffDrawerTitle')}
     tabIndex={-1}
     onKeyDown={handleKeyDown}
   >
+    {mode !== 'overlay' && <div
+      className={styles.diffDrawerResizer}
+      data-acp-diff-drawer-resizer=""
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t('sessions.acpDiffDrawerResize')}
+      title={t('sessions.acpDiffDrawerResize')}
+      onPointerDown={startResize}
+      onDoubleClick={() => setCustomWidth(null)}
+    />}
     <div className={styles.diffDrawerHead}>
       <div className={styles.diffDrawerHeading}>
         <Icon name="file" size={14} className={styles.diffDrawerGlyph} />
@@ -188,6 +235,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           <strong className={styles.diffDrawerName}>{activeName}</strong>
           {activeFolder && <span className={styles.diffDrawerFolder}>{activeFolder}</span>}
         </div>
+        <AcpCopyButton text={shownPath} label={t('sessions.acpDiffDrawerCopyPath')} className={styles.diffDrawerCopyPath} />
         <span className={styles.changedFileBadge} data-change={activeEntry.change}>{t(changeBadgeKey(activeEntry.change))}</span>
         {(activeEntry.added > 0 || activeEntry.removed > 0) && <span className={styles.changedFilesStats}>
           {activeEntry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: activeEntry.added })}</span>}
@@ -195,7 +243,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </span>}
       </div>
       <div className={styles.diffDrawerActions}>
-        {hasMultiple && <>
+        {hasMultiple && <div className={styles.diffDrawerStepper}>
           <button
             type="button"
             className={styles.iconAction}
@@ -207,6 +255,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           >
             <Icon name="arrowUp" size={12} />
           </button>
+          {activeIndex >= 0 && <span className={styles.diffDrawerCounter} data-acp-diff-drawer-counter="">
+            {t('sessions.acpDiffDrawerIndex', { current: activeIndex + 1, total: filtered.length })}
+          </span>}
           <button
             type="button"
             className={styles.iconAction}
@@ -218,7 +269,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           >
             <Icon name="arrowDown" size={12} />
           </button>
-        </>}
+        </div>}
         {onOpenTwiglane && <button
           type="button"
           className={`${styles.diffDrawerActionBtn} ${styles.diffDrawerTwiglaneBtn}`}
@@ -296,7 +347,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             </button>}
           </div>
         </div>}
-        <div className={styles.diffDrawerFileList} role="listbox" aria-label={t('sessions.acpDiffDrawerFiles')}>
+        <div ref={fileListRef} className={styles.diffDrawerFileList} role="listbox" aria-label={t('sessions.acpDiffDrawerFiles')}>
           {filtered.length > 0 ? filtered.map((entry) => {
             const { name, folder } = fileChipParts(directory ?? '', entry.path);
             const selected = entry.path === activeEntry.path;

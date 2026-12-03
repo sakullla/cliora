@@ -8,7 +8,7 @@ import { AcpDiff } from './AcpDiff';
 import { AcpImageFileCard, AcpToolImages } from './AcpImagePreview';
 import { AcpTerminalOutput } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
-import { displayPath, insideDirectory, locationTarget, splitImageSources, stripOuterCodeFence, visibleControls } from './acpView';
+import { displayPath, formatCommandDuration, insideDirectory, locationTarget, parseCommandOutput, splitImageSources, stripOuterCodeFence, visibleControls } from './acpView';
 import styles from './acp.module.css';
 
 /** Text longer than this starts folded to a few lines, with "show all". */
@@ -77,6 +77,78 @@ export function renderRuns(text: string, query: string, caseSensitive: boolean) 
   return splitMatchRuns(safe, query, caseSensitive).map((run, index) => run.hit
     ? <mark key={index} className={styles.findMark}>{run.text}</mark>
     : run.text);
+}
+
+/** Structured mini-console card for shell execution text output: parses exit code /
+ *  duration metadata, separates output surface, disables ligatures, and offers wrap + copy. */
+function CommandOutputCard({ text, truncated, status, searchQuery = '', searchCase = false, forceExpand = false }: {
+  text: string;
+  truncated: boolean;
+  status: AcpToolCall['status'];
+  searchQuery?: string;
+  searchCase?: boolean;
+  forceExpand?: boolean;
+}) {
+  const { t } = useTranslation();
+  const [all, setAll] = useState(false);
+  const [wrap, setWrap] = useState(true);
+  const parsed = parseCommandOutput(text);
+  const displayBody = parsed.body;
+  const copyText = parsed.body || parsed.raw;
+  const long = isLong(displayBody);
+  const failed = (parsed.exitCode !== null && parsed.exitCode !== 0) || (parsed.exitCode === null && status === 'failed');
+  const succeeded = parsed.exitCode === 0;
+  const durationLabel = parsed.durationMs !== null ? formatCommandDuration(parsed.durationMs) : '';
+
+  useEffect(() => {
+    const trimmed = searchQuery.trim();
+    if (!forceExpand || !long || !trimmed) return;
+    const hay = visibleControls(displayBody);
+    const matched = searchCase ? hay.includes(trimmed) : hay.toLowerCase().includes(trimmed.toLowerCase());
+    if (matched) setAll(true);
+  }, [forceExpand, long, searchQuery, searchCase, displayBody]);
+
+  return <div className={styles.cmdCard} data-acp-command-output="" data-failed={failed || undefined} data-succeeded={succeeded || undefined}>
+    <div className={styles.cmdHead}>
+      <Icon name="terminal" size={12} className={styles.cmdHeadIcon} />
+      {parsed.exitCode !== null
+        ? <span className={styles.cmdExit} data-failed={failed || undefined} data-succeeded={succeeded || undefined} data-acp-command-exit={parsed.exitCode}>
+            {t('sessions.acpTerminalExit', { code: parsed.exitCode })}
+          </span>
+        : <span className={styles.cmdLabel}>{t('sessions.acpCommandOutput')}</span>}
+      {durationLabel && <span className={styles.cmdMeta} data-acp-command-duration="">{durationLabel}</span>}
+      {parsed.lineCount > 0 && <span className={styles.cmdMeta} data-acp-command-lines="">{t('sessions.acpCommandLines', { count: parsed.lineCount })}</span>}
+      <div className={styles.cmdTools}>
+        {displayBody.trim() && <button
+          type="button"
+          className={styles.codeToggle}
+          data-acp-command-wrap=""
+          aria-pressed={wrap}
+          onClick={() => setWrap((current) => !current)}
+        >
+          {t('sessions.acpCodeWrap')}
+        </button>}
+        {copyText && <AcpCopyButton text={copyText} label={t('sessions.acpCopyToolOutput')} />}
+      </div>
+    </div>
+    {displayBody.trim()
+      ? <pre className={styles.cmdPre} data-wrap={wrap || undefined} data-folded={(long && !all) || undefined}>
+          {renderRuns(displayBody, searchQuery, searchCase)}
+        </pre>
+      : <p className={styles.cmdEmpty}>{t('sessions.acpTerminalNoOutput')}</p>}
+    {(long || truncated) && <div className={styles.cmdFoot}>
+      {long && <button
+        type="button"
+        className={styles.cmdFoldToggle}
+        aria-expanded={all}
+        onClick={() => setAll((value) => !value)}
+      >
+        <Icon name={all ? 'chevronDown' : 'chevronRight'} size={11} />
+        <span>{all ? t('sessions.acpShowLess') : (parsed.lineCount > 0 ? t('sessions.acpShowAllLines', { count: parsed.lineCount }) : t('sessions.acpShowAll'))}</span>
+      </button>}
+      {truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
+    </div>}
+  </div>;
 }
 
 /** Plain tool text: shown whole when short, folded with a toggle when long. */
@@ -182,9 +254,12 @@ export function AcpToolBody({
     switch (content.type) {
       case 'text': {
         const split = splitImageSources(content.text);
-        if (!split.sources.length) return <FoldedText key={index} text={content.text} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />;
+        const renderText = (body: string) => (call.toolKind === 'execute'
+          ? <CommandOutputCard text={body} truncated={content.truncated} status={call.status} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
+          : <FoldedText text={body} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />);
+        if (!split.sources.length) return <div key={index} className={styles.toolTextGroup}>{renderText(content.text)}</div>;
         return <div key={index} className={styles.toolTextGroup}>
-          {split.text && <FoldedText text={split.text} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />}
+          {split.text && renderText(split.text)}
           {firstImage < 0 && sourceCards()}
         </div>;
       }
@@ -268,10 +343,10 @@ export function AcpToolBody({
 
   return <div id={id} className={styles.toolBody}>
     {title.length > LONG_TITLE && (!titleShown || title.includes('\n')) && <div className={styles.toolText} data-acp-tool-title="">
-      <span className={styles.fieldLabel}>{t('sessions.acpStepCommand')}</span>
-      <div className={styles.commandLine}>
+      <div className={styles.commandLine} data-execute={call.toolKind === 'execute' || undefined}>
+        {call.toolKind === 'execute' && <span className={styles.commandPrompt} aria-hidden="true">$</span>}
         <code className={styles.commandText}>{renderRuns(title, searchQuery, searchCase)}</code>
-        <AcpCopyButton text={title} label={t('sessions.acpStepCommandCopy')} />
+        <AcpCopyButton text={title} label={t('sessions.acpStepCommandCopy')} className={styles.commandCopy} />
       </div>
     </div>}
     {call.content.map(contentView)}

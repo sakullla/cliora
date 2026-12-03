@@ -152,7 +152,9 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume }: {
           </li>;
         }
         return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-immediate={entry.immediate || undefined}>
-          <Icon name={entry.immediate ? 'arrowUp' : 'clock'} size={12} className={styles.queueGlyph} />
+          {entry.immediate
+            ? <Icon name="arrowUp" size={12} className={styles.queueGlyph} />
+            : <span className={styles.queueOrdinal} aria-hidden="true">{index + 1}</span>}
           <span className={styles.queueText} title={entry.text} onDoubleClick={() => onChange({ op: 'edit', id: entry.id })}>{preview}</span>
           {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
           {entry.immediate && <span className={styles.queueMeta}>{t('sessions.acpQueueNext')}</span>}

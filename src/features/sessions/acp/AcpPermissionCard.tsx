@@ -31,6 +31,18 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
 }) {
   const { t } = useTranslation();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const permActionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  function handlePermActionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number, total: number) {
+    if (busy || total < 2 || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      permActionRefs.current[(index + 1) % total]?.focus();
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      permActionRefs.current[(index - 1 + total) % total]?.focus();
+    }
+  }
 
   function handleQuestionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
     if (busy || !request.options.length || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -120,8 +132,26 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
     {request.subject && <p className={cardStyles.plainText} data-permission-subject="">{visibleControls(request.subject)}</p>}
     {request.description && <p className={cardStyles.plainText} data-permission-description="">{visibleControls(request.description)}</p>}
     <div className={cardStyles.cardActions}>
-      {request.options.map((option) => <button key={option.optionId} type="button" className={cardStyles.action} data-variant={optionVariant(option.kind)} data-option-kind={option.kind} disabled={busy} onClick={() => onAnswer(request.requestId, option.optionId)}>{option.name}</button>)}
-      <button type="button" className={cardStyles.action} data-variant="quiet" disabled={busy} onClick={() => onAnswer(request.requestId, null)}>{t('sessions.acpPermissionDismiss')}</button>
+      {request.options.map((option, index) => <button
+        key={option.optionId}
+        ref={(node) => { permActionRefs.current[index] = node; }}
+        type="button"
+        className={cardStyles.action}
+        data-variant={optionVariant(option.kind)}
+        data-option-kind={option.kind}
+        disabled={busy}
+        onClick={() => onAnswer(request.requestId, option.optionId)}
+        onKeyDown={(event) => handlePermActionKeyDown(event, index, request.options.length + 1)}
+      >{option.name}</button>)}
+      <button
+        ref={(node) => { permActionRefs.current[request.options.length] = node; }}
+        type="button"
+        className={cardStyles.action}
+        data-variant="quiet"
+        disabled={busy}
+        onClick={() => onAnswer(request.requestId, null)}
+        onKeyDown={(event) => handlePermActionKeyDown(event, request.options.length, request.options.length + 1)}
+      >{t('sessions.acpPermissionDismiss')}</button>
     </div>
   </section>;
 }

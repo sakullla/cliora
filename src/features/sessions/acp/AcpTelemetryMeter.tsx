@@ -143,6 +143,9 @@ export function AcpTelemetryMeter({ snapshot, live, compact, inlineRate = true }
       {usage && <span className={styles.telemetryTipGroup}>
         <span className={styles.telemetryTipHeading}>{t('sessions.acpTelemetryContext')}</span>
         <span className={styles.telemetryTipLine}>{exact}{high ? ` · ${t('sessions.acpUsageHigh')}` : ''}</span>
+        {ratio != null && <span className={styles.telemetryBar} aria-hidden="true">
+          <span className={styles.telemetryBarFill} data-level={high ? 'high' : 'normal'} style={{ width: `${Math.min(100, Math.max(2, Math.round(ratio * 100)))}%` }} />
+        </span>}
       </span>}
       {cost && <span className={styles.telemetryTipGroup}>
         <span className={styles.telemetryTipHeading}>{t('sessions.acpTelemetryCost')}</span>

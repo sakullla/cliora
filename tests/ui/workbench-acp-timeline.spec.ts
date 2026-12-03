@@ -1952,3 +1952,232 @@ test('long YOLO auto-approval notices render as compact single-line expandable r
   await toggle.click();
   await expect(body).toHaveCount(0);
 });
+
+test('text selection inside a reply offers floating quick-quote and smart quote button, and multi-turn chats offer a quiet turn outline', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'ready',
+      lastTurnReason: 'end_turn',
+      timeline: [
+        userMessage('u1', '第一轮：检查主题配色'),
+        agentMessage('m1', '第一段结论：深浅主题的暖灰与品牌青绿已同步，建议继续核对代码块边框。', { turnId: 'turn-1' }),
+        turnItem('turn-1', 'end_turn'),
+        userMessage('u2', '第二轮：核对代码块与差异抽屉'),
+        agentMessage('m2', '第二段结论：改动预览已支持拖拽宽度与路径复制。', { turnId: 'turn-2' }),
+        turnItem('turn-2', 'end_turn'),
+      ] as any,
+    })],
+  });
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+
+  // Quiet corner outline appears for >= 2 user turns, opens its menu, and jumps to the selected turn.
+  const outlineToggle = panel.locator('[data-acp-outline-toggle]');
+  await expect(outlineToggle).toBeVisible();
+  await expect(outlineToggle).toContainText('2 轮');
+  await outlineToggle.click();
+  const outlineMenu = panel.locator('[data-acp-outline-menu]');
+  await expect(outlineMenu).toBeVisible();
+  await expect(outlineMenu.locator('[data-acp-outline-item]')).toHaveCount(2);
+  await outlineMenu.locator('[data-acp-outline-item="u1"]').click();
+  await expect(outlineMenu).toHaveCount(0);
+  await expect(panel.locator('[data-item-id="u1"]')).toHaveAttribute('data-located', 'true');
+
+  // Selecting an excerpt inside a reply shows the floating selection toolbar and quotes only the chosen text.
+  const reply = panel.locator('[data-item-id="m2"]');
+  await reply.evaluate((node) => {
+    const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    let textNode: Text | null = null;
+    while (walker.nextNode()) {
+      const current = walker.currentNode as Text;
+      if (current.data.includes('拖拽宽度')) {
+        textNode = current;
+        break;
+      }
+    }
+    if (!textNode) throw new Error('target text node not found');
+    const start = textNode.data.indexOf('拖拽宽度');
+    const range = document.createRange();
+    range.setStart(textNode, start);
+    range.setEnd(textNode, start + 4);
+    const sel = window.getSelection()!;
+    sel.removeAllRanges();
+    sel.addRange(range);
+    node.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+  });
+  const selBar = panel.locator('[data-acp-selection-bar]');
+  await expect(selBar).toBeVisible();
+  await selBar.locator('[data-acp-selection-quote]').click();
+  await expect(selBar).toHaveCount(0);
+  await expect(panel.locator('[data-acp-composer] textarea')).toHaveValue('> 拖拽宽度\n\n');
+});
+
+test('multi-file changed strip review action opens diff drawer with file counter, path copy and resizer; long drafts toggle composer height', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'ready',
+      lastTurnReason: 'end_turn',
+      directory: '/work',
+      timeline: [
+        userMessage('u1', '批量调整两个样式文件'),
+        toolItem('edit-1', {
+          title: '编辑 src/a.css',
+          toolKind: 'edit',
+          status: 'completed',
+          content: [{ type: 'diff', path: '/work/src/a.css', oldText: 'gap: 4px;\n', newText: 'gap: 8px;\n', truncated: false }],
+        }),
+        toolItem('edit-2', {
+          title: '编辑 src/b.css',
+          toolKind: 'edit',
+          status: 'completed',
+          content: [{ type: 'diff', path: '/work/src/b.css', oldText: 'padding: 2px;\n', newText: 'padding: 6px;\n', truncated: false }],
+        }),
+        agentMessage('m1', '两处样式均已调整。', { turnId: 'turn-1' }),
+        turnItem('turn-1', 'end_turn'),
+      ] as any,
+    })],
+  });
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+
+  const reviewBtn = panel.locator('[data-acp-changed-files-review]');
+  await expect(reviewBtn).toBeVisible();
+  await reviewBtn.click();
+
+  const drawer = panel.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+  await expect(drawer.locator('[data-acp-diff-drawer-counter]')).toHaveText('1 / 2');
+  await expect(drawer.locator('[data-acp-diff-drawer-resizer]')).toBeVisible();
+  await drawer.locator('[data-acp-diff-drawer-next]').click();
+  await expect(drawer.locator('[data-acp-diff-drawer-counter]')).toHaveText('2 / 2');
+  await drawer.locator('[data-acp-diff-drawer-close]').click();
+  await expect(drawer).toHaveCount(0);
+
+  // A long multi-line draft reveals the composer expand toggle and expands the textarea.
+  const input = panel.locator('[data-acp-composer] textarea');
+  await input.fill(Array.from({ length: 16 }, (_, i) => `第 ${i + 1} 行长提示词说明`).join('\n'));
+  const expandBtn = panel.locator('[data-acp-composer-expand]');
+  await expect(expandBtn).toBeVisible();
+  const compactHeight = (await input.boundingBox())!.height;
+  await expandBtn.click();
+  await expect(expandBtn).toHaveAttribute('aria-pressed', 'true');
+  const expandedHeight = (await input.boundingBox())!.height;
+  expect(expandedHeight).toBeGreaterThan(compactHeight);
+});
+
+test('execute tool renders structured mini-console card with parsed exit code, duration, wrap toggle and no ligatures, and composer disables spellcheck/autocorrect', async ({ page }) => {
+  const command = 'grep -nE "background|border-color|--bg|--sidebar|--surface" src/styles/shell.css | head -n 45';
+  const rawOutput = [
+    'Created At: 2026-12-03T00:16:59Z',
+    'Completed At: 2026-12-03T00:17:01Z',
+    'Command exited with code 0.',
+    '',
+    'Command output:',
+    '11:  background: var(--sidebar);',
+    '18::root { --chrome-h: 50px; }',
+  ].join('\n');
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'ready',
+      timeline: [
+        userMessage('u1', '检查样式变量'),
+        toolItem('exec-1', {
+          title: command,
+          toolKind: 'execute',
+          status: 'completed',
+          content: [{ type: 'text', text: rawOutput, truncated: false }],
+        }),
+        agentMessage('m1', '检查完成。'),
+        turnItem('turn-1', 'end_turn'),
+      ] as any,
+    })],
+  });
+  await openWorkbench(page);
+  await page.evaluate(() => {
+    const copied: string[] = [];
+    Object.assign(window, { __copied: copied });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { copied.push(value); } } });
+  });
+  const panel = panelOf(page);
+
+  // Composer textarea disables macOS spellcheck / autocorrect.
+  const input = panel.locator('[data-acp-composer] textarea');
+  await expect(input).toHaveAttribute('spellcheck', 'false');
+  await expect(input).toHaveAttribute('autocorrect', 'off');
+  await expect(input).toHaveAttribute('autocapitalize', 'off');
+
+  // Expand the process and the execute step.
+  await panel.locator('[data-acp-process] > button[aria-expanded]').click();
+  const step = panel.locator('[data-item-id="tool:exec-1"]');
+  const monoTitle = step.locator('[data-mono]').first();
+  expect(await monoTitle.evaluate((el) => getComputedStyle(el).fontVariantLigatures)).toBe('none');
+  await step.locator('> button[aria-expanded]').click();
+
+  const card = step.locator('[data-acp-command-output]');
+  await expect(card).toBeVisible();
+  await expect(card.locator('[data-acp-command-exit="0"]')).toContainText('退出码 0');
+  await expect(card.locator('[data-acp-command-duration]')).toHaveText('2s');
+  await expect(card.locator('[data-acp-command-lines]')).toHaveText('2 行');
+  // No noisy "Created At:" header in the body; copy button copies clean output body.
+  await expect(card.locator('pre')).not.toContainText('Created At:');
+  await expect(card.locator('pre')).toContainText('11:  background: var(--sidebar);');
+
+  const wrapBtn = card.locator('[data-acp-command-wrap]');
+  await expect(wrapBtn).toHaveAttribute('aria-pressed', 'true');
+  await wrapBtn.click();
+  await expect(wrapBtn).toHaveAttribute('aria-pressed', 'false');
+
+  await card.getByRole('button', { name: '复制工具输出', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe(
+    '11:  background: var(--sidebar);\n18::root { --chrome-h: 50px; }',
+  );
+});
+
+test('jump-to-latest works immediately while AI is actively streaming and sending a new turn resumes auto-follow', async ({ page }) => {
+  const history = Array.from({ length: 24 }, (_, index) => agentMessage(`h${index}`, `历史段落 ${index}：用来撑满时间线滚动区。`.repeat(3)));
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'running', timeline: [...history, userMessage('u1', '开始输出')] })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const jump = panel.locator('[data-acp-jump]');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+
+  // Scroll up to pause auto-follow while AI streams rapid chunks.
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(jump).toBeVisible();
+
+  let seq = 2;
+  await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'stream-1', role: 'agent', text: '正在输出第一段。\n\n', truncated: false, turnId: 'turn-1', subagent: null });
+  await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'stream-1', role: 'agent', text: '正在输出第二段。\n\n', truncated: false, turnId: 'turn-1', subagent: null });
+
+  // Clicking "回到最新" while streaming snaps straight to bottom and keeps following subsequent chunks.
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+
+  for (let i = 0; i < 6; i += 1) {
+    await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'stream-1', role: 'agent', text: `后续流式内容 ${i}，确保自动跟随稳定。\n\n`, truncated: false, turnId: 'turn-1', subagent: null });
+  }
+  await expect(panel.locator('[data-item-id="stream-1"]')).toContainText('后续流式内容 5');
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(jump).toHaveCount(0);
+
+  // Scroll up again, then start a new user turn: auto-follow resumes automatically.
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(jump).toBeVisible();
+  await send(page, { sessionId: 'a1', seq: seq++, kind: 'item', item: userMessage('u2', '下一轮问题', { turnId: 'turn-2' }) });
+  await expect(jump).toHaveCount(0);
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+});
