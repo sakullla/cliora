@@ -479,6 +479,8 @@ export default {
   sshEndUnconfirmed: '结束未确认，记录已保留',
   sshEnded: '远端已结束',
   sshDisconnectedReattachable: '已断开，可继续会话',
+  sshDisconnectedTitle: 'SSH 连接已断开',
+  acpReattachHint: '连接恢复后，可继续原来的远端对话。',
   sshConnectionLost: '连接中断',
   railToggleHint: '双击会话图标也可切换',
   endedExpand: '展开已结束的会话',

@@ -29,6 +29,7 @@ function latestFailureDetail(snapshot: AcpSessionSnapshot): string {
 export function AcpEndedBar({
   snapshot,
   busy = false,
+  reattaching = false,
   onResume,
   onNewConversation,
   onOpenTerminal,
@@ -36,6 +37,7 @@ export function AcpEndedBar({
 }: {
   snapshot: AcpSessionSnapshot;
   busy?: boolean;
+  reattaching?: boolean;
   onResume?: () => Promise<void>;
   onNewConversation?: () => Promise<void>;
   onOpenTerminal?: () => Promise<void>;
@@ -53,13 +55,15 @@ export function AcpEndedBar({
   const unexpectedEnd = snapshot.endReason === 'exited' || snapshot.endReason === 'failed';
   const disconnected = !failed && (unexpectedEnd || snapshot.lastTurnReason === 'disconnected');
   const failureReason = failed ? latestFailureDetail(snapshot) : '';
-  const title = t(failed ? 'sessions.acpFailedTitle' : 'sessions.acpEndedTitle');
+  const hostedDisconnect = snapshot.hasSshOwner && snapshot.endReason === 'exited';
+  const title = t(hostedDisconnect ? 'sessions.sshDisconnectedTitle'
+    : failed ? 'sessions.acpFailedTitle' : 'sessions.acpEndedTitle');
   const detail = failureReason
     ? visibleControls(failureReason)
     : disconnected
-      ? t('sessions.acpEndedDisconnected')
+      ? t(hostedDisconnect ? 'sessions.acpReattachHint' : 'sessions.acpEndedDisconnected')
       : t('sessions.acpEndedHint');
-  const disabled = busy || !!action;
+  const disabled = busy || reattaching || !!action;
 
   async function runAction(kind: 'reopen' | 'terminal' | 'close', task: () => Promise<void>) {
     if (disabled) return;
@@ -100,7 +104,7 @@ export function AcpEndedBar({
         >
           <Icon name="refresh" size={13} />
           {onResume
-            ? t(action === 'reopen' ? 'sessions.reattaching' : 'sessions.reattachShort')
+            ? t(reattaching || action === 'reopen' ? 'sessions.reattaching' : 'sessions.reattachShort')
             : t(action === 'reopen' ? 'sessions.acpReopening' : 'sessions.acpRestoreReopen')}
         </button>}
         {onOpenTerminal && <button

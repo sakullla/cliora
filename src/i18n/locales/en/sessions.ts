@@ -479,6 +479,8 @@ export default {
   sshEndUnconfirmed: 'end unconfirmed, record retained',
   sshEnded: 'remote ended',
   sshDisconnectedReattachable: 'disconnected, can resume',
+  sshDisconnectedTitle: 'SSH connection lost',
+  acpReattachHint: 'Reconnect to continue the original remote conversation.',
   sshConnectionLost: 'connection lost',
   railToggleHint: 'or double-click a session icon',
   endedExpand: 'Show ended sessions',

@@ -47,7 +47,6 @@ import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationHandle, type AcpFindMatch } from './AcpConversation';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
-import { releaseAcpImages } from './acp/acpImageCache';
 import { releaseAcpMedia } from './acp/acpMediaCache';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import type {
@@ -579,6 +578,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** Registers a native conversation snapshot. A snapshot the window already holds with a
    *  newer sequence is kept: an older read must not undo output that already arrived. */
   function registerConversation(snapshot: AcpSessionSnapshot | null | undefined) {
+    if (snapshot && retiredSessionIds.current.has(snapshot.id)) return;
     acpStore.register(snapshot);
   }
   /** The summary of a session's native conversation, or null for a terminal session. */
@@ -939,10 +939,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // listed has no known end, so it shows no duration instead of the time since it started.
   const seenRunning = useRef(new Set<string>());
   const endedSeenAt = useRef(new Map<string, number>());
-  const autoRemoteReattachAttempted = useRef(new Set<string>());
-  useEffect(() => {
-    autoRemoteReattachAttempted.current.delete(activeTargetId);
-  }, [activeTargetId, active]);
+  const lastRemoteDiscovery = useRef(new Map<string, number>());
   const autoLocalRestoreAttempted = useRef(false);
   const [restoring, setRestoring] = useState(false);
   const [restoreError, setRestoreError] = useState('');
@@ -1075,7 +1072,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     writeRestoreRows(restoreRowsRef.current.filter((row) => !report.restored[row.saved.id]));
     // The per-record events already delivered their snapshots. Only a record whose event never
     // arrived (an older bridge) needs one list read as a completeness correction.
-    const missing = Object.keys(report.restored).filter((oldId) => !allSessionsRef.current.some((item) => item.id === report.restored[oldId]));
+    const missing = Object.values(report.restored).filter((id) => !acpStore.known(id) && !allSessionsRef.current.some((item) => item.id === id));
     if (missing.length) applyListedSessions(await native.listWorkbenchSessions());
     setSelectedId((current) => {
       const mapped = (selectedRestoreId && report.restored[selectedRestoreId]) || (current && report.restored[current]);
@@ -1167,6 +1164,43 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setActionError(formatFailure(value, t('sessions.restoreFailed'), t('sessions.retryRestore')));
     } finally { setBusy(''); setRestoring(false); }
   }
+  const remoteAcpRestore = useRef(new Set<string>());
+  async function reconnectHostedConversation(id: string) {
+    if (remoteAcpRestore.current.has(id)) return;
+    remoteAcpRestore.current.add(id);
+    setRestoringIds((current) => new Set(current).add(id));
+    setActionError('');
+    try {
+      const report = await native.restoreWorkbenchSession(id);
+      const replacement = report.restored[id];
+      if (!replacement) throw new Error(report.failures.find((item) => item.session.id === id)?.detail || t('sessions.restoreFailed'));
+      if (!acpStore.has(replacement)) registerConversation(await acp.session(replacement));
+      await applyRestoreReport(report);
+    } finally {
+      remoteAcpRestore.current.delete(id);
+      setRestoringIds((current) => { const next = new Set(current); next.delete(id); return next; });
+    }
+  }
+  // Retry a dropped transport once when the selected conversation was live here.
+  // A failed attempt leaves its original tab and manual recovery available.
+  const lastLiveHostedTab = useRef<string | null>(null);
+  const selectedConversation = selectedId ? conversations.get(selectedId) : undefined;
+  useEffect(() => {
+    if (!active || !selectedConversation?.hasSshOwner || !scopedSessions.some((row) => row.id === selectedConversation.id)) {
+      lastLiveHostedTab.current = null;
+      return;
+    }
+    if (acpIsLive(selectedConversation)) {
+      lastLiveHostedTab.current = selectedConversation.id;
+      return;
+    }
+    if (lastLiveHostedTab.current !== selectedConversation.id) return;
+    lastLiveHostedTab.current = null;
+    if (selectedConversation.endReason !== 'exited' || busy || restoring || !acpStore.get(selectedConversation.id)?.snapshot.nativeSessionId) return;
+    void reconnectHostedConversation(selectedConversation.id).catch((error) => {
+      setActionError(formatFailure(error, t('sessions.reattachFailed'), t('sessions.acpReattachHint')));
+    });
+  }, [active, selectedConversation, scopedSessions, busy, restoring]);
   // The saved records arrive beside the in-memory list: the pending rows are on screen before
   // any session has been restored. A bridge that does not answer this read keeps the old batch.
   useEffect(() => {
@@ -1221,7 +1255,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }).catch(() => { /* A missing list read leaves the event stream as the only source. */ });
     void onAcpEvent((event: AcpEvent) => {
       if (!alive || !event || typeof event.sessionId !== 'string') return;
-      if (acpStore.retired(event.sessionId)) return;
+      if (acpStore.retired(event.sessionId) || retiredSessionIds.current.has(event.sessionId)) return;
       const known = acpStore.known(event.sessionId);
       // Folded with the other events of this frame, then only that session's view renders.
       acpStore.push(event);
@@ -1263,6 +1297,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           remapLocalSelection({ [payload.savedSessionId]: restoredAcpId });
           setArrangement((current) => remapArrangement(current, { [payload.savedSessionId]: restoredAcpId }));
           if (payload.savedSessionId !== restoredAcpId) {
+            setSelectedId((current) => current === payload.savedSessionId ? restoredAcpId : current);
             forgetSession(payload.savedSessionId, { preserveArrangement: true });
             rebindFeedback({ [payload.savedSessionId]: restoredAcpId });
           }
@@ -2012,7 +2047,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (takeFocus) appliedFocusToken.current = focusToken;
       setSelectedId((current) => {
         if (takeFocus) return focusSessionId;
-        if (current && next.some((item) => item.id === current)) return current;
+        if (current && (acpStore.known(current) || next.some((item) => item.id === current))) return current;
         if (current && pendingSelectionId.current === current && (acpStore.known(current) || newLaunchPending.current)) return current;
         if (current && pendingSelectionId.current === current) pendingSelectionId.current = null;
         // Only the scoped selection effect may choose a fallback. The global
@@ -2043,6 +2078,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void native.listWorktreeLedger().then((rows) => {
       if (alive) setLedger(Array.isArray(rows) ? rows : []);
     }).catch(() => {});
+    return () => { alive = false; offLaunchSettings(); };
+  }, [active, focusToken, focusSessionId, reload, remoteSshEnabled, t]);
+
+  useEffect(() => { lastRemoteDiscovery.current.clear(); }, [reload, remoteSshEnabled]);
+  useEffect(() => {
+    if (!active || !nativeAvailable) return;
+    const last = lastRemoteDiscovery.current.get(activeTargetId);
+    if (last !== undefined && Date.now() - last < FOCUS_REFRESH_INTERVAL) return;
+    let alive = true;
     const listedRemoteProjects = remoteSshEnabled ? native.listRemoteProjects().catch(() => null) : Promise.resolve([] as RemoteProject[]);
     const listedRemoteTargets = remoteSshEnabled ? native.listRemoteTargets().catch(() => null) : Promise.resolve([] as RemoteTarget[]);
     void listedRemoteProjects.then((listed) => {
@@ -2052,23 +2096,25 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // Keep the shell's saved hosts until a real query finishes.
       if (alive && remoteSshEnabled && Array.isArray(listed)) setLoadedRemoteTargets(listed);
     });
-    void Promise.all([
-      listedSessions,
-      listedRemoteProjects,
-      listedRemoteTargets,
-      remoteSshEnabled && activeTargetId !== 'local' ? native.listRemoteSessions(activeTargetId).catch((error) => {
-        if (alive) setActionError(formatFailure(error, t('sessions.reattachFailed'), t('sessions.reattachNext')));
-        return null;
-      }) : Promise.resolve([]),
-    ]).then(async ([, remoteProjects, remoteTargets, remoteSessions]) => {
-      if (!alive || !remoteSshEnabled || autoRemoteReattachAttempted.current.has(activeTargetId)
+    const listedRemoteSessions = remoteSshEnabled && activeTargetId !== 'local'
+      ? native.listRemoteSessions(activeTargetId).catch((error) => {
+          if (alive) setActionError(formatFailure(error, t('sessions.reattachFailed'), t('sessions.reattachNext')));
+          return null;
+        })
+      : Promise.resolve([]);
+    void Promise.all([listedRemoteProjects, listedRemoteTargets, listedRemoteSessions]).then(async ([remoteProjects, remoteTargets, remoteSessions]) => {
+      if (!alive
         || !Array.isArray(remoteProjects) || !Array.isArray(remoteTargets) || !Array.isArray(remoteSessions)) return;
+      if (!remoteSessions.length) {
+        lastRemoteDiscovery.current.set(activeTargetId, Date.now());
+        return;
+      }
       // Discovery can finish after local restoration or a user launch. Compare
       // the index with a fresh, unscoped list instead of the startup snapshot.
       const latest = await native.listWorkbenchSessions();
-      if (!alive || autoRemoteReattachAttempted.current.has(activeTargetId)) return;
+      if (!alive) return;
       if (Array.isArray(latest)) {
-        autoRemoteReattachAttempted.current.add(activeTargetId);
+        lastRemoteDiscovery.current.set(activeTargetId, Date.now());
         const projectTargets = new Map(remoteProjects.map((item) => [`remote:${item.id}`, item.targetId]));
         const validTargetIds = new Set(remoteTargets.filter((item) => item.enabled).map((item) => item.id));
         const identity = (targetId: string, remoteSessionId: string) => JSON.stringify([targetId, remoteSessionId]);
@@ -2098,15 +2144,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (requests.length) void Promise.allSettled(requests).then((results) => {
           const failure = results.find((result) => result.status === 'rejected');
           if (failure) {
-            autoRemoteReattachAttempted.current.delete(activeTargetId);
+            lastRemoteDiscovery.current.delete(activeTargetId);
             if (alive) setActionError(formatFailure(failure.reason, t('sessions.reattachFailed'), t('sessions.reattachNext')));
           }
           return native.listWorkbenchSessions();
         }).then((sessions) => { if (alive && Array.isArray(sessions)) applyListedSessions(sessions); }).catch(() => {});
       }
     }).catch(() => { /* Session list failures are reported by the attachment above. */ });
-    return () => { alive = false; offLaunchSettings(); };
-  }, [active, activeTargetId, focusToken, focusSessionId, reload, remoteSshEnabled, t]);
+    return () => { alive = false; };
+  }, [active, activeTargetId, reload, remoteSshEnabled, t]);
 
   useEffect(() => {
     // The dialog keeps only a YOLO choice this launch can express: a conversation's entry
@@ -2420,6 +2466,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function forgetSession(id: string, options?: { preserveArrangement?: boolean }) {
+    if (acpStore.known(id)) {
+      acpStore.retire(id);
+      releaseAcpMedia(id);
+    }
     const forgotten = allSessionsRef.current.find((item) => item.id === id);
     const remoteKey = forgotten?.remoteSessionId
       && !allSessionsRef.current.some((item) => item.id !== id && item.remoteSessionId === forgotten.remoteSessionId)
@@ -3177,7 +3227,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   async function resumeNativeConversation(session: WorkbenchSession, nativeId: string) {
     // The conversation keeps the version it negotiated: reopening a v2 session
     // as v1 would hand it a different handshake.
-    const preference = acpStore.get(session.id)?.snapshot.connection?.preference;
+    const original = acpStore.get(session.id)?.snapshot;
+    const preference = original?.connection?.preference;
     const result = await native.launchCli({
       ...inheritedBinding(session),
       toolId: session.toolId,
@@ -3194,7 +3245,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
     if (result.warnings?.length) setNotice(result.warnings.join('\n'));
     const opened = await adoptLaunchResult(result);
-    if (opened) { onFailure(null); selectPendingSession(opened, result.projectId); }
+    if (opened) {
+      const resumed = acpStore.get(opened)?.snapshot;
+      if (session.projectId?.startsWith('remote:') && original && !original.hasSshOwner && !acpIsLive(original)
+        && original.nativeSessionId === nativeId && resumed?.nativeSessionId === nativeId && ['loaded', 'resumed'].includes(resumed.resume)
+        && opened !== session.id) {
+        await acp.close(session.id);
+        setArrangement((current) => remapArrangement(current, { [session.id]: opened }));
+        rebindFeedback({ [session.id]: opened });
+        forgetSession(session.id, { preserveArrangement: true });
+      }
+      onFailure(null);
+      selectPendingSession(opened, result.projectId);
+    }
   }
 
   /** Withdraw the turn: pending authorizations are withdrawn by the host until the turn
@@ -3225,9 +3288,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   async function closeConversationNow(sessionId: string) {
     const order = arrangedSessions.map((item) => item.id);
     await acp.close(sessionId);
-    acpStore.retire(sessionId);
-    releaseAcpImages(sessionId);
-    releaseAcpMedia(sessionId);
     forgetSession(sessionId);
     const rest = sessionsRef.current.filter((item) => item.id !== sessionId);
     setSelectedId((current) => selectionAfterClose(current, new Set([sessionId]), order, rest));
@@ -4933,7 +4993,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     onRespondUrlElicitation={(requestId, action) => acp.respondUrlElicitation(session.id, requestId, action)}
                     onOpenUrlElicitation={(elicitationId) => acp.openElicitationUrl(session.id, elicitationId)}
                     onListFiles={(query) => acp.listFiles(session.id, query, 50)} onReadImage={(path) => acp.readImage(session.id, path)} onNativeSessions={(cursor) => acp.nativeSessions(session.id, cursor)}
-                    onReattachRemote={session.projectId?.startsWith('remote:') ? () => reconnectLocalSession(session) : undefined}
+                    reattaching={restoringIds.has(session.id)}
+                    onReattachRemote={session.projectId?.startsWith('remote:') ? () => reconnectHostedConversation(session.id) : undefined}
                     onDeleteNativeSession={(nativeId) => acp.deleteNativeSession(session.id, nativeId)} onResumeNative={(nativeId) => resumeNativeConversation(session, nativeId)} onNewConversation={() => launchInDirectory(session, 'acp')}
                     onReconnect={() => acp.reconnect(session.id).then(() => undefined)}
                     onResumeHistory={() => acp.resumeSession(session.id).then(() => undefined)}

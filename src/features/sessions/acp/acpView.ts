@@ -598,10 +598,12 @@ export type AcpRunPhase = {
  * question; a session that takes a prompt is `idle`; an ended one is `disconnected`.
  * A session waiting on a login, or still connecting, is neither idle nor sending.
  */
-export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>): AcpRunPhase {
+export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline' | 'hasSshOwner' | 'endReason'>): AcpRunPhase {
   const state = snapshot.state;
   if (state === 'closed' || state === 'failed') {
-    return { phase: 'disconnected', labelKey: state === 'failed' ? 'sessions.acpStateFailed' : 'sessions.taskEnded', action: 'none', waitingFor: null, asksQuestion: false };
+    const labelKey = state === 'failed' ? 'sessions.acpStateFailed'
+      : snapshot.hasSshOwner && snapshot.endReason === 'exited' ? 'sessions.sshDisconnectedTitle' : 'sessions.taskEnded';
+    return { phase: 'disconnected', labelKey, action: 'none', waitingFor: null, asksQuestion: false };
   }
   if (state === 'auth_required') {
     return { phase: 'login', labelKey: 'sessions.acpStateLogin', action: 'none', waitingFor: null, asksQuestion: false };
@@ -616,10 +618,10 @@ export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pendin
     return { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send', waitingFor: null, asksQuestion: false };
   }
   const pending = new Set(snapshot.pending);
-  const requests = snapshot.timeline.flatMap((item) => {
+  const requests = pending.size ? snapshot.timeline.flatMap((item) => {
     const request = pendingRequest(item);
     return request && pending.has(request) ? [{ kind: item.kind, request, item }] : [];
-  });
+  }) : [];
   const asksQuestion = requests.length > 0 && requests.every((entry) => isAskUserItem(entry.item));
   if (state === 'waiting_permission') {
     if (!requests.length) {

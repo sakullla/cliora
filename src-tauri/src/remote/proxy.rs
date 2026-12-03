@@ -13,7 +13,7 @@
 //! there selects that proxy instead of the detected one.
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -709,7 +709,7 @@ fn socks5_connect(stream: &mut TcpStream, host: &str, port: u16) -> Result<(), S
     Ok(())
 }
 
-fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant) -> Result<(TcpStream, Vec<u8>), String> {
+fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant, identification: &[u8]) -> Result<(TcpStream, Vec<u8>), String> {
     let mut stream = connect_any(&endpoint.host, endpoint.port, deadline, PROXY_CONNECT_TIMEOUT)?;
     stream.set_read_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
     stream.set_write_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
@@ -720,9 +720,9 @@ fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant) 
             Vec::new()
         }
     };
-    // Some proxies acknowledge a tunnel before dialling the host and close it when
-    // that fails. An SSH server speaks first, so wait for its greeting while a
-    // direct connection is still possible. A silent server keeps the tunnel.
+    // Some CONNECT proxies wait for the first client bytes before dialing.
+    // Send OpenSSH's identification before probing for an early upstream close.
+    stream.write_all(identification).map_err(|error| error.to_string())?;
     if greeting.is_empty() {
         stream.set_read_timeout(Some(remaining(deadline)?)).map_err(|error| error.to_string())?;
         let mut buffer = [0u8; 4096];
@@ -741,13 +741,20 @@ fn through_proxy(endpoint: &Endpoint, host: &str, port: u16, deadline: Instant) 
 /// Prefer the proxy; connect directly when it fails. Returns the stream, any
 /// server bytes already read from it, and whether it fell back to direct.
 pub fn connect_outcome(endpoint: &Endpoint, host: &str, port: u16) -> Result<(TcpStream, Vec<u8>, bool), String> {
+    connect_identified(endpoint, host, port, &[])
+}
+
+fn connect_identified(endpoint: &Endpoint, host: &str, port: u16, identification: &[u8]) -> Result<(TcpStream, Vec<u8>, bool), String> {
     let started = Instant::now();
-    let proxy_error = match through_proxy(endpoint, host, port, started + PROXY_BUDGET) {
+    let proxy_error = match through_proxy(endpoint, host, port, started + PROXY_BUDGET, identification) {
         Ok((stream, greeting)) => return Ok((stream, greeting, false)),
         Err(error) => error,
     };
     connect_any(host, port, started + TOTAL_BUDGET, TOTAL_BUDGET)
-        .map(|stream| (stream, Vec::new(), true))
+        .and_then(|mut stream| {
+            stream.write_all(identification).map_err(|error| error.to_string())?;
+            Ok((stream, Vec::new(), true))
+        })
         .map_err(|direct| format!("通过代理 {} 连接失败（{proxy_error}），直接连接也失败（{direct}）", authority(&endpoint.host, endpoint.port)))
 }
 
@@ -821,7 +828,14 @@ fn helper(args: &[String]) -> Result<(), String> {
         port: proxy_port.parse().map_err(|_| "代理端口无效")?,
     };
     let port: u16 = port.parse().map_err(|_| "端口无效")?;
-    let (stream, greeting, fell_back) = connect_outcome(&endpoint, host, port)?;
+    // OpenSSH writes this line before reading the server banner. Only the
+    // identification can be repeated on direct fallback, before key exchange.
+    let mut identification = Vec::new();
+    std::io::stdin().lock().take(255).read_until(b'\n', &mut identification).map_err(|error| error.to_string())?;
+    if !identification.starts_with(b"SSH-2.0-") || !identification.ends_with(b"\n") {
+        return Err("SSH 客户端版本行无效".into());
+    }
+    let (stream, greeting, fell_back) = connect_identified(&endpoint, host, port, &identification)?;
     if fell_back {
         eprintln!("{}", format_direct_fallback_marker(&endpoint, host, port));
     }
@@ -1035,6 +1049,33 @@ mod tests {
         let mut output = Vec::new();
         relay(stream, &greeting, std::io::Cursor::new(b"client-hello".to_vec()), &mut output).unwrap();
         output
+    }
+
+    #[test]
+    fn openssh_identification_unblocks_a_silent_tunnel_and_survives_direct_fallback() {
+        let client_id = b"SSH-2.0-client\r\n";
+        for (proxy_mode, direct) in [("ok", false), ("drop", true)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let peer = std::thread::spawn(move || {
+                let (mut socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let mut line = [0; 16];
+                socket.read_exact(&mut line).unwrap();
+                assert_eq!(&line, client_id);
+                socket.write_all(GREETING).unwrap();
+                let mut rest = Vec::new();
+                socket.read_to_end(&mut rest).unwrap();
+                assert_eq!(rest, b"payload");
+            });
+            let proxy = http_proxy(proxy_mode, Default::default());
+            let (stream, greeting, fell_back) = connect_identified(&endpoint(Kind::Http, proxy), "127.0.0.1", port, client_id).unwrap();
+            assert_eq!(fell_back, direct);
+            let mut output = Vec::new();
+            relay(stream, &greeting, std::io::Cursor::new(b"payload".to_vec()), &mut output).unwrap();
+            assert_eq!(output, GREETING);
+            peer.join().unwrap();
+        }
     }
 
     #[test]

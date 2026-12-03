@@ -229,6 +229,41 @@ pub(super) fn wait_for<T>(mut probe: impl FnMut() -> Option<T>, what: &str) -> T
 }
 
 #[test]
+fn hosted_attach_publishes_replayed_updates_together() {
+    let directory = temp_dir();
+    let mut spec = spec(directory.path());
+    spec.project_id = Some("remote:fixture".into());
+    spec.ssh_owner = Some((uuid::Uuid::new_v4(), true));
+    spec.resume_native_id = Some("same-agent".into());
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        for (method, result) in [
+            ("initialize", json!({"protocolVersion": 1, "agentCapabilities": {}})),
+            ("_cliora/attach", json!({"sessionId": "same-agent"})),
+            ("_cliora/live", json!({"truncated": false})),
+        ] {
+            let request = agent.next_line();
+            assert_eq!(request["method"], method);
+            if method == "_cliora/attach" { assert_eq!(request["params"]["sessionId"], "same-agent"); }
+            if method == "_cliora/live" {
+                for i in 0..100 { agent.chunk("same-agent", "answer", &format!("{i} ")); }
+            }
+            agent.send(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}));
+        }
+        agent.stay_connected();
+    });
+    let attached = open(spec, io).unwrap();
+    assert_eq!(attached.resume, "loaded");
+    let events = events_of(&attached.id);
+    assert_eq!(events.len(), 1);
+    let AcpUpdate::Snapshot { snapshot } = &events[0].update else { panic!("expected the complete replay") };
+    let text = messages(snapshot).into_iter().map(|item| item.text).collect::<String>();
+    assert_eq!(text, (0..100).map(|i| format!("{i} ")).collect::<String>());
+    detach(&attached.id);
+    worker.join().unwrap();
+}
+
+#[test]
 fn frames_split_across_writes_are_reassembled_and_coalesced() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
@@ -1356,8 +1391,11 @@ for line in sys.stdin:
     spec.resume_native_id = opened.native_session_id.clone();
     let resumed = start(spec, None, Some(None)).unwrap();
     assert_eq!(resumed.native_session_id, opened.native_session_id);
-    assert_eq!(resumed.resume, "resumed");
+    assert_eq!(resumed.resume, "loaded");
     assert!(messages(&resumed).iter().any(|message| message.text == "first turn"));
+    let replay_events = events_of(&resumed.id);
+    assert_eq!(replay_events.len(), 1, "the replay publishes one complete snapshot");
+    assert!(matches!(replay_events[0].update, AcpUpdate::Snapshot { .. }));
     prompt(&resumed.id, "second turn").unwrap();
     wait_for(|| (snapshot_of(&resumed.id).last_turn_reason == "end_turn").then_some(()), "远端轮次已结束");
     close(&resumed.id).unwrap();

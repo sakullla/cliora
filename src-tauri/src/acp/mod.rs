@@ -1048,7 +1048,9 @@ impl Session {
             last_turn_reason: Mutex::new(""),
             end_reason: Mutex::new(""),
             seq: AtomicU64::new(0),
-            silent: AtomicBool::new(false),
+            // An attach rebuilds a private snapshot from the owner's buffered
+            // history. Publish it once the owner acknowledges the replay.
+            silent: AtomicBool::new(spec.ssh_owner.is_some_and(|(_, attaching)| attaching)),
             order: Order::default(),
             writer: Mutex::new(Some(writer)),
             shutdown: Mutex::new(shutdown),
@@ -1111,12 +1113,11 @@ impl Session {
     /// event, read under the publication order.
     fn publish(&self) {
         let _order = self.order();
+        if self.silent.load(Ordering::SeqCst) { return; }
         let mut snapshot = self.snapshot();
         let seq = self.next_seq();
         snapshot.seq = seq;
-        if !self.silent.load(Ordering::SeqCst) {
-            emit(AcpEvent { session_id: self.id.clone(), seq, update: AcpUpdate::Snapshot { snapshot: Box::new(snapshot) } });
-        }
+        emit(AcpEvent { session_id: self.id.clone(), seq, update: AcpUpdate::Snapshot { snapshot: Box::new(snapshot) } });
     }
 
     fn next_seq(&self) -> u64 {
@@ -3801,10 +3802,11 @@ impl Session {
         if (*guard(&self.last_turn_reason)).is_empty() {
             *guard(&self.last_turn_reason) = "disconnected";
         }
-        self.diagnostic(&format!(
-            "agent 已退出{}",
-            exit_code.map(|code| format!("（退出码 {code}）")).unwrap_or_default()
-        ));
+        if self.ssh_owner.is_some() && end_reason == "exited" {
+            self.diagnostic("SSH 连接已断开");
+        } else {
+            self.diagnostic(&format!("agent 已退出{}", exit_code.map(|code| format!("（退出码 {code}）")).unwrap_or_default()));
+        }
         self.publish();
     }
 
@@ -4820,7 +4822,16 @@ fn open_attempt(
             return Err(OpenFailure::Failed(error));
         }
     }
+    let attached = spec.ssh_owner.is_some_and(|(_, attaching)| attaching);
+    if attached && matches!(*guard(&session.state), "closed" | "failed") {
+        return Err(OpenFailure::Failed("重连期间 SSH 连接已断开".into()));
+    }
     sessions().insert(id, Arc::clone(&session));
+    if attached {
+        let _order = session.order();
+        session.silent.store(false, Ordering::SeqCst);
+        session.publish();
+    }
     Ok(session.snapshot())
 }
 
@@ -4938,7 +4949,8 @@ impl Session {
             let setup = self.request("_cliora/attach", json!({"sessionId": native})).map_err(SetupError::Failed)?;
             self.set_native(Some(native));
             self.apply_session_setup(&setup);
-            *guard(&self.resume) = "resumed";
+            // The owner replays the retained session history in _cliora/live.
+            *guard(&self.resume) = "loaded";
             return Ok(true);
         }
         self.establish_with(self.resume_target.clone())

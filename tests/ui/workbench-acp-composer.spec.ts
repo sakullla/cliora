@@ -1260,6 +1260,39 @@ test('starting and ready empty states, ended recovery banner and copyable diagno
   await expect.poll(async () => (await testState(page)).launches.at(-1)).toMatchObject({ toolId: 'codex', interaction: 'acp', directory: 'C:/work/app', sessionId: null });
 });
 
+test('a proxy reset retries the hosted ACP session and manual recovery replaces the old tab', async ({ page }) => {
+  const original = snapshot({ id: 'before-reset', projectId: 'remote:folder', directory: '/srv/repo', hasSshOwner: true,
+    timeline: [userMessage('previous', '保留这条消息')], nativeSessionId: 'same-agent' });
+  await installAcpMock(page, { remoteHost: true, conversations: [original] });
+  await page.addInitScript(() => {
+    const w = window as any;
+    const invoke = w.__TAURI_INTERNALS__.invoke;
+    w.restoreAttempts = [];
+    w.__TAURI_INTERNALS__.invoke = async (cmd: string, args: { sessionId: string }) => {
+      if (cmd !== 'restore_workbench_session') return invoke(cmd, args);
+      w.restoreAttempts.push(args.sessionId);
+      if (w.restoreAttempts.length === 1) throw new Error('SSH temporarily unavailable');
+      const replacement = { ...w.__acpTest.conversations[0], id: 'reattached', state: 'ready', endReason: '', resume: 'resumed' };
+      w.__acpTest.conversations.splice(0, 1, replacement);
+      return { restored: { [args.sessionId]: replacement.id }, failures: [] };
+    };
+  });
+  await openWorkbench(page);
+  await expect(panelOf(page, original.id)).toBeVisible();
+  await hostState(page, { seq: 10, state: 'closed', endReason: 'exited', lastTurnReason: 'disconnected' }, original.id);
+  await expect.poll(() => page.evaluate(() => (window as any).restoreAttempts)).toEqual([original.id]);
+  await expect(panelOf(page, original.id)).toContainText('SSH 连接已断开');
+  await panelOf(page, original.id).getByRole('button', { name: '继续会话', exact: true }).click();
+  await expect(panelOf(page, 'reattached')).toContainText('保留这条消息');
+  await page.evaluate(({ id, snapshot }) => (window as any).__acpEvent({ kind: 'snapshot', seq: 99, sessionId: id, snapshot }), { id: original.id, snapshot: original });
+  await expect(page.locator('[role="tab"][data-session-id="reattached"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[role="tab"][data-session-id="before-reset"]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).restoreAttempts)).toEqual([original.id, original.id]);
+  const state = await testState(page);
+  expect(state.prompts).toEqual([]);
+  expect(state.launches).toEqual([]);
+});
+
 test('an ended SSH conversation continues its native session in the same remote directory', async ({ page }) => {
   const original = snapshot({
     id: 'acp-ended',
@@ -1284,6 +1317,7 @@ test('an ended SSH conversation continues its native session in the same remote 
   await page.evaluate(() => { (window as any).__acpTest.failLaunch = null; });
   await resume.click();
   await expect(page.locator('[data-pane-session="a1"]')).toBeVisible();
+  await expect(page.locator('[role="tab"][data-session-id="acp-ended"]')).toHaveCount(0);
   const { launches, prompts } = await testState(page);
   expect(launches).toHaveLength(2);
   for (const launch of launches) expect(launch).toMatchObject({

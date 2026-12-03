@@ -18,7 +18,9 @@ export function acpTurnActive(snapshot: AcpSessionSnapshot): boolean {
 
 /** The rail row of a conversation. Only the fields the shared rail reads are set;
  *  a conversation has no exit code, so an ended one reports none instead of 0. */
-export function acpRow(snapshot: Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'projectId' | 'directory' | 'mode' | 'state'>): WorkbenchSession {
+type AcpRowFields = Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'projectId' | 'directory' | 'mode' | 'state' | 'hasSshOwner' | 'endReason'>;
+
+export function acpRow(snapshot: AcpRowFields): WorkbenchSession {
   return {
     id: snapshot.id,
     toolId: snapshot.toolId,
@@ -26,7 +28,9 @@ export function acpRow(snapshot: Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'pro
     directory: snapshot.directory,
     mode: snapshot.mode,
     running: acpIsLive(snapshot),
-    ...(snapshot.projectId?.startsWith('remote:') ? { connectionState: acpIsLive(snapshot) ? 'connected' as const : 'remote_ended' as const } : {}),
+    ...(snapshot.projectId?.startsWith('remote:') ? {
+      connectionState: acpIsLive(snapshot) ? 'connected' : snapshot.hasSshOwner && snapshot.endReason === 'exited' ? 'disconnected' : 'remote_ended',
+    } as const : {}),
     exitCode: null,
   };
 }

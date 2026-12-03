@@ -188,6 +188,9 @@ test('the rail row, liveness and the wording tables describe only what the host 
   assert.deepEqual({ id: live.id, toolId: live.toolId, directory: live.directory, running: live.running, exitCode: live.exitCode }, { id: 'a1', toolId: 'codex', directory: 'C:/work', running: true, exitCode: null });
   assert.equal(acpRow(snapshot({ state: 'closed' })).running, false);
   assert.equal(acpRow(snapshot({ state: 'closed' })).exitCode, null);
+  const hosted = { projectId: 'remote:folder', hasSshOwner: true, state: 'closed' };
+  assert.equal(acpRow(snapshot({ ...hosted, endReason: 'exited' })).connectionState, 'disconnected');
+  assert.equal(acpRow(snapshot({ ...hosted, endReason: 'closed' })).connectionState, 'remote_ended');
 
   assert.equal(acpTurnKey(''), null);
   assert.equal(acpTurnKey('end_turn'), 'sessions.acpTurnEnd');

@@ -980,6 +980,7 @@ test('host switching restores each host last session without relaunching or repl
   await selectHost(page, '第二台主机');
   await sessionTab(page, 'host-2-2').click();
   const replays = await page.evaluate(() => (window as any).__hostSelectionCalls.filter((call: any) => call.command === 'replay_workbench_session').length);
+  const projectReads = await page.evaluate(() => (window as any).__hostSelectionCalls.filter((call: any) => call.command === 'list_projects').length);
   for (let round = 0; round < 3; round++) {
     for (const [hostName, id] of [['本机', 'local-2'], ['测试远程主机', 'host-1-2'], ['第二台主机', 'host-2-2']]) {
       await selectHost(page, hostName);
@@ -989,6 +990,7 @@ test('host switching restores each host last session without relaunching or repl
   }
   const calls = await page.evaluate(() => (window as any).__hostSelectionCalls);
   expect(calls.filter((call: any) => call.command === 'replay_workbench_session')).toHaveLength(replays);
+  expect(calls.filter((call: any) => call.command === 'list_projects')).toHaveLength(projectReads);
   expect(calls.filter((call: any) => ['launch_cli', 'reattach_workbench_session', 'close_workbench_session'].includes(call.command))).toEqual([]);
   expect(await page.evaluate(() => localStorage.getItem('cliora:workbench-selected'))).toBe('local-2');
 });

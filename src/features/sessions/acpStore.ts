@@ -7,7 +7,7 @@ import { clearAcpRate } from './acp/acpRate.ts';
 
 /** What the workbench frame (rail, titles, tones, menus) reads of a conversation.
  *  It changes only when one of these fields does, never on a streamed chunk. */
-export type AcpSummary = Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'projectId' | 'directory' | 'mode' | 'state'> & {
+export type AcpSummary = Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'projectId' | 'directory' | 'mode' | 'state' | 'hasSshOwner' | 'endReason'> & {
   /** Requests still waiting for this person; 0 once the conversation has ended. */
   pendingCount: number;
   /** The title the agent reported, if any. */
@@ -100,6 +100,8 @@ export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
     directory: snapshot.directory,
     mode: snapshot.mode,
     state: snapshot.state,
+    hasSshOwner: snapshot.hasSshOwner,
+    endReason: snapshot.endReason,
     pendingCount: acpPendingCount(snapshot),
     title: snapshot.info?.title ?? null,
     phase: { phase: phase.phase, labelKey: phase.labelKey, action: phase.action },
@@ -109,7 +111,8 @@ export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
 function sameSummary(a: AcpSummary | undefined, b: AcpSummary): boolean {
   if (!a) return false;
   return a.id === b.id && a.toolId === b.toolId && a.projectId === b.projectId && a.directory === b.directory
-    && a.mode === b.mode && a.state === b.state && a.pendingCount === b.pendingCount && a.title === b.title
+    && a.mode === b.mode && a.state === b.state && a.hasSshOwner === b.hasSshOwner && a.endReason === b.endReason
+    && a.pendingCount === b.pendingCount && a.title === b.title
     && a.phase.phase === b.phase.phase && a.phase.labelKey === b.phase.labelKey && a.phase.action === b.phase.action;
 }
 

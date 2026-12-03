@@ -106,6 +106,7 @@ test('only the subscribers of an updated session are notified', () => {
   assert.notEqual(store.summaries(), before);
   assert.deepEqual(store.summaries().get('a2'), {
     id: 'a2', toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', state: 'ready', pendingCount: 1, title: '修复登录',
+    hasSshOwner: undefined, endReason: '',
     // The summary carries the one phase every surface words the same way (R21).
     phase: { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send' },
   });
