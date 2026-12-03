@@ -544,7 +544,13 @@ test('an elicitation form checks its schema, sends nothing invalid, and declines
   const dock = panel.locator('[data-acp-ask-dock="expanded"]');
   await expect(dock).toBeVisible();
   await expect(dock).toContainText('待回答（3）');
-  await expect(panel.locator('[data-acp-ask-anchor="q1"]')).toBeVisible();
+  const anchor = panel.locator('[data-acp-ask-anchor="q1"]');
+  await expect(anchor).toBeVisible();
+  // The anchor is a quiet line that keeps the question's place: no second way in, no repeated wait (R3).
+  await expect(anchor).toContainText('问题：补充发布信息 · 在下方作答');
+  await expect(anchor).not.toContainText('等待回答');
+  await expect(anchor.getByRole('button')).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: '去回答' })).toHaveCount(0);
   const first = dock.locator('form[data-item-id="e1"]');
   await expect(first).toBeVisible();
 
@@ -1032,7 +1038,9 @@ test('a dropped outside image waits on its own card without hiding Stop, offers 
   await expect(approval.getByRole('button', { name: '拒绝', exact: true })).toBeVisible();
   await expect(approval.getByRole('button')).toHaveCount(2);
   await expect(approval).toContainText('不会让 Codex 获得目录外的读取权限');
-  await expect(panel.getByText('1 项等你处理')).toBeVisible();
+  // The card is in sight above the input, so no pending bar points at it (R3).
+  await expect(approval).toBeInViewport();
+  await expect(panel.locator('[data-acp-pending]')).toHaveCount(0);
   await expect(stop).toBeVisible();
   await expect(panel.getByRole('button', { name: '发送', exact: true })).toHaveCount(0);
 
@@ -1750,7 +1758,9 @@ test('sent pictures show as thumbnails that open full size; without data a named
 
   // Closing the conversation revokes its picture URLs.
   await hostState(page, { state: 'closed', timeline, seq: 3 });
-  await panel.locator('[data-acp-ended]').getByRole('button', { name: '关闭对话', exact: true }).click();
+  // The stage bar holds the only close: the ended bar offers only ways to carry on (R2).
+  await expect(panel.locator('[data-acp-ended]').getByRole('button', { name: /关闭/ })).toHaveCount(0);
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '关闭此会话标签', exact: true }).click();
   await expect.poll(async () => (await testState(page)).closes).toEqual(['a1']);
   await expect.poll(() => page.evaluate(() => (window as any).__revoked)).toEqual(expect.arrayContaining(urls));
 });

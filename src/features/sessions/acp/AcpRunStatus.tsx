@@ -59,7 +59,11 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
     const timer = window.setInterval(() => setTick((value) => value + 1), 1_000);
     return () => window.clearInterval(timer);
   }, [waitOnAgent, active]);
-  if (snapshot.state === 'ready' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;
+  // Starting is said by the stage bar, the empty card and the input's placeholder: a line
+  // here would only repeat "正在连接" (R1).
+  if (snapshot.state === 'ready' || snapshot.state === 'starting' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;
+  // The stage bar words every wait for a person as "等你处理"; the line names the wait.
+  const lineKey = phase.labelKey === 'sessions.acpStateWaiting' ? 'sessions.taskNeedsApproval' : phase.labelKey;
   const waited = waitOnAgent ? waitedSpan(Date.now() - sinceRef.current) : null;
   // The activity speaks for an output phase only: a question or an approval keeps its
   // own word, and the pending bar beside it already counts what waits for the person.
@@ -68,7 +72,7 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
     <span className={styles.runStatusPulse} aria-hidden="true" />
     {doing
       ? <span className={styles.runStatusLabel} data-acp-activity={doing.kind} title={doing.kind === 'running' ? visibleControls(doing.title) : undefined}>{t(activityKey(doing), { title: doing.kind === 'running' ? visibleControls(activityCommandTitle(doing.title)) : '' })}</span>
-      : <span className={styles.runStatusLabel}>{t(phase.labelKey)}</span>}
+      : <span className={styles.runStatusLabel}>{t(lineKey)}</span>}
     {waitOnAgent && !doing && <span className={styles.runStatusFor}>{t('sessions.acpPhaseWaitingAgent', { tool: toolName })}</span>}
     {waited && <span className={styles.runStatusWaited} data-acp-waited="">{waited.minutes > 0
       ? t('sessions.acpPhaseWaitedMinutes', { minutes: waited.minutes, seconds: waited.seconds })

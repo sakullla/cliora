@@ -642,6 +642,25 @@ export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pendin
   };
 }
 
+/**
+ * The stage bar's coarse wording of a phase (R1). The status line under the timeline
+ * says the exact moment (等待批准, 等待回答, 正在执行 X, 正在停止); the stage bar only
+ * says which kind of moment it is, so the two never repeat the same sentence:
+ * running/stopping is 运行中, any approval or question is 等你处理, idle is 等待输入,
+ * starting is 正在连接, a login is 需要登录, and an ended one is 已结束 or 启动失败.
+ */
+export function acpHeaderLabelKey(phase: Pick<AcpRunPhase, 'phase' | 'labelKey'>): string {
+  switch (phase.phase) {
+    case 'output': return 'sessions.running';
+    case 'waiting_permission':
+    case 'waiting_answer': return 'sessions.acpStateWaiting';
+    case 'login': return 'sessions.acpStateLogin';
+    case 'disconnected': return phase.labelKey === 'sessions.acpStateFailed' ? 'sessions.acpStateFailed' : 'sessions.taskEnded';
+    case 'idle':
+    default: return phase.labelKey === 'sessions.acpStateStarting' ? 'sessions.acpStateStarting' : 'sessions.stateIdle';
+  }
+}
+
 /** From this long without output, the status line says how long it has waited. */
 export const ACP_WAITED_AFTER_MS = 10_000;
 

@@ -23,7 +23,7 @@ import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
 import { readTimelineAnchor, writeTimelineAnchor, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { previewText, visibleControls } from './acpView';
+import { pendingApprovalItems, previewText, visibleControls } from './acpView';
 import type { ChangedFileEntry } from './changedFilesModel';
 import { agentHeadIds, createSegmentBuilder, groupIdByItem, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
@@ -354,8 +354,10 @@ const SegmentRow = memo(function SegmentRow({
         const request = item.permission;
         const answerable = !!request && acpCardAnswerable(snapshot, request.requestId);
         if (dockedAskUser && answerable && request.userQuestion) {
-          return <div
-            className={styles.askAnchor}
+          // A quiet line that keeps the question's place: the dock below is where it is
+          // answered, so this neither repeats the wait nor offers a second way in (R3).
+          return <p
+            className={styles.turn}
             data-item-id={item.id}
             data-acp-ask-anchor={request.requestId}
             data-find-hit={isFindActive ? 'active' : undefined}
@@ -365,15 +367,7 @@ const SegmentRow = memo(function SegmentRow({
             <span className={styles.askAnchorText}>
               {t('sessions.acpAskAnchorWaiting', { summary: item.title || item.callId })}
             </span>
-            <button
-              type="button"
-              className={styles.linkAction}
-              data-acp-ask-anchor-go=""
-              onClick={() => handlers.onFocusAskUser(request.requestId)}
-            >
-              {t('sessions.acpAskAnchorGo')}
-            </button>
-          </div>;
+          </p>;
         }
         return <AcpToolCard
           call={item}
@@ -487,7 +481,6 @@ const SegmentRow = memo(function SegmentRow({
           onOpenDiff={handlers.onOpenDiff}
           onLocateItem={handlers.onLocateItem}
           dockedAskUser={dockedAskUser}
-          onFocusAskUser={handlers.onFocusAskUser}
           forceOpen={isFindActive || isLocated}
           locateNonce={isLocated ? locateNonce : 0}
           activeFindItemId={activeFindItemId}
@@ -517,8 +510,8 @@ const SegmentRow = memo(function SegmentRow({
         // When the bottom AskUser dock owns live requests (R7), keep a lightweight context anchor in the timeline.
         if (dockedAskUser && live && item.requestId) {
           const summary = previewText(item.message) || t('sessions.acpCardElicitation');
-          return <div
-            className={styles.askAnchor}
+          return <p
+            className={styles.turn}
             data-item-id={item.id}
             data-acp-ask-anchor={item.requestId}
             data-decision={item.decision}
@@ -527,15 +520,7 @@ const SegmentRow = memo(function SegmentRow({
           >
             <Icon name="info" size={12} />
             <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary })}</span>
-            <button
-              type="button"
-              className={styles.linkAction}
-              data-acp-ask-anchor-go=""
-              onClick={() => handlers.onFocusAskUser(item.requestId!)}
-            >
-              {t('sessions.acpAskAnchorGo')}
-            </button>
-          </div>;
+          </p>;
         }
         if (live || item.mode === 'url') {
           return <div className={styles.elicitationWrap} data-find-hit={isFindActive ? 'active' : undefined} data-located={isLocated || undefined}>
@@ -645,7 +630,6 @@ const SegmentRow = memo(function SegmentRow({
           onOpenDiff={handlers.onOpenDiff}
           onLocateItem={handlers.onLocateItem}
           dockedAskUser={dockedAskUser}
-          onFocusAskUser={handlers.onFocusAskUser}
           forceOpen={forced || activeFindItemId === segment.id || locatedId === segment.id}
           locateNonce={locatedId ? locateNonce : 0}
           activeFindItemId={activeFindItemId}
@@ -714,6 +698,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   activeFindOccurrence?: number;
   /** What the open turn is doing now, told once in the status line above the input. */
   onActivity?: (activity: ProcessActivity | null) => void;
+  /** Which waiting cards (non-docked approvals) are inside the visible part of the log,
+   *  so the pending bar only shows when one is out of sight (R3). */
+  onPendingVisibility?: (visibleIds: ReadonlySet<string>) => void;
 }>(function AcpTimeline({
   snapshot,
   toolName,
@@ -741,6 +728,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   activeFindGroupId = null,
   activeFindOccurrence = 0,
   onActivity,
+  onPendingVisibility,
 }, ref) {
   const { t } = useTranslation();
   const sessionId = useContext(AcpSessionContext) || snapshot.id;
@@ -1219,6 +1207,58 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     observer.observe(innerNode);
     return () => observer.disconnect();
   }, [scheduleFollowBottom, resumeFollowing]);
+
+  // Which waiting cards are in sight (R3). The log is virtual, so nothing observes every
+  // row: on a scroll, a resize or a change of rows, one frame reads the rectangles of the
+  // waiting cards alone (rarely more than a few). A card that is not rendered is out of sight.
+  const pendingWatch = useMemo(
+    () => pendingApprovalItems({ state: snapshot.state, pending: pendingList, timeline }),
+    [snapshot.state, pendingList, timeline],
+  );
+  const pendingWatchRef = useRef(pendingWatch);
+  pendingWatchRef.current = pendingWatch;
+  const onPendingVisibilityRef = useRef(onPendingVisibility);
+  onPendingVisibilityRef.current = onPendingVisibility;
+  const pendingVisibleKeyRef = useRef('');
+  const pendingFrameRef = useRef(0);
+  const checkPendingVisibility = useCallback(() => {
+    if (pendingFrameRef.current || !onPendingVisibilityRef.current) return;
+    pendingFrameRef.current = window.requestAnimationFrame(() => {
+      pendingFrameRef.current = 0;
+      const log = logRef.current;
+      const visible = new Set<string>();
+      if (log && log.clientHeight > 0) {
+        const box = log.getBoundingClientRect();
+        for (const id of pendingWatchRef.current) {
+          const node = findItemNode(log, id);
+          if (!node) continue;
+          const rect = node.getBoundingClientRect();
+          if (rect.height > 0 && rect.bottom > box.top && rect.top < box.bottom) visible.add(id);
+        }
+      }
+      const key = [...visible].join('\n');
+      if (key === pendingVisibleKeyRef.current) return;
+      pendingVisibleKeyRef.current = key;
+      onPendingVisibilityRef.current?.(visible);
+    });
+  }, []);
+  useEffect(() => {
+    const logNode = logRef.current;
+    if (!logNode) return undefined;
+    logNode.addEventListener('scroll', checkPendingVisibility, { passive: true });
+    window.addEventListener('resize', checkPendingVisibility);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(checkPendingVisibility);
+    observer?.observe(logNode);
+    if (innerRef.current) observer?.observe(innerRef.current);
+    return () => {
+      logNode.removeEventListener('scroll', checkPendingVisibility);
+      window.removeEventListener('resize', checkPendingVisibility);
+      observer?.disconnect();
+      if (pendingFrameRef.current) window.cancelAnimationFrame(pendingFrameRef.current);
+      pendingFrameRef.current = 0;
+    };
+  }, [checkPendingVisibility]);
+  useEffect(() => { checkPendingVisibility(); }, [pendingWatch, segments, active, checkPendingVisibility]);
 
   /**
    * Brings one item into view and then runs `run` on it. A row outside the rendered

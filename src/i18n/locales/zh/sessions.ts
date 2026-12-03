@@ -699,7 +699,6 @@ export default {
   acpStop: '停止',
   acpStopping: '正在停止…',
   acpStopHint: '停止本轮（Esc）',
-  acpClose: '关闭对话',
   acpStateStarting: '正在连接',
   acpStateReady: '可以输入',
   acpStateRunning: '处理中',
@@ -1211,8 +1210,7 @@ export default {
   acpAskDockNext: '下一题',
   acpAskAdditionalNote: '补充说明（可选）',
   acpAskAdditionalPlaceholder: '可输入补充说明或自定义回答…',
-  acpAskAnchorWaiting: '等待回答：{{summary}}',
-  acpAskAnchorGo: '去回答',
+  acpAskAnchorWaiting: '问题：{{summary}} · 在下方作答',
   acpAskAnchorAnswered: '已回答：{{summary}}',
   acpAskShortcutHint: '↑↓ 或数字键选择 · Enter 提交 · Esc 最小化',
   // R8: 融合速率/上下文状态组件与更多配置弹层

@@ -249,7 +249,7 @@ test('sessions keep their own pictures: switching never revokes one, closing rel
 
   // Closing the first conversation gives back its URL only.
   await hostState(page, 'a1', { state: 'closed', seq: 3 });
-  await first.locator('[data-acp-ended]').getByRole('button', { name: '关闭对话', exact: true }).click();
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '关闭此会话标签', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__revoked)).toEqual([firstUrl]);
 });
 

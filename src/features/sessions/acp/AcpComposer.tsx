@@ -151,7 +151,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   canSend: boolean;
   onSend: (text: string, attachments: AcpAttachment[]) => Promise<void>;
   onStop: () => void;
-  onClose: () => void;
   onListFiles: (query: string) => Promise<AcpFileList>;
   /** Reads a dropped image file for its preview (see native acp.readImage). */
   onReadImage: (path: string) => Promise<AcpImageFile>;
@@ -179,7 +178,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   canSend,
   onSend,
   onStop,
-  onClose,
   onListFiles,
   onReadImage,
   onWithdrawAccess,
@@ -1426,7 +1424,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             <div ref={rightMetaRef} className={styles.actionsMeta}>
               <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} inlineRate={rateFits} />
               <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
-              {!live && <button type="button" className={styles.button} data-variant="quiet" disabled={busy} onClick={onClose}>{t('sessions.acpClose')}</button>}
             </div>
             {/* Said once, beside the button, while there is ample room on the action row. */}
             {showKeyHint && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">

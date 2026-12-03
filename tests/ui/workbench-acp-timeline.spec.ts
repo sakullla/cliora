@@ -913,6 +913,9 @@ test('cards wait near their tool, the pending bar locates them, grants revoke an
   await bar.getByRole('button', { name: '定位' }).click();
   await expect(panel.locator('[data-item-id="tool:c1"] [data-card="permission"]')).toBeInViewport();
   await expect(panel.locator('[data-item-id="tool:c1"] [data-card="permission"] button').first()).toBeFocused();
+  // Back at the latest output both cards are out of sight again; the next locate brings the second one.
+  await panel.getByRole('log').evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
+  await expect(bar).toContainText('2 项等你处理');
   await bar.getByRole('button', { name: '定位' }).click();
   const card = panel.getByRole('group', { name: '需要你的审批：读取会话目录外的文件' });
   await expect(card).toBeInViewport();
@@ -927,6 +930,7 @@ test('cards wait near their tool, the pending bar locates them, grants revoke an
   await send(page, { sessionId: 'a1', seq: 3, kind: 'pending', pending: ['r1'] });
   await expect(card).toHaveCount(0);
   await expect(panel.locator('[data-item-id="access-1"]')).toContainText('已允许（本会话）');
+  await panel.getByRole('log').evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
   await expect(bar).toContainText('1 项等你处理');
 
   // The session grant is a shield in the input card that revokes itself.
@@ -1009,7 +1013,7 @@ for (const theme of ['light'] as const) {
     const panel = panelOf(page);
     await expect(panel).toBeVisible();
     await expect(page.locator(`[data-term-theme="${theme}"]`)).toHaveCount(1);
-    await expect(panel.locator('[data-acp-pending]')).toBeVisible();
+    await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
     await noHorizontalOverflow(page);
 
     await page.setViewportSize({ width: 1360, height: 820 });
@@ -1347,6 +1351,36 @@ test('a failed step stays hidden behind the folded summary badge and folds by de
   await expect(failed).toContainText('2 tests failed');
 });
 
+test('the pending bar shows only while a waiting card is out of sight, and brings it back', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  const permission = { requestId: 'r1', turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' }] };
+  const history = Array.from({ length: 24 }, (_, index) => agentMessage(`h${index}`, `历史回复 ${index}。`.repeat(6)));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', pending: ['r1'], timeline: [
+    ...history,
+    userMessage('u1', '改一下 a.ts'),
+    toolItem('c2', { title: '写入 src/a.ts', toolKind: 'edit', status: 'pending', permission }),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const card = panel.locator('[data-item-id="tool:c2"] [data-card="permission"]');
+  const bar = panel.locator('[data-acp-pending]');
+  const log = panel.getByRole('log');
+  // In sight at the bottom: nothing to locate.
+  await expect(card).toBeInViewport();
+  await expect(bar).toHaveCount(0);
+  // Scrolled away: the bar appears and still counts every waiting card.
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(card).not.toBeInViewport();
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText('1 项等你处理');
+  await expect(bar).toHaveAttribute('data-pending-offscreen', '1');
+  // Locating brings the card back, and the bar goes away with nothing left out of sight.
+  await bar.getByRole('button', { name: '定位' }).click();
+  await expect(card).toBeInViewport();
+  await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
+  await expect(bar).toHaveCount(0);
+});
+
 test('a waiting authorization card stays outside the running process and answers from the keyboard', async ({ page }) => {
   const permission = { requestId: 'r1', turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' }] };
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', pending: ['r1'], timeline: [
@@ -1364,11 +1398,11 @@ test('a waiting authorization card stays outside the running process and answers
   await expect(work.locator('[data-item-id="tool:c2"]')).toHaveCount(0);
   const card = panel.locator('[data-item-id="tool:c2"]').getByRole('group', { name: '写入 src/a.ts' });
   await expect(card).toBeVisible();
-  // The status line keeps the approval's own word; the pending bar counts what waits.
+  // The status line keeps the approval's own word. The card is in sight, so no bar points at it (R3).
   await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
-  await expect(panel.locator('[data-acp-pending]')).toContainText('1 项等你处理');
-  // The pending bar brings it into view and focuses its first answer; Enter answers it.
-  await panel.locator('[data-acp-pending]').getByRole('button', { name: '定位' }).click();
+  await expect(panel.locator('[data-acp-pending]')).toHaveCount(0);
+  // The keyboard reaches its first answer; Enter answers it.
+  await card.getByRole('button', { name: '允许一次' }).focus();
   await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'r1', 'allow']]);

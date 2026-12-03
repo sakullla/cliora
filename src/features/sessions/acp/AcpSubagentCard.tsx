@@ -54,7 +54,6 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onOpenDiff,
   onLocateItem,
   dockedAskUser = false,
-  onFocusAskUser,
   forceOpen = false,
   locateNonce = 0,
   activeFindItemId = null,
@@ -80,7 +79,6 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string) => void;
   onLocateItem?: (id: string) => void;
   dockedAskUser?: boolean;
-  onFocusAskUser?: (requestId: string) => void;
   forceOpen?: boolean;
   locateNonce?: number;
   activeFindItemId?: string | null;
@@ -179,11 +177,10 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         const answerable = !!request && acpCardAnswerable(snapshot, request.requestId);
         if (answerable) {
           if (dockedAskUser && request.userQuestion) {
-            return <div key={child.id} className={styles.askAnchor} data-item-id={child.id} data-acp-ask-anchor={request.requestId}>
+            return <p key={child.id} className={styles.turn} data-item-id={child.id} data-acp-ask-anchor={request.requestId} data-located={childLocated || undefined}>
               <Icon name="info" size={12} />
               <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary: child.title || child.callId })}</span>
-              {onFocusAskUser && <button type="button" className={styles.linkAction} onClick={() => onFocusAskUser(request.requestId)}>{t('sessions.acpAskAnchorGo')}</button>}
-            </div>;
+            </p>;
           }
           return <AcpToolCard
             key={child.id}
@@ -290,11 +287,10 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       case 'elicitation': {
         const live = child.decision === 'pending' && !!child.requestId && snapshot.pending.includes(child.requestId);
         if (dockedAskUser && live && child.requestId) {
-          return <div key={child.id} className={styles.askAnchor} data-item-id={child.id} data-acp-ask-anchor={child.requestId}>
+          return <p key={child.id} className={styles.turn} data-item-id={child.id} data-acp-ask-anchor={child.requestId} data-located={childLocated || undefined}>
             <Icon name="info" size={12} />
             <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary: previewText(child.message) || t('sessions.acpCardElicitation') })}</span>
-            {onFocusAskUser && <button type="button" className={styles.linkAction} onClick={() => onFocusAskUser(child.requestId!)}>{t('sessions.acpAskAnchorGo')}</button>}
-          </div>;
+          </p>;
         }
         if (live || child.mode === 'url') {
           return <div key={child.id} className={styles.elicitationWrap} data-find-hit={childFindActive ? 'active' : undefined} data-located={childLocated || undefined}>

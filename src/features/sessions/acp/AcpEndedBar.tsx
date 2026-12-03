@@ -24,7 +24,8 @@ function latestFailureDetail(snapshot: AcpSessionSnapshot): string {
  * Recovery banner shown in place of the disabled composer once an ACP conversation
  * has ended, failed, or disconnected. Mirrors the terminal endedBar while keeping
  * every action inside the pane's --term-* theme tokens and guarding against
- * duplicate launches.
+ * duplicate launches. Closing the tab is the stage bar's own button; the bar holds
+ * only the ways to carry on (R2).
  */
 export function AcpEndedBar({
   snapshot,
@@ -33,7 +34,6 @@ export function AcpEndedBar({
   onResume,
   onNewConversation,
   onOpenTerminal,
-  onClose,
 }: {
   snapshot: AcpSessionSnapshot;
   busy?: boolean;
@@ -41,10 +41,9 @@ export function AcpEndedBar({
   onResume?: () => Promise<void>;
   onNewConversation?: () => Promise<void>;
   onOpenTerminal?: () => Promise<void>;
-  onClose: () => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const [action, setAction] = useState<'' | 'reopen' | 'terminal' | 'close'>('');
+  const [action, setAction] = useState<'' | 'reopen' | 'terminal'>('');
   const [error, setError] = useState('');
   const primary = onResume ?? onNewConversation;
 
@@ -65,7 +64,7 @@ export function AcpEndedBar({
       : t('sessions.acpEndedHint');
   const disabled = busy || reattaching || !!action;
 
-  async function runAction(kind: 'reopen' | 'terminal' | 'close', task: () => Promise<void>) {
+  async function runAction(kind: 'reopen' | 'terminal', task: () => Promise<void>) {
     if (disabled) return;
     setAction(kind);
     setError('');
@@ -117,16 +116,6 @@ export function AcpEndedBar({
           <Icon name="terminal" size={13} />
           {action === 'terminal' ? t('sessions.acpOpeningTerminal') : t('sessions.acpOpenTerminalShort')}
         </button>}
-        <button
-          type="button"
-          className={styles.button}
-          data-variant="quiet"
-          disabled={disabled}
-          aria-busy={action === 'close' || undefined}
-          onClick={() => void runAction('close', onClose)}
-        >
-          {t('sessions.acpClose')}
-        </button>
       </div>
     </div>
     {error && <p className={styles.error} role="alert">{visibleControls(error)}</p>}

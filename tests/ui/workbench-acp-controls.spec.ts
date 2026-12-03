@@ -860,6 +860,14 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   const status = panel.locator('[data-acp-status]');
   const primary = panel.locator('[data-acp-primary]');
   const state = () => panel.locator('[data-acp-state]').getAttribute('data-acp-state');
+  // The stage chip says the kind of moment; the status line says the exact one (R1).
+  const chip = stageOf(page).locator('header [data-state] [class*="statusLabel"] > span:not([aria-hidden])');
+  const differs = async () => {
+    const line = (await panel.locator('[data-acp-status] [class*="runStatusLabel"]').first().innerText()).trim();
+    const head = (await chip.innerText()).trim();
+    expect(head).not.toBe(line);
+    expect(line).not.toContain(head);
+  };
 
   // Running: the line says what it waits for; the button stops.
   await expect(status).toHaveAttribute('data-acp-status', 'output');
@@ -867,7 +875,8 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   await expect(status).toContainText('等待 Codex 回复');
   await expect(primary).toHaveAttribute('data-phase', 'output');
   await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
-  await expect(stageOf(page)).toContainText('正在输出');
+  await expect(chip).toHaveText('运行中');
+  await differs();
   expect(await state()).toBe('running');
 
   // A form is a question, not an approval.
@@ -877,7 +886,8 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   await expect(status).toContainText('等待回答');
   await expect(primary).toHaveAttribute('data-phase', 'waiting_answer');
   await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
-  await expect(stageOf(page)).toContainText('等待回答');
+  await expect(chip).toHaveText('等你处理');
+  await differs();
 
   // A card that authorizes something is an approval.
   const card = toolItem('c1', { title: '写入 a.ts', permission: { requestId: 'req-1', options: [{ optionId: 'once', name: '允许一次', kind: 'allow_once' }] } });
@@ -886,7 +896,8 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   await expect(status).toContainText('等待批准');
   await expect(primary).toHaveAttribute('data-phase', 'waiting_permission');
   await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
-  await expect(stageOf(page)).toContainText('等待批准');
+  await expect(chip).toHaveText('等你处理');
+  await differs();
 
   // Idle: the line has nothing to add, and the button sends.
   await page.evaluate((timeline) => (window as any).__acpSessionState('a1', {
@@ -896,14 +907,14 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   await expect(status).toHaveCount(0);
   await expect(primary).toHaveAttribute('data-phase', 'idle');
   await expect(panel.getByRole('button', { name: '发送', exact: true })).toBeVisible();
-  await expect(stageOf(page)).toContainText('等待输入');
+  await expect(chip).toHaveText('等待输入');
 
   // Disconnected: the ended panel owns the state, and there is no button to press.
   await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'closed', endReason: 'exited', seq: 9 }));
   await expect(panel.locator('[data-acp-ended]')).toBeVisible();
   await expect(status).toHaveCount(0);
   await expect(primary).toHaveCount(0);
-  await expect(stageOf(page)).toContainText('已结束');
+  await expect(chip).toHaveText('已结束');
   expect(await state()).toBe('closed');
 });
 

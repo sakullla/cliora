@@ -699,7 +699,6 @@ export default {
   acpStop: 'Stop',
   acpStopping: 'Stopping…',
   acpStopHint: 'Stop this turn (Esc)',
-  acpClose: 'Close conversation',
   acpStateStarting: 'Connecting',
   acpStateReady: 'Ready',
   acpStateRunning: 'Working',
@@ -1211,8 +1210,7 @@ export default {
   acpAskDockNext: 'Next question',
   acpAskAdditionalNote: 'Additional note (optional)',
   acpAskAdditionalPlaceholder: 'Add an optional note or custom answer…',
-  acpAskAnchorWaiting: 'Waiting for answer: {{summary}}',
-  acpAskAnchorGo: 'Answer',
+  acpAskAnchorWaiting: 'Question: {{summary}} · answer below',
   acpAskAnchorAnswered: 'Answered: {{summary}}',
   acpAskShortcutHint: '↑↓ or number keys to pick · Enter to submit · Esc to minimize',
   // R8: Unified telemetry meter & More settings popover

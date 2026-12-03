@@ -48,6 +48,7 @@ import { AcpConversation, type AcpConversationHandle, type AcpFindMatch } from '
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia } from './acp/acpMediaCache';
+import { acpHeaderLabelKey } from './acp/acpView';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import type {
   AcpAttachment,
@@ -4778,7 +4779,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const currentCommand = current ? commandOf(current) : null;
           const currentTask = current ? taskStateOf(current) : 'unknown';
           const shownCommand = currentCommand && commandReplacesTask(currentTask) ? currentCommand : null;
-          const badgeLabel = shownCommand ? shownCommand.label : currentStateLabel;
+          // A conversation's chip says only the kind of moment (R1): the status line under its
+          // timeline says the exact one, and the tooltip keeps that exact wording too.
+          const currentConversation = current ? conversationOf(current.id) : null;
+          const chipStateLabel = currentConversation ? t(acpHeaderLabelKey(currentConversation.phase)) : currentStateLabel;
+          const badgeLabel = shownCommand ? shownCommand.label : chipStateLabel;
           const badgeTone: SessionTone = shownCommand ? shownCommand.activityTone : tone;
           // The task state stays readable in the tooltip, so replacing the text never hides it.
           const programHint = current && commandById.get(current.id)?.program ? taskHintOf(current) : null;
@@ -4791,7 +4796,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             t('sessions.bellBadge'),
             t('sessions.stateError'),
             t('sessions.taskEnded'),
-          ].filter((label) => label !== badgeLabel);
+            ...(currentIsAcp ? [t('sessions.running'), t('sessions.acpStateWaiting')] : []),
+          ].filter((label, index, labels) => label !== badgeLabel && labels.indexOf(label) === index);
           const endLabel = current && busy === current.id ? t('sessions.ending') : current && (current.running || remoteSessionMayExist(current)) ? t('sessions.endShort') : t('sessions.closeTabShort');
           const endReserves = [t('sessions.ending'), t('sessions.endShort'), t('sessions.closeTabShort')]
             .filter((label) => label !== endLabel);
@@ -4983,7 +4989,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
                     promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id}
                     onSend={(text, attachments) => promptConversation(session.id, text, attachments)} onStop={() => stopConversation(session.id)} onAnswer={(requestId, optionId) => answerConversation(session.id, requestId, optionId)}
-                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target, subagent) => acp.cancelWorkItem(session.id, kind, target, subagent)} onOpenPath={nativeAvailable && !remotePane ? (target, options) => openConversationPath(session.id, target, options) : undefined} onOpenTwiglane={nativeAvailable && session.directory ? () => startReview(session, true) : undefined} onClose={() => endSession(session)}
+                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target, subagent) => acp.cancelWorkItem(session.id, kind, target, subagent)} onOpenPath={nativeAvailable && !remotePane ? (target, options) => openConversationPath(session.id, target, options) : undefined} onOpenTwiglane={nativeAvailable && session.directory ? () => startReview(session, true) : undefined}
                     onSetMode={(modeId) => acp.setMode(session.id, modeId)} onSetConfig={(configId, value) => acp.setConfig(session.id, configId, value)}
                     onAuthenticate={(methodId) => acp.authenticate(session.id, methodId)} onLoginTerminal={() => launchInDirectory(session, 'terminal', true)} onOpenTerminal={() => launchInDirectory(session, 'terminal')}
                     onPreviewTerminalLogin={() => native.previewLaunch(terminalLoginRequest(session))}

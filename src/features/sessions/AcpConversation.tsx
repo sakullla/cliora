@@ -388,7 +388,6 @@ type AcpConversationProps = {
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   /** Launches Twiglane review for the conversation's worktree (local or remote SSH). */
   onOpenTwiglane?: () => Promise<void>;
-  onClose: () => Promise<void>;
   onSetMode: (modeId: string) => Promise<void>;
   onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
   onAuthenticate: (methodId: string) => Promise<void>;
@@ -516,7 +515,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   onCancelWorkItem,
   onOpenPath,
   onOpenTwiglane,
-  onClose,
   onSetMode,
   onSetConfig,
   onAuthenticate,
@@ -591,6 +589,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // Non-docked approvals (normal permissions and out-of-directory access cards);
   // AskUser items dock in AcpAskUserDock and are never double-counted here (R7).
   const waitingApprovals = pendingApprovalItems(snapshot);
+  // The bar is a way to find a card, so it shows only while one is out of sight (R3).
+  const [visiblePending, setVisiblePending] = useState<ReadonlySet<string>>(() => new Set());
+  const offscreenApprovals = waitingApprovals.filter((id) => !visiblePending.has(id));
   const canSend = live && !login && snapshot.state !== 'starting';
   const showDropOverlay = live && !login && (dragOver || dropActive);
 
@@ -698,10 +699,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }
 
   function locatePending() {
-    if (!waitingApprovals.length) return;
-    const index = locateIndex.current % waitingApprovals.length;
+    // Cycles among the cards out of sight: one already on screen needs no locating.
+    const targets = offscreenApprovals.length ? offscreenApprovals : waitingApprovals;
+    if (!targets.length) return;
+    const index = locateIndex.current % targets.length;
     locateIndex.current = index + 1;
-    timelineRef.current?.scrollToItem(waitingApprovals[index]);
+    timelineRef.current?.scrollToItem(targets[index]);
   }
 
   const openDiff = useCallback((files: readonly ChangedFileEntry[], activePath: string) => {
@@ -757,6 +760,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         <AcpTimeline
           ref={timelineRef}
           onActivity={setActivity}
+          onPendingVisibility={setVisiblePending}
           snapshot={snapshot}
           toolName={toolName}
           active={active}
@@ -807,7 +811,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             input, so the bottom of the pane never stacks two status bars. */}
         <div className={acpStyles.statusDock} data-acp-dock="">
           <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={active} />
-          <AcpPendingBar count={waitingApprovals.length} onLocate={locatePending} />
+          <AcpPendingBar count={waitingApprovals.length} offscreen={offscreenApprovals.length} onLocate={locatePending} />
         </div>
         {error && <p className={styles.acpError} role="alert">{error}</p>}
         {live ? <>
@@ -845,7 +849,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               await onSend(text, attachments);
             }}
             onStop={() => void run('stop', onStop)}
-            onClose={() => void run('close', onClose)}
             onListFiles={onListFiles}
             onReadImage={onReadImage}
             onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
@@ -864,7 +867,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               : resumableId ? () => onResumeNative(resumableId) : undefined}
             onNewConversation={onNewConversation}
             onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
-            onClose={onClose}
           />
         </>}
       </div>
