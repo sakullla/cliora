@@ -52,6 +52,8 @@ const USER_SCROLL_WINDOW_MS = 400;
 export type AcpTimelineHandle = {
   /** Bring one item into view, briefly highlight it, and optionally focus its first answer button. */
   scrollToItem: (id: string, options?: { focus?: boolean; groupId?: string }) => void;
+  /** Jump straight to the latest output and resume auto-follow. */
+  jumpToLatest: () => void;
 };
 
 function elicitationKey(decision: AcpElicitation['decision']): string {
@@ -1286,7 +1288,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     });
   }, [reveal]);
 
-  useImperativeHandle(ref, () => ({ scrollToItem }), [scrollToItem]);
   locateItemRef.current = (id) => scrollToItem(id);
 
   /** Stops a jump or scheduled follow write when the reader takes over. */
@@ -1306,6 +1307,10 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     stopPin();
     scrollbarDragRef.current = false;
     upIntentRef.current = -Infinity;
+    setFocusedKey(null);
+    if (innerRef.current?.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
     pinningRef.current = true;
     followRef.current = true;
     setFollowing(true);
@@ -1319,10 +1324,11 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     pinToBottom();
   }, [scrollToBottomNow]);
 
+  useImperativeHandle(ref, () => ({ scrollToItem, jumpToLatest }), [scrollToItem, jumpToLatest]);
+
   function pinToBottom() {
     let lastHeight = -1;
     let stable = 0;
-    let arrivedFrames = 0;
     let frames = 0;
     const settle = () => {
       pinFrameRef.current = 0;
@@ -1334,13 +1340,10 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       scrollToBottomNow(target);
       const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
       const arrived = distance <= 2;
-      arrivedFrames = arrived ? arrivedFrames + 1 : 0;
       stable = arrived && Math.abs(target.scrollHeight - lastHeight) <= 1 ? stable + 1 : 0;
       lastHeight = target.scrollHeight;
       frames += 1;
-      // Finish as soon as height stabilizes OR we've stayed pinned at the bottom for 4
-      // consecutive frames (so continuous AI streaming hands back cleanly to auto-follow).
-      if (stable >= 2 || arrivedFrames >= 4 || frames > PIN_FRAMES) {
+      if (stable >= 2 || frames > PIN_FRAMES) {
         pinningRef.current = false;
         followRef.current = true;
         setFollowing(true);
@@ -1352,19 +1355,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     };
     settle();
   }
-
-  // Sending a new user prompt in a live session always resumes auto-follow so the
-  // person immediately sees their new turn and the streaming reply.
-  const latestUserTurnId = userTurns.length > 0 ? userTurns[userTurns.length - 1].id : null;
-  const seenUserTurnIdRef = useRef<string | null>(latestUserTurnId);
-  useLayoutEffect(() => {
-    const previous = seenUserTurnIdRef.current;
-    seenUserTurnIdRef.current = latestUserTurnId;
-    if (!latestUserTurnId || latestUserTurnId === previous) return;
-    if (live && active && !followRef.current && last?.kind === 'message' && last.role === 'user' && last.id === latestUserTurnId) {
-      jumpToLatest();
-    }
-  }, [latestUserTurnId, live, active, last, jumpToLatest]);
 
   const anchorIndex = anchor ? timeline.findIndex((item) => item.id === anchor) : -1;
   const unread = following || anchor == null
@@ -1663,17 +1653,19 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         const prevHeight = lastHeightRef.current;
         const prevClientHeight = lastClientHeightRef.current;
         const shrink = Math.max(0, prevHeight - node.scrollHeight);
-        const layoutChanged = Math.abs(node.scrollHeight - prevHeight) > 1
-          || Math.abs(node.clientHeight - prevClientHeight) > 1;
+        const clientGrow = Math.max(0, node.clientHeight - prevClientHeight);
+        const layoutDelta = Math.abs(node.scrollHeight - prevHeight)
+          + Math.abs(node.clientHeight - prevClientHeight);
         if (scrollbarDragRef.current && clampedTop < prevTop - shrink - 1) {
           upIntentRef.current = performance.now();
         }
         const userUp = performance.now() - upIntentRef.current < USER_SCROLL_WINDOW_MS;
-        // Layout shifts (height growth, process collapse + reply growth in the same frame,
-        // or dock appearance shrinking clientHeight) never count as the reader scrolling up;
-        // only explicit userUp or an upward scrollTop move with unchanged layout exits follow.
-        const movedUpBeyondShrink = clampedTop < prevTop - shrink - 2;
-        if (!atBottom && followRef.current && !userUp && !scrollbarDragRef.current && (layoutChanged || !movedUpBeyondShrink)) {
+        // Layout shifts (height growth, dock shrinking clientHeight, or a process collapsing
+        // while a reply appends in the same frame) never count as the reader scrolling up;
+        // explicit userUp or an upward scroll far beyond any layout change exits auto-follow.
+        const movedUpBeyondShrink = clampedTop < prevTop - shrink - clientGrow - 2;
+        const nearBottomAfterLayout = layoutDelta > 1 && clampedTop >= maxTop - layoutDelta - FOLLOW_SLACK;
+        if (!atBottom && followRef.current && !userUp && !scrollbarDragRef.current && (!movedUpBeyondShrink || nearBottomAfterLayout)) {
           scrollToBottomNow(node);
           atBottom = true;
         }

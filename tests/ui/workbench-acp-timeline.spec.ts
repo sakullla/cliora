@@ -2174,10 +2174,13 @@ test('jump-to-latest works immediately while AI is actively streaming and sendin
   await expect.poll(distance).toBeLessThanOrEqual(2);
   await expect(jump).toHaveCount(0);
 
-  // Scroll up again, then start a new user turn: auto-follow resumes automatically.
+  // Scroll up again, then submit a new prompt via the composer: auto-follow resumes automatically.
+  await send(page, { sessionId: 'a1', seq: seq++, kind: 'snapshot', snapshot: snapshot({ id: 'a1', state: 'ready', seq, timeline: [...history, userMessage('u1', '开始输出'), agentMessage('stream-1', '输出完毕')] }) });
   await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
   await expect(jump).toBeVisible();
-  await send(page, { sessionId: 'a1', seq: seq++, kind: 'item', item: userMessage('u2', '下一轮问题', { turnId: 'turn-2' }) });
+  const input = panel.locator('[data-acp-composer] textarea');
+  await input.fill('下一轮问题');
+  await input.press('Enter');
   await expect(jump).toHaveCount(0);
   await expect.poll(distance).toBeLessThanOrEqual(2);
 });

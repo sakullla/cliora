@@ -838,7 +838,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             promptContext={promptContext}
             workspaces={workspaces}
             dragActive={showDropOverlay}
-            onSend={onSend}
+            onSend={async (text, attachments) => {
+              timelineRef.current?.jumpToLatest();
+              await onSend(text, attachments);
+            }}
             onStop={() => void run('stop', onStop)}
             onClose={() => void run('close', onClose)}
             onListFiles={onListFiles}
