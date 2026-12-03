@@ -1726,6 +1726,11 @@ button.autoApproveRow:hover .autoApproveSubject,
   font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.55;
   overflow-wrap: anywhere; white-space: pre-wrap;
 }
+/* The last turn ended so that sending again makes sense: retry or edit its prompt (R9). */
+.turnWithRetry { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.turnRetry { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
+.turnFailed > .turnRetry { padding-left: calc(var(--space-3) + var(--space-1_5)); }
+.turnRetry > .action { min-height: 26px; padding: 0 var(--space-2_5); font-size: var(--fs-micro); }
 /* Real-time nested Subagent execution card (R6). */
 .subagent { display: flex; flex-direction: column; min-width: 0; }
 .subagentToggle {

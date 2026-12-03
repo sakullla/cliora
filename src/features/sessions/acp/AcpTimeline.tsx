@@ -268,12 +268,47 @@ type RowHandlers = {
   onOpenUrlElicitation: (elicitationId: string) => Promise<void>;
   onReuseMessage: (text: string) => void;
   onQuoteMessage: (text: string) => void;
+  /** Sends the prompt of the last turn again (R9). */
+  onRetryTurn: (target: AcpRetryTarget) => void;
   /** Brings one item into view and highlights it: a work-process summary jump (R18). */
   onLocateItem: (id: string) => void;
 };
 
+/** The last turn of the conversation, when it ended so that sending its prompt again
+ *  makes sense (failed, a limit, an unknown reason), with the prompt that opened it. */
+export type AcpRetryTarget = {
+  turnItemId: string;
+  text: string;
+  /** The prompt carried attachments; the timeline knows only their labels. */
+  hasAttachments: boolean;
+};
+
+const RETRYABLE_TURN_REASONS: ReadonlySet<string> = new Set(['failed', 'limit', 'unknown']);
+
+/** The retry target of a timeline: its last turn end, when retryable, and the nearest
+ *  user prompt of the conversation itself before it (never one of an earlier turn). */
+export function acpRetryTarget(timeline: readonly AcpTimelineItem[]): AcpRetryTarget | null {
+  let turnIndex = -1;
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    if (timeline[index].kind === 'turn') { turnIndex = index; break; }
+  }
+  const turn = turnIndex >= 0 ? timeline[turnIndex] : null;
+  if (!turn || turn.kind !== 'turn' || !RETRYABLE_TURN_REASONS.has(turn.reason)) return null;
+  for (let index = turnIndex - 1; index >= 0; index -= 1) {
+    const item = timeline[index];
+    if (item.kind === 'turn') return null;
+    if (item.kind !== 'message' || item.role !== 'user' || item.subagent) continue;
+    const hasAttachments = !!item.attachments?.length;
+    if (!item.text.trim() && !hasAttachments) return null;
+    return { turnItemId: turn.id, text: item.text, hasAttachments };
+  }
+  return null;
+}
+
 type SegmentRowProps = {
   segment: TimelineSegment;
+  /** Set on the segment of a retryable last turn while a prompt can be sent. */
+  retry?: AcpRetryTarget | null;
   /** Companion `prompt_failed` notice merged into a failed turn card, when present. */
   pairedNotice?: AcpNoticeItem;
   /** The agent's name opens the round here. */
@@ -318,6 +353,7 @@ const showsImages = (item: AcpTimelineItem, media: readonly AcpMediaRecord[]) =>
  */
 const SegmentRow = memo(function SegmentRow({
   segment,
+  retry = null,
   pairedNotice,
   head,
   toolName,
@@ -438,6 +474,18 @@ const SegmentRow = memo(function SegmentRow({
         </p>;
       }
       case 'turn': {
+        const retryActions = retry && retry.turnItemId === item.id
+          ? <div className={styles.turnRetry} data-acp-turn-retry="">
+            <button type="button" className={styles.action} data-variant="secondary" data-acp-retry="send" onClick={() => handlers.onRetryTurn(retry)}>
+              <Icon name="refresh" size={12} />
+              <span>{t('sessions.acpRetryTurn')}</span>
+            </button>
+            <button type="button" className={styles.action} data-variant="quiet" data-acp-retry="edit" onClick={() => handlers.onReuseMessage(retry.text)}>
+              <Icon name="pencil" size={12} />
+              <span>{t('sessions.acpRetryEdit')}</span>
+            </button>
+          </div>
+          : null;
         // A normal end says nothing: the reply already ended the turn. The node keeps
         // the entry's place for locate and unread counts.
         if (item.reason === 'end_turn') return <span className={styles.srOnly} data-item-id={item.id} data-reason={item.reason} aria-hidden="true" />;
@@ -469,11 +517,14 @@ const SegmentRow = memo(function SegmentRow({
             {detail && <p className={styles.turnFailedDetail} data-item-id={pairedNotice.id} data-code={pairedNotice.code}>
               {renderRuns(detail, searchQuery, searchCase)}
             </p>}
+            {retryActions}
           </div>;
         }
         const key = acpTurnKey(item.reason);
         const icon = item.reason === 'limit' || item.reason === 'refusal' ? 'alert' : item.reason === 'unknown' ? 'info' : 'alert';
-        return key ? <p className={styles.turn} data-item-id={item.id} data-reason={item.reason}><Icon name={icon} size={12} /><span>{t(key)}</span></p> : null;
+        if (!key) return retryActions;
+        const line = <p className={styles.turn} data-item-id={item.id} data-reason={item.reason}><Icon name={icon} size={12} /><span>{t(key)}</span></p>;
+        return retryActions ? <div className={styles.turnWithRetry}>{line}{retryActions}</div> : line;
       }
       case 'subagent':
         return <AcpSubagentCard
@@ -698,6 +749,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onReuseMessage?: (text: string) => void;
   /** Quotes an agent reply directly into the composer draft (live sessions only). */
   onQuoteMessage?: (text: string) => void;
+  /** Sends the last turn's prompt again; absent while nothing can be sent (a turn runs,
+   *  the session is starting, ended or needs a login), which hides the retry actions. */
+  onRetryTurn?: (target: AcpRetryTarget) => void;
   /** Inserts a '/' or '@' trigger into the composer from the ready empty state. */
   onQuickTrigger?: (prefix: '/' | '@') => void;
   /** Opens the prompt library picker from the ready empty state. */
@@ -731,6 +785,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   dockedAskUser = false,
   onReuseMessage,
   onQuoteMessage,
+  onRetryTurn,
   onQuickTrigger,
   onOpenPromptPicker,
   searchQuery = '',
@@ -805,6 +860,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const live = acpIsLive(snapshot);
   const login = acpNeedsLogin(snapshot);
   const canReuse = live && !login && snapshot.state !== 'starting' && !!onReuseMessage;
+  const retryTarget = useMemo(() => acpRetryTarget(timeline), [timeline]);
+  const canRetry = canReuse && !!onRetryTurn && snapshot.state === 'ready';
   const pendingList = snapshot.pending;
   const [buildSegments] = useState(createSegmentBuilder);
   const rawSegments = useMemo(
@@ -862,6 +919,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onOpenUrlElicitation,
     onReuseMessage,
     onQuoteMessage,
+    onRetryTurn,
   });
   handlersRef.current = {
     onAnswer,
@@ -876,6 +934,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onOpenUrlElicitation,
     onReuseMessage,
     onQuoteMessage,
+    onRetryTurn,
   };
   const locateItemRef = useRef<(id: string) => void>(() => {});
   const [handlers] = useState<RowHandlers>(() => ({
@@ -894,6 +953,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onOpenUrlElicitation: (elicitationId) => handlersRef.current.onOpenUrlElicitation?.(elicitationId) ?? Promise.reject(new Error('该视图不能打开链接')),
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
     onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
+    onRetryTurn: (target) => handlersRef.current.onRetryTurn?.(target),
     onLocateItem: (id) => locateItemRef.current(id),
   }));
 
@@ -1750,6 +1810,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
           return <div key={key} ref={virtualizer.measureElement} data-index={row.index} data-acp-row={key} className={styles.segmentRow}>
             <SegmentRow
               segment={segment}
+              retry={canRetry && retryTarget && segment.kind === 'item' && segment.item.id === retryTarget.turnItemId ? retryTarget : null}
               pairedNotice={segment.kind === 'item' && segment.item.kind === 'turn' ? noticeByTurnItemId.get(segment.item.id) : undefined}
               head={heads.has(key)}
               toolName={toolName}

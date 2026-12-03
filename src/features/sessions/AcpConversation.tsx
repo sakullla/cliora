@@ -638,6 +638,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     addPaths: (paths) => composerRef.current?.addPaths(paths),
     submitText: (text) => composerRef.current ? composerRef.current.submitText(text) : onSend(text, []),
     fillDraft: (text) => composerRef.current?.fillDraft(text),
+    retry: async (target) => { await composerRef.current?.retry(target); },
     quoteIntoDraft: (text) => composerRef.current?.quoteIntoDraft(text),
     triggerPrefix: (prefix) => composerRef.current?.triggerPrefix(prefix),
     openPromptPicker: () => composerRef.current?.openPromptPicker(),
@@ -780,6 +781,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onOpenUrlElicitation={onOpenUrlElicitation}
           onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
           onQuoteMessage={canSend ? (text) => composerRef.current?.quoteIntoDraft(text) : undefined}
+          onRetryTurn={canSend && !turnBusy ? (target) => { void composerRef.current?.retry(target); } : undefined}
           onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
           onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}
           searchQuery={searchState.query}

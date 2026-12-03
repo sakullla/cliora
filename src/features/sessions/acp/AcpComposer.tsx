@@ -58,6 +58,10 @@ export type AcpComposerHandle = {
   submitText: (text: string) => Promise<void>;
   /** Replace the draft with a previous message and move focus to the end without sending. */
   fillDraft: (text: string) => void;
+  /** Send the prompt of the last turn again (R9). The attachments it carried go along
+   *  while this input still holds them from that send; otherwise only the text goes and
+   *  a notice says the attachments were not sent again. */
+  retry: (target: { turnItemId: string; text: string; hasAttachments: boolean }) => Promise<void>;
   /** Quote text (a selection from the conversation) at the end of the draft, as a
    *  Markdown block quote followed by an empty line to type into; nothing is sent. */
   quoteIntoDraft: (text: string) => void;
@@ -243,6 +247,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The prompt last sent from here, until its turn ends, with the turn ends that
    *  existed before it was sent. */
   const awaitingRef = useRef<{ text: string; items: ComposerAttachment[]; before: Set<string> } | null>(null);
+  /** The prompt of the last turn that ended so that it can be retried, as this input
+   *  sent it (text before image renumbering, attachments with their data). */
+  const retryRef = useRef<{ turnItemId: string; text: string; items: ComposerAttachment[] } | null>(null);
   /** Synchronously reserved image slots while FileReader / decode validation runs (prevents concurrent paste races, R9). */
   const inFlightImagesRef = useRef(0);
   const [inFlightImages, setInFlightImages] = useState(0);
@@ -621,6 +628,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const ended = snapshotRef.current.timeline.find((item) => item.kind === 'turn' && !awaiting.before.has(item.id));
     if (!ended || ended.kind !== 'turn') return;
     awaitingRef.current = null;
+    retryRef.current = ended.reason === 'failed' || ended.reason === 'limit' || ended.reason === 'unknown'
+      ? { turnItemId: ended.id, text: awaiting.text, items: awaiting.items }
+      : null;
     if (ended.reason !== 'failed') return;
     if (awaiting.text) {
       setDraft((current) => (current ? current : awaiting.text));
@@ -806,6 +816,49 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   }
 
+  /** Sends the last turn's prompt again. What this input kept of that send is sent
+   *  as it was; a prompt it no longer holds goes as text only, with a notice when it
+   *  carried attachments. A draft that is just the restored prompt is cleared. */
+  async function retry(target: { turnItemId: string; text: string; hasAttachments: boolean }) {
+    if (!canSend || turnBusy || !live || hidden) return;
+    if (imagesBusyNow()) { setBlocked('reading'); return; }
+    // Kept only when it is the same turn and the same prompt the timeline shows.
+    const record = retryRef.current;
+    const kept = record && record.turnItemId === target.turnItemId
+      && submittedImageText(record.text, record.items).trim() === target.text.trim() ? record : null;
+    const items = kept?.items ?? [];
+    const text = kept ? kept.text : target.text.trim();
+    const lost = target.hasAttachments && !items.length;
+    if (!text && !items.length) {
+      setNotices([t('sessions.acpRetryAttachmentsLost')]);
+      return;
+    }
+    if (!beginAcpSend(sessionId)) { setError(t('sessions.acpSendBusy')); return; }
+    setError('');
+    setBlocked(null);
+    try {
+      await deliver(text, items);
+      retryRef.current = null;
+      if (items.length) {
+        const ids = new Set(items.map((item) => item.id));
+        const remaining = attachmentsRef.current.filter((item) => !ids.has(item.id));
+        attachmentsRef.current = remaining;
+        setAttachments(remaining);
+        setBrokenImages({});
+        resetImageSeqIfEmpty(remaining);
+      }
+      setNotices(lost ? [t('sessions.acpRetryAttachmentsLost')] : []);
+      if (draftRef.current.trim() === text.trim()) {
+        setDraft('');
+        setCaret(0);
+      }
+    } catch (value) {
+      setError(errorText(value));
+    } finally {
+      endAcpSend(sessionId);
+    }
+  }
+
   /** Queues a prompt with the tray's attachments while a turn runs; sent now, it goes
    *  first and the running turn is stopped. The host keeps the queue and sends its head
    *  when the turn ends; only what was queued leaves the input and tray. */
@@ -978,6 +1031,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       await send(text.trim(), false);
     },
     fillDraft,
+    retry,
     quoteIntoDraft,
     triggerPrefix,
     openPromptPicker: () => { promptPickerRef.current?.open(); },

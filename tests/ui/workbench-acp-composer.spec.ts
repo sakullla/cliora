@@ -2111,3 +2111,174 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(dockBody).toBeVisible();
   });
 }
+
+/** The end of the last turn, and the prompt that opened it, as the host publishes them. */
+const failedRound = (n: number, text: string, reason = 'failed', extra: Record<string, unknown> = {}) => [
+  { ...userMessage(`u${n}`, text), turnId: `turn-${n}`, ...extra },
+  ...(reason === 'failed' ? [{ kind: 'notice', id: `notice-${n}`, level: 'error', code: 'prompt_failed', text: 'agent 未能完成本轮：rate limited', turnId: `turn-${n}` }] : []),
+  { kind: 'turn', id: `turn-${n}-end`, turnId: `turn-${n}`, reason },
+];
+
+test('a failed last turn offers retry and edit-and-send: retry sends the same prompt once, edit only fills the input, a running turn hides both', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', agent: textAgent })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await input.fill('帮我看看 README');
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '帮我看看 README']]);
+
+  await hostState(page, { state: 'ready', lastTurnReason: 'failed', timeline: failedRound(1, '帮我看看 README'), seq: 5 });
+  const actions = panel.locator('[data-reason="failed"] [data-acp-turn-retry]');
+  await expect(actions).toBeVisible();
+  const retry = actions.getByRole('button', { name: '重试', exact: true });
+  const edit = actions.getByRole('button', { name: '编辑后发送', exact: true });
+  await expect(retry).toBeEnabled();
+  await expect(edit).toBeEnabled();
+  // The failed prompt came back into the input; retrying sends it and clears it.
+  await expect(input).toHaveValue('帮我看看 README');
+  await retry.click();
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '帮我看看 README'], ['a1', '帮我看看 README']]);
+  expect((await testState(page)).attachments.at(-1)).toEqual(['a1', []]);
+  await expect(input).toHaveValue('');
+  await expect(panel.locator('[data-acp-attach-notice]')).toHaveCount(0);
+
+  // While the retried turn runs, neither action is offered.
+  await hostState(page, { state: 'running', timeline: [...failedRound(1, '帮我看看 README'), { ...userMessage('u2', '帮我看看 README'), turnId: 'turn-2' }], seq: 6 });
+  await expect(panel.locator('[data-acp-turn-retry]')).toHaveCount(0);
+
+  // It fails again: edit-and-send puts the prompt into the input and sends nothing.
+  await hostState(page, { state: 'ready', lastTurnReason: 'failed', timeline: [...failedRound(1, '帮我看看 README'), ...failedRound(2, '帮我看看 README')], seq: 7 });
+  await expect(panel.locator('[data-acp-turn-retry]')).toHaveCount(1);
+  await expect(panel.locator(`[data-item-id="turn-1-end"] [data-acp-turn-retry]`)).toHaveCount(0);
+  await input.fill('');
+  await panel.locator('[data-item-id="turn-2-end"]').getByRole('button', { name: '编辑后发送', exact: true }).click();
+  await expect(input).toHaveValue('帮我看看 README');
+  await expect(input).toBeFocused();
+  expect((await testState(page)).prompts).toHaveLength(2);
+});
+
+test('retry and edit-and-send show only on the last turn that ended at a limit, with an unknown reason or failed', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', agent: textAgent })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+  const actions = panel.locator('[data-acp-turn-retry]');
+
+  let seq = 2;
+  for (const reason of ['limit', 'unknown']) {
+    await hostState(page, { state: 'ready', lastTurnReason: reason, timeline: failedRound(1, `再试一次 ${reason}`, reason), seq: seq++ });
+    await expect(panel.locator(`[data-reason="${reason}"]`)).toBeVisible();
+    await expect(actions).toHaveCount(1);
+    await actions.getByRole('button', { name: '重试', exact: true }).click();
+    await expect.poll(async () => (await testState(page)).prompts.at(-1)).toEqual(['a1', `再试一次 ${reason}`]);
+  }
+  await input.fill('');
+  await actions.getByRole('button', { name: '编辑后发送', exact: true }).click();
+  await expect(input).toHaveValue('再试一次 unknown');
+  expect((await testState(page)).prompts).toHaveLength(2);
+
+  for (const reason of ['end_turn', 'cancelled', 'refusal']) {
+    await hostState(page, { state: 'ready', lastTurnReason: reason, timeline: failedRound(1, '一切正常', reason), seq: seq++ });
+    await expect(panel.locator(`[data-reason="${reason}"]`)).toHaveCount(1);
+    await expect(actions).toHaveCount(0);
+  }
+  // A failed turn that is no longer the last one offers nothing.
+  await hostState(page, { state: 'ready', lastTurnReason: 'end_turn', timeline: [...failedRound(1, '旧的失败'), ...failedRound(2, '新的一轮', 'end_turn')], seq: seq++ });
+  await expect(panel.locator('[data-reason="failed"]')).toBeVisible();
+  await expect(actions).toHaveCount(0);
+  // An ended conversation cannot send: nothing is offered either.
+  await hostState(page, { state: 'closed', endReason: 'exited', lastTurnReason: 'failed', timeline: failedRound(1, '断开前失败'), seq: seq++ });
+  await expect(panel.locator('[data-reason="failed"]')).toBeVisible();
+  await expect(actions).toHaveCount(0);
+});
+
+test('retry resends the pictures this input still holds from the failed send; without them it sends the text and says the attachments were not sent', async ({ page }) => {
+  const imageLabel = { attachments: [{ type: 'image', name: 'image/png', delivery: null }] };
+  await installAcpMock(page, { interaction: 'acp', conversations: [
+    snapshot({ id: 'a1', agent: imageAgent }),
+    snapshot({ id: 'a2', agent: imageAgent, state: 'ready', lastTurnReason: 'failed', timeline: failedRound(1, '看这张图 [图片 1]', 'failed', imageLabel) }),
+  ] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await input.fill('看这张图 ');
+  await pasteImages(input, ['shot.png']);
+  await expect(input).toHaveValue('看这张图 [图片 1] ');
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '看这张图 [图片 1]']]);
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(0);
+
+  await hostState(page, { state: 'ready', lastTurnReason: 'failed', timeline: failedRound(1, '看这张图 [图片 1]', 'failed', imageLabel), seq: 5 });
+  // The failed send came back: its text and its picture.
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
+  await panel.locator('[data-acp-turn-retry]').getByRole('button', { name: '重试', exact: true }).click();
+  await expect.poll(async () => (await testState(page)).prompts.length).toBe(2);
+  const state = await testState(page);
+  expect(state.prompts.at(-1)).toEqual(['a1', '看这张图 [图片 1]']);
+  expect(state.attachments.at(-1)).toEqual(['a1', [{ type: 'image', mimeType: 'image/png', dataBase64: PNG }]]);
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(0);
+  await expect(input).toHaveValue('');
+  await expect(panel.locator('[data-acp-attach-notice]')).toHaveCount(0);
+
+  // A conversation this input never sent from (restored, reopened) holds no picture:
+  // only the text goes, and the notice says so instead of dropping it silently.
+  await page.locator('[data-session-id="a2"]').first().click();
+  const other = panelOf(page, 'a2');
+  await expect(other).toBeVisible();
+  await other.locator('[data-acp-turn-retry]').getByRole('button', { name: '重试', exact: true }).click();
+  await expect.poll(async () => (await testState(page)).prompts.at(-1)).toEqual(['a2', '看这张图 [图片 1]']);
+  expect((await testState(page)).attachments.at(-1)).toEqual(['a2', []]);
+  await expect(other.locator('[data-acp-attach-notice]')).toContainText('附件未能重新发送');
+});
+
+test('the prompt and upload tools are named and titled, the composer fits 720px, and ↑ with the @ list open never recalls history', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', files: ['src/main.ts', 'src/lib/native.ts', 'README.md'], conversations: [snapshot({ id: 'a1', agent: imageAgent })] });
+  await page.addInitScript(installPromptFixtureBridge);
+  await page.addInitScript(installRichPromptFixtures);
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  // R4: both icon tools carry a non-empty accessible name and a hover title.
+  for (const selector of ['[data-acp-prompt-trigger]', '[data-acp-attach-image]']) {
+    const tool = panel.locator(selector);
+    await expect(tool).toBeVisible();
+    expect((await tool.getAttribute('aria-label'))?.trim()).toBeTruthy();
+    expect((await tool.getAttribute('title'))?.trim()).toBeTruthy();
+  }
+  await page.setViewportSize({ width: 720, height: 720 });
+  await expect.poll(() => panel.locator('[data-acp-composer-card]').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  await expect.poll(() => panel.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+  for (const selector of ['[data-acp-prompt-trigger]', '[data-acp-attach-image]']) {
+    const box = await panel.locator(selector).boundingBox();
+    const card = await panel.locator('[data-acp-composer-card]').boundingBox();
+    expect(box && card && box.x >= card.x - 1 && box.x + box.width <= card.x + card.width + 1).toBe(true);
+  }
+
+  // R10: history holds two prompts; ↑ on an empty input recalls the newest, which opens
+  // the @ list at its end (matching nothing). A ↑ while that list is open is the input's
+  // own key, never another recall; once the list has closed, ↑ walks history again.
+  await input.fill('第一条');
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '第一条']]);
+  await input.pressSequentially('看看 @zzz');
+  const files = panel.getByRole('listbox', { name: '会话目录内的文件', exact: true });
+  await expect(files.locator('[data-acp-files-empty]')).toBeVisible();
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts.at(-1)).toEqual(['a1', '看看 @zzz']);
+  await expect(input).toHaveValue('');
+
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('看看 @zzz');
+  await expect(files).toBeVisible();
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('看看 @zzz');
+  expect((await testState(page)).prompts).toHaveLength(2);
+  // The caret left the @ token, so the list is closed and ↑ recalls the older prompt.
+  await expect(files).toHaveCount(0);
+  await input.press('ArrowUp');
+  await expect(input).toHaveValue('第一条');
+});
