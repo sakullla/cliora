@@ -2252,8 +2252,43 @@ test('retry leaves out a restored picture the user removed from the tray, and sa
   await panel.locator('[data-acp-turn-retry]').getByRole('button', { name: '重试', exact: true }).click();
   await expect.poll(async () => (await testState(page)).prompts.length).toBe(2);
   const state = await testState(page);
-  expect(state.prompts.at(-1)).toEqual(['a1', '看这张图 [图片 1]']);
+  // The removed picture's reference leaves the prompt with it, and the restored draft goes.
+  expect(state.prompts.at(-1)).toEqual(['a1', '看这张图']);
   expect(state.attachments.at(-1)).toEqual(['a1', []]);
+  await expect(input).toHaveValue('');
+  await expect(panel.locator('[data-acp-attach-notice]')).toHaveCount(0);
+});
+
+test('retry after removing the first of two restored pictures sends one reference, numbered for the picture that is left, and empties the input', async ({ page }) => {
+  const twoImages = { attachments: [{ type: 'image', name: 'image/png', delivery: null }, { type: 'image', name: 'image/png', delivery: null }] };
+  const sentText = '先看 [图片 1] 再对比 [图片 2]';
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', agent: imageAgent })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await input.fill('先看 ');
+  await pasteImages(input, ['first.png']);
+  await expect(input).toHaveValue('先看 [图片 1] ');
+  await input.press('End');
+  await input.pressSequentially('再对比 ');
+  await pasteImages(input, ['second.png']);
+  await expect(input).toHaveValue('先看 [图片 1] 再对比 [图片 2] ');
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', sentText]]);
+
+  await hostState(page, { state: 'ready', lastTurnReason: 'failed', timeline: failedRound(1, sentText, 'failed', twoImages), seq: 5 });
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(2);
+  await panel.getByRole('button', { name: /^移除附件 图片 1/ }).click();
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
+  await expect(input).toHaveValue('先看 再对比 [图片 2]');
+
+  await panel.locator('[data-acp-turn-retry]').getByRole('button', { name: '重试', exact: true }).click();
+  await expect.poll(async () => (await testState(page)).prompts.length).toBe(2);
+  const state = await testState(page);
+  expect(state.prompts.at(-1)).toEqual(['a1', '先看 再对比 [图片 1]']);
+  expect(state.attachments.at(-1)).toEqual(['a1', [{ type: 'image', mimeType: 'image/png', dataBase64: PNG }]]);
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(0);
+  await expect(input).toHaveValue('');
   await expect(panel.locator('[data-acp-attach-notice]')).toHaveCount(0);
 });
 

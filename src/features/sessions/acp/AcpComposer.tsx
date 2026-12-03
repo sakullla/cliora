@@ -834,7 +834,16 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     // one the user removed from it is not sent again, and that is no loss.
     const present = new Set(attachmentsRef.current.map((item) => item.id));
     const items = kept ? (kept.restored ? kept.items.filter((item) => present.has(item.id)) : kept.items) : [];
-    const text = kept ? kept.text : target.text.trim();
+    // A removed image takes its [图片 N] reference out of the prompt too, the same way
+    // removing it from the tray took it out of the draft.
+    let text = kept ? kept.text : target.text.trim();
+    if (kept?.restored) {
+      const prefixes = [t('sessions.acpImagePrefix'), '图片', 'Image'];
+      for (const item of kept.items) {
+        if (item.type !== 'image' || item.index == null || present.has(item.id)) continue;
+        text = removeImageReference(text, item.index, prefixes).text;
+      }
+    }
     const lost = target.hasAttachments && !kept?.items.length;
     if (!text && !items.length) {
       if (lost) setNotices([t('sessions.acpRetryAttachmentsLost')]);
