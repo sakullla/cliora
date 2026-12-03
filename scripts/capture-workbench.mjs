@@ -11,6 +11,14 @@ const acceptance = { kind: 'playwright-synthetic-ipc', nativePlatform: 'unverifi
 const locale = process.env.CLIORA_CAPTURE_LOCALE ?? 'zh-CN';
 const english = locale.toLowerCase().startsWith('en');
 const copy = (zh, en) => english ? en : zh;
+/** The visible, enabled buttons inside `scope`, by name; a boundary state without one fails the scene (R7). */
+async function actionableButtons(scope, what) {
+  const names = await scope.locator('button').evaluateAll((nodes) => nodes
+    .filter((node) => !node.disabled && node.getAttribute('aria-disabled') !== 'true' && node.getClientRects().length > 0 && getComputedStyle(node).visibility !== 'hidden')
+    .map((node) => (node.getAttribute('aria-label') || node.textContent || '').trim()));
+  if (!names.length) throw new Error(what + ' offers no actionable button');
+  return names;
+}
 const out = process.env.CLIORA_CAPTURE_OUT ?? root + '/docs/verification/ui-workbench' + (english ? '-en' : '');
 fs.mkdirSync(out, { recursive: true });
 const prunePrevious = previousCaptureCleanup(out, 'capture-workbench-manifest.json');
@@ -228,10 +236,20 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
         ['顺便看看图标按钮的圆角？', '图标按钮用的是 `--radius-sm`，和输入框一致，这次不用改。'],
         ['最后汇总一下改动。', '1. 工具栏内边距与 gap 改为令牌相加；\n2. 样式检查通过，没有新的像素值；\n3. 720px 下不再横向溢出。\n\n可以提交了。'],
       ];
-      return topics.flatMap(([question, answer], index) => {
+      // The boundary round (R7): one very long user message, with an unbroken path that
+      // cannot wrap at a space, answered by a long code block with a line far wider than
+      // the pane. Neither may widen the conversation; the block scrolls inside itself.
+      const longPath = 'src/features/sessions/' + 'deeply-nested-module-directory/'.repeat(8) + 'SessionWorkbenchToolbarSpacing.module.css';
+      const longQuestion = '请把下面这段需求完整读一遍再动手。'.repeat(3) + '\n\n'
+        + Array.from({ length: 14 }, (_, index) => (index + 1) + '. 第 ' + (index + 1) + ' 条：工具栏、会话标签和输入卡的间距都要改用共享令牌，深浅主题与 720px 窄窗口下都不能横向溢出，也不能把按钮挤到第二行。').join('\n')
+        + '\n\n涉及的文件路径是 ' + longPath + '，改完以后再跑一次样式检查。';
+      const longCode = '```css\n' + Array.from({ length: 60 }, (_, index) => '.toolbar-' + index + ' { padding: var(--space-1) calc(var(--space-1) + var(--space-2)); gap: calc(var(--space-1) + var(--space-0_5)); }').join('\n')
+        + '\n/* ' + 'one-unbroken-line-that-is-far-wider-than-any-pane-'.repeat(12) + ' */\n```';
+      const longRound = [acpTurnMessage('u-long', 'user', longQuestion, 'turn-long'), acpTurnMessage('a-long', 'agent', '整理好的样式如下：\n\n' + longCode + '\n\n每条规则都只引用令牌。', 'turn-long'), acpEnd('turn-long')];
+      return [...topics.flatMap(([question, answer], index) => {
         const turn = 'turn-' + (index + 1);
         return [acpTurnMessage('u' + index, 'user', question, turn), acpTurnMessage('a' + index, 'agent', answer, turn), acpEnd(turn)];
-      });
+      }), ...longRound];
     };
     const acpLargePath = (index) => 'src/features/module-' + index + '/Toolbar.module.css';
     const acpLargeDiff = (index) => ({
@@ -548,6 +566,90 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       'src/features/sessions/SessionWorkbench.tsx', 'src/features/sessions/acp/AcpComposer.tsx',
       'src/features/sessions/acp/AcpSettings.tsx', 'docs/guide.md', 'docs/verification/test-suite-performance.md', 'README.md',
     ];
+    // The host's queue (src-tauri/src/acp/queue.rs), as tests/ui/acpMock.ts models it: it
+    // lives with the session, every change publishes a snapshot, and when a turn ends the
+    // host itself sends the head (into __acpLog.prompts) and drops it from the queue.
+    const acpQueues = {};
+    const acpSchedules = {};
+    let acpQueueSeq = 0;
+    const acpFind = (id) => acpFixture?.find((item) => item.id === id) ?? null;
+    const acpQueueOf = (id) => acpQueues[id] ??= { items: [], paused: false, error: '' };
+    const acpQueueView = (queue) => ({
+      items: queue.items.map(({ id, text, labels, immediate, editing }) => ({ id, text, attachments: labels, ...(immediate ? { immediate } : {}), ...(editing ? { editing } : {}) })),
+      paused: queue.paused, error: queue.error,
+    });
+    const acpPublish = (conversation) => {
+      conversation.seq += 1;
+      bridge.handlers[bridge.listens['cliora:acp-event']]?.({ payload: { sessionId: conversation.id, seq: conversation.seq, kind: 'snapshot', snapshot: JSON.parse(JSON.stringify(conversation)) } });
+    };
+    const acpPublishQueue = (id, next) => {
+      const conversation = acpFind(id);
+      if (!conversation) return;
+      acpQueues[id] = next.items.length ? next : { items: [], paused: false, error: '' };
+      conversation.queue = acpQueueView(acpQueues[id]);
+      acpPublish(conversation);
+    };
+    const acpTurnEnds = (id) => (acpFind(id)?.timeline ?? []).filter((item) => item.kind === 'turn');
+    const acpPauseQueue = (queue) => ({ ...queue, paused: true, items: queue.items.map(({ immediate, ...rest }) => rest) });
+    const acpStepQueue = (id) => {
+      const conversation = acpFind(id);
+      if (!conversation) return;
+      const turns = acpTurnEnds(id);
+      const schedule = acpSchedules[id] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false, stopped: false };
+      const live = !['closed', 'failed'].includes(conversation.state);
+      const busy = ['running', 'stopping', 'waiting_permission'].includes(conversation.state);
+      const login = conversation.state === 'auth_required';
+      const idle = conversation.state === 'ready';
+      const after = (handled) => { const at = turns.findIndex((turn) => turn.id === handled); return handled === null ? turns : turns.slice(at + 1); };
+      if (schedule.inFlight !== undefined && (busy || after(schedule.inFlight).length)) schedule.inFlight = undefined;
+      let reason = null;
+      const fresh = after(schedule.handled);
+      if (fresh.length && (idle || login || !live)) { schedule.handled = fresh.at(-1).id; reason = fresh.at(-1).reason ?? 'unknown'; schedule.stopped = false; }
+      else if (schedule.stopped && idle) { reason = 'cancelled'; schedule.stopped = false; }
+      const queue = acpQueueOf(id);
+      if (!queue.items.length || !live) return;
+      if (login) { if (!queue.paused) acpPublishQueue(id, acpPauseQueue(queue)); return; }
+      const head = queue.items[0];
+      if (reason && reason !== 'end_turn' && !(reason === 'cancelled' && head.immediate)) {
+        if (!queue.paused || head.immediate) acpPublishQueue(id, acpPauseQueue(queue));
+        return;
+      }
+      if (schedule.inFlight !== undefined || schedule.sending || !idle || head.editing) return;
+      if (queue.paused && !head.immediate) return;
+      schedule.inFlight = turns.at(-1)?.id ?? null;
+      acpPublishQueue(id, { ...queue, items: queue.items.slice(1) });
+      acpLog.prompts.push([id, head.text]);
+    };
+    const acpApplyQueue = (id, op = {}) => {
+      const queue = acpQueueOf(id);
+      const items = [...queue.items];
+      let next = { ...queue, items };
+      let taken = null;
+      const index = items.findIndex((item) => item.id === op.id);
+      if (op.op === 'add') {
+        const entry = { id: 'queued-' + (++acpQueueSeq), text: op.text, attachments: op.attachments ?? [], labels: op.labels ?? [], ...(op.immediate ? { immediate: true } : {}) };
+        next.items = op.immediate ? [entry, ...items.map(({ immediate, ...rest }) => rest)] : [...items, entry];
+      } else if (op.op === 'update' && index >= 0) {
+        const { editing, ...rest } = items[index];
+        items[index] = { ...rest, text: op.text };
+      } else if (op.op === 'edit') {
+        next.items = items.map(({ editing, ...rest }) => rest.id === op.id ? { ...rest, editing: true } : rest);
+      } else if (op.op === 'move' && index >= 0) {
+        const target = index + (op.delta > 0 ? 1 : -1);
+        if (target >= 0 && target < items.length) { const [entry] = items.splice(index, 1); items.splice(target, 0, entry); }
+      } else if (op.op === 'remove' && index >= 0) {
+        [taken] = items.splice(index, 1);
+        if (!items.length) next = { items: [], paused: false, error: '' };
+      } else if (op.op === 'sendNow' && index >= 0) {
+        const [entry] = items.splice(index, 1);
+        const { editing, ...rest } = entry;
+        next.items = [{ ...rest, immediate: true }, ...items.map(({ immediate, ...item }) => item)];
+      } else if (op.op === 'pause') next = acpPauseQueue(queue);
+      else if (op.op === 'resume') next = { ...queue, paused: false, error: '' };
+      acpPublishQueue(id, next);
+      acpStepQueue(id);
+      return { queue: acpQueueView(acpQueueOf(id)), taken: taken ? { id: taken.id, text: taken.text, attachments: taken.attachments, labels: taken.labels } : null };
+    };
     Object.assign(window, {
       isTauri: true,
       __releaseRestore: null,
@@ -568,6 +670,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
         if (!conversation) return;
         Object.assign(conversation, patch, { seq: conversation.seq + 1 });
         bridge.handlers[bridge.listens['cliora:acp-event']]?.({ payload: { sessionId: conversation.id, seq: conversation.seq, kind: 'snapshot', snapshot: JSON.parse(JSON.stringify(conversation)) } });
+        setTimeout(() => acpStepQueue(conversation.id), 0);
       },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
@@ -577,7 +680,9 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
             return { preferences: { schema_version: 1, managed_tools: Object.keys(names), theme: command === 'set_theme' ? args.theme : theme, tool_icons: {}, remote_ssh_enabled: true, language }, tools: [] };
           }
           if (command === 'list_cli_adapters') return {
-            registered: Object.keys(names).map((id) => ({ id, name: names[id], interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: true, projectModelOverride: false, launchForm: 'terminal', nativeConfig: facet, launch: facet, resume: facet, resources: facet, history: facet })),
+            // The start-failure scene declares an ACP entry, so the dialog offers the conversation it then fails to start.
+            registered: Object.keys(names).map((id) => ({ id, name: names[id], interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: true, projectModelOverride: false, launchForm: 'terminal', nativeConfig: facet, launch: facet, resume: facet, resources: facet, history: facet,
+              ...(acpMode === 'start-failed' ? { acp: { state: 'supported', evidence: 'interactive', reason: '' } } : {}) })),
             managedIds: Object.keys(names), preservedUnknown: [],
           };
           if (command === 'list_projects') return projects;
@@ -619,9 +724,14 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           }
           // What the scenes sent or stopped, so a screenshot can be checked against the
           // commands it claims to have produced (the queue's remaining entries, R20).
-          if (command === 'acp_queue') return { queue: { items: [], paused: false, error: '' }, taken: null };
+          if (command === 'acp_queue') return acpApplyQueue(args.sessionId, args.op);
           if (command === 'acp_prompt') { acpLog.prompts.push([args.sessionId, String(args.text ?? '')]); return null; }
-          if (command === 'acp_cancel') { acpLog.cancels.push(args.sessionId); return null; }
+          if (command === 'acp_cancel') {
+            acpLog.cancels.push(args.sessionId);
+            const turns = acpTurnEnds(args.sessionId);
+            (acpSchedules[args.sessionId] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false, stopped: false }).stopped = true;
+            return null;
+          }
           if (command === 'acp_respond_permission' || command === 'acp_respond_access' || command === 'acp_revoke_grants' || command === 'acp_kill_terminal' || command === 'acp_set_mode' || command === 'acp_set_config' || command === 'acp_close'
             || command === 'acp_authenticate' || command === 'acp_respond_elicitation' || command === 'acp_delete_native_session'
             || command === 'acp_respond_url_elicitation' || command === 'acp_open_elicitation_url' || command === 'acp_logout'
@@ -749,6 +859,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'cleanup_worktree') return { removed: false, needsConfirmation: false, detail: '' };
           if (command === 'launch_cli') {
             const request = args.request ?? {};
+            // A conversation that cannot start (R7): the host's reason, as the browser test's failLaunch gives it.
+            if (acpMode === 'start-failed' && request.interaction !== 'terminal') throw { message: '无法以 ACP 对话启动：缺少 ACP 桥接（安装 acp-bridge 后重试）' };
             const operationId = request.worktree && request.worktree.operationId;
             const stage = (name, extra = {}) => {
               if (!operationId) return;
@@ -795,6 +907,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
         if (!conversation) return;
         Object.assign(conversation, patch, { timeline: [...conversation.timeline, ...items], seq: conversation.seq + 1 });
         bridge.handlers[bridge.listens['cliora:acp-event']]?.({ payload: { sessionId: conversation.id, seq: conversation.seq, kind: 'snapshot', snapshot: JSON.parse(JSON.stringify(conversation)) } });
+        setTimeout(() => acpStepQueue(conversation.id), 0);
       },
       /** One host event for an ACP conversation (the measured long-conversation scenes). */
       __acpEvent: (payload) => bridge.handlers[bridge.listens['cliora:acp-event']]?.({ payload }),
@@ -1523,9 +1636,76 @@ for (const width of widths) {
   // merged by call id, the turn's own result, and a stop that reports "stopping".
   // T6 adds a fresh session, a long Markdown conversation, the tool shapes, YOLO and a
   // disconnected agent.
-  for (const mode of ['conversation', 'permission', 'stopping', 'starting', 'empty', 'long', 'tools', 'yolo', 'disconnected', 'startup', 'process', 'process-done']) {
+  for (const mode of ['conversation', 'permission', 'stopping', 'tools', 'yolo', 'startup', 'process', 'process-done']) {
     await shot('workbench-acp-' + mode + '-' + theme + '-' + width, theme, width, null, false, null, null, null, false, null, mode);
   }
+  // Boundary states (R7): each one still offers something to do. The scenes below assert at
+  // least one visible, enabled button in the part of the page that carries the state; the
+  // empty conversation is the exception, because typing into it is the action.
+  const boundaryPanel = (page) => page.locator('[data-acp="true"][data-pane-session="acp1"]');
+  await shot('workbench-acp-starting-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = boundaryPanel(page);
+    await panel.locator('[data-acp-empty]').waitFor();
+    return { state: 'starting', actions: await actionableButtons(panel, 'A conversation that is still connecting') };
+  }, false, null, null, null, false, null, 'starting');
+  await shot('workbench-acp-empty-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = boundaryPanel(page);
+    await panel.locator('[data-acp-empty]').waitFor();
+    const input = panel.getByRole('textbox', { name: copy('给 Codex 的消息', 'Message to Codex'), exact: true });
+    if (!(await input.isEditable())) throw new Error('An empty conversation takes input');
+    return { state: 'empty', editable: true };
+  }, false, null, null, null, false, null, 'empty');
+  // A very long user message and a very long code block: the pane keeps its width, the
+  // block scrolls on its own, and the message stays readable from its first line.
+  await shot('workbench-acp-long-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = boundaryPanel(page);
+    const message = panel.locator('[data-item-id="u-long"]').first();
+    const block = panel.locator('[data-item-id="a-long"] pre').first();
+    await block.waitFor();
+    const observation = await panel.evaluate((node) => {
+      const log = node.querySelector('[role="log"]');
+      const pre = node.querySelector('[data-item-id="a-long"] pre');
+      const user = node.querySelector('[data-item-id="u-long"]');
+      const paneRight = node.getBoundingClientRect().right;
+      return {
+        logOverflow: log ? log.scrollWidth - log.clientWidth : null,
+        preScrolls: !!pre && pre.scrollWidth > pre.clientWidth,
+        preInside: !!pre && pre.getBoundingClientRect().right <= paneRight + 1,
+        userInside: !!user && user.getBoundingClientRect().right <= paneRight + 1,
+        userChars: user?.textContent?.length ?? 0,
+      };
+    });
+    if (observation.logOverflow === null || observation.logOverflow > 1) throw new Error('A long message or block must not widen the conversation: ' + JSON.stringify(observation));
+    if (!observation.preInside || !observation.userInside) throw new Error('Long content stays inside the pane: ' + JSON.stringify(observation));
+    await message.evaluate((node) => node.scrollIntoView({ block: 'start' }));
+    observation.actions = (await actionableButtons(panel, 'A conversation with very long content')).length;
+    return observation;
+  }, false, null, null, null, false, null, 'long');
+  // A disconnected agent that cannot be resumed: no "resume" is offered, and a new
+  // conversation or a terminal in the same directory is.
+  await shot('workbench-acp-disconnected-' + theme + '-' + width, theme, width, async (page) => {
+    const ended = boundaryPanel(page).locator('[data-acp-ended]');
+    await ended.waitFor();
+    await expect(page.getByRole('button', { name: copy('继续会话', 'Resume session'), exact: true })).toHaveCount(0);
+    const recover = ended.getByRole('button', { name: copy('在同一目录新开对话', 'New conversation in this directory'), exact: true })
+      .or(ended.getByRole('button', { name: copy('改用终端启动', 'Open in terminal'), exact: true }));
+    await expect(recover.first()).toBeVisible();
+    await expect(recover.first()).toBeEnabled();
+    return { state: 'disconnected', actions: await actionableButtons(ended, 'A disconnected conversation') };
+  }, false, null, null, null, false, null, 'disconnected');
+  // A conversation that fails to start (R7): the dialog keeps the host's reason and offers
+  // a terminal in the same directory instead.
+  await shot('workbench-acp-start-failed-' + theme + '-' + width, theme, width, async (page) => {
+    await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
+    await dialog.locator('[data-dialog-save]').click();
+    const banner = dialog.locator('[role="alert"]').filter({ hasText: 'acp-bridge' });
+    await banner.waitFor();
+    const fallback = banner.getByRole('button', { name: copy('改用终端在此目录启动', 'Start a terminal in this directory'), exact: true });
+    await expect(fallback).toBeVisible();
+    await expect(fallback).toBeEnabled();
+    return { state: 'start-failed', reason: (await banner.textContent()).trim().slice(0, 80), actions: await actionableButtons(banner, 'A failed start') };
+  }, false, null, null, null, false, null, 'start-failed');
   // A 600-round conversation: only the rows near the bottom are rendered; the shot waits
   // for the last reply's Markdown to load.
   await shot('workbench-acp-large-' + theme + '-' + width, theme, width, async (page) => {
@@ -1654,12 +1834,21 @@ for (const width of widths) {
     await queuePrompts(page, [copy('构建通过后，把 R13 的验收也补进测试计划。', 'Once the build passes, add the R13 acceptance to the test plan.')]);
     await page.evaluate(() => window.__acpPush({ state: 'ready', lastTurnReason: 'failed' }, [{ kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'failed' }]));
     await acpPanel(page).locator('[data-acp-queue-paused]').waitFor();
+    // The failed turn sent nothing: the entry waits until "continue sending".
+    const prompts = await page.evaluate(() => window.__acpLog.prompts.length);
+    if (prompts) throw new Error('A failed turn must not send the queue: ' + prompts);
+    return { state: 'queue-paused', prompts, actions: await actionableButtons(acpPanel(page).locator('[data-acp-queue]'), 'A paused queue') };
   }, false, null, null, null, false, null, 'queue');
   await shot('workbench-acp-queue-unsent-' + theme + '-' + width, theme, width, async (page) => {
     await queuePrompts(page, [copy('构建通过后，把 R13 的验收也补进测试计划。', 'Once the build passes, add the R13 acceptance to the test plan.'), copy('顺便检查一下 720px 下的输入卡。', 'Also check the input card at 720px.')]);
     await page.evaluate(() => window.__acpPush({ state: 'closed', endReason: 'exited' }));
     await acpPanel(page).locator('[data-acp-unsent]').waitFor();
     await acpPanel(page).locator('[data-acp-ended]').waitFor();
+    return {
+      state: 'queue-unsent',
+      unsent: await acpPanel(page).locator('[data-acp-unsent]').getByRole('button').count(),
+      actions: await actionableButtons(acpPanel(page).locator('[data-acp-unsent], [data-acp-ended]'), 'A conversation that ended with prompts queued'),
+    };
   }, false, null, null, null, false, null, 'queue');
   // Pictures in the person's messages (R12): a sent pasted PNG and a dropped photo.jpg
   // as thumbnails; the earlier, replayed message has no picture data and shows a named
@@ -1690,7 +1879,9 @@ for (const width of widths) {
     await page.waitForFunction(() => [...document.querySelectorAll('[data-acp-image-thumb] img')].every((node) => node.complete && node.naturalWidth > 0));
   }, false, null, null, null, false, null, 'images');
   await shot('workbench-acp-login-' + theme + '-' + width, theme, width, async (page) => {
-    await acpPanel(page).locator('[data-acp-auth]').waitFor();
+    const auth = acpPanel(page).locator('[data-acp-auth]');
+    await auth.waitFor();
+    return { state: 'login', actions: await actionableButtons(auth, 'A conversation that needs a login') };
   }, false, null, null, null, false, null, 'login');
   await shot('workbench-acp-form-' + theme + '-' + width, theme, width, async (page) => {
     const form = acpPanel(page).locator('[data-card="elicitation"]');
@@ -1972,6 +2163,8 @@ for (const width of widths) {
     // The stopped turn ends: exactly the marked entry goes out, once.
     await page.evaluate(() => window.__acpPush({ state: 'ready', lastTurnReason: 'cancelled' }, [{ kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'cancelled' }]));
     await page.waitForFunction(() => (window.__acpLog?.prompts ?? []).length > 0);
+    // The host drops the sent entry in the same snapshot; wait for the list to show it.
+    await expect(queue.locator('[data-acp-queue-item]')).toHaveCount(1);
     const observation = {
       prompts: await page.evaluate(() => window.__acpLog.prompts.map(([, text]) => text)),
       waiting: await queue.locator('[data-acp-queue-item]').evaluateAll((nodes) => nodes.map((node) => node.querySelector('[title]')?.getAttribute('title') ?? '')),
