@@ -22,7 +22,7 @@ export type AcpAskUserDockProps = {
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
   /** Scrolls the timeline to the item's context anchor without closing the dock or dropping drafts. */
   onLocateContext?: (itemId: string) => void;
-  /** External request (e.g. clicking "去回答" on a timeline anchor) to expand and focus one request. */
+  /** External request to expand and focus one request; bumping the nonce repeats it. */
   focusRequestId?: string | null;
   focusNonce?: number;
 };
@@ -159,7 +159,7 @@ export function AcpAskUserDock({
     return () => window.clearTimeout(timer);
   }, [expiredNotice, liveIds.length]);
 
-  // External focus trigger (e.g. clicking "去回答" on a timeline or subagent anchor).
+  // External focus trigger: expands and focuses the requested live question.
   useEffect(() => {
     if (!focusNonce || !focusRequestId) return;
     if (liveIds.includes(focusRequestId)) {

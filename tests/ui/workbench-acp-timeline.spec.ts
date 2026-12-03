@@ -1381,6 +1381,62 @@ test('the pending bar shows only while a waiting card is out of sight, and bring
   await expect(bar).toHaveCount(0);
 });
 
+test('the pending bar walks three far-apart waiting cards in order without skipping one', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  const permission = (requestId: string) => ({ requestId, turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' }] });
+  const history = (prefix: string) => Array.from({ length: 16 }, (_, index) => agentMessage(`${prefix}${index}`, `历史回复 ${prefix}${index}。`.repeat(6)));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', pending: ['ra', 'rb', 'rc'], timeline: [
+    toolItem('ca', { title: '写入 src/a.ts', toolKind: 'edit', status: 'pending', permission: permission('ra') }),
+    ...history('x'),
+    toolItem('cb', { title: '写入 src/b.ts', toolKind: 'edit', status: 'pending', permission: permission('rb') }),
+    ...history('y'),
+    toolItem('cc', { title: '写入 src/c.ts', toolKind: 'edit', status: 'pending', permission: permission('rc') }),
+    ...history('z'),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const cardOf = (id: string) => panel.locator(`[data-item-id="tool:${id}"] [data-card="permission"]`);
+  const bar = panel.locator('[data-acp-pending]');
+  await expect(bar).toContainText('3 项等你处理');
+  await expect(bar).toHaveAttribute('data-pending-offscreen', '3');
+  // Each click goes to the next card in timeline order, with no scrolling in between;
+  // the out-of-sight set changes after every jump, and none of A, B, C may be skipped.
+  for (const id of ['ca', 'cb', 'cc', 'ca']) {
+    await bar.getByRole('button', { name: '定位' }).click();
+    await expect(cardOf(id)).toBeInViewport();
+    await expect(cardOf(id).getByRole('button', { name: '允许一次' })).toBeFocused();
+    await expect(bar).toHaveAttribute('data-pending-offscreen', '2');
+  }
+});
+
+test('a waiting card showing only a sliver at the edge of the log still counts as out of sight', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  const permission = { requestId: 'r1', turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' }] };
+  const history = Array.from({ length: 24 }, (_, index) => agentMessage(`h${index}`, `历史回复 ${index}。`.repeat(6)));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', pending: ['r1'], timeline: [
+    ...history,
+    userMessage('u1', '改一下 a.ts'),
+    toolItem('c2', { title: '写入 src/a.ts', toolKind: 'edit', status: 'pending', permission }),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const card = panel.locator('[data-item-id="tool:c2"] [data-card="permission"]');
+  const bar = panel.locator('[data-acp-pending]');
+  const log = panel.getByRole('log');
+  await expect(card).toBeInViewport();
+  await expect(bar).toHaveCount(0);
+  // Scroll so only the top few pixels of the card peek in at the bottom of the log.
+  await log.evaluate((node, selector) => {
+    const target = node.querySelector<HTMLElement>(selector)!;
+    const box = node.getBoundingClientRect();
+    const rect = target.getBoundingClientRect();
+    node.scrollTop += rect.top - box.bottom + 6;
+    node.dispatchEvent(new Event('scroll'));
+  }, '[data-item-id="tool:c2"] [data-card="permission"]');
+  await expect(bar).toBeVisible();
+  await expect(bar).toHaveAttribute('data-pending-offscreen', '1');
+});
+
 test('a waiting authorization card stays outside the running process and answers from the keyboard', async ({ page }) => {
   const permission = { requestId: 'r1', turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' }] };
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'waiting_permission', pending: ['r1'], timeline: [

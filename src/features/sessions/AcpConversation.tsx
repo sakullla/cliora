@@ -555,7 +555,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     files: readonly ChangedFileEntry[];
     activePath: string;
   } | null>(null);
-  const [askFocus, setAskFocus] = useState<{ requestId: string; nonce: number }>({ requestId: '', nonce: 0 });
   const [searchState, setSearchState] = useState<{
     query: string;
     caseSensitive: boolean;
@@ -570,7 +569,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 
   const timelineRef = useRef<AcpTimelineHandle | null>(null);
   const composerRef = useRef<AcpComposerHandle | null>(null);
-  const locateIndex = useRef(0);
+  const lastLocated = useRef('');
   const [activity, setActivity] = useState<ProcessActivity | null>(null);
   const scrollSpeed = useSyncExternalStore(
     subscribeTerminalPreferences,
@@ -699,20 +698,23 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }
 
   function locatePending() {
-    // Cycles among the cards out of sight: one already on screen needs no locating.
-    const targets = offscreenApprovals.length ? offscreenApprovals : waitingApprovals;
-    if (!targets.length) return;
-    const index = locateIndex.current % targets.length;
-    locateIndex.current = index + 1;
-    timelineRef.current?.scrollToItem(targets[index]);
+    // Walks the waiting cards in timeline order from the one located last, skipping
+    // those on screen. The out-of-sight subset changes after every jump, so indexing
+    // into it would skip cards; the stable order reaches each one in turn (R3).
+    const count = waitingApprovals.length;
+    if (!count) return;
+    const start = waitingApprovals.indexOf(lastLocated.current) + 1;
+    let target = waitingApprovals[start % count];
+    for (let step = 0; step < count; step += 1) {
+      const id = waitingApprovals[(start + step) % count];
+      if (!visiblePending.has(id)) { target = id; break; }
+    }
+    lastLocated.current = target;
+    timelineRef.current?.scrollToItem(target);
   }
 
   const openDiff = useCallback((files: readonly ChangedFileEntry[], activePath: string) => {
     setDiffDrawer({ files, activePath });
-  }, []);
-
-  const focusAskUser = useCallback((requestId: string) => {
-    setAskFocus((current) => ({ requestId, nonce: current.nonce + 1 }));
   }, []);
 
   const locateDiffStep = useCallback((stepId: string) => {
@@ -766,7 +768,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           active={active}
           busyKey={pending}
           dockedAskUser={live && !login}
-          onFocusAskUser={focusAskUser}
           onAnswer={(requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
           onAnswerAccess={(accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
           onKillTerminal={onKillTerminal}
@@ -826,8 +827,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             onRespondUrlElicitation={onRespondUrlElicitation}
             onOpenUrlElicitation={onOpenUrlElicitation}
             onLocateContext={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
-            focusRequestId={askFocus.requestId || null}
-            focusNonce={askFocus.nonce}
           />}
           {/* Hidden rather than removed during a login, so the draft (and a prompt a
               failed turn gave back) is still there afterwards. */}

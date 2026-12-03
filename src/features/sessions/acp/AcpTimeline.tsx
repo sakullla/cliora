@@ -110,6 +110,22 @@ function findItemNode(container: HTMLElement, id: string): HTMLElement | null {
   return [...container.querySelectorAll<HTMLElement>('[data-item-id]')].find((element) => element.dataset.itemId === id) ?? null;
 }
 
+// A sliver at an edge is easy to miss, so a waiting card counts as in sight only when its
+// decision buttons are wholly shown or at least half of it (or half the log, when the card
+// is taller than that) is within the log box (R3).
+function pendingCardInSight(node: HTMLElement, box: DOMRect): boolean {
+  const rect = node.getBoundingClientRect();
+  if (rect.height <= 0) return false;
+  const shown = Math.min(rect.bottom, box.bottom) - Math.max(rect.top, box.top);
+  if (shown <= 0) return false;
+  if (shown >= Math.min(rect.height, box.height) / 2) return true;
+  const card = node.matches('[data-card]') ? node : node.querySelector<HTMLElement>('[data-card]');
+  const action = (card ?? node).querySelector<HTMLElement>('button');
+  if (!action) return false;
+  const actionRect = action.getBoundingClientRect();
+  return actionRect.height > 0 && actionRect.top >= box.top && actionRect.bottom <= box.bottom;
+}
+
 function focusItemAction(item: HTMLElement) {
   const card = item.matches('[data-card]') ? item : item.querySelector<HTMLElement>('[data-card]');
   (card ?? item).querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
@@ -254,8 +270,6 @@ type RowHandlers = {
   onQuoteMessage: (text: string) => void;
   /** Brings one item into view and highlights it: a work-process summary jump (R18). */
   onLocateItem: (id: string) => void;
-  /** Focuses a docked AskUser request in the bottom dock (R7). */
-  onFocusAskUser: (requestId: string) => void;
 };
 
 type SegmentRowProps = {
@@ -680,8 +694,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
   /** When true, live AskUser requests are docked above the composer and render as lightweight anchors here (R7). */
   dockedAskUser?: boolean;
-  /** Brings focus to a docked AskUser request in the bottom dock (R7). */
-  onFocusAskUser?: (requestId: string) => void;
   /** Reuses a previous user message in the composer draft (live sessions only). */
   onReuseMessage?: (text: string) => void;
   /** Quotes an agent reply directly into the composer draft (live sessions only). */
@@ -717,7 +729,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onRespondUrlElicitation,
   onOpenUrlElicitation,
   dockedAskUser = false,
-  onFocusAskUser,
   onReuseMessage,
   onQuoteMessage,
   onQuickTrigger,
@@ -851,7 +862,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onOpenUrlElicitation,
     onReuseMessage,
     onQuoteMessage,
-    onFocusAskUser,
   });
   handlersRef.current = {
     onAnswer,
@@ -866,7 +876,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onOpenUrlElicitation,
     onReuseMessage,
     onQuoteMessage,
-    onFocusAskUser,
   };
   const locateItemRef = useRef<(id: string) => void>(() => {});
   const [handlers] = useState<RowHandlers>(() => ({
@@ -886,7 +895,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
     onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
     onLocateItem: (id) => locateItemRef.current(id),
-    onFocusAskUser: (requestId) => handlersRef.current.onFocusAskUser?.(requestId),
   }));
 
   const keyIndex = useCallback((key: string | null) => (key ? segmentsRef.current.findIndex((segment) => segmentKey(segment) === key) : -1), []);
@@ -1232,8 +1240,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         for (const id of pendingWatchRef.current) {
           const node = findItemNode(log, id);
           if (!node) continue;
-          const rect = node.getBoundingClientRect();
-          if (rect.height > 0 && rect.bottom > box.top && rect.top < box.bottom) visible.add(id);
+          if (pendingCardInSight(node, box)) visible.add(id);
         }
       }
       const key = [...visible].join('\n');
