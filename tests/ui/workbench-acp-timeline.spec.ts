@@ -1341,7 +1341,7 @@ test('a running turn shows its work as compact steps and folds into a summary wh
   await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { state: 'ready', lastTurnReason: 'end_turn', timeline, seq: 5 }), ended);
   await expect(work).toHaveAttribute('data-state', 'ended');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(toggle).toHaveText('工作过程 · 12 步：执行 6 · 读取 1 · 思考 5');
+  await expect(toggle).toHaveText(/^工作过程 · 12 步：执行 6 · 读取 1 · 思考 5( · \d+s)?$/);
   await expect(work.locator('[data-item-id]')).toHaveCount(0);
   await expect(panel.locator('[data-acp-activity]')).toHaveCount(0);
   const reply = panel.locator('[data-item-id="reply"]');

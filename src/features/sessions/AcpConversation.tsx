@@ -487,13 +487,17 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
   const { active } = props;
   const subscribe = useCallback((listener: () => void) => {
     if (active) return store.subscribe(sessionId, listener);
-    // While hidden, wake only when this conversation's summary changes (turn end,
-    // approval wait, auth, title) instead of re-rendering on every streamed token.
-    let last = store.summaries().get(sessionId);
-    return store.subscribeSummaries(() => {
-      const next = store.summaries().get(sessionId);
-      if (next === last) return;
-      last = next;
+    // While hidden, wake only when this conversation's summary (turn end,
+    // approval wait, auth, title) or queue state changes instead of re-rendering
+    // on every streamed token or terminal chunk.
+    let lastSummary = store.summaries().get(sessionId);
+    let lastQueue = store.get(sessionId)?.snapshot.queue;
+    return store.subscribe(sessionId, () => {
+      const nextSummary = store.summaries().get(sessionId);
+      const nextQueue = store.get(sessionId)?.snapshot.queue;
+      if (nextSummary === lastSummary && nextQueue === lastQueue) return;
+      lastSummary = nextSummary;
+      lastQueue = nextQueue;
       listener();
     });
   }, [store, sessionId, active]);
