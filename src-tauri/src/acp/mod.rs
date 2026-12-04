@@ -1821,13 +1821,31 @@ impl Session {
 
     /// Answer a request the user no longer can, and take its card off the
     /// tool call. The caller publishes the new pending set.
-    fn withdraw(&self, pending: PendingPermission) {
-        let _ = self.answer_permission(&pending.id, json!({ "outcome": "cancelled" }));
-        let _order = self.order();
-        let call = guard(&self.timeline).finish_permission(&pending.item_id, None);
-        if let Some(call) = call {
-            self.emit_update(AcpUpdate::Tool { call });
+    /// Take the pending permission cards `matches` selects and detach each from
+    /// its tool in one publication step, so no snapshot ever shows a card gone
+    /// from the panel yet still on its tool; then answer each one `cancelled`.
+    /// Returns whether any card was withdrawn.
+    fn withdraw_permissions(&self, matches: impl Fn(&PendingPermission) -> bool) -> bool {
+        let dropped: Vec<PendingPermission> = {
+            let _order = self.order();
+            let dropped: Vec<PendingPermission> = {
+                let mut permissions = guard(&self.permissions);
+                let (dropped, kept) = std::mem::take(&mut *permissions).into_iter().partition(|pending| matches(pending));
+                *permissions = kept;
+                dropped
+            };
+            for pending in &dropped {
+                let call = guard(&self.timeline).finish_permission(&pending.item_id, None);
+                if let Some(call) = call {
+                    self.emit_update(AcpUpdate::Tool { call });
+                }
+            }
+            dropped
+        };
+        for pending in &dropped {
+            let _ = self.answer_permission(&pending.id, json!({ "outcome": "cancelled" }));
         }
+        !dropped.is_empty()
     }
 
     fn handle_notification(&self, method: &str, params: Value) {
@@ -1907,16 +1925,8 @@ impl Session {
             self.diagnostic("取消请求缺少 requestId，已忽略");
             return;
         };
-        let mut settled = false;
         // Permission cards: the JSON-RPC id is the card's id.
-        let permission = {
-            let mut permissions = guard(&self.permissions);
-            permissions.iter().position(|pending| same_request_id(&pending.id, requested)).map(|index| permissions.remove(index))
-        };
-        if let Some(pending) = permission {
-            self.withdraw(pending);
-            settled = true;
-        }
+        let mut settled = self.withdraw_permissions(|pending| same_request_id(&pending.id, requested));
         // Forms: the JSON-RPC id is kept with the pending form.
         let form = {
             let mut forms = guard(&self.elicitations);
@@ -3586,18 +3596,7 @@ impl Session {
         }
         // A card of a finished turn can no longer be answered: the turn it
         // belonged to is over, so it leaves the panel and the agent is told.
-        let dropped: Vec<PendingPermission> = {
-            let mut permissions = guard(&self.permissions);
-            let (dropped, kept) = std::mem::take(&mut *permissions)
-                .into_iter()
-                .partition(|pending| pending.turn_id == turn_id);
-            *permissions = kept;
-            dropped
-        };
-        let mut withdrew = !dropped.is_empty();
-        for pending in dropped {
-            self.withdraw(pending);
-        }
+        let mut withdrew = self.withdraw_permissions(|pending| pending.turn_id == turn_id);
         withdrew |= self.withdraw_accesses(|pending| pending.turn_id == turn_id);
         withdrew |= self.withdraw_elicitations(|pending| pending.turn_id == turn_id);
         withdrew |= self.withdraw_urls(|pending| pending.turn_id == turn_id);
@@ -3641,11 +3640,7 @@ impl Session {
         // the whole turn, so the cards leave the panel now rather than waiting
         // for the agent's own result. Whoever clicks a retired card is refused,
         // because it is no longer in the pending list.
-        let withdrawn: Vec<PendingPermission> = std::mem::take(&mut *guard(&self.permissions));
-        let mut withdrew = !withdrawn.is_empty();
-        for pending in withdrawn {
-            self.withdraw(pending);
-        }
+        let mut withdrew = self.withdraw_permissions(|_| true);
         withdrew |= self.withdraw_accesses(|_| true);
         withdrew |= self.withdraw_elicitations(|_| true);
         withdrew |= self.withdraw_urls(|_| true);
@@ -3847,11 +3842,7 @@ impl Session {
         // Requests still waiting for the user are answered first: nothing may
         // stay open in a session that is being closed, and each agent request
         // receives its own cancel before the close.
-        let dropped: Vec<PendingPermission> = std::mem::take(&mut *guard(&self.permissions));
-        let mut withdrew = !dropped.is_empty();
-        for pending in dropped {
-            self.withdraw(pending);
-        }
+        let mut withdrew = self.withdraw_permissions(|_| true);
         withdrew |= self.withdraw_accesses(|_| true);
         withdrew |= self.withdraw_elicitations(|_| true);
         withdrew |= self.withdraw_urls(|_| true);
