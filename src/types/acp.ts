@@ -737,9 +737,21 @@ export type AcpQueueOp =
   | { op: 'resume' };
 export type AcpQueueChange = { queue: AcpQueue; taken: { id: string; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[] } | null };
 
+/** What a `status` event replaces: the run state a foreground or background report
+ *  changes, without the timeline. */
+export type AcpStatus = {
+  state: AcpSessionSnapshot['state'];
+  foreground: AcpForeground;
+  background: AcpBackground;
+  pending: string[];
+  lastTurnReason: AcpSessionSnapshot['lastTurnReason'];
+  endReason: AcpSessionSnapshot['endReason'];
+};
+
 /** One ordered event. The session id scopes it, so two panels never mix. */
 export type AcpUpdate =
   | { kind: 'snapshot'; snapshot: AcpSessionSnapshot }
+  | { kind: 'status'; status: AcpStatus }
   | { kind: 'chunk'; messageId: string; role: AcpRole; text: string; truncated: boolean; turnId: string; subagent: string | null }
   | { kind: 'tool'; call: AcpToolCall }
   | { kind: 'item'; item: AcpTimelineItem }

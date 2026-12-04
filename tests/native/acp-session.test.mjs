@@ -466,3 +466,26 @@ test('a snapshot rebuilds the positions from its own timeline', () => {
   assert.equal(trimmed[0].text, 'c', '快照中的条目不被就地修改');
   assert.equal(trimmed.length, 2, '快照中的时间线不被就地追加');
 });
+
+test('a status event replaces only the run state and keeps the history and terminals as they are', () => {
+  const timeline = [{ kind: 'message', id: 'm1', role: 'agent', text: '长对话', truncated: false, turnId: 't1', subagent: null }];
+  const terminals = [{ terminalId: 'term-1', command: 'npm test', cwd: 'C:/work', output: 'ok', truncated: false, exitStatus: null, released: false }];
+  const start = applyAcpEvent(undefined, { sessionId: 'a1', seq: 1, kind: 'snapshot', snapshot: snapshot({ timeline, terminals, state: 'running' }) });
+  const background = { known: true, items: [{ kind: 'terminal', id: 'term-1', title: 'npm test', state: 'running', session: null }] };
+  const foreground = { state: 'running', stopReason: null, insertion: { state: 'confirmed', messageId: 'u1' } };
+  const next = applyAcpEvent(start, {
+    sessionId: 'a1', seq: 2, kind: 'status',
+    status: { state: 'waiting_permission', foreground, background, pending: ['7'], lastTurnReason: '', endReason: '' },
+  });
+  assert.equal(next.snapshot.seq, 2);
+  assert.equal(next.snapshot.state, 'waiting_permission');
+  assert.deepEqual(next.snapshot.background, background);
+  assert.deepEqual(next.snapshot.foreground, foreground);
+  assert.deepEqual(next.snapshot.pending, ['7']);
+  // The history and terminals are the same objects: nothing that renders them changes.
+  assert.equal(next.snapshot.timeline, start.snapshot.timeline);
+  assert.equal(next.snapshot.terminals, start.snapshot.terminals);
+  // A malformed status leaves the conversation as it was, and an older one is ignored.
+  assert.equal(applyAcpEvent(next, { sessionId: 'a1', seq: 3, kind: 'status', status: { state: 'ready' } }).snapshot.state, 'waiting_permission');
+  assert.equal(applyAcpEvent(next, { sessionId: 'a1', seq: 2, kind: 'status', status: { state: 'ready', foreground, background, pending: [], lastTurnReason: '', endReason: '' } }), next);
+});

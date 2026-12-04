@@ -1496,3 +1496,65 @@ fn a_child_configuration_stays_with_the_child() {
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }
+
+#[test]
+fn a_background_report_publishes_the_run_state_without_the_history() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-1");
+        let prompt = agent.next_line();
+        reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "running" }));
+        chunk(&agent, "v2-1", "agent_message_chunk", "a-1", "先跑两个命令");
+        let _ = go_rx.recv_timeout(Duration::from_secs(10));
+        // Codex re-reports its state each time a background command starts or ends.
+        for background in [
+            json!([{ "kind": "terminal", "id": "term-1", "title": "npm test", "state": "running" }]),
+            json!([
+                { "kind": "terminal", "id": "term-1", "title": "npm test", "state": "running" },
+                { "kind": "terminal", "id": "term-2", "title": "npm run build", "state": "running" },
+            ]),
+            json!([]),
+        ] {
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "running", "background": background }));
+        }
+        update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt_with(&snapshot.id, "跑命令", &[], None).unwrap();
+    wait_for(
+        || messages(&snapshot_of(&snapshot.id)).iter().any(|message| message.id == "a-1").then_some(()),
+        "回复开始",
+    );
+    go_tx.send(()).unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+
+    let events = events_of(&snapshot.id);
+    let statuses: Vec<&AcpStatus> = events
+        .iter()
+        .filter_map(|event| match &event.update {
+            AcpUpdate::Status { status } => Some(status),
+            _ => None,
+        })
+        .collect();
+    let lists: Vec<Vec<&str>> = statuses
+        .iter()
+        .map(|status| status.background.items.iter().map(|item| item.id.as_str()).collect())
+        .collect();
+    assert!(lists.contains(&vec!["term-1", "term-2"]), "每次后台报告都以状态事件发出：{lists:?}");
+    assert!(statuses.iter().all(|status| status.state == "running" || status.state == "ready"));
+    // No full conversation was published for a background report.
+    let carried = events.iter().any(|event| match &event.update {
+        AcpUpdate::Snapshot { snapshot } => snapshot.background.items.iter().any(|item| item.id == "term-2"),
+        _ => false,
+    });
+    assert!(!carried, "后台报告不发布整段会话");
+    let idle = snapshot_of(&snapshot.id);
+    assert!(idle.background.known && idle.background.items.is_empty());
+    assert_eq!(messages(&idle).iter().filter(|message| message.id == "a-1").count(), 1, "历史不受状态事件影响");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}

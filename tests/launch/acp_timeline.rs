@@ -51,6 +51,7 @@ fn kinds(snapshot: &AcpSessionSnapshot) -> Vec<String> {
 fn event_kind(event: &AcpEvent) -> &'static str {
     match &event.update {
         AcpUpdate::Snapshot { .. } => "snapshot",
+        AcpUpdate::Status { .. } => "status",
         AcpUpdate::Chunk { .. } => "chunk",
         AcpUpdate::Tool { .. } => "tool",
         AcpUpdate::Item { .. } => "item",

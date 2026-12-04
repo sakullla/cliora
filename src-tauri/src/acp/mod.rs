@@ -510,6 +510,19 @@ pub struct AcpSessionSnapshot {    pub id: String,
     pub queue: queue::AcpQueue,
 }
 
+/// What a `status` event replaces: the fields of the snapshot that a
+/// foreground or background report changes, and nothing of the timeline.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpStatus {
+    pub state: &'static str,
+    pub foreground: AcpForeground,
+    pub background: AcpBackground,
+    pub pending: Vec<String>,
+    pub last_turn_reason: &'static str,
+    pub end_reason: &'static str,
+}
+
 /// One ordered event. A chunk carries only the text the agent just appended;
 /// the snapshot holds the accumulated message.
 #[derive(Clone, Debug, Serialize)]
@@ -526,6 +539,10 @@ pub struct AcpEvent {
 pub enum AcpUpdate {
     /// The whole conversation; it replaces whatever the view held.
     Snapshot { snapshot: Box<AcpSessionSnapshot> },
+    /// The conversation's run state without its history: it replaces only these
+    /// fields. An agent reports its foreground and background work far more
+    /// often than the history changes, and a long history is megabytes.
+    Status { status: AcpStatus },
     /// Text appended to one message. A message id the view does not hold yet
     /// starts a new message at the end of the timeline.
     Chunk { message_id: String, role: &'static str, text: String, truncated: bool, turn_id: String, subagent: Option<String> },
@@ -1149,6 +1166,21 @@ impl Session {
         emit(AcpEvent { session_id: self.id.clone(), seq, update: AcpUpdate::Snapshot { snapshot: Box::new(snapshot) } });
     }
 
+    /// Publish only the run state (see `AcpUpdate::Status`). For changes that
+    /// touch nothing of the timeline: foreground and background reports.
+    fn publish_status(&self) {
+        let _order = self.order();
+        let status = AcpStatus {
+            state: *guard(&self.state),
+            foreground: guard(&self.foreground).clone(),
+            background: guard(&self.background).clone(),
+            pending: self.pending_ids(),
+            last_turn_reason: *guard(&self.last_turn_reason),
+            end_reason: *guard(&self.end_reason),
+        };
+        self.emit_update(AcpUpdate::Status { status });
+    }
+
     fn next_seq(&self) -> u64 {
         self.seq.fetch_add(1, Ordering::SeqCst) + 1
     }
@@ -1256,16 +1288,33 @@ impl Session {
         // session stopping does so under the same order, so whichever runs
         // last sees the other's change (the turn gone, or stopping set).
         let _order = self.order();
+        if self.resolve_state() {
+            self.publish();
+        }
+    }
+
+    /// `settle_state` for a change that touched only the run state (an agent's
+    /// foreground or background report): it publishes the status, not the
+    /// whole conversation.
+    fn settle_status(&self) {
+        let _order = self.order();
+        if self.resolve_state() {
+            self.publish_status();
+        }
+    }
+
+    /// Decide the session's state (see `settle_state`). False when there is
+    /// nothing to publish: a closed or failed session keeps its state.
+    fn resolve_state(&self) -> bool {
         // A closed or failed session never comes back: a late turn result only
         // records its reason.
         if matches!(*guard(&self.state), "closed" | "failed") {
-            return;
+            return false;
         }
         // A session that is still being set up (or waits for a login) keeps
         // that state: a form answered meanwhile must not make it look ready.
         if matches!(*guard(&self.state), "starting" | "auth_required") {
-            self.publish();
-            return;
+            return true;
         }
         let previous = *guard(&self.state);
         // The user's own card (a dropped image) waits in the pending list but
@@ -1290,7 +1339,7 @@ impl Session {
         } else {
             "ready"
         };
-        self.publish();
+        true
     }
 
     /// A diagnostic that reads the same every time it recurs (an update kind
@@ -2066,7 +2115,7 @@ impl Session {
             }
             "background_update" | "background_tasks_update" => {
                 self.apply_background(&update);
-                self.publish();
+                self.publish_status();
             }
             "session_title_update" | "title_update" => {
                 if let Some(title) = update.get("title").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()) {
@@ -2500,7 +2549,7 @@ impl Session {
                 pruned |= self.prune_background_item(term_id);
             }
             if pruned {
-                self.publish();
+                self.publish_status();
             }
         } else if !call_title.is_empty() {
             let mut changed = self.enrich_background_item(&call_id, "tool", &call_title, call_status);
@@ -2508,7 +2557,7 @@ impl Session {
                 changed |= self.enrich_background_item(term_id, "terminal", &call_title, call_status);
             }
             if changed {
-                self.publish();
+                self.publish_status();
             }
         }
         self.trim_timeline();
@@ -2627,7 +2676,7 @@ impl Session {
             };
             self.emit_update(AcpUpdate::Item { item });
             if matches!(state, "idle" | "cancelled" | "failed") && self.prune_background_item(child) {
-                self.publish();
+                self.publish_status();
             }
             return;
         }
@@ -2641,7 +2690,6 @@ impl Session {
             }
         }
         self.apply_background(update);
-        self.publish();
         // Only an explicit terminal state of the agent ends a v2 turn: idle with
         // its own reason, cancelled, or error. `running`, `requires_action` and
         // every unknown state leave the turn open, its cards answerable and the
@@ -2676,7 +2724,8 @@ impl Session {
         }
         // Nothing was settled: the session's own state may still change (a card
         // answered meanwhile, or a stop that is still waiting for its result).
-        self.settle_state();
+        // Only the run state changed, so only the status is published.
+        self.settle_status();
     }
 
     /// The agent's background list, when it published one. An update that omits
@@ -2696,7 +2745,10 @@ impl Session {
             return;
         };
         let terminals = guard(&self.terminals).states();
-        let timeline_items = guard(&self.timeline).items().to_vec();
+        // Read the timeline in place: a long conversation is megabytes, and an
+        // agent reports its background list on every command it starts or ends.
+        let timeline = guard(&self.timeline);
+        let timeline_items = timeline.items();
         let mut seen = std::collections::HashSet::new();
         let mut items = Vec::new();
         for item in list.as_array().into_iter().flatten().take(timeline::MAX_BACKGROUND_ITEMS) {
@@ -2774,7 +2826,7 @@ impl Session {
                 }
             }
             let mut ended = false;
-            for entry in &timeline_items {
+            for entry in timeline_items {
                 match entry {
                     AcpTimelineItem::Tool(call)
                         if call.call_id == id
@@ -2829,6 +2881,7 @@ impl Session {
             }
             items.push(AcpBackgroundItem { kind, id, title, state, session });
         }
+        drop(timeline);
         let mut background = guard(&self.background);
         background.known = true;
         background.items = items;
@@ -3150,7 +3203,7 @@ impl Session {
                     released: terminal.released,
                 });
                 if self.prune_background_item(&id) {
-                    self.publish();
+                    self.publish_status();
                 }
             }
         } else if released {
@@ -3176,12 +3229,12 @@ impl Session {
                     released: true,
                 });
                 if self.prune_background_item(&id) {
-                    self.publish();
+                    self.publish_status();
                 }
             }
         } else if let Some(command) = update.get("command").and_then(Value::as_str).filter(|cmd| !cmd.is_empty()) {
             if self.enrich_background_item(&id, "terminal", command, "running") {
-                self.publish();
+                self.publish_status();
             }
         }
     }

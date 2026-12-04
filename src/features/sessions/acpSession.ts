@@ -237,6 +237,20 @@ function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | nu
       if (!event.info) return snapshot;
       return { ...base, info: event.info };
     }
+    case 'status': {
+      // The run state only: the history, terminals and media stay as they are.
+      const status = event.status;
+      if (!status || typeof status.state !== 'string' || !status.foreground || !status.background || !Array.isArray(status.pending)) return snapshot;
+      return {
+        ...base,
+        state: status.state,
+        foreground: status.foreground,
+        background: status.background,
+        pending: status.pending,
+        lastTurnReason: status.lastTurnReason,
+        endReason: status.endReason,
+      };
+    }
     case 'pending': {
       if (!Array.isArray(event.pending)) return snapshot;
       // A withdrawn request is no longer answerable; the turn state stays whatever

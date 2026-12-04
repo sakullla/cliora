@@ -3852,14 +3852,19 @@ pub async fn set_launch_interaction(app: AppHandle, mode: String) -> Result<laun
 /// One conversation's full state, for a panel that mounts after the session
 /// started. Every ACP command is session-scoped: nothing here addresses "the
 /// current conversation".
+///
+/// Every ACP command runs off the main thread. A synchronous command runs on
+/// it, and these read a conversation under its publication order, which the
+/// agent's reader thread may hold while it publishes megabytes of history: the
+/// whole window would wait for that.
 #[tauri::command]
-pub fn acp_session(session_id: String) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
-    crate::acp::snapshot(&session_id).map_err(native_error)
+pub async fn acp_session(session_id: String) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || crate::acp::snapshot(&session_id).map_err(native_error)).await
 }
 
 #[tauri::command]
-pub fn list_acp_sessions() -> Vec<crate::acp::AcpSessionSnapshot> {
-    crate::acp::list()
+pub async fn list_acp_sessions() -> Result<Vec<crate::acp::AcpSessionSnapshot>, ApiError> {
+    blocking(|| Ok(crate::acp::list())).await
 }
 
 /// Submit one turn with its attachments. A file outside the session directory
@@ -3902,21 +3907,21 @@ pub async fn acp_authenticate(app: AppHandle, session_id: String, method_id: Str
 /// Answer an elicitation form once: `accept` (with content), `decline` or
 /// `cancel`. A late answer is refused.
 #[tauri::command]
-pub fn acp_respond_elicitation(session_id: String, request_id: String, action: String, content: Option<serde_json::Value>) -> Result<(), ApiError> {
-    crate::acp::respond_elicitation(&session_id, &request_id, &action, content.as_ref()).map_err(native_error)
+pub async fn acp_respond_elicitation(session_id: String, request_id: String, action: String, content: Option<serde_json::Value>) -> Result<(), ApiError> {
+    blocking(move || crate::acp::respond_elicitation(&session_id, &request_id, &action, content.as_ref()).map_err(native_error)).await
 }
 
 /// Answer a url elicitation once: `accept` opens the page in the desktop
 /// browser, `decline` and `cancel` answer the agent without opening anything.
 #[tauri::command]
-pub fn acp_respond_url_elicitation(session_id: String, request_id: String, action: String) -> Result<(), ApiError> {
-    crate::acp::respond_url_elicitation(&session_id, &request_id, &action).map_err(native_error)
+pub async fn acp_respond_url_elicitation(session_id: String, request_id: String, action: String) -> Result<(), ApiError> {
+    blocking(move || crate::acp::respond_url_elicitation(&session_id, &request_id, &action).map_err(native_error)).await
 }
 
 /// Try to open an accepted url elicitation again, after the browser refused it.
 #[tauri::command]
-pub fn acp_open_elicitation_url(session_id: String, elicitation_id: String) -> Result<(), ApiError> {
-    crate::acp::open_elicitation_url(&session_id, &elicitation_id).map_err(native_error)
+pub async fn acp_open_elicitation_url(session_id: String, elicitation_id: String) -> Result<(), ApiError> {
+    blocking(move || crate::acp::open_elicitation_url(&session_id, &elicitation_id).map_err(native_error)).await
 }
 
 /// Sign out through the agent's declared method (v1 `logout`, v2 `auth/logout`).
@@ -3946,8 +3951,8 @@ pub async fn acp_cancel_request(session_id: String, request_id: serde_json::Valu
 /// stop waiting (a history list the user closed) reads the id here and withdraws
 /// it with `acp_cancel_request`.
 #[tauri::command]
-pub fn acp_outgoing_requests(session_id: String) -> Result<Vec<crate::acp::AcpOutgoingRequest>, ApiError> {
-    crate::acp::outgoing_requests(&session_id).map_err(native_error)
+pub async fn acp_outgoing_requests(session_id: String) -> Result<Vec<crate::acp::AcpOutgoingRequest>, ApiError> {
+    blocking(move || crate::acp::outgoing_requests(&session_id).map_err(native_error)).await
 }
 
 /// What a launch will run, without starting it: the confirmation dialog reads
@@ -4020,32 +4025,34 @@ pub async fn acp_delete_native_session(session_id: String, native_id: String) ->
 /// Stop the current turn only. The turn stays open until the agent reports its
 /// own result, so the panel keeps showing it as stopping.
 #[tauri::command]
-pub fn acp_cancel(session_id: String) -> Result<(), ApiError> {
-    crate::acp::cancel(&session_id).map_err(native_error)
+pub async fn acp_cancel(session_id: String) -> Result<(), ApiError> {
+    blocking(move || crate::acp::cancel(&session_id).map_err(native_error)).await
 }
 
 /// Answer a pending authorization request once. A missing option withdraws it.
 #[tauri::command]
-pub fn acp_respond_permission(
+pub async fn acp_respond_permission(
     session_id: String,
     request_id: String,
     option_id: Option<String>,
 ) -> Result<(), ApiError> {
-    crate::acp::respond_permission(&session_id, &request_id, option_id.as_deref())
-        .map_err(native_error)
+    blocking(move || {
+        crate::acp::respond_permission(&session_id, &request_id, option_id.as_deref()).map_err(native_error)
+    })
+    .await
 }
 
 /// Answer an out-of-directory approval card: `once`, `session` (allow that
 /// category for the rest of the session) or `deny`. A late answer is refused.
 #[tauri::command]
-pub fn acp_respond_access(session_id: String, access_id: String, decision: String) -> Result<(), ApiError> {
-    crate::acp::respond_access(&session_id, &access_id, &decision).map_err(native_error)
+pub async fn acp_respond_access(session_id: String, access_id: String, decision: String) -> Result<(), ApiError> {
+    blocking(move || crate::acp::respond_access(&session_id, &access_id, &decision).map_err(native_error)).await
 }
 
 /// Revoke session grants (`read`, `write`, `execute`); the next access asks again.
 #[tauri::command]
-pub fn acp_revoke_grants(session_id: String, kinds: Vec<String>) -> Result<(), ApiError> {
-    crate::acp::revoke_grants(&session_id, &kinds).map_err(native_error)
+pub async fn acp_revoke_grants(session_id: String, kinds: Vec<String>) -> Result<(), ApiError> {
+    blocking(move || crate::acp::revoke_grants(&session_id, &kinds).map_err(native_error)).await
 }
 
 /// End a terminal's process tree at the user's request. Waiting for the tree
@@ -4193,8 +4200,8 @@ pub async fn acp_resume_session(session_id: String) -> Result<crate::acp::AcpSes
 }
 
 #[tauri::command]
-pub fn list_workbench_sessions() -> Vec<crate::session_host::SessionSnapshot> {
-    crate::session_host::list()
+pub async fn list_workbench_sessions() -> Result<Vec<crate::session_host::SessionSnapshot>, ApiError> {
+    blocking(|| Ok(crate::session_host::list())).await
 }
 
 pub(crate) fn checkpoint_workbench(app: &AppHandle) -> Result<(), String> {
