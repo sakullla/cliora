@@ -43,17 +43,17 @@
 .root {
   /* Fixed artwork inks: the theme swatches mirror the terminal palettes below, and the
      empty-state glyph is a small dark terminal in every app theme. */
-  --wb-preview-dark-bg: #121211;
-  --wb-preview-dark-line: #2e2d29;
-  --wb-preview-dark-accent: #5fb88a;
+  --wb-preview-dark-bg: #1a1b1f;
+  --wb-preview-dark-line: #33353c;
+  --wb-preview-dark-accent: #45b083;
   --wb-preview-light-bg: #ffffff;
-  --wb-preview-light-frame: #dcdad5;
-  --wb-preview-light-line: #e4e3df;
-  --wb-preview-light-accent: #2e6a4f;
-  --wb-preview-auto-line: #77736a;
-  --wb-preview-auto-accent: #4f8f70;
-  --wb-glyph-top: #1d1c19;
-  --wb-glyph-bottom: #121211;
+  --wb-preview-light-frame: #d6dbe2;
+  --wb-preview-light-line: #e7eaee;
+  --wb-preview-light-accent: #1d7a57;
+  --wb-preview-auto-line: #737a87;
+  --wb-preview-auto-accent: #3c9a74;
+  --wb-glyph-top: #25262c;
+  --wb-glyph-bottom: #1a1b1f;
   --wb-glyph-border: rgb(255 255 255 / 12%);
   --wb-glyph-shadow: 0 24px 48px -24px rgb(15 23 42 / 55%), 0 0 0 1px rgb(255 255 255 / 8%) inset;
   --wb-glyph-dot: rgb(255 255 255 / 20%);
@@ -84,43 +84,43 @@
 :global([data-theme='dark']) .rail[data-docked] { --wb-rail-bg: var(--sidebar); }
 
 .root[data-term-theme='dark'] {
-  /* Warm charcoal; matches DARK_THEME background in terminalTheme.ts. */
-  --term-bg: #121211;
+  /* Soft graphite charcoal; matches DARK_THEME background in terminalTheme.ts and the dark --surface. */
+  --term-bg: #1a1b1f;
   /* Chrome tint around the session card; matches the dark app sidebar. */
-  --term-chrome: #0c0c0b;
-  --term-bar: #171715;
-  --term-raise: #1b1b19;
-  --term-well: rgb(255 250 240 / 4.5%);
-  --term-fg: #edebe6;
-  --term-text-2: #c2beb4;
-  --term-text-3: #8b877d;
-  --term-line: rgb(255 250 240 / 7.5%);
-  --term-frame: rgb(255 250 240 / 11.5%);
-  --term-cursor: #5fb88a;
-  --term-hover: rgb(255 250 240 / 7%);
-  --term-press: rgb(255 250 240 / 11%);
-  --term-thumb: rgb(255 250 240 / 20%);
-  --term-float: #1f1e1b;
-  --term-float-line: rgb(255 250 240 / 13.5%);
-  --term-accent: #5fb88a;
-  --term-accent-2: #5ab8d9;
-  --term-on-accent: #07150e;
-  --term-success: #9bd36a;
-  --term-warning: #fbbf24;
+  --term-chrome: #131417;
+  --term-bar: #202126;
+  --term-raise: #24252a;
+  --term-well: rgb(255 255 255 / 4.5%);
+  --term-fg: #e3e5ea;
+  --term-text-2: #b8bcc6;
+  --term-text-3: #9196a2;
+  --term-line: rgb(255 255 255 / 7.5%);
+  --term-frame: rgb(255 255 255 / 12%);
+  --term-cursor: #45b083;
+  --term-hover: rgb(255 255 255 / 6.5%);
+  --term-press: rgb(255 255 255 / 10%);
+  --term-thumb: rgb(255 255 255 / 18%);
+  --term-float: #25262c;
+  --term-float-line: rgb(255 255 255 / 11%);
+  --term-accent: #45b083;
+  --term-accent-2: #5bb8d8;
+  --term-on-accent: #04130c;
+  --term-success: #9ad16b;
+  --term-warning: #f2b84b;
   --term-danger: #f87171;
   --term-on-danger: #260a0d;
-  --term-user-bg: #1e221e;
-  --term-user-line: rgb(150 210 175 / 16%);
-  --term-code-bg: #161614;
-  --term-code-head: #1b1b19;
+  --term-user-bg: #26282e;
+  --term-user-line: rgb(255 255 255 / 7%);
+  --term-code-bg: #18191d;
+  --term-code-head: #202126;
   --term-syn-keyword: #c084fc;
   --term-syn-string: #34d399;
   --term-syn-number: #fbbf24;
   --term-syn-type: #5ab8d9;
   --term-syn-fn: #7fb8f0;
-  --term-syn-prop: #d6d2c8;
-  --term-shadow: rgb(0 0 0 / 60%);
-  --term-glow: rgb(95 184 138 / 22%);
+  --term-syn-prop: #d0d3da;
+  --term-shadow: rgb(0 0 0 / 55%);
+  --term-glow: rgb(79 187 139 / 22%);
   --term-card-shadow: 0 1px 0 rgb(255 255 255 / 5%) inset, 0 18px 40px -24px rgb(0 0 0 / 88%);
   /* ACP semantic states (R6): one colour per meaning across cards, rows and docks. */
   --acp-waiting: var(--term-warning);
@@ -136,41 +136,41 @@
   /* Crisp white canvas; matches LIGHT_THEME background in terminalTheme.ts and Cliora's --surface. */
   --term-bg: #ffffff;
   /* Chrome tint around the session card; harmonized with the light app sidebar. */
-  --term-chrome: #edebe6;
-  --term-bar: #f7f7f6;
+  --term-chrome: #eff1f4;
+  --term-bar: #f7f8fa;
   --term-raise: #ffffff;
-  --term-well: rgb(24 24 27 / 3.8%);
-  --term-fg: #1a1b1d;
-  --term-text-2: #434549;
-  --term-text-3: #66696e;
-  --term-line: #e9e8e4;
-  --term-frame: #dcdad5;
-  --term-cursor: #2e6a4f;
-  --term-hover: rgb(24 24 27 / 4.5%);
-  --term-press: rgb(24 24 27 / 8%);
-  --term-thumb: rgb(24 24 27 / 17%);
+  --term-well: rgb(22 26 34 / 3.8%);
+  --term-fg: #161a22;
+  --term-text-2: #3c4350;
+  --term-text-3: #5d6574;
+  --term-line: #e7eaee;
+  --term-frame: #d6dbe2;
+  --term-cursor: #1d7a57;
+  --term-hover: rgb(22 26 34 / 4.5%);
+  --term-press: rgb(22 26 34 / 8%);
+  --term-thumb: rgb(22 26 34 / 17%);
   --term-float: #ffffff;
-  --term-float-line: #dad9d4;
-  --term-accent: #2e6a4f;
-  --term-accent-2: #0e7490;
+  --term-float-line: #d9dde4;
+  --term-accent: #1d7a57;
+  --term-accent-2: #0b6e8a;
   --term-on-accent: #ffffff;
-  --term-success: #3d7a1c;
+  --term-success: #3b7d1e;
   --term-warning: #b45309;
   --term-danger: #dc2626;
   --term-on-danger: #ffffff;
-  --term-user-bg: #edf4ef;
-  --term-user-line: #d3e4d8;
-  --term-code-bg: #f6f6f5;
-  --term-code-head: #efefed;
+  --term-user-bg: #f1f3f6;
+  --term-user-line: #e2e6ec;
+  --term-code-bg: #f6f7f9;
+  --term-code-head: #eef0f3;
   --term-syn-keyword: #7c3aed;
-  --term-syn-string: #3d7a1c;
+  --term-syn-string: #3b7d1e;
   --term-syn-number: #b45309;
-  --term-syn-type: #0e7490;
+  --term-syn-type: #0b6e8a;
   --term-syn-fn: #1f5fa8;
-  --term-syn-prop: #434549;
-  --term-shadow: rgb(24 24 27 / 10%);
-  --term-glow: rgb(46 106 79 / 14%);
-  --term-card-shadow: 0 1px 2px rgb(24 24 27 / 4%), 0 10px 26px -18px rgb(24 24 27 / 14%);
+  --term-syn-prop: #3c4350;
+  --term-shadow: rgb(22 26 34 / 10%);
+  --term-glow: rgb(29 122 87 / 14%);
+  --term-card-shadow: 0 1px 2px rgb(22 26 34 / 4%), 0 10px 26px -18px rgb(22 26 34 / 14%);
   /* ACP semantic states (R6): one colour per meaning across cards, rows and docks. */
   --acp-waiting: var(--term-warning);
   --acp-failed: var(--term-danger);

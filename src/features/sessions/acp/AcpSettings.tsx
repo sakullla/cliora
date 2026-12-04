@@ -400,7 +400,8 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
         </div>
         <div
           className={kind === 'segment' ? styles.customSegmentTrack : styles.customChoiceList}
-          data-columns={kind === 'cards' && setting.options.length >= 2 ? '2' : undefined}
+          // Two columns only for bare names: a description needs the full width to stay inside its card.
+          data-columns={kind === 'cards' && setting.options.length >= 2 && !setting.options.some((option) => option.description) ? '2' : undefined}
           role="radiogroup"
           aria-label={setting.name}
         >

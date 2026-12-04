@@ -141,9 +141,9 @@ export function oklchHex(color: Oklch): string {
 
 const HUE_ANGLES = [25, 152, 82, 260, 316, 200] as const;
 const BRIGHT_HUE_TURN = 6;
-// Warm charcoal neutrals for dark mode; crisp cool-neutral charcoal for light mode so the
-// white terminal canvas stays free of yellow/khaki cast against pure white chrome cards.
-const DARK_NEUTRAL_HUE = 80;
+// Cool graphite neutrals in both modes, matching the app's neutral tokens: a warm cast reads
+// muddy under night-time colour filters, and the white canvas stays free of yellow/khaki.
+const DARK_NEUTRAL_HUE = 265;
 const LIGHT_NEUTRAL_HUE = 250;
 
 type PaletteSpec = {
@@ -189,16 +189,16 @@ function generateTheme(spec: PaletteSpec): ITheme {
 }
 
 const DARK_THEME = generateTheme({
-  canvas: '#121211',
+  canvas: '#1a1b1f',
   ink: [0.93, 0.006, DARK_NEUTRAL_HUE],
   // Raised surface, so `black` fills (status bars, badges) stay visible on the canvas.
-  black: [0.24, 0.01, DARK_NEUTRAL_HUE],
+  black: [0.27, 0.01, DARK_NEUTRAL_HUE],
   white: [0.83, 0.01, DARK_NEUTRAL_HUE],
   brightWhite: [0.96, 0.005, DARK_NEUTRAL_HUE],
   hint: [0.68, 0.016, DARK_NEUTRAL_HUE],
   normal: { l: 0.8, c: 0.125 },
   bright: { l: 0.89, c: 0.085 },
-  cursor: '#5fb88a',
+  cursor: '#45b083',
   selection: ['4d', '24'],
 });
 
@@ -217,7 +217,7 @@ const LIGHT_THEME = generateTheme({
   hint: [0.49, 0.006, LIGHT_NEUTRAL_HUE],
   normal: { l: 0.49, c: 0.155 },
   bright: { l: 0.535, c: 0.175 },
-  cursor: '#2e6a4f',
+  cursor: '#1d7a57',
   selection: ['2e', '16'],
 });
 

@@ -545,9 +545,9 @@ export default {
     system: 'System',
     systemHint: 'Matches OS appearance',
     light: 'Light',
-    lightHint: 'Warm mineral paper',
+    lightHint: 'Clean neutral light',
     dark: 'Dark',
-    darkHint: 'Low-glare dark ink',
+    darkHint: 'Soft graphite, low glare at night',
   },
   language: {
     title: 'Language',

@@ -545,9 +545,9 @@ export default {
     system: '跟随系统',
     systemHint: '随系统外观自动切换',
     light: '浅色',
-    lightHint: '温润清晰浅色纸面',
+    lightHint: '清爽中性的浅色界面',
     dark: '深色',
-    darkHint: '低眩光沉静深色墨面',
+    darkHint: '柔和石墨，夜间低眩光',
   },
   language: {
     title: '语言',
