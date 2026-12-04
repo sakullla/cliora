@@ -237,6 +237,7 @@ export const AcpProcess = memo(function AcpProcess({
   >
     <button ref={toggleRef} type="button" className={styles.processToggle} aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
       <Icon name="chevronRight" size={12} className={styles.disclosure} />
+      {running && <span className={styles.processPulse} aria-hidden="true" />}
       <span className={styles.processLine}>
         <span className={styles.processTitle}>{t('sessions.acpProcessSummary', { count: summary.steps })}</span>
         {kinds.length > 0 && <span className={styles.processKinds}>{t('sessions.acpProcessKinds', { kinds: kinds.join(' · ') })}</span>}

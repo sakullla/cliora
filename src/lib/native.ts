@@ -846,6 +846,7 @@ export const native = {
  * payload carries the session id so a view only renders its own conversation.
  */
 export const acpEventName = 'cliora:acp-event';
+export const acpEventBatchName = 'cliora:acp-events';
 
 export const acp = {
   dependencyInstalled: (toolId: string, targetId: string | null) => targetId
@@ -959,8 +960,17 @@ export const setLaunchInteraction = (mode: InteractionMode) =>
 export async function onAcpEvent(listener: (event: AcpEvent) => void): Promise<() => void> {
   if (!isTauri()) return () => {};
   const { listen } = await import('@tauri-apps/api/event');
-  const dispose = await listen<AcpEvent>(acpEventName, event => listener(event.payload));
-  return dispose;
+  const [disposeSingle, disposeBatch] = await Promise.all([
+    listen<AcpEvent>(acpEventName, event => listener(event.payload)),
+    listen<AcpEvent[]>(acpEventBatchName, event => {
+      if (!Array.isArray(event.payload)) return;
+      for (const item of event.payload) listener(item);
+    }),
+  ]);
+  return () => {
+    disposeSingle();
+    disposeBatch();
+  };
 }
 
 export const describeConfiguration = (toolId: string, scope: Scope) => command<ConfigurationDescriptor | null>('describe_configuration', { toolId, scope });

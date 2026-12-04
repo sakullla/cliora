@@ -766,6 +766,10 @@ pub(crate) fn remote_reattach_command(id: &str) -> String {
     crate::remote::session_kernel::command("terminal", "attach", id, &[])
 }
 
+pub(crate) fn remote_takeover_reattach_command(id: &str) -> String {
+    crate::remote::session_kernel::command("terminal", "attach", id, &["--takeover"])
+}
+
 pub(crate) fn remote_end_command(id: &str) -> String {
     crate::remote::session_kernel::command("terminal", "end", id, &[])
 }

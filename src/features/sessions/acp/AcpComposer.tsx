@@ -430,10 +430,26 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   useEffect(() => { setMenuIndex(0); }, [slashKey, mentionKey, fileState.query]);
 
-  const timelineUsers = useMemo(() => snapshot.timeline
-    .filter((item) => item.kind === 'message' && item.role === 'user' && !item.subagent)
-    .map((item) => (item.kind === 'message' ? item.text : '')), [snapshot.timeline]);
+  // Only rebuild user prompt history when user messages actually change (never on streamed agent chunks).
+  const userMessagesRef = useRef<{ refs: AcpSessionSnapshot['timeline']; texts: string[] }>({ refs: [], texts: [] });
+  const timelineUsers = useMemo(() => {
+    const nextRefs: AcpSessionSnapshot['timeline'] = [];
+    for (let index = 0; index < snapshot.timeline.length; index += 1) {
+      const item = snapshot.timeline[index];
+      if (item.kind === 'message' && item.role === 'user' && !item.subagent) nextRefs.push(item);
+    }
+    const prev = userMessagesRef.current;
+    if (prev.refs.length === nextRefs.length && prev.refs.every((item, index) => item === nextRefs[index])) {
+      return prev.texts;
+    }
+    const texts = nextRefs.map((item) => (item.kind === 'message' ? item.text : ''));
+    userMessagesRef.current = { refs: nextRefs, texts };
+    return texts;
+  }, [snapshot.timeline]);
   const history = useMemo(() => promptHistory(timelineUsers, sent), [timelineUsers, sent]);
+  const lastTimelineItem = snapshot.timeline[snapshot.timeline.length - 1];
+  const timelineEdgeKey = `${snapshot.timeline.length}:${lastTimelineItem?.id ?? ''}:${lastTimelineItem?.kind ?? ''}`;
+  const userMessageCount = timelineUsers.length;
 
   function setText(text: string, at = text.length) {
     draftRef.current = text;
@@ -669,11 +685,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   // The turn end usually arrives after the send resolved, but may come first.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { restoreFailedPrompt(); }, [snapshot.timeline]);
+  useEffect(() => { restoreFailedPrompt(); }, [timelineEdgeKey, snapshot.state]);
 
   // The card of a removed image may be published after the removal.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  useEffect(() => { withdrawAbandoned(); }, [snapshot.timeline, snapshot.pending]);
+  useEffect(() => { withdrawAbandoned(); }, [timelineEdgeKey, snapshot.pending]);
 
   function addPaths(paths: string[]) {
     const reasons: string[] = [];
@@ -977,7 +993,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   }
 
   // Pictures sent with a prompt bind to its message once the host publishes it.
-  useEffect(() => { bindAcpImages(sessionId, snapshot.timeline); }, [sessionId, snapshot.timeline]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { bindAcpImages(sessionId, snapshot.timeline); }, [sessionId, userMessageCount, snapshot.media]);
 
   function fillDraft(text: string) {
     if (!live || hidden) return;

@@ -489,3 +489,51 @@ test('a status event replaces only the run state and keeps the history and termi
   assert.equal(applyAcpEvent(next, { sessionId: 'a1', seq: 3, kind: 'status', status: { state: 'ready' } }).snapshot.state, 'waiting_permission');
   assert.equal(applyAcpEvent(next, { sessionId: 'a1', seq: 2, kind: 'status', status: { state: 'ready', foreground, background, pending: [], lastTurnReason: '', endReason: '' } }), next);
 });
+
+test('a rekey event renames an item id in place and keeps subsequent updates addressable', () => {
+  const sent = applyAcpEvent(start(), {
+    sessionId: 'a1', seq: 2, kind: 'item',
+    item: { kind: 'message', id: 'turn-1-user', role: 'user', text: '测试', truncated: false, turnId: 'turn-1', subagent: null },
+  });
+  const renamed = applyAcpEvent(sent, { sessionId: 'a1', seq: 3, kind: 'rekey', from: 'turn-1-user', to: 'srv-msg-9' });
+  assert.equal(renamed.snapshot.seq, 3);
+  assert.equal(renamed.snapshot.timeline.length, 1);
+  assert.equal(renamed.snapshot.timeline[0].id, 'srv-msg-9');
+  assert.equal(renamed.snapshot.timeline[0].text, '测试');
+  // Subsequent update targeting the new id updates the item in place rather than appending.
+  const updated = applyAcpEvent(renamed, {
+    sessionId: 'a1', seq: 4, kind: 'item',
+    item: { kind: 'message', id: 'srv-msg-9', role: 'user', text: '测试（已确认）', truncated: false, turnId: 'turn-1', subagent: null },
+  });
+  assert.equal(updated.snapshot.timeline.length, 1);
+  assert.equal(updated.snapshot.timeline[0].text, '测试（已确认）');
+});
+
+test('createChangedFilesExtractor reuses its result across streaming message chunks', async () => {
+  const { createChangedFilesExtractor } = await import('../../src/features/sessions/acp/changedFilesModel.ts');
+  const extract = createChangedFilesExtractor();
+  const editTool = {
+    kind: 'tool',
+    id: 'tool-edit-1',
+    callId: 'c1',
+    title: '编辑 src/app.ts',
+    toolKind: 'edit',
+    status: 'completed',
+    locations: [{ path: 'src/app.ts' }],
+    content: [{ type: 'diff', path: 'src/app.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\nconst b = 3;\n' }],
+    turnId: 't1',
+    subagent: null,
+  };
+  const reply1 = { kind: 'message', id: 'm1', role: 'agent', text: '正在', truncated: false, turnId: 't1', subagent: null };
+  const reply2 = { kind: 'message', id: 'm1', role: 'agent', text: '正在输出更多文字', truncated: false, turnId: 't1', subagent: null };
+  const first = extract([editTool, reply1]);
+  assert.equal(first.length, 1);
+  assert.equal(first[0].added, 2);
+  assert.equal(first[0].removed, 1);
+  const second = extract([editTool, reply2]);
+  assert.equal(second, first, '流式文本增量未改变工具条目时应直接复用缓存结果引用');
+  const editTool2 = { ...editTool, id: 'tool-edit-2', callId: 'c2', content: [{ type: 'diff', path: 'src/b.ts', oldText: '', newText: 'x\n' }] };
+  const third = extract([editTool, reply2, editTool2]);
+  assert.notEqual(third, first);
+  assert.equal(third.length, 2);
+});

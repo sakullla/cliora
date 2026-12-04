@@ -447,7 +447,7 @@ impl Session {
             subagent,
         });
         self.emit_pending();
-        self.settle_state();
+        self.settle_status();
     }
 
     /// `elicitation/create` in url mode: show where the page leads and why
@@ -546,7 +546,7 @@ impl Session {
         // open must not be reopened through it.
         self.forget_reopen(&elicitation_id);
         self.emit_pending();
-        self.settle_state();
+        self.settle_status();
     }
 
     /// Answer one url request: accept (open the page), decline or cancel. The
@@ -596,7 +596,7 @@ impl Session {
             self.notice("warning", "url_open_failed", format!("浏览器没有打开该链接：{reason}"));
         }
         self.emit_pending();
-        self.settle_state();
+        self.settle_status();
         written
     }
 
@@ -626,7 +626,7 @@ impl Session {
         self.forget_reopen(elicitation_id);
         self.settle_url(&record.item_id, "accepted", None);
         self.emit_pending();
-        self.settle_state();
+        self.settle_status();
         Ok(())
     }
 
@@ -671,7 +671,7 @@ impl Session {
             self.settle_url(&pending.item_id, "withdrawn", Some("完成回调早于用户答复".into()));
             self.notice("warning", "url_completed_before_answer", "该链接提问在答复前已被标记完成，已取消");
             self.emit_pending();
-            self.settle_state();
+            self.settle_status();
             return;
         }
         // The newest entry that is still waiting for completion is the one this
@@ -794,7 +794,7 @@ impl Session {
         let written = self.write_value(&json!({ "jsonrpc": "2.0", "id": pending.id, "result": answer }));
         self.settle_form(&pending.item_id, action.decision());
         self.emit_pending();
-        self.settle_state();
+        self.settle_status();
         written
     }
 

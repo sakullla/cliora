@@ -74,7 +74,7 @@ pub mod terminal;
 pub mod timeline;
 pub mod transport;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -116,6 +116,13 @@ use timeline::Timeline;
 
 /// One conversation event, scoped to its session so two panels never mix.
 pub const EVENT: &str = "cliora:acp-event";
+/// Coalesced batch of ordered conversation events, emitted off the session
+/// lock to keep high-frequency agent streams from flooding the WebView bridge.
+pub const EVENT_BATCH: &str = "cliora:acp-events";
+/// Coalescing window for bursts of ACP events before forwarding to WebView.
+const EMIT_COALESCE_WINDOW: Duration = Duration::from_millis(12);
+/// Upper bound of raw queued events drained per pump tick.
+const EMIT_BATCH_MAX: usize = 512;
 /// A single protocol line longer than this is a broken session, not something
 /// to buffer without bound.
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
@@ -569,6 +576,9 @@ pub enum AcpUpdate {
     TerminalOutput { terminal_id: String, text: String, dropped: usize, truncated: bool, exit_status: Option<AcpTerminalExit>, released: bool },
     /// The whole queue of waiting prompts.
     Queue { queue: queue::AcpQueue },
+    /// One timeline item was renamed in place (e.g. a v2 user prompt confirmed
+    /// with the agent's own messageId) without resending the whole history.
+    Rekey { from: String, to: String },
 }
 
 /// The streams a session talks to. A subprocess supplies its pipes; a test
@@ -1865,7 +1875,7 @@ impl Session {
         self.emit_update(AcpUpdate::Tool { call });
         self.emit_pending();
         drop(order);
-        self.settle_state();
+        self.settle_status();
     }
 
     /// Answer a request the user no longer can, and take its card off the
@@ -1917,7 +1927,7 @@ impl Session {
                         *turn = Some(Turn { id: format!("turn-{}", self.next_seq()), phase: TurnPhase::Sent,
                             cancel_requested: false, ended_while_sending: None });
                     }
-                    self.settle_state();
+                    self.settle_status();
                 } else if let Some(id) = { let turn = guard(&self.turn); turn.as_ref().map(|turn| turn.id.clone()) } {
                     self.finish_turn(&id, stop_reason(params["stopReason"].as_str()));
                 }
@@ -1994,7 +2004,7 @@ impl Session {
         }
         if settled {
             self.emit_pending();
-            self.settle_state();
+            self.settle_status();
             self.diagnostic("agent 撤回了它自己的一个待答请求");
         } else {
             self.diagnostic("取消请求指向已结束或不存在的请求，已忽略");
@@ -3102,19 +3112,23 @@ impl Session {
             let cwd = update
                 .get("cwd")
                 .and_then(Value::as_str)
-                .filter(|cwd| !cwd.is_empty())
-                .map(ToOwned::to_owned)
-                .unwrap_or_else(|| crate::safe_fs::display(&self.directory));
-            terminals.open_display(&id, command, &cwd, subagent)
+                .filter(|cwd| !cwd.is_empty());
+            let fallback_cwd = crate::safe_fs::display(&self.directory);
+            terminals.open_display(&id, command, cwd, &fallback_cwd, subagent)
         };
-        let terminal = match opened {
-            Ok(terminal) => terminal,
+        let (terminal, changed) = match opened {
+            Ok(pair) => pair,
             Err(()) => {
                 self.diagnostic("终端更新指向本机启动的终端，已忽略");
                 return;
             }
         };
-        self.emit_update(AcpUpdate::Terminal { terminal });
+        // Only publish the full terminal record when it is new or its metadata
+        // (command/cwd) changed: emitting it on every `terminal_output_chunk`
+        // would re-send the entire accumulated buffer on every chunk (O(N^2)).
+        if changed {
+            self.emit_update(AcpUpdate::Terminal { terminal });
+        }
         // Only a terminal object that published `cancel` may be stopped by the
         // user; a later update that withdraws it takes the action away.
         if let Some(cancel) = timeline::capabilities_of(update) {
@@ -3193,7 +3207,6 @@ impl Session {
             };
             let exited = guard(&self.terminals).display_exit(&id, status, true);
             if let Some(terminal) = exited {
-                self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
                 self.emit_update(AcpUpdate::TerminalOutput {
                     terminal_id: id.clone(),
                     text: String::new(),
@@ -3219,7 +3232,6 @@ impl Session {
             }
             let released_term = guard(&self.terminals).release_display(&id);
             if let Some(terminal) = released_term {
-                self.emit_update(AcpUpdate::Terminal { terminal: terminal.clone() });
                 self.emit_update(AcpUpdate::TerminalOutput {
                     terminal_id: id.clone(),
                     text: String::new(),
@@ -3399,8 +3411,13 @@ impl Session {
                 }
             })
             .collect();
-        guard(&self.timeline).upsert(user_message(provisional));
-        self.settle_state();
+        {
+            let _order = self.order();
+            let item = user_message(provisional.clone());
+            guard(&self.timeline).upsert(item.clone());
+            self.emit_update(AcpUpdate::Item { item });
+            self.settle_status();
+        }
         // A file outside the directory asks for approval under this turn, so
         // the turn exists before the files are resolved. Any refusal ends the
         // turn before anything reached the agent.
@@ -3432,8 +3449,13 @@ impl Session {
                 return Err(error);
             }
         };
-        guard(&self.timeline).upsert(user_message(labels));
-        self.settle_state();
+        if labels != provisional {
+            let _order = self.order();
+            let item = user_message(labels);
+            guard(&self.timeline).upsert(item.clone());
+            self.emit_update(AcpUpdate::Item { item });
+            self.settle_status();
+        }
         // Images and recordings the user attached are held as media of this
         // conversation before they leave, and bound to the message: a later
         // snapshot or replay then shows the picture with its own message instead
@@ -3481,7 +3503,7 @@ impl Session {
                 *guard(&self.turn) = None;
                 *guard(&self.prompt_echo) = None;
                 guard(&self.foreground).insertion.state = "failed";
-                self.settle_state();
+                self.settle_status();
                 return Err(error);
             }
         };
@@ -3571,6 +3593,9 @@ impl Session {
         // early echo already created or rekeyed to `id`, merge and still rebind
         // the provisional media records to `id`.
         let aliased_id = guard(&self.prompt_echo_aliases).remove(local_id);
+        let mut needs_snapshot = false;
+        let mut renamed_pair: Option<(String, String)> = None;
+        let mut media_rebound = false;
         let rebound = message_id.as_deref().and_then(|id| {
             let current_id = {
                 guard(&self.prompt_echo)
@@ -3580,22 +3605,33 @@ impl Session {
                     .or_else(|| aliased_id.clone())
                     .unwrap_or_else(|| local_id.to_owned())
             };
-            let (final_id, target_is_user) = {
+            let (final_id, changed, merged, target_is_user) = {
                 let mut timeline = guard(&self.timeline);
-                let (final_id, _) = timeline.rekey_user_message(&current_id, id);
+                let len_before = timeline.items().len();
+                let (final_id, changed) = timeline.rekey_user_message(&current_id, id);
+                let merged = timeline.items().len() != len_before;
                 let target_is_user = matches!(
                     timeline.get(id),
                     Some(AcpTimelineItem::Message(message)) if message.role == "user" && message.subagent.is_none()
                 );
-                (final_id, target_is_user)
+                (final_id, changed, merged, target_is_user)
             };
             if final_id == id || target_is_user {
+                if merged {
+                    needs_snapshot = true;
+                } else if changed && current_id != id {
+                    renamed_pair = Some((current_id.clone(), id.to_owned()));
+                }
                 // The pictures the user attached belong to the message the agent
                 // confirmed, not to this host's provisional id.
                 let mut media = guard(&self.media);
+                let had_media = !media.states().is_empty();
                 media.rebind_message(local_id, id);
                 if current_id != local_id && current_id != id {
                     media.rebind_message(&current_id, id);
+                }
+                if had_media {
+                    media_rebound = true;
                 }
                 if let Some(echo) = guard(&self.prompt_echo).as_mut().filter(|entry| entry.local_id == local_id) {
                     echo.current_id = id.to_owned();
@@ -3630,7 +3666,17 @@ impl Session {
                 }
             }
         }
-        self.publish();
+        if needs_snapshot {
+            self.publish();
+        } else {
+            if let Some((from, to)) = renamed_pair {
+                self.emit_update(AcpUpdate::Rekey { from, to });
+            }
+            if media_rebound {
+                self.publish_media();
+            }
+            self.publish_status();
+        }
     }
 
     fn finish_turn(&self, turn_id: &str, reason: &'static str) {
@@ -3666,7 +3712,7 @@ impl Session {
             guard(&self.timeline).upsert(item.clone());
             self.emit_update(AcpUpdate::Item { item });
         }
-        self.settle_state();
+        self.settle_status();
         // The queue acts on the end once the session has settled, on its own
         // thread: the caller may hold this session's order while another
         // thread holds the session list.
@@ -3711,7 +3757,7 @@ impl Session {
             if open && !matches!(*guard(&self.state), "closed" | "failed") {
                 *guard(&self.state) = "stopping";
             }
-            self.publish();
+            self.publish_status();
         }
         // Only a prompt on the wire is cancelled through the protocol. One
         // still being prepared never reaches the agent (its thread ends the
@@ -3756,7 +3802,7 @@ impl Session {
             }
         }
         self.emit_pending();
-        self.settle_state();
+        self.settle_status();
         written
     }
 
@@ -4260,11 +4306,162 @@ pub fn turn_reason_text(reason: &str) -> &'static str {
     }
 }
 
+/// Background emitter for Tauri WebView events. Keeping `app.emit` off the
+/// session's `order()` lock guarantees that WebView IPC backpressure never
+/// stalls the protocol reader or commands, and coalescing bursts over a 12ms
+/// window prevents high-frequency token/tool/terminal streams from flooding
+/// the UI thread.
+struct EmitPump {
+    queue: Mutex<VecDeque<AcpEvent>>,
+    wake: Condvar,
+}
+
+static EMIT_PUMP: OnceLock<Arc<EmitPump>> = OnceLock::new();
+
+fn start_emit_pump(app: AppHandle) -> Arc<EmitPump> {
+    let pump = Arc::new(EmitPump {
+        queue: Mutex::new(VecDeque::new()),
+        wake: Condvar::new(),
+    });
+    let worker = Arc::clone(&pump);
+    std::thread::Builder::new()
+        .name("acp-emit-pump".into())
+        .spawn(move || {
+            let mut raw = Vec::new();
+            let mut last_flush = Instant::now() - EMIT_COALESCE_WINDOW;
+            loop {
+                {
+                    let mut queue = guard(&worker.queue);
+                    while queue.is_empty() {
+                        queue = worker.wake.wait(queue).unwrap_or_else(|e| e.into_inner());
+                    }
+                    // If we just flushed a burst, collect incoming events briefly so
+                    // rapid token/tool/terminal updates coalesce into one IPC call.
+                    let elapsed = last_flush.elapsed();
+                    if elapsed < EMIT_COALESCE_WINDOW && queue.len() < EMIT_BATCH_MAX {
+                        let wait = EMIT_COALESCE_WINDOW - elapsed;
+                        let (guard_after, _) = worker.wake.wait_timeout(queue, wait).unwrap_or_else(|e| e.into_inner());
+                        queue = guard_after;
+                    }
+                    raw.clear();
+                    while raw.len() < EMIT_BATCH_MAX {
+                        match queue.pop_front() {
+                            Some(event) => raw.push(event),
+                            None => break,
+                        }
+                    }
+                }
+                let batch = coalesce_events(std::mem::take(&mut raw));
+                last_flush = Instant::now();
+                if batch.len() == 1 {
+                    let _ = app.emit(EVENT, &batch[0]);
+                } else if !batch.is_empty() {
+                    let _ = app.emit(EVENT_BATCH, &batch);
+                }
+            }
+        })
+        .ok();
+    pump
+}
+
+/// Coalesce a batch of ordered events without changing the final state of any
+/// session: consecutive chunks into the same message join, consecutive plain
+/// terminal outputs join, consecutive tool/status updates for the same target
+/// keep only the newest copy, and a full snapshot drops superseded earlier
+/// events for that same session in the same batch.
+fn coalesce_events(events: Vec<AcpEvent>) -> Vec<AcpEvent> {
+    let mut out: Vec<AcpEvent> = Vec::with_capacity(events.len());
+    for event in events {
+        if matches!(event.update, AcpUpdate::Snapshot { .. }) {
+            out.retain(|prior| prior.session_id != event.session_id);
+            out.push(event);
+            continue;
+        }
+        // Look at the most recent event for this same session.
+        let last_pos = out.iter().rposition(|prior| prior.session_id == event.session_id);
+        let merged = match (last_pos, &event.update) {
+            (Some(pos), AcpUpdate::Chunk { message_id, role, text, truncated, turn_id, subagent }) => {
+                if let AcpUpdate::Chunk {
+                    message_id: prev_id,
+                    role: prev_role,
+                    text: prev_text,
+                    truncated: prev_trunc,
+                    turn_id: prev_turn,
+                    subagent: prev_sub,
+                } = &mut out[pos].update
+                {
+                    if prev_id == message_id && prev_role == role && prev_turn == turn_id && prev_sub == subagent {
+                        prev_text.push_str(text);
+                        *prev_trunc |= *truncated;
+                        out[pos].seq = event.seq;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            (Some(pos), AcpUpdate::TerminalOutput { terminal_id, text, dropped: 0, truncated: false, exit_status: None, released: false }) => {
+                if let AcpUpdate::TerminalOutput {
+                    terminal_id: prev_id,
+                    text: prev_text,
+                    dropped: 0,
+                    truncated: false,
+                    exit_status: None,
+                    released: false,
+                } = &mut out[pos].update
+                {
+                    if prev_id == terminal_id {
+                        prev_text.push_str(text);
+                        out[pos].seq = event.seq;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            (Some(pos), AcpUpdate::Tool { call }) => {
+                if let AcpUpdate::Tool { call: prev_call } = &mut out[pos].update {
+                    if prev_call.id == call.id {
+                        *prev_call = call.clone();
+                        out[pos].seq = event.seq;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+            (Some(pos), AcpUpdate::Status { status }) => {
+                if let AcpUpdate::Status { status: prev_status } = &mut out[pos].update {
+                    *prev_status = status.clone();
+                    out[pos].seq = event.seq;
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !merged {
+            out.push(event);
+        }
+    }
+    out
+}
+
 fn emit(event: AcpEvent) {
     #[cfg(test)]
     tests::record(&event);
     if let Some(app) = APP.get() {
-        let _ = app.emit(EVENT, event);
+        let pump = EMIT_PUMP.get_or_init(|| start_emit_pump(app.clone()));
+        let mut queue = guard(&pump.queue);
+        queue.push_back(event);
+        pump.wake.notify_one();
     }
 }
 
@@ -4279,11 +4476,16 @@ pub fn install(app: AppHandle) {
     {
         crate::safe_fs::protect(&directory);
     }
-    let _ = APP.set(app);
+    let _ = APP.set(app.clone());
+    let _ = EMIT_PUMP.get_or_init(|| start_emit_pump(app));
 }
 
 pub fn list() -> Vec<AcpSessionSnapshot> {
-    let mut snapshots: Vec<_> = sessions().values().map(|session| session.snapshot()).collect();
+    // Release the global session registry before taking each session's `order()`
+    // lock so lookups such as `local_directory` never stall while another
+    // conversation is streaming or snapshotting.
+    let handles: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    let mut snapshots: Vec<_> = handles.into_iter().map(|session| session.snapshot()).collect();
     snapshots.sort_by(|left, right| left.id.cmp(&right.id));
     snapshots
 }
@@ -4331,8 +4533,12 @@ pub(crate) fn local_directory(id: &str) -> Result<Option<PathBuf>, String> {
 }
 
 pub(crate) fn running_local_directories() -> Vec<(String, PathBuf)> {
-    sessions().values().filter(|s| s.target() == services::TargetKind::Local && !matches!(*guard(&s.state), "failed" | "closed"))
-        .map(|s| (s.id.clone(), s.directory.clone())).collect()
+    let handles: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    handles
+        .into_iter()
+        .filter(|s| s.target() == services::TargetKind::Local && !matches!(*guard(&s.state), "failed" | "closed"))
+        .map(|s| (s.id.clone(), s.directory.clone()))
+        .collect()
 }
 
 pub(crate) fn is_live(id: &str) -> bool {
@@ -5701,7 +5907,7 @@ fn spawn_io(spec: &AcpStart) -> Result<(AcpIo, Option<crate::secrets::session::L
             let (line, options) = spec.command.args.split_last().ok_or("缺少 SSH ACP 入口")?;
             let key = key.to_string();
             let entry = if attaching {
-                crate::remote::session_kernel::command("acp", "attach", &key, &[])
+                crate::remote::session_kernel::command("acp", "attach", &key, &["--takeover"])
             } else {
                 crate::remote::session_kernel::create("acp", &key, &spec.tool_id, &spec.directory.to_string_lossy(), spec.mode, line)
             };
@@ -6863,5 +7069,134 @@ mod refinement_tests {
 
         close(&snapshot.id).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn coalesce_events_merges_hot_streaming_updates_and_preserves_cross_session_order() {
+        let status = |state: &'static str| AcpStatus {
+            state,
+            foreground: AcpForeground::default(),
+            background: AcpBackground::default(),
+            pending: Vec::new(),
+            last_turn_reason: "",
+            end_reason: "",
+        };
+        let chunk = |session: &str, seq: u64, msg: &str, text: &str| AcpEvent {
+            session_id: session.to_string(),
+            seq,
+            update: AcpUpdate::Chunk {
+                message_id: msg.to_string(),
+                role: "agent",
+                text: text.to_string(),
+                truncated: false,
+                turn_id: "t1".to_string(),
+                subagent: None,
+            },
+        };
+        let term = |session: &str, seq: u64, tid: &str, text: &str| AcpEvent {
+            session_id: session.to_string(),
+            seq,
+            update: AcpUpdate::TerminalOutput {
+                terminal_id: tid.to_string(),
+                text: text.to_string(),
+                dropped: 0,
+                truncated: false,
+                exit_status: None,
+                released: false,
+            },
+        };
+        let batch = vec![
+            chunk("s1", 1, "m1", "hel"),
+            chunk("s1", 2, "m1", "lo "),
+            chunk("s2", 1, "m9", "other"),
+            chunk("s1", 3, "m1", "world"),
+            term("s1", 4, "t1", "line1\n"),
+            term("s1", 5, "t1", "line2\n"),
+            AcpEvent {
+                session_id: "s1".to_string(),
+                seq: 6,
+                update: AcpUpdate::Status { status: status("running") },
+            },
+            AcpEvent {
+                session_id: "s1".to_string(),
+                seq: 7,
+                update: AcpUpdate::Status { status: status("ready") },
+            },
+        ];
+        let out = coalesce_events(batch);
+        assert_eq!(out.len(), 4);
+        assert_eq!(out[0].session_id, "s1");
+        assert_eq!(out[0].seq, 3);
+        match &out[0].update {
+            AcpUpdate::Chunk { text, .. } => assert_eq!(text, "hello world"),
+            other => panic!("unexpected update: {other:?}"),
+        }
+        assert_eq!(out[1].session_id, "s2");
+        assert_eq!(out[2].seq, 5);
+        match &out[2].update {
+            AcpUpdate::TerminalOutput { text, .. } => assert_eq!(text, "line1\nline2\n"),
+            other => panic!("unexpected update: {other:?}"),
+        }
+        assert_eq!(out[3].seq, 7);
+        match &out[3].update {
+            AcpUpdate::Status { status } => assert_eq!(status.state, "ready"),
+            other => panic!("unexpected update: {other:?}"),
+        }
+
+        // A Snapshot drops earlier events for the same session but keeps other sessions intact.
+        let mut with_snap = out;
+        with_snap.push(AcpEvent {
+            session_id: "s1".to_string(),
+            seq: 8,
+            update: AcpUpdate::Snapshot {
+                snapshot: Box::new(AcpSessionSnapshot {
+                    id: "s1".to_string(),
+                    tool_id: "codex".to_string(),
+                    project_id: None,
+                    has_ssh_owner: false,
+                    directory: "/work".to_string(),
+                    mode: LaunchMode::Normal,
+                    interaction: "acp",
+                    state: "ready",
+                    native_session_id: None,
+                    resume: "none",
+                    auth_error: None,
+                    timeline: Vec::new(),
+                    pending: Vec::new(),
+                    grants: Vec::new(),
+                    terminals: Vec::new(),
+                    omitted_terminal_ids: Vec::new(),
+                    plans: Vec::new(),
+                    plan: Vec::new(),
+                    commands: Vec::new(),
+                    config: AcpSessionConfig::default(),
+                    info: AcpSessionInfo::default(),
+                    agent: AcpAgentDescriptor::default(),
+                    connection: AcpConnectionDescriptor::new(
+                        ProtocolPreference::Auto,
+                        WireVersion::V2,
+                        1,
+                        "negotiated",
+                        "local",
+                        None,
+                    ),
+                    foreground: AcpForeground::default(),
+                    background: AcpBackground::default(),
+                    media: Vec::new(),
+                    diagnostics: Vec::new(),
+                    last_turn_reason: "",
+                    end_reason: "",
+                    seq: 8,
+                    services: AcpClientServices::for_target(services::TargetKind::Local),
+                    transport: TransportStatus::stdio(false, 1),
+                    queue: queue::AcpQueue::default(),
+                }),
+            },
+        });
+        let snapped = coalesce_events(with_snap);
+        assert_eq!(snapped.len(), 2);
+        assert_eq!(snapped[0].session_id, "s2");
+        assert_eq!(snapped[1].session_id, "s1");
+        assert!(matches!(snapped[1].update, AcpUpdate::Snapshot { .. }));
     }
 }

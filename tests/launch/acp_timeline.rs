@@ -64,6 +64,7 @@ fn event_kind(event: &AcpEvent) -> &'static str {
         AcpUpdate::TerminalOutput { .. } => "terminalOutput",
         AcpUpdate::Media { .. } => "media",
         AcpUpdate::Queue { .. } => "queue",
+        AcpUpdate::Rekey { .. } => "rekey",
     }
 }
 
@@ -119,7 +120,11 @@ fn replies_and_tools_keep_their_arrival_order_and_merge_in_place() {
         .map(event_kind)
         .filter(|kind| matches!(*kind, "chunk" | "tool" | "item"))
         .collect();
-    assert_eq!(streamed, vec!["chunk", "chunk", "tool", "chunk", "tool", "tool", "item"]);
+    assert_eq!(streamed, vec!["item", "chunk", "chunk", "tool", "chunk", "tool", "tool", "item"]);
+    assert!(
+        !events.iter().any(|event| event.seq > snapshot.seq && event_kind(event) == "snapshot"),
+        "普通回合中不应推送整份会话快照"
+    );
     let chunk_ids: Vec<String> = events
         .iter()
         .filter_map(|event| match &event.update {

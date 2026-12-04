@@ -742,7 +742,7 @@ const SegmentRow = memo(function SegmentRow({
  * floats as an absolute overlay without shifting `.timeline`'s height; virtualizer measurements
  * round to integer pixels and preserve callback identity across appends.
  */
-export const AcpTimeline = forwardRef<AcpTimelineHandle, {
+export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   snapshot: AcpSessionSnapshot;
   toolName: string;
   active: boolean;
@@ -828,15 +828,19 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const logRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
-  const outlineRef = useRef<HTMLDivElement | null>(null);
-  const outlineToggleRef = useRef<HTMLButtonElement | null>(null);
-  const outlineMenuRef = useRef<HTMLDivElement | null>(null);
-  const [outlineOpen, setOutlineOpen] = useState(false);
-  const [outlineActive, setOutlineActive] = useState(0);
   const [selectionBar, setSelectionBar] = useState<{ text: string; top: number; left: number; below: boolean } | null>(null);
   const [selectionCopied, setSelectionCopied] = useState(false);
   const selectionCopyTimerRef = useRef<number | undefined>(undefined);
   const lastTurnJumpRef = useRef<number | null>(null);
+  /** Defer clearing rows on hide by one short tick so switching from an ACP conversation
+   *  to a terminal paints the new pane immediately without synchronous DOM teardown lag. */
+  const [renderRows, setRenderRows] = useState(active);
+  if (active && !renderRows) setRenderRows(true);
+  useEffect(() => {
+    if (active) return undefined;
+    const timer = window.setTimeout(() => setRenderRows(false), 60);
+    return () => window.clearTimeout(timer);
+  }, [active]);
   /** Where this session's reader was, from an earlier mount of this view. */
   const [initialAnchor] = useState<TimelineAnchor | null>(() => readTimelineAnchor(sessionId));
   const followRef = useRef(initialAnchor?.following ?? true);
@@ -869,10 +873,15 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const [metrics, setMetrics] = useState({ gap: 12, margin: 8 });
 
   const timeline = snapshot.timeline;
-  const userTurns = useMemo(() => timeline.filter((item): item is Extract<AcpTimelineItem, { kind: 'message' }> =>
-    item.kind === 'message' && item.role === 'user' && !item.subagent), [timeline]);
-  const userTurnPreviews = useMemo(() => outlineOpen ? userTurns.map((item) =>
-    previewText(item.text) || (item.attachments?.length ? `[${item.attachments.length}]` : '')) : [], [outlineOpen, userTurns]);
+  const userTurnsRef = useRef<Extract<AcpTimelineItem, { kind: 'message' }>[]>([]);
+  const userTurns = useMemo(() => {
+    const next = timeline.filter((item): item is Extract<AcpTimelineItem, { kind: 'message' }> =>
+      item.kind === 'message' && item.role === 'user' && !item.subagent);
+    const prev = userTurnsRef.current;
+    if (prev.length === next.length && prev.every((item, index) => item === next[index])) return prev;
+    userTurnsRef.current = next;
+    return next;
+  }, [timeline]);
   const last = timeline[timeline.length - 1];
   const running = snapshot.state === 'running';
   const live = acpIsLive(snapshot);
@@ -1093,22 +1102,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
 
   useEffect(() => {
     if (!active) {
-      setOutlineOpen(false);
       setSelectionBar(null);
     }
   }, [active]);
-
-  useEffect(() => {
-    if (!outlineOpen) return undefined;
-    outlineMenuRef.current?.focus({ preventScroll: true });
-    const close = (event: PointerEvent) => {
-      if (outlineRef.current && !outlineRef.current.contains(event.target as Node)) {
-        setOutlineOpen(false);
-      }
-    };
-    document.addEventListener('pointerdown', close, true);
-    return () => document.removeEventListener('pointerdown', close, true);
-  }, [outlineOpen]);
 
   const canQuoteSelection = live && !login && !!onQuoteMessage;
   const readSelectionBar = useCallback(() => {
@@ -1349,7 +1345,10 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       pendingFrameRef.current = 0;
     };
   }, [checkPendingVisibility]);
-  useEffect(() => { checkPendingVisibility(); }, [pendingWatch, segments, active, checkPendingVisibility]);
+  useEffect(() => {
+    if (!active) return;
+    checkPendingVisibility();
+  }, [pendingWatch, segments, active, checkPendingVisibility]);
 
   /**
    * Brings one item into view and then runs `run` on it. A row outside the rendered
@@ -1635,8 +1634,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     </div>;
   }
 
-  // A hidden pane renders no rows; its scroll container stays, with its full height.
-  const rows = active ? virtualizer.getVirtualItems() : [];
+  // A hidden pane clears its rows shortly after hiding; its scroll container keeps its full height.
+  const rows = renderRows ? virtualizer.getVirtualItems() : [];
   const total = virtualizer.getTotalSize();
   const padTop = rows.length ? Math.round(rows[0].start - metrics.margin) : 0;
   const padBottom = rows.length ? Math.max(0, Math.round(total - (rows[rows.length - 1].end - metrics.margin))) : Math.round(total);
@@ -1650,83 +1649,6 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     data-find-open={findOpen || undefined}
     data-has-jump={showJumpLatest || undefined}
   >
-    {userTurns.length >= 2 && <div ref={outlineRef} className={styles.outlineWrap} data-open={outlineOpen || undefined}>
-      <button
-        ref={outlineToggleRef}
-        type="button"
-        className={styles.outlineToggle}
-        data-acp-outline-toggle=""
-        aria-haspopup="menu"
-        aria-expanded={outlineOpen}
-        aria-label={t('sessions.acpOutlineTitle')}
-        title={`${t('sessions.acpOutlineTitle')} · ${t('sessions.acpOutlineHint')}`}
-        onClick={() => {
-          setOutlineOpen((current) => {
-            if (!current) {
-              const currentIdx = visibleTurnIndex();
-              setOutlineActive(currentIdx >= 0 ? currentIdx : userTurns.length - 1);
-            }
-            return !current;
-          });
-        }}
-      >
-        <Icon name="list" size={12} />
-        <span>{t('sessions.acpOutlineButton', { count: userTurns.length })}</span>
-      </button>
-      {outlineOpen && <div
-        ref={outlineMenuRef}
-        tabIndex={-1}
-        className={styles.outlineMenu}
-        data-acp-outline-menu=""
-        role="menu"
-        aria-label={t('sessions.acpOutlineTitle')}
-        onKeyDown={(event) => {
-          if (event.key === 'Escape') {
-            event.preventDefault();
-            event.stopPropagation();
-            setOutlineOpen(false);
-            outlineToggleRef.current?.focus();
-          } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-            event.preventDefault();
-            const step = event.key === 'ArrowDown' ? 1 : -1;
-            setOutlineActive((current) => (current + step + userTurns.length) % userTurns.length);
-          } else if (event.key === 'Enter') {
-            event.preventDefault();
-            const target = userTurns[outlineActive];
-            if (target) {
-              lastTurnJumpRef.current = outlineActive;
-              setOutlineOpen(false);
-              scrollToItem(target.id, { focus: false });
-            }
-          }
-        }}
-      >
-        <div className={styles.outlineHead}>
-          <strong>{t('sessions.acpOutlineTitle')}</strong>
-          <span>{t('sessions.acpOutlineHint')}</span>
-        </div>
-        <div className={styles.outlineList}>
-          {userTurns.map((turn, index) => <button
-            key={turn.id}
-            type="button"
-            role="menuitem"
-            className={styles.outlineItem}
-            data-acp-outline-item={turn.id}
-            data-active={index === outlineActive || undefined}
-            title={userTurnPreviews[index]}
-            onMouseMove={() => setOutlineActive(index)}
-            onClick={() => {
-              lastTurnJumpRef.current = index;
-              setOutlineOpen(false);
-              scrollToItem(turn.id, { focus: false });
-            }}
-          >
-            <span className={styles.outlineNum}>#{index + 1}</span>
-            <span className={styles.outlineText}>{userTurnPreviews[index] || t('sessions.acpRoleUser')}</span>
-          </button>)}
-        </div>
-      </div>}
-    </div>}
     <div
       ref={logRef}
       className={styles.timeline}
@@ -1968,4 +1890,4 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
       onOpenPath={onOpenPath}
     />}
   </div>;
-});
+}));

@@ -312,7 +312,7 @@ impl Session {
         };
         self.record_access(entry);
         self.emit_pending();
-        self.settle_state();
+        self.settle_status();
         let answer = receiver.recv().unwrap_or(AccessAnswer::Withdrawn);
         let decision = match answer {
             AccessAnswer::Once => "allowed_once",
@@ -369,7 +369,11 @@ impl Session {
             let _ = item.sender.send(AccessAnswer::Session);
         }
         self.emit_pending();
-        self.settle_state();
+        if answer == AccessAnswer::Session {
+            self.settle_state();
+        } else {
+            self.settle_status();
+        }
         Ok(())
     }
 

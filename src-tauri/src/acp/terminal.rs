@@ -241,23 +241,32 @@ impl Terminals {
     /// and no process is created here: the record only shows what the agent
     /// reported. An id that names a terminal this host itself started is left
     /// alone and reported back as a conflict.
-    pub fn open_display(&mut self, id: &str, command: &str, cwd: &str, subagent: Option<&str>) -> Result<AcpTerminal, ()> {
+    pub fn open_display(&mut self, id: &str, command: &str, cwd: Option<&str>, fallback_cwd: &str, subagent: Option<&str>) -> Result<(AcpTerminal, bool), ()> {
         if let Some(entry) = self.get_mut(id) {
             if !entry.state.agent_owned {
                 return Err(());
             }
+            let mut changed = false;
             if !command.is_empty() {
-                entry.state.command = label(command);
+                let next = label(command);
+                if entry.state.command != next {
+                    entry.state.command = next;
+                    changed = true;
+                }
             }
-            if !cwd.is_empty() {
-                entry.state.cwd = label(cwd);
+            if let Some(cwd) = cwd.filter(|value| !value.is_empty()) {
+                let next = label(cwd);
+                if entry.state.cwd != next {
+                    entry.state.cwd = next;
+                    changed = true;
+                }
             }
-            return Ok(entry.state.clone());
+            return Ok((entry.state.clone(), changed));
         }
         let state = AcpTerminal {
             terminal_id: id.to_owned(),
             command: label(command),
-            cwd: label(cwd),
+            cwd: label(cwd.filter(|value| !value.is_empty()).unwrap_or(fallback_cwd)),
             output: String::new(),
             truncated: self.omitted.iter().any(|known| known == id),
             exit_status: None,
@@ -270,7 +279,7 @@ impl Terminals {
         self.omitted.retain(|known| known != id);
         self.entries.push_back(Entry { state: state.clone(), limit: MAX_OUTPUT_BYTES, tree: None, carry: Vec::new(), code_page: None });
         self.prune();
-        Ok(state)
+        Ok((state, true))
     }
 
     /// Append bytes the agent reported for a display terminal. A chunk may end

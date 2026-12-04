@@ -44,7 +44,7 @@ import { commandHint, type TerminalCommandState } from './terminalCommandState';
 import { placeParts, railPlace, railTaskTitle } from './railTitle';
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
 import uploadStyles from './sessionUploads.module.css';
-import { AcpConversation, type AcpConversationHandle, type AcpFindMatch } from './AcpConversation';
+import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch } from './AcpConversation';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
@@ -1941,6 +1941,46 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         });
       }).catch(() => {});
     },
+  };
+
+  const acpBridge = useRef<AcpConversationBridge>(null as unknown as AcpConversationBridge);
+  const acpSessionRow = (id: string): WorkbenchSession | null =>
+    conversationRows.find((item) => item.id === id) ?? allSessionsRef.current.find((item) => item.id === id) ?? null;
+  acpBridge.current = {
+    send: (id, text, attachments) => promptConversation(id, text, attachments),
+    stop: (id) => stopConversation(id),
+    answer: (id, requestId, optionId) => answerConversation(id, requestId, optionId),
+    answerAccess: (id, accessId, decision) => answerConversationAccess(id, accessId, decision),
+    revokeGrants: (id, kinds) => acp.revokeGrants(id, kinds),
+    killTerminal: (id, terminalId) => acp.killTerminal(id, terminalId),
+    cancelWorkItem: (id, kind, target, subagent) => acp.cancelWorkItem(id, kind, target, subagent),
+    openPath: (id, target, options) => openConversationPath(id, target, options),
+    openTwiglane: async (id) => { const row = acpSessionRow(id); if (row) await startReview(row, true); },
+    setMode: (id, modeId) => acp.setMode(id, modeId),
+    setConfig: (id, configId, value) => acp.setConfig(id, configId, value),
+    authenticate: (id, methodId) => acp.authenticate(id, methodId),
+    loginTerminal: async (id) => { const row = acpSessionRow(id); if (row) await launchInDirectory(row, 'terminal', true); },
+    openTerminal: async (id) => { const row = acpSessionRow(id); if (row) await launchInDirectory(row, 'terminal'); },
+    previewTerminalLogin: (id) => {
+      const row = acpSessionRow(id);
+      if (!row) return Promise.reject(new Error(t('sessions.listFailed')));
+      return native.previewLaunch(terminalLoginRequest(row));
+    },
+    logout: (id, methodId) => acp.logout(id, methodId),
+    cancelHistory: (id) => cancelHistoryRequests(id),
+    respondElicitation: (id, requestId, action, content) => acp.respondElicitation(id, requestId, action, content),
+    respondUrlElicitation: (id, requestId, action) => acp.respondUrlElicitation(id, requestId, action),
+    openUrlElicitation: (id, elicitationId) => acp.openElicitationUrl(id, elicitationId),
+    listFiles: (id, query) => acp.listFiles(id, query, 50),
+    readImage: (id, path) => acp.readImage(id, path),
+    nativeSessions: (id, cursor) => acp.nativeSessions(id, cursor),
+    deleteNativeSession: (id, nativeId) => acp.deleteNativeSession(id, nativeId),
+    resumeNative: async (id, nativeId) => { const row = acpSessionRow(id); if (row) await resumeNativeConversation(row, nativeId); },
+    reattachRemote: (id) => reconnectHostedConversation(id),
+    newConversation: async (id) => { const row = acpSessionRow(id); if (row) await launchInDirectory(row, 'acp'); },
+    reconnect: (id) => acp.reconnect(id).then(() => undefined),
+    resumeHistory: (id) => acp.resumeSession(id).then(() => undefined),
+    searchRevision: scheduleFindRefresh,
   };
 
   // A launch elsewhere asks the workbench to focus its new session once. Returning to the
@@ -4415,6 +4455,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
       const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
       if (step) {
+        if (event.defaultPrevented) return;
         if (filteredSessions.length < 2) return;
         event.preventDefault();
         stepSession(step);
@@ -5008,26 +5049,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   const peeking = peekSessionId === session.id;
                   // A conversation renders its own panel: its content never reaches an xterm,
                   // and a terminal never receives conversation text.
-                  if (conversations.has(session.id)) return <AcpConversation key={session.id} ref={(handle) => { if (handle) acpHandles.current.set(session.id, handle); else acpHandles.current.delete(session.id); }}
+                  if (conversations.has(session.id)) return <AcpConversation key={session.id}
                     store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
                     promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
-                    onSend={(text, attachments) => promptConversation(session.id, text, attachments)} onStop={() => stopConversation(session.id)} onAnswer={(requestId, optionId) => answerConversation(session.id, requestId, optionId)}
-                    onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target, subagent) => acp.cancelWorkItem(session.id, kind, target, subagent)} onOpenPath={nativeAvailable && !remotePane ? (target, options) => openConversationPath(session.id, target, options) : undefined} onOpenTwiglane={nativeAvailable && session.directory ? () => startReview(session, true) : undefined}
-                    onSetMode={(modeId) => acp.setMode(session.id, modeId)} onSetConfig={(configId, value) => acp.setConfig(session.id, configId, value)}
-                    onAuthenticate={(methodId) => acp.authenticate(session.id, methodId)} onLoginTerminal={() => launchInDirectory(session, 'terminal', true)} onOpenTerminal={() => launchInDirectory(session, 'terminal')}
-                    onPreviewTerminalLogin={() => native.previewLaunch(terminalLoginRequest(session))}
-                    onLogout={(methodId) => acp.logout(session.id, methodId)}
-                    onCancelHistory={() => cancelHistoryRequests(session.id)}
-                    onRespondElicitation={(requestId, action, content) => acp.respondElicitation(session.id, requestId, action, content)}
-                    onRespondUrlElicitation={(requestId, action) => acp.respondUrlElicitation(session.id, requestId, action)}
-                    onOpenUrlElicitation={(elicitationId) => acp.openElicitationUrl(session.id, elicitationId)}
-                    onListFiles={(query) => acp.listFiles(session.id, query, 50)} onReadImage={(path) => acp.readImage(session.id, path)} onNativeSessions={(cursor) => acp.nativeSessions(session.id, cursor)}
                     reattaching={restoringIds.has(session.id)}
-                    onReattachRemote={session.projectId?.startsWith('remote:') ? () => reconnectHostedConversation(session.id) : undefined}
-                    onDeleteNativeSession={(nativeId) => acp.deleteNativeSession(session.id, nativeId)} onResumeNative={(nativeId) => resumeNativeConversation(session, nativeId)} onNewConversation={() => launchInDirectory(session, 'acp')}
-                    onReconnect={() => acp.reconnect(session.id).then(() => undefined)}
-                    onResumeHistory={() => acp.resumeSession(session.id).then(() => undefined)}
-                    onSearchRevision={scheduleFindRefresh} />;
+                    canOpenPath={nativeAvailable && !remotePane}
+                    canOpenTwiglane={nativeAvailable && !!session.directory}
+                    canReattachRemote={!!remotePane}
+                    bridge={acpBridge} handles={acpHandles} />;
                   const upload = uploads.tasks[session.id];
                   const uploadIncomplete = remotePane && upload && upload.uploaded < upload.total;
                   return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} suspendInput={!!peekSession && session.id === selectedId} peeking={peeking} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}

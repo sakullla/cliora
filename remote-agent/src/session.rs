@@ -97,6 +97,7 @@ pub(crate) fn record(
 
 pub(crate) fn forget(dir: &Path, id: &str) -> Result<(), Box<dyn std::error::Error>> {
     catalog(dir)?.execute("DELETE FROM sessions WHERE id=?1", [id])?;
+    let _ = fs::remove_file(dir.join(format!("{id}.controller.pid")));
     Ok(())
 }
 
@@ -203,15 +204,8 @@ pub fn run(args: &[String]) -> Result<i32, Box<dyn std::error::Error>> {
         return operate(kind, action, id, rest, &dir);
     }
     if matches!(action.as_str(), "create" | "attach" | "end") {
-        let lease = fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join(format!("{id}.controller")))?;
-        lease
-            .try_lock()
-            .map_err(|_| "Another desktop controls this session")?;
+        let takeover = action == "attach" && rest.iter().any(|arg| arg == "--takeover");
+        let _lease = acquire_controller_lease(&dir, kind, action, id, takeover)?;
         return operate(kind, action, id, rest, &dir);
     }
     #[cfg(unix)]
@@ -231,6 +225,194 @@ fn shell_status(command: &str) -> Result<i32, Box<dyn std::error::Error>> {
         .status()?
         .code()
         .unwrap_or(1))
+}
+
+fn controller_pid_path(dir: &Path, id: &str) -> PathBuf {
+    dir.join(format!("{id}.controller.pid"))
+}
+
+fn write_controller_pid(dir: &Path, id: &str) {
+    let _ = fs::write(controller_pid_path(dir, id), std::process::id().to_string());
+}
+
+fn read_controller_pid(dir: &Path, id: &str) -> Option<u32> {
+    fs::read_to_string(controller_pid_path(dir, id))
+        .ok()
+        .and_then(|text| text.trim().parse::<u32>().ok())
+        .filter(|pid| *pid > 1 && *pid != std::process::id())
+}
+
+#[cfg(unix)]
+fn proc_cmdline_matches_controller(pid: u32, id: &str) -> Option<bool> {
+    let raw = fs::read(format!("/proc/{pid}/cmdline")).ok()?;
+    let args: Vec<&[u8]> = raw
+        .split(|byte| *byte == 0)
+        .filter(|part| !part.is_empty())
+        .collect();
+    let is_agent = args.first().is_some_and(|exe| {
+        String::from_utf8_lossy(exe).contains("cliora-remote-agent")
+    });
+    let has_session = args
+        .iter()
+        .any(|arg| *arg == b"--session" || *arg == b"--session-request");
+    let has_id = args.contains(&id.as_bytes());
+    let is_owner = args.contains(&b"owner".as_slice());
+    Some(is_agent && has_session && has_id && !is_owner)
+}
+
+#[cfg(unix)]
+fn collect_stale_controller_pids(dir: &Path, id: &str) -> Vec<u32> {
+    let mut pids = Vec::new();
+    let self_pid = std::process::id();
+    if let Some(recorded) = read_controller_pid(dir, id) {
+        // When /proc is available (Linux), confirm the PID still belongs to a
+        // cliora-remote-agent session controller; on non-/proc Unix (macOS/BSD)
+        // trust our 0700-protected PID file while the flock is actively held.
+        if proc_cmdline_matches_controller(recorded, id).unwrap_or(true) {
+            pids.push(recorded);
+        }
+    }
+    // Upgrade fallback: an older cliora-remote-agent binary did not write
+    // `.controller.pid`, so scan /proc for our UID's stale controller holding
+    // the exact session id.
+    if pids.is_empty() {
+        if let Ok(entries) = fs::read_dir("/proc") {
+            use std::os::unix::fs::MetadataExt;
+            let my_uid = unsafe { libc::geteuid() };
+            for entry in entries.flatten() {
+                let Some(pid) = entry
+                    .file_name()
+                    .to_str()
+                    .and_then(|name| name.parse::<u32>().ok())
+                else {
+                    continue;
+                };
+                if pid <= 1 || pid == self_pid {
+                    continue;
+                }
+                if entry.metadata().map(|meta| meta.uid()).ok() != Some(my_uid) {
+                    continue;
+                }
+                if proc_cmdline_matches_controller(pid, id) == Some(true) {
+                    pids.push(pid);
+                }
+            }
+        }
+    }
+    pids
+}
+
+#[cfg(unix)]
+fn signal_pids(pids: &[u32], signal: libc::c_int) {
+    for &pid in pids {
+        if let Ok(raw) = i32::try_from(pid) {
+            unsafe {
+                libc::kill(raw, signal);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn terminate_stale_windows_controller(dir: &Path, id: &str) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, QueryFullProcessImageNameW, TerminateProcess,
+        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+    };
+    let Some(pid) = read_controller_pid(dir, id) else {
+        return;
+    };
+    unsafe {
+        let handle = OpenProcess(
+            PROCESS_TERMINATE | PROCESS_QUERY_LIMITED_INFORMATION,
+            0,
+            pid,
+        );
+        if handle.is_null() {
+            return;
+        }
+        let mut buf = [0u16; 1024];
+        let mut len = buf.len() as u32;
+        let is_agent = QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) != 0
+            && String::from_utf16_lossy(&buf[..len as usize])
+                .to_ascii_lowercase()
+                .contains("cliora-remote-agent");
+        if is_agent {
+            TerminateProcess(handle, 1);
+        }
+        CloseHandle(handle);
+    }
+}
+
+/// Acquire the per-session controller lease.
+///
+/// `create` and plain `attach` preserve single-controller exclusivity and fail
+/// immediately when another desktop holds the lease. Explicit `attach --takeover`
+/// (reconnecting an already-owned session after an abrupt SSH drop) and `end`
+/// evict any stale controller still holding the remote flock and wait briefly
+/// for the lock to release.
+fn acquire_controller_lease(
+    dir: &Path,
+    kind: &str,
+    action: &str,
+    id: &str,
+    takeover: bool,
+) -> Result<fs::File, Box<dyn std::error::Error>> {
+    let lease = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(format!("{id}.controller")))?;
+    if lease.try_lock().is_ok() {
+        write_controller_pid(dir, id);
+        return Ok(lease);
+    }
+    if !takeover && action != "end" {
+        return Err("Another desktop controls this session".into());
+    }
+    // Explicit attach/end takeover: release any stale controller holding the
+    // lease (e.g. a half-open SSH connection whose sshd has not timed out yet).
+    #[cfg(unix)]
+    let stale_pids = {
+        if kind == "terminal" {
+            let _ = std::process::Command::new("sh")
+                .args(["-c", &crate::session_mux::remote_detach_command(id)])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status();
+        }
+        let pids = collect_stale_controller_pids(dir, id);
+        signal_pids(&pids, libc::SIGTERM);
+        pids
+    };
+    #[cfg(windows)]
+    {
+        let _ = kind;
+        terminate_stale_windows_controller(dir, id);
+    }
+
+    let deadline = std::time::Instant::now() + Duration::from_millis(2500);
+    #[cfg(unix)]
+    let mut escalated = false;
+    loop {
+        if lease.try_lock().is_ok() {
+            write_controller_pid(dir, id);
+            return Ok(lease);
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return Err("Another desktop controls this session".into());
+        }
+        #[cfg(unix)]
+        if !escalated && deadline.saturating_duration_since(now) <= Duration::from_millis(1500) {
+            escalated = true;
+            signal_pids(&stale_pids, libc::SIGKILL);
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
 }
 
 fn operate(
@@ -544,5 +726,61 @@ mod tests {
             terminal_presence(&env, temp.path(), "cliora-existing"),
             "unknown"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attach_evicts_stale_controller_while_create_still_refuses() {
+        let temp = tempfile::tempdir().unwrap();
+        let id = "cliora-takeover-test";
+        let lock_path = temp.path().join(format!("{id}.controller"));
+        let pid_path = temp.path().join(format!("{id}.controller.pid"));
+        // Spawn a child holding flock on `{id}.controller` until terminated.
+        let mut holder = std::process::Command::new("python3")
+            .args([
+                "-c",
+                "import fcntl, os, sys, time; \
+                 f = open(sys.argv[1], 'a+'); \
+                 fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB); \
+                 open(sys.argv[2], 'w').write(str(os.getpid())); \
+                 print('locked', flush=True); \
+                 time.sleep(30)",
+                lock_path.to_str().unwrap(),
+                pid_path.to_str().unwrap(),
+            ])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = String::new();
+        use std::io::BufRead;
+        io::BufReader::new(holder.stdout.take().unwrap())
+            .read_line(&mut ready)
+            .unwrap();
+        assert_eq!(ready.trim(), "locked");
+
+        // `create` and plain `attach` must refuse while another process holds the lease.
+        let create_err =
+            acquire_controller_lease(temp.path(), "terminal", "create", id, false).unwrap_err();
+        assert!(create_err
+            .to_string()
+            .contains("Another desktop controls this session"));
+        let plain_err =
+            acquire_controller_lease(temp.path(), "terminal", "attach", id, false).unwrap_err();
+        assert!(plain_err
+            .to_string()
+            .contains("Another desktop controls this session"));
+
+        // Manually release the holder (note: python3 is not named cliora-remote-agent,
+        // so /proc verification protects unrelated processes from being signaled).
+        let _ = holder.kill();
+        let _ = holder.wait();
+
+        // Once released, `attach --takeover` acquires cleanly and records our own PID.
+        let lease = acquire_controller_lease(temp.path(), "terminal", "attach", id, true).unwrap();
+        assert_eq!(
+            fs::read_to_string(&pid_path).unwrap().trim(),
+            std::process::id().to_string()
+        );
+        drop(lease);
     }
 }

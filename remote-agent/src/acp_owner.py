@@ -318,8 +318,15 @@ class Owner:
 
     async def serve(self, reader, writer):
         if self.client is not None:
-            writer.close()
-            return
+            previous = self.client
+            previous.close()
+            for _ in range(40):
+                if self.client is None:
+                    break
+                await asyncio.sleep(0.05)
+            if self.client is not None:
+                writer.close()
+                return
         self.client = writer
         self.live = not self.committed
         try:

@@ -763,6 +763,7 @@ export type AcpUpdate =
   | { kind: 'terminal'; terminal: AcpTerminal }
   | { kind: 'media'; records: AcpMediaRecord[] }
   | { kind: 'queue'; queue: AcpQueue }
+  | { kind: 'rekey'; from: string; to: string }
   | { kind: 'terminalOutput'; terminalId: string; text: string; dropped: number; truncated: boolean; exitStatus: AcpTerminalExit | null; released: boolean };
 
 export type AcpEvent = { sessionId: string; seq: number } & AcpUpdate;

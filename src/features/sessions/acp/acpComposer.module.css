@@ -174,7 +174,7 @@
 
 .toolButton {
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1_25);
-  width: 30px; height: 30px; min-height: 0; padding: 0;
+  width: 28px; height: 28px; min-height: 0; padding: 0;
   border: 1px solid transparent; border-radius: var(--radius);
   background: transparent; color: var(--term-text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2; white-space: nowrap; cursor: pointer;
@@ -214,7 +214,7 @@
 /* Context usage: crisp pill telemetry with a small ring and K/M/B figures. */
 .usage {
   position: relative; display: inline-flex; flex: none; align-items: center; gap: var(--space-1_25);
-  min-height: 26px; padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  min-height: 28px; padding: 0 var(--space-2); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-well) 62%, transparent);
   color: var(--term-text-3); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
@@ -272,7 +272,7 @@
 .grant {
   appearance: none; box-shadow: none;
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
-  min-height: 26px; padding: 0 var(--space-2);
+  min-height: 28px; padding: 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--term-accent-2) 26%, transparent); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-accent-2) 11%, transparent); color: var(--term-accent-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.2; white-space: nowrap; cursor: pointer;

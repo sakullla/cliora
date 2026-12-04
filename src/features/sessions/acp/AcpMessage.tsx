@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useContext, useId, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { MarkdownFileLinks } from '../../../components/MarkdownView';
@@ -46,6 +46,45 @@ export const AcpAgentMark = memo(function AcpAgentMark() {
   if (!toolId) return <span className={styles.agentDot} aria-hidden="true" />;
   return <span className={styles.agentMark} data-acp-agent-mark="" aria-hidden="true"><ToolIcon toolId={toolId} size={16} /></span>;
 });
+
+/**
+ * Throttle Markdown re-parsing while an agent reply is actively streaming so a
+ * long growing message does not re-run remark/react-markdown at 60 FPS and stall
+ * input or session switching. Non-streaming replies always render synchronously.
+ */
+function useStreamingMarkdownText(text: string, streaming: boolean): string {
+  const [shown, setShown] = useState(text);
+  const lastFlushRef = useRef(0);
+  const timerRef = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    window.clearTimeout(timerRef.current);
+    timerRef.current = undefined;
+    if (!streaming || text.length < 256) {
+      lastFlushRef.current = performance.now();
+      setShown(text);
+      return undefined;
+    }
+    const interval = text.length > 8000 ? 140 : text.length > 2000 ? 90 : 48;
+    const elapsed = performance.now() - lastFlushRef.current;
+    if (elapsed >= interval) {
+      lastFlushRef.current = performance.now();
+      setShown(text);
+      return undefined;
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = undefined;
+      lastFlushRef.current = performance.now();
+      setShown(text);
+    }, interval - elapsed);
+    return () => {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = undefined;
+    };
+  }, [text, streaming]);
+
+  return streaming ? shown : text;
+}
 
 /** A body as plain text: what a reply shows while the Markdown renderer is still loading.
  *  It is a component, not an element built on every render, so a streaming reply does not
@@ -201,6 +240,7 @@ export const AcpMessage = memo(function AcpMessage({
     [onOpenExternal],
   );
   const classification = useMemo(() => classifyAcpMessage(message), [message]);
+  const markdownText = useStreamingMarkdownText(message.text, streaming && renderMarkdown && message.role === 'agent');
 
   const role = message.role;
   const roleLabel = role === 'user' ? t('sessions.acpRoleUser')
@@ -449,7 +489,7 @@ export const AcpMessage = memo(function AcpMessage({
       {replyTools && <span className={styles.messageHeadTools}>{replyTools}</span>}
     </div>}
     <div className={styles.agentBody}>
-      {renderMarkdown && message.text ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
+      {renderMarkdown && markdownText ? <Suspense fallback={plain}><MarkdownView text={markdownText} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
       {truncated}
       {cursor}
       <AcpInboundImages messageId={message.id} media={media} />

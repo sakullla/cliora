@@ -1240,9 +1240,7 @@ export default {
   // 对话导航、选中引用、改动预览与媒体交互增强
   acpSelectionQuote: '引用选中',
   acpSelectionCopy: '复制选中',
-  acpOutlineTitle: '对话目录',
-  acpOutlineButton: '{{count}} 轮',
-  acpOutlineHint: 'Alt+↑/↓ 切换轮次',
+  acpOutlineTitle: '切换对话轮次',
   acpChangedFilesReviewAll: '查看差异',
   acpDiffDrawerCopyPath: '复制路径',
   acpDiffDrawerResize: '拖拽调整改动预览宽度，双击重置',

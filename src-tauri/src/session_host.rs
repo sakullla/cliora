@@ -971,8 +971,8 @@ pub fn reattach(id: &str, requested_size: Option<(u16, u16)>) -> Result<(), Stri
     if let Some(tty) = args.iter_mut().find(|arg| arg.as_str() == "-T") { *tty = "-tt".into(); }
     let remote_id = session.remote_session_id.clone().ok_or("远程会话缺少稳定 ID")?;
     args.push(if crate::twiglane::remote_review::windows_path(session.directory.lock().map_err(|_| "会话目录不可用")?.as_str()) {
-        crate::remote::session_kernel::windows("attach",&remote_id,&[])?
-    } else { crate::launch::remote_reattach_command(&remote_id) });
+        crate::remote::session_kernel::windows("attach", &remote_id, &["--takeover"])?
+    } else { crate::launch::remote_takeover_reattach_command(&remote_id) });
     // ConPTY inherits the mounted terminal's cursor through DSR. Its response
     // may be outside 80x24 after a real session has grown; keep the same grid
     // so that the new console can accept that response before SSH starts.

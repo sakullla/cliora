@@ -999,6 +999,11 @@ fn a_display_terminal_shows_bytes_across_a_character_boundary_and_never_runs_any
     assert_eq!(snap.exit_status.as_ref().and_then(|exit| exit.exit_code), Some(1));
     assert!(!marker.exists(), "v2 展示事件不在本机执行命令");
     wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let term9_full_events = events_of(&snapshot.id)
+        .into_iter()
+        .filter(|event| matches!(&event.update, AcpUpdate::Terminal { terminal } if terminal.terminal_id == "term-9"))
+        .count();
+    assert_eq!(term9_full_events, 1, "展示终端仅在首次打开时下发完整 Terminal 对象，后续输出块只发增量");
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }

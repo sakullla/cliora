@@ -2136,7 +2136,7 @@ test('long YOLO auto-approval notices render as compact single-line expandable r
   await expect(body).toHaveCount(0);
 });
 
-test('text selection inside a reply offers floating quick-quote and smart quote button, and multi-turn chats offer a quiet turn outline', async ({ page }) => {
+test('text selection inside a reply offers floating quick-quote, and multi-turn chats jump turns via Alt+Arrow without a floating turns pill', async ({ page }) => {
   await installAcpMock(page, {
     interaction: 'acp',
     conversations: [snapshot({
@@ -2157,17 +2157,14 @@ test('text selection inside a reply offers floating quick-quote and smart quote 
   await openWorkbench(page);
   const panel = panelOf(page);
 
-  // Quiet corner outline appears for >= 2 user turns, opens its menu, and jumps to the selected turn.
-  const outlineToggle = panel.locator('[data-acp-outline-toggle]');
-  await expect(outlineToggle).toBeVisible();
-  await expect(outlineToggle).toContainText('2 轮');
-  await outlineToggle.click();
-  const outlineMenu = panel.locator('[data-acp-outline-menu]');
-  await expect(outlineMenu).toBeVisible();
-  await expect(outlineMenu.locator('[data-acp-outline-item]')).toHaveCount(2);
-  await outlineMenu.locator('[data-acp-outline-item="u1"]').click();
-  await expect(outlineMenu).toHaveCount(0);
+  // No floating right-side turns pill clutters the timeline; Alt+ArrowUp jumps turns cleanly.
+  await expect(panel.locator('[data-acp-outline-toggle]')).toHaveCount(0);
+  const log = panel.getByRole('log');
+  await log.focus();
+  await page.keyboard.press('Alt+ArrowUp');
   await expect(panel.locator('[data-item-id="u1"]')).toHaveAttribute('data-located', 'true');
+  await page.keyboard.press('Alt+ArrowDown');
+  await expect(panel.locator('[data-item-id="u2"]')).toHaveAttribute('data-located', 'true');
 
   // Selecting an excerpt inside a reply shows the floating selection toolbar and quotes only the chosen text.
   const reply = panel.locator('[data-item-id="m2"]');

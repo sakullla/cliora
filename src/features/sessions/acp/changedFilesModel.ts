@@ -9,6 +9,18 @@ const FILE_TOOL_KINDS: ReadonlySet<string> = new Set(['edit', 'delete', 'move'])
 
 type DiffContent = Extract<AcpToolContent, { type: 'diff' }>;
 
+/** Cache per immutable DiffContent object so streaming chunks never re-run Myers diff
+ *  on diffs from earlier tool calls. */
+const diffStatsCache = new WeakMap<DiffContent, { added: number; removed: number }>();
+
+function cachedDiffStats(content: DiffContent, change: AcpDiffChange, isBinary: boolean): { added: number; removed: number } {
+  const cached = diffStatsCache.get(content);
+  if (cached) return cached;
+  const stats = estimateDiffStats(content.oldText ?? null, content.newText ?? '', { isBinary, change });
+  diffStatsCache.set(content, stats);
+  return stats;
+}
+
 /** One structured diff recorded on a tool step for a changed file. */
 export type ChangedFileDiff = {
   stepId: string;
@@ -159,7 +171,7 @@ export function extractChangedFiles(items: readonly AcpTimelineItem[]): ChangedF
       const isBinary = !!content.isBinary || change === 'binary';
       const oldText = content.oldText ?? null;
       const newText = content.newText ?? '';
-      const stats = estimateDiffStats(oldText, newText, { isBinary, change });
+      const stats = cachedDiffStats(content, change, isBinary);
       const diffRecord: ChangedFileDiff = {
         stepId: item.id,
         stepTitle,
@@ -278,4 +290,49 @@ export function summarizeChangedFiles(entries: readonly ChangedFileEntry[]): Cha
     removed += entry.removed;
   }
   return { files: entries.length, added, removed };
+}
+
+/** Whether a tool item can contribute to changed files (has a diff piece or a file-mutating kind). */
+function toolTouchesFiles(item: AcpTimelineItem): boolean {
+  if (item.kind !== 'tool') return false;
+  if (FILE_TOOL_KINDS.has(item.toolKind ?? '') && (item.locations?.length ?? 0) > 0) return true;
+  for (const piece of item.content ?? []) {
+    if (piece.type === 'diff' && piece.path) return true;
+  }
+  return false;
+}
+
+/**
+ * Incremental changed-files extractor for a growing conversation timeline.
+ * Streaming text chunks into a message item leave every file-touching tool item
+ * identical by reference, returning the previous `ChangedFileEntry[]` without
+ * re-aggregating or allocating on every frame.
+ */
+export function createChangedFilesExtractor(): (items: readonly AcpTimelineItem[]) => ChangedFileEntry[] {
+  let lastItems: readonly AcpTimelineItem[] | null = null;
+  let lastTools: AcpTimelineItem[] = [];
+  let lastResult: ChangedFileEntry[] = [];
+
+  return (items) => {
+    if (items === lastItems) return lastResult;
+    const tools: AcpTimelineItem[] = [];
+    for (let index = 0; index < items.length; index += 1) {
+      const item = items[index];
+      if (toolTouchesFiles(item)) tools.push(item);
+    }
+    let same = tools.length === lastTools.length;
+    if (same) {
+      for (let index = 0; index < tools.length; index += 1) {
+        if (tools[index] !== lastTools[index]) {
+          same = false;
+          break;
+        }
+      }
+    }
+    lastItems = items;
+    if (same) return lastResult;
+    lastTools = tools;
+    lastResult = extractChangedFiles(tools);
+    return lastResult;
+  };
 }

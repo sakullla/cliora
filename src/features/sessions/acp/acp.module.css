@@ -35,7 +35,7 @@ details[open] > summary > .disclosure,
 .locationLink, .jumpLatest, .codeToggle, .pendingLocate, .emptyAction, .emptyDir,
 .stepToggle, .processToggle, .processEarlier, .startupToggle, .collapseRail,
 .changedFileChip, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileBtn, .diffTwiglaneBtn,
-.subagentToggle, .structuredMessageToggle, .outlineToggle, .outlineItem, .selectionAction { appearance: none; box-shadow: none; }
+.subagentToggle, .structuredMessageToggle, .selectionAction { appearance: none; box-shadow: none; }
 .linkAction, .toolToggle, .toolGroupToggle, .diffToggle, .locationLink,
 .stepToggle, .processToggle, .processEarlier, .startupToggle, .subagentToggle,
 .structuredMessageToggle { min-height: 0; white-space: normal; }
@@ -52,7 +52,7 @@ details[open] > summary > .disclosure,
 .structuredMessageToggle:active:not(:disabled), .collapseRail:active:not(:disabled),
 .changedFileChip:active:not(:disabled), .changedFilesMoreToggle:active:not(:disabled), .changedFilesReviewBtn:active:not(:disabled),
 .diffDrawerActionBtn:active:not(:disabled), .diffDrawerFileBtn:active:not(:disabled), .diffTwiglaneBtn:active:not(:disabled),
-.outlineToggle:active:not(:disabled), .outlineItem:active:not(:disabled), .selectionAction:active:not(:disabled),
+.selectionAction:active:not(:disabled),
 .toolToggle:active:not(:disabled), .toolGroupToggle:active:not(:disabled), .diffToggle:active:not(:disabled),
 .locationLink:active:not(:disabled), .codeToggle:active:not(:disabled),
 .pendingLocate:active:not(:disabled), .emptyAction:active:not(:disabled), .emptyDir:active:not(:disabled) { transform: none; box-shadow: none; }
@@ -61,7 +61,7 @@ details[open] > summary > .disclosure,
 .emptyAction:hover:not(:disabled), .emptyDir:hover:not(:disabled),
 .changedFileChip:hover:not(:disabled), .changedFilesMoreToggle:hover:not(:disabled), .changedFilesReviewBtn:hover:not(:disabled),
 .diffDrawerActionBtn:hover:not(:disabled), .diffDrawerFileBtn:hover:not(:disabled), .diffTwiglaneBtn:hover:not(:disabled),
-.outlineToggle:hover:not(:disabled), .outlineItem:hover:not(:disabled), .selectionAction:hover:not(:disabled) { box-shadow: none; }
+.selectionAction:hover:not(:disabled) { box-shadow: none; }
 
 .action {
   display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1_5);
@@ -119,7 +119,7 @@ details[open] > summary > .disclosure,
 .changedFileChip:focus-visible, .changedFilesMoreToggle:focus-visible, .changedFilesReviewBtn:focus-visible,
 .diffDrawerActionBtn:focus-visible, .diffDrawerFileBtn:focus-visible, .diffTwiglaneBtn:focus-visible,
 .subagentToggle:focus-visible, .structuredMessageToggle:focus-visible,
-.outlineToggle:focus-visible, .outlineItem:focus-visible, .selectionAction:focus-visible {
+.selectionAction:focus-visible {
   outline: 2px solid var(--term-accent); outline-offset: 1px;
 }
 /* The timeline is one large focus target: the keyboard gets a thin, quiet inset line
@@ -266,83 +266,14 @@ details[open] > summary > .disclosure,
   content: ''; position: absolute; z-index: 2; inset: auto 0 0; height: var(--space-5);
   background: linear-gradient(to top, var(--term-bg), transparent); pointer-events: none;
 }
-/* Quiet corner turn outline (multi-turn conversations): zero header chrome, instant jump. */
-.outlineWrap {
-  position: absolute; top: var(--space-2); right: var(--space-3); z-index: 4;
-  display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-1_5);
-}
-.timelineFrame[data-find-open] .outlineWrap { top: 56px; }
-.outlineToggle {
-  display: inline-flex; align-items: center; gap: var(--space-1);
-  height: 26px; min-height: 0; padding: 0 var(--space-2);
-  border: 1px solid color-mix(in srgb, var(--term-line) 88%, transparent); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--term-float) 90%, transparent);
-  backdrop-filter: blur(6px);
-  color: var(--term-text-2); font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium);
-  font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
-  opacity: .72;
-  transition: opacity var(--fast) var(--ease), border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.outlineToggle:hover:not(:disabled),
-.outlineToggle:focus-visible,
-.outlineWrap[data-open] .timelineFrame[data-find-open] .outlineWrap { top: 56px; }
-.outlineToggle {
-  opacity: 1;
-  border-color: color-mix(in srgb, var(--term-accent) 48%, var(--term-line));
-  background: var(--term-float); color: var(--term-fg);
-}
-.outlineToggle > svg { flex: none; color: var(--term-text-3); }
-.outlineWrap[data-open] .outlineToggle > svg,
-.outlineToggle:hover > svg { color: var(--term-accent); }
-.outlineMenu {
-  display: flex; flex-direction: column; width: min(300px, calc(100cqi - var(--space-6))); max-height: min(320px, 52vh);
-  overflow: hidden; outline: none;
-  border: 1px solid var(--term-float-line); border-radius: var(--radius-xl);
-  background: var(--term-float); color: var(--term-fg);
-  box-shadow: 0 18px 40px -16px var(--term-shadow), 0 4px 10px -4px color-mix(in srgb, var(--term-shadow) 34%, transparent);
-}
-.outlineHead {
-  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
-  padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--term-line);
-  background: color-mix(in srgb, var(--term-well) 60%, var(--term-float));
-  font-size: var(--fs-micro);
-}
-.outlineHead strong { color: var(--term-fg); font-weight: var(--fw-semibold); }
-.outlineHead span { color: var(--term-text-3); white-space: nowrap; }
-.outlineList {
-  display: flex; flex-direction: column; gap: var(--space-0_5); padding: var(--space-1_5);
-  overflow-y: auto; overscroll-behavior: contain;
-  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
-}
-.outlineItem {
-  position: relative; display: flex; align-items: center; gap: var(--space-2);
-  width: 100%; min-width: 0; min-height: 28px; padding: var(--space-1) var(--space-2_5);
-  border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--term-text-2);
-  font: inherit; font-size: var(--fs-micro); text-align: left; cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.outlineItem:hover:not(:disabled),
-.outlineItem[data-active] {
-  background: color-mix(in srgb, var(--term-accent) 11%, var(--term-hover));
-  color: var(--term-fg);
-}
-.outlineItem[data-active]::before {
-  content: ''; position: absolute; left: 2px; top: 6px; bottom: 6px; width: 2.5px;
-  border-radius: var(--radius-pill); background: var(--term-accent);
-}
-.outlineNum {
-  flex: none; min-width: 2.2ch; color: var(--term-text-3);
-  font-family: var(--font-mono); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums;
-}
-.outlineItem[data-active] .outlineNum { color: var(--term-accent); }
-.outlineText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-
 /* Floating text-selection quick quote & copy pill. */
 .selectionBar {
   position: absolute; z-index: 6; transform: translateX(-50%);
   display: inline-flex; align-items: center; gap: var(--space-0_5);
   padding: var(--space-0_75); border: 1px solid var(--term-float-line); border-radius: var(--radius-pill);
-  background: var(--term-float); color: var(--term-fg);
+  background: color-mix(in srgb, var(--term-float) 94%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--term-fg);
   box-shadow: 0 12px 28px -12px var(--term-shadow), 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 34%, transparent);
 }
 .selectionAction {
@@ -401,7 +332,7 @@ details[open] > summary > .disclosure,
 .segmentRow { display: flex; flex-direction: column; gap: var(--space-2_5); min-width: 0; }
 .segmentRow:not(:first-child):has(> .message[data-role='user'], > .structuredMessage[data-role='user']) {
   padding-top: var(--space-5);
-  border-top: 1px solid color-mix(in srgb, var(--term-line) 55%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--term-line) 44%, transparent);
 }
 .segmentRow > * { min-width: 0; }
 
@@ -472,13 +403,14 @@ details[open] > summary > .disclosure,
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 22%, transparent);
   font-size: var(--fs-caption); font-weight: var(--fw-medium);
   cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
 }
 .emptyAction:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--term-accent) 48%, var(--term-line));
   background: color-mix(in srgb, var(--term-accent) 6%, var(--term-raise));
   color: var(--term-fg);
-  box-shadow: 0 6px 18px -12px var(--term-shadow);
+  box-shadow: 0 8px 20px -12px var(--term-shadow);
+  transform: translateY(-1px);
 }
 .emptyActionIcon {
   display: inline-grid; flex: none; place-items: center; width: 26px; height: 26px;
@@ -521,8 +453,10 @@ details[open] > summary > .disclosure,
   pointer-events: auto;
   display: inline-flex; align-items: center; gap: var(--space-1_5); max-width: calc(100% - var(--space-4)); min-height: 30px; padding: 0 var(--space-3_5);
   border: 1px solid var(--term-float-line); border-radius: var(--radius-pill);
-  background: var(--term-float); color: var(--term-fg);
-  box-shadow: 0 6px 18px -10px var(--term-shadow), 0 1px 2px color-mix(in srgb, var(--term-shadow) 26%, transparent);
+  background: color-mix(in srgb, var(--term-float) 92%, transparent);
+  backdrop-filter: blur(10px);
+  color: var(--term-fg);
+  box-shadow: 0 8px 22px -10px var(--term-shadow), 0 1px 3px color-mix(in srgb, var(--term-shadow) 26%, transparent);
   font-size: var(--fs-micro); font-weight: var(--fw-semibold); white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -539,6 +473,7 @@ details[open] > summary > .disclosure,
   border: 1px solid var(--term-user-line, var(--term-line));
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
   background: var(--term-user-bg, var(--term-raise));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 16%, transparent);
 }
 .userCommandHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .messageHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 26px; }
@@ -559,6 +494,7 @@ details[open] > summary > .disclosure,
   display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px;
   border: 1px solid var(--term-line); border-radius: var(--radius-sm);
   background: var(--term-raise);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 16%, transparent);
 }
 .agentMark :global(.tool-logo) { border-radius: var(--radius-xs); box-shadow: none; }
 .agentDot {
@@ -586,7 +522,7 @@ details[open] > summary > .disclosure,
 .messageFooterTools {
   position: absolute; top: 100%; right: 0; z-index: 3;
   display: inline-flex; align-items: center; gap: var(--space-0_5);
-  min-height: 24px; padding: var(--space-0_5) var(--space-0_5) 0;
+  min-height: 24px; margin-top: var(--space-0_5); padding: var(--space-0_5);
   border: 1px solid transparent; border-radius: var(--radius-sm);
   pointer-events: none;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
@@ -594,8 +530,10 @@ details[open] > summary > .disclosure,
 .message:hover > .messageFooterTools,
 .message:focus-within > .messageFooterTools,
 .messageFooterTools:has([data-copy-result]) {
-  border-color: var(--term-line); background: var(--term-float);
-  box-shadow: 0 4px 12px -6px var(--term-shadow);
+  border-color: var(--term-line);
+  background: color-mix(in srgb, var(--term-float) 94%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: 0 6px 16px -8px var(--term-shadow);
   pointer-events: auto;
 }
 /* The agent's name, once per round, above the round's first agent content. */
@@ -842,6 +780,7 @@ details[open] > summary > .disclosure,
   border: 1px solid color-mix(in srgb, var(--term-frame) 75%, var(--term-line));
   border-radius: var(--radius-lg);
   background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 46%, var(--term-bg)));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 16%, transparent);
 }
 .codeHead {
   display: flex; align-items: center; gap: var(--space-2); min-height: 34px;
@@ -941,7 +880,14 @@ details[open] > summary > .disclosure,
   color: var(--term-fg);
 }
 .processLine { flex: 1 1 auto; min-width: 0; line-height: var(--acp-line-height, 1.55); overflow-wrap: anywhere; }
+.processPulse {
+  flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--term-accent);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--term-accent) 18%, transparent);
+  animation: acpPulse 1.4s ease-in-out infinite;
+}
 .processTitle { color: var(--term-text-2); font-weight: var(--fw-medium); }
+.process[data-state='running'] .processTitle { color: var(--term-fg); }
 .processKinds { color: var(--term-text-3); }
 .processFailed { color: var(--term-danger); font-weight: var(--fw-medium); }
 .processFiles {
@@ -1363,6 +1309,7 @@ details[open] > summary > .disclosure,
   border: 1px solid color-mix(in srgb, var(--term-frame) 75%, var(--term-line));
   border-radius: var(--radius-lg);
   background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 46%, var(--term-bg)));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 16%, transparent);
 }
 .cmdCard[data-failed] {
   border-color: color-mix(in srgb, var(--term-danger) 36%, var(--term-line));
@@ -1451,6 +1398,7 @@ details[open] > summary > .disclosure,
   min-width: 0; overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--term-frame) 75%, var(--term-line));
   border-radius: var(--radius-lg); background: var(--term-code-bg, var(--term-bg));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 16%, transparent);
 }
 /* The heading reads in words; only the path itself is set in mono. */
 .diffHead,
@@ -1530,6 +1478,7 @@ details[open] > summary > .disclosure,
   border: 1px solid color-mix(in srgb, var(--term-frame) 75%, var(--term-line));
   border-radius: var(--radius-lg);
   background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 48%, var(--term-bg)));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 16%, transparent);
 }
 .terminal > .note { padding: var(--space-2) var(--space-3); }
 .terminal > .truncatedNote { padding: var(--space-1_5) var(--space-3); border-bottom: 1px solid var(--term-line); background: color-mix(in srgb, var(--term-warning) 7%, transparent); }
@@ -1965,7 +1914,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .sessionFilesPill {
   appearance: none; box-shadow: none;
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5);
-  min-width: 0; min-height: 26px; padding: 0 var(--space-2_5);
+  min-width: 0; min-height: 28px; padding: 0 var(--space-2_5);
   border: 1px solid color-mix(in srgb, var(--term-line) 86%, transparent); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-well) 60%, var(--term-bg));
   color: var(--term-text-2); font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium);
@@ -2052,10 +2001,6 @@ button.autoApproveRow:hover .autoApproveSubject,
     box-shadow: 0 20px 48px -20px var(--term-shadow);
   }
   .diffDrawerResizer { display: none; }
-  /* Below wide-gutter width, anchor the turn outline at bottom-right so it never crosses a top user bubble. */
-  .outlineWrap { top: auto; bottom: var(--space-3); right: var(--space-2_5); flex-direction: column-reverse; }
-  .timelineFrame[data-find-open] .outlineWrap { top: auto; }
-  .timelineFrame[data-has-jump] .outlineWrap { bottom: 52px; }
 }
 
 /* Medium / split panes: fluid full-width column. */
@@ -2071,7 +2016,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 /* The phase line under the timeline (R21): crisp status indicator with pulse and elapsed time. */
 .runStatus {
   display: inline-flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
-  margin: 0; padding: var(--space-0_75) var(--space-2_5);
+  margin: 0; min-height: 28px; padding: var(--space-0_5) var(--space-2_5);
   min-width: 0; max-width: 100%;
   border: 1px solid color-mix(in srgb, var(--term-line) 75%, transparent);
   border-radius: var(--radius-pill);
@@ -2114,9 +2059,10 @@ button.autoApproveRow:hover .autoApproveSubject,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner > svg, [data-located], .runStatusPulse, .subagentPulse { animation: none; }
+  .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .processPulse, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner > svg, [data-located], .runStatusPulse, .subagentPulse { animation: none; }
   .cursor > span { opacity: .65; }
-  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .outlineToggle, .outlineItem, .selectionAction { transition: none; }
+  .emptyAction:hover:not(:disabled) { transform: none; }
+  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction { transition: none; }
 }
 /* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
 .thoughtBody strong, .stepThought strong { color: var(--term-fg); font-weight: var(--fw-semibold); }

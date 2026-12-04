@@ -1237,12 +1237,10 @@ export default {
   acpImageEmpty: 'Image {{name}} is empty and was not attached.',
   acpImageCorrupt: 'Image {{name}} could not be decoded and was not attached.',
   acpImageBroken: 'Preview failed',
-  // Conversation outline, selection quote, diff drawer & media ergonomics
+  // Conversation navigation, selection quote, diff drawer & media ergonomics
   acpSelectionQuote: 'Quote selection',
   acpSelectionCopy: 'Copy selection',
-  acpOutlineTitle: 'Conversation outline',
-  acpOutlineButton: '{{count}} turns',
-  acpOutlineHint: 'Alt+↑/↓ jump turns',
+  acpOutlineTitle: 'Jump between turns',
   acpChangedFilesReviewAll: 'View diffs',
   acpDiffDrawerCopyPath: 'Copy path',
   acpDiffDrawerResize: 'Drag to resize diff preview, double-click to reset',

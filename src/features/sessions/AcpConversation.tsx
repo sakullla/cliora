@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
@@ -32,7 +32,7 @@ import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { AcpTerminalOutput } from './acp/AcpTerminalOutput';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { pendingApprovalItems, pendingRequest, visibleControls } from './acp/acpView';
-import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
+import { createChangedFilesExtractor, extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
 import { buildSegments, segmentOptions, type ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
@@ -146,65 +146,68 @@ function AcpBackgroundBar({
   const background = snapshot.background;
   const rawItems = live && background?.known ? background.items : [];
 
-  const resolvedItems = rawItems.flatMap((item) => {
-    if (dismissedIds.has(item.id) || isTerminalBgState(item.state)) return [];
-    const terminal = (snapshot.terminals ?? []).find((entry) => entry.terminalId === item.id) ?? null;
-    if (terminal && (terminal.exitStatus || terminal.released)) return [];
+  const resolvedItems = useMemo(() => {
+    if (!rawItems.length) return [];
+    return rawItems.flatMap((item) => {
+      if (dismissedIds.has(item.id) || isTerminalBgState(item.state)) return [];
+      const terminal = (snapshot.terminals ?? []).find((entry) => entry.terminalId === item.id) ?? null;
+      if (terminal && (terminal.exitStatus || terminal.released)) return [];
 
-    let tool: Extract<AcpSessionSnapshot['timeline'][number], { kind: 'tool' }> | null = null;
-    let subagent: Extract<AcpSessionSnapshot['timeline'][number], { kind: 'subagent' }> | null = null;
-    for (const entry of snapshot.timeline) {
-      if (entry.kind === 'tool' && (
-        entry.callId === item.id
-        || entry.content.some((block) => block.type === 'terminal' && block.terminalId === item.id)
-      )) {
-        tool = entry;
-      } else if (entry.kind === 'subagent' && (entry.sessionId === item.id || (item.session && entry.sessionId === item.session))) {
-        subagent = entry;
+      let tool: Extract<AcpSessionSnapshot['timeline'][number], { kind: 'tool' }> | null = null;
+      let subagent: Extract<AcpSessionSnapshot['timeline'][number], { kind: 'subagent' }> | null = null;
+      for (const entry of snapshot.timeline) {
+        if (entry.kind === 'tool' && (
+          entry.callId === item.id
+          || entry.content.some((block) => block.type === 'terminal' && block.terminalId === item.id)
+        )) {
+          tool = entry;
+        } else if (entry.kind === 'subagent' && (entry.sessionId === item.id || (item.session && entry.sessionId === item.session))) {
+          subagent = entry;
+        }
       }
-    }
-    if (tool && (tool.status === 'completed' || tool.status === 'failed' || tool.status === 'cancelled')) return [];
-    if (subagent && (subagent.state === 'idle' || subagent.state === 'cancelled' || subagent.state === 'failed')) return [];
+      if (tool && (tool.status === 'completed' || tool.status === 'failed' || tool.status === 'cancelled')) return [];
+      if (subagent && (subagent.state === 'idle' || subagent.state === 'cancelled' || subagent.state === 'failed')) return [];
 
-    const inferredKind: AcpBackground['items'][number]['kind'] = item.kind !== 'other'
-      ? item.kind
-      : terminal || item.id.startsWith('exec-') || item.id.startsWith('term-')
-        ? 'terminal'
-        : subagent
-          ? 'session'
-          : tool
-            ? (tool.toolKind === 'execute' ? 'terminal' : 'tool')
-            : 'other';
+      const inferredKind: AcpBackground['items'][number]['kind'] = item.kind !== 'other'
+        ? item.kind
+        : terminal || item.id.startsWith('exec-') || item.id.startsWith('term-')
+          ? 'terminal'
+          : subagent
+            ? 'session'
+            : tool
+              ? (tool.toolKind === 'execute' ? 'terminal' : 'tool')
+              : 'other';
 
-    const title = item.title
-      || terminal?.command
-      || tool?.title
-      || subagent?.title
-      || item.id;
-    const rawState = item.state || (terminal ? 'running' : tool?.status || subagent?.state || '');
-    const timelineItemId = tool?.id ?? subagent?.id ?? null;
+      const title = item.title
+        || terminal?.command
+        || tool?.title
+        || subagent?.title
+        || item.id;
+      const rawState = item.state || (terminal ? 'running' : tool?.status || subagent?.state || '');
+      const timelineItemId = tool?.id ?? subagent?.id ?? null;
 
-    let stopAction: (() => Promise<void>) | null = null;
-    if (terminal && !terminal.agentOwned) {
-      stopAction = () => onKillTerminal(terminal.terminalId);
-    } else if (terminal && terminal.agentOwned && terminal.cancel && onCancelWorkItem) {
-      stopAction = () => onCancelWorkItem('terminal', terminal.terminalId, null);
-    } else if (tool && (tool.capabilities ?? []).includes('cancel') && onCancelWorkItem) {
-      stopAction = () => onCancelWorkItem('tool', tool.callId, tool.subagent);
-    } else if (subagent && (subagent.capabilities ?? []).includes('cancel') && onCancelWorkItem) {
-      stopAction = () => onCancelWorkItem('session', subagent.sessionId, null);
-    }
+      let stopAction: (() => Promise<void>) | null = null;
+      if (terminal && !terminal.agentOwned) {
+        stopAction = () => onKillTerminal(terminal.terminalId);
+      } else if (terminal && terminal.agentOwned && terminal.cancel && onCancelWorkItem) {
+        stopAction = () => onCancelWorkItem('terminal', terminal.terminalId, null);
+      } else if (tool && (tool.capabilities ?? []).includes('cancel') && onCancelWorkItem) {
+        stopAction = () => onCancelWorkItem('tool', tool.callId, tool.subagent);
+      } else if (subagent && (subagent.capabilities ?? []).includes('cancel') && onCancelWorkItem) {
+        stopAction = () => onCancelWorkItem('session', subagent.sessionId, null);
+      }
 
-    return [{
-      item,
-      kind: inferredKind,
-      title,
-      rawState,
-      terminal,
-      timelineItemId,
-      stopAction,
-    }];
-  });
+      return [{
+        item,
+        kind: inferredKind,
+        title,
+        rawState,
+        terminal,
+        timelineItemId,
+        stopAction,
+      }];
+    });
+  }, [rawItems, dismissedIds, snapshot.terminals, snapshot.timeline, onKillTerminal, onCancelWorkItem]);
 
   if (!resolvedItems.length) return null;
   const first = resolvedItems[0];
@@ -368,6 +371,39 @@ export type AcpConversationHandle = AcpComposerHandle & {
  * why. The pane frame is the shared session card, so the rail, the title bar, the
  * split and the keyboard menu treat it like any other session.
  */
+export type AcpConversationBridge = {
+  send: (sessionId: string, text: string, attachments: AcpAttachment[]) => Promise<void>;
+  stop: (sessionId: string) => Promise<void>;
+  answer: (sessionId: string, requestId: string, optionId: string | null) => Promise<void>;
+  answerAccess: (sessionId: string, accessId: string, decision: AccessAnswer) => Promise<void>;
+  revokeGrants: (sessionId: string, kinds: AcpAccessKind[]) => Promise<void>;
+  killTerminal: (sessionId: string, terminalId: string) => Promise<void>;
+  cancelWorkItem: (sessionId: string, kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
+  openPath: (sessionId: string, target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  openTwiglane: (sessionId: string) => Promise<void>;
+  setMode: (sessionId: string, modeId: string) => Promise<void>;
+  setConfig: (sessionId: string, configId: string, value: string | boolean) => Promise<void>;
+  authenticate: (sessionId: string, methodId: string) => Promise<void>;
+  loginTerminal: (sessionId: string) => Promise<void>;
+  openTerminal: (sessionId: string) => Promise<void>;
+  previewTerminalLogin: (sessionId: string) => Promise<LaunchPreview>;
+  logout: (sessionId: string, methodId: string | null) => Promise<void>;
+  cancelHistory: (sessionId: string) => Promise<void>;
+  respondElicitation: (sessionId: string, requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
+  respondUrlElicitation: (sessionId: string, requestId: string, action: ElicitationAction) => Promise<void>;
+  openUrlElicitation: (sessionId: string, elicitationId: string) => Promise<void>;
+  listFiles: (sessionId: string, query: string) => Promise<AcpFileList>;
+  readImage: (sessionId: string, path: string) => Promise<AcpImageFile>;
+  nativeSessions: (sessionId: string, cursor: string | null) => Promise<AcpNativeSessionPage>;
+  deleteNativeSession: (sessionId: string, nativeId: string) => Promise<void>;
+  resumeNative: (sessionId: string, nativeId: string) => Promise<void>;
+  reattachRemote: (sessionId: string) => Promise<void>;
+  newConversation: (sessionId: string) => Promise<void>;
+  reconnect: (sessionId: string) => Promise<void>;
+  resumeHistory: (sessionId: string) => Promise<void>;
+  searchRevision: (sessionId: string) => void;
+};
+
 type AcpConversationProps = {
   toolName: string;
   active: boolean;
@@ -381,59 +417,15 @@ type AcpConversationProps = {
   dropActive?: boolean;
   /** Whether the workbench Find overlay is open over this pane. */
   findOpen?: boolean;
-  /** Submits one prompt with its attachments. The first prompt of a launch was already sent natively. */
-  onSend: (text: string, attachments: AcpAttachment[]) => Promise<void>;
-  onStop: () => Promise<void>;
-  /** Answers exactly this request; the card disappears when the host confirms it. */
-  onAnswer: (requestId: string, optionId: string | null) => Promise<void>;
-  /** Answers one out-of-directory approval card. */
-  onAnswerAccess: (accessId: string, decision: AccessAnswer) => Promise<void>;
-  /** Revokes session grants; the next access of each kind asks again. */
-  onRevokeGrants: (kinds: AcpAccessKind[]) => Promise<void>;
-  /** Ends one terminal's process tree. */
-  onKillTerminal: (terminalId: string) => Promise<void>;
-  /** Stops one work item the object itself published `cancel` for (v2). */
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  /** Opens a path from the conversation; absent where nothing can be opened. */
-  onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
-  /** Launches Twiglane review for the conversation's worktree (local or remote SSH). */
-  onOpenTwiglane?: () => Promise<void>;
-  onSetMode: (modeId: string) => Promise<void>;
-  onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
-  onAuthenticate: (methodId: string) => Promise<void>;
-  /** Opens a terminal session in the same directory to log in there. */
-  onLoginTerminal?: () => Promise<void>;
-  /** Opens a terminal session in the same directory from the ended recovery banner. */
-  onOpenTerminal?: () => Promise<void>;
-  onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
-  /** Answers one url request (accept opens the page); absent where nothing can open it. */
-  onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
-  /** Tries an accepted url request again after the browser refused it. */
-  onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
-  /** Signs out with the agent's declared method; absent where it published none. */
-  onLogout?: (methodId: string | null) => Promise<void>;
-  /** Withdraws the request a closed history dialog no longer needs; absent where
-   *  the surface cannot ask the agent. */
-  onCancelHistory?: () => Promise<void>;
-  /** What the terminal login will run, for its confirmation. */
-  onPreviewTerminalLogin?: () => Promise<LaunchPreview>;
-  onListFiles: (query: string) => Promise<AcpFileList>;
-  /** Reads a dropped image file for the composer's preview. */
-  onReadImage: (path: string) => Promise<AcpImageFile>;
-  onNativeSessions: (cursor: string | null) => Promise<AcpNativeSessionPage>;
-  onDeleteNativeSession: (nativeId: string) => Promise<void>;
-  /** Opens the chosen native session in a new pane. */
-  onResumeNative: (nativeId: string) => Promise<void>;
-  onReattachRemote?: () => Promise<void>;
   reattaching?: boolean;
-  /** Starts a new conversation in the same directory (the pane menu / ended banner action). */
-  onNewConversation?: () => Promise<void>;
-  /** Opens a new connection generation for an endpoint conversation (HTTP/WS). */
-  onReconnect?: () => Promise<void>;
-  /** Continues the conversation on the new connection (agent replays history). */
-  onResumeHistory?: () => Promise<void>;
-  /** Notifies the workbench when the conversation snapshot updates so find counts stay live. */
-  onSearchRevision?: (sessionId: string) => void;
+  /** Feature gates for optional bridge actions on this session. */
+  canOpenPath?: boolean;
+  canOpenTwiglane?: boolean;
+  canReattachRemote?: boolean;
+  /** Ref-backed action bridge so workbench re-renders never recreate per-pane closures. */
+  bridge: MutableRefObject<AcpConversationBridge>;
+  /** Shared handle registry populated on mount/unmount. */
+  handles?: MutableRefObject<Map<string, AcpConversationHandle>>;
 };
 
 /**
@@ -476,12 +468,19 @@ function AcpResumeHint({ resume, resumeKey, mark, busy }: { resume: string; resu
   </p>;
 }
 
+function samePromptContext(a: PromptContext | null | undefined, b: PromptContext | null | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.targetId === b.targetId && a.workspaceId === b.workspaceId && a.repositoryId === b.repositoryId;
+}
+
 /**
  * The mounted conversation of one session. It subscribes to that session alone in the
- * workbench's store, so a chunk streaming into another conversation never renders it.
- * A retired session renders nothing until the workbench unmounts it.
+ * workbench's store, so a chunk streaming into another conversation never renders it,
+ * and memoizes on scalar pane props so switching sessions or updating other panes never
+ * re-renders background conversations.
  */
-export const AcpConversation = forwardRef<AcpConversationHandle, AcpConversationProps & {
+export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConversationProps & {
   store: AcpStore;
   sessionId: string;
 }>(function AcpConversation({ store, sessionId, ...props }, ref) {
@@ -501,12 +500,32 @@ export const AcpConversation = forwardRef<AcpConversationHandle, AcpConversation
   const read = useCallback(() => store.get(sessionId), [store, sessionId]);
   const conversation = useSyncExternalStore(subscribe, read);
   if (!conversation) return null;
-  return <AcpConversationView ref={ref} conversation={conversation} {...props} />;
-});
+  return <AcpConversationView ref={ref} conversation={conversation} sessionId={sessionId} {...props} />;
+}), (prev, next) => (
+  prev.store === next.store
+  && prev.sessionId === next.sessionId
+  && prev.toolName === next.toolName
+  && prev.active === next.active
+  && prev.focused === next.focused
+  && prev.pane === next.pane
+  && prev.header === next.header
+  && samePromptContext(prev.promptContext, next.promptContext)
+  && prev.workspaces === next.workspaces
+  && prev.dropActive === next.dropActive
+  && prev.findOpen === next.findOpen
+  && prev.reattaching === next.reattaching
+  && prev.canOpenPath === next.canOpenPath
+  && prev.canOpenTwiglane === next.canOpenTwiglane
+  && prev.canReattachRemote === next.canReattachRemote
+  && prev.bridge === next.bridge
+  && prev.handles === next.handles
+));
 
 const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationProps & {
+  sessionId: string;
   conversation: Conversation;
 }>(function AcpConversationView({
+  sessionId,
   conversation,
   toolName,
   active,
@@ -517,45 +536,48 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   workspaces = [],
   dropActive = false,
   findOpen = false,
-  onSend,
-  onStop,
-  onAnswer,
-  onAnswerAccess,
-  onRevokeGrants,
-  onKillTerminal,
-  onCancelWorkItem,
-  onOpenPath,
-  onOpenTwiglane,
-  onSetMode,
-  onSetConfig,
-  onAuthenticate,
-  onLoginTerminal,
-  onOpenTerminal,
-  onRespondElicitation,
-  onRespondUrlElicitation,
-  onOpenUrlElicitation,
-  onLogout,
-  onCancelHistory,
-  onPreviewTerminalLogin,
-  onListFiles,
-  onReadImage,
-  onNativeSessions,
-  onDeleteNativeSession,
-  onResumeNative,
-  onReattachRemote,
   reattaching,
-  onNewConversation,
-  onReconnect,
-  onResumeHistory,
-  onSearchRevision,
+  canOpenPath = false,
+  canOpenTwiglane = false,
+  canReattachRemote = false,
+  bridge,
+  handles,
 }, ref) {
   const { t } = useTranslation();
   const snapshot = conversation.snapshot;
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
-  const onSearchRevisionRef = useRef(onSearchRevision);
-  onSearchRevisionRef.current = onSearchRevision;
   const lastSnapshotRef = useRef({ id: snapshot.id, seq: snapshot.seq });
+
+  const onSend = useCallback((text: string, attachments: AcpAttachment[]) => bridge.current.send(sessionId, text, attachments), [bridge, sessionId]);
+  const onStop = useCallback(() => bridge.current.stop(sessionId), [bridge, sessionId]);
+  const onAnswer = useCallback((requestId: string, optionId: string | null) => bridge.current.answer(sessionId, requestId, optionId), [bridge, sessionId]);
+  const onAnswerAccess = useCallback((accessId: string, decision: AccessAnswer) => bridge.current.answerAccess(sessionId, accessId, decision), [bridge, sessionId]);
+  const onRevokeGrants = useCallback((kinds: AcpAccessKind[]) => bridge.current.revokeGrants(sessionId, kinds), [bridge, sessionId]);
+  const onKillTerminal = useCallback((terminalId: string) => bridge.current.killTerminal(sessionId, terminalId), [bridge, sessionId]);
+  const onCancelWorkItem = useCallback((kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => bridge.current.cancelWorkItem(sessionId, kind, target, subagent), [bridge, sessionId]);
+  const onOpenPath = useMemo(() => (canOpenPath ? (target: string, options?: { allowOutside?: boolean }) => bridge.current.openPath(sessionId, target, options) : undefined), [canOpenPath, bridge, sessionId]);
+  const onOpenTwiglane = useMemo(() => (canOpenTwiglane ? () => bridge.current.openTwiglane(sessionId) : undefined), [canOpenTwiglane, bridge, sessionId]);
+  const onSetMode = useCallback((modeId: string) => bridge.current.setMode(sessionId, modeId), [bridge, sessionId]);
+  const onSetConfig = useCallback((configId: string, value: string | boolean) => bridge.current.setConfig(sessionId, configId, value), [bridge, sessionId]);
+  const onAuthenticate = useCallback((methodId: string) => bridge.current.authenticate(sessionId, methodId), [bridge, sessionId]);
+  const onLoginTerminal = useCallback(() => bridge.current.loginTerminal(sessionId), [bridge, sessionId]);
+  const onOpenTerminal = useCallback(() => bridge.current.openTerminal(sessionId), [bridge, sessionId]);
+  const onPreviewTerminalLogin = useCallback(() => bridge.current.previewTerminalLogin(sessionId), [bridge, sessionId]);
+  const onLogout = useCallback((methodId: string | null) => bridge.current.logout(sessionId, methodId), [bridge, sessionId]);
+  const onCancelHistory = useCallback(() => bridge.current.cancelHistory(sessionId), [bridge, sessionId]);
+  const onRespondElicitation = useCallback((requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => bridge.current.respondElicitation(sessionId, requestId, action, content), [bridge, sessionId]);
+  const onRespondUrlElicitation = useCallback((requestId: string, action: ElicitationAction) => bridge.current.respondUrlElicitation(sessionId, requestId, action), [bridge, sessionId]);
+  const onOpenUrlElicitation = useCallback((elicitationId: string) => bridge.current.openUrlElicitation(sessionId, elicitationId), [bridge, sessionId]);
+  const onListFiles = useCallback((query: string) => bridge.current.listFiles(sessionId, query), [bridge, sessionId]);
+  const onReadImage = useCallback((path: string) => bridge.current.readImage(sessionId, path), [bridge, sessionId]);
+  const onNativeSessions = useCallback((cursor: string | null) => bridge.current.nativeSessions(sessionId, cursor), [bridge, sessionId]);
+  const onDeleteNativeSession = useCallback((nativeId: string) => bridge.current.deleteNativeSession(sessionId, nativeId), [bridge, sessionId]);
+  const onResumeNative = useCallback((nativeId: string) => bridge.current.resumeNative(sessionId, nativeId), [bridge, sessionId]);
+  const onReattachRemote = useMemo(() => (canReattachRemote ? () => bridge.current.reattachRemote(sessionId) : undefined), [canReattachRemote, bridge, sessionId]);
+  const onNewConversation = useCallback(() => bridge.current.newConversation(sessionId), [bridge, sessionId]);
+  const onReconnect = useCallback(() => bridge.current.reconnect(sessionId), [bridge, sessionId]);
+  const onResumeHistory = useCallback(() => bridge.current.resumeHistory(sessionId), [bridge, sessionId]);
 
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
@@ -606,7 +628,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const offscreenApprovals = waitingApprovals.filter((id) => !visiblePending.has(id));
   const canSend = live && !login && snapshot.state !== 'starting';
   const showDropOverlay = live && !login && (dragOver || dropActive);
-  const allChangedFiles = useMemo(() => extractChangedFiles(snapshot.timeline), [snapshot.timeline]);
+  const [extractAllChangedFiles] = useState(createChangedFilesExtractor);
+  const allChangedFiles = useMemo(() => extractAllChangedFiles(snapshot.timeline), [extractAllChangedFiles, snapshot.timeline]);
   const allChangedSummary = useMemo(() => summarizeChangedFiles(allChangedFiles), [allChangedFiles]);
   const hasLiveAsk = useMemo(() => {
     if (!live || login || !snapshot.pending.length) return false;
@@ -648,8 +671,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     const previous = lastSnapshotRef.current;
     lastSnapshotRef.current = { id: snapshot.id, seq: snapshot.seq };
     if (previous.id !== snapshot.id || previous.seq === snapshot.seq) return;
-    onSearchRevisionRef.current?.(snapshot.id);
-  }, [snapshot.seq, snapshot.id]);
+    bridge.current.searchRevision(snapshot.id);
+  }, [snapshot.seq, snapshot.id, bridge]);
 
   // 滚动速度 (R3, R16): standard speed leaves the browser compositor's native chained
   // scrolling completely untouched (no non-passive wheel listener). Non-standard speeds
@@ -675,7 +698,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     return () => root.removeEventListener('wheel', onWheel);
   }, [scrollSpeed]);
 
-  useImperativeHandle(ref, () => ({
+  const handleRef = useRef<AcpConversationHandle | null>(null);
+  const handle = useMemo<AcpConversationHandle>(() => ({
     addFiles: (files) => composerRef.current?.addFiles(files),
     addPaths: (paths) => composerRef.current?.addPaths(paths),
     submitText: (text) => composerRef.current ? composerRef.current.submitText(text) : onSend(text, []),
@@ -685,8 +709,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     triggerPrefix: (prefix) => composerRef.current?.triggerPrefix(prefix),
     openPromptPicker: () => composerRef.current?.openPromptPicker(),
     focus: () => {
-      if (live && !login) composerRef.current?.focus();
-      else if (login) bodyRef.current?.querySelector<HTMLButtonElement>('[data-acp-auth] button:not(:disabled)')?.focus();
+      const current = snapshotRef.current;
+      const isLive = acpIsLive(current);
+      const needsLogin = acpNeedsLogin(current);
+      if (isLive && !needsLogin) composerRef.current?.focus();
+      else if (needsLogin) bodyRef.current?.querySelector<HTMLButtonElement>('[data-acp-auth] button:not(:disabled)')?.focus();
       else bodyRef.current?.querySelector<HTMLElement>('[role="log"]')?.focus();
     },
     openHistory: () => setHistoryOpen(true),
@@ -718,29 +745,41 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         return { ...current, active: match };
       });
     },
-    locatePendingOrAsk: () => {
-      if (hasLiveAsk) {
-        const dock = bodyRef.current?.querySelector<HTMLElement>('[data-acp-ask-dock]');
-        if (dock) {
-          if (dock.dataset.acpAskDock === 'minimized') {
-            dock.querySelector<HTMLButtonElement>('[data-acp-ask-toggle]')?.click();
-          }
-          requestAnimationFrame(() => {
-            const first = bodyRef.current?.querySelector<HTMLElement>(
-              '[data-acp-ask-dock="expanded"] button:not(:disabled), [data-acp-ask-dock="expanded"] input:not(:disabled), [data-acp-ask-dock="expanded"] textarea:not(:disabled), [data-acp-ask-dock="expanded"] [role="radio"]',
-            );
-            first?.focus();
-          });
-          return true;
+    locatePendingOrAsk: () => locatePendingOrAskRef.current(),
+  }), [onSend]);
+  handleRef.current = handle;
+  useImperativeHandle(ref, () => handle, [handle]);
+  useEffect(() => {
+    const map = handles?.current;
+    if (!map) return undefined;
+    map.set(sessionId, handle);
+    return () => {
+      if (map.get(sessionId) === handle) map.delete(sessionId);
+    };
+  }, [handles, sessionId, handle]);
+  const locatePendingOrAskRef = useRef<() => boolean>(() => false);
+  locatePendingOrAskRef.current = () => {
+    if (hasLiveAsk) {
+      const dock = bodyRef.current?.querySelector<HTMLElement>('[data-acp-ask-dock]');
+      if (dock) {
+        if (dock.dataset.acpAskDock === 'minimized') {
+          dock.querySelector<HTMLButtonElement>('[data-acp-ask-toggle]')?.click();
         }
-      }
-      if (waitingApprovals.length > 0) {
-        locatePending();
+        requestAnimationFrame(() => {
+          const first = bodyRef.current?.querySelector<HTMLElement>(
+            '[data-acp-ask-dock="expanded"] button:not(:disabled), [data-acp-ask-dock="expanded"] input:not(:disabled), [data-acp-ask-dock="expanded"] textarea:not(:disabled), [data-acp-ask-dock="expanded"] [role="radio"]',
+          );
+          first?.focus();
+        });
         return true;
       }
-      return false;
-    },
-  }));
+    }
+    if (waitingApprovals.length > 0) {
+      locatePending();
+      return true;
+    }
+    return false;
+  };
 
   async function run(key: string, action: () => Promise<void>) {
     if (pending) return;

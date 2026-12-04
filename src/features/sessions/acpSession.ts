@@ -96,6 +96,19 @@ function append(timeline: AcpTimelineItem[], item: AcpTimelineItem, draft: Draft
   return next;
 }
 
+/** Rename one timeline item's id in place (e.g. a v2 prompt confirmed with the
+ *  agent's messageId) without resending the whole conversation. */
+function rekeyItem(timeline: AcpTimelineItem[], from: string, to: string, draft: Draft | null): AcpTimelineItem[] {
+  if (!from || !to || from === to) return timeline;
+  const position = locate(timeline, from);
+  if (position < 0) return timeline;
+  const current = timeline[position];
+  const next = writable(timeline, draft);
+  next[position] = { ...current, id: to };
+  buildIndex(next);
+  return next;
+}
+
 /** Insert an item at the end, or replace the item with the same id where it stands:
  *  an item's place in the timeline is fixed when it first appears. */
 function upsertItem(timeline: AcpTimelineItem[], item: AcpTimelineItem, draft: Draft | null): AcpTimelineItem[] {
@@ -275,6 +288,11 @@ function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | nu
     case 'queue': {
       if (!event.queue || !Array.isArray(event.queue.items)) return snapshot;
       return { ...base, queue: event.queue };
+    }
+    case 'rekey': {
+      if (typeof event.from !== 'string' || typeof event.to !== 'string') return snapshot;
+      const timeline = rekeyItem(snapshot.timeline, event.from, event.to, draft);
+      return timeline === snapshot.timeline ? base : { ...base, timeline };
     }
     default:
       return snapshot;

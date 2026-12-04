@@ -187,7 +187,7 @@ export function createAcpStore(options: {
       const batch = events.splice(0, whole ? events.length : FOLD_SLICE_EVENTS);
       if (!batch.length) break;
       try {
-        replacedTimeline ||= batch.some((event) => event.kind === 'snapshot');
+        replacedTimeline ||= batch.some((event) => event.kind === 'snapshot' || event.kind === 'rekey');
         updated = applyAcpEvents(updated ?? undefined, batch) ?? updated;
       } catch (error) {
         failures += 1;

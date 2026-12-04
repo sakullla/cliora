@@ -182,7 +182,7 @@ tmux() {{
                 *) return 92 ;;
             esac ;;
         attach-session)
-            [ "$#" = 3 ] && [ "$2" = -t ] && [ "$3" = =cliora-fixture ] || return 93
+            [ "$#" = 4 ] && [ "$2" = -d ] && [ "$3" = -t ] && [ "$4" = =cliora-fixture ] || return 93
             printf 'ATTACH:=cliora-fixture\n' ;;
         show-options)
             [ "$#" = 3 ] && [ "$2" = -sv ] && [ "$3" = escape-time ] || return 98
@@ -198,7 +198,7 @@ tmux() {{
 screen() {{
     case "$1" in
         -ls) if [ "$scenario" = screen ]; then printf '123.cliora-fixture (Detached)\n'; else echo 'No Sockets found'; return 1; fi ;;
-        -U) [ "$scenario" = screen ] && [ "$2" = -r ] && [ "$3" = cliora-fixture ] || return 95; printf 'SCREEN_ATTACH\n' ;;
+        -U) [ "$scenario" = screen ] && [ "$2" = -d ] && [ "$3" = -r ] && [ "$4" = cliora-fixture ] || return 95; printf 'SCREEN_ATTACH\n' ;;
         *) return 96 ;;
     esac
 }}
@@ -463,7 +463,7 @@ trap cleanup EXIT
 mux() {{ command "$tmux_bin" -f /dev/null -S "$socket" "$@"; }}
 tmux() {{
     if [ "$1" = -u ] && [ "$2" = attach-session ]; then
-        if [ "$4" = '=cliora-fast' ]; then
+        if [ "$5" = '=cliora-fast' ]; then
             # Verify the failure stays visible, then acknowledge it as a user.
             # Bound the wait so a broken startup gate fails instead of hanging.
             (count=0; while [ "$count" -lt 100 ]; do
