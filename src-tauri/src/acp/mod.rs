@@ -581,10 +581,37 @@ fn is_benign_diagnostic_noise(line: &str) -> bool {
     if line.starts_with("[idle-compaction] skip:") {
         return true;
     }
+    // Tagged timing telemetry of a call that succeeded, such as
+    // `[session/models] phase=set-model durationMs=5 outcome=success`.
+    if line.starts_with('[') && line.split_whitespace().any(|field| field == "outcome=success") {
+        return true;
+    }
     if line.starts_with("Unexpected case:") && line.contains("\"subtype\":\"vcs_state_changed\"") {
         return true;
     }
     false
+}
+
+/// One inbound media block: kind (`image` / `audio`), MIME type and base64 data.
+type InboundMedia = (&'static str, String, Option<String>);
+
+/// The text of one chunk and the inbound media it carries. Media is kept as a
+/// bounded record, never in the message text: the text only says what
+/// arrived, and the record holds what it was.
+fn chunk_parts(update: &Value) -> (String, Vec<InboundMedia>) {
+    let mut inbound: Vec<InboundMedia> = Vec::new();
+    if let Some(block) = update.get("content") {
+        if let Some(kind @ ("image" | "audio")) = block.get("type").and_then(Value::as_str) {
+            let mime = block.get("mimeType").and_then(Value::as_str).unwrap_or(kind);
+            inbound.push((
+                if kind == "image" { "image" } else { "audio" },
+                mime.to_owned(),
+                block.get("data").and_then(Value::as_str).map(ToOwned::to_owned),
+            ));
+        }
+    }
+    let text = update.get("content").and_then(timeline::block_text).unwrap_or_default();
+    (text, inbound)
 }
 
 /// Collapses consecutive identical diagnostic lines into `<line> (×N)` so
@@ -1266,6 +1293,18 @@ impl Session {
         self.publish();
     }
 
+    /// A diagnostic that reads the same every time it recurs (an update kind
+    /// this host does not read) is kept once while it is still listed, so a
+    /// stream of them, even interleaved, never buries the actionable lines.
+    fn diagnostic_once(&self, line: &str) {
+        let line = redact(line.trim_end_matches('\r'));
+        let repeated = format!("{line} (×");
+        if guard(&self.diagnostics).iter().any(|existing| *existing == line || existing.starts_with(&repeated)) {
+            return;
+        }
+        self.diagnostic(&line);
+    }
+
     fn diagnostic(&self, line: &str) {
         let line = redact(line.trim_end_matches('\r'));
         let trimmed = line.trim();
@@ -1923,6 +1962,7 @@ impl Session {
             "agent_message_chunk" => self.append_chunk("agent", &update, child),
             "agent_thought_chunk" => self.append_chunk("thought", &update, child),
             "user_message_chunk" => self.append_chunk("user", &update, child),
+            "user_message" => self.user_message(&update, child),
             "session_message_chunk" => self.append_chunk("session", &update, child),
             "session_message" => self.session_message(&update, child),
             // Whole-message forms: the content replaces what the message held.
@@ -2045,8 +2085,12 @@ impl Session {
                     self.emit_update(AcpUpdate::Config { config });
                 }
             }
-            "vcs_state_changed" | "heartbeat" | "ping" => {}
-            other => self.diagnostic(&format!("未处理的会话更新：{other}")),
+            // Cursors announce fork/rewind points and prompt suggestions offer
+            // optional next inputs; this host offers neither, and neither needs
+            // an answer. `_`-prefixed kinds are reserved implementation extensions.
+            "vcs_state_changed" | "heartbeat" | "ping" | "cursor_update" | "prompt_suggestions_update" => {}
+            other if other.starts_with('_') => {}
+            other => self.diagnostic_once(&format!("未处理的会话更新：{other}")),
         }
     }
 
@@ -2163,25 +2207,80 @@ impl Session {
         true
     }
 
-    fn append_chunk(&self, role: &'static str, update: &Value, subagent: Option<&str>) {
-        // Inbound media is kept as a bounded record, never in the message text:
-        // the text only says what arrived, and the record holds what it was.
-        let mut inbound: Vec<(&'static str, String, Option<String>)> = Vec::new();
-        if let Some(block) = update.get("content") {
-            if let Some(kind @ ("image" | "audio")) = block.get("type").and_then(Value::as_str) {
-                let mime = block.get("mimeType").and_then(Value::as_str).unwrap_or(kind);
-                inbound.push((
-                    if kind == "image" { "image" } else { "audio" },
-                    mime.to_owned(),
-                    block.get("data").and_then(Value::as_str).map(ToOwned::to_owned),
-                ));
+    /// v2 `user_message`: a whole user message under the agent's id. Omitted
+    /// `content` patches metadata only; an array, a single block or `null`
+    /// replaces the content. A live root message is first matched block by
+    /// block against the local prompt echo, like echoed chunks (Claude sends
+    /// the whole prompt before it answers `session/prompt`), so the prompt
+    /// stays one bubble. Otherwise a message the timeline already holds has its
+    /// text replaced (an empty replacement is the clear a replay sends before
+    /// it re-sends chunks), and a new message enters block by block so its
+    /// media keeps a bounded record.
+    fn user_message(&self, update: &Value, subagent: Option<&str>) {
+        let Some(message_id) = update.get("messageId").and_then(Value::as_str).filter(|id| !id.is_empty()) else {
+            self.diagnostic("用户消息缺少消息编号，已忽略");
+            return;
+        };
+        let Some(content) = update.get("content") else { return };
+        let blocks: Vec<&Value> = match content {
+            Value::Array(blocks) => blocks.iter().collect(),
+            Value::Object(_) => vec![content],
+            _ => Vec::new(),
+        };
+        let chunk = |block: &Value| json!({ "messageId": message_id, "content": block });
+        if subagent.is_none() && !self.replaying.load(Ordering::SeqCst) {
+            // The first block with content decides whether this is the echo;
+            // once it is, the remaining blocks are consumed the same way.
+            let mut echoed: Option<bool> = None;
+            for block in &blocks {
+                let piece = chunk(block);
+                let (text, inbound) = chunk_parts(&piece);
+                if text.is_empty() && inbound.is_empty() {
+                    continue;
+                }
+                let merged = self.try_merge_user_echo(&piece, &text, &inbound);
+                if echoed.is_none() {
+                    echoed = Some(merged);
+                    if !merged {
+                        break;
+                    }
+                }
+            }
+            if echoed == Some(true) {
+                return;
             }
         }
-        let mut text = update.get("content").and_then(timeline::block_text).unwrap_or_default();
+        let held = guard(&self.timeline).has_message("user", message_id, subagent);
+        if held {
+            let text = match content {
+                Value::Null => None,
+                _ => Some(blocks.iter().filter_map(|block| timeline::block_text(block)).collect::<Vec<_>>().join("\n")),
+            };
+            let turn_id = self.current_turn_id();
+            let item = guard(&self.timeline).set_message("user", message_id, subagent, &turn_id, text.as_deref(), None, None);
+            self.emit_update(AcpUpdate::Item { item });
+            self.trim_timeline();
+            return;
+        }
+        for block in blocks {
+            self.append_chunk_from("user", &chunk(block), subagent, false);
+        }
+    }
+
+    fn append_chunk(&self, role: &'static str, update: &Value, subagent: Option<&str>) {
+        self.append_chunk_from(role, update, subagent, true);
+    }
+
+    /// One chunk into the timeline. `echo` lets a live root user chunk be
+    /// absorbed by the local prompt echo; a whole `user_message` that already
+    /// failed that match passes `false` so its blocks are never consumed later.
+    fn append_chunk_from(&self, role: &'static str, update: &Value, subagent: Option<&str>, echo: bool) {
+        let (mut text, inbound) = chunk_parts(update);
         if text.is_empty() && inbound.is_empty() {
             return;
         }
-        if role == "user"
+        if echo
+            && role == "user"
             && subagent.is_none()
             && !self.replaying.load(Ordering::SeqCst)
             && self.try_merge_user_echo(update, &text, &inbound)
@@ -6381,6 +6480,115 @@ mod refinement_tests {
     }
 
     #[test]
+    fn v2_whole_user_message_echo_stays_one_bubble_and_cursor_updates_are_silent() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            let prompt = agent.next_line();
+            // Claude Agent ACP: the whole prompt as `user_message`, a fork cursor
+            // before it and a metadata-only reset, all before the prompt answer.
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message",
+                "messageId": "u-1",
+                "content": [{ "type": "text", "text": "查一下车辆" }],
+            }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "cursor_update",
+                "cursorId": "before:u-1",
+                "capabilities": { "fork": {} },
+                "anchor": { "type": "user_message", "messageId": "u-1", "position": "before" },
+            }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "user_message", "messageId": "u-1", "_meta": null }));
+            reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "agent_message",
+                "messageId": "am-1",
+                "content": [{ "type": "text", "text": "已查到" }],
+            }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "prompt_suggestions_update", "suggestions": [] }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "_vendor_extension", "value": 1 }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "查一下车辆", &[], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        wait_for(
+            || messages(&snapshot_of(&snapshot.id)).iter().any(|m| m.id == "am-1").then_some(()),
+            "等待回复到达",
+        );
+        let current = snapshot_of(&snapshot.id);
+        let users: Vec<_> = messages(&current).into_iter().filter(|m| m.role == "user").collect();
+        assert_eq!(users.len(), 1, "整条用户消息回显不应再生成一个气泡：{users:?}");
+        assert_eq!(users[0].id, "u-1");
+        assert_eq!(users[0].text, "查一下车辆");
+        assert!(
+            !current.diagnostics.iter().any(|line| line.contains("未处理的会话更新")),
+            "user_message、cursor_update、prompt_suggestions_update 和扩展更新不应告警：{:?}",
+            current.diagnostics
+        );
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_out_of_turn_user_message_is_created_replaced_and_unknown_kinds_reported_once() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let (idle_tx, idle_rx) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            let prompt = agent.next_line();
+            reply(&agent, &prompt, json!({ "messageId": "u-0" }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            let _ = idle_rx.recv_timeout(Duration::from_secs(10));
+            // A replay primer for a message the client does not hold creates nothing.
+            update(&agent, "v2-1", json!({ "sessionUpdate": "user_message", "messageId": "ext-1", "content": [] }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message",
+                "messageId": "ext-1",
+                "content": [{ "type": "text", "text": "另一端的消息" }],
+            }));
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "user_message",
+                "messageId": "ext-1",
+                "content": [{ "type": "text", "text": "改写后的消息" }],
+            }));
+            for _ in 0..3 {
+                update(&agent, "v2-1", json!({ "sessionUpdate": "future_kind" }));
+                update(&agent, "v2-1", json!({ "sessionUpdate": "cursor_update", "cursorId": "before:x" }));
+            }
+            update(&agent, "v2-1", json!({
+                "sessionUpdate": "agent_message",
+                "messageId": "done",
+                "content": [{ "type": "text", "text": "结束" }],
+            }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt_with(&snapshot.id, "开始", &[], None).unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        let _ = idle_tx.send(());
+        wait_for(
+            || messages(&snapshot_of(&snapshot.id)).iter().any(|m| m.id == "done").then_some(()),
+            "等待轮次外消息处理完",
+        );
+        let current = snapshot_of(&snapshot.id);
+        let external: Vec<_> = messages(&current).into_iter().filter(|m| m.id == "ext-1").collect();
+        assert_eq!(external.len(), 1);
+        assert_eq!(external[0].role, "user");
+        assert_eq!(external[0].text, "改写后的消息", "整条用户消息替换内容而不是追加");
+        let unknown: Vec<_> = current.diagnostics.iter().filter(|line| line.contains("未处理的会话更新")).collect();
+        assert_eq!(unknown.len(), 1, "同一未知类型只记一条：{:?}", current.diagnostics);
+        assert!(unknown[0].contains("future_kind"));
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
     fn v2_ended_idless_or_failed_turn_does_not_swallow_later_out_of_turn_user_message() {
         let directory = temp_dir();
         let (t1_idle_tx, t1_idle_rx) = std::sync::mpsc::channel::<()>();
@@ -6596,6 +6804,10 @@ mod refinement_tests {
             "Unexpected case: {\"type\":\"system\",\"subtype\":\"vcs_state_changed\",\"kind\":\"push\"}"
         ));
         assert!(!is_benign_diagnostic_noise("fatal: connection refused"));
+        assert!(is_benign_diagnostic_noise(
+            "[session/models] <已隐藏> phase=set-model durationMs=5 model=opus outcome=success"
+        ));
+        assert!(!is_benign_diagnostic_noise("[session/models] phase=set-model outcome=error"));
         assert_eq!(
             collapse_repeated_diagnostic("warn: retry", "warn: retry").as_deref(),
             Some("warn: retry (×2)")

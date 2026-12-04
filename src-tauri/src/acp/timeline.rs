@@ -968,6 +968,13 @@ impl Timeline {
         self.position(id).map(|index| &self.items[index])
     }
 
+    /// Whether a message of `role` is already held under the protocol id
+    /// `message_id` (in `subagent`'s scope).
+    pub fn has_message(&self, role: &str, message_id: &str, subagent: Option<&str>) -> bool {
+        let id = self.message_target(&scoped(subagent, message_id), role);
+        matches!(self.get(&id), Some(AcpTimelineItem::Message(message)) if message.role == role)
+    }
+
     /// Insert a new item at the end, or replace the item with the same id where
     /// it already stands.
     pub fn upsert(&mut self, item: AcpTimelineItem) {
