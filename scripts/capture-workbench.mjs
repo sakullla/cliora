@@ -2098,23 +2098,25 @@ for (const width of widths) {
     if (!observation.draft.includes('@src/main')) throw new Error('The retry keeps the query: ' + JSON.stringify(observation));
     return observation;
   }, false, null, null, null, false, null, 'files');
-  // R20: a chosen file is a reference in the draft and an attachment on the prompt; taking the
-  // attachment back leaves a chip in the input that can be removed on its own.
+  // R20: a chosen file syncs with its draft `@` reference, while a typed unattached `@path`
+  // appears as a removable reference chip below the tray.
   await shot('workbench-acp-reference-' + theme + '-' + width, theme, width, async (page) => {
     const panel = acpPanel(page);
+    const input = acpInput(page);
     const menu = await acpFileMenu(page, '看看 @src/li');
     await menu.getByRole('option', { name: 'src/lib/native.ts', exact: true }).click();
     await panel.locator('[data-attachment="file"]').waitFor();
-    await panel.getByRole('button', { name: copy('移除附件 src/lib/native.ts', 'Remove attachment src/lib/native.ts'), exact: true }).click();
+    await input.fill('看看 @src/lib/native.ts 与 @README.md ');
     const chip = panel.locator('[data-acp-references] [data-reference]').first();
     await chip.waitFor();
     const observation = {
-      draft: await acpInput(page).inputValue(),
+      draft: await input.inputValue(),
+      attachments: await panel.locator('[data-attachment="file"]').count(),
       chips: await panel.locator('[data-acp-references] [data-reference]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-reference'))),
       remove: await chip.getByRole('button').getAttribute('aria-label'),
     };
-    if (observation.draft !== '看看 @src/lib/native.ts ') throw new Error('The reference is inserted with a trailing blank: ' + JSON.stringify(observation));
-    if (!observation.remove.includes('src/lib/native.ts')) throw new Error('The chip names the file it removes: ' + JSON.stringify(observation));
+    if (observation.attachments !== 1) throw new Error('The chosen file stays attached: ' + JSON.stringify(observation));
+    if (!observation.remove.includes('README.md')) throw new Error('The loose reference chip names the file it removes: ' + JSON.stringify(observation));
     return observation;
   }, false, null, null, null, false, null, 'files');
   // R20: a prompt typed while the turn runs waits in one ordered list, and every entry can be

@@ -585,16 +585,22 @@ test('@ lists files and folders as it is typed, marks the match, inserts a refer
   await expect(tray).toHaveCount(1);
   await expect(tray).toContainText('src/lib/native.ts');
 
-  // Taking the attachment back leaves the reference in the text; the reference itself
-  // can be removed too, and neither action touches the words around it.
+  // Bidirectional sync: removing the file attachment also cleans its `@path` from the
+  // draft in one click instead of leaving a duplicate chip in the references strip.
   await panel.getByRole('button', { name: '移除附件 src/lib/native.ts', exact: true }).click();
   await expect(tray).toHaveCount(0);
-  const references = panel.locator('[data-acp-references] [data-reference]');
-  await expect(references).toHaveCount(1);
-  await expect(references.first()).toContainText('src/lib/native.ts');
-  await panel.getByRole('button', { name: '移除引用 src/lib/native.ts', exact: true }).click();
+  await expect(panel.locator('[data-acp-references] [data-reference]')).toHaveCount(0);
   await expect(input).toHaveValue('看看');
-  await expect(references).toHaveCount(0);
+
+  // Re-attaching via the `@` toolbar button and erasing `@path` in text also detaches it.
+  await panel.locator('[data-acp-attach-mention]').click();
+  await expect(menu).toBeVisible();
+  await input.pressSequentially('nat');
+  await menu.getByRole('option', { name: /src\/lib\/native\.ts/ }).click();
+  await expect(tray).toHaveCount(1);
+  await expect(tray).toContainText('src/lib/native.ts');
+  await input.fill('看看');
+  await expect(tray).toHaveCount(0);
 
   // Escape closes the list and keeps every character typed; the keyboard inserts too.
   await input.fill('看看 @rea');

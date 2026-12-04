@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { modLabel } from '../../../lib/shortcut';
 import type { AcpSessionSnapshot } from '../../../types/acp';
 import { pendingApprovalItems } from './acpView';
 import styles from './acp.module.css';
@@ -22,9 +23,10 @@ export function AcpPendingBar({ count, offscreen, snapshot, onLocate }: {
   const { t } = useTranslation();
   const effectiveCount = count ?? (snapshot ? pendingApprovalItems(snapshot).length : 0);
   if (effectiveCount <= 0 || offscreen === 0) return null;
+  const shortcutTitle = t('sessions.acpPendingLocateShortcut', { key: `${modLabel}+.` });
   return <div className={styles.pendingBar} data-acp-pending="" data-pending-count={effectiveCount} data-pending-offscreen={offscreen ?? effectiveCount}>
     <Icon name="bell" size={13} />
     <span className={styles.pendingText}>{t('sessions.acpPendingCount', { count: effectiveCount })}</span>
-    <button type="button" className={styles.pendingLocate} onClick={onLocate}>{t('sessions.acpPendingLocate')}</button>
+    <button type="button" className={styles.pendingLocate} title={shortcutTitle} onClick={onLocate}>{t('sessions.acpPendingLocate')}</button>
   </div>;
 }

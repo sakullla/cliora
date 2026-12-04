@@ -61,12 +61,14 @@ function ImagePlaceholder({ failure, name }: { failure: MediaFailure; name: stri
  * the host hands over its bytes, and the stated reason when it cannot. The picture
  * opens at its own size; Escape closes it and focus returns to the thumbnail.
  */
-export function AcpMediaThumb({ mediaId, record, name, onOpen }: {
+export function AcpMediaThumb({ mediaId, record, name, onOpen, onReady }: {
   mediaId: string | null;
   record: AcpMediaRecord | null;
   name?: string | null;
   /** Optional parent-managed lightbox handler (enables multi-image gallery navigation). */
   onOpen?: (image: CachedImage) => void;
+  /** Reports the loaded object URL back to a parent gallery so ←/→ can step across sibling images. */
+  onReady?: (image: CachedImage | null) => void;
 }) {
   const { t } = useTranslation();
   const sessionId = useContext(AcpSessionContext);
@@ -74,6 +76,11 @@ export function AcpMediaThumb({ mediaId, record, name, onOpen }: {
   const known = mediaFailure(record);
   const view = useAcpMedia(sessionId, mediaId, !known);
   const label = name || t('sessions.acpImageUnnamed');
+  const readyUrl = !known && mediaId && view?.status === 'ready' ? view.url : null;
+  useEffect(() => {
+    if (!onReady) return;
+    onReady(readyUrl ? { url: readyUrl, name: label } : null);
+  }, [onReady, readyUrl, label]);
   if (known || !mediaId) return <ImagePlaceholder failure={known ?? { code: 'missing' }} name={name ?? null} />;
   if (!view || view.status === 'loading') {
     return <span className={styles.imagePlaceholder} data-acp-image-loading="" role="img" aria-label={t('sessions.acpImageReading', { name: label })}>
@@ -101,6 +108,41 @@ export function AcpMediaThumb({ mediaId, record, name, onOpen }: {
   </>;
 }
 
+/** Shared gallery lightbox state for a list of AcpMediaThumb slots. */
+function useMediaGallery() {
+  const [loaded, setLoaded] = useState<ReadonlyMap<number, CachedImage>>(() => new Map());
+  const [openIndex, setOpenIndex] = useState<number | null>(null);
+  const register = useCallback((index: number, image: CachedImage | null) => {
+    setLoaded((current) => {
+      const existing = current.get(index);
+      if (image == null) {
+        if (existing === undefined) return current;
+        const next = new Map(current);
+        next.delete(index);
+        return next;
+      }
+      if (existing && existing.url === image.url && existing.name === image.name) return current;
+      const next = new Map(current);
+      next.set(index, image);
+      return next;
+    });
+  }, []);
+  const ordered = Array.from(loaded.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([idx, entry]) => ({ idx, entry }));
+  const pos = openIndex != null ? ordered.findIndex(({ idx }) => idx === openIndex) : -1;
+  const current = pos >= 0 ? ordered[pos].entry : null;
+  return {
+    loaded,
+    openIndex,
+    setOpenIndex,
+    register,
+    ordered,
+    pos,
+    current,
+  };
+}
+
 /**
  * The images of the person's own message (R25). A picture this window sent shows
  * from its own copy at once, while it is being sent and afterwards; one that came
@@ -119,6 +161,7 @@ export function AcpUserImages({ messageId, count, media = [], names = [] }: {
 }) {
   const { t } = useTranslation();
   const images = useAcpImages(messageId);
+  const mediaGallery = useMediaGallery();
   const [open, setOpen] = useState<number | null>(null);
   // A local copy that will not render falls back to the host's record and its reason.
   const [broken, setBroken] = useState<ReadonlySet<string>>(() => new Set());
@@ -126,11 +169,15 @@ export function AcpUserImages({ messageId, count, media = [], names = [] }: {
   const total = Math.max(count, records.length);
   if (total <= 0) return null;
   const label = (image: CachedImage | undefined) => image?.name || t('sessions.acpImageUnnamed');
-  const shown = open != null ? images[open] : undefined;
-  const gallery = images
-    .map((entry, idx) => ({ entry, idx }))
-    .filter(({ entry }) => !broken.has(entry.url));
+  const gallery: Array<{ entry: CachedImage; idx: number }> = [];
+  for (let idx = 0; idx < total; idx += 1) {
+    const cached = images[idx];
+    const local = cached && !broken.has(cached.url) ? cached : undefined;
+    const entry = local ?? mediaGallery.loaded.get(idx);
+    if (entry) gallery.push({ entry, idx });
+  }
   const galleryPos = open != null ? gallery.findIndex(({ idx }) => idx === open) : -1;
+  const shown = galleryPos >= 0 ? gallery[galleryPos].entry : undefined;
   return <>
     <ul className={styles.imageGrid} aria-label={t('sessions.acpImages')} data-acp-images="">
       {Array.from({ length: total }, (_, index) => {
@@ -145,7 +192,13 @@ export function AcpUserImages({ messageId, count, media = [], names = [] }: {
                   <Icon name="maximize" size={11} />
                 </span>
               </button>
-            : <AcpMediaThumb mediaId={record?.id ?? null} record={record ?? null} name={names[index] ?? cached?.name ?? null} />}
+            : <AcpMediaThumb
+                mediaId={record?.id ?? null}
+                record={record ?? null}
+                name={names[index] ?? cached?.name ?? null}
+                onReady={(ready) => mediaGallery.register(index, ready)}
+                onOpen={(ready) => { mediaGallery.register(index, ready); setOpen(index); }}
+              />}
         </li>;
       })}
     </ul>
@@ -173,14 +226,30 @@ export function AcpInboundImages({ messageId, media = [] }: {
   media?: readonly AcpMediaRecord[];
 }) {
   const { t } = useTranslation();
+  const gallery = useMediaGallery();
   const records = inboundMediaOf(media, messageId).filter((record) => record.kind === 'image');
   if (!records.length) return null;
+  const shown = gallery.current;
   return <div className={styles.replyMedia} data-acp-inbound-media="">
     <ul className={styles.imageGrid} aria-label={t('sessions.acpInboundImages')} data-acp-inbound-images="">
-      {records.map((record) => <li key={record.id} className={styles.imageCell}>
-        <AcpMediaThumb mediaId={record.id} record={record} />
+      {records.map((record, index) => <li key={record.id} className={styles.imageCell}>
+        <AcpMediaThumb
+          mediaId={record.id}
+          record={record}
+          onReady={(ready) => gallery.register(index, ready)}
+          onOpen={(ready) => { gallery.register(index, ready); gallery.setOpenIndex(index); }}
+        />
       </li>)}
     </ul>
+    {shown && createPortal(<AcpImagePreview
+      image={shown}
+      name={shown.name || t('sessions.acpImageUnnamed')}
+      index={gallery.ordered.length > 1 && gallery.pos >= 0 ? gallery.pos : undefined}
+      total={gallery.ordered.length > 1 ? gallery.ordered.length : undefined}
+      onPrev={gallery.ordered.length > 1 && gallery.pos > 0 ? () => gallery.setOpenIndex(gallery.ordered[gallery.pos - 1].idx) : undefined}
+      onNext={gallery.ordered.length > 1 && gallery.pos >= 0 && gallery.pos < gallery.ordered.length - 1 ? () => gallery.setOpenIndex(gallery.ordered[gallery.pos + 1].idx) : undefined}
+      onClose={() => gallery.setOpenIndex(null)}
+    />, document.body)}
   </div>;
 }
 
@@ -191,15 +260,33 @@ export function AcpToolImages({ images, media }: {
   media: readonly AcpMediaRecord[];
 }) {
   const { t } = useTranslation();
+  const gallery = useMediaGallery();
   if (!images.length) return null;
-  return <ul className={styles.imageGrid} aria-label={t('sessions.acpToolImages')} data-acp-tool-images="">
-    {images.map((image, index) => {
-      const record = image.mediaId ? media.find((entry) => entry.id === image.mediaId) ?? null : null;
-      return <li key={index} className={styles.imageCell}>
-        <AcpMediaThumb mediaId={image.mediaId} record={record} />
-      </li>;
-    })}
-  </ul>;
+  const shown = gallery.current;
+  return <>
+    <ul className={styles.imageGrid} aria-label={t('sessions.acpToolImages')} data-acp-tool-images="">
+      {images.map((image, index) => {
+        const record = image.mediaId ? media.find((entry) => entry.id === image.mediaId) ?? null : null;
+        return <li key={index} className={styles.imageCell}>
+          <AcpMediaThumb
+            mediaId={image.mediaId}
+            record={record}
+            onReady={(ready) => gallery.register(index, ready)}
+            onOpen={(ready) => { gallery.register(index, ready); gallery.setOpenIndex(index); }}
+          />
+        </li>;
+      })}
+    </ul>
+    {shown && createPortal(<AcpImagePreview
+      image={shown}
+      name={shown.name || t('sessions.acpImageUnnamed')}
+      index={gallery.ordered.length > 1 && gallery.pos >= 0 ? gallery.pos : undefined}
+      total={gallery.ordered.length > 1 ? gallery.ordered.length : undefined}
+      onPrev={gallery.ordered.length > 1 && gallery.pos > 0 ? () => gallery.setOpenIndex(gallery.ordered[gallery.pos - 1].idx) : undefined}
+      onNext={gallery.ordered.length > 1 && gallery.pos >= 0 && gallery.pos < gallery.ordered.length - 1 ? () => gallery.setOpenIndex(gallery.ordered[gallery.pos + 1].idx) : undefined}
+      onClose={() => gallery.setOpenIndex(null)}
+    />, document.body)}
+  </>;
 }
 
 /** The full picture over the app; click toggles 1:1 zoom, ←/→ steps through multi-image galleries, Escape closes. */

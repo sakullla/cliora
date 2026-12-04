@@ -525,12 +525,17 @@ test('a kind opens its latest step across pages, counts stay in the header and c
   await expect(toggle).toContainText('执行 2');
   await expect(toggle).toContainText('读取 201');
   const execute = work.locator('[data-acp-process-jump="execute"]');
-  await expect(execute).toHaveText('执行');
+  await expect(execute).toContainText('执行');
+  await expect(execute).toContainText('2');
   await execute.click();
-  const latest = work.locator('[data-item-id="tool:x2"]');
-  await expect(latest).toHaveAttribute('data-located', 'true');
-  await expect(latest.locator('> button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
-  await expect(latest).toBeInViewport();
+  await expect(execute).toHaveAttribute('aria-pressed', 'true');
+  // Clicking a kind chip filters steps in-place to show only matching items.
+  await expect(work.locator('[data-item-id="tool:x2"]')).toBeVisible();
+  await expect(work.locator('[data-item-id="tool:x1"]')).toBeVisible();
+  await expect(work.locator('[data-item-id^="tool:r"]')).toHaveCount(0);
+  // Clicking again clears the filter back to the full process list.
+  await execute.click();
+  await expect(execute).toHaveAttribute('aria-pressed', 'false');
 
   const changedFiles = work.locator('[data-acp-changed-files]');
   await expect(changedFiles).toBeVisible();
@@ -1220,20 +1225,24 @@ test('startup messages fold into one line, the agent is named once per round and
   // A normal end draws neither a rule nor words.
   await expect(log).not.toContainText('本轮结束');
   await expect(panel.locator('[data-reason="end_turn"]')).toHaveText('');
-  // Reply headings use the conversation's own scale, without a rule under them.
+  // Reply headings use quiet stepped hierarchy above body size, without a rule under them.
   const heading = panel.locator('[data-item-id="m1"]').getByRole('heading', { name: 'Next' });
   await expect(heading).toBeVisible();
   const body = panel.locator('[data-item-id="m1"] p').filter({ hasText: 'Tell me the task.' });
-  const sizes = await Promise.all([heading, body].map((node) => node.evaluate((element) => getComputedStyle(element).fontSize)));
-  expect(sizes[0]).toBe(sizes[1]);
+  const sizes = await Promise.all([heading, body].map((node) => node.evaluate((element) => parseFloat(getComputedStyle(element).fontSize))));
+  expect(sizes[0]).toBeGreaterThan(sizes[1]);
+  expect(sizes[0] - sizes[1]).toBeLessThanOrEqual(4);
   expect(await heading.evaluate((element) => getComputedStyle(element).borderBottomWidth)).toBe('0px');
 
   // Finding text inside the folded startup info opens it and highlights the match.
   const search = await openFind(page);
   await search.fill('Extensions');
-  await expect(group.getByRole('button', { name: /会话启动信息/ })).toHaveAttribute('aria-expanded', 'true');
+  await expect(group.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
   await expect(group.locator('mark').first()).toHaveText('Extensions');
   await expect(group.locator('[data-item-id="s1"]')).toHaveAttribute('data-find-hit', 'active');
+  // Clicking the startup group's left collapse rail folds it cleanly.
+  await group.locator('[data-acp-collapse-rail]').click();
+  await expect(group.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
 });
 
 test('a stopped turn ends with a quiet mark, a failed one still explains itself', async ({ page }) => {
@@ -1792,7 +1801,8 @@ test('thought and think tools merge without duplicate labels, left rail collapse
   expect(toggleText.match(/思考/g)?.length ?? 0).toBe(1);
 
   await toggle.click();
-  await expect(work.locator('[data-acp-process-jump="thought"]')).toHaveText('思考');
+  await expect(work.locator('[data-acp-process-jump="thought"]')).toContainText('思考');
+  await expect(work.locator('[data-acp-process-jump="thought"]')).toContainText('2');
   await expect(work.locator('[data-acp-process-jump="think"]')).toHaveCount(0);
 
   // Expanding the execute step strips outer ```console ... ``` fence from its plain text output (R4).
@@ -2356,4 +2366,85 @@ test('jump-to-latest works immediately while AI is actively streaming and sendin
   await input.press('Enter');
   await expect(jump).toHaveCount(0);
   await expect.poll(distance).toBeLessThanOrEqual(2);
+});
+
+test('session-wide changed files pill opens a live Diff drawer with wrap toggle, and access cards answer keyboard shortcuts', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  const edit1 = toolItem('e1', {
+    title: '编辑 src/one.ts',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [{ type: 'diff', path: 'src/one.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n', truncated: false }],
+  });
+  const access = {
+    kind: 'access',
+    id: 'acc-kbd',
+    accessKind: 'read',
+    path: 'D:/outside/secret.txt',
+    detail: null,
+    decision: 'pending',
+    requestId: 'req-acc-1',
+    diff: null,
+    turnId: 'turn-1',
+    subagent: null,
+  };
+  const timeline: any[] = [userMessage('u1', '修改文件'), edit1, agentMessage('m1', '改完第一个'), turnItem('turn-1', 'end_turn'), access];
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'waiting_permission',
+      directory: 'C:/work',
+      timeline,
+      pending: ['req-acc-1'],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+
+  // Session-wide changed-files pill in the status dock opens the live Diff drawer.
+  const pill = panel.locator('[data-acp-session-files]');
+  await expect(pill).toBeVisible();
+  await expect(pill).toContainText('共改动 1 个文件');
+  await pill.click();
+  const drawer = panel.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText('one.ts');
+
+  // Diff wrap toggle switches between wrapped and horizontal-scroll rows.
+  const wrapBtn = drawer.locator('[data-diff-wrap]').first();
+  await expect(wrapBtn).toHaveAttribute('aria-pressed', 'true');
+  await wrapBtn.click();
+  await expect(wrapBtn).toHaveAttribute('aria-pressed', 'false');
+  await expect(drawer.locator('[data-nowrap]')).toHaveCount(1);
+
+  // Live streaming edits update the already-open Diff drawer automatically.
+  const edit2 = toolItem('e2', {
+    title: '编辑 src/two.ts',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [{ type: 'diff', path: 'src/two.ts', oldText: null, newText: 'export const two = 2;\n', truncated: false }],
+  });
+  await send(page, {
+    sessionId: 'a1',
+    seq: 2,
+    kind: 'snapshot',
+    snapshot: snapshot({
+      id: 'a1',
+      state: 'waiting_permission',
+      directory: 'C:/work',
+      seq: 2,
+      timeline: [...timeline, edit2],
+      pending: ['req-acc-1'],
+    }),
+  });
+  await expect(pill).toContainText('共改动 2 个文件');
+  await expect(drawer.locator('[data-acp-diff-drawer-file="src/two.ts"]')).toBeVisible();
+  await drawer.locator('[data-acp-diff-drawer-close]').click();
+
+  // Pressing `1` inside a pending AcpAccessCard answers "allow once".
+  const card = panel.locator('[data-card="access"][data-request-id="req-acc-1"]');
+  await card.locator('button').first().focus();
+  await page.keyboard.press('1');
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.accessAnswers)).toEqual([['a1', 'req-acc-1', 'once']]);
 });

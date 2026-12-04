@@ -111,8 +111,8 @@
   --term-on-danger: #260a0d;
   --term-user-bg: #26282e;
   --term-user-line: rgb(255 255 255 / 7%);
-  --term-code-bg: #18191d;
-  --term-code-head: #202126;
+  --term-code-bg: #141519;
+  --term-code-head: #1e2026;
   --term-syn-keyword: #c084fc;
   --term-syn-string: #34d399;
   --term-syn-number: #fbbf24;
@@ -120,7 +120,7 @@
   --term-syn-fn: #7fb8f0;
   --term-syn-prop: #d0d3da;
   --term-shadow: rgb(0 0 0 / 55%);
-  --term-glow: rgb(79 187 139 / 22%);
+  --term-glow: rgb(69 176 131 / 24%);
   --term-card-shadow: 0 1px 0 rgb(255 255 255 / 5%) inset, 0 18px 40px -24px rgb(0 0 0 / 88%);
   /* ACP semantic states (R6): one colour per meaning across cards, rows and docks. */
   --acp-waiting: var(--term-warning);
@@ -580,6 +580,12 @@
 .paneTag { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); padding: 0 var(--space-1); border-radius: var(--radius-xs); font-size: var(--fs-micro); line-height: 17px; white-space: nowrap; }
 .exitTag { background: var(--danger-soft); color: var(--danger); font-variant-numeric: tabular-nums; }
 .paneTag { background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums; }
+.kindTag {
+  display: inline-grid; flex: none; place-items: center;
+  width: 15px; height: 15px; border-radius: var(--radius-2xs);
+  background: var(--surface-2); color: var(--text-3);
+}
+.kindTag[data-session-kind='acp'] { color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 72%, transparent); }
 .pinBadge { display: inline-flex; flex: none; color: var(--accent); }
 .rowActions { position: absolute; top: 50%; right: 6px; z-index: 1; display: flex; align-items: center; gap: 1px; opacity: 0; transform: translateY(-50%); transition: opacity var(--fast) var(--ease); pointer-events: none; }
 .row[data-selected] .rowActions { pointer-events: auto; }
@@ -1251,7 +1257,7 @@
 .findCount:empty { display: none; }
 .findCount[data-empty] { background: color-mix(in srgb, var(--term-warning) 14%, transparent); color: var(--term-warning); }
 .findPanel .findToggle[data-size] { flex: none; width: var(--control-h-sm); min-height: 0; height: calc(var(--control-h-sm) - var(--space-1)); padding: 0; color: var(--term-text-3); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
-.findPanel .findToggle[aria-pressed='true'][data-variant] { background: var(--accent-soft); color: var(--term-accent); }
+.findPanel .findToggle[aria-pressed='true'][data-variant] { background: color-mix(in srgb, var(--term-accent) 16%, transparent); color: var(--term-accent); }
 .findDivider { width: 1px; height: 16px; margin: 0 var(--space-0_5); background: var(--term-line); }
 
 .canvas {

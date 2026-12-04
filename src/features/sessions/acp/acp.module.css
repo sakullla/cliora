@@ -241,8 +241,13 @@ details[open] > summary > .disclosure,
 .planItem .plan { max-height: none; }
 .planMarkdown {
   margin: 0; padding: var(--space-2) var(--space-3); overflow-x: auto;
-  border: 1px solid var(--term-line); border-radius: var(--radius); background: var(--term-well);
-  color: var(--term-text-2); font-family: var(--font-mono); font-size: var(--fs-micro); white-space: pre-wrap; overflow-wrap: anywhere;
+  border: 1px solid var(--term-line); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--term-well) 44%, var(--term-bg));
+  color: var(--term-fg); font-size: var(--fs-caption); line-height: var(--acp-line-height, 1.55);
+}
+.planMarkdownFallback {
+  margin: 0; color: var(--term-text-2);
+  font-family: var(--font-mono); font-size: var(--fs-micro); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 /* A typed diff keeps its own block so the change kind's label stands apart. */
 .diffBlock { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
@@ -266,6 +271,7 @@ details[open] > summary > .disclosure,
   position: absolute; top: var(--space-2); right: var(--space-3); z-index: 4;
   display: flex; flex-direction: column; align-items: flex-end; gap: var(--space-1_5);
 }
+.timelineFrame[data-find-open] .outlineWrap { top: 56px; }
 .outlineToggle {
   display: inline-flex; align-items: center; gap: var(--space-1);
   height: 26px; min-height: 0; padding: 0 var(--space-2);
@@ -279,7 +285,8 @@ details[open] > summary > .disclosure,
 }
 .outlineToggle:hover:not(:disabled),
 .outlineToggle:focus-visible,
-.outlineWrap[data-open] .outlineToggle {
+.outlineWrap[data-open] .timelineFrame[data-find-open] .outlineWrap { top: 56px; }
+.outlineToggle {
   opacity: 1;
   border-color: color-mix(in srgb, var(--term-accent) 48%, var(--term-line));
   background: var(--term-float); color: var(--term-fg);
@@ -351,7 +358,7 @@ details[open] > summary > .disclosure,
 .selectionSep { flex: none; width: 1px; height: 12px; background: var(--term-line); }
 .timeline {
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
-  overflow-x: hidden; overflow-y: auto; padding: var(--space-4) var(--space-2) var(--space-5);
+  overflow-x: hidden; overflow-y: auto; padding: var(--space-4) var(--space-2) var(--space-6);
   /* The gutter is kept on both edges so the reading column shares its centre with the
      plan, the status row and the input card below it. */
   scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
@@ -362,6 +369,14 @@ details[open] > summary > .disclosure,
   /* The display preference reaches the conversation here (R16): the reading column reads
      at the terminal size, and code/meta steps stay below it so the hierarchy holds at
      every size. The stage sets these from the one shared preference. */
+  --fs-body: var(--acp-fs-base, 14px);
+  --fs-control: var(--acp-fs-base, 14px);
+  --fs-caption: var(--acp-fs-code, 13px);
+  --fs-micro: var(--acp-fs-meta, 12px);
+}
+.plan,
+.diffDrawer,
+.statusDock {
   --fs-body: var(--acp-fs-base, 14px);
   --fs-control: var(--acp-fs-base, 14px);
   --fs-caption: var(--acp-fs-code, 13px);
@@ -565,16 +580,23 @@ details[open] > summary > .disclosure,
 .message:hover .messageAction, .message:focus-within .messageAction,
 .message:hover .messageTools .iconAction, .message:focus-within .messageTools .iconAction,
 .messageCopy[data-copy-result] { opacity: 1; }
-/* Replies without a head row place their hover actions cleanly below the body (R10),
-   guaranteeing zero overlap with top-aligned code block headers. */
+/* Replies without a head row float their hover actions just below the body's right edge
+   so they never reserve a permanent blank strip between consecutive messages or overlap
+   top-aligned code block headers. */
 .messageFooterTools {
-  display: inline-flex; align-items: center; align-self: flex-end; gap: var(--space-0_5);
-  min-height: 24px; padding: 0 var(--space-0_5);
+  position: absolute; top: 100%; right: 0; z-index: 3;
+  display: inline-flex; align-items: center; gap: var(--space-0_5);
+  min-height: 24px; padding: var(--space-0_5) var(--space-0_5) 0;
   border: 1px solid transparent; border-radius: var(--radius-sm);
+  pointer-events: none;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
-.message:hover > .messageFooterTools, .message:focus-within > .messageFooterTools {
-  border-color: var(--term-line); background: var(--term-raise);
+.message:hover > .messageFooterTools,
+.message:focus-within > .messageFooterTools,
+.messageFooterTools:has([data-copy-result]) {
+  border-color: var(--term-line); background: var(--term-float);
+  box-shadow: 0 4px 12px -6px var(--term-shadow);
+  pointer-events: auto;
 }
 /* The agent's name, once per round, above the round's first agent content. */
 .agentHead {
@@ -582,7 +604,10 @@ details[open] > summary > .disclosure,
   margin-bottom: calc(var(--space-1) - var(--space-2_5));
   color: var(--term-fg); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .01em; line-height: 24px;
 }
-@media (hover: none) { .messageCopy, .messageAction, .messageTools .iconAction, .thoughtCopy, .stepThoughtCopy, .toolPreCopy { opacity: 1; } }
+@media (hover: none) {
+  .messageCopy, .messageAction, .messageTools .iconAction, .thoughtCopy, .stepThoughtCopy, .toolPreCopy { opacity: 1; }
+  .messageFooterTools { position: static; align-self: flex-end; pointer-events: auto; }
+}
 .cursor {
   display: inline-flex; align-items: center; gap: var(--space-1);
   height: 18px; margin-top: var(--space-1); padding: 0 var(--space-1_5);
@@ -885,7 +910,13 @@ details[open] > summary > .disclosure,
 .startupToggle > svg { flex: none; color: var(--term-text-3); }
 .startupTitle { flex: none; font-weight: var(--fw-semibold); white-space: nowrap; }
 .startupPreview { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-text-3); text-overflow: ellipsis; white-space: nowrap; }
-.startupBody { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; margin-top: var(--space-2); padding: var(--space-2_5) var(--space-3_5); border: 1px solid var(--term-line); border-radius: var(--radius-lg); background: color-mix(in srgb, var(--term-well) 36%, var(--term-bg)); }
+.startupBody {
+  position: relative; display: flex; flex-direction: column; gap: var(--space-3); min-width: 0;
+  margin-top: var(--space-1_5); margin-left: var(--space-1_5);
+  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-4);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--term-well) 32%, var(--term-bg));
+}
 
 /* A turn's work process (R1, R4, R5): quiet editorial summary line that expands into
    a clean guide-rail timeline with clickable left border collapse. */
@@ -901,15 +932,14 @@ details[open] > summary > .disclosure,
   color: var(--term-text-2); font: inherit; font-size: var(--fs-micro); text-align: left; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.processToggle:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--term-line) 80%, transparent);
-  background: var(--term-hover);
-  color: var(--term-fg);
-}
 /* Summary rows stay quiet text in every state, so a run of process and subagent rows reads
    as one list instead of a stack of outlined boxes. */
 .process > .processToggle { width: 100%; }
-.processToggle:hover:not(:disabled) { border-color: transparent; }
+.processToggle:hover:not(:disabled) {
+  border-color: transparent;
+  background: var(--term-hover);
+  color: var(--term-fg);
+}
 .processLine { flex: 1 1 auto; min-width: 0; line-height: var(--acp-line-height, 1.55); overflow-wrap: anywhere; }
 .processTitle { color: var(--term-text-2); font-weight: var(--fw-medium); }
 .processKinds { color: var(--term-text-3); }
@@ -917,6 +947,9 @@ details[open] > summary > .disclosure,
 .processFiles {
   display: inline-block; padding: 0 var(--space-1_5); border-radius: var(--radius-xs);
   color: var(--term-text-2); font-weight: var(--fw-medium);
+}
+.processDuration {
+  color: var(--term-text-3); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 /* Independent changed-files strip decoupled from step-kind filters (R5). */
 .changedFilesStrip {
@@ -1036,29 +1069,30 @@ details[open] > summary > .disclosure,
 .processJump:hover:not(:disabled) { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .processJump:active:not(:disabled) { transform: none; box-shadow: none; }
 .processJump > svg { flex: none; color: var(--term-text-3); }
-/* A changed file: filename reads crisp, folder trails dimmed, amber edit glyph. */
-.processJump[data-acp-process-file] {
-  max-width: min(100%, 420px);
-  border-color: color-mix(in srgb, var(--term-warning) 28%, var(--term-line));
-  background: color-mix(in srgb, var(--term-warning) 7%, var(--term-bg));
-  color: var(--term-fg);
+.processJumpCount {
+  color: var(--term-text-3); font-family: var(--font-mono); font-size: .92em; font-variant-numeric: tabular-nums;
 }
-.processJump[data-acp-process-file] > svg { flex: none; color: var(--term-warning); }
-.processJump[data-acp-process-file]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-warning) 50%, var(--term-line)); background: color-mix(in srgb, var(--term-warning) 12%, var(--term-bg)); }
-.processJumpName { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-weight: var(--fw-medium); }
-.processJump:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
-.processJumpPath { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--term-text-3); font-family: var(--font-mono); }
-.processJump[data-acp-process-files-toggle] {
-  border-color: color-mix(in srgb, var(--term-accent) 32%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 8%, var(--term-bg));
-  color: var(--term-fg);
-  font-weight: var(--fw-medium);
-}
-.processJump[data-acp-process-files-toggle] > svg { color: var(--term-accent); }
-.processJump[data-acp-process-files-toggle]:hover:not(:disabled) {
+.processJump[data-active] {
   border-color: color-mix(in srgb, var(--term-accent) 55%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 14%, var(--term-bg));
+  background: color-mix(in srgb, var(--term-accent) 13%, var(--term-bg));
+  color: var(--term-accent);
+  font-weight: var(--fw-semibold);
 }
+.processJump[data-active] > svg,
+.processJump[data-active] .processJumpCount { color: var(--term-accent); }
+.processJump[data-tone='failed'] {
+  border-color: color-mix(in srgb, var(--term-danger) 35%, var(--term-line));
+  color: var(--term-danger);
+}
+.processJump[data-tone='failed'] > svg,
+.processJump[data-tone='failed'] .processJumpCount { color: var(--term-danger); }
+.processJump[data-tone='failed'][data-active] {
+  border-color: color-mix(in srgb, var(--term-danger) 60%, var(--term-line));
+  background: color-mix(in srgb, var(--term-danger) 14%, var(--term-bg));
+}
+.processJump:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+.processJumpName { flex: none; max-width: 100%; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-weight: var(--fw-medium); }
+.processJumpPath { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--term-text-3); font-family: var(--font-mono); }
 
 /* Inline filterable browser for turns that edit dozens or hundreds of files. */
 .processFilesPanel {
@@ -1224,8 +1258,6 @@ details[open] > summary > .disclosure,
 /* Grouped lightweight completed tools (R1, R3): quiet hairline row without pill clutter. */
 .toolGroup {
   display: flex; flex-direction: column; min-width: 0;
-  border-left: 2px solid color-mix(in srgb, var(--term-line) 90%, transparent);
-  padding-left: var(--space-2);
 }
 .toolGroupToggle {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-start; gap: var(--space-1_5) var(--space-2);
@@ -1244,8 +1276,9 @@ details[open] > summary > .disclosure,
   background: var(--term-well); color: var(--term-text-3); font-size: var(--fs-micro); white-space: nowrap;
 }
 .toolGroupBody {
-  display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
-  padding: var(--space-1_5) 0 var(--space-1) var(--space-2);
+  position: relative; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
+  margin-left: var(--space-1_5);
+  padding: var(--space-1) 0 var(--space-1) var(--space-4);
 }
 
 /* Standalone tool calls (R1, R4): flat quiet row style matching process steps,
@@ -1484,6 +1517,8 @@ details[open] > summary > .disclosure,
 .diffRow[data-op='insert'] .diffSign { color: var(--term-success); font-weight: var(--fw-bold); }
 .diffRow[data-op='delete'] .diffSign { color: var(--term-danger); font-weight: var(--fw-bold); }
 .diffText { flex: 1 1 auto; min-width: 0; padding-right: var(--space-3); color: var(--term-fg); white-space: pre-wrap; overflow-wrap: anywhere; }
+.diffRows[data-nowrap] .diffRow { width: max-content; min-width: 100%; }
+.diffRows[data-nowrap] .diffText { white-space: pre; overflow-wrap: normal; }
 .diffWordIns { border-radius: var(--radius-2xs); background: color-mix(in srgb, var(--term-success) 25%, transparent); }
 .diffWordDel { border-radius: var(--radius-2xs); background: color-mix(in srgb, var(--term-danger) 25%, transparent); }
 .diffSkip { padding: var(--space-1) var(--space-3); border-block: 1px solid var(--term-line); background: color-mix(in srgb, var(--term-well) 70%, transparent); color: var(--term-text-3); text-align: center; }
@@ -1888,14 +1923,22 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffDrawerChangeDot[data-change='add'] { background: var(--term-success); }
 .diffDrawerChangeDot[data-change='delete'] { background: var(--term-danger); }
 .diffDrawerChangeDot[data-change='rename'],
-.diffDrawerChangeDot[data-change='copy'] { background: var(--term-accent); }
+.diffDrawerChangeDot[data-change='copy'] { background: var(--term-accent-2); }
 .diffDrawerFileItem[data-selected] .diffDrawerFileBtn { color: var(--term-fg); font-weight: var(--fw-semibold); }
 .diffDrawerFileName { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); color: var(--term-fg); text-align: left; }
 .diffDrawerFileDelta { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; font-family: var(--font-mono); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 .diffDrawerFileFolder { display: block; min-width: 0; width: 100%; padding-left: var(--space-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--term-text-3); font-family: var(--font-mono); text-align: left; }
-.diffDrawerFileHoverActions { display: inline-flex; flex: none; align-items: center; padding-right: var(--space-1); opacity: 0; transition: opacity var(--fast) var(--ease); }
-.diffDrawerFileItem:hover .diffDrawerFileHoverActions, .diffDrawerFileItem:focus-within .diffDrawerFileHoverActions { opacity: 1; }
-@media (hover: none) { .diffDrawerFileHoverActions { opacity: 1; } }
+.diffDrawerFileHoverActions {
+  position: absolute; right: var(--space-1); top: 50%; transform: translateY(-50%); z-index: 1;
+  display: inline-flex; flex: none; align-items: center;
+  padding: var(--space-0_5) var(--space-0_5) var(--space-0_5) var(--space-2_5);
+  border-radius: var(--radius-sm);
+  background: linear-gradient(90deg, transparent, var(--term-raise) 22%, var(--term-raise));
+  opacity: 0; pointer-events: none; transition: opacity var(--fast) var(--ease);
+}
+.diffDrawerFileItem:hover .diffDrawerFileHoverActions,
+.diffDrawerFileItem:focus-within .diffDrawerFileHoverActions { opacity: 1; pointer-events: auto; }
+@media (hover: none) { .diffDrawerFileHoverActions { position: static; transform: none; background: transparent; padding: 0 var(--space-1) 0 0; opacity: 1; pointer-events: auto; } }
 .diffDrawerContent {
   display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-2_5); min-width: 0; min-height: 0;
   overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2_5) var(--space-3);
@@ -1919,6 +1962,24 @@ button.autoApproveRow:hover .autoApproveSubject,
   margin-bottom: calc(var(--space-1) * -1);
 }
 .statusDock:empty { display: none; }
+.sessionFilesPill {
+  appearance: none; box-shadow: none;
+  display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5);
+  min-width: 0; min-height: 26px; padding: 0 var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-line) 86%, transparent); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-well) 60%, var(--term-bg));
+  color: var(--term-text-2); font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium);
+  white-space: nowrap; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.sessionFilesPill > svg:first-child { flex: none; color: var(--term-warning); }
+.sessionFilesPill:hover:not(:disabled),
+.sessionFilesPill[data-active] {
+  border-color: color-mix(in srgb, var(--term-accent) 48%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 10%, var(--term-bg));
+  color: var(--term-fg);
+}
+.sessionFilesPill:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 .pendingBar {
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5);
   margin-left: auto; min-width: 0; min-height: 28px;
@@ -1993,6 +2054,8 @@ button.autoApproveRow:hover .autoApproveSubject,
   .diffDrawerResizer { display: none; }
   /* Below wide-gutter width, anchor the turn outline at bottom-right so it never crosses a top user bubble. */
   .outlineWrap { top: auto; bottom: var(--space-3); right: var(--space-2_5); flex-direction: column-reverse; }
+  .timelineFrame[data-find-open] .outlineWrap { top: auto; }
+  .timelineFrame[data-has-jump] .outlineWrap { bottom: 52px; }
 }
 
 /* Medium / split panes: fluid full-width column. */

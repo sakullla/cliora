@@ -13,7 +13,7 @@ export type ComposerAttachment =
   /** `source`: the dropped file's path, so the same drop is not read twice.
    *  `index`: 1-based unique number assigned when attached, used for `[图片 N]` / `[Image N]` inline references (R9). */
   | { id: string; type: 'image'; name: string; mimeType: string; dataBase64: string; size: number; source?: string; index?: number }
-  | { id: string; type: 'file'; name: string; path: string };
+  | { id: string; type: 'file'; name: string; path: string; fromMention?: boolean };
 
 export function attachmentPayload(items: ComposerAttachment[]): AcpAttachment[] {
   return items.map((item) => item.type === 'image'

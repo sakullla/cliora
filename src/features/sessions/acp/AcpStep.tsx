@@ -39,7 +39,7 @@ function renderInline(text: string, query: string, caseSensitive: boolean) {
 }
 
 /** Short single-line reason shown on a folded failed step (exit code or first error line). */
-function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState, t: (key: string, opts?: Record<string, unknown>) => string): string {
+export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState, t: (key: string, opts?: Record<string, unknown>) => string): string {
   for (const content of call.content) {
     if (content.type === 'terminal') {
       const exit = acpTerminal(snapshot, content.terminalId)?.exitStatus;
@@ -79,7 +79,7 @@ const LONG_NOTE = 360;
 const LONG_NOTE_LINES = 4;
 
 /** A quiet duration: seconds below a minute, then minutes, then hours. */
-function stepTime(ms: number): string {
+export function stepTime(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
   const minutes = Math.floor(seconds / 60);
@@ -91,7 +91,7 @@ function stepTime(ms: number): string {
 }
 
 /** How long this call has been running, or how long it took. A running one counts up. */
-function useStepTook(sessionId: string, callId: string, status: AcpToolCall['status']): number | null {
+export function useStepTook(sessionId: string, callId: string, status: AcpToolCall['status']): number | null {
   const running = stepRunning(status);
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -105,7 +105,7 @@ function useStepTook(sessionId: string, callId: string, status: AcpToolCall['sta
 /** Whether a one-line title is cut off with an ellipsis, re-read when its width changes:
  *  the full command block under an open step only repeats a title the line already shows whole.
  *  Only observes while open so hundreds of folded steps hold zero ResizeObservers. */
-function useTitleCut(enabled: boolean): [(node: HTMLElement | null) => void, boolean] {
+export function useTitleCut(enabled: boolean): [(node: HTMLElement | null) => void, boolean] {
   const [cut, setCut] = useState(false);
   const nodeRef = useRef<HTMLElement | null>(null);
   const ref = useCallback((node: HTMLElement | null) => {

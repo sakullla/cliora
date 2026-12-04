@@ -1,3 +1,4 @@
+import { useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpAccess } from '../../../types/acp';
@@ -73,11 +74,43 @@ export function AcpAccessCard({
   located?: boolean;
 }) {
   const { t } = useTranslation();
+  const actionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const kind = t(accessKindKey(access.accessKind));
   const pending = access.decision === 'pending';
   if (pending && answerable && access.requestId) {
     const requestId = access.requestId;
     const byUser = access.userPath != null;
+    const actionCount = byUser ? 2 : 3;
+
+    function handleActionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
+      if (busy || actionCount < 2 || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        event.preventDefault();
+        actionRefs.current[(index + 1) % actionCount]?.focus();
+      } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        actionRefs.current[(index - 1 + actionCount) % actionCount]?.focus();
+      }
+    }
+
+    function handleCardKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+      if (busy || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+      if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onAnswer(requestId, 'deny');
+        return;
+      }
+      if (event.key === '1') {
+        event.preventDefault();
+        actionRefs.current[0]?.focus();
+        onAnswer(requestId, 'once');
+      }
+    }
+
     return <section
       className={styles.card}
       role="group"
@@ -91,6 +124,7 @@ export function AcpAccessCard({
       data-by-user={byUser || undefined}
       data-find-hit={findActive ? 'active' : undefined}
       data-located={located || undefined}
+      onKeyDown={handleCardKeyDown}
     >
       <div className={styles.cardHead}>
         <strong className={styles.cardTitle}><Icon name="shield" size={13} />{t(accessTitleKey(access.accessKind))}</strong>
@@ -102,9 +136,36 @@ export function AcpAccessCard({
       </dl>
       <p className={styles.note}>{byUser ? t('sessions.acpAccessUserHint', { tool: toolName }) : t('sessions.acpAccessOutsideHint')}</p>
       <div className={styles.cardActions}>
-        <button type="button" className={styles.action} data-variant="primary" disabled={busy} onClick={() => onAnswer(requestId, 'once')}>{t('sessions.acpAccessOnce')}</button>
-        {!byUser && <button type="button" className={styles.action} data-variant="secondary" disabled={busy} onClick={() => onAnswer(requestId, 'session')}>{t('sessions.acpAccessSession', { kind })}</button>}
-        <button type="button" className={styles.action} data-variant="quiet" disabled={busy} onClick={() => onAnswer(requestId, 'deny')}>{t('sessions.acpAccessDeny')}</button>
+        <button
+          ref={(node) => { actionRefs.current[0] = node; }}
+          type="button"
+          className={styles.action}
+          data-variant="primary"
+          data-shortcut={1}
+          aria-keyshortcuts="1"
+          disabled={busy}
+          onClick={() => onAnswer(requestId, 'once')}
+          onKeyDown={(event) => handleActionKeyDown(event, 0)}
+        >{t('sessions.acpAccessOnce')}<kbd className={styles.actionKbd} aria-hidden="true">1</kbd></button>
+        {!byUser && <button
+          ref={(node) => { actionRefs.current[1] = node; }}
+          type="button"
+          className={styles.action}
+          data-variant="secondary"
+          disabled={busy}
+          onClick={() => onAnswer(requestId, 'session')}
+          onKeyDown={(event) => handleActionKeyDown(event, 1)}
+        >{t('sessions.acpAccessSession', { kind })}</button>}
+        <button
+          ref={(node) => { actionRefs.current[byUser ? 1 : 2] = node; }}
+          type="button"
+          className={styles.action}
+          data-variant="quiet"
+          aria-keyshortcuts="Escape"
+          disabled={busy}
+          onClick={() => onAnswer(requestId, 'deny')}
+          onKeyDown={(event) => handleActionKeyDown(event, byUser ? 1 : 2)}
+        >{t('sessions.acpAccessDeny')}<kbd className={styles.actionKbd} aria-hidden="true">Esc</kbd></button>
       </div>
     </section>;
   }

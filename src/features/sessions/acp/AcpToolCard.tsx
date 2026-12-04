@@ -5,6 +5,7 @@ import type { AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpPermissionCard } from './AcpPermissionCard';
+import { failedStepHint, stepTime, useStepTook, useTitleCut } from './AcpStep';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpInputStreaming, toolKindOf, toolKindView, toolStatusIcon, toolStatusKey } from './acpView';
@@ -81,6 +82,10 @@ export const AcpToolCard = memo(function AcpToolCard({
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
   const statusLabel = t(request?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : toolStatusKey(call.status));
   const quietCompleted = call.status === 'completed' && !answerable;
+  const [titleRef, titleCut] = useTitleCut(open);
+  const took = useStepTook(snapshot.id, call.id, call.status);
+  const failedHint = !open && call.status === 'failed' ? failedStepHint(call, snapshot, t) : '';
+  const collapsedSummary = failedHint || summary;
 
   return <div
     className={styles.tool}
@@ -97,12 +102,16 @@ export const AcpToolCard = memo(function AcpToolCard({
       <button type="button" className={styles.toolToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <span className={styles.toolKind} title={t(view.key)}><Icon name={view.icon} size={13} /><span className={styles.srOnly}>{t(view.key)}</span></span>
-        <strong className={styles.toolTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</strong>
-        {!open && summary && <span className={styles.toolSummary} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
+        <strong ref={titleRef} className={styles.toolTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</strong>
+        {!open && collapsedSummary && <span
+          className={failedHint ? styles.stepFailedHint : styles.toolSummary}
+          title={failedHint || (fullSummary !== summary ? fullSummary : undefined)}
+        >{renderRuns(collapsedSummary, searchQuery, searchCase)}</span>}
         {/* The write parameter is still arriving: say how much has, instead of drawing
             the half-written JSON over and over (R24). */}
         {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
       </button>
+      {took != null && took >= 1000 && <span className={styles.stepTime} data-acp-step-time="">{stepTime(took)}</span>}
       {quietCompleted
         ? <span className={styles.toolStatusQuiet} role="img" aria-label={statusLabel} title={statusLabel}>
             <Icon name="check" size={12} />
@@ -118,6 +127,7 @@ export const AcpToolCard = memo(function AcpToolCard({
         id={bodyId}
         call={call}
         snapshot={snapshot}
+        titleShown={!titleCut}
         onKillTerminal={onKillTerminal}
         onCancelWorkItem={onCancelWorkItem}
         onOpenPath={onOpenPath}

@@ -45,7 +45,7 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
   segmentId: string;
   files: readonly ChangedFileEntry[];
   directory?: string;
-  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string) => void;
+  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   onLocateStep?: (stepId: string) => void;
   onOpenPath?: (target: string) => Promise<void>;
 }) {
@@ -73,7 +73,7 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
   function openPreview(entry: ChangedFileEntry, button?: HTMLButtonElement) {
     setOpenError('');
     if (onOpenDiff) {
-      onOpenDiff(files, entry.path);
+      onOpenDiff(files, entry.path, segmentId);
     } else if (onLocateStep) {
       onLocateStep(entry.lastStepId || entry.stepId);
     }
@@ -206,7 +206,7 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
                   title={t('sessions.acpChangedFilesOpenDiff', { path: entry.path })}
                   onClick={(event) => openPreview(entry, event.currentTarget)}
                 >
-                  <Icon name="file" size={11} />
+                  <span className={styles.changedFileDot} data-change={entry.change} aria-hidden="true" />
                   <span className={styles.processJumpName}>{name}</span>
                   {folder && <span className={styles.processJumpPath}>{folder}</span>}
                   {entry.change !== 'modify' && <span className={styles.changedFileBadge} data-change={entry.change}>{t(changeBadgeKey(entry.change))}</span>}

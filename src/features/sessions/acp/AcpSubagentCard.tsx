@@ -76,7 +76,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
-  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string) => void;
+  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   onLocateItem?: (id: string) => void;
   dockedAskUser?: boolean;
   forceOpen?: boolean;

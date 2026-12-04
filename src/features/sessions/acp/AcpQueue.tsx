@@ -94,7 +94,7 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
  * the heading says so. A paused queue says why a send failed and waits for "continue
  * sending".
  */
-export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume }: {
+export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClearAll }: {
   /** The queue the host holds for this session. */
   queue: AcpQueueState;
   /** One change, sent to the host (which answers with the whole queue). */
@@ -103,6 +103,8 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume }: {
   onEdit: (entry: QueuedPrompt) => void;
   onSendNow: (entry: QueuedPrompt) => void;
   onResume: () => void;
+  /** Clears every queued prompt when two or more wait in line. */
+  onClearAll?: () => void;
 }) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLOListElement | null>(null);
@@ -134,6 +136,15 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume }: {
     <div className={styles.queueHead}>
       <p className={styles.queueHint} data-acp-queue-hint="">{t('sessions.acpQueueAfterTurn')}</p>
       <span className={styles.queueCount} aria-hidden="true">{queue.items.length}</span>
+      {onClearAll && queue.items.length >= 2 && <button
+        type="button"
+        className={styles.queueClear}
+        data-acp-queue-clear=""
+        title={t('sessions.acpQueueClearAllHint')}
+        onClick={onClearAll}
+      >
+        {t('sessions.acpQueueClearAll')}
+      </button>}
     </div>
     <ol ref={listRef} className={styles.queueList}>
       {queue.items.map((entry, index) => {

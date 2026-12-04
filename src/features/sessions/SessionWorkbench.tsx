@@ -2375,9 +2375,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (conversation) {
       return {
         running: acpIsLive(conversation),
-        exitCode: null,
+        exitCode: conversation.state === 'failed' ? 1 : null,
         remoteUnconfirmed: false,
-        attention: conversation.pendingCount > 0 ? 'approval' : null,
+        attention: conversation.pendingCount > 0 ? 'approval' : conversation.state === 'auth_required' ? 'question' : null,
         bell: false,
         outputActive: conversation.state === 'running',
         resting: conversation.state === 'ready',
@@ -4378,6 +4378,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           return;
         }
       }
+      if (mod && !event.shiftKey && !event.altKey && (event.key === '.' || event.code === 'Period') && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+        if (acpHandles.current.get(selectedIdRef.current)?.locatePendingOrAsk()) {
+          event.preventDefault();
+          return;
+        }
+      }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd' && selectedIdRef.current) {
         event.preventDefault();
         toggleSplit();
@@ -4575,6 +4581,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       collapsed: isSessionCollapsed(session),
       marked: arrangement.reviewMarks.includes(session.id),
       pane: split ? (split.indexOf(session.id) >= 0 ? split.indexOf(session.id) : null) : null,
+      kind: conversationOf(session.id) ? 'acp' : 'terminal',
     };
   });
   // A collapsed row hidden by the search filter still counts: the section never claims to be empty.
@@ -4798,8 +4805,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             t('sessions.taskEnded'),
             ...(currentIsAcp ? [t('sessions.running'), t('sessions.acpStateWaiting')] : []),
           ].filter((label, index, labels) => label !== badgeLabel && labels.indexOf(label) === index);
-          const endLabel = current && busy === current.id ? t('sessions.ending') : current && (current.running || remoteSessionMayExist(current)) ? t('sessions.endShort') : t('sessions.closeTabShort');
-          const endReserves = [t('sessions.ending'), t('sessions.endShort'), t('sessions.closeTabShort')]
+          const endLabel = current && busy === current.id
+            ? t('sessions.ending')
+            : current && (current.running || remoteSessionMayExist(current))
+              ? (currentIsAcp ? t('sessions.acpCloseSessionShort') : t('sessions.endShort'))
+              : t('sessions.closeTabShort');
+          const endReserves = [t('sessions.ending'), currentIsAcp ? t('sessions.acpCloseSessionShort') : t('sessions.endShort'), t('sessions.closeTabShort')]
             .filter((label) => label !== endLabel);
           const git = current ? gitContexts.get(current.id) ?? null : null;
           const gitLabel = git ? git.branch ?? git.commit ?? '' : '';
@@ -4884,7 +4895,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     <IconButton size="sm" className={styles.toolButton} aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
                   </span>
                 </div>
-                <Button size="sm" className={styles.endBtn} data-running={current.running || undefined} onClick={() => void endSession(current)} disabled={!!busy} aria-label={current.running || remoteSessionMayExist(current) ? t('sessions.end') : t('sessions.closeTab')} title={current.running || remoteSessionMayExist(current) ? t('sessions.end') : t('sessions.closeTab')} icon={<span className={styles.endIcon}><Icon name={current.running || remoteSessionMayExist(current) ? 'square' : 'close'} size={current.running || remoteSessionMayExist(current) ? 11 : 13} /></span>}><span className={styles.statusLabel}><span>{endLabel}</span>{endReserves.map((label) => <span key={label} aria-hidden="true">{label}</span>)}</span></Button>
+                <Button size="sm" className={styles.endBtn} data-running={current.running || undefined} onClick={() => void endSession(current)} disabled={!!busy} aria-label={current.running || remoteSessionMayExist(current) ? (currentIsAcp ? t('sessions.acpCloseSessionTitle') : t('sessions.end')) : t('sessions.closeTab')} title={current.running || remoteSessionMayExist(current) ? (currentIsAcp ? t('sessions.acpCloseSessionTitle') : t('sessions.end')) : t('sessions.closeTab')} icon={<span className={styles.endIcon}><Icon name={!currentIsAcp && (current.running || remoteSessionMayExist(current)) ? 'square' : 'close'} size={!currentIsAcp && (current.running || remoteSessionMayExist(current)) ? 11 : 13} /></span>}><span className={styles.statusLabel}><span>{endLabel}</span>{endReserves.map((label) => <span key={label} aria-hidden="true">{label}</span>)}</span></Button>
               </div>
               {captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={windowChrome ?? undefined} />}
             </header>}
@@ -4898,7 +4909,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 // 只有看着这个会话（并且它还在本窗口）时才允许原生写入；别的主机或已离开的
                 // 会话只保留只读正文与复制入口。
                 const onTarget = !!current && current.id === feedback.sessionId;
-                const canSend = onTarget && !!target && !conversationOf(target.id) && feedbackCanSend(feedback, target);
+                const targetConversation = target ? conversationOf(target.id) : null;
+                const canFillAcp = onTarget && !!target && !!targetConversation && acpIsLive(targetConversation) && feedback.state === 'prepared';
+                const canSend = onTarget && !!target && !targetConversation && feedbackCanSend(feedback, target);
                 const hint = feedback.state === 'prepared' ? feedbackHint(feedback, target, onTarget) : '';
                 return <section className={styles.feedbackPanel} aria-label={t('sessions.feedbackTitle')} data-state={feedback.state}>
                   <header className={styles.feedbackHead}>
@@ -4910,9 +4923,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     <div className={styles.feedbackActions}>
                       {feedback.state === 'prepared' && canSend && target
                         ? <Button size="sm" variant="primary" disabled={feedbackBusy} aria-label={t('sessions.feedbackSend')} onClick={() => void sendFeedback(feedback, target)}>{t('sessions.feedbackSend')}</Button>
-                        : feedback.state === 'prepared'
-                          ? <Button size="sm" disabled={feedbackBusy} aria-label={t('sessions.feedbackCopy')} onClick={() => copyFeedback(feedback)}>{t('sessions.feedbackCopy')}</Button>
-                          : null}
+                        : feedback.state === 'prepared' && canFillAcp && target
+                          ? <>
+                            <Button size="sm" variant="primary" data-feedback-fill-acp="" disabled={feedbackBusy} aria-label={t('sessions.acpTwiglaneFillDraft')} onClick={() => {
+                              const handle = acpHandles.current.get(target.id);
+                              handle?.fillDraft(feedbackText(feedback));
+                              handle?.focus();
+                              setNotice(t('sessions.acpTwiglaneFilledDraft'));
+                            }}>{t('sessions.acpTwiglaneFillDraft')}</Button>
+                            <Button size="sm" variant="ghost" disabled={feedbackBusy} aria-label={t('sessions.feedbackCopy')} onClick={() => copyFeedback(feedback)}>{t('sessions.feedbackCopy')}</Button>
+                          </>
+                          : feedback.state === 'prepared'
+                            ? <Button size="sm" disabled={feedbackBusy} aria-label={t('sessions.feedbackCopy')} onClick={() => copyFeedback(feedback)}>{t('sessions.feedbackCopy')}</Button>
+                            : null}
                       {/* 界面本身不产生 sending（原生在锁内占用批次），所以进行中的提示跟随本地 busy：
                           它只说明这次请求还没回来，不声称停在哪一步。 */}
                       {feedbackBusy && <span className={styles.feedbackHint} role="status">{t('sessions.feedbackSending')}</span>}
@@ -4987,7 +5010,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   // and a terminal never receives conversation text.
                   if (conversations.has(session.id)) return <AcpConversation key={session.id} ref={(handle) => { if (handle) acpHandles.current.set(session.id, handle); else acpHandles.current.delete(session.id); }}
                     store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
-                    promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id}
+                    promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
                     onSend={(text, attachments) => promptConversation(session.id, text, attachments)} onStop={() => stopConversation(session.id)} onAnswer={(requestId, optionId) => answerConversation(session.id, requestId, optionId)}
                     onAnswerAccess={(accessId, decision) => answerConversationAccess(session.id, accessId, decision)} onRevokeGrants={(kinds) => acp.revokeGrants(session.id, kinds)} onKillTerminal={(terminalId) => acp.killTerminal(session.id, terminalId)} onCancelWorkItem={(kind, target, subagent) => acp.cancelWorkItem(session.id, kind, target, subagent)} onOpenPath={nativeAvailable && !remotePane ? (target, options) => openConversationPath(session.id, target, options) : undefined} onOpenTwiglane={nativeAvailable && session.directory ? () => startReview(session, true) : undefined}
                     onSetMode={(modeId) => acp.setMode(session.id, modeId)} onSetConfig={(configId, value) => acp.setConfig(session.id, configId, value)}
@@ -5188,8 +5211,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const canDeleteHistory = !!conversationSnapshot && acpIsLive(conversationSnapshot) && !!declared?.list && !!declared?.delete;
       const turnInFlight = !!conversationSnapshot && (acpTurnActive(conversationSnapshot) || conversationSnapshot.state === 'waiting_permission');
       const conversationItems = conversation && <>
-        {acpIsLive(conversation) && <button role="menuitem" data-acp-menu-history="" onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="clock" size={14} /><span>{t('sessions.acpHistoryOpen')}</span></button>}
-        {diagnosticsCount > 0 && <button role="menuitem" data-acp-menu-diagnostics="" onClick={() => openConversationDialog((handle) => handle.openDiagnostics())}><Icon name="info" size={14} /><span>{t('sessions.acpDiagnostics', { count: diagnosticsCount })}</span></button>}
+        {(acpIsLive(conversation) || !!declared?.list) && <button role="menuitem" data-acp-menu-history="" onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="clock" size={14} /><span>{t('sessions.acpHistoryOpen')}</span></button>}
+        <button role="menuitem" data-acp-menu-diagnostics="" onClick={() => openConversationDialog((handle) => handle.openDiagnostics())}><Icon name="info" size={14} /><span>{diagnosticsCount > 0 ? t('sessions.acpDiagnostics', { count: diagnosticsCount }) : t('sessions.acpDiagnosticsMenuTitle')}</span></button>
       </>;
       return createPortal(<div ref={menuRef} className={`${rowMenuStyles.rowMenuList} ${styles.contextMenu}`} role="menu" aria-label={menu.kind === 'session' ? t('sessions.sessionMenu', { name }) : menu.kind === 'conversation' ? t('sessions.acpTextMenu') : t('sessions.terminalMenu')} style={menuBox ?? { top: 0, left: -10000 }} onKeyDown={menuNavigate} onContextMenu={(event) => event.preventDefault()} onClick={() => setMenu(null)}>
         {menu.kind === 'conversation' ? <>
@@ -5291,8 +5314,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const accessOption = !endpointId && (launchAcp.usable || dialogInteraction === 'acp');
       const endpointOption = endpointRows.length > 0 || !!endpointId;
       const advancedSections = [
-        // The access mode names itself first; the ACP options belong to it.
-        accessOption ? t(dialogInteraction === 'acp' ? 'sessions.advancedSectionAcp' : 'sessions.advancedSectionTerminal') : acpOptions ? t('sessions.advancedSectionAcp') : null,
+        acpOptions ? t('sessions.advancedSectionAcp') : null,
         worktreeOptions ? t('sessions.advancedSectionWorktree') : null,
         resumeOption ? t('sessions.advancedSectionResume') : null,
         endpointOption ? t('sessions.advancedSectionEndpoint') : null,
@@ -5358,9 +5380,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           <textarea rows={2} autoFocus className={styles.dialogTextarea} value={initialPrompt} placeholder={t('sessions.newSessionTaskPlaceholder')} aria-label={t('sessions.initialPromptLabel')} onChange={(event) => setInitialPrompt(event.target.value)} />
           <PromptPicker active={active && newDialogOpen} className={styles.dialogPrompts} labelClassName={styles.dialogPromptLabel} context={dialogPromptContext} sourceKey={`new:${workspaceValue}:${activeTargetId}`} workspaces={businessWorkspaces} onPick={(prompt) => setInitialPrompt(previous => previous ? `${previous}\n${prompt.body}` : prompt.body)} />
         </div>
-        {/* One strip: where it runs and how much it may do. Details fold below. */}
+        {/* One strip: how it connects, where it runs, and how much it may do. Details fold below. */}
         {!endpointId && <div className={styles.optionStrip} data-place-field={showPlace ? '' : undefined}>
           <div className={styles.optionBar}>
+            {accessOption && <div className={styles.optionGroup} data-launch-access="">
+              <span className={styles.optionLabel} aria-hidden="true">{t('sessions.launchAccessLabel')}</span>
+              <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.launchAccessLabel')}>
+                <button type="button" role="radio" aria-checked={dialogInteraction === 'terminal'} data-launch-access-option="terminal" className={styles.placeOption} title={t('sessions.launchAccessTerminalHint', { tool: toolLabel })} onClick={() => { setInteractionChoice('terminal'); setDialogError(''); }}><Icon name="terminal" size={14} /><span>{t('sessions.launchAccessTerminal')}</span></button>
+                <button type="button" role="radio" aria-checked={dialogInteraction === 'acp'} data-launch-access-option="acp" className={styles.placeOption} disabled={!launchAcp.usable} title={launchAcp.usable ? t('sessions.launchAccessAcpHint', { tool: toolLabel }) : launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: toolLabel })} onClick={() => { setInteractionChoice('acp'); setDialogError(''); }}><Icon name="chat" size={14} /><span>{t('sessions.launchAccessAcp')}</span></button>
+              </div>
+            </div>}
             {showPlace && <div className={styles.optionGroup}>
               <span className={styles.optionLabel} aria-hidden="true">{t('sessions.worktreePlace')}</span>
               <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.worktreePlace')}>
@@ -5381,6 +5410,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               </div>
             </div>
           </div>
+          {accessOption && <span className={styles.baseHint} data-launch-access-hint="">
+            {t(dialogInteraction === 'acp' ? 'sessions.launchAccessAcpHint' : 'sessions.launchAccessTerminalHint', { tool: toolLabel })}
+            {' '}{dialogInteraction === savedInteraction ? t('sessions.launchAccessDefault') : t('sessions.launchAccessOnce')}
+          </span>}
           {showPlace && dialogPlace === 'worktree' && !dialogPrepareDirectory() && <p className={styles.baseNotice} role="status"><Icon name="info" size={14} /><span>{t('sessions.worktreeNeedsFolder')}</span></p>}
           {/* Folding never hides what a launch depends on: the base and its error stay here. */}
           {worktreeOptions && !advancedOpen && <div className={styles.baseSummary} data-busy={baseBusy || undefined} role="status">
@@ -5421,21 +5454,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         </div>}
         {/* Advanced settings fold away; every edited value stays in the dialog's own state. */}
         {advancedOpen && advancedSections.length > 0 && <div id="new-session-advanced" className={styles.advancedPanel}>
-          {accessOption && <section className={styles.advancedSection} data-launch-access="" aria-label={t('sessions.launchAccessLabel')}>
-            {/* One labelled row like the conversation's own settings below, so the hint
-                lines up under the switch. */}
-            <div className={styles.baseRow}>
-              <span className={styles.baseLabel} aria-hidden="true">{t('sessions.launchAccessLabel')}</span>
-              <div className={styles.placeSwitch} role="radiogroup" aria-label={t('sessions.launchAccessLabel')}>
-                <button type="button" role="radio" aria-checked={dialogInteraction === 'terminal'} data-launch-access-option="terminal" className={styles.placeOption} onClick={() => { setInteractionChoice('terminal'); setDialogError(''); }}><Icon name="terminal" size={14} /><span>{t('sessions.launchAccessTerminal')}</span></button>
-                <button type="button" role="radio" aria-checked={dialogInteraction === 'acp'} data-launch-access-option="acp" className={styles.placeOption} disabled={!launchAcp.usable} title={launchAcp.usable ? undefined : launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: toolLabel })} onClick={() => { setInteractionChoice('acp'); setDialogError(''); }}><Icon name="command" size={14} /><span>{t('sessions.launchAccessAcp')}</span></button>
-              </div>
-            </div>
-            <span className={styles.baseHint} data-launch-access-hint="">
-              {t(dialogInteraction === 'acp' ? 'sessions.launchAccessAcpHint' : 'sessions.launchAccessTerminalHint', { tool: toolLabel })}
-              {' '}{dialogInteraction === savedInteraction ? t('sessions.launchAccessDefault') : t('sessions.launchAccessOnce')}
-            </span>
-          </section>}
           {(worktreeOptions || resumeOption) && <section className={styles.advancedSection} aria-label={t('sessions.advancedSectionWorktree')}>
             <h3 className={styles.advancedHeading}>{worktreeOptions ? t('sessions.advancedSectionWorktree') : t('sessions.advancedSectionResume')}</h3>
             {!activeRemoteTarget && !resumeLatest && dialogPlace === 'worktree' && (() => {

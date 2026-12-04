@@ -1,4 +1,4 @@
-import { forwardRef, memo, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { forwardRef, lazy, memo, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
@@ -28,6 +28,8 @@ import type { ChangedFileEntry } from './changedFilesModel';
 import { agentHeadIds, createSegmentBuilder, groupIdByItem, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
 
+const MarkdownView = lazy(() => import('../../../components/MarkdownView').then((module) => ({ default: memo(module.default) })));
+
 /** How close to the bottom a reader may be and still follow new output. */
 const FOLLOW_SLACK = 24;
 /** How long the transient locate outline stays visible on a jumped-to item. */
@@ -54,6 +56,8 @@ export type AcpTimelineHandle = {
   scrollToItem: (id: string, options?: { focus?: boolean; groupId?: string }) => void;
   /** Jump straight to the latest output and resume auto-follow. */
   jumpToLatest: () => void;
+  /** Step to the previous (-1) or next (+1) user turn relative to the current viewport position. Returns true when a turn jump occurred. */
+  jumpTurn: (delta: -1 | 1) => boolean;
 };
 
 function elicitationKey(decision: AcpElicitation['decision']): string {
@@ -260,7 +264,7 @@ type RowHandlers = {
   onCancelWorkItem: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   onOpenExternal: (url: string) => Promise<void>;
-  onOpenDiff: (files: readonly ChangedFileEntry[], activePath: string) => void;
+  onOpenDiff: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   /** Answers one url request: accept (open the page), decline or cancel. */
   onRespondUrlElicitation: (requestId: string, action: ElicitationAction) => Promise<void>;
@@ -554,9 +558,26 @@ const SegmentRow = memo(function SegmentRow({
           searchCase={searchCase}
         />;
       case 'plan':
-        return <div className={styles.planItem} data-item-id={item.id} data-plan-id={item.planId || undefined}>
+        return <div
+          className={styles.planItem}
+          data-item-id={item.id}
+          data-plan-id={item.planId || undefined}
+          data-find-hit={isFindActive ? 'active' : undefined}
+          data-located={isLocated || undefined}
+        >
           <AcpPlan entries={item.entries} />
-          {item.markdown && <pre className={styles.planMarkdown}>{renderRuns(item.markdown, searchQuery, searchCase)}</pre>}
+          {item.markdown && <div className={styles.planMarkdown}>
+            {renderMarkdown
+              ? <Suspense fallback={<pre className={styles.planMarkdownFallback}>{renderRuns(item.markdown, searchQuery, searchCase)}</pre>}>
+                  <MarkdownView
+                    text={item.markdown}
+                    tone="terminal"
+                    onOpenExternal={onOpenExternal}
+                    highlight={searchQuery.trim() ? { query: searchQuery, caseSensitive: searchCase } : undefined}
+                  />
+                </Suspense>
+              : <pre className={styles.planMarkdownFallback}>{renderRuns(item.markdown, searchQuery, searchCase)}</pre>}
+          </div>}
         </div>;
       case 'compaction':
         return <p
@@ -736,7 +757,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   /** Opens an external http(s) URL clicked inside a reply. */
   onOpenExternal?: (url: string) => Promise<void>;
   /** Opens the conversation-level Diff preview drawer (R5). Falls back to an overlay drawer when omitted. */
-  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string) => void;
+  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   /** Answers one elicitation form; rejects with the host's reason. */
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
   /** Answers one url elicitation; rejects with the host's reason. */
@@ -756,6 +777,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onQuickTrigger?: (prefix: '/' | '@') => void;
   /** Opens the prompt library picker from the ready empty state. */
   onOpenPromptPicker?: () => void;
+  /** Whether the floating Find bar is currently open over the top-right corner. */
+  findOpen?: boolean;
   /** Active find-in-conversation query and match target (R6). */
   searchQuery?: string;
   searchCase?: boolean;
@@ -788,6 +811,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   onRetryTurn,
   onQuickTrigger,
   onOpenPromptPicker,
+  findOpen = false,
   searchQuery = '',
   searchCase = false,
   activeFindItemId = null,
@@ -936,8 +960,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     onCancelWorkItem: (kind, target, subagent) => handlersRef.current.onCancelWorkItem?.(kind, target, subagent) ?? Promise.reject(new Error('该视图不能取消工作项')),
     onOpenPath: (target, options) => handlersRef.current.onOpenPath?.(target, options) ?? Promise.resolve(),
     onOpenExternal: (url) => handlersRef.current.onOpenExternal?.(url) ?? Promise.resolve(),
-    onOpenDiff: (files, activePath) => {
-      if (handlersRef.current.onOpenDiff) handlersRef.current.onOpenDiff(files, activePath);
+    onOpenDiff: (files, activePath, segmentId) => {
+      if (handlersRef.current.onOpenDiff) handlersRef.current.onOpenDiff(files, activePath, segmentId);
       else setFallbackDiff({ files, activePath });
     },
     onRespondElicitation: (requestId, action, content) => handlersRef.current.onRespondElicitation(requestId, action, content),
@@ -987,15 +1011,16 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     getItemKey,
     rangeExtractor,
     overscan: OVERSCAN,
-    // Round to integer CSS pixels to eliminate fractional-DPI (125%/150%) subpixel oscillation (R3).
+    // Quantize to 0.25px to suppress fractional-DPI (125%/150%) ResizeObserver jitter
+    // without accumulating multi-pixel rounding drift across dozens of unmounted rows (R3).
     measureElement: (element, entry, instance) => {
       const box = entry?.borderBoxSize?.[0];
-      if (box) return Math.round(box.blockSize);
+      if (box) return Math.round(box.blockSize * 4) / 4;
       if (!entry) {
         const cached = instance.itemSizeCache.get(instance.options.getItemKey(instance.indexFromElement(element)));
         if (cached !== undefined) return cached;
       }
-      return Math.round(element.getBoundingClientRect().height);
+      return Math.round(element.getBoundingClientRect().height * 4) / 4;
     },
     gap: metrics.gap,
     scrollMargin: metrics.margin,
@@ -1085,8 +1110,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     return () => document.removeEventListener('pointerdown', close, true);
   }, [outlineOpen]);
 
+  const canQuoteSelection = live && !login && !!onQuoteMessage;
   const readSelectionBar = useCallback(() => {
-    if (!active || !live || login || !onQuoteMessage) {
+    if (!active) {
       setSelectionBar(null);
       return;
     }
@@ -1129,7 +1155,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     const left = Math.max(88, Math.min(frameRect.width - 88, center));
     setSelectionCopied(false);
     setSelectionBar({ text, top, left, below });
-  }, [active, live, login, onQuoteMessage]);
+  }, [active]);
 
   useEffect(() => {
     if (!selectionBar) return undefined;
@@ -1429,7 +1455,45 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     pinToBottom();
   }, [scrollToBottomNow]);
 
-  useImperativeHandle(ref, () => ({ scrollToItem, jumpToLatest }), [scrollToItem, jumpToLatest]);
+  const visibleTurnIndex = useCallback(() => {
+    if (!userTurns.length) return -1;
+    const log = logRef.current;
+    if (!log) return userTurns.length - 1;
+    const logRect = log.getBoundingClientRect();
+    const probeY = logRect.top + Math.min(96, logRect.height * 0.25);
+    let best = -1;
+    for (let index = 0; index < userTurns.length; index += 1) {
+      const el = log.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(userTurns[index].id)}"]`);
+      if (!el) continue;
+      if (el.getBoundingClientRect().top <= probeY) best = index;
+      else break;
+    }
+    if (best >= 0) return best;
+    const virtualItems = virtualRef.current.getVirtualItems();
+    if (virtualItems.length > 0) {
+      const firstIndex = virtualItems[0].index;
+      for (let index = userTurns.length - 1; index >= 0; index -= 1) {
+        const segIdx = segmentsRef.current.findIndex((seg) => segmentKey(seg) === userTurns[index].id);
+        if (segIdx >= 0 && segIdx <= firstIndex) return index;
+      }
+      return 0;
+    }
+    return userTurns.length - 1;
+  }, [userTurns]);
+
+  const jumpTurn = useCallback((delta: -1 | 1) => {
+    if (userTurns.length < 2) return false;
+    const currentVisible = visibleTurnIndex();
+    const base = currentVisible >= 0
+      ? currentVisible
+      : (lastTurnJumpRef.current ?? (delta < 0 ? userTurns.length : -1));
+    const next = Math.max(0, Math.min(userTurns.length - 1, base + delta));
+    lastTurnJumpRef.current = next;
+    scrollToItem(userTurns[next].id, { focus: false });
+    return true;
+  }, [userTurns, visibleTurnIndex, scrollToItem]);
+
+  useImperativeHandle(ref, () => ({ scrollToItem, jumpToLatest, jumpTurn }), [scrollToItem, jumpToLatest, jumpTurn]);
 
   function pinToBottom() {
     let lastHeight = -1;
@@ -1578,18 +1642,14 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const padBottom = rows.length ? Math.max(0, Math.round(total - (rows[rows.length - 1].end - metrics.margin))) : Math.round(total);
   const contains = (key: string, id: string | null) => !!id && (key === id || groupByItem?.get(id) === key || turnKeyByNoticeId.get(id) === key);
 
-  function jumpTurn(delta: -1 | 1) {
-    if (userTurns.length < 2) return;
-    let base = lastTurnJumpRef.current;
-    if (base == null || base < 0 || base >= userTurns.length) {
-      base = delta < 0 ? userTurns.length : -1;
-    }
-    const next = Math.max(0, Math.min(userTurns.length - 1, base + delta));
-    lastTurnJumpRef.current = next;
-    scrollToItem(userTurns[next].id, { focus: false });
-  }
+  const showJumpLatest = !following && timeline.length > 0;
 
-  return <div ref={frameRef} className={styles.timelineFrame}>
+  return <div
+    ref={frameRef}
+    className={styles.timelineFrame}
+    data-find-open={findOpen || undefined}
+    data-has-jump={showJumpLatest || undefined}
+  >
     {userTurns.length >= 2 && <div ref={outlineRef} className={styles.outlineWrap} data-open={outlineOpen || undefined}>
       <button
         ref={outlineToggleRef}
@@ -1602,7 +1662,10 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         title={`${t('sessions.acpOutlineTitle')} · ${t('sessions.acpOutlineHint')}`}
         onClick={() => {
           setOutlineOpen((current) => {
-            if (!current) setOutlineActive(userTurns.length - 1);
+            if (!current) {
+              const currentIdx = visibleTurnIndex();
+              setOutlineActive(currentIdx >= 0 ? currentIdx : userTurns.length - 1);
+            }
             return !current;
           });
         }}
@@ -1832,30 +1895,32 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         })}
       </div>
     </div>
-    {selectionBar && onQuoteMessage && <div
+    {selectionBar && <div
       className={styles.selectionBar}
       data-acp-selection-bar=""
       data-placement={selectionBar.below ? 'below' : 'above'}
       style={{ top: selectionBar.top, left: selectionBar.left }}
       role="toolbar"
-      aria-label={t('sessions.acpSelectionQuote')}
+      aria-label={canQuoteSelection ? t('sessions.acpSelectionQuote') : t('sessions.acpSelectionCopy')}
       onMouseDown={(event) => event.preventDefault()}
     >
-      <button
-        type="button"
-        className={styles.selectionAction}
-        data-acp-selection-quote=""
-        onClick={() => {
-          const text = selectionBar.text;
-          setSelectionBar(null);
-          window.getSelection()?.removeAllRanges();
-          onQuoteMessage(text);
-        }}
-      >
-        <Icon name="quote" size={12} />
-        <span>{t('sessions.acpSelectionQuote')}</span>
-      </button>
-      <span className={styles.selectionSep} aria-hidden="true" />
+      {canQuoteSelection && <>
+        <button
+          type="button"
+          className={styles.selectionAction}
+          data-acp-selection-quote=""
+          onClick={() => {
+            const text = selectionBar.text;
+            setSelectionBar(null);
+            window.getSelection()?.removeAllRanges();
+            onQuoteMessage(text);
+          }}
+        >
+          <Icon name="quote" size={12} />
+          <span>{t('sessions.acpSelectionQuote')}</span>
+        </button>
+        <span className={styles.selectionSep} aria-hidden="true" />
+      </>}
       <button
         type="button"
         className={styles.selectionAction}
@@ -1877,7 +1942,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
         <span>{selectionCopied ? t('sessions.acpCopied') : t('sessions.acpSelectionCopy')}</span>
       </button>
     </div>}
-    {!following && timeline.length > 0 && <button
+    {showJumpLatest && <button
       type="button"
       className={styles.jumpLatest}
       data-acp-jump=""

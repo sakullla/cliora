@@ -51,6 +51,8 @@ function diffSearchTexts(path: string, oldText: string | null, newText: string, 
 export type SearchVisibilityContext = {
   live: boolean;
   pendingSet: ReadonlySet<string>;
+  /** True when live userQuestion permissions & elicitations are rendered in AcpAskUserDock instead of inline. */
+  dockedAskUser?: boolean;
 };
 
 function toolSearchTexts(
@@ -93,7 +95,8 @@ function toolSearchTexts(
     if (target) parts.push(visibleControls(target));
   }
   const permissionVisible = !!call.permission
-    && (!visibility || (visibility.live && visibility.pendingSet.has(call.permission.requestId)));
+    && (!visibility || (visibility.live && visibility.pendingSet.has(call.permission.requestId)))
+    && !(visibility?.dockedAskUser && call.permission.userQuestion);
   if (permissionVisible) {
     for (const option of call.permission?.options ?? []) {
       if (option.name) parts.push(visibleControls(option.name));
@@ -117,7 +120,8 @@ function elicitationSearchTexts(item: AcpElicitation, visibility?: SearchVisibil
   if (item.message) parts.push(visibleControls(item.message));
   const formVisible = item.decision === 'pending'
     && !!item.requestId
-    && (!visibility || (visibility.live && visibility.pendingSet.has(item.requestId)));
+    && (!visibility || (visibility.live && visibility.pendingSet.has(item.requestId)))
+    && !visibility?.dockedAskUser;
   if (formVisible) {
     const properties = item.requestedSchema?.properties ?? {};
     for (const [name, field] of Object.entries(properties)) {
@@ -165,6 +169,16 @@ export function extractItemSearchTexts(
     }
     case 'elicitation':
       return elicitationSearchTexts(item, visibility);
+    case 'plan': {
+      const parts: string[] = [];
+      for (const entry of item.entries ?? []) {
+        if (entry.content) parts.push(visibleControls(entry.content));
+      }
+      if (item.markdown) parts.push(visibleControls(item.markdown));
+      return parts;
+    }
+    case 'compaction':
+      return item.summary ? [visibleControls(item.summary)] : [];
     case 'turn':
     default:
       return [];
@@ -202,7 +216,12 @@ export function splitMatchRuns(text: string, query: string, caseSensitive = fals
  * Returns stable item ids, per-item occurrence indices, and the enclosing folded
  * segment (startup, work process, tool group) so the UI can open it on navigation.
  */
-export function searchAcpTimeline(snapshot: AcpSessionSnapshot, query: string, caseSensitive = false): AcpFindMatch[] {
+export function searchAcpTimeline(
+  snapshot: AcpSessionSnapshot,
+  query: string,
+  caseSensitive = false,
+  options?: { dockedAskUser?: boolean },
+): AcpFindMatch[] {
   const trimmed = query.trim();
   const needle = caseSensitive ? trimmed : trimmed.toLowerCase();
   if (!needle) return [];
@@ -216,9 +235,11 @@ export function searchAcpTimeline(snapshot: AcpSessionSnapshot, query: string, c
     terminalsById.set(terminal.terminalId, terminal);
   }
 
+  const live = snapshot.state !== 'closed' && snapshot.state !== 'failed';
   const visibility: SearchVisibilityContext = {
-    live: snapshot.state !== 'closed' && snapshot.state !== 'failed',
+    live,
     pendingSet: new Set(snapshot.pending ?? []),
+    dockedAskUser: options?.dockedAskUser ?? false,
   };
 
   const matches: AcpFindMatch[] = [];

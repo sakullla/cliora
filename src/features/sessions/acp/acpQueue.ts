@@ -32,12 +32,22 @@ let restoredSeq = 0;
 
 /** A prompt taken out of the queue goes back into the input with its attachments. */
 export function composerAttachments(attachments: readonly AcpAttachment[], labels: readonly AcpQueuedAttachment[]): ComposerAttachment[] {
+  const usedIndices = new Set<number>();
+  let nextImage = 1;
   return attachments.flatMap((attachment, index): ComposerAttachment[] => {
     const id = `requeued-${Date.now().toString(36)}-${(restoredSeq += 1)}`;
     const name = labels[index]?.name;
     if (attachment.type === 'image') {
       const size = Math.floor((attachment.dataBase64.length * 3) / 4);
-      return [{ id, type: 'image', name: name || attachment.mimeType, mimeType: attachment.mimeType, dataBase64: attachment.dataBase64, size }];
+      const parsed = name?.match(/^(?:图片|Image)\s+(\d+)(?=\s*·|$)/i);
+      let imageIndex = parsed ? Number(parsed[1]) : 0;
+      if (!Number.isInteger(imageIndex) || imageIndex < 1 || usedIndices.has(imageIndex)) {
+        while (usedIndices.has(nextImage)) nextImage += 1;
+        imageIndex = nextImage;
+      }
+      usedIndices.add(imageIndex);
+      nextImage = Math.max(nextImage, imageIndex + 1);
+      return [{ id, type: 'image', name: name || attachment.mimeType, mimeType: attachment.mimeType, dataBase64: attachment.dataBase64, size, index: imageIndex }];
     }
     if (attachment.type === 'file') {
       const parts = attachment.path.split(/[\\/]+/).filter(Boolean);

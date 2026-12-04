@@ -917,6 +917,17 @@
 }
 .queue[data-paused] { border-color: color-mix(in srgb, var(--term-warning) 44%, var(--term-line)); }
 .queueHead { display: flex; align-items: center; gap: var(--space-1_5); padding: 0 var(--space-1); }
+.queueClear {
+  appearance: none; box-shadow: none;
+  display: inline-flex; flex: none; align-items: center; height: 20px; min-height: 0;
+  margin-left: auto; padding: 0 var(--space-1_5);
+  border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: var(--term-text-3);
+  font: inherit; font-size: var(--fs-micro); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.queueClear:hover:not(:disabled) { background: color-mix(in srgb, var(--term-danger) 12%, transparent); color: var(--term-danger); }
+.queueClear:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 .queueHint { margin: 0; color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .queueCount {
   display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 var(--space-1_5);
@@ -1244,7 +1255,9 @@
 .historyError { margin: 0; color: var(--danger); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .historyList { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); }
 .historyRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; padding: var(--space-2_5) var(--space-3); transition: background-color var(--fast) var(--ease); }
-.historyRow:hover { background: var(--row-hover); }
+.historyRow:hover,
+.historyRow[data-active] { background: var(--row-hover); }
+.historyRow[data-active] { box-shadow: inset 2px 0 0 var(--accent); }
 .historyRow[data-current] { background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
 .historyRow + .historyRow { border-top: 1px solid var(--line); }
 .historyCopy { display: flex; flex: 1 1 16em; flex-direction: column; gap: var(--space-0_5); min-width: 0; }

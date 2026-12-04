@@ -21,10 +21,11 @@
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
   gap: var(--space-2); padding: var(--space-2_5) var(--space-4) var(--space-3);
 }
-/* Keep docked AskUser bounded and shrinkable relative to .acpMain so AcpComposer/Stop
-   never clip off-screen and the conversation timeline stays readable at 720x720 (R7, R11). */
-.acpMain:has(> [data-acp-ask-dock='expanded']) > :has(> [role='log']) {
-  min-height: min(120px, 24%);
+/* Keep the conversation timeline readable on 720px viewports whenever expandable docks
+   (AskUser, background tasks, queued prompts or expanded composer) stack at the bottom. */
+.acpMain:has(> [data-acp-ask-dock='expanded']) > :has(> [role='log']),
+.acpMain:has(> .acpBackground[data-open]) > :has(> [role='log']) {
+  min-height: min(140px, 25%);
 }
 .acpMain > [data-acp-ask-dock='expanded'] {
   flex: 0 1 auto;
@@ -38,6 +39,17 @@
   flex: 1 1 auto;
   min-height: 0;
   max-height: none;
+}
+/* Reading and status surfaces outside the timeline inherit the conversation font-size
+   preference so zooming scales plans, background tasks, notices and docks together. */
+.acpFooter,
+.acpBackground,
+.acpError,
+.acpMain > [data-acp-ask-dock] {
+  --fs-body: var(--acp-fs-base, 14px);
+  --fs-control: var(--acp-fs-base, 14px);
+  --fs-caption: var(--acp-fs-code, 13px);
+  --fs-micro: var(--acp-fs-meta, 12px);
 }
 .acpFooter {
   display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
@@ -233,6 +245,10 @@
 
 @container acp-body (max-width: 900px) {
   .acpFooter, .acpBackground, .acpError { max-width: none; }
+}
+
+@container acp-body (max-width: 560px) {
+  .acpMain { padding: var(--space-1_5) var(--space-2) var(--space-2); }
 }
 
 @media (max-width: 760px) {

@@ -98,11 +98,20 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
   const menuOnly = compact || inline.length === 0;
   const hasPopover = menuOnly || overflow.length > 0;
   const popoverSettings = menuOnly ? settings : overflow;
+  const densePopover = popoverSettings.length >= 6;
 
   // A config the host published replaces every value shown optimistically.
   useEffect(() => { setShown({}); }, [config]);
   useEffect(() => { if (!hasPopover) setMenuOpen(false); }, [hasPopover]);
-  useEffect(() => { if (!menuOpen) setMenuFilter(''); }, [menuOpen]);
+  useEffect(() => {
+    if (!menuOpen) {
+      setMenuFilter('');
+      return;
+    }
+    if (densePopover) {
+      requestAnimationFrame(() => menuFilterRef.current?.focus({ preventScroll: true }));
+    }
+  }, [menuOpen, densePopover]);
   // A setting the agent stopped declaring closes its list.
   useEffect(() => {
     if (open && !settings.some((setting) => setting.key === open.key)) setOpen(null);
@@ -126,7 +135,6 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
   const hasDescribedCustom = popoverSettings.some(
     (setting) => !isPrimarySettingCategory(setting.category) && (!!setting.description || setting.options.some((option) => !!option.description)),
   );
-  const densePopover = popoverSettings.length >= 6;
 
   // Anchor the settings popover directly to its trigger button in viewport coordinates so it
   // sits cleanly above the composer action bar and never clips off any screen edge.
@@ -602,6 +610,13 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       value={valueOf(openSetting)}
       state={open}
       anchor={open.anchor}
+      getAnchor={() => {
+        const node = triggers.current.get(open.key) ?? null;
+        const target = open.fromPopover ? summaryRef.current ?? node : node;
+        if (!target) return open.anchor;
+        const rect = target.getBoundingClientRect();
+        return { top: rect.top, bottom: rect.bottom, left: rect.left, width: rect.width };
+      }}
       onBack={open.fromPopover && hasPopover ? backToPopover : undefined}
       onFilter={(filter) => setOpen((current) => (current ? { ...current, filter, active: -1 } : current))}
       onGroup={(group) => setOpen((current) => (current ? { ...current, group, active: -1 } : current))}
@@ -616,11 +631,12 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
  * One selector's open list, fixed against the window so it is not clipped by the input
  * card and measures its real height to flip upward whenever the space below is tight.
  */
-function SettingListbox({ setting, value, state, anchor, onBack, onFilter, onGroup, onActive, onChoose, onClose }: {
+function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFilter, onGroup, onActive, onChoose, onClose }: {
   setting: AcpSetting;
   value: string | boolean;
   state: OpenState;
   anchor: AnchorRect | null;
+  getAnchor?: () => AnchorRect | null;
   onBack?: () => void;
   onFilter: (filter: string) => void;
   onGroup: (group: string) => void;
@@ -649,11 +665,15 @@ function SettingListbox({ setting, value, state, anchor, onBack, onFilter, onGro
 
   const described = setting.options.some((option) => !!option.description);
   const manyOptions = setting.options.length >= 12;
+  const getAnchorRef = useRef(getAnchor);
+  getAnchorRef.current = getAnchor;
   useLayoutEffect(() => {
     if (!anchor) return undefined;
     const place = () => {
+      const liveAnchor = getAnchorRef.current?.() ?? anchor;
+      if (!liveAnchor) return;
       const floor = described ? (manyOptions ? 420 : 360) : (manyOptions ? 300 : 232);
-      const width = Math.min(Math.max(anchor.width, floor), Math.max(220, window.innerWidth - 24));
+      const width = Math.min(Math.max(liveAnchor.width, floor), Math.max(220, window.innerWidth - 24));
       const rowHeight = described ? DESCRIBED_ROW_HEIGHT : ROW_HEIGHT;
       const capHeight = manyOptions ? 460 : 380;
       const chromeHeight = (filterable ? 44 : 0) + (showGroupChips ? 34 : 0) + 46;
@@ -661,17 +681,17 @@ function SettingListbox({ setting, value, state, anchor, onBack, onFilter, onGro
       const measured = pickerRef.current ? Math.min(capHeight, pickerRef.current.scrollHeight + 2) : 0;
       const height = Math.max(estimated, measured);
       let next = listboxPlacement({
-        anchor,
+        anchor: liveAnchor,
         popup: { width, height },
         viewport: { width: window.innerWidth, height: window.innerHeight },
       });
       // Guarantee the rendered popup never clips past the bottom edge even on described lists.
       if (next.placement === 'below' && next.top + next.maxHeight > window.innerHeight - 8) {
-        const aboveRoom = anchor.top - 12;
-        const belowRoom = window.innerHeight - anchor.bottom - 12;
+        const aboveRoom = liveAnchor.top - 12;
+        const belowRoom = window.innerHeight - liveAnchor.bottom - 12;
         if (aboveRoom > belowRoom) {
           const maxHeight = Math.min(height, Math.max(80, aboveRoom));
-          next = { ...next, placement: 'above', maxHeight, top: Math.max(8, anchor.top - 4 - maxHeight) };
+          next = { ...next, placement: 'above', maxHeight, top: Math.max(8, liveAnchor.top - 4 - maxHeight) };
         } else {
           next = { ...next, maxHeight: Math.max(80, belowRoom) };
         }
@@ -680,7 +700,11 @@ function SettingListbox({ setting, value, state, anchor, onBack, onFilter, onGro
     };
     place();
     window.addEventListener('resize', place);
-    return () => window.removeEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
   }, [anchor, rows.length, filterable, described, manyOptions, showGroupChips]);
 
   useEffect(() => {

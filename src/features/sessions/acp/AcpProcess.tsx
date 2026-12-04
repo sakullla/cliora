@@ -7,7 +7,7 @@ import {
   CHANGED_FILES_PREVIEW,
 } from './AcpChangedFilesStrip';
 import { AcpCollapseRail } from './AcpCollapseRail';
-import { AcpStep } from './AcpStep';
+import { AcpStep, stepTime, useStepTook } from './AcpStep';
 import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { toolKindView } from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
@@ -61,7 +61,7 @@ export const AcpProcess = memo(function AcpProcess({
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string) => Promise<void>;
   /** Opens the built-in Diff preview drawer focused on `activePath` (R5). */
-  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string) => void;
+  onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   /** Brings one step into view: the summary jumps to what it counts (R18). */
   onLocateItem?: (id: string) => void;
   forceOpen?: boolean;
@@ -84,6 +84,7 @@ export const AcpProcess = memo(function AcpProcess({
     if (forceOpen) setChoice(true);
   }
   const [stepWindow, setStepWindow] = useViewMemory<StepWindow | null>(`window:${segment.id}`, null);
+  const [kindFilter, setKindFilter] = useViewMemory<string | null>(`filter:${segment.id}`, null);
   const [prevTargetKey, setPrevTargetKey] = useState<string>('');
   const bodyRef = useRef<HTMLDivElement | null>(null);
   /** The step that was on screen when the reader opened the earlier ones, and where it
@@ -95,51 +96,77 @@ export const AcpProcess = memo(function AcpProcess({
   const targeted = (id: string) => id === activeFindItemId || id === locatedId;
   const running = !ended;
   const latestId = running ? items[items.length - 1]?.id ?? null : null;
+  const processTook = useStepTook(snapshot.id, `proc:${segment.id}`, running ? 'in_progress' : 'completed');
 
   const changedFiles = useMemo(() => extractChangedFiles(items), [items]);
 
-  const showKindJumps = !!onLocateItem && summary.kinds.length > 1 && items.length > KIND_JUMP_MIN_STEPS;
-  function locateLatest(kind: (typeof summary.kinds)[number]['kind']) {
-    for (let i = items.length - 1; i >= 0; i--) {
-      if (processItemKind(items[i]) === kind) {
-        onLocateItem?.(items[i].id);
-        return;
-      }
+  const showKindFilters = (summary.kinds.length > 1 && items.length > KIND_JUMP_MIN_STEPS)
+    || (summary.failed > 0 && items.length > 2);
+
+  // If find or locate targets an item excluded by the current kind filter, clear the filter
+  // immediately so the step is visible and never stranded behind a filter chip.
+  const targetId = activeFindItemId ?? locatedId ?? null;
+  const activeFilter = useMemo(() => {
+    if (!kindFilter) return null;
+    if (kindFilter === 'failed') return summary.failed > 0 ? 'failed' : null;
+    return summary.kinds.some((entry) => entry.kind === kindFilter) ? kindFilter : null;
+  }, [kindFilter, summary.failed, summary.kinds]);
+
+  const filteredItems = useMemo(() => {
+    if (!activeFilter) return items;
+    if (activeFilter === 'failed') {
+      return items.filter((item) => item.kind === 'tool' && item.status === 'failed');
     }
+    return items.filter((item) => processItemKind(item) === activeFilter);
+  }, [items, activeFilter]);
+
+  const targetOutsideFilter = !!targetId && !!activeFilter
+    && !filteredItems.some((item) => item.id === targetId)
+    && items.some((item) => item.id === targetId);
+  if (targetOutsideFilter) {
+    setKindFilter(null);
+  }
+  const effectiveItems = targetOutsideFilter ? items : filteredItems;
+  const effectiveFilter = targetOutsideFilter ? null : activeFilter;
+
+  function toggleKindFilter(kind: string) {
+    setKindFilter(effectiveFilter === kind ? null : kind);
+    setStepWindow(null);
   }
 
   // Visible step slice [start, end). Small processes (<= PROCESS_STEP_PAGE) render whole
   // once opened; huge turns stay windowed to PROCESS_STEP_PAGE rows at a time.
-  const defaultStart = running
-    ? (items.length > PROCESS_RECENT ? items.length - PROCESS_RECENT : 0)
-    : (items.length > PROCESS_STEP_PAGE ? items.length - PROCESS_STEP_PAGE : 0);
-  let start = stepWindow ? Math.max(0, Math.min(stepWindow.start, items.length)) : defaultStart;
-  let end = stepWindow?.end != null ? Math.max(start, Math.min(stepWindow.end, items.length)) : items.length;
+  const defaultStart = effectiveFilter
+    ? (effectiveItems.length > PROCESS_STEP_PAGE ? effectiveItems.length - PROCESS_STEP_PAGE : 0)
+    : running
+      ? (effectiveItems.length > PROCESS_RECENT ? effectiveItems.length - PROCESS_RECENT : 0)
+      : (effectiveItems.length > PROCESS_STEP_PAGE ? effectiveItems.length - PROCESS_STEP_PAGE : 0);
+  let start = stepWindow ? Math.max(0, Math.min(stepWindow.start, effectiveItems.length)) : defaultStart;
+  let end = stepWindow?.end != null ? Math.max(start, Math.min(stepWindow.end, effectiveItems.length)) : effectiveItems.length;
 
-  const targetId = activeFindItemId ?? locatedId ?? null;
   const targetCompositeKey = targetId ? `${targetId}:${locateNonce}` : '';
   if (targetCompositeKey !== prevTargetKey) {
     setPrevTargetKey(targetCompositeKey);
     if (targetId) {
-      const targetIndex = items.findIndex((item) => item.id === targetId);
+      const targetIndex = effectiveItems.findIndex((item) => item.id === targetId);
       if (targetIndex >= 0 && (targetIndex < start || targetIndex >= end)) {
         let winStart = 0;
         let winEnd: number | null = null;
-        if (items.length > PROCESS_STEP_PAGE) {
+        if (effectiveItems.length > PROCESS_STEP_PAGE) {
           winStart = Math.max(0, targetIndex - 8);
-          const candidateEnd = Math.min(items.length, winStart + PROCESS_STEP_PAGE);
+          const candidateEnd = Math.min(effectiveItems.length, winStart + PROCESS_STEP_PAGE);
           if (winStart <= 6) winStart = 0;
-          winEnd = items.length - candidateEnd <= 6 ? null : candidateEnd;
+          winEnd = effectiveItems.length - candidateEnd <= 6 ? null : candidateEnd;
         }
         setStepWindow({ start: winStart, end: winEnd });
         start = winStart;
-        end = winEnd ?? items.length;
+        end = winEnd ?? effectiveItems.length;
       }
     }
   }
 
   const hiddenBefore = start;
-  const hiddenAfter = items.length - end;
+  const hiddenAfter = effectiveItems.length - end;
 
   function toggle() {
     setChoice(!open);
@@ -150,7 +177,7 @@ export const AcpProcess = memo(function AcpProcess({
    *  reading down: the position of the first step that stays is kept, measured on the
    *  element itself so a row that also grew elsewhere still lands exactly. */
   function openEarlier() {
-    const anchorId = items[start]?.id;
+    const anchorId = effectiveItems[start]?.id;
     const anchor = anchorId ? bodyRef.current?.querySelector<HTMLElement>(`[data-item-id="${anchorId}"]`) : null;
     pendingEarlier.current = anchor ? { id: anchorId, top: anchor.getBoundingClientRect().top } : null;
     setStepWindow({ start: Math.max(0, start - PROCESS_STEP_PAGE), end: stepWindow?.end ?? null });
@@ -158,7 +185,7 @@ export const AcpProcess = memo(function AcpProcess({
 
   function openLater() {
     const nextEnd = end + PROCESS_STEP_PAGE;
-    setStepWindow({ start, end: nextEnd >= items.length ? null : nextEnd });
+    setStepWindow({ start, end: nextEnd >= effectiveItems.length ? null : nextEnd });
   }
 
   function jumpToLatestSteps() {
@@ -222,6 +249,7 @@ export const AcpProcess = memo(function AcpProcess({
         </span></>}
         {/* The changed-files strip right below already says how many files changed. */}
         {summary.files > 0 && changedFiles.length === 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
+        {processTook != null && processTook >= 1000 && <>{' · '}<span className={styles.processDuration} data-acp-process-time="">{stepTime(processTook)}</span></>}
       </span>
     </button>
 
@@ -236,12 +264,46 @@ export const AcpProcess = memo(function AcpProcess({
 
     {open && <div id={bodyId} ref={bodyRef} className={styles.processBody}>
       <AcpCollapseRail label={t('sessions.acpProcessTitle')} onCollapse={() => setChoice(false)} headerRef={toggleRef} />
-      {showKindJumps && <div className={styles.processJumps} data-acp-process-jumps="">
-        {summary.kinds.map(({ kind }) => <button key={kind} type="button" className={styles.processJump}
-          data-acp-process-jump={kind} title={t('sessions.acpProcessJumpStep')} onClick={() => locateLatest(kind)}>
-          <Icon name={kind === 'thought' ? 'sparkle' : toolKindView(kind).icon} size={11} />
-          {kind === 'thought' ? t('sessions.acpRoleThought') : t(toolKindView(kind).key)}
-        </button>)}
+      {showKindFilters && <div className={styles.processJumps} data-acp-process-jumps="">
+        {summary.kinds.map(({ kind, count }) => {
+          const pressed = effectiveFilter === kind;
+          return <button
+            key={kind}
+            type="button"
+            className={styles.processJump}
+            data-acp-process-jump={kind}
+            data-active={pressed || undefined}
+            aria-pressed={pressed}
+            title={t('sessions.acpProcessFilterHint')}
+            onClick={() => toggleKindFilter(kind)}
+          >
+            <Icon name={kind === 'thought' ? 'sparkle' : toolKindView(kind).icon} size={11} />
+            <span>{kind === 'thought' ? t('sessions.acpRoleThought') : t(toolKindView(kind).key)}</span>
+            <span className={styles.processJumpCount}>{count}</span>
+          </button>;
+        })}
+        {summary.failed > 0 && <button
+          type="button"
+          className={styles.processJump}
+          data-acp-process-jump="failed"
+          data-tone="failed"
+          data-active={effectiveFilter === 'failed' || undefined}
+          aria-pressed={effectiveFilter === 'failed'}
+          title={t('sessions.acpProcessFilterHint')}
+          onClick={() => toggleKindFilter('failed')}
+        >
+          <Icon name="alert" size={11} />
+          <span>{t('sessions.acpProcessFilterFailed')}</span>
+          <span className={styles.processJumpCount}>{summary.failed}</span>
+        </button>}
+        {effectiveFilter && <button
+          type="button"
+          className={styles.linkAction}
+          data-acp-process-filter-clear=""
+          onClick={() => { setKindFilter(null); setStepWindow(null); }}
+        >
+          {t('sessions.acpProcessFilterClear')}
+        </button>}
       </div>}
       {hiddenBefore > 0 && <button type="button" className={styles.processEarlier} data-acp-process-earlier="" aria-expanded={false} onClick={() => openEarlier()}>
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
@@ -249,7 +311,7 @@ export const AcpProcess = memo(function AcpProcess({
           ? t('sessions.acpProcessEarlier', { count: hiddenBefore })
           : t('sessions.acpProcessEarlierBatch', { page: PROCESS_STEP_PAGE, count: hiddenBefore })}
       </button>}
-      {items.slice(start, end).map(step)}
+      {effectiveItems.slice(start, end).map(step)}
       {hiddenAfter > 0 && <div className={styles.processPager}>
         <button type="button" className={styles.processEarlier} data-acp-process-later="" onClick={() => openLater()}>
           <Icon name="chevronDown" size={12} />

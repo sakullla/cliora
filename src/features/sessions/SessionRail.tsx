@@ -63,6 +63,8 @@ export type RailSession = {
   marked: boolean;
   /** 0 or 1 while the session is on screen in a split; null otherwise. */
   pane: number | null;
+  /** Whether this row is an ACP conversation or a terminal session. */
+  kind?: 'acp' | 'terminal';
 };
 /** The search field only earns its room once the list is long enough to scan. */
 export const RAIL_SEARCH_MIN = 4;
@@ -253,6 +255,8 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
     cancelDrag();
   }
 
+  const hasMixedKinds = sessions.some((item) => item.kind === 'acp') && sessions.some((item) => item.kind === 'terminal');
+
   const renderSession = (item: RailSession, group: string) => {
     const { session } = item;
     const selected = session.id === selectedId;
@@ -260,8 +264,9 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
     const command = item.command && commandReplacesTask(item.task) ? item.command : null;
     const failed = sessionConfirmedEnded(session) && session.exitCode != null && session.exitCode !== 0;
     const yolo = session.mode === 'yolo';
-    // YOLO stays discoverable in the tooltip and for assistive tech; the row itself spends its room on state.
-    const tooltip = [stableTitle(item.title), item.place, [item.name, yolo ? t('sessions.modeYolo') : ''].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, item.command?.label ?? ''].filter(Boolean).join('\n');
+    const modeHint = item.kind === 'acp' ? t('sessions.acpModeChatHint') : item.kind === 'terminal' ? t('sessions.acpModeTerminalHint') : '';
+    // YOLO and session kind stay discoverable in the tooltip and for assistive tech; the row itself spends its room on state.
+    const tooltip = [stableTitle(item.title), item.place, [item.name, modeHint, yolo ? t('sessions.modeYolo') : ''].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, item.command?.label ?? ''].filter(Boolean).join('\n');
     const pending = !session.running && remoteSessionMayExist(session);
     // The command's own wording replaces the task wording, and its icon replaces the task icon.
     const state = pending ? t('sessions.sshNeedsCheck') : command ? command.label : item.taskLabel;
@@ -307,11 +312,14 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
             {item.unread && <span className={styles.unreadDot} title={t('sessions.unread')} aria-label={t('sessions.unread')} />}
           </span>
           <span className={styles.sessionSub}>
+            {hasMixedKinds && item.kind && <span className={styles.kindTag} data-session-kind={item.kind} title={modeHint} aria-hidden="true">
+              <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
+            </span>}
             <span className={styles.sessionPlace}>{item.title ? <PlaceLabel text={item.place} parts={places.get(item.place)} /> : <span className={styles.placeTail}>{item.name}</span>}</span>
             {item.pane != null && <span className={styles.paneTag} title={t('sessions.splitView')}><Icon name="columns" size={11} />{item.pane + 1}</span>}
             {failed && <span className={styles.exitTag}>{t('sessions.exitCode', { code: session.exitCode })}</span>}
           </span>
-          <span className={styles.srOnly}>{[item.title ? item.name : '', yolo ? t('sessions.modeYolo') : '', item.taskLabel, item.taskHint, item.command?.label ?? ''].filter(Boolean).join(' · ')}</span>
+          <span className={styles.srOnly}>{[item.title ? item.name : '', modeHint, yolo ? t('sessions.modeYolo') : '', item.taskLabel, item.taskHint, item.command?.label ?? ''].filter(Boolean).join(' · ')}</span>
         </span>
         {/* What the session is doing now — only when it needs saying — then how long it has run. */}
         <span className={styles.sessionMeta} data-tone={pending ? 'pending' : rowTone} data-task={item.task} data-command={command?.tone} data-quiet={quietState || undefined} aria-hidden="true">

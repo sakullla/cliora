@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
@@ -32,8 +32,8 @@ import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { AcpTerminalOutput } from './acp/AcpTerminalOutput';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { pendingApprovalItems, pendingRequest, visibleControls } from './acp/acpView';
-import type { ChangedFileEntry } from './acp/changedFilesModel';
-import type { ProcessActivity } from './acp/timelineModel';
+import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
+import { buildSegments, segmentOptions, type ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
 import styles from './AcpConversation.module.css';
@@ -114,12 +114,14 @@ function backgroundStateLabel(state: string, t: (key: string) => string): string
 function AcpBackgroundBar({
   snapshot,
   live,
+  collapseOnAsk = false,
   onKillTerminal,
   onCancelWorkItem,
   onLocateItem,
 }: {
   snapshot: AcpSessionSnapshot;
   live: boolean;
+  collapseOnAsk?: boolean;
   onKillTerminal: (terminalId: string) => Promise<void>;
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onLocateItem?: (itemId: string) => void;
@@ -136,6 +138,10 @@ function AcpBackgroundBar({
     setExpandedOutputId(null);
     setStopError('');
   }, [snapshot.id]);
+
+  useEffect(() => {
+    if (collapseOnAsk) setOpen(false);
+  }, [collapseOnAsk]);
 
   const background = snapshot.background;
   const rawItems = live && background?.known ? background.items : [];
@@ -343,6 +349,8 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openDiagnostics: () => void;
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
   revealMatch: (match: AcpFindMatch | null) => void;
+  /** Jumps to the next pending approval or focuses/expands the live AskUser dock. */
+  locatePendingOrAsk: () => boolean;
 };
 
 /**
@@ -371,6 +379,8 @@ type AcpConversationProps = {
   workspaces?: BusinessWorkspace[];
   /** Native desktop drag is currently hovering this session pane. */
   dropActive?: boolean;
+  /** Whether the workbench Find overlay is open over this pane. */
+  findOpen?: boolean;
   /** Submits one prompt with its attachments. The first prompt of a launch was already sent natively. */
   onSend: (text: string, attachments: AcpAttachment[]) => Promise<void>;
   onStop: () => Promise<void>;
@@ -506,6 +516,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   promptContext = null,
   workspaces = [],
   dropActive = false,
+  findOpen = false,
   onSend,
   onStop,
   onAnswer,
@@ -552,7 +563,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
   const [diffDrawer, setDiffDrawer] = useState<{
-    files: readonly ChangedFileEntry[];
+    scope: 'turn' | 'all';
+    segmentId: string | null;
+    fallbackFiles: readonly ChangedFileEntry[];
     activePath: string;
   } | null>(null);
   const [searchState, setSearchState] = useState<{
@@ -593,6 +606,35 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const offscreenApprovals = waitingApprovals.filter((id) => !visiblePending.has(id));
   const canSend = live && !login && snapshot.state !== 'starting';
   const showDropOverlay = live && !login && (dragOver || dropActive);
+  const allChangedFiles = useMemo(() => extractChangedFiles(snapshot.timeline), [snapshot.timeline]);
+  const allChangedSummary = useMemo(() => summarizeChangedFiles(allChangedFiles), [allChangedFiles]);
+  const hasLiveAsk = useMemo(() => {
+    if (!live || login || !snapshot.pending.length) return false;
+    const pendingSet = new Set(snapshot.pending);
+    return snapshot.timeline.some((item) => {
+      if (item.kind === 'elicitation' && item.decision === 'pending' && item.requestId && pendingSet.has(item.requestId)) return true;
+      if (item.kind === 'tool' && item.permission?.userQuestion && pendingSet.has(item.permission.requestId)) return true;
+      return false;
+    });
+  }, [live, login, snapshot.pending, snapshot.timeline]);
+  const activeDiffFiles = useMemo(() => {
+    if (!diffDrawer) return [];
+    if (diffDrawer.scope === 'all') return allChangedFiles;
+    if (diffDrawer.segmentId) {
+      const segments = buildSegments(snapshot.timeline, segmentOptions(snapshot));
+      for (const segment of segments) {
+        if (segment.kind === 'process' && segment.id === diffDrawer.segmentId) {
+          const liveFiles = extractChangedFiles(segment.items);
+          if (liveFiles.length) return liveFiles;
+        }
+        if (segment.kind === 'subagent' && segment.id === diffDrawer.segmentId) {
+          const liveFiles = extractChangedFiles(segment.children);
+          if (liveFiles.length) return liveFiles;
+        }
+      }
+    }
+    return diffDrawer.fallbackFiles;
+  }, [diffDrawer, allChangedFiles, snapshot]);
 
   useEffect(() => {
     setDiffDrawer(null);
@@ -650,7 +692,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     openHistory: () => setHistoryOpen(true),
     openDiagnostics: () => setDiagnosticsOpen(true),
     findMatches: (query, caseSensitive = false) => {
-      const matches = searchAcpTimeline(snapshotRef.current, query, caseSensitive);
+      const snap = snapshotRef.current;
+      const matches = searchAcpTimeline(snap, query, caseSensitive, {
+        dockedAskUser: acpIsLive(snap) && !acpNeedsLogin(snap),
+      });
       setSearchState((current) => (current.query === query && current.caseSensitive === caseSensitive
         ? current
         : { ...current, query, caseSensitive }));
@@ -672,6 +717,28 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         }
         return { ...current, active: match };
       });
+    },
+    locatePendingOrAsk: () => {
+      if (hasLiveAsk) {
+        const dock = bodyRef.current?.querySelector<HTMLElement>('[data-acp-ask-dock]');
+        if (dock) {
+          if (dock.dataset.acpAskDock === 'minimized') {
+            dock.querySelector<HTMLButtonElement>('[data-acp-ask-toggle]')?.click();
+          }
+          requestAnimationFrame(() => {
+            const first = bodyRef.current?.querySelector<HTMLElement>(
+              '[data-acp-ask-dock="expanded"] button:not(:disabled), [data-acp-ask-dock="expanded"] input:not(:disabled), [data-acp-ask-dock="expanded"] textarea:not(:disabled), [data-acp-ask-dock="expanded"] [role="radio"]',
+            );
+            first?.focus();
+          });
+          return true;
+        }
+      }
+      if (waitingApprovals.length > 0) {
+        locatePending();
+        return true;
+      }
+      return false;
     },
   }));
 
@@ -714,8 +781,13 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     timelineRef.current?.scrollToItem(target);
   }
 
-  const openDiff = useCallback((files: readonly ChangedFileEntry[], activePath: string) => {
-    setDiffDrawer({ files, activePath });
+  const openDiff = useCallback((files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => {
+    setDiffDrawer({
+      scope: segmentId ? 'turn' : 'all',
+      segmentId: segmentId ?? null,
+      fallbackFiles: files,
+      activePath,
+    });
   }, []);
 
   const locateDiffStep = useCallback((stepId: string) => {
@@ -735,6 +807,16 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       data-acp-body={snapshot.id}
       data-diff-open={diffDrawer ? '' : undefined}
       data-drop-active={showDropOverlay || undefined}
+      onKeyDown={(event) => {
+        if (event.defaultPrevented) return;
+        if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+          const target = event.target as HTMLElement | null;
+          if (target?.closest('[data-acp-diff-drawer], [role="menu"], [role="listbox"]')) return;
+          if (timelineRef.current?.jumpTurn(event.key === 'ArrowUp' ? -1 : 1)) {
+            event.preventDefault();
+          }
+        }
+      }}
       onDragOver={(event) => {
         if (!live || login || !event.dataTransfer?.types?.includes('Files')) return;
         event.preventDefault();
@@ -784,6 +866,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onRetryTurn={canSend && !turnBusy ? (target) => { void composerRef.current?.retry(target); } : undefined}
           onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
           onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}
+          findOpen={findOpen || Boolean(searchState.query)}
           searchQuery={searchState.query}
           searchCase={searchState.caseSensitive}
           activeFindItemId={searchState.active?.itemId ?? null}
@@ -806,14 +889,33 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         <AcpBackgroundBar
           snapshot={snapshot}
           live={live}
+          collapseOnAsk={hasLiveAsk}
           onKillTerminal={onKillTerminal}
           onCancelWorkItem={onCancelWorkItem}
           onLocateItem={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
         />
-        {/* What the turn is doing and what waits for the person share one row above the
-            input, so the bottom of the pane never stacks two status bars. */}
+        {/* What the turn is doing, session-wide changed files and what waits for the person
+            share one row above the input, so the bottom of the pane never stacks status bars. */}
         <div className={acpStyles.statusDock} data-acp-dock="">
           <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={active} />
+          {allChangedFiles.length > 0 && <button
+            type="button"
+            className={acpStyles.sessionFilesPill}
+            data-acp-session-files=""
+            data-active={(diffDrawer?.scope === 'all') || undefined}
+            title={t('sessions.acpSessionChangedFilesHint')}
+            onClick={() => setDiffDrawer((current) => (current?.scope === 'all'
+              ? null
+              : { scope: 'all', segmentId: null, fallbackFiles: allChangedFiles, activePath: allChangedFiles[0].path }))}
+          >
+            <Icon name="file" size={11} />
+            <span>{t('sessions.acpSessionChangedFiles', { count: allChangedSummary.files })}</span>
+            {(allChangedSummary.added > 0 || allChangedSummary.removed > 0) && <span className={acpStyles.changedFilesStats}>
+              {allChangedSummary.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: allChangedSummary.added })}</span>}
+              {allChangedSummary.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: allChangedSummary.removed })}</span>}
+            </span>}
+            <Icon name="chevronRight" size={10} />
+          </button>}
           <AcpPendingBar count={waitingApprovals.length} offscreen={offscreenApprovals.length} onLocate={locatePending} />
         </div>
         {error && <p className={styles.acpError} role="alert">{error}</p>}
@@ -871,11 +973,18 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           />
         </>}
       </div>
-      {diffDrawer && <AcpDiffDrawer
+      {diffDrawer && activeDiffFiles.length > 0 && <AcpDiffDrawer
         open
-        files={diffDrawer.files}
+        files={activeDiffFiles}
         activePath={diffDrawer.activePath}
         directory={snapshot.directory}
+        scope={diffDrawer.segmentId && allChangedFiles.length > activeDiffFiles.length ? diffDrawer.scope : (diffDrawer.segmentId && diffDrawer.scope === 'all' ? 'all' : undefined)}
+        allFilesCount={allChangedFiles.length}
+        onToggleScope={diffDrawer.segmentId && allChangedFiles.length > 0 ? () => setDiffDrawer((current) => {
+          if (!current) return null;
+          const nextScope = current.scope === 'all' ? 'turn' : 'all';
+          return { ...current, scope: nextScope };
+        }) : undefined}
         onSelectPath={(path) => setDiffDrawer((current) => (current ? { ...current, activePath: path } : null))}
         onClose={() => setDiffDrawer(null)}
         onLocateStep={locateDiffStep}

@@ -185,6 +185,7 @@ export function AcpDiff({
     if (forceOpen) setExpanded(true);
   }
   const [rowLimit, setRowLimit] = useState(ROW_LIMIT);
+  const [wrap, setWrap] = useState(true);
   const [openError, setOpenError] = useState('');
   // Compute line diffs lazily when expanded so a batch tool call with dozens of folded diffs
   // spends zero CPU and memory until the reader opens one.
@@ -230,6 +231,18 @@ export function AcpDiff({
       {headingSuffix && renderHighlighted(headingSuffix, searchQuery, searchCase)}
     </>;
 
+  const canWrapToggle = expanded && !!diff && !diff.tooLarge && diff.rows.length > 0;
+  const wrapButton = canWrapToggle ? <button
+    type="button"
+    className={styles.codeToggle}
+    data-diff-wrap=""
+    aria-pressed={wrap}
+    title={t(wrap ? 'sessions.acpDiffNoWrap' : 'sessions.acpDiffWrap')}
+    onClick={() => setWrap((current) => !current)}
+  >
+    {t(wrap ? 'sessions.acpDiffWrap' : 'sessions.acpDiffNoWrap')}
+  </button> : null;
+
   return <div className={styles.diff} data-content="diff" data-open={expanded || undefined} data-embedded={embedded || undefined}>
     {embedded
       ? <div className={styles.diffHeadEmbedded}>
@@ -241,6 +254,7 @@ export function AcpDiff({
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}
+          {wrapButton}
           {embeddedActions}
           <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
         </span>
@@ -265,6 +279,7 @@ export function AcpDiff({
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}
+          {wrapButton}
           {canOpenPath && <button
             type="button"
             className={styles.iconAction}
@@ -312,7 +327,7 @@ export function AcpDiff({
               <span>{twiglaneBusy ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffOpenTwiglaneFull')}</span>
             </button>}
           </div>
-          : <div className={styles.diffRows} role="table" aria-label={heading}>
+          : <div className={styles.diffRows} data-nowrap={!wrap || undefined} role="table" aria-label={heading}>
             {shown.map((row, index) => row.kind === 'skip'
               ? <div key={index} className={styles.diffSkip} role="row">
                 <span role="cell">{t('sessions.acpDiffSkip', { count: row.count })}</span>

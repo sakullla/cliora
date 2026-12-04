@@ -194,7 +194,7 @@ test('a declared but unverified ACP entry may be tried and is never described as
   await expect(page.locator('[data-acp="true"][data-pane-session="a1"]')).toBeVisible();
 });
 
-test('advanced settings switch one launch between the terminal and a conversation without changing the saved start mode', async ({ page }) => {
+test('primary option strip switches one launch between the terminal and a conversation without changing the saved start mode', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp' });
   await openWorkbench(page);
   const open = async () => {
@@ -206,18 +206,16 @@ test('advanced settings switch one launch between the terminal and a conversatio
   const advanced = (dialog: ReturnType<Page['getByRole']>) => dialog.getByRole('button', { name: /高级设置/ });
   const access = (dialog: ReturnType<Page['getByRole']>) => dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
 
-  // The saved mode is a conversation: the advanced row names it, and its section offers the terminal.
+  // The saved mode is a conversation: the primary option strip exposes the switch directly.
   let dialog = await open();
-  await expect(advanced(dialog)).toContainText('ACP 对话');
-  await advanced(dialog).click();
   await expect(access(dialog).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
   await expect(dialog.locator('[data-launch-access-hint]')).toContainText('设置里保存的默认启动方式');
+  await advanced(dialog).click();
   await expect(dialog.locator('[data-acp-session-options]')).toBeVisible();
   await access(dialog).getByRole('radio', { name: '终端' }).click();
   // A terminal launch has no conversation options and no conversation chip; the hint says it is for this launch.
   await expect(dialog.locator('[data-acp-session-options]')).toHaveCount(0);
   await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await expect(advanced(dialog)).toContainText('终端');
   await expect(dialog.locator('[data-launch-access-hint]')).toContainText('只对这次启动生效');
   await dialog.locator('[data-dialog-save]').click();
   await expect(dialog).toHaveCount(0);
@@ -228,10 +226,10 @@ test('advanced settings switch one launch between the terminal and a conversatio
 
   // The next opening starts from the saved mode again, and the conversation can be chosen back.
   dialog = await open();
-  await advanced(dialog).click();
   await expect(access(dialog).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
   await access(dialog).getByRole('radio', { name: '终端' }).click();
   await access(dialog).getByRole('radio', { name: 'ACP 对话' }).click();
+  await advanced(dialog).click();
   await expect(dialog.locator('[data-acp-session-options]')).toBeVisible();
   await dialog.locator('[data-dialog-save]').click();
   launches = await page.evaluate(() => (window as any).__acpTest.launches);
@@ -243,9 +241,8 @@ test('a terminal start mode can switch one launch to a conversation', async ({ p
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  // A terminal launch shows no conversation chip, but the tool's ACP entry is one choice away.
+  // A terminal launch shows no conversation chip, and the tool's ACP entry is one click away on the primary strip.
   await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await dialog.getByRole('button', { name: /高级设置/ }).click();
   const access = dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
   await expect(access.getByRole('radio', { name: '终端' })).toHaveAttribute('aria-checked', 'true');
   await access.getByRole('radio', { name: 'ACP 对话' }).click();
@@ -261,7 +258,6 @@ test('a saved conversation mode on a tool without an ACP entry keeps ACP disable
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
   await expect(dialog.locator('[data-dialog-save]')).toBeDisabled();
-  await dialog.getByRole('button', { name: /高级设置/ }).click();
   const access = dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
   const acpOption = access.getByRole('radio', { name: 'ACP 对话' });
   await expect(acpOption).toBeDisabled();
@@ -1189,4 +1185,29 @@ test('clicking terminal login on a local restore failure while on a remote host 
   // Switches to the local scope where the new terminal lives and never stays stuck on "正在读取会话".
   await expect(page.getByText('正在读取会话')).toHaveCount(0);
   await expect(page.getByRole('region', { name: '当前会话' })).toBeVisible();
+});
+
+test('ACP rail elevates auth_required to attention, stage bar uses Close label, and connection diagnostics stays reachable with zero logs', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [
+      snapshot({ id: 'a1', state: 'ready', diagnostics: [], timeline: [agentMessage('m1', '就绪')] }),
+      snapshot({ id: 'a2', state: 'auth_required', authMethods: [{ id: 'oauth', name: '登录', description: null }], diagnostics: [] }),
+    ],
+  });
+  await openWorkbench(page);
+  // auth_required conversation lands in the attention bucket so the user never misses a login prompt.
+  const authRow = page.locator('[data-drag-id="a2"]');
+  await expect(authRow).toHaveAttribute('data-bucket', 'attention');
+
+  // Stage bar labels live ACP close action clearly to distinguish from composer's Stop button.
+  await expect(page.getByRole('button', { name: '关闭并结束当前对话' })).toBeVisible();
+
+  // Pane menu exposes "连接与诊断" even when diagnostics log is empty.
+  await page.getByRole('button', { name: '更多终端操作' }).click();
+  const diagItem = page.locator('[data-acp-menu-diagnostics]');
+  await expect(diagItem).toBeVisible();
+  await expect(diagItem).toContainText('连接与诊断');
+  await diagItem.click();
+  await expect(page.getByRole('dialog')).toContainText('暂无诊断输出');
 });

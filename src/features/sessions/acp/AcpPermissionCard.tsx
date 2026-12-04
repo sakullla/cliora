@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpPermissionRequest } from '../../../types/acp';
@@ -48,6 +48,11 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
   const { t } = useTranslation();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const permActionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    setSelectedIndex(null);
+  }, [request.requestId]);
 
   function handlePermActionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number, total: number) {
     if (busy || total < 2 || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -64,20 +69,31 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
     if (busy || !request.options.length || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
       event.preventDefault();
-      optionRefs.current[(index + 1) % request.options.length]?.focus();
+      const next = (index + 1) % request.options.length;
+      setSelectedIndex(next);
+      optionRefs.current[next]?.focus();
       return;
     }
     if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
       event.preventDefault();
-      optionRefs.current[(index - 1 + request.options.length) % request.options.length]?.focus();
+      const next = (index - 1 + request.options.length) % request.options.length;
+      setSelectedIndex(next);
+      optionRefs.current[next]?.focus();
       return;
     }
-    if (!event.ctrlKey && !event.metaKey && !event.altKey && /^[1-9]$/.test(event.key)) {
-      const target = Number(event.key) - 1;
-      if (target >= 0 && target < request.options.length) {
+  }
+
+  function handleQuestionSectionKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
+    if (busy || !request.options.length || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+    const target = event.target as HTMLElement | null;
+    if (target && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
+    if (/^[1-9]$/.test(event.key)) {
+      const idx = Number(event.key) - 1;
+      if (idx >= 0 && idx < request.options.length) {
         event.preventDefault();
-        optionRefs.current[target]?.focus();
-        onAnswer(request.requestId, request.options[target].optionId);
+        setSelectedIndex(idx);
+        optionRefs.current[idx]?.focus();
       }
     }
   }
@@ -95,6 +111,7 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
       data-request-id={request.requestId}
       data-card="question"
       aria-busy={busy || undefined}
+      onKeyDown={handleQuestionSectionKeyDown}
     >
       {!docked && <div className={cardStyles.cardHead}>
         <strong className={cardStyles.cardTitle}><Icon name="user" size={13} />{t('sessions.taskNeedsAnswer')}</strong>
@@ -112,7 +129,9 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
           data-variant="secondary"
           data-option-kind={option.kind}
           data-choice-value={option.optionId}
+          data-selected={selectedIndex === index || undefined}
           disabled={busy}
+          onFocus={() => setSelectedIndex(index)}
           onClick={() => onAnswer(request.requestId, option.optionId)}
           onKeyDown={(event) => handleQuestionKeyDown(event, index)}
         >

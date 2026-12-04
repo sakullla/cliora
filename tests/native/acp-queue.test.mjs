@@ -48,10 +48,18 @@ test('a prompt taken out of the queue goes back into the input with its attachme
   ], labels);
   assert.equal(back[0].type, 'image');
   assert.equal(back[0].name, '图片 1');
+  assert.equal(back[0].index, 1);
   assert.equal(back[0].dataBase64, 'AAAA');
   assert.equal(back[1].type, 'file');
   assert.equal(back[1].path, '/work/notes.md');
   assert.notEqual(back[0].id, back[1].id);
+  // Restored unnamed queued images receive sequential 1-based indices.
+  const unnamed = composerAttachments([
+    { type: 'image', mimeType: 'image/png', dataBase64: 'AAAA' },
+    { type: 'image', mimeType: 'image/png', dataBase64: 'BBBB' },
+  ], []);
+  assert.equal(unnamed[0].index, 1);
+  assert.equal(unnamed[1].index, 2);
   // Without labels a file is named after its path.
   assert.equal(composerAttachments([{ type: 'file', path: 'C:\\work\\a.ts' }], [])[0].name, 'a.ts');
 });

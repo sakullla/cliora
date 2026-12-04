@@ -57,7 +57,9 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
   const [busy, setBusy] = useState('');
   const [rowError, setRowError] = useState('');
   const [filter, setFilter] = useState('');
+  const [activeIdx, setActiveIdx] = useState(-1);
   const filterRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLUListElement | null>(null);
   const generation = useRef(0);
   const transport = snapshot.transport;
   const host = transport && transport.target !== 'local'
@@ -162,8 +164,40 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
       return title.includes(trimmedFilter) || cwd.includes(trimmedFilter);
     })
     : sessions;
+
+  useEffect(() => {
+    if (open && filterable) {
+      requestAnimationFrame(() => filterRef.current?.focus({ preventScroll: true }));
+    }
+  }, [open, filterable]);
+
+  useEffect(() => {
+    setActiveIdx(-1);
+  }, [open, trimmedFilter]);
+
+  function handleHistoryKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (!visibleSessions.length || busy || confirm) return;
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const step = event.key === 'ArrowDown' ? 1 : -1;
+      const next = activeIdx < 0
+        ? (step > 0 ? 0 : visibleSessions.length - 1)
+        : (activeIdx + step + visibleSessions.length) % visibleSessions.length;
+      setActiveIdx(next);
+      listRef.current?.querySelectorAll<HTMLElement>('[data-native-id]')[next]?.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (event.key === 'Enter' && activeIdx >= 0 && activeIdx < visibleSessions.length) {
+      const chosen = visibleSessions[activeIdx];
+      if (chosen && !chosen.current) {
+        event.preventDefault();
+        void resume(chosen);
+      }
+    }
+  }
+
   return <GuideDialog open={open} title={t('sessions.acpHistoryTitle', { tool: toolName })} hint={listable ? t('sessions.acpHistoryHint') : undefined} closeDisabled={busy.startsWith('resume:') || busy === 'new'} onClose={close}>
-    <div className={styles.history} data-acp-history="">
+    <div className={styles.history} data-acp-history="" onKeyDown={handleHistoryKeyDown}>
       {!listable ? <>
         <div className={styles.historyNote} role="status" data-acp-history-unsupported="">
           <span>{t('sessions.acpHistoryUnsupported', { tool: toolName })}</span>
@@ -235,12 +269,12 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
           </button>}
         </div>}
         {sessions.length > 0 && visibleSessions.length === 0 && <p className={styles.historyNote} role="status" data-acp-history-filter-empty="">{t('sessions.acpHistoryFilterEmpty')}</p>}
-        {visibleSessions.length > 0 && <ul className={styles.historyList} aria-label={t('sessions.acpHistory')}>
-          {visibleSessions.map((item) => {
+        {visibleSessions.length > 0 && <ul ref={listRef} className={styles.historyList} aria-label={t('sessions.acpHistory')}>
+          {visibleSessions.map((item, idx) => {
             const title = item.title ? visibleControls(item.title) : t('sessions.acpHistoryUntitled');
             const updated = when(item.updatedAt, i18n.language);
             const asking = confirm === item.nativeId;
-            return <li key={item.nativeId} className={styles.historyRow} data-native-id={item.nativeId} data-current={item.current || undefined}>
+            return <li key={item.nativeId} className={styles.historyRow} data-native-id={item.nativeId} data-current={item.current || undefined} data-active={idx === activeIdx || undefined} onMouseMove={() => { if (activeIdx !== idx) setActiveIdx(idx); }}>
               <div className={styles.historyCopy}>
                 <strong className={styles.historyTitle}>{title}</strong>
                 <span className={styles.historyMeta}>

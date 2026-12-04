@@ -21,16 +21,32 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
   const current = entries.find((entry) => entry.status === 'in_progress') ?? null;
   const [open, setOpen] = useState(!finished);
   const detailsRef = useRef<HTMLDetailsElement>(null);
-  // What the plan says, not which array carries it.
+  const userCollapsedRef = useRef(false);
+  const prevContentSigRef = useRef('');
+  const prevFinishedRef = useRef(finished);
+  // What the plan says (content + status) for scroll-tracking, and content-only for detecting
+  // a brand new plan vs ordinary status ticks on the same plan.
   const signature = useMemo(() => JSON.stringify(entries.map((entry) => [entry.status, entry.content])), [entries]);
-  // Each change of the plan decides afresh: finished folds, unfinished opens. The
-  // reader's own fold reaches state only through a later toggle event, so state may
-  // still read the old value here; set the element too, or an update that lands in
-  // that gap would leave it folded.
+  const contentSignature = useMemo(() => JSON.stringify(entries.map((entry) => entry.content)), [entries]);
+  // Finished plans auto-fold. Unfinished plans auto-open when a brand new plan arrives or
+  // re-opens from finished, while respecting the reader's manual fold during ordinary ticks.
   useEffect(() => {
-    setOpen(!finished);
-    if (detailsRef.current) detailsRef.current.open = !finished;
-  }, [signature, finished]);
+    const planChanged = prevContentSigRef.current !== '' && prevContentSigRef.current !== contentSignature;
+    const reopenedFromFinished = prevFinishedRef.current && !finished;
+    prevContentSigRef.current = contentSignature;
+    prevFinishedRef.current = finished;
+    if (finished) {
+      userCollapsedRef.current = false;
+      setOpen(false);
+      if (detailsRef.current) detailsRef.current.open = false;
+      return;
+    }
+    if (planChanged || reopenedFromFinished || !userCollapsedRef.current) {
+      userCollapsedRef.current = false;
+      setOpen(true);
+      if (detailsRef.current) detailsRef.current.open = true;
+    }
+  }, [signature, contentSignature, finished]);
   // A long plan scrolls inside its own panel: keep the step in progress in view as the
   // plan advances, without moving anything outside the panel.
   // The panel may first lay out hidden (a background pane) or resize with the window, so
@@ -55,7 +71,18 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
     return () => observer.disconnect();
   }, [signature, open]);
   if (!entries.length) return null;
-  return <details ref={detailsRef} className={styles.plan} open={open} data-acp-plan="" data-finished={finished || undefined} onToggle={(event) => setOpen(event.currentTarget.open)}>
+  return <details
+    ref={detailsRef}
+    className={styles.plan}
+    open={open}
+    data-acp-plan=""
+    data-finished={finished || undefined}
+    onToggle={(event) => {
+      const next = event.currentTarget.open;
+      userCollapsedRef.current = !finished && !next;
+      setOpen(next);
+    }}
+  >
     <summary className={styles.planHead}>
       <Icon name="chevronRight" size={12} className={styles.disclosure} />
       <span className={styles.planIcon} aria-hidden="true"><Icon name={finished ? 'check' : 'list'} size={12} /></span>

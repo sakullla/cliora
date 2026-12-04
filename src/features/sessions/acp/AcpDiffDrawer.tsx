@@ -41,6 +41,10 @@ export type AcpDiffDrawerProps = {
   directory?: string;
   /** 'auto' docks side-by-side on >= 1040px and overlays below; 'overlay' always overlays. */
   mode?: 'auto' | 'overlay';
+  /** Optional scope switch between current turn files and all files changed across the conversation. */
+  scope?: 'turn' | 'all';
+  allFilesCount?: number;
+  onToggleScope?: () => void;
   onSelectPath: (path: string) => void;
   onClose: () => void;
   onLocateStep?: (stepId: string) => void;
@@ -60,6 +64,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   activePath,
   directory,
   mode = 'auto',
+  scope,
+  allFilesCount = 0,
+  onToggleScope,
   onSelectPath,
   onClose,
   onLocateStep,
@@ -159,21 +166,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       onClose();
       return;
     }
-    if (event.key === 'ArrowUp' && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.ctrlKey && !event.metaKey) {
       const target = event.target as HTMLElement | null;
-      if (target?.tagName === 'TEXTAREA') return;
+      const inInput = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA' || target?.tagName === 'SELECT';
+      const inDiffContent = !!target?.closest('[data-acp-diff-content]');
+      if (!event.altKey && (inInput || inDiffContent)) return;
       if (filtered.length > 1) {
         event.preventDefault();
-        stepFile(-1);
-      }
-      return;
-    }
-    if (event.key === 'ArrowDown' && !event.altKey && !event.ctrlKey && !event.metaKey) {
-      const target = event.target as HTMLElement | null;
-      if (target?.tagName === 'TEXTAREA') return;
-      if (filtered.length > 1) {
-        event.preventDefault();
-        stepFile(1);
+        stepFile(event.key === 'ArrowUp' ? -1 : 1);
       }
     }
   }
@@ -243,6 +243,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </span>}
       </div>
       <div className={styles.diffDrawerActions}>
+        {onToggleScope && scope && allFilesCount > 0 && <button
+          type="button"
+          className={styles.diffDrawerActionBtn}
+          data-acp-diff-drawer-scope={scope}
+          onClick={onToggleScope}
+        >
+          <span>{scope === 'all' ? t('sessions.acpDiffDrawerScopeAll', { count: allFilesCount }) : t('sessions.acpDiffDrawerScopeTurn')}</span>
+        </button>}
         {hasMultiple && <div className={styles.diffDrawerStepper}>
           <button
             type="button"
@@ -396,7 +404,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </div>
       </div>}
 
-      <div className={styles.diffDrawerContent}>
+      <div className={styles.diffDrawerContent} data-acp-diff-content="">
         {activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
           <p className={styles.note}>{t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}</p>
         </div>}

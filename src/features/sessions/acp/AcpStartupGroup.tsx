@@ -1,7 +1,8 @@
-import { memo, useId, useState } from 'react';
+import { memo, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpMediaRecord } from '../../../types/acp';
+import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpMessage } from './AcpMessage';
 import { carriesInboundImage } from './acpMediaModel';
 import { useViewMemory } from './acpRenderCache';
@@ -57,6 +58,7 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useViewMemory(id, false);
   // Starts unforced, so a group that mounts already targeted opens too.
   const [prevForceOpen, setPrevForceOpen] = useState(false);
@@ -67,13 +69,14 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
   const preview = previewOf(items);
 
   return <section className={styles.startup} data-acp-startup={id} data-open={open || undefined} aria-label={t('sessions.acpStartupTitle')}>
-    <button type="button" className={styles.startupToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
+    <button ref={toggleRef} type="button" className={styles.startupToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(!open)}>
       <Icon name="chevronRight" size={12} className={styles.disclosure} />
       <Icon name="info" size={12} />
       <span className={styles.startupTitle}>{t('sessions.acpStartupTitle')}</span>
       {!open && preview && <span className={styles.startupPreview}>{preview}</span>}
     </button>
     {open && <div id={bodyId} className={styles.startupBody}>
+      <AcpCollapseRail label={t('sessions.acpStartupTitle')} onCollapse={() => setOpen(false)} headerRef={toggleRef} />
       {items.map((item) => {
         const isFindActive = item.id === activeFindItemId;
         const isLocated = item.id === locatedId;
