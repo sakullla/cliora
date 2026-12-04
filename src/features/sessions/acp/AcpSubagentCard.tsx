@@ -1,7 +1,7 @@
 import { memo, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
+import type { AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpChangedFilesStrip } from './AcpChangedFilesStrip';
@@ -11,7 +11,7 @@ import { AcpMessage } from './AcpMessage';
 import { AcpPlan } from './AcpPlan';
 import { AcpStep } from './AcpStep';
 import { AcpToolCard } from './AcpToolCard';
-import { useViewMemory } from './acpRenderCache';
+import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { formatTokens, previewText, subagentStateKey, subagentSummaryView, visibleControls } from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
@@ -62,7 +62,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   searchCase = false,
 }: {
   segment: SubagentSegment;
-  snapshot: AcpSessionSnapshot;
+  snapshot: AcpTimelineRowState;
   toolName: string;
   renderMarkdown: boolean;
   streamingId?: string | null;

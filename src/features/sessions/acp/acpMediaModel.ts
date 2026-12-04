@@ -6,9 +6,8 @@ import type { AcpMediaRecord } from '../../../types/acp';
  * The snapshot carries a media record per picture — its type, size, the message or
  * tool call it belongs to and, when the bytes could not be kept, the reason — but
  * never the bytes. A view that shows a picture asks the store for it: the bytes are
- * read once per record, turned into a URL, and that URL stays alive while the session
- * does, so a snapshot, an increment or a session switch never pulls a picture out from
- * under a thumbnail that is still on screen. Closing the session revokes them all.
+ * read once per record and turned into a URL while the host retains the record.
+ * Evicting a record or closing the session revokes its URL.
  *
  * A record with no bytes is not read at all: its reason is what the view shows, so a
  * missing picture is explained instead of drawn as an empty frame.
@@ -35,12 +34,12 @@ export type MediaBytes = { mimeType: string; dataBase64: string };
 
 /** Where a decoded picture becomes a URL, and where it is given back. */
 export type MediaUrlHost = {
-  create: (mimeType: string, bytes: Uint8Array) => string | null;
+  create: (mimeType: string, bytes: Uint8Array<ArrayBuffer>) => string | null;
   revoke: (url: string) => void;
 };
 
 /** Base64 to bytes; null when the payload is not base64 at all. */
-export function decodeMedia(dataBase64: string): Uint8Array | null {
+export function decodeMedia(dataBase64: string): Uint8Array<ArrayBuffer> | null {
   try {
     const binary = atob(dataBase64);
     const bytes = new Uint8Array(binary.length);
@@ -107,6 +106,8 @@ export type AcpMediaStore = {
   request: (sessionId: string, mediaId: string) => void;
   /** The URL on screen turned out not to decode: forget it and say so. */
   fail: (sessionId: string, mediaId: string, failure: MediaFailure) => void;
+  /** Keep URLs and requests for records the host still advertises. */
+  retain: (sessionId: string, records: readonly AcpMediaRecord[]) => void;
   /** The session was closed: every URL it bound is revoked and every record forgotten. */
   release: (sessionId: string) => void;
   subscribe: (listener: () => void) => () => void;
@@ -116,12 +117,7 @@ export type AcpMediaStore = {
 
 export function createAcpMediaStore(readBytes: (sessionId: string, mediaId: string) => Promise<MediaBytes>, urls: MediaUrlHost): AcpMediaStore {
   const views = new Map<string, MediaView>();
-  const pending = new Set<string>();
   const listeners = new Set<() => void>();
-  /** Bumped when a session is closed: bytes in flight for the closed session must not
-   *  become a URL nothing owns, and must not be mistaken for a later open. */
-  const generations = new Map<string, number>();
-  const generationOf = (sessionId: string) => generations.get(sessionId) ?? 0;
 
   // sessionId + NUL + mediaId: two conversations never share a record id lookup.
   const keyOf = (sessionId: string, mediaId: string) => `${sessionId}\u0000${mediaId}`;
@@ -130,6 +126,19 @@ export function createAcpMediaStore(readBytes: (sessionId: string, mediaId: stri
   function setView(sessionId: string, mediaId: string, view: MediaView) {
     views.set(keyOf(sessionId, mediaId), view);
     notify();
+  }
+
+  function retain(sessionId: string, records: readonly AcpMediaRecord[]) {
+    const prefix = sessionPrefix(sessionId);
+    const keep = new Set(records.filter((record) => record.available).map((record) => record.id));
+    let changed = false;
+    for (const [key, view] of views) {
+      if (!key.startsWith(prefix) || keep.has(key.slice(prefix.length))) continue;
+      if (view.status === 'ready') urls.revoke(view.url);
+      views.delete(key);
+      changed = true;
+    }
+    if (changed) notify();
   }
 
   return {
@@ -145,13 +154,13 @@ export function createAcpMediaStore(readBytes: (sessionId: string, mediaId: stri
       // not asked for again. A failure is a stated reason for this session, not a retry
       // loop whenever a thumbnail re-mounts.
       if (views.has(key)) return;
-      pending.add(key);
-      const generation = generationOf(sessionId);
-      setView(sessionId, mediaId, { status: 'loading' });
+      const loading: MediaView = { status: 'loading' };
+      setView(sessionId, mediaId, loading);
       void (async () => {
         let view: MediaView;
         try {
           const blob = await readBytes(sessionId, mediaId);
+          if (views.get(key) !== loading) return;
           const bytes = decodeMedia(blob.dataBase64);
           const url = bytes ? urls.create(blob.mimeType, bytes) : null;
           view = url ? { status: 'ready', url } : { status: 'failed', failure: { code: 'undecodable' } };
@@ -159,36 +168,19 @@ export function createAcpMediaStore(readBytes: (sessionId: string, mediaId: stri
           const detail = String((value as { message?: string })?.message ?? value ?? '');
           view = { status: 'failed', failure: { code: 'load', ...(detail ? { detail } : {}) } };
         }
-        pending.delete(key);
-        // The session was closed while its bytes were being read: the URL is given back
-        // at once instead of outliving the conversation that asked for it.
-        if (generationOf(sessionId) !== generation) {
-          if (view.status === 'ready') urls.revoke(view.url);
-          return;
-        }
+        if (views.get(key) !== loading) return;
         setView(sessionId, mediaId, view);
       })();
     },
     fail(sessionId, mediaId, failure) {
       const key = keyOf(sessionId, mediaId);
       const current = views.get(key);
-      if (current?.status === 'ready') urls.revoke(current.url);
-      views.delete(key);
+      if (current?.status !== 'ready') return;
+      urls.revoke(current.url);
       setView(sessionId, mediaId, { status: 'failed', failure });
     },
-    release(sessionId) {
-      generations.set(sessionId, generationOf(sessionId) + 1);
-      const prefix = sessionPrefix(sessionId);
-      let changed = false;
-      for (const [key, view] of [...views]) {
-        if (!key.startsWith(prefix)) continue;
-        if (view.status === 'ready') urls.revoke(view.url);
-        views.delete(key);
-        changed = true;
-      }
-      for (const key of [...pending]) if (key.startsWith(prefix)) pending.delete(key);
-      if (changed) notify();
-    },
+    retain,
+    release: (sessionId) => retain(sessionId, []),
     held(sessionId) {
       const prefix = sessionPrefix(sessionId);
       return [...views.keys()].filter((key) => key.startsWith(prefix)).length;

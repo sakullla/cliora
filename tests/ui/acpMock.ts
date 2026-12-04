@@ -312,12 +312,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
         // The mock is the host side: what it publishes stays readable afterwards, so a
         // media record announced by an event answers a later acp_media read for it.
         const snapshot = find(String(event.sessionId ?? ''));
-        const record = event.record as { id?: string } | undefined;
-        if (snapshot && event.kind === 'media' && record?.id) {
-          const media = (snapshot.media ??= []) as Array<{ id: string }>;
-          const at = media.findIndex((item) => item.id === record.id);
-          if (at < 0) media.push(record as { id: string });
-          else media[at] = record as { id: string };
+        if (snapshot && event.kind === 'media' && Array.isArray(event.records)) {
+          snapshot.media = event.records;
         }
         const published = snapshot && event.kind === 'snapshot' && event.snapshot
           ? { ...event, snapshot: { ...(event.snapshot as object), queue: view(queueOf(snapshot.id)) } }

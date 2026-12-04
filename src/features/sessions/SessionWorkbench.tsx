@@ -47,7 +47,7 @@ import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationHandle, type AcpFindMatch } from './AcpConversation';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
-import { releaseAcpMedia } from './acp/acpMediaCache';
+import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
 import { acpHeaderLabelKey } from './acp/acpView';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import type {
@@ -549,7 +549,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  their own ordered snapshots in a store outside React: each mounted conversation
    *  subscribes to its own session, and the frame only to the summaries it shows. A
    *  conversation the user closed is retired there, so a later read never puts it back. */
-  const [acpStore] = useState(() => createAcpStore());
+  const [acpStore] = useState(() => createAcpStore({ onMediaChange: retainAcpMedia }));
   useEffect(() => () => acpStore.dispose(), [acpStore]);
   const conversations = useSyncExternalStore(acpStore.subscribeSummaries, acpStore.summaries);
   const sessionStateUpdates = useRef(new Map<string, WorkbenchSession>());

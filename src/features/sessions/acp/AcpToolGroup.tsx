@@ -1,9 +1,8 @@
 import { memo, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpSessionSnapshot } from '../../../types/acp';
 import { AcpToolCard } from './AcpToolCard';
-import { useViewMemory } from './acpRenderCache';
+import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import type { AcpToolItem, ToolGroupKindCount } from './timelineModel';
 import { toolKindView } from './acpView';
 import styles from './acp.module.css';
@@ -35,7 +34,7 @@ export const AcpToolGroup = memo(function AcpToolGroup({
   id: string;
   items: readonly AcpToolItem[];
   kindCounts: readonly ToolGroupKindCount[];
-  snapshot: AcpSessionSnapshot;
+  snapshot: AcpTimelineRowState;
   busyKey: string;
   onAnswer: (requestId: string, optionId: string | null) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;

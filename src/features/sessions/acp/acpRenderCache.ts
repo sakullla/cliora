@@ -4,6 +4,8 @@ import { acpIsLive, acpTerminal } from '../acpSession.ts';
 import type { HighlightRun } from './acpHighlight';
 import { AcpSessionContext } from './acpImageCache.ts';
 
+export type AcpTimelineRowState = Pick<AcpSessionSnapshot, 'id' | 'state' | 'pending' | 'terminals' | 'omittedTerminalIds' | 'directory' | 'media'>;
+
 /**
  * What one conversation's view remembers outside its components (R13). The timeline
  * renders only the segments near the viewport and nothing while its pane is hidden, so
@@ -110,19 +112,19 @@ export function hasAcpRenderCache(sessionId: string): boolean {
  * but not this; a body that compared the whole snapshot would diff its edit again on
  * every line of that output.
  */
-export function toolBodySnapshotEqual(call: AcpToolCall, previous: AcpSessionSnapshot, next: AcpSessionSnapshot): boolean {
+export function toolBodySnapshotEqual(call: AcpToolCall, previous: AcpTimelineRowState, next: AcpTimelineRowState): boolean {
   if (previous === next) return true;
   if (acpIsLive(previous) !== acpIsLive(next) || previous.directory !== next.directory) return false;
   for (const content of call.content) {
     // A picture the host published after the call arrived is drawn only if the body
     // renders again for its record (R25); an unrelated record changes nothing here.
     if (content.type === 'image' && content.mediaId && previous.media !== next.media) {
-      const record = (snapshot: AcpSessionSnapshot) => snapshot.media?.find((entry) => entry.id === content.mediaId);
+      const record = (snapshot: AcpTimelineRowState) => snapshot.media?.find((entry) => entry.id === content.mediaId);
       if (record(previous) !== record(next)) return false;
     }
     if (content.type !== 'terminal') continue;
     if (acpTerminal(previous, content.terminalId) !== acpTerminal(next, content.terminalId)) return false;
-    const omitted = (snapshot: AcpSessionSnapshot) => (snapshot.omittedTerminalIds ?? []).includes(content.terminalId);
+    const omitted = (snapshot: AcpTimelineRowState) => (snapshot.omittedTerminalIds ?? []).includes(content.terminalId);
     if (omitted(previous) !== omitted(next)) return false;
   }
   return true;
@@ -130,7 +132,7 @@ export function toolBodySnapshotEqual(call: AcpToolCall, previous: AcpSessionSna
 
 /** Props comparison for a memoized tool body: every prop the same, the snapshot as far
  *  as the body reads it (toolBodySnapshotEqual). */
-export function toolBodyPropsEqual<P extends { call: AcpToolCall; snapshot: AcpSessionSnapshot }>(previous: P, next: P): boolean {
+export function toolBodyPropsEqual<P extends { call: AcpToolCall; snapshot: AcpTimelineRowState }>(previous: P, next: P): boolean {
   const keys = Object.keys(next) as (keyof P)[];
   if (keys.length !== Object.keys(previous).length) return false;
   for (const key of keys) if (key !== 'snapshot' && !Object.is(previous[key], next[key])) return false;

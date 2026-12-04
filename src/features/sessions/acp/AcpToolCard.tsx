@@ -1,12 +1,12 @@
 import { memo, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
+import type { AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpPermissionCard } from './AcpPermissionCard';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
-import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
+import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpInputStreaming, toolKindOf, toolKindView, toolStatusIcon, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
@@ -36,7 +36,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   located = false,
 }: {
   call: AcpToolCall;
-  snapshot: AcpSessionSnapshot;
+  snapshot: AcpTimelineRowState;
   busy: boolean;
   onAnswer: (requestId: string, optionId: string | null) => void;
   onKillTerminal: (terminalId: string) => Promise<void>;

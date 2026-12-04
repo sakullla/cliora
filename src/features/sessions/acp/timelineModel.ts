@@ -657,23 +657,20 @@ export function sameSegment(a: TimelineSegment, b: TimelineSegment): boolean {
 
 /** Whether a split separates an announced subagent from any of its child items. */
 function hasCrossSplitSubagent(timeline: readonly AcpTimelineItem[], split: number): boolean {
-  const prefixSubagents = new Set<string>();
   const tailSubagents = new Set<string>();
-  for (let index = 0; index < split; index += 1) {
-    const item = timeline[index];
-    if (item.kind === 'subagent' && item.sessionId) prefixSubagents.add(item.sessionId);
-  }
+  const tailReferences = new Set<string>();
   for (let index = split; index < timeline.length; index += 1) {
     const item = timeline[index];
     if (item.kind === 'subagent' && item.sessionId) tailSubagents.add(item.sessionId);
     const child = ownSubagent(item);
-    if (child && prefixSubagents.has(child)) return true;
+    if (child) tailReferences.add(child);
   }
-  if (tailSubagents.size > 0) {
-    for (let index = 0; index < split; index += 1) {
-      const child = ownSubagent(timeline[index]);
-      if (child && tailSubagents.has(child)) return true;
-    }
+  if (!tailSubagents.size && !tailReferences.size) return false;
+  for (let index = 0; index < split; index += 1) {
+    const item = timeline[index];
+    if (item.kind === 'subagent' && tailReferences.has(item.sessionId)) return true;
+    const child = ownSubagent(item);
+    if (child && tailSubagents.has(child)) return true;
   }
   return false;
 }
@@ -728,10 +725,13 @@ export function createSegmentBuilder(): SegmentBuilder {
     }
 
     let next: TimelineSegment[];
+    let reused = 0;
     if (split > 0 && earlier && !hasCrossSplitSubagent(timeline, split)) {
       if (!prefixValid(timeline, split, pendingKey)) {
         const items = timeline.slice(0, split);
         prefix = { split, items, pendingKey, segments: buildSegments(items, { turnOpen: false, pending: pendingList }) };
+      } else {
+        reused = prefix!.segments.length;
       }
       next = [...prefix!.segments, ...buildSegments(timeline.slice(split), { turnOpen, pending: pendingList })];
     } else {
@@ -740,15 +740,18 @@ export function createSegmentBuilder(): SegmentBuilder {
     }
 
     const previous = new Map<string, TimelineSegment>();
-    for (const segment of result) previous.set(segmentKey(segment), segment);
+    for (let index = reused; index < result.length; index += 1) {
+      const segment = result[index];
+      previous.set(segmentKey(segment), segment);
+    }
     let unchanged = next.length === result.length;
-    for (let index = 0; index < next.length; index += 1) {
+    for (let index = reused; index < next.length; index += 1) {
       const old = previous.get(segmentKey(next[index]));
       if (old && sameSegment(old, next[index])) next[index] = old;
       if (next[index] !== result[index]) unchanged = false;
     }
     // The cached prefix keeps the reused objects, so the next hit needs no reconciling.
-    if (prefix) prefix.segments = next.slice(0, prefix.segments.length);
+    if (prefix && !reused) prefix.segments = next.slice(0, prefix.segments.length);
     lastTimeline = timeline;
     lastPendingKey = pendingKey;
     lastTurnOpen = turnOpen;

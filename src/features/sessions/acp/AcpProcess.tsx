@@ -1,7 +1,6 @@
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpSessionSnapshot } from '../../../types/acp';
 import {
   AcpChangedFilesStrip,
   CHANGED_FILES_PAGE,
@@ -9,7 +8,7 @@ import {
 } from './AcpChangedFilesStrip';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpStep } from './AcpStep';
-import { useViewMemory } from './acpRenderCache';
+import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { toolKindView } from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { processItemKind, type TimelineSegment } from './timelineModel';
@@ -55,7 +54,7 @@ export const AcpProcess = memo(function AcpProcess({
   searchCase = false,
 }: {
   segment: ProcessSegment;
-  snapshot: AcpSessionSnapshot;
+  snapshot: AcpTimelineRowState;
   /** The item the agent is streaming into, if any. */
   streamingId?: string | null;
   onKillTerminal: (terminalId: string) => Promise<void>;

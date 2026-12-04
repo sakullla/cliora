@@ -18,10 +18,15 @@ export type CachedImage = {
 export type SentImage = { name: string; mimeType: string; dataBase64: string };
 
 type Expectation = { before: Set<string>; images: SentImage[] };
+type BoundImage = CachedImage & { bytes: number };
 
 const EMPTY: readonly CachedImage[] = Object.freeze([]);
-const bound = new Map<string, Map<string, readonly CachedImage[]>>();
-const expected = new Map<string, Expectation[]>();
+// A prompt can include eight 5 MiB images. Keep room for one such prompt and
+// evict old previews even when short text keeps the timeline under its budget.
+const PREVIEW_BYTES = 48 * 1024 * 1024;
+const PREVIEW_COUNT = 24;
+const bound = new Map<string, Map<string, readonly BoundImage[]>>();
+const expected = new Map<string, Expectation>();
 const listeners = new Set<() => void>();
 
 /** The session id of the conversation rendering a message. */
@@ -60,18 +65,20 @@ export function userMessageIds(timeline: readonly AcpTimelineItem[]): Set<string
  *  with image attachments. Only one prompt is in flight at a time, so the match is unique. */
 export function expectAcpImages(sessionId: string, before: Set<string>, images: SentImage[]) {
   if (!sessionId || !images.length) return;
-  const list = expected.get(sessionId) ?? [];
-  list.push({ before, images });
-  expected.set(sessionId, list);
+  expected.set(sessionId, { before, images });
 }
 
-function blobUrl(image: SentImage): string | null {
+function cachedImage(image: SentImage): BoundImage | null {
   if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return null;
   try {
     const binary = atob(image.dataBase64);
     const bytes = new Uint8Array(binary.length);
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
-    return URL.createObjectURL(new Blob([bytes], { type: image.mimeType }));
+    return {
+      url: URL.createObjectURL(new Blob([bytes], { type: image.mimeType })),
+      name: imageFileName(image.name),
+      bytes: bytes.length,
+    };
   } catch {
     return null;
   }
@@ -79,32 +86,34 @@ function blobUrl(image: SentImage): string | null {
 
 /** Binds waiting pictures to the user messages the host has published meanwhile. */
 export function bindAcpImages(sessionId: string, timeline: readonly AcpTimelineItem[]) {
-  const list = expected.get(sessionId);
-  if (!list?.length) return;
-  let changed = false;
-  const messages = bound.get(sessionId) ?? new Map<string, readonly CachedImage[]>();
-  while (list.length) {
-    const next = list[0];
-    const target = timeline.find((item) => item.kind === 'message' && item.role === 'user' && !item.subagent
-      && !next.before.has(item.id) && !messages.has(item.id)
-      && !!item.attachments?.some((attachment) => attachment.type === 'image'));
-    if (!target) break;
-    list.shift();
-    const images: CachedImage[] = [];
-    for (const image of next.images) {
-      const url = blobUrl(image);
-      if (url) images.push({ url, name: imageFileName(image.name) });
-    }
-    if (images.length) {
-      messages.set(target.id, images);
-      changed = true;
+  const next = expected.get(sessionId);
+  if (!next) return;
+  const messages = bound.get(sessionId) ?? new Map<string, readonly BoundImage[]>();
+  const target = timeline.find((item) => item.kind === 'message' && item.role === 'user' && !item.subagent
+    && !next.before.has(item.id) && !messages.has(item.id) && hasImageAttachment(item));
+  if (!target) return;
+  expected.delete(sessionId);
+  const images = next.images.map(cachedImage).filter((image): image is BoundImage => image !== null);
+  if (!images.length) return;
+  messages.set(target.id, images);
+  let bytes = 0;
+  let count = 0;
+  for (const group of messages.values()) {
+    count += group.length;
+    for (const image of group) bytes += image.bytes;
+  }
+  for (const [id, group] of messages) {
+    if (count <= PREVIEW_COUNT && bytes <= PREVIEW_BYTES) break;
+    messages.delete(id);
+    count -= group.length;
+    for (const image of group) {
+      bytes -= image.bytes;
+      revokeUrl(image.url);
     }
   }
-  if (!list.length) expected.delete(sessionId);
-  if (changed) {
-    bound.set(sessionId, messages);
-    notify();
-  }
+  if (messages.size) bound.set(sessionId, messages);
+  else bound.delete(sessionId);
+  notify();
 }
 
 function revokeUrl(url: string) {
@@ -159,7 +168,7 @@ function turnCompatible(prev: UserMessage | undefined, next: UserMessage): boole
 /**
  * Detects user messages rekeyed between two snapshots of the same session (ACP v2
  * `finish_insertion` renaming `turn-N-user` -> `messageId`) and migrates their cached
- * preview Blob URLs so thumbnails stay visible instead of disappearing (R9).
+ * preview Blob URLs and releases previews belonging to trimmed messages.
  */
 export function migrateAcpImagesOnTimelineChange(
   sessionId: string,
@@ -170,15 +179,15 @@ export function migrateAcpImagesOnTimelineChange(
   const messages = bound.get(sessionId);
   if (!messages?.size) return false;
 
+  const nextIds = userMessageIds(nextTimeline);
+  const missingIds = [...messages.keys()].filter((id) => !nextIds.has(id));
+  if (!missingIds.length) return false;
   const nextUsers = mainUserMessages(nextTimeline);
-  if (!nextUsers.length) return false;
-  const nextIds = new Set(nextUsers.map((item) => item.id));
   const hasPrevious = previousTimeline !== undefined;
   const prevUsers = mainUserMessages(previousTimeline);
   const prevIds = new Set(prevUsers.map((item) => item.id));
   const prevById = new Map<string, { item: UserMessage; index: number }>();
   prevUsers.forEach((item, index) => prevById.set(item.id, { item, index }));
-  const missingIds = [...messages.keys()].filter((id) => !nextIds.has(id));
 
   let migrated = false;
   for (const oldId of missingIds) {
@@ -216,6 +225,16 @@ export function migrateAcpImagesOnTimelineChange(
       migrated = true;
     }
   }
+  let removed = false;
+  for (const id of missingIds) {
+    const images = messages.get(id);
+    if (!images) continue; // It was rekeyed above.
+    messages.delete(id);
+    for (const image of images) revokeUrl(image.url);
+    removed = true;
+  }
+  if (!messages.size) bound.delete(sessionId);
+  if (removed) notify();
   return migrated;
 }
 

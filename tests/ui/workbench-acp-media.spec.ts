@@ -162,8 +162,9 @@ test('a picture the host publishes after its message appears in place, and a fai
   // The host then publishes the records for this very message: the first picture appears
   // in place without a reload and is read once; the second has no bytes, so the read
   // failure is worded instead of leaving the earlier guess on screen.
-  await send(page, { sessionId: 'a1', seq: 2, kind: 'media', record: record('m-later', { messageId: 'turn-1-user' }) });
-  await send(page, { sessionId: 'a1', seq: 3, kind: 'media', record: record('m-gone', { messageId: 'turn-1-user' }) });
+  const later = record('m-later', { messageId: 'turn-1-user' });
+  await send(page, { sessionId: 'a1', seq: 2, kind: 'media', records: [later] });
+  await send(page, { sessionId: 'a1', seq: 3, kind: 'media', records: [later, record('m-gone', { messageId: 'turn-1-user' })] });
   const thumb = bubble.locator('[data-acp-image-thumb]');
   await expect(thumb).toHaveCount(1);
   await expect(thumb.locator('img')).toHaveAttribute('alt', 'later.png');
@@ -202,8 +203,8 @@ test('a tool’s returned pictures draw in one grid, and a missing or broken one
   await expect(grid).toHaveCount(1);
   const thumbs = grid.locator('[data-acp-image-thumb]');
   await expect(thumbs).toHaveCount(2);
-  const natural = await thumbs.locator('img').evaluateAll((nodes) => nodes.map((node) => (node as HTMLImageElement).naturalWidth));
-  expect(natural).toEqual([4, 4]);
+  await expect.poll(() => thumbs.locator('img').evaluateAll((nodes) =>
+    nodes.map((node) => (node as HTMLImageElement).naturalWidth))).toEqual([4, 4]);
 
   // A content that named no record says the original did not travel with the history.
   await panel.locator('[data-item-id="tool:t2"]').getByRole('button', { name: /旧截图/ }).click();
@@ -263,6 +264,10 @@ test('a picture the agent sends back draws under its own reply, and says why whe
     const revoke = URL.revokeObjectURL.bind(URL);
     URL.revokeObjectURL = (url: string) => { revoked.push(url); revoke(url); };
   });
+  const initialMedia = [
+    record('m-reply', { messageId: 'reply-1', source: 'inbound' }),
+    record('m-gone', { messageId: 'reply-2', source: 'inbound', available: false, reason: 'not-reported' }),
+  ];
   await installAcpMock(page, {
     interaction: 'acp',
     mediaData: { 'm-reply': PIXELS.png, 'm-late': PIXELS.gif },
@@ -271,10 +276,7 @@ test('a picture the agent sends back draws under its own reply, and says why whe
       agentMessage('reply-1', '图在这里。'),
       agentMessage('reply-2', '这张只留下记录。'),
       agentMessage('reply-3', '这张稍后才到。'),
-    ] as any, media: [
-      record('m-reply', { messageId: 'reply-1', source: 'inbound' }),
-      record('m-gone', { messageId: 'reply-2', source: 'inbound', available: false, reason: 'not-reported' }),
-    ] })],
+    ] as any, media: initialMedia })],
   });
   await openWorkbench(page);
   const panel = panelOf(page);
@@ -307,7 +309,8 @@ test('a picture the agent sends back draws under its own reply, and says why whe
 
   // A picture the host publishes after its reply is already on screen appears in place:
   // the reply is handed the new record and nothing is read for the pictures that have none.
-  await send(page, { sessionId: 'a1', seq: 2, kind: 'media', record: record('m-late', { messageId: 'reply-3', source: 'inbound', mimeType: 'image/gif' }) });
+  const lateRecord = record('m-late', { messageId: 'reply-3', source: 'inbound', mimeType: 'image/gif' });
+  await send(page, { sessionId: 'a1', seq: 2, kind: 'media', records: [...initialMedia, lateRecord] });
   const late = panel.locator('[data-item-id="reply-3"] [data-acp-image-thumb]');
   await expect(late).toHaveCount(1);
   await expect.poll(() => late.locator('img').evaluate((node) => (node as HTMLImageElement).naturalWidth)).toBe(4);
@@ -315,11 +318,17 @@ test('a picture the agent sends back draws under its own reply, and says why whe
   expect((await testState(page)).mediaReads).toEqual([['a1', 'm-reply'], ['a1', 'm-late']]);
 
   // A snapshot or an increment asks the host nothing and revokes nothing (R25).
-  await hostState(page, 'a1', { seq: 3 });
+  await hostState(page, 'a1', { seq: 3, media: [...initialMedia, lateRecord] });
   await expect(first).toHaveCount(1);
   await expect(late).toHaveCount(1);
   expect((await testState(page)).mediaReads).toHaveLength(2);
   expect(await page.evaluate(() => (window as any).__revoked)).toEqual([]);
+
+  const oldUrl = await first.locator('img').getAttribute('src');
+  await send(page, { sessionId: 'a1', seq: 4, kind: 'media', records: [initialMedia[1], lateRecord] });
+  await expect(first).toHaveCount(0);
+  await expect(late).toHaveCount(1);
+  await expect.poll(() => page.evaluate(() => (window as any).__revoked)).toEqual([oldUrl]);
 });
 
 /** Pictures fit the narrowest supported window in one theme (R22/R25). */

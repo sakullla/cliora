@@ -21,7 +21,7 @@ import { AcpToolCard } from './AcpToolCard';
 import { AcpToolGroup } from './AcpToolGroup';
 import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
-import { readTimelineAnchor, writeTimelineAnchor, type TimelineAnchor } from './acpRenderCache';
+import { readTimelineAnchor, writeTimelineAnchor, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { pendingApprovalItems, previewText, visibleControls } from './acpView';
 import type { ChangedFileEntry } from './changedFilesModel';
@@ -315,7 +315,7 @@ type SegmentRowProps = {
   head: boolean;
   toolName: string;
   /** The conversation as far as rows read it: state, pending requests, terminals, directory. */
-  snapshot: AcpSessionSnapshot;
+  snapshot: AcpTimelineRowState;
   busyKey: string;
   handlers: RowHandlers;
   canOpenPath: boolean;
@@ -845,16 +845,10 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   const [metrics, setMetrics] = useState({ gap: 12, margin: 8 });
 
   const timeline = snapshot.timeline;
-  const userTurns = useMemo(() => {
-    const turns: Array<{ id: string; index: number; preview: string }> = [];
-    for (const item of timeline) {
-      if (item.kind === 'message' && item.role === 'user' && !item.subagent) {
-        const preview = previewText(item.text) || (item.attachments?.length ? `[${item.attachments.length}]` : '');
-        turns.push({ id: item.id, index: turns.length + 1, preview });
-      }
-    }
-    return turns;
-  }, [timeline]);
+  const userTurns = useMemo(() => timeline.filter((item): item is Extract<AcpTimelineItem, { kind: 'message' }> =>
+    item.kind === 'message' && item.role === 'user' && !item.subagent), [timeline]);
+  const userTurnPreviews = useMemo(() => outlineOpen ? userTurns.map((item) =>
+    previewText(item.text) || (item.attachments?.length ? `[${item.attachments.length}]` : '')) : [], [outlineOpen, userTurns]);
   const last = timeline[timeline.length - 1];
   const running = snapshot.state === 'running';
   const live = acpIsLive(snapshot);
@@ -901,11 +895,9 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
     : null;
   const renderMarkdown = active || !following;
 
-  const rowSnapshot = useMemo(
-    () => snapshot,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [snapshot.id, snapshot.state, snapshot.pending, snapshot.terminals, snapshot.omittedTerminalIds, snapshot.directory, snapshot.media],
-  );
+  const { id, state, pending, terminals, omittedTerminalIds, directory, media } = snapshot;
+  const rowSnapshot = useMemo<AcpTimelineRowState>(() => ({ id, state, pending, terminals, omittedTerminalIds, directory, media }),
+    [id, state, pending, terminals, omittedTerminalIds, directory, media]);
   const handlersRef = useRef({
     onAnswer,
     onAnswerAccess,
@@ -1023,6 +1015,12 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
   });
   const virtualRef = useRef(virtualizer);
   virtualRef.current = virtualizer;
+  useLayoutEffect(() => {
+    const keys = new Set(keysRef.current.keys);
+    for (const key of virtualizer.itemSizeCache.keys()) {
+      if (typeof key === 'string' && !keys.has(key)) virtualizer.itemSizeCache.delete(key);
+    }
+  }, [keyVersion, virtualizer]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange ??= (item, _delta, instance) => {
     if (followRef.current) return false;
     const offset = logRef.current?.scrollTop ?? 0;
@@ -1652,7 +1650,7 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
             className={styles.outlineItem}
             data-acp-outline-item={turn.id}
             data-active={index === outlineActive || undefined}
-            title={turn.preview}
+            title={userTurnPreviews[index]}
             onMouseMove={() => setOutlineActive(index)}
             onClick={() => {
               lastTurnJumpRef.current = index;
@@ -1660,8 +1658,8 @@ export const AcpTimeline = forwardRef<AcpTimelineHandle, {
               scrollToItem(turn.id, { focus: false });
             }}
           >
-            <span className={styles.outlineNum}>#{turn.index}</span>
-            <span className={styles.outlineText}>{turn.preview || t('sessions.acpRoleUser')}</span>
+            <span className={styles.outlineNum}>#{index + 1}</span>
+            <span className={styles.outlineText}>{userTurnPreviews[index] || t('sessions.acpRoleUser')}</span>
           </button>)}
         </div>
       </div>}

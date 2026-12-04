@@ -116,7 +116,11 @@ function sameSummary(a: AcpSummary | undefined, b: AcpSummary): boolean {
     && a.phase.phase === b.phase.phase && a.phase.labelKey === b.phase.labelKey && a.phase.action === b.phase.action;
 }
 
-export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldError?: AcpFoldErrorReporter } = {}): AcpStore {
+export function createAcpStore(options: {
+  schedule?: AcpFlushScheduler;
+  onFoldError?: AcpFoldErrorReporter;
+  onMediaChange?: (id: string, records: NonNullable<AcpSessionSnapshot['media']>) => void;
+} = {}): AcpStore {
   const schedule = options.schedule ?? frameScheduler;
   const reportFoldError = options.onFoldError ?? consoleReporter;
   let failures = 0;
@@ -127,6 +131,14 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
   const summaryListeners = new Set<() => void>();
   let summaryMap: ReadonlyMap<string, AcpSummary> = new Map();
   let cancelScheduled: (() => void) | null = null;
+
+  function storeConversation(id: string, next: AcpConversation, previous: AcpConversation | undefined, replacedTimeline: boolean) {
+    if (replacedTimeline && previous && next.snapshot.timeline !== previous.snapshot.timeline) {
+      migrateAcpImagesOnTimelineChange(id, previous.snapshot.timeline, next.snapshot.timeline, next.snapshot.foreground?.insertion?.messageId);
+    }
+    conversations.set(id, next);
+    if (next.snapshot.media !== previous?.snapshot.media) options.onMediaChange?.(id, next.snapshot.media ?? []);
+  }
 
   /** Recomputes the summaries of the changed sessions, then notifies their subscribers. */
   function commit(changed: Iterable<string>) {
@@ -164,17 +176,10 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
     if (!events) return { folded: false, rest: false };
     const current = conversations.get(id);
     let updated: AcpConversation | null = current ?? null;
+    let replacedTimeline = false;
     const done = (rest: boolean) => {
       if (!updated || updated === current) return { folded: false, rest };
-      if (current && updated.snapshot.timeline !== current.snapshot.timeline) {
-        migrateAcpImagesOnTimelineChange(
-          id,
-          current.snapshot.timeline,
-          updated.snapshot.timeline,
-          updated.snapshot.foreground?.insertion?.messageId,
-        );
-      }
-      conversations.set(id, updated);
+      storeConversation(id, updated, current, replacedTimeline);
       return { folded: true, rest };
     };
     const started = performance.now();
@@ -182,6 +187,7 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
       const batch = events.splice(0, whole ? events.length : FOLD_SLICE_EVENTS);
       if (!batch.length) break;
       try {
+        replacedTimeline ||= batch.some((event) => event.kind === 'snapshot');
         updated = applyAcpEvents(updated ?? undefined, batch) ?? updated;
       } catch (error) {
         failures += 1;
@@ -233,15 +239,7 @@ export function createAcpStore(options: { schedule?: AcpFlushScheduler; onFoldEr
         if (folded) commit([id]);
         return;
       }
-      if (existing && snapshot.timeline !== existing.snapshot.timeline) {
-        migrateAcpImagesOnTimelineChange(
-          id,
-          existing.snapshot.timeline,
-          snapshot.timeline,
-          snapshot.foreground?.insertion?.messageId,
-        );
-      }
-      conversations.set(id, { snapshot });
+      storeConversation(id, { snapshot }, existing, true);
       commit([id]);
     },
     push(event) {

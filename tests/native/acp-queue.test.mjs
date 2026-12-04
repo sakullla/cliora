@@ -220,7 +220,7 @@ test('acpStore migrates cached user images when ACP v2 snapshot rekeys turn-N-us
   store.dispose();
 });
 
-test('trimmed earlier turn cached image never hijacks a later turn confirmedMessageId or mismatched turnId', () => {
+test('trimming a turn revokes its images and preserves later v2 rekeys', async () => {
   const sessionId = 'img-rekey-trimmed';
   const store = createAcpStore({ schedule: (flush) => { flush(); return () => {}; } });
   const turn1User = {
@@ -253,6 +253,8 @@ test('trimmed earlier turn cached image never hijacks a later turn confirmedMess
 
   // Snapshot seq 2: Turn 1 was trimmed; Turn 2 provisional user message arrives and binds its own image.
   store.register(makeStoreSnapshot(sessionId, 2, [turn2User]));
+  assert.equal(readAcpImages(sessionId, 'turn-1-user').length, 0);
+  await assert.rejects(fetch(oldUrl));
   expectAcpImages(sessionId, new Set(), [{ name: 'new-turn.png', mimeType: 'image/png', dataBase64: TINY_PNG }]);
   bindAcpImages(sessionId, store.get(sessionId).snapshot.timeline);
   const newUrl = readAcpImages(sessionId, 'turn-2-user')[0]?.url;
@@ -279,7 +281,8 @@ test('trimmed earlier turn cached image never hijacks a later turn confirmedMess
   const turn3Other = { ...turn2Confirmed, id: 'msg-srv-3', turnId: 'turn-3' };
   assert.equal(migrateAcpImagesOnTimelineChange(sessionId, [turn2Confirmed], [turn3Other], 'msg-srv-3'), false);
   assert.equal(readAcpImages(sessionId, 'msg-srv-3').length, 0);
-  assert.equal(readAcpImages(sessionId, 'msg-srv-2')[0]?.url, newUrl);
+  assert.equal(readAcpImages(sessionId, 'msg-srv-2').length, 0);
+  await assert.rejects(fetch(newUrl));
 
   store.retire(sessionId);
   store.dispose();

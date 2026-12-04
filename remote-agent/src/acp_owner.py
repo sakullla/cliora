@@ -16,6 +16,7 @@ import uuid
 FRAME = 32 * 1024 * 1024
 HISTORY = 16 * 1024 * 1024
 QUEUE_ITEMS = 50
+DESKTOP_WRITE_TIMEOUT = 15
 
 
 def encode(frame):
@@ -63,7 +64,7 @@ class Owner:
             return None
         frame = {"jsonrpc": "2.0", "method": "session/update", "params": {
             "sessionId": self.native, "update": {"sessionUpdate": "user_message_chunk", "content": block}}}
-        self.remember(frame)
+        self.remember(encode(frame))
         if block.get("type") == "text" and isinstance(block.get("text"), str) and block["text"]:
             self.synthetic_user_echo.append(block["text"].replace("\r\n", "\n").strip())
         return frame
@@ -83,17 +84,44 @@ class Owner:
             return True
         return False
 
-    def remember(self, frame):
-        data = encode(frame)
+    def remember(self, data):
         self.history.append(data)
         self.history_bytes += len(data)
         while self.history_bytes > HISTORY or len(self.history) > 12000:
             self.history_bytes -= len(self.history.popleft())
             self.clipped = True
 
-    def notify(self, frame):
-        if self.client and self.live:
-            self.client.write(encode(frame))
+    def notify(self, frame, data=None):
+        if self.client and self.live and not self.client.is_closing():
+            self.client.write(data if data is not None else encode(frame))
+
+    @staticmethod
+    async def drain_desktop(writer):
+        # A slow SSH reader should backpressure the producer. A desktop that
+        # stops reading altogether must eventually release the owner again.
+        _, high = writer.transport.get_write_buffer_limits()
+        buffered = writer.transport.get_write_buffer_size()
+        while buffered > high:
+            try:
+                await asyncio.wait_for(writer.drain(), DESKTOP_WRITE_TIMEOUT)
+                return
+            except asyncio.TimeoutError:
+                remaining = writer.transport.get_write_buffer_size()
+                if remaining < buffered:
+                    buffered = remaining
+                    continue
+            except OSError:
+                pass
+            if not writer.is_closing():
+                writer.transport.abort()
+            return
+
+    @staticmethod
+    def queued_for_desktop(item):
+        return {key: value for key, value in item.items() if key != "params"}
+
+    def queue_view(self):
+        return dict(self.queue, items=[self.queued_for_desktop(item) for item in self.queue["items"]])
 
     def turn(self, running, reason=None):
         was = self.active
@@ -107,7 +135,7 @@ class Owner:
             self.after_turn(reason)
 
     def queue_changed(self):
-        self.notify({"jsonrpc": "2.0", "method": "_cliora/queue", "params": self.queue})
+        self.notify({"jsonrpc": "2.0", "method": "_cliora/queue", "params": self.queue_view()})
 
     def pause_queue(self):
         self.queue["paused"] = True
@@ -148,7 +176,8 @@ class Owner:
         items.pop(0)
         params = dict(params, sessionId=self.native)
         self.sequence += 1
-        self.requests[self.sequence] = (None, None, "session/prompt", self.native)
+        ident = self.sequence
+        self.requests[ident] = (None, None, "session/prompt", self.native)
         self.active = True
         for block in params.get("prompt", []):
             if isinstance(block, dict) and block.get("type") in ("text", "image"):
@@ -160,10 +189,10 @@ class Owner:
         self.turn(True)
         self.queue_changed()
         try:
-            self.agent.stdin.write(encode({"jsonrpc": "2.0", "id": self.sequence, "method": "session/prompt", "params": params}))
+            self.agent.stdin.write(encode({"jsonrpc": "2.0", "id": ident, "method": "session/prompt", "params": params}))
             await self.agent.stdin.drain()
         except (OSError, RuntimeError) as exc:
-            self.requests.pop(self.sequence, None)
+            self.requests.pop(ident, None)
             self.active = False
             self.following = False
             items.insert(0, head)
@@ -229,8 +258,8 @@ class Owner:
         while chunk := await self.agent.stderr.read(4096):
             self.notify({"jsonrpc": "2.0", "method": "_cliora/diagnostic",
                          "params": {"text": chunk.decode(errors="replace")}})
-            if self.client and self.client.transport.get_write_buffer_size() > FRAME:
-                self.client.close()
+            if self.client:
+                await self.drain_desktop(self.client)
 
     async def read_agent(self):
         try:
@@ -246,12 +275,14 @@ class Owner:
                     if not isinstance(method, str) or method.startswith("_cliora/"):
                         continue
                     params = frame.get("params") or {}
+                    data = None
                     if "id" in frame:
                         self.pending[frame["id"]] = frame
                     elif method == "session/update":
                         update = params.get("update") or {}
                         if not (params.get("sessionId") == self.native and self.consumes_synthetic_user(update)):
-                            self.remember(frame)
+                            data = encode(frame)
+                            self.remember(data)
                         if params.get("sessionId") == self.native and update.get("sessionUpdate") == "state_update":
                             state = update.get("state")
                             name = state.get("state") if isinstance(state, dict) else state
@@ -261,7 +292,7 @@ class Owner:
                                 self.after_turn({"idle": "end_turn", "canceled": "cancelled"}.get(name, name))
                     elif method == "$/cancel_request":
                         self.pending.pop(params.get("requestId"), None)
-                    self.notify(frame)
+                    self.notify(frame, data)
                 else:
                     request = self.requests.pop(frame.get("id"), None)
                     if request is None:
@@ -280,8 +311,8 @@ class Owner:
                         self.turn(False, (value or {}).get("stopReason") if isinstance(value, dict) else "error")
                     if client is not None and self.client is client:
                         self.notify(dict(frame, id=original))
-                if self.client and self.client.transport.get_write_buffer_size() > FRAME:
-                    self.client.close()
+                if self.client:
+                    await self.drain_desktop(self.client)
         finally:
             self.done.set()
 
@@ -330,11 +361,11 @@ class Owner:
                         self.turn(True)
                     for request in self.pending.values():
                         self.notify(request)
-                    writer.write(encode(result(ident, {"truncated": self.clipped, "queue": self.queue})))
+                    writer.write(encode(result(ident, {"truncated": self.clipped, "queue": self.queue_view()})))
                 elif method == "_cliora/queue" and self.live:
                     try:
                         taken = self.apply_queue(params)
-                        writer.write(encode(result(ident, {"queue": self.queue, "taken": taken})))
+                        writer.write(encode(result(ident, {"queue": self.queue_view(), "taken": self.queued_for_desktop(taken) if taken else None})))
                     except (ValueError, TypeError) as exc:
                         writer.write(encode(error(ident, str(exc))))
                 elif not self.live:
@@ -355,7 +386,9 @@ class Owner:
                             continue
                     self.agent.stdin.write(encode(frame))
                     await self.agent.stdin.drain()
-                await writer.drain()
+                await self.drain_desktop(writer)
+                if writer.is_closing():
+                    break
         except (ValueError, OSError, asyncio.IncompleteReadError):
             pass
         finally:
@@ -365,6 +398,15 @@ class Owner:
             writer.close()
             if not self.committed:
                 self.done.set()
+            # Requests that affect the owner's state may still finish while it
+            # is detached. Their replies no longer need the old socket writer.
+            for ident, (client, _, method, native) in list(self.requests.items()):
+                if client is not writer:
+                    continue
+                if method in ("initialize", "session/new", "session/load", "session/resume", "session/set_config_option", "session/prompt"):
+                    self.requests[ident] = (None, None, method, native)
+                else:
+                    del self.requests[ident]
             # A lost acknowledgement for a host operation cannot safely be retried.
             # User decisions can be presented again on the reattached desktop.
             for ident, frame in list(self.pending.items()):

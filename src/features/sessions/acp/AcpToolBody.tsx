@@ -1,7 +1,8 @@
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpSessionSnapshot, AcpToolCall, AcpToolContent } from '../../../types/acp';
+import type { AcpToolCall, AcpToolContent } from '../../../types/acp';
+import type { AcpTimelineRowState } from './acpRenderCache';
 import { acpIsLive, acpTerminal } from '../acpSession';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff } from './AcpDiff';
@@ -217,7 +218,7 @@ export function AcpToolBody({
   /** The line above already shows the whole title: no full-command block repeats it. */
   titleShown?: boolean;
   call: AcpToolCall;
-  snapshot: AcpSessionSnapshot;
+  snapshot: AcpTimelineRowState;
   onKillTerminal: (terminalId: string) => Promise<void>;
   /** Stops an agent-owned terminal the agent published `cancel` for. */
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;

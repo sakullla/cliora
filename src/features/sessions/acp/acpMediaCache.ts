@@ -15,11 +15,13 @@ const store = createAcpMediaStore(
   (sessionId, mediaId) => acp.media(sessionId, mediaId),
   {
     create: (mimeType, bytes) => (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
-      ? URL.createObjectURL(new Blob([bytes.slice().buffer], { type: mimeType }))
+      ? URL.createObjectURL(new Blob([bytes], { type: mimeType }))
       : null),
     revoke: (url) => { if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url); },
   },
 );
+
+export const retainAcpMedia = store.retain;
 
 /** The picture as it stands: null until something asked for it. */
 export function readAcpMedia(sessionId: string, mediaId: string): MediaView | null {

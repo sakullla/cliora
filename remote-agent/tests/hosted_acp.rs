@@ -28,6 +28,19 @@ fn the_remote_owner_sends_queued_prompts_while_detached() {
 
 #[cfg(unix)]
 #[test]
+fn a_slow_desktop_receives_the_full_acp_burst() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let status = std::process::Command::new("python3")
+        .env("PYTHONDONTWRITEBYTECODE", "1")
+        .arg(root.join("../tests/launch/ssh_owner_backpressure.py"))
+        .arg(root.join("src/acp_owner.py"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+#[cfg(unix)]
+#[test]
 fn terminal_survives_client_exit_on_tmux_hosts() {
     let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../tests/launch/hosted_posix_terminal.py");

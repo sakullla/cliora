@@ -749,7 +749,7 @@ export type AcpUpdate =
   | { kind: 'info'; info: AcpSessionInfo }
   | { kind: 'pending'; pending: string[] }
   | { kind: 'terminal'; terminal: AcpTerminal }
-  | { kind: 'media'; record: AcpMediaRecord }
+  | { kind: 'media'; records: AcpMediaRecord[] }
   | { kind: 'queue'; queue: AcpQueue }
   | { kind: 'terminalOutput'; terminalId: string; text: string; dropped: number; truncated: boolean; exitStatus: AcpTerminalExit | null; released: boolean };
 

@@ -248,12 +248,22 @@ fn hosted_attach_publishes_replayed_updates_together() {
             if method == "_cliora/live" {
                 for i in 0..100 { agent.chunk("same-agent", "answer", &format!("{i} ")); }
             }
+            let result = if method == "_cliora/live" {
+                // A hosted queue report can exceed the 8 MiB agent pipe limit.
+                json!({"truncated": false, "queue": {"items": [{
+                    "id": "queued", "text": "with attachment", "attachments": [
+                        {"type": "image", "mimeType": "image/png", "dataBase64": "A".repeat(5 * 1024 * 1024)},
+                        {"type": "image", "mimeType": "image/png", "dataBase64": "A".repeat(5 * 1024 * 1024)}
+                    ]
+                }]}})
+            } else { result };
             agent.send(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}));
         }
         agent.stay_connected();
     });
     let attached = open(spec, io).unwrap();
     assert_eq!(attached.resume, "loaded");
+    assert_eq!(attached.queue.items[0].text, "with attachment");
     let events = events_of(&attached.id);
     assert_eq!(events.len(), 1);
     let AcpUpdate::Snapshot { snapshot } = &events[0].update else { panic!("expected the complete replay") };

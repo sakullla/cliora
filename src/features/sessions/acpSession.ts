@@ -184,6 +184,7 @@ function applyEvent(current: AcpConversation | undefined, event: AcpEvent, draft
   if (event.kind === 'snapshot') {
     const snapshot = event.snapshot;
     if (!snapshot || snapshot.id !== event.sessionId) return null;
+    if (current && event.seq < current.snapshot.seq) return current;
     // The host may have trimmed the timeline: positions are read again from scratch.
     if (Array.isArray(snapshot.timeline)) buildIndex(snapshot.timeline);
     return { snapshot };
@@ -254,13 +255,8 @@ function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | nu
       return terminals ? { ...base, terminals } : base;
     }
     case 'media': {
-      if (!event.record || typeof event.record.id !== 'string') return snapshot;
-      // One record replaces its own entry; a new one is appended. Its bytes are read
-      // by id when a preview asks, never carried here.
-      const media = snapshot.media ?? [];
-      const index = media.findIndex((entry) => entry.id === event.record.id);
-      const next = index < 0 ? [...media, event.record] : media.map((entry, at) => (at === index ? event.record : entry));
-      return { ...base, media: next };
+      if (!Array.isArray(event.records)) return snapshot;
+      return { ...base, media: event.records };
     }
     case 'queue': {
       if (!event.queue || !Array.isArray(event.queue.items)) return snapshot;
@@ -371,12 +367,12 @@ export function acpProtocolLoginMethods(snapshot: AcpSessionSnapshot) {
 }
 
 /** The terminal a tool call's terminal content names, if the view holds it. */
-export function acpTerminal(snapshot: AcpSessionSnapshot, terminalId: string): AcpTerminal | null {
+export function acpTerminal(snapshot: Pick<AcpSessionSnapshot, 'terminals'>, terminalId: string): AcpTerminal | null {
   return (snapshot.terminals ?? []).find((terminal) => terminal.terminalId === terminalId) ?? null;
 }
 
 /** The card is answered once: while a reply is in flight every option is disabled. */
-export function acpCardAnswerable(snapshot: AcpSessionSnapshot, requestId: string): boolean {
+export function acpCardAnswerable(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending'>, requestId: string): boolean {
   return snapshot.pending.includes(requestId) && acpIsLive(snapshot);
 }
 

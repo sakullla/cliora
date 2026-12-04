@@ -59,10 +59,6 @@ pub struct QueuedPrompt {
     /// Its row is open in an editor: it keeps its place and the queue waits.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub editing: bool,
-    /// The prepared `session/prompt` parameters a remote kernel sends as they
-    /// are. A local queue builds the prompt when it goes out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub params: Option<Value>,
 }
 
 /// A whole queue: the waiting prompts, whether it waits for the person, and why
@@ -216,7 +212,7 @@ pub fn apply(state: &mut QueueState, op: QueueOp) -> Result<Option<QueuedPrompt>
                 return Err(format!("最多排队 {MAX_ITEMS} 条消息"));
             }
             let text: String = text.chars().take(MAX_TEXT).collect();
-            let item = QueuedPrompt { id: new_id(), text, attachments, labels, immediate, editing: false, params: None };
+            let item = QueuedPrompt { id: new_id(), text, attachments, labels, immediate, editing: false };
             if immediate {
                 without_immediate(&mut state.items);
                 state.items.insert(0, item);
@@ -247,7 +243,6 @@ pub fn apply(state: &mut QueueState, op: QueueOp) -> Result<Option<QueuedPrompt>
             let mut item = state.items.remove(index);
             item.editing = false;
             item.immediate = false;
-            item.params = None;
             if state.items.is_empty() {
                 *state = QueueState::default();
             }
@@ -322,8 +317,9 @@ impl Session {
     /// Replace the queue (a restore, or the remote kernel's own report).
     pub(super) fn set_queue(&self, state: QueueState) {
         let _order = self.order();
-        *guard(&self.queue) = state.clone();
-        self.queue_changed(&state);
+        let mut queue = guard(&self.queue);
+        *queue = state;
+        self.queue_changed(&queue);
     }
 
     /// The prepared prompt a remote kernel sends for this text and these
@@ -384,20 +380,18 @@ impl Session {
             QueueOp::Pause => json!({ "op": "pause" }),
             QueueOp::Resume => json!({ "op": "resume" }),
         };
-        let reply = self.request("_cliora/queue", wire)?;
-        let state: QueueState = serde_json::from_value(reply.get("queue").cloned().unwrap_or(Value::Null))
-            .map_err(|_| "远端会话内核返回的队列无法读取".to_owned())?;
-        let taken = reply.get("taken").filter(|value| !value.is_null()).cloned()
+        let mut reply = self.request("_cliora/queue", wire)?;
+        let taken = reply.get_mut("taken").map(Value::take).filter(|value| !value.is_null())
             .and_then(|value| serde_json::from_value::<QueuedPrompt>(value).ok());
-        self.set_queue(state);
         Ok(QueueChange { queue: self.queue_view(), taken: taken.map(taken_prompt) })
     }
 
     /// The kernel reported its queue (it sent a prompt or paused).
-    pub(super) fn remote_queue_report(&self, params: &Value) {
-        if let Ok(state) = serde_json::from_value::<QueueState>(params.clone()) {
-            self.set_queue(state);
-        }
+    pub(super) fn remote_queue_report(&self, params: Value) -> Result<(), String> {
+        let state = serde_json::from_value::<QueueState>(params)
+            .map_err(|_| "远端会话内核返回的队列无法读取".to_owned())?;
+        self.set_queue(state);
+        Ok(())
     }
 
     /// A local turn ended: send the head, pause, or wait.
@@ -478,7 +472,7 @@ mod tests {
     use super::*;
 
     fn item(id: &str) -> QueuedPrompt {
-        QueuedPrompt { id: id.into(), text: id.into(), attachments: vec![], labels: vec![], immediate: false, editing: false, params: None }
+        QueuedPrompt { id: id.into(), text: id.into(), attachments: vec![], labels: vec![], immediate: false, editing: false }
     }
     fn queue(ids: &[&str]) -> QueueState {
         QueueState { items: ids.iter().map(|id| item(id)).collect(), paused: false, error: String::new() }

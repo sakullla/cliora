@@ -75,7 +75,7 @@ pub mod timeline;
 pub mod transport;
 
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
@@ -119,6 +119,9 @@ pub const EVENT: &str = "cliora:acp-event";
 /// A single protocol line longer than this is a broken session, not something
 /// to buffer without bound.
 const MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+// The SSH owner's private transport also carries prepared prompts and queue
+// replies. Match its readline limit rather than applying the agent pipe limit.
+const MAX_HOSTED_FRAME_BYTES: usize = 32 * 1024 * 1024;
 /// Retained standard-error lines.
 const MAX_DIAGNOSTICS: usize = 40;
 /// Retained text per diagnostic line.
@@ -173,8 +176,8 @@ impl ToolMedia {
 
     /// Announce every record the update produced, so a view can ask for it.
     fn publish(&self, session: &Session) {
-        for record in &self.created {
-            session.emit_update(AcpUpdate::Media { record: record.clone() });
+        if !self.created.is_empty() {
+            session.publish_media();
         }
     }
 }
@@ -543,9 +546,8 @@ pub enum AcpUpdate {
     Pending { pending: Vec<String> },
     /// A terminal the agent created; it replaces the view's copy.
     Terminal { terminal: AcpTerminal },
-    /// One media record the conversation now holds; it replaces the view's copy
-    /// of that record. The bytes are read by id, never carried here.
-    Media { record: AcpMediaRecord },
+    /// The bounded set of media records the host still holds. Bytes are read by id.
+    Media { records: Vec<AcpMediaRecord> },
     /// Output appended to a terminal: drop `dropped` UTF-16 code units from the head of (held output + text); exit and release are reported here too.
     TerminalOutput { terminal_id: String, text: String, dropped: usize, truncated: bool, exit_status: Option<AcpTerminalExit>, released: bool },
     /// The whole queue of waiting prompts.
@@ -1153,6 +1155,12 @@ impl Session {
         self.emit_update(AcpUpdate::Pending { pending: self.pending_ids() });
     }
 
+    fn publish_media(&self) {
+        let _order = self.order();
+        let records = guard(&self.media).states();
+        self.emit_update(AcpUpdate::Media { records });
+    }
+
     /// The whole state, read under the publication order: every change whose
     /// event has been numbered is in it, none whose event has not.
     fn snapshot(&self) -> AcpSessionSnapshot {
@@ -1341,6 +1349,9 @@ impl Session {
 
     fn write_value(&self, value: &Value) -> Result<(), String> {
         let mut frame = serde_json::to_vec(value).map_err(|error| format!("无法编码协议帧：{error}"))?;
+        if self.ssh_owner.is_some() && frame.len() > MAX_HOSTED_FRAME_BYTES {
+            return Err("ACP 消息超过远端会话的 32 MiB 上限，请减少附件后重试".into());
+        }
         frame.push(b'\n');
         let mut writer = guard(&self.writer);
         let Some(writer) = writer.as_mut() else {
@@ -1402,8 +1413,22 @@ impl Session {
         }
     }
 
-    fn resolve_response(&self, id: u64, result: Result<Value, RpcError>) {
-        if let Some(waiting) = guard(&self.requests).remove(&id) {
+    fn resolve_response(&self, id: u64, mut result: Result<Value, RpcError>) {
+        let waiting = guard(&self.requests).remove(&id);
+        if let Some(waiting) = waiting {
+            // Apply owner queue replies in wire order, before the caller or
+            // a later notification can report a different queue.
+            if self.ssh_owner.is_some() && matches!(waiting.method.as_str(), "_cliora/queue" | "_cliora/live") {
+                if let Ok(payload) = &mut result {
+                    if let Some(queue) = payload.get_mut("queue") {
+                        if let Err(error) = self.remote_queue_report(queue.take()) {
+                            result = Err(RpcError::local(error));
+                        }
+                    } else if waiting.method == "_cliora/queue" {
+                        result = Err(RpcError::local("远端会话内核返回的队列无法读取"));
+                    }
+                }
+            }
             let _ = waiting.sender.send(result);
         }
     }
@@ -1466,7 +1491,7 @@ impl Session {
         if text.is_empty() {
             return;
         }
-        let value: Value = match serde_json::from_str(text) {
+        let mut value: Value = match serde_json::from_str(text) {
             Ok(value) => value,
             Err(_) => {
                 self.diagnostic("协议行不是 JSON，已忽略");
@@ -1485,16 +1510,19 @@ impl Session {
                     let data = error.get("data").cloned().filter(|value| !value.is_null());
                     self.resolve_response(number, Err(RpcError { code, message: redact(message), reply: true, data }));
                 } else {
-                    self.resolve_response(number, Ok(value.get("result").cloned().unwrap_or(Value::Null)));
+                    self.resolve_response(number, Ok(value["result"].take()));
                 }
                 return;
             }
             let method = value.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
-            self.handle_request(&method, id.clone(), value.get("params").cloned().unwrap_or(Value::Null));
+            let id = value["id"].take();
+            let params = value.get_mut("params").map(Value::take).unwrap_or(Value::Null);
+            self.handle_request(&method, id, params);
             return;
         }
         let method = value.get("method").and_then(Value::as_str).unwrap_or_default().to_owned();
-        self.handle_notification(&method, value.get("params").cloned().unwrap_or(Value::Null));
+        let params = value.get_mut("params").map(Value::take).unwrap_or(Value::Null);
+        self.handle_notification(&method, params);
     }
 
     /// The session a frame names: the conversation, a registered child, or a
@@ -1768,7 +1796,11 @@ impl Session {
             "_cliora/diagnostic" if self.ssh_owner.is_some() => {
                 if let Some(text) = params["text"].as_str() { self.diagnostic(&redact(text)); }
             }
-            "_cliora/queue" if self.ssh_owner.is_some() => self.remote_queue_report(&params),
+            "_cliora/queue" if self.ssh_owner.is_some() => {
+                if let Err(error) = self.remote_queue_report(params) {
+                    self.diagnostic(&error);
+                }
+            }
             // A turn the kernel started (a queued prompt, or one still running
             // when this desktop attached). A turn this host started is its own.
             "_cliora/turn" if self.ssh_owner.is_some() => {
@@ -2187,20 +2219,21 @@ impl Session {
             };
             (outcome, refreshed)
         };
+        let has_media = !inbound.is_empty();
         for (kind, mime, data) in inbound {
             let bytes = data.as_deref().and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok());
             match bytes {
                 Some(bytes) => {
-                    let record = guard(&self.media).add(kind, &mime, "inbound", Some(bytes), Some(&outcome.id), None);
-                    // The record is advertised so a view can ask for its bytes.
-                    self.emit_update(AcpUpdate::Media { record });
+                    guard(&self.media).add(kind, &mime, "inbound", Some(bytes), Some(&outcome.id), None);
                 }
                 None => {
-                    let record = guard(&self.media).add_unavailable(kind, &mime, "inbound", "undecodable", Some(&outcome.id), None);
+                    guard(&self.media).add_unavailable(kind, &mime, "inbound", "undecodable", Some(&outcome.id), None);
                     self.diagnostic("入站媒体数据无法解码，已保留记录与原因");
-                    self.emit_update(AcpUpdate::Media { record });
                 }
             }
+        }
+        if has_media {
+            self.publish_media();
         }
         if outcome.collapsed_duplicate {
             self.publish();
@@ -3243,6 +3276,7 @@ impl Session {
         // conversation before they leave, and bound to the message: a later
         // snapshot or replay then shows the picture with its own message instead
         // of guessing by arrival order (R25).
+        let mut has_media = false;
         for attachment in attachments {
             let (kind, mime_type, data_base64) = match attachment {
                 AcpAttachment::Image { mime_type, data_base64 } => ("image", mime_type, data_base64),
@@ -3250,11 +3284,14 @@ impl Session {
                 AcpAttachment::File { .. } => continue,
             };
             let bytes = base64::engine::general_purpose::STANDARD.decode(data_base64).ok();
-            let record = match bytes {
+            match bytes {
                 Some(bytes) => guard(&self.media).add(kind, mime_type, "user", Some(bytes), Some(&message_id), None),
                 None => guard(&self.media).add_unavailable(kind, mime_type, "user", "undecodable", Some(&message_id), None),
             };
-            self.emit_update(AcpUpdate::Media { record });
+            has_media = true;
+        }
+        if has_media {
+            self.publish_media();
         }
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
         // A key only ever belongs to one submission: it is sent with the retry
@@ -5101,9 +5138,6 @@ impl Session {
         self.publish();
         if self.ssh_owner.is_some_and(|(_, attaching)| attaching) {
             let replay = self.request("_cliora/live", json!({}))?;
-            if let Some(queue) = replay.get("queue") {
-                self.remote_queue_report(queue);
-            }
             if replay.get("truncated") == Some(&Value::Bool(true)) {
                 self.notice("warning", "remote_replay_truncated", "远端回放已达到保留上限，仅显示最近的消息");
             }
@@ -5395,23 +5429,31 @@ pub fn outgoing_requests(id: &str) -> Result<Vec<AcpOutgoingRequest>, String> {
     Ok(lookup(id)?.outgoing())
 }
 
-fn read_frames(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generation: u64) {
-    let mut buffer: Vec<u8> = Vec::new();
-    let mut chunk = [0u8; 8 * 1024];
+fn read_frames(session: Arc<Session>, reader: Box<dyn Read + Send>, generation: u64) {
+    let limit = if session.ssh_owner.is_some() { MAX_HOSTED_FRAME_BYTES } else { MAX_FRAME_BYTES };
+    let mut reader = BufReader::new(reader);
+    let mut line = Vec::new();
     loop {
-        match reader.read(&mut chunk) {
+        // Bound each line before allocating for it. BufRead scans each byte
+        // once and reuses the allocation across small protocol frames.
+        match (&mut reader).take((limit + 1) as u64).read_until(b'\n', &mut line) {
             Ok(0) => break,
-            Ok(read) => {
-                buffer.extend_from_slice(&chunk[..read]);
-                while let Some(position) = buffer.iter().position(|byte| *byte == b'\n') {
-                    let line: Vec<u8> = buffer.drain(..=position).collect();
-                    session.handle_frame(generation, &line[..line.len().saturating_sub(1)]);
-                }
-                if buffer.len() > MAX_FRAME_BYTES {
-                    session.fail("协议帧超过大小上限，已断开");
-                    return;
+            Ok(read) if line.last() == Some(&b'\n') => {
+                session.handle_frame(generation, &line[..read - 1]);
+                if line.capacity() > 64 * 1024 {
+                    line = Vec::new();
+                } else {
+                    line.clear();
                 }
             }
+            Ok(read) if read > limit => {
+                if generation == session.generation.current() {
+                    session.fail("协议帧超过大小上限，已断开");
+                    session.exited(None, "failed");
+                }
+                return;
+            }
+            Ok(_) => break, // EOF in the middle of a frame.
             Err(error) => {
                 session.diagnostic(&format!("读取协议输出失败：{error}"));
                 break;

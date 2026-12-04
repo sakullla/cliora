@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
-import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
+import type { AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable, acpTerminal } from '../acpSession';
 import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCollapseRail } from './AcpCollapseRail';
@@ -10,7 +10,7 @@ import { AcpInboundImages } from './AcpImagePreview';
 import { rememberStep, stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
-import { toolBodyPropsEqual, useViewMemory } from './acpRenderCache';
+import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpInputStreaming, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
@@ -39,7 +39,7 @@ function renderInline(text: string, query: string, caseSensitive: boolean) {
 }
 
 /** Short single-line reason shown on a folded failed step (exit code or first error line). */
-function failedStepHint(call: AcpToolCall, snapshot: AcpSessionSnapshot, t: (key: string, opts?: Record<string, unknown>) => string): string {
+function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState, t: (key: string, opts?: Record<string, unknown>) => string): string {
   for (const content of call.content) {
     if (content.type === 'terminal') {
       const exit = acpTerminal(snapshot, content.terminalId)?.exitStatus;
@@ -148,7 +148,7 @@ export const AcpStep = memo(function AcpStep({
   located = false,
 }: {
   item: ProcessItem;
-  snapshot: AcpSessionSnapshot;
+  snapshot: AcpTimelineRowState;
   /** The newest step of a running turn: the only one with an activity indicator. */
   latest?: boolean;
   /** The turn is over: a call still running was interrupted. */

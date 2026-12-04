@@ -247,15 +247,23 @@ test('a picture the agent sent back is read by its id, explained when it cannot 
   assert.equal(store.held('a1'), 0);
 });
 
-test('closing the session while its bytes are in flight gives the late URL back', async () => {
+test('host eviction revokes ready media and suppresses a pending read', async () => {
   const host = urlHost();
   let release;
-  const store = createAcpMediaStore(() => new Promise((resolve) => { release = () => resolve({ mimeType: 'image/png', dataBase64: PNG }); }), host);
-  store.request('a1', 'm1');
-  store.release('a1');
+  const blob = { mimeType: 'image/png', dataBase64: PNG };
+  const store = createAcpMediaStore((_, id) => id === 'pending'
+    ? new Promise((resolve) => { release = () => resolve(blob); })
+    : Promise.resolve(blob), host);
+  await settled(store, 'a1', 'old');
+  await settled(store, 'a1', 'kept');
+  store.request('a1', 'pending');
+  store.retain('a1', [{ id: 'kept', available: true }]);
   release();
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(host.revoked, ['blob:fixture/1']);
-  assert.equal(store.read('a1', 'm1'), null);
-  assert.equal(store.held('a1'), 0);
+  assert.equal(host.created.length, 2);
+  assert.equal(store.read('a1', 'old'), null);
+  assert.equal(store.read('a1', 'pending'), null);
+  assert.equal(store.read('a1', 'kept').url, 'blob:fixture/2');
+  assert.equal(store.held('a1'), 1);
 });

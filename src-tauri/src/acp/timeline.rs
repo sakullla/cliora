@@ -38,6 +38,8 @@ use super::capabilities::{AcpConfigOption, AcpPlanEntry, AcpUsage};
 
 /// Total retained characters across the timeline.
 pub const MAX_TIMELINE_CHARS: usize = 2_000_000;
+/// Bound history made up of many small or empty protocol items as well as text.
+const MAX_TIMELINE_ITEMS: usize = 12_000;
 /// A trim drops history until the timeline holds at most this share of its
 /// budget, in percent.
 pub const TRIM_LOW_WATER_PERCENT: usize = 75;
@@ -61,6 +63,9 @@ pub const TRIMMED_NOTICE_ID: &str = "notice-trimmed";
 
 /// Trim retained text to a budget, reporting whether it was cut.
 pub fn cap(text: &str, limit: usize) -> (String, bool) {
+    if text.len() <= limit {
+        return (text.to_owned(), false);
+    }
     match text.char_indices().nth(limit) {
         Some((index, _)) => (text[..index].to_owned(), true),
         None => (text.to_owned(), false),
@@ -500,8 +505,8 @@ pub struct ChunkOutcome {
 /// Whether trimmed agent text looks like a real prose or structured reply rather
 /// than a short token or repeated-character filler (`"aaa..."`, `"----"`).
 fn is_substantive_reply(trimmed: &str) -> bool {
-    let count = trimmed.chars().count();
-    if !(count >= 24 || (trimmed.contains('\n') && count >= 12)) {
+    let count = trimmed.chars().take(24).count();
+    if !(count == 24 || (count >= 12 && trimmed.contains('\n'))) {
         return false;
     }
     let mut seen = [0u32; 6];
@@ -1169,8 +1174,8 @@ impl Timeline {
                     // Ignore a verbatim re-delivery of the whole message into an un-ID'd message.
                     if role == "agent"
                         && message_id.is_none()
-                        && is_substantive_reply(message.text.trim())
                         && text.trim() == message.text.trim()
+                        && is_substantive_reply(text.trim())
                     {
                         return ChunkOutcome {
                             id,
@@ -1182,8 +1187,12 @@ impl Timeline {
                             collapsed_duplicate: false,
                         };
                     }
-                    let room = MAX_MESSAGE_CHARS.saturating_sub(chars(&message.text));
-                    let (appended, cut) = cap(text, room);
+                    let (appended, cut) = if message.text.len().saturating_add(text.len()) <= MAX_MESSAGE_CHARS {
+                        (text.to_owned(), false)
+                    } else {
+                        let room = MAX_MESSAGE_CHARS.saturating_sub(chars(&message.text));
+                        cap(text, room)
+                    };
                     message.text.push_str(&appended);
                     message.truncated = cut;
                     self.weight += chars(&appended);
@@ -1881,38 +1890,47 @@ impl Timeline {
     /// Returns whether anything was dropped; the caller then republishes the
     /// whole snapshot.
     pub fn trim(&mut self, active_turn: Option<&str>) -> bool {
-        if self.weight <= self.budget {
+        if self.weight <= self.budget && self.items.len() <= MAX_TIMELINE_ITEMS {
             return false;
         }
-        let low_water = self.budget / 100 * TRIM_LOW_WATER_PERCENT
-            + self.budget % 100 * TRIM_LOW_WATER_PERCENT / 100;
-        let mut dropped = 0usize;
-        let mut index = 0usize;
-        while self.weight > low_water && index < self.items.len() {
-            let item = &self.items[index];
-            if item.id() == TRIMMED_NOTICE_ID {
-                index += 1;
-                continue;
-            }
-            if active_turn.is_some_and(|turn| !turn.is_empty() && item.turn_id() == turn) {
-                break;
-            }
-            // A tool still waiting for an answer is never dropped under its card.
-            if matches!(item, AcpTimelineItem::Tool(call) if call.permission.is_some())
+        let low_water = if self.weight > self.budget {
+            self.budget / 100 * TRIM_LOW_WATER_PERCENT + self.budget % 100 * TRIM_LOW_WATER_PERCENT / 100
+        } else {
+            self.weight
+        };
+        let max_items = if self.items.len() > MAX_TIMELINE_ITEMS {
+            MAX_TIMELINE_ITEMS * TRIM_LOW_WATER_PERCENT / 100
+        } else {
+            self.items.len()
+        };
+        // Keep approvals in place. Find the removable prefix first so an
+        // oversized active turn costs only a check at its first item.
+        let protected = |item: &AcpTimelineItem| {
+            item.id() == TRIMMED_NOTICE_ID
+                || matches!(item, AcpTimelineItem::Tool(call) if call.permission.is_some())
                 || matches!(item, AcpTimelineItem::Access(access) if access.request_id.is_some())
                 || matches!(item, AcpTimelineItem::Elicitation(form) if form.request_id.is_some())
+        };
+        let mut end = 0;
+        let mut weight = self.weight;
+        let mut dropped = 0;
+        for item in &self.items {
+            if (weight <= low_water && self.items.len() - dropped <= max_items) || (item.id() != TRIMMED_NOTICE_ID
+                && active_turn.is_some_and(|turn| !turn.is_empty() && item.turn_id() == turn))
             {
-                index += 1;
-                continue;
+                break;
             }
-            let removed = self.items.remove(index);
-            self.weight = self.weight.saturating_sub(removed.weight());
-            dropped += 1;
+            end += 1;
+            if !protected(item) {
+                weight = weight.saturating_sub(item.weight());
+                dropped += 1;
+            }
         }
         if dropped == 0 {
             return false;
         }
-        self.trimmed += dropped;
+        self.trimmed += self.items.extract_if(..end, |item| !protected(item)).count();
+        self.weight = weight;
         let notice = AcpTimelineItem::Notice(AcpNotice {
             id: TRIMMED_NOTICE_ID.to_owned(),
             level: "info",
@@ -1935,6 +1953,24 @@ impl Timeline {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_turn_markers_count_toward_the_history_budget() {
+        let mut timeline = Timeline::default();
+        timeline.items.extend((0..MAX_TIMELINE_ITEMS + 10).map(|index| {
+            AcpTimelineItem::Turn(AcpTurnEnd {
+                id: format!("end-{index}"),
+                turn_id: format!("turn-{index}"),
+                reason: "end_turn",
+            })
+        }));
+        timeline.append_chunk("agent", Some("reply"), None, "running", "still streaming");
+        assert!(timeline.trim(Some("running")));
+        assert!(timeline.items().len() <= MAX_TIMELINE_ITEMS * TRIM_LOW_WATER_PERCENT / 100 + 1);
+        assert_eq!(timeline.items().last().unwrap().id(), "reply");
+        assert_eq!(timeline.items().first().unwrap().id(), TRIMMED_NOTICE_ID);
+        assert!(!timeline.trim(Some("running")));
+    }
 
     #[test]
     fn subagent_summary_tracks_active_tool_and_reply_and_settles_to_reply() {
