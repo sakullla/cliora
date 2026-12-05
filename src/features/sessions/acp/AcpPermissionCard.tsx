@@ -6,17 +6,20 @@ import { visibleControls } from './acpView';
 import cardStyles from './acp.module.css';
 import styles from './acpComposer.module.css';
 
-/** The agent's own options decide the button weight: allowing this once is the
- *  primary choice; allowing always is a lasting decision, so it stays secondary
- *  and is never the easiest button to hit; a reject option stays quiet. */
-function optionVariant(kind: string): 'primary' | 'secondary' | 'quiet' {
-  if (kind === 'allow_always') return 'secondary';
-  return kind.startsWith('allow') ? 'primary' : 'quiet';
-}
-
 /** A lasting choice never gets a single key: it must be a deliberate click or Enter. */
 export function lastingOption(kind: string): boolean {
-  return kind.startsWith('allow_always') || kind.includes('always');
+  return kind.startsWith('allow_always')
+    || kind.includes('always')
+    || kind.startsWith('allow_session')
+    || kind.includes('session');
+}
+
+/** The agent's own options decide the button weight: allowing this once is the
+ *  primary choice; allowing always / for the session is a lasting decision, so it
+ *  stays secondary and is never the easiest button to hit; a reject option stays quiet. */
+function optionVariant(kind: string): 'primary' | 'secondary' | 'quiet' {
+  if (lastingOption(kind)) return 'secondary';
+  return kind.startsWith('allow') ? 'primary' : 'quiet';
 }
 
 /** Digits 1..9 for the one-off options in their order; a lasting option gets none. */
