@@ -49,6 +49,10 @@ class Owner:
         self.history = collections.deque()
         self.history_bytes = 0
         self.clipped = False
+        # The agent's latest command list, kept outside the bounded history. An
+        # agent publishes it once, right after the session exists, so a long
+        # session's replay no longer holds the frame that carried it.
+        self.commands = None
         self.active = False
         self.following = False
         # Prompts waiting for the running turn to end. The kernel sends the next one
@@ -280,6 +284,14 @@ class Owner:
                         self.pending[frame["id"]] = frame
                     elif method == "session/update":
                         update = params.get("update") or {}
+                        # The same scope rule the desktop applies: before the
+                        # session id is known every frame is this session's, and
+                        # a child's commands are never this session's.
+                        if update.get("sessionUpdate") == "available_commands_update" and \
+                                (self.native is None or params.get("sessionId") == self.native):
+                            listed = update.get("availableCommands")
+                            if isinstance(listed, list):
+                                self.commands = listed
                         if not (params.get("sessionId") == self.native and self.consumes_synthetic_user(update)):
                             data = encode(frame)
                             self.remember(data)
@@ -363,6 +375,16 @@ class Owner:
                     # point new updates append to this socket after the cached frames.
                     for data in self.history:
                         writer.write(data)
+                    # The command list survives a clipped replay: it is written
+                    # after the cached frames, so it also wins over an older one
+                    # the replay still carries. Nothing is written when the agent
+                    # never published commands, and an empty list the agent
+                    # published stays empty.
+                    if self.commands is not None:
+                        writer.write(encode({"jsonrpc": "2.0", "method": "session/update", "params": {
+                            "sessionId": self.native,
+                            "update": {"sessionUpdate": "available_commands_update",
+                                       "availableCommands": self.commands}}}))
                     self.following = self.active
                     if self.active:
                         self.turn(True)

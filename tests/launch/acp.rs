@@ -274,6 +274,58 @@ fn hosted_attach_publishes_replayed_updates_together() {
 }
 
 #[test]
+fn hosted_attach_keeps_the_commands_a_clipped_replay_no_longer_holds() {
+    let directory = temp_dir();
+    let mut spec = spec(directory.path());
+    spec.project_id = Some("remote:fixture".into());
+    spec.ssh_owner = Some((uuid::Uuid::new_v4(), true));
+    spec.resume_native_id = Some("same-agent".into());
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        for (method, result) in [
+            ("initialize", json!({"protocolVersion": 1, "agentCapabilities": {}})),
+            // The agent's session answer carries its configuration, not its commands.
+            ("_cliora/attach", json!({"sessionId": "same-agent", "configOptions": []})),
+            ("_cliora/live", json!({"truncated": true})),
+        ] {
+            let request = agent.next_line();
+            assert_eq!(request["method"], method);
+            if method == "_cliora/live" {
+                // The owner replays what it kept, then the commands the bounded
+                // history dropped — in that order, so the newer list wins.
+                agent.send(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": { "sessionId": "same-agent", "update": {
+                        "sessionUpdate": "agent_message_chunk", "messageId": "answer",
+                        "content": { "type": "text", "text": "kept" } } },
+                }));
+                agent.send(json!({
+                    "jsonrpc": "2.0",
+                    "method": "session/update",
+                    "params": { "sessionId": "same-agent", "update": {
+                        "sessionUpdate": "available_commands_update",
+                        "availableCommands": [
+                            { "name": "review", "description": "审查改动", "input": { "hint": "范围" } },
+                            { "name": "test", "description": "运行测试" },
+                        ] } },
+                }));
+            }
+            agent.send(json!({"jsonrpc": "2.0", "id": request["id"], "result": result}));
+        }
+        agent.stay_connected();
+    });
+    let attached = open(spec, io).unwrap();
+    assert_eq!(attached.resume, "loaded");
+    let names = attached.commands.iter().map(|command| command.name.as_str()).collect::<Vec<_>>();
+    assert_eq!(names, ["review", "test"]);
+    assert_eq!(attached.commands[0].description, "审查改动");
+    assert_eq!(attached.commands[0].hint.as_deref(), Some("范围"));
+    detach(&attached.id);
+    worker.join().unwrap();
+}
+
+#[test]
 fn frames_split_across_writes_are_reassembled_and_coalesced() {
     let directory = temp_dir();
     let (io, mut agent) = pair();
