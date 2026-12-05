@@ -27,6 +27,7 @@ use crate::native::profile::{RegisteredCommon, RegisteredProfile};
 pub mod twiglane;
 pub mod twiglane_sync;
 pub(crate) mod twiglane_review;
+pub(crate) mod git_context;
 mod twiglane_config;
 mod twiglane_peer;
 mod twiglane_trust;

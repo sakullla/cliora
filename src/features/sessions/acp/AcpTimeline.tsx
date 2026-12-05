@@ -1,4 +1,4 @@
-import { forwardRef, lazy, memo, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { forwardRef, lazy, memo, startTransition, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
@@ -42,6 +42,15 @@ const LOCATE_HIGHLIGHT_MS = 1400;
  * DOM. Below the limit the DOM grows with the conversation, above it it does not.
  */
 export const FULL_RENDER_MAX_SEGMENTS = 80;
+/**
+ * A short conversation is rendered whole, but not in the frame that shows it: a switch
+ * renders the segments near the viewport first and paints, then the rest joins this many
+ * segments per idle slice. Mounting dozens of long Markdown replies at once is what made
+ * switching to a conversation stall for hundreds of milliseconds.
+ */
+const FULL_RENDER_STEP = 8;
+/** Nothing of a short conversation outside the viewport window is rendered yet. */
+const FULL_RENDER_NONE = Number.MAX_SAFE_INTEGER;
 /** Segments rendered beyond each edge of the viewport. */
 const OVERSCAN = 6;
 /** How many frames a locate or find waits for its target to be rendered. */
@@ -836,9 +845,15 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
    *  to a terminal paints the new pane immediately without synchronous DOM teardown lag. */
   const [renderRows, setRenderRows] = useState(active);
   if (active && !renderRows) setRenderRows(true);
+  /** The first segment index a short conversation renders beyond the viewport window;
+   *  it walks down to 0 in idle slices once the pane is shown (FULL_RENDER_STEP). */
+  const [fullFrom, setFullFrom] = useState(FULL_RENDER_NONE);
   useEffect(() => {
     if (active) return undefined;
-    const timer = window.setTimeout(() => setRenderRows(false), 60);
+    const timer = window.setTimeout(() => {
+      setRenderRows(false);
+      setFullFrom(FULL_RENDER_NONE);
+    }, 60);
     return () => window.clearTimeout(timer);
   }, [active]);
   /** Where this session's reader was, from an earlier mount of this view. */
@@ -923,7 +938,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const lookingUp = !!activeFindItemId || !!locatedId;
   const groupByItem = useMemo(() => (lookingUp ? groupIdByItem(segments) : null), [segments, lookingUp]);
   const resolvedFindGroupId = activeFindItemId ? groupByItem?.get(activeFindItemId) ?? activeFindGroupId ?? null : activeFindGroupId;
-  const streamingId = acpIsLive(snapshot)
+  // Only an open turn streams: once the host reports the turn settled (ready, a login
+  // wait, ended) the last reply stops showing its typing indicator.
+  const streamingId = running || snapshot.state === 'stopping'
     ? streamingMessageId(snapshot) ?? (running && last && !(last.kind === 'message' && last.role === 'user') ? last.id : null)
     : null;
   const renderMarkdown = active || !following;
@@ -985,11 +1002,18 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const keyIndex = useCallback((key: string | null) => (key ? segmentsRef.current.findIndex((segment) => segmentKey(segment) === key) : -1), []);
   const focusedIndex = focusedKey ? segments.findIndex((segment) => segmentKey(segment) === focusedKey) : -1;
   const rangeExtractor = useCallback((range: Range) => {
-    if (range.count <= FULL_RENDER_MAX_SEGMENTS) return Array.from({ length: range.count }, (_, index) => index);
-    const indexes = defaultRangeExtractor(range);
+    const whole = range.count <= FULL_RENDER_MAX_SEGMENTS;
+    if (whole && fullFrom <= 0) return Array.from({ length: range.count }, (_, index) => index);
+    let indexes = defaultRangeExtractor(range);
+    if (whole && fullFrom < range.count) {
+      // The part of a short conversation already joined in idle slices stays rendered.
+      const joined = new Set(indexes);
+      for (let index = fullFrom; index < range.count; index += 1) joined.add(index);
+      indexes = [...joined].sort((a, b) => a - b);
+    }
     if (focusedIndex < 0 || indexes.includes(focusedIndex)) return indexes;
     return [...indexes, focusedIndex].sort((a, b) => a - b);
-  }, [focusedIndex]);
+  }, [focusedIndex, fullFrom]);
 
   // Pure appends keep existing indices' keys identical, so callback identity stays stable
   // and incremental appends never trigger a full-table re-measurement (R3).
@@ -1049,6 +1073,24 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   });
   const virtualRef = useRef(virtualizer);
   virtualRef.current = virtualizer;
+  // A shown short conversation grows from its viewport window to the whole conversation,
+  // one FULL_RENDER_STEP per idle slice, so the switch itself paints at once.
+  const segmentCount = segments.length;
+  useEffect(() => {
+    // Only while the reader follows the latest output: rows joining above a reader who
+    // scrolled away would only move what they are reading.
+    if (!active || !renderRows || !following || fullFrom <= 0 || segmentCount > FULL_RENDER_MAX_SEGMENTS) return undefined;
+    // A transition: rendering the joined segments yields to typing and scrolling.
+    const step = () => startTransition(() => {
+      setFullFrom((from) => Math.max(0, Math.min(from, segmentCount) - FULL_RENDER_STEP));
+    });
+    if (typeof window.requestIdleCallback === 'function') {
+      const idle = window.requestIdleCallback(step, { timeout: 160 });
+      return () => window.cancelIdleCallback(idle);
+    }
+    const timer = window.setTimeout(step, 24);
+    return () => window.clearTimeout(timer);
+  }, [active, renderRows, following, fullFrom, segmentCount]);
   useLayoutEffect(() => {
     const keys = new Set(keysRef.current.keys);
     for (const key of virtualizer.itemSizeCache.keys()) {
@@ -1646,6 +1688,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   return <div
     ref={frameRef}
     className={styles.timelineFrame}
+    data-acp-timeline-frame=""
     data-find-open={findOpen || undefined}
     data-has-jump={showJumpLatest || undefined}
   >
@@ -1774,6 +1817,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         ref={innerRef}
         className={styles.timelineInner}
         data-acp-rows={rows.length}
+        data-acp-partial={renderRows && segmentCount <= FULL_RENDER_MAX_SEGMENTS && fullFrom > 0 ? '' : undefined}
         style={timeline.length ? { paddingTop: padTop, paddingBottom: padBottom } : undefined}
         onFocus={(event) => {
           const row = (event.target as HTMLElement).closest<HTMLElement>('[data-acp-row]');

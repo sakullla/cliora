@@ -125,8 +125,14 @@ type ChunkEvent = AcpEvent & { kind: 'chunk' };
  *  the conversation simply has none.*/
 const streamingIn = new WeakMap<AcpSessionSnapshot, string>();
 
-/** The message a snapshot was last streaming into, or null. */
+/** A turn is still open, so a reply may still be arriving. */
+function turnMayStream(snapshot: Pick<AcpSessionSnapshot, 'state'>): boolean {
+  return acpTurnActive(snapshot as AcpSessionSnapshot) || snapshot.state === 'waiting_permission';
+}
+
+/** The message a snapshot was last streaming into, or null. Null once the turn settled. */
 export function streamingMessageId(snapshot: AcpSessionSnapshot): string | null {
+  if (!turnMayStream(snapshot)) return null;
   return streamingIn.get(snapshot) ?? null;
 }
 
@@ -209,8 +215,10 @@ function applyEvent(current: AcpConversation | undefined, event: AcpEvent, draft
   if (next === previous) return current;
   // Whatever this event was, the message the batch is streaming into keeps streaming: a
   // tool call arriving after a chunk in the same frame does not end the reply's stream.
+  // Once the turn has settled (ready, ended, a login wait) nothing streams any more: a
+  // status-only end of turn must not leave the reply looking like it is still typing.
   const streaming = streamingIn.get(previous);
-  if (streaming && !streamingIn.has(next)) streamingIn.set(next, streaming);
+  if (streaming && !streamingIn.has(next) && turnMayStream(next)) streamingIn.set(next, streaming);
   return { snapshot: next };
 }
 

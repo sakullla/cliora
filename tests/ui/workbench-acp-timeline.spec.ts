@@ -594,6 +594,8 @@ test('opening the earlier steps keeps the lines being read where they are', asyn
   const panel = panelOf(page);
   const log = panel.getByRole('log');
   const work = panel.locator('[data-acp-process]');
+  // The short conversation has finished joining its rows above the viewport (idle slices).
+  await expect(panel.locator('[data-acp-partial]')).toHaveCount(0);
   // The long note is opened, so the part below the earlier line is taller than the viewport.
   const noteStep = work.locator('[data-item-id="note"]');
   await noteStep.getByRole('button').first().click();
@@ -1464,6 +1466,8 @@ test('a waiting card showing only a sliver at the edge of the log still counts a
   const log = panel.getByRole('log');
   await expect(card).toBeInViewport();
   await expect(bar).toHaveCount(0);
+  // The short conversation has finished joining its rows above the viewport (idle slices).
+  await expect(panel.locator('[data-acp-partial]')).toHaveCount(0);
   // Scroll so only the top few pixels of the card peek in at the bottom of the log.
   await log.evaluate((node, selector) => {
     const target = node.querySelector<HTMLElement>(selector)!;

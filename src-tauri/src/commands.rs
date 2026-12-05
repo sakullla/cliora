@@ -4366,11 +4366,38 @@ pub(crate) fn workbench_local_directory(id: &str) -> Result<Option<PathBuf>, Str
 }
 
 #[tauri::command]
-pub async fn workbench_git_context(session_id: String) -> Result<Option<crate::git_context::GitContext>, ApiError> {
+pub async fn workbench_git_context(app: AppHandle, session_id: String) -> Result<Option<crate::git_context::GitContext>, ApiError> {
     blocking(move || {
+        // A remote session shows its branch like a local one: the host's `.git` metadata
+        // is read over the persistent agent channel, with a short budget so a slow link
+        // never holds the workbench's one in-flight Git read for long.
+        if let Some(session) = find_live_remote_session(&session_id) {
+            return remote_git_context(&app, &session);
+        }
         let directory = workbench_local_directory(&session_id).map_err(native_error)?;
         Ok(directory.and_then(|path| crate::git_context::read(&path)))
     }).await
+}
+
+fn remote_git_context(app: &AppHandle, session: &LiveRemoteSession) -> Result<Option<crate::git_context::GitContext>, ApiError> {
+    let Some(project_id) = session.project_id.as_deref().and_then(|id| id.strip_prefix("remote:")) else {
+        return Ok(None);
+    };
+    let db = app.state::<AppState>().database(app)?;
+    crate::remote::ensure_enabled(&db).map_err(|error| native_error(error.to_string()))?;
+    let project = crate::remote::list_projects(&db, None)
+        .map_err(|error| native_error(error.to_string()))?
+        .into_iter()
+        .find(|item| item.id == project_id)
+        .ok_or_else(|| native_error("远程项目不可用".into()))?;
+    let target = crate::remote::target(&db, &project.target_id).map_err(|error| native_error(error.to_string()))?;
+    if !target.enabled {
+        return Ok(None);
+    }
+    let directory = if session.directory.is_empty() { project.path.clone() } else { session.directory.clone() };
+    let context = crate::remote::operations::Context::local(crate::remote::operations::Kind::Read, std::time::Duration::from_secs(8));
+    crate::remote::operations::scoped(context, || crate::remote::git_context::read(&target, &directory))
+        .map_err(|error| native_error(error.to_string()))
 }
 
 /// Every checkout (main working tree and linked worktrees) of the repository at

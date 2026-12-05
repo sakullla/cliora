@@ -948,6 +948,34 @@ test('a wait that lasts says how long it has waited, and stops saying so once ou
   await expect(panel.locator('[data-acp-waited]')).toHaveCount(0);
 });
 
+test('a reply stops looking like it is typing once it goes quiet or its turn settles', freshPage('page.clock'), async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [userMessage('u1', '开始')] })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(inputOf(panel)).toBeVisible();
+  await page.clock.install();
+  const chunk = (seq: number, text: string) => page.evaluate((event) => (window as any).__acpEvent(event), { sessionId: 'a1', seq, kind: 'chunk', messageId: 'm1', role: 'agent', text, truncated: false, turnId: 'turn-1', subagent: null });
+  await chunk(3, '正在并行取证');
+  const cursor = panel.getByRole('img', { name: '正在输出' });
+  await expect(cursor).toBeVisible();
+  // Ten quiet seconds: the reply no longer types, the line says what the turn waits for.
+  await page.clock.runFor(11_000);
+  await expect(cursor).toHaveCount(0);
+  await expect(panel.locator('[data-acp-activity]')).toHaveCount(0);
+  await expect(panel.locator('[data-acp-status]')).toContainText('等待 Codex 回复');
+  // A new chunk types again.
+  await chunk(4, '，继续');
+  await expect(cursor).toBeVisible();
+  // The host settles the turn with a status event alone: the indicator goes for good.
+  await page.evaluate(() => (window as any).__acpEvent({
+    sessionId: 'a1', seq: 5, kind: 'status',
+    status: { state: 'ready', foreground: { state: 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } }, background: { known: false, items: [] }, pending: [], lastTurnReason: 'end_turn', endReason: '' },
+  }));
+  await expect(cursor).toHaveCount(0);
+  await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
+});
+
 test('every new control is reachable by keyboard at 720px, keeps a visible focus ring, and honours reduced motion', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 720, height: 720 });

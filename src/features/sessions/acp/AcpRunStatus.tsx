@@ -67,7 +67,11 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
   const waited = waitOnAgent ? waitedSpan(Date.now() - sinceRef.current) : null;
   // The activity speaks for an output phase only: a question or an approval keeps its
   // own word, and the pending bar beside it already counts what waits for the person.
-  const doing = snapshot.state === 'running' && phase.phase === 'output' && activity && activity.kind !== 'waiting' ? activity : null;
+  // A reply or a thought that has been quiet past the wait threshold is no longer being
+  // written: the line says it waits for the agent instead of "正在回复" for minutes. A
+  // command keeps its name, since a long build is still that build.
+  const quiet = !!waited && !!activity && (activity.kind === 'replying' || activity.kind === 'thinking');
+  const doing = snapshot.state === 'running' && phase.phase === 'output' && activity && activity.kind !== 'waiting' && !quiet ? activity : null;
   return <p className={styles.runStatus} data-acp-status={phase.phase} data-waited={waited ? `${waited.minutes}m${waited.seconds}s` : undefined}>
     <span className={styles.runStatusPulse} aria-hidden="true" />
     {doing

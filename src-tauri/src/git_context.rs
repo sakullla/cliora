@@ -169,7 +169,7 @@ fn common_dir(git_dir: &Path) -> Option<PathBuf> {
     Some(normalize(&absolute(git_dir, pointer.trim())))
 }
 
-fn parse_head(head: &str) -> Option<(Option<String>, Option<String>)> {
+pub(crate) fn parse_head(head: &str) -> Option<(Option<String>, Option<String>)> {
     let head = head.trim();
     if let Some(reference) = head.strip_prefix("ref:") {
         let reference = reference.trim();

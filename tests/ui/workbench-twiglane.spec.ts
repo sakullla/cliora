@@ -674,7 +674,10 @@ test('reviewing again after a return uses a new reviewId and the current HEAD, a
 test('a remote session reviews its own worktree, stays pending during installation, and verifies a remote return', async ({ page }) => {
   await installDesktop(page, { sessions: 'remote' });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '在 Twiglane 中审查', exact: true }).click();
+  // A remote session names its branch on the chip, exactly like a local one.
+  const chip = page.getByRole('button', { name: 'Git 分支 feature/twiglane · 仓库 alpha · 在 Twiglane 中审查', exact: true });
+  await expect(chip).toHaveText('feature/twiglane');
+  await chip.click();
   const group = page.getByRole('menu', {name:'在 Twiglane 中审查'}).getByRole('group', {name:'在 Twiglane 中审查'});
   await expect(group).toContainText('Build box · /srv/alpha');
   await expect(page.getByRole('menuitem', {name:'新建工作树'})).toHaveCount(0);
@@ -687,7 +690,7 @@ test('a remote session reviews its own worktree, stays pending during installati
   await send('event=returned&outcome=reviewed&worktreeState=clean&resultRevision=1');
   await expect(page.getByText(/Twiglane 声明的工作区状态与当前真实状态不一致/).first()).toBeVisible();
   await page.evaluate(() => { (window as unknown as {__harness:{startFails:boolean}}).__harness.startFails = true; });
-  if (!await group.isVisible()) await page.getByRole('button', {name:'在 Twiglane 中审查', exact:true}).click();
+  if (!await group.isVisible()) await chip.click();
   await group.getByRole('menuitem',{name:'在 Twiglane 中审查'}).click();
   await expect(group.getByRole('alert')).toContainText('请在目标工作树重新开启远端会话');
 });
@@ -696,7 +699,7 @@ test('a Windows remote review can resend the exact merged URL after an unverifie
   const repository = 'C:/目录 with spaces/alpha';
   await installDesktop(page, { sessions: 'remote', remotePath: repository });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '在 Twiglane 中审查', exact: true }).click();
+  await page.getByRole('button', { name: 'Git 分支 feature/twiglane · 仓库 alpha · 在 Twiglane 中审查', exact: true }).click();
   const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '在 Twiglane 中审查' });
   await expect(group).toContainText('Build box · ' + repository);
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();

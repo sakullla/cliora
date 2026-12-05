@@ -1493,8 +1493,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const selected = scopedSessions.find((item) => item.id === selectedId) ?? null;
   // Refresh the cheap branch hint while visible; enumerate checkouts only in the open menu.
   // A newly created worktree is read on each opening and while that menu remains visible.
-  const gitTarget = active && selected && !selected.projectId?.startsWith('remote:') ? selected.id : null;
-  const worktreeAnchor = gitTarget && selected
+  // A remote session reads its branch over the host's agent channel, like a local one;
+  // its checkouts are not enumerated (the worktree menu stays local-only).
+  const gitTarget = active && selected ? selected.id : null;
+  const worktreeAnchor = gitTarget && selected && !selected.projectId?.startsWith('remote:')
     ? selected.directory || projects.find((item) => item.id === selected.projectId)?.path || null
     : null;
   const reviewTarget = active && selected ? selected.id : null;
@@ -5098,18 +5100,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 {/* Git is one chip: branch name, a worktree glyph when this checkout is a linked worktree,
                     and a caret only when there are other checkouts to open a session in. */}
                 {(gitLabel || canOpenGitMenu) && (canOpenGitMenu && current ? <span ref={worktreeSwitchRef} className={styles.worktreeSwitch} onKeyDown={worktreeMenuKeys}>
-                  <button ref={gitChipRef} type="button" className={styles.gitChip} data-switch="" aria-haspopup="menu" aria-expanded={worktreeMenuOpen} aria-label={remote ? t('sessions.reviewGroup') : [gitTitle, t('sessions.worktreeMenu'), t('sessions.reviewGroup')].filter(Boolean).join(' · ')} title={gitChipTitle + '\n' + t('sessions.worktreeMenu') + '\n' + t('sessions.reviewGroup')} disabled={!!busy} onClick={() => { if (!worktreeMenuOpen) setGitReadSeq((seq) => seq + 1); setWorktreeMenuOpen(!worktreeMenuOpen); }}><Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={12} /><span className={styles.gitChipLabel}>{remote ? t('sessions.reviewGroup') : gitLabel || t('sessions.worktreeCount', { count: worktrees.length })}</span><Icon name="chevronDown" size={11} /></button>
+                  <button ref={gitChipRef} type="button" className={styles.gitChip} data-switch="" aria-haspopup="menu" aria-expanded={worktreeMenuOpen} aria-label={remote ? [gitTitle, t('sessions.reviewGroup')].filter(Boolean).join(' · ') : [gitTitle, t('sessions.worktreeMenu'), t('sessions.reviewGroup')].filter(Boolean).join(' · ')} title={remote ? [gitChipTitle, t('sessions.reviewGroup')].filter(Boolean).join('\n') : gitChipTitle + '\n' + t('sessions.worktreeMenu') + '\n' + t('sessions.reviewGroup')} disabled={!!busy} onClick={() => { if (!worktreeMenuOpen) setGitReadSeq((seq) => seq + 1); setWorktreeMenuOpen(!worktreeMenuOpen); }}><Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={12} /><span className={styles.gitChipLabel}>{gitLabel || (remote ? t('sessions.reviewGroup') : t('sessions.worktreeCount', { count: worktrees.length }))}</span><Icon name="chevronDown" size={11} /></button>
                   {worktreeMenuOpen && <div ref={worktreeMenuRef} className={styles.worktreeMenu} role="menu" aria-label={remote ? t('sessions.reviewGroup') : t('sessions.worktreeMenu')}>
-                    {!remote && <>
-                    {/* Where this session is: branch (or detached commit), repository and HEAD. */}
-                    <div className={styles.gitMenuHead} role="presentation">
+                    {/* Where this session is: branch (or detached commit), repository and HEAD.
+                        A remote session shows it once its host's metadata was read. */}
+                    {(!remote || !!git) && <div className={styles.gitMenuHead} role="presentation">
                       <span className={styles.gitMenuGlyph}><Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={14} /></span>
                       <span className={styles.gitMenuIdentity}>
                         <strong title={gitLabel || undefined}>{git?.branch ?? (git?.commit ? t('sessions.reviewDetached') : gitLabel || t('sessions.reviewStatusUnknown'))}</strong>
                         <small>{[git?.repository ?? '', !git?.branch && git?.commit ? git.commit.slice(0, 7) : '', !codeStatusStale && codeStatus?.headOid ? codeStatus.headOid.slice(0, 7) : ''].filter(Boolean).filter((value, index, list) => list.indexOf(value) === index).join(' · ')}</small>
                       </span>
                       {git?.branch && <button type="button" className={styles.gitMenuCopy} aria-label={t('sessions.copyBranch')} title={t('sessions.copyBranch')} onClick={(event) => { event.stopPropagation(); void writeClipboard(git.branch!).then((ok) => { if (ok) flashCopied('branch'); }); }}><Icon name={copiedState === 'branch' ? 'check' : 'copy'} size={13} /></button>}
-                    </div>
+                    </div>}
+                    {remote && git && <span className={styles.reviewDivider} role="separator" />}
+                    {!remote && <>
                     <div className={styles.worktreeMenuHead} role="presentation"><span>{t('sessions.worktreeSection')}</span>{worktreeListState === 'ready' && <em title={worktreeQuery.trim() ? t('sessions.worktreeMatchedTitle', { matched: worktreeHits, total: worktrees.length }) : undefined}>{worktreeQuery.trim() ? `${worktreeHits} / ${worktrees.length}` : worktrees.length}</em>}</div>
                     {worktreeListState === 'loading' && !gitWorktrees && <p className={styles.menuHint} role="status">{t('sessions.worktreeListLoading')}</p>}
                     {worktreeListState === 'error' && <p className={styles.menuError} role="alert">{worktreeListError}</p>}

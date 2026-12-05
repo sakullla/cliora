@@ -86,6 +86,22 @@ function useStreamingMarkdownText(text: string, streaming: boolean): string {
   return streaming ? shown : text;
 }
 
+/** A reply that has received nothing for this long is no longer typing: its cursor goes
+ *  and the run status line below says what the turn waits for instead. */
+export const ACP_QUIET_STREAM_MS = 10_000;
+
+/** True once a streaming reply has been quiet for ACP_QUIET_STREAM_MS; every new chunk
+ *  (a longer text) restarts the wait. One timer, only for the reply that streams. */
+function useQuietStream(length: number, streaming: boolean): boolean {
+  const [quietAt, setQuietAt] = useState(-1);
+  useEffect(() => {
+    if (!streaming) return undefined;
+    const timer = window.setTimeout(() => setQuietAt(length), ACP_QUIET_STREAM_MS);
+    return () => window.clearTimeout(timer);
+  }, [length, streaming]);
+  return streaming && quietAt === length;
+}
+
 /** A body as plain text: what a reply shows while the Markdown renderer is still loading.
  *  It is a component, not an element built on every render, so a streaming reply does not
  *  scan its whole text again on each chunk for a body that is never drawn. */
@@ -241,6 +257,7 @@ export const AcpMessage = memo(function AcpMessage({
   );
   const classification = useMemo(() => classifyAcpMessage(message), [message]);
   const markdownText = useStreamingMarkdownText(message.text, streaming && renderMarkdown && message.role === 'agent');
+  const quiet = useQuietStream(message.text.length, streaming);
 
   const role = message.role;
   const roleLabel = role === 'user' ? t('sessions.acpRoleUser')
@@ -248,7 +265,7 @@ export const AcpMessage = memo(function AcpMessage({
       : role === 'session' ? t('sessions.acpRoleSession')
         : t('sessions.acpRoleAgent', { tool: toolName });
   const truncated = message.truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>;
-  const cursor = streaming && <span className={styles.cursor} role="img" aria-label={t('sessions.acpStreaming')}>
+  const cursor = streaming && !quiet && <span className={styles.cursor} role="img" aria-label={t('sessions.acpStreaming')}>
     <span aria-hidden="true" /><span aria-hidden="true" /><span aria-hidden="true" />
   </span>;
   const copy = message.text ? <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} className={styles.messageCopy} /> : null;

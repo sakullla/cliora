@@ -22,9 +22,13 @@
   gap: var(--space-2); padding: var(--space-2_5) var(--space-4) var(--space-3);
 }
 /* Keep the conversation timeline readable on 720px viewports whenever expandable docks
-   (AskUser, background tasks, queued prompts or expanded composer) stack at the bottom. */
-.acpMain:has(> [data-acp-ask-dock='expanded']) > :has(> [role='log']),
-.acpMain:has(> .acpBackground[data-open]) > :has(> [role='log']) {
+   (AskUser, background tasks, queued prompts or expanded composer) stack at the bottom.
+   The frame is named by an attribute, never as `> :has(> [role='log'])`: a `:has()` with
+   no type or class of its own is tried on every element of the document, so every node
+   a streamed reply inserted re-styled its whole ancestor chain, every frame (the freeze
+   in long conversations). */
+.acpMain:has(> [data-acp-ask-dock='expanded']) > [data-acp-timeline-frame],
+.acpMain:has(> .acpBackground[data-open]) > [data-acp-timeline-frame] {
   min-height: min(140px, 25%);
 }
 .acpMain > [data-acp-ask-dock='expanded'] {

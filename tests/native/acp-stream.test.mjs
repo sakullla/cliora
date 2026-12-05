@@ -114,6 +114,22 @@ test('the streaming message is the one the events reported, not the last row', (
   assert.equal(streamingMessageId(replaced.snapshot), null);
 });
 
+test('a turn that settles by a status alone stops the reply streaming', () => {
+  const streaming = applyAcpEvents(base(), [chunk('a1', 2, 'm1', '已完成')]);
+  assert.equal(streamingMessageId(streaming.snapshot), 'm1');
+  const status = (seq, state) => ({
+    sessionId: 'a1', seq, kind: 'status',
+    status: { state, foreground: { state: 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } }, background: { known: false, items: [] }, pending: [], lastTurnReason: 'end_turn', endReason: '' },
+  });
+  // The host ends the turn with a status event, not a snapshot: the typing indicator goes.
+  const settled = applyAcpEvent(streaming, status(3, 'ready'));
+  assert.equal(settled.snapshot.state, 'ready');
+  assert.equal(streamingMessageId(settled.snapshot), null);
+  // A later turn does not bring the old reply back as streaming.
+  const next = applyAcpEvent(settled, status(4, 'running'));
+  assert.equal(streamingMessageId(next.snapshot), null);
+});
+
 test('a large write parameter stays a tool call: whole, once, and never message text', () => {
   const input = writeInput(600);
   const fragments = 40;
