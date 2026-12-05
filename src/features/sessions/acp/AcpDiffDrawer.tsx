@@ -7,6 +7,7 @@ import { AcpDiff } from './AcpDiff';
 import { displayPath, fileChipParts, insideDirectory } from './acpView';
 import { filterChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import styles from './acp.module.css';
+import inspectorStyles from './AcpInspector.module.css';
 
 /** Show file filter box in the drawer when more than this many files changed (R5). */
 const DRAWER_FILTER_THRESHOLD = 12;
@@ -41,6 +42,10 @@ export type AcpDiffDrawerProps = {
   directory?: string;
   /** 'auto' docks side-by-side on >= 1040px and overlays below; 'overlay' always overlays. */
   mode?: 'auto' | 'overlay';
+  /** Embedded inside AcpInspector without a duplicate outer frame, border, or resizer. */
+  embedded?: boolean;
+  /** Optional "Back to Overview" action shown in the header when embedded inside AcpInspector. */
+  onBackToOverview?: () => void;
   /** Optional scope switch between current turn files and all files changed across the conversation. */
   scope?: 'turn' | 'all';
   allFilesCount?: number;
@@ -64,6 +69,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   activePath,
   directory,
   mode = 'auto',
+  embedded = false,
+  onBackToOverview,
   scope,
   allFilesCount = 0,
   onToggleScope,
@@ -119,7 +126,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   }, [open]);
 
   function startResize(event: React.PointerEvent<HTMLDivElement>) {
-    if (mode === 'overlay') return;
+    if (embedded || mode === 'overlay') return;
     const drawer = drawerRef.current;
     const parent = drawer?.parentElement;
     if (!drawer || !parent || parent.clientWidth < 1040) return;
@@ -163,7 +170,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      if (embedded && onBackToOverview) onBackToOverview();
+      else onClose();
       return;
     }
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.ctrlKey && !event.metaKey) {
@@ -208,17 +216,18 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   return <aside
     ref={drawerRef}
-    className={styles.diffDrawer}
-    style={mode !== 'overlay' && customWidth != null ? { width: customWidth } : undefined}
+    className={embedded ? inspectorStyles.diffDrawerEmbedded : `${styles.diffDrawer} ${inspectorStyles.diffDrawerShell}`}
+    style={!embedded && mode !== 'overlay' && customWidth != null ? { width: customWidth } : undefined}
     data-acp-diff-drawer=""
-    data-mode={mode}
+    data-mode={embedded ? 'embedded' : mode}
+    data-embedded={embedded || undefined}
     data-resizing={resizing || undefined}
     role="region"
     aria-label={t('sessions.acpDiffDrawerTitle')}
     tabIndex={-1}
     onKeyDown={handleKeyDown}
   >
-    {mode !== 'overlay' && <div
+    {!embedded && mode !== 'overlay' && <div
       className={styles.diffDrawerResizer}
       data-acp-diff-drawer-resizer=""
       role="separator"
@@ -228,8 +237,19 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       onPointerDown={startResize}
       onDoubleClick={() => setCustomWidth(null)}
     />}
-    <div className={styles.diffDrawerHead}>
+    <div className={`${styles.diffDrawerHead} ${inspectorStyles.diffHeadRefined}`}>
       <div className={styles.diffDrawerHeading}>
+        {onBackToOverview && <button
+          type="button"
+          className={inspectorStyles.diffBackBtn}
+          data-acp-inspector-back=""
+          aria-label={t('sessions.acpInspectorBackOverview', '返回概览')}
+          title={t('sessions.acpInspectorBackOverviewHint', '返回控制台概览（Esc）')}
+          onClick={onBackToOverview}
+        >
+          <Icon name="arrowLeft" size={12} />
+          <span>{t('sessions.acpInspectorBackOverview', '返回概览')}</span>
+        </button>}
         <Icon name="file" size={14} className={styles.diffDrawerGlyph} />
         <div className={styles.diffDrawerPathGroup} title={activeEntry.path}>
           <strong className={styles.diffDrawerName}>{activeName}</strong>
@@ -331,8 +351,28 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       <span>{openError}</span>
     </div>}
 
+    {embedded && hasMultiple && <div className={inspectorStyles.diffFileStrip} data-acp-diff-file-strip="" role="tablist" aria-label={t('sessions.acpDiffDrawerFiles')}>
+      {filtered.map((entry) => {
+        const { name } = fileChipParts(directory ?? '', entry.path);
+        const selected = entry.path === activeEntry.path;
+        return <button
+          key={entry.path}
+          type="button"
+          role="tab"
+          aria-selected={selected}
+          className={inspectorStyles.diffFilePill}
+          data-selected={selected || undefined}
+          title={entry.path}
+          onClick={() => onSelectPath(entry.path)}
+        >
+          <span className={styles.diffDrawerChangeDot} data-change={entry.change} aria-hidden="true" />
+          <span className={inspectorStyles.diffFilePillName}>{name}</span>
+        </button>;
+      })}
+    </div>}
+
     <div className={styles.diffDrawerBody} data-has-sidebar={hasMultiple || undefined}>
-      {hasMultiple && <div className={styles.diffDrawerSidebar} role="navigation" aria-label={t('sessions.acpDiffDrawerFiles')}>
+      {hasMultiple && <div className={`${styles.diffDrawerSidebar} ${inspectorStyles.diffSidebarRefined}`} role="navigation" aria-label={t('sessions.acpDiffDrawerFiles')}>
         {files.length > DRAWER_FILTER_THRESHOLD && <div className={styles.diffDrawerFilterWrap}>
           <div className={styles.processFilesFilterBox}>
             <Icon name="search" size={12} />
@@ -404,7 +444,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </div>
       </div>}
 
-      <div className={styles.diffDrawerContent} data-acp-diff-content="">
+      <div className={`${styles.diffDrawerContent} ${inspectorStyles.diffContentRefined}`} data-acp-diff-content="">
         {activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
           <p className={styles.note}>{t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}</p>
         </div>}

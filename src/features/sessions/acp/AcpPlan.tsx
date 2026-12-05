@@ -4,6 +4,7 @@ import { Icon } from '../../../components/Icon';
 import type { AcpPlanEntry } from '../../../types/acp';
 import { planPriorityKey, planStatusIcon, planStatusKey } from './acpView';
 import styles from './acp.module.css';
+import inspectorStyles from './AcpInspector.module.css';
 
 /**
  * The agent's current plan, pinned above the timeline and foldable: progress as
@@ -73,7 +74,7 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
   if (!entries.length) return null;
   return <details
     ref={detailsRef}
-    className={styles.plan}
+    className={`${styles.plan} ${inspectorStyles.inlinePlanRefined}`}
     open={open}
     data-acp-plan=""
     data-finished={finished || undefined}

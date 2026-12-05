@@ -6,6 +6,7 @@ import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpChangedFilesStrip } from './AcpChangedFilesStrip';
 import { AcpCollapseRail } from './AcpCollapseRail';
+import { AcpDuration } from './AcpDuration';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
 import { AcpMessage } from './AcpMessage';
 import { AcpPlan } from './AcpPlan';
@@ -17,6 +18,7 @@ import { formatTokens, previewText, subagentStateKey, subagentSummaryView, visib
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import type { TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
+import inspectorStyles from './AcpInspector.module.css';
 
 type SubagentSegment = Extract<TimelineSegment, { kind: 'subagent' }>;
 
@@ -318,7 +320,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   }
 
   return <section
-    className={styles.subagent}
+    className={`${styles.subagent} ${inspectorStyles.inlineSubagentRefined}`}
     data-item-id={item.id}
     data-acp-subagent={item.sessionId}
     data-state={item.state ?? undefined}
@@ -331,7 +333,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     <button
       ref={headRef}
       type="button"
-      className={styles.subagentToggle}
+      className={`${styles.subagentToggle} ${inspectorStyles.inlineSubagentToggleRefined}`}
       aria-expanded={open}
       aria-controls={bodyId}
       onClick={() => setChoice(!open)}
@@ -350,6 +352,9 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         {renderRuns(livePreview, searchQuery, searchCase)}
       </span>}
       <span className={styles.subagentMeta}>
+        <span className={inspectorStyles.inlineSubagentDuration}>
+          <AcpDuration sessionId={snapshot.id} id={item.id} running={running} kind="card" />
+        </span>
         {stepCount > 0 && <span className={styles.subagentMetric}>{t('sessions.acpSubagentSteps', { count: stepCount })}</span>}
         {item.usage && item.usage.used > 0 && <span className={styles.subagentMetric} title={t('sessions.acpSubagentTokens', { value: formatTokens(item.usage.used) })}>{formatTokens(item.usage.used)}</span>}
       </span>
