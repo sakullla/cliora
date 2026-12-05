@@ -22,9 +22,9 @@
 .button:disabled { cursor: not-allowed; opacity: .5; }
 .button[aria-busy="true"] { cursor: progress; }
 
-.button[data-variant="primary"] { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-semibold); box-shadow: var(--shadow-accent), var(--inner-highlight); }
-.button[data-variant="primary"]:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); box-shadow: 0 0 0 3px var(--accent-ring), var(--inner-highlight); }
-.button[data-variant="primary"]:active:not(:disabled) { background: var(--accent-hover); box-shadow: none; }
+.button[data-variant="primary"] { border-color: var(--accent); background-color: var(--accent); background-image: linear-gradient(180deg, color-mix(in srgb, var(--accent-bright) 14%, var(--accent)), var(--accent)); color: var(--on-accent); font-weight: var(--fw-semibold); box-shadow: var(--shadow-accent), var(--inner-highlight); }
+.button[data-variant="primary"]:hover:not(:disabled) { border-color: var(--accent-hover); background-color: var(--accent-hover); background-image: linear-gradient(180deg, color-mix(in srgb, var(--accent-bright) 10%, var(--accent-hover)), var(--accent-hover)); box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-accent), var(--inner-highlight); }
+.button[data-variant="primary"]:active:not(:disabled) { background-color: var(--accent-hover); background-image: none; box-shadow: none; }
 
 .button[data-variant="ghost"] { border-color: transparent; background: transparent; color: var(--text-2); }
 .button[data-variant="ghost"]:hover:not(:disabled) { border-color: transparent; background: var(--row-hover); color: var(--text); box-shadow: none; }

@@ -246,6 +246,17 @@ test('a list with no room below opens upward at the window edge, inside the wind
   await expect(list).toHaveCSS('overflow-y', 'auto');
   const scrolls = await list.evaluate((node) => node.scrollHeight > node.clientHeight);
   expect(scrolls).toBe(true);
+  // Scrolling down repeatedly inside the listbox must never grow the popup or drop its scrollbar.
+  const initialHeight = Math.round(box.height);
+  for (const offset of [40, 120, 220, 400]) {
+    await list.evaluate((node, top) => {
+      node.scrollTop = top;
+      node.dispatchEvent(new Event('scroll'));
+    }, offset);
+  }
+  const afterScroll = (await picker.boundingBox())!;
+  expect(Math.round(afterScroll.height)).toBe(initialHeight);
+  expect(await list.evaluate((node) => node.scrollHeight > node.clientHeight)).toBe(true);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
 });
 

@@ -34,8 +34,8 @@ import {
 } from './acpPresetModel';
 import styles from './NewSessionDialog.module.css';
 
-/** Maximum number of one-click CLI capsules shown below the tool selector. */
-const DIALOG_QUICK_TOOLS = 8;
+/** Maximum number of one-click CLI capsules shown in the single-row quick bar. */
+const DIALOG_QUICK_TOOLS = 4;
 
 export type LaunchAcpState = {
   capability: AcpCapability | null;
@@ -285,6 +285,14 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
   const activeEndpoint = endpointId ? endpointRows.find((item) => item.id === endpointId) ?? null : null;
   const toolDefaultProtocol = defaultAcpProtocol(selectedTool);
 
+  const quickTools = useMemo(() => {
+    const base = terminalTools.slice(0, DIALOG_QUICK_TOOLS);
+    if (!selectedToolId || base.some((item) => item.id === selectedToolId)) return base;
+    const current = terminalTools.find((item) => item.id === selectedToolId);
+    if (!current) return base;
+    return [...base.slice(0, Math.max(0, DIALOG_QUICK_TOOLS - 1)), current];
+  }, [terminalTools, selectedToolId]);
+
   const advancedSections = useMemo(
     () => [
       acpOptions ? t('sessions.advancedSectionAcp') : null,
@@ -440,24 +448,58 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
 
             {/* Primary Pickers: CLI Tool + Workspace */}
             {!endpointId && (
-              <div className={styles.primaryPickers}>
-                <div className={styles.fieldBlock}>
-                  <span className={styles.fieldLabel}>{t('sessions.pickToolLabel')}</span>
-                  <FilterSelect
-                    label={t('sessions.pickToolLabel')}
-                    value={selectedToolId}
-                    options={cliSelectOptions}
-                    placeholder={t('home.launcher.pickTool')}
-                    searchLabel={t('sessions.searchCliTool')}
-                    onChange={onPickTool}
-                  />
-                  {terminalTools.length > 1 && (
+              <div className={styles.primarySection}>
+                <div className={styles.primaryPickers}>
+                  <div className={styles.fieldBlock}>
+                    <span className={styles.fieldLabel}>{t('sessions.pickToolLabel')}</span>
+                    <FilterSelect
+                      label={t('sessions.pickToolLabel')}
+                      value={selectedToolId}
+                      options={cliSelectOptions}
+                      placeholder={t('home.launcher.pickTool')}
+                      searchLabel={t('sessions.searchCliTool')}
+                      onChange={onPickTool}
+                    />
+                  </div>
+
+                  <div className={styles.fieldBlock}>
+                    <span className={styles.fieldLabel}>{t('sessions.pickWorkspaceLabel')}</span>
+                    <FilterSelect
+                      label={t('sessions.pickWorkspaceLabel')}
+                      value={workspaceValue}
+                      options={workspaceOptionsWithFallback}
+                      searchable
+                      searchLabel={t('sessions.searchWorkspace')}
+                      onPickFolder={onPickWorkspaceFolder}
+                      pickFolderLabel={t('sessions.pickFolder')}
+                      onChange={onChangeWorkspace}
+                    />
+                    {goneRemovable.length > 0 && activeRemoteTarget && (
+                      <p className={styles.goneNotice} role="status" data-remote-gone="">
+                        <Icon name="info" size={13} />
+                        <span>{t('sessions.remoteGoneSummary', { count: goneRemovable.length, host: activeRemoteTarget.name })}</span>
+                        <button
+                          type="button"
+                          className={styles.goneAction}
+                          disabled={pruningRemote}
+                          onClick={() => onPruneGoneRemote(goneRemovable)}
+                        >
+                          {pruningRemote ? t('sessions.remoteGonePruning') : t('sessions.remoteGonePrune')}
+                        </button>
+                      </p>
+                    )}
+                  </div>
+                </div>
+
+                {quickTools.length > 1 && (
+                  <div className={styles.quickToolsRow}>
+                    <span className={styles.quickToolsLabel} aria-hidden="true">{t('sessions.quickPickTools')}</span>
                     <div
                       className={styles.toolCapsules}
                       role="radiogroup"
                       aria-label={t('sessions.quickPickTools')}
                     >
-                      {terminalTools.slice(0, DIALOG_QUICK_TOOLS).map((tool) => (
+                      {quickTools.map((tool) => (
                         <button
                           key={tool.id}
                           type="button"
@@ -468,41 +510,13 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
                           className={styles.toolCapsule}
                           onClick={() => onPickTool(tool.id)}
                         >
-                          <ToolIcon toolId={tool.id} size={15} />
+                          <ToolIcon toolId={tool.id} size={14} />
                           <span className={styles.toolCapsuleName}>{tool.name}</span>
                         </button>
                       ))}
                     </div>
-                  )}
-                </div>
-
-                <div className={styles.fieldBlock}>
-                  <span className={styles.fieldLabel}>{t('sessions.pickWorkspaceLabel')}</span>
-                  <FilterSelect
-                    label={t('sessions.pickWorkspaceLabel')}
-                    value={workspaceValue}
-                    options={workspaceOptionsWithFallback}
-                    searchable
-                    searchLabel={t('sessions.searchWorkspace')}
-                    onPickFolder={onPickWorkspaceFolder}
-                    pickFolderLabel={t('sessions.pickFolder')}
-                    onChange={onChangeWorkspace}
-                  />
-                  {goneRemovable.length > 0 && activeRemoteTarget && (
-                    <p className={styles.goneNotice} role="status" data-remote-gone="">
-                      <Icon name="info" size={13} />
-                      <span>{t('sessions.remoteGoneSummary', { count: goneRemovable.length, host: activeRemoteTarget.name })}</span>
-                      <button
-                        type="button"
-                        className={styles.goneAction}
-                        disabled={pruningRemote}
-                        onClick={() => onPruneGoneRemote(goneRemovable)}
-                      >
-                        {pruningRemote ? t('sessions.remoteGonePruning') : t('sessions.remoteGonePrune')}
-                      </button>
-                    </p>
-                  )}
-                </div>
+                  </div>
+                )}
               </div>
             )}
 

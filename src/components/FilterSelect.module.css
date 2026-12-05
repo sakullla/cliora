@@ -74,9 +74,10 @@
   flex-direction: column;
   gap: var(--space-1_5);
   padding: var(--space-1_5);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  border: 1px solid color-mix(in srgb, var(--line-strong) 84%, transparent);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--surface) 97%, transparent);
+  backdrop-filter: blur(12px);
   box-shadow: var(--shadow-lg);
   outline: none;
 }

@@ -20,7 +20,7 @@ import { AcpSettings } from './AcpSettings';
 import { AcpTelemetryMeter } from './AcpTelemetryMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
 import {
-  beginAcpSend, composerAttachments, endAcpSend, queueOf, queuedLabels,
+  beginAcpSend, composerAttachments, endAcpSend, queueOf, queuePreview, queuedLabels,
   type QueuedPrompt,
 } from './acpQueue.ts';
 import { acp } from '../../../lib/native';
@@ -118,6 +118,14 @@ type Blocked = 'starting' | 'reading' | null;
 type ReadingImage = { id: string; name: string; path: string };
 /** A pasted image this composer is still reading and validating. */
 type PendingImage = { id: string; name: string };
+/** An in-flight enqueue request waiting for the host (especially slow with images over SSH). */
+type PendingEnqueue = {
+  text: string;
+  immediate: boolean;
+  imageCount: number;
+  fileCount: number;
+  totalBytes: number;
+};
 
 /**
  * The conversation's input. Enter sends and Shift+Enter adds a line; while an input
@@ -241,6 +249,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [error, setError] = useState('');
   const [settingError, setSettingError] = useState('');
   const [blocked, setBlocked] = useState<Blocked>(null);
+  const [pendingEnqueue, setPendingEnqueue] = useState<PendingEnqueue | null>(null);
+  const enqueuingRef = useRef(false);
   const [menuIndex, setMenuIndex] = useState(0);
   /** The token the person dismissed with Escape; its menu stays closed until it changes. */
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -1002,16 +1012,37 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (fromDraft) { setBlocked('reading'); return; }
       throw new Error(t('sessions.acpImageReadingBusy'));
     }
+    if (enqueuingRef.current) {
+      if (fromDraft) return;
+      throw new Error(t('sessions.acpSendBusy'));
+    }
     const items = attachmentsRef.current;
     if (!text && !items.length) return;
     const sentDraft = draftRef.current;
+    const submittedText = submittedImageText(text, items);
+    const imageItems = items.filter((item): item is Extract<ComposerAttachment, { type: 'image' }> => item.type === 'image');
+    const fileCount = items.length - imageItems.length;
+    const totalBytes = imageItems.reduce((sum, item) => sum + (item.size > 0 ? item.size : 0), 0);
+    enqueuingRef.current = true;
+    setError('');
+    setBlocked(null);
+    setPendingEnqueue({
+      text: submittedText,
+      immediate,
+      imageCount: imageItems.length,
+      fileCount,
+      totalBytes,
+    });
     try {
       await changeAcpQueue(sessionId, {
-        op: 'add', text: submittedImageText(text, items), attachments: attachmentPayload(items), labels: queuedLabels(items), immediate,
+        op: 'add', text: submittedText, attachments: attachmentPayload(items), labels: queuedLabels(items), immediate,
       });
     } catch (value) {
       if (fromDraft) { setError(errorText(value)); return; }
       throw value;
+    } finally {
+      enqueuingRef.current = false;
+      setPendingEnqueue(null);
     }
     const ids = new Set(items.map((item) => item.id));
     const remaining = attachmentsRef.current.filter((item) => !ids.has(item.id));
@@ -1393,6 +1424,40 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         for (const item of queue.items) changeQueue({ op: 'remove', id: item.id });
       }}
     />}
+    {live && pendingEnqueue && (() => {
+      const hasAttachments = pendingEnqueue.imageCount > 0 || pendingEnqueue.fileCount > 0;
+      const title = hasAttachments
+        ? t(pendingEnqueue.immediate ? 'sessions.acpQueuePendingAttachmentsNowTitle' : 'sessions.acpQueuePendingAttachmentsTitle')
+        : t(pendingEnqueue.immediate ? 'sessions.acpQueuePendingNowTitle' : 'sessions.acpQueuePendingTitle');
+      const preview = queuePreview(pendingEnqueue.text);
+      const attachmentParts: string[] = [];
+      if (pendingEnqueue.imageCount > 0) {
+        const sizeLabel = formatImageSize(pendingEnqueue.totalBytes);
+        const imgLabel = t('sessions.acpQueuePendingImagesMeta', { count: pendingEnqueue.imageCount });
+        attachmentParts.push(sizeLabel ? `${imgLabel} · ${sizeLabel}` : imgLabel);
+      }
+      if (pendingEnqueue.fileCount > 0) {
+        attachmentParts.push(t('sessions.acpQueuePendingFilesMeta', { count: pendingEnqueue.fileCount }));
+      }
+      return <div
+        className={styles.queuePending}
+        role="status"
+        aria-live="polite"
+        aria-busy="true"
+        data-acp-queue-pending={pendingEnqueue.immediate ? 'now' : 'queue'}
+        data-has-attachments={hasAttachments || undefined}
+      >
+        <span className={styles.queuePendingSpinner} aria-hidden="true" />
+        <div className={styles.queuePendingBody}>
+          <div className={styles.queuePendingHead}>
+            <strong className={styles.queuePendingTitle}>{title}</strong>
+            {attachmentParts.length > 0 && <span className={styles.queuePendingBadge}>{attachmentParts.join(' · ')}</span>}
+          </div>
+          {preview && <p className={styles.queuePendingPreview}>{preview}</p>}
+        </div>
+        <span className={styles.queuePendingBar} aria-hidden="true" />
+      </div>;
+    })()}
     <div className={styles.composerCard} data-acp-composer-card="">
       {(attachments.length > 0 || reading.length > 0 || pendingImages.length > 0) && <ul className={styles.tray} aria-label={t('sessions.acpAttachments')} aria-busy={reading.length > 0 || pendingImages.length > 0 || undefined}>
         {attachments.map((item) => {
@@ -1699,15 +1764,15 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               {phase.action === 'stop'
                 ? hasDraft && canSend
                   ? <>
-                      <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</button>
+                      <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" disabled={!!pendingEnqueue} aria-busy={(pendingEnqueue && !pendingEnqueue.immediate) || undefined} title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}>{pendingEnqueue && !pendingEnqueue.immediate ? <><span className={styles.buttonSpinner} aria-hidden="true" />{t('sessions.acpQueueAdding')}</> : <><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</>}</button>
                       {/* Send now stays at every width: in a narrow window it is the icon
                           alone, but it keeps its name and its hover text, which names the
                           key that sends now. */}
-                      <button type="button" className={`${styles.button} ${compact ? styles.buttonIcon : ''}`} data-variant="quiet" data-acp-send-now="" aria-label={t('sessions.acpSendNowShort')} title={`${t('sessions.acpKeySendNow')} (${modLabel}+Enter)`} onClick={() => submit(true)}><Icon name="play" size={11} />{compact ? null : t('sessions.acpSendNowShort')}</button>
+                      <button type="button" className={`${styles.button} ${compact ? styles.buttonIcon : ''}`} data-variant="quiet" data-acp-send-now="" disabled={!!pendingEnqueue} aria-busy={(pendingEnqueue && pendingEnqueue.immediate) || undefined} aria-label={t('sessions.acpSendNowShort')} title={`${t('sessions.acpKeySendNow')} (${modLabel}+Enter)`} onClick={() => submit(true)}>{pendingEnqueue && pendingEnqueue.immediate ? <><span className={styles.buttonSpinner} aria-hidden="true" />{compact ? null : t('sessions.acpQueueSendingNow')}</> : <><Icon name="play" size={11} />{compact ? null : t('sessions.acpSendNowShort')}</>}</button>
                       <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
                     </>
                   : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
-                : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} title={sendHint} onClick={() => submit()}><Icon name="arrowUp" size={13} />{sending ? t('sessions.acpSending') : t('sessions.acpSend')}</button>}
+                : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} aria-busy={sending || undefined} title={sendHint} onClick={() => submit()}>{sending ? <><span className={styles.buttonSpinner} aria-hidden="true" />{t('sessions.acpSending')}</> : <><Icon name="arrowUp" size={13} />{t('sessions.acpSend')}</>}</button>}
             </span>}
           </div>
         </div>

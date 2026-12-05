@@ -4846,7 +4846,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const railToggleSlim = useCallback(() => railHandlers.current.onToggleSlim(), []);
   const railToggleCollapsedOpen = useCallback(() => railHandlers.current.onToggleCollapsedOpen(), []);
   const railReorder = useCallback((group: string, ids: string[]) => railHandlers.current.onReorder(group, ids), []);
-  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={!railDocked} slim={railDocked && railSlim} docked={railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const scopedAcpCount = useMemo(() => scopedSessions.filter((session) => conversations.has(session.id)).length, [scopedSessions, conversations]);
+  const scopedHasMixedKinds = scopedAcpCount > 0 && scopedAcpCount < scopedSessions.length;
+  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={!railDocked} slim={railDocked && railSlim} docked={railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} collapsedOpen={collapsedOpen} collapsedCount={collapsedCount} onToggleCollapsedOpen={railToggleCollapsedOpen}
     onToggleEnded={toggleEndedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
@@ -5066,30 +5068,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     <IconButton size="sm" className={styles.toolButton} aria-label={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput')} aria-pressed={findOpen} title={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput') + ` (${modLabel}+Shift+F)`} onClick={openFind} icon={<Icon name="search" size={15} />} />
                     {currentIsAcp && currentConversation && (acpIsLive(currentConversation) || !!acpStore.get(current.id)?.snapshot.agent?.sessionCapabilities?.list) && <IconButton size="sm" className={styles.toolButton} data-tool="history" aria-label={t('sessions.acpHistoryOpen')} title={t('sessions.acpHistoryOpen')} onClick={() => acpHandles.current.get(current.id)?.openHistory()} icon={<Icon name="clock" size={15} />} />}
                     {splitRoom && <IconButton size="sm" className={styles.toolButton} data-tool="split" aria-label={t('sessions.splitView')} aria-pressed={!!split} disabled={!split && !canSplit} title={splitLabel + ` (${modLabel}+Shift+D)`} onClick={toggleSplit} icon={<Icon name="columns" size={15} />} />}
-                    {currentIsAcp && (() => {
-                      const info = inspectorStates[current.id];
-                      const isOpen = info?.open ?? false;
-                      const badgeCount = info?.badgeCount ?? 0;
-                      const badgeWarning = info?.badgeWarning ?? false;
-                      return <Button
-                        variant="ghost"
-                        size="sm"
-                        className={`${styles.toolButton} ${styles.inspectorToggle}`}
-                        data-tool="inspector"
-                        data-active={isOpen || undefined}
-                        aria-label={t(isOpen ? 'sessions.acpInspectorClose' : 'sessions.acpInspectorTitle', isOpen ? '收起控制台' : '控制台')}
-                        aria-pressed={isOpen}
-                        aria-expanded={isOpen}
-                        title={t(isOpen ? 'sessions.acpInspectorClose' : 'sessions.acpInspectorTitle', isOpen ? '收起控制台' : '控制台')}
-                        onClick={() => toggleInspectorFor(current.id)}
-                        icon={<Icon name={isOpen ? 'sidebarClose' : 'sidebarOpen'} size={14} />}
-                      >
-                        <span className={styles.toolLabel}>{t('sessions.acpInspectorTitle', '控制台')}</span>
-                        {badgeCount > 0 && <span className={styles.inspectorToggleBadge} data-tone={badgeWarning ? 'warning' : undefined}>{badgeCount}</span>}
-                      </Button>;
-                    })()}
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
-                    <IconButton size="sm" className={styles.toolButton} aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
+                    {(() => {
+                      const inspectorInfo = currentIsAcp ? inspectorStates[current.id] : undefined;
+                      const inspectorDot = inspectorInfo?.badgeWarning
+                        ? 'warning'
+                        : inspectorInfo && (inspectorInfo.open || inspectorInfo.badgeCount > 0)
+                          ? 'accent'
+                          : undefined;
+                      return <IconButton size="sm" className={`${styles.toolButton} ${styles.moreActionBtn}`} data-tool="more" data-inspector-dot={inspectorDot} aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />;
+                    })()}
                   </span>
                 </div>
                 <Button size="sm" className={styles.endBtn} data-running={current.running || undefined} onClick={() => void endSession(current)} disabled={!!busy} aria-label={current.running || remoteSessionMayExist(current) ? (currentIsAcp ? t('sessions.acpCloseSessionTitle') : t('sessions.end')) : t('sessions.closeTab')} title={current.running || remoteSessionMayExist(current) ? (currentIsAcp ? t('sessions.acpCloseSessionTitle') : t('sessions.end')) : t('sessions.closeTab')} icon={<span className={styles.endIcon}><Icon name={!currentIsAcp && (current.running || remoteSessionMayExist(current)) ? 'square' : 'close'} size={!currentIsAcp && (current.running || remoteSessionMayExist(current)) ? 11 : 13} /></span>}><span className={styles.statusLabel}><span>{endLabel}</span>{endReserves.map((label) => <span key={label} aria-hidden="true">{label}</span>)}</span></Button>
@@ -5401,7 +5389,24 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const declared = conversationSnapshot?.agent?.sessionCapabilities;
       const canDeleteHistory = !!conversationSnapshot && acpIsLive(conversationSnapshot) && !!declared?.list && !!declared?.delete;
       const turnInFlight = !!conversationSnapshot && (acpTurnActive(conversationSnapshot) || conversationSnapshot.state === 'waiting_permission');
+      const inspectorInfo = conversation ? inspectorStates[session.id] : undefined;
+      const inspectorOpen = inspectorInfo?.open ?? false;
+      const inspectorBadgeCount = inspectorInfo?.badgeCount ?? 0;
+      const inspectorBadgeWarning = inspectorInfo?.badgeWarning ?? false;
       const conversationItems = conversation && <>
+        <button
+          role="menuitem"
+          data-tool="inspector"
+          data-acp-menu-inspector=""
+          aria-pressed={inspectorOpen}
+          aria-expanded={inspectorOpen}
+          onClick={() => { selectSession(session.id, false); toggleInspectorFor(session.id); }}
+        >
+          <Icon name={inspectorOpen ? 'sidebarClose' : 'sidebarOpen'} size={14} />
+          <span>{t(inspectorOpen ? 'sessions.acpInspectorClose' : 'sessions.acpInspectorOpen', inspectorOpen ? '收起控制台' : '打开控制台')}</span>
+          {inspectorBadgeCount > 0 && <span className={styles.menuCount} data-tone={inspectorBadgeWarning ? 'warning' : 'accent'}>{inspectorBadgeCount}</span>}
+          {inspectorOpen && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}
+        </button>
         {(acpIsLive(conversation) || !!declared?.list) && <button role="menuitem" data-acp-menu-history="" onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="clock" size={14} /><span>{t('sessions.acpHistoryOpen')}</span></button>}
         <button role="menuitem" data-acp-menu-diagnostics="" onClick={() => openConversationDialog((handle) => handle.openDiagnostics())}><Icon name="info" size={14} /><span>{diagnosticsCount > 0 ? t('sessions.acpDiagnostics', { count: diagnosticsCount }) : t('sessions.acpDiagnosticsMenuTitle')}</span></button>
       </>;

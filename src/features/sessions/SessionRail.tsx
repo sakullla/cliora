@@ -1,4 +1,4 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
 import { Icon } from '../../components/Icon';
@@ -102,6 +102,10 @@ function onIcon(event: MouseEvent<HTMLElement>): boolean {
 export type SessionRailProps = {
   sessions: RailSession[];
   total: number;
+  /** Whether the current host scope (local or remote) has both ACP chat and terminal sessions. */
+  hasMixedKinds?: boolean;
+  /** Active host scope key; switching between local and remote resets the kind filter cleanly. */
+  scopeKey?: string;
   running: number;
   ended: number;
   search: string;
@@ -135,15 +139,25 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, total, running, ended, search, selectedId, narrow, slim, docked = false, busy, canLaunch, endedCollapsed, collapsedOpen, collapsedCount, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onToggleCollapsedOpen, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, total, hasMixedKinds, scopeKey = 'local', running, ended, search, selectedId, narrow, slim, docked = false, busy, canLaunch, endedCollapsed, collapsedOpen, collapsedCount, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onToggleCollapsedOpen, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
   const swallowClick = useRef(false);
   const [drag, setDrag] = useState<DragView | null>(null);
-  const [kindFilter, setKindFilter] = useState<SessionKindFilter>('all');
+  const [kindFilterState, setKindFilterState] = useState<{ scope: string; filter: SessionKindFilter }>({ scope: scopeKey, filter: 'all' });
+  const kindFilter: SessionKindFilter = kindFilterState.scope === scopeKey ? kindFilterState.filter : 'all';
+  const setKindFilter = (filter: SessionKindFilter) => setKindFilterState({ scope: scopeKey, filter });
   const compact = slim && !narrow;
-  const effectiveKindFilter: SessionKindFilter = compact || narrow ? 'all' : kindFilter;
+  const acpCount = sessions.filter((item) => item.kind === 'acp').length;
+  const terminalCount = sessions.filter((item) => item.kind !== 'acp').length;
+  const mixedKinds = hasMixedKinds ?? (acpCount > 0 && terminalCount > 0);
+  // Local and remote scopes follow the same rule: only show the kind filter when both chat and terminal sessions exist.
+  const showKindFilter = !compact && !narrow && total > 0 && mixedKinds;
+  const effectiveKindFilter: SessionKindFilter = showKindFilter ? kindFilter : 'all';
+  useEffect(() => {
+    if (!mixedKinds && kindFilter !== 'all') setKindFilterState({ scope: scopeKey, filter: 'all' });
+  }, [mixedKinds, kindFilter, scopeKey]);
   // Dragging reorders the visible vertical list only: the narrow strip scrolls sideways and a
   // filtered list hides sessions whose place would be ambiguous.
   const canDrag = !!onReorder && !narrow && !search.trim() && effectiveKindFilter === 'all';
@@ -152,10 +166,6 @@ export const SessionRail = memo(function SessionRail({ sessions, total, running,
   const toggleTitle = `${toggleLabel} (${modLabel}+Shift+B) · ${t('sessions.railToggleHint')}`;
 
   const places = placeParts(sessions.map((item) => item.place));
-  const acpCount = sessions.filter((item) => item.kind === 'acp').length;
-  const terminalCount = sessions.filter((item) => item.kind !== 'acp').length;
-  const hasMixedKinds = acpCount > 0 && terminalCount > 0;
-  const showKindFilter = !compact && !narrow && total > 0 && (hasMixedKinds || sessions.length >= 2 || kindFilter !== 'all');
   const visibleSessions = effectiveKindFilter === 'all'
     ? sessions
     : sessions.filter((item) => effectiveKindFilter === 'acp' ? item.kind === 'acp' : item.kind !== 'acp');
@@ -407,7 +417,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, running,
           key={option.key}
           type="button"
           className={styles.railKindOption}
-          aria-pressed={kindFilter === option.key}
+          aria-pressed={effectiveKindFilter === option.key}
           data-kind-option={option.key}
           onClick={() => setKindFilter(option.key)}
         >

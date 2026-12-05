@@ -112,7 +112,8 @@ main.content:focus, main.content:focus-visible { outline: none; }
   font-weight: var(--fw-regular);
   box-shadow: none;
 }
-.sidebar-command:hover:not(:disabled) { border-color: var(--line-strong); background: var(--sidebar-well-hover); color: var(--text-2); }
+.sidebar-command { transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.sidebar-command:hover:not(:disabled) { border-color: var(--line-strong); background: var(--sidebar-well-hover); color: var(--text-2); box-shadow: var(--shadow-xs); }
 .sidebar-command > svg { flex: none; }
 .sidebar-command > span { flex: 1; min-width: 0; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .sidebar-command > kbd { flex: none; min-width: auto; padding: 0 var(--space-1_5); border: 0; border-radius: var(--radius-xs); line-height: 20px; font-size: 10.5px; letter-spacing: .02em; box-shadow: none; background: var(--sidebar-kbd); color: var(--text-3); }
@@ -207,9 +208,12 @@ main.content:focus, main.content:focus-visible { outline: none; }
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 .nav button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
-/* The current page is a raised paper chip on the sidebar: crisp ring + soft drop shadow. */
+/* The current page is a raised paper chip on the sidebar: crisp ring + soft drop shadow + subtle jade bar. */
 .nav button.active,
 .nav button.active:hover:not(:disabled) { background: var(--sidebar-active); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--sidebar-active-ring); }
+.nav button.active::before { content: ''; position: absolute; top: 8px; bottom: 8px; left: 0; width: 3px; border-radius: var(--radius-pill); background: var(--accent); }
+.shell[data-sidebar-collapsed="true"] .nav button.active::before,
+.shell[data-context="workbench"] .nav button.active::before { display: none; }
 .nav-glyph { display: grid; place-items: center; flex: none; width: 22px; height: 22px; color: var(--text-3); transition: color var(--fast) var(--ease); }
 .nav button:hover .nav-glyph { color: var(--text-2); }
 .nav button.active .nav-glyph { color: var(--accent); }

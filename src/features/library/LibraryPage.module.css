@@ -74,7 +74,7 @@
 /* Resource rows: one column, like the MCP list, so a long title keeps its line and
    tags wrap underneath instead of squeezing the card. */
 .layout { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
-.list { display: grid; align-content: start; gap: 0; min-width: 0; padding: var(--space-1); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
+.list { display: grid; align-content: start; gap: 0; min-width: 0; padding: var(--space-1); overflow: hidden; border: 1px solid color-mix(in srgb, var(--line) 92%, transparent); border-radius: var(--radius-2xl); background: var(--surface); box-shadow: var(--shadow-card); }
 .list > .card {
   position: relative;
   display: grid;

@@ -25,16 +25,16 @@
 .composerCard {
   position: relative; z-index: 1;
   display: flex; flex-direction: column; min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--term-frame) 74%, var(--term-line));
+  border: 1px solid color-mix(in srgb, var(--term-frame) 78%, var(--term-line));
   border-radius: var(--radius-2xl);
   background: var(--term-raise);
-  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 24%, transparent), 0 18px 40px -22px var(--term-shadow);
-  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+  box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--term-shadow) 24%, transparent), 0 18px 42px -20px var(--term-shadow);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--medium) var(--ease);
 }
-.composerCard:hover { border-color: color-mix(in srgb, var(--term-fg) 18%, var(--term-frame)); }
+.composerCard:hover { border-color: color-mix(in srgb, var(--term-fg) 20%, var(--term-frame)); }
 .composerCard:focus-within:not(:has(.picker:focus-within, .settingsMenu:focus-within)) {
-  border-color: color-mix(in srgb, var(--term-accent) 58%, var(--term-frame));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 13%, transparent), 0 18px 42px -22px var(--term-shadow);
+  border-color: color-mix(in srgb, var(--term-accent) 62%, var(--term-frame));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 14%, transparent), 0 20px 44px -20px var(--term-shadow);
 }
 .composer[data-drag] .composerCard { border-color: var(--term-accent); border-style: dashed; }
 
@@ -159,13 +159,16 @@
 .button:active:not(:disabled) { transform: none; background: var(--term-press); box-shadow: none; }
 .button:disabled { cursor: not-allowed; opacity: .45; }
 .button[data-variant='primary'] {
-  border-color: var(--term-accent); background: var(--term-accent); color: var(--term-on-accent); font-weight: var(--fw-semibold);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 34%, transparent);
+  border-color: var(--term-accent);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--term-on-accent) 6%, var(--term-accent)), var(--term-accent));
+  color: var(--term-on-accent);
+  font-weight: var(--fw-semibold);
+  box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--term-accent) 42%, transparent), 0 1px 2px color-mix(in srgb, var(--term-shadow) 28%, transparent);
 }
 .button[data-variant='primary']:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--term-accent) 88%, var(--term-fg));
   background: color-mix(in srgb, var(--term-accent) 88%, var(--term-fg));
-  box-shadow: 0 4px 14px -4px color-mix(in srgb, var(--term-accent) 50%, transparent);
+  box-shadow: 0 6px 16px -4px color-mix(in srgb, var(--term-accent) 52%, transparent);
 }
 .button[data-variant='stop'] {
   border-color: color-mix(in srgb, var(--term-danger) 46%, var(--term-frame));
@@ -178,6 +181,12 @@
 }
 .button[data-variant='quiet'] { border-color: transparent; background: transparent; color: var(--term-text-2); }
 .button[data-variant='quiet']:hover:not(:disabled) { border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); }
+.buttonSpinner {
+  display: inline-block; flex: none; width: 12px; height: 12px;
+  border: 2px solid color-mix(in srgb, currentColor 28%, transparent);
+  border-top-color: currentColor; border-radius: 50%;
+  animation: acpQueueSpin .75s linear infinite;
+}
 
 .toolButton {
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1_25);
@@ -938,6 +947,58 @@
   border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: color-mix(in srgb, var(--term-well) 64%, var(--term-bg));
 }
+.queue:has(+ .queuePending) {
+  margin-bottom: 0; padding-bottom: var(--space-1_5); border-bottom: 1px solid color-mix(in srgb, var(--term-frame) 56%, var(--term-line));
+  border-radius: var(--radius-xl);
+}
+/* Intermediate loading box while an enqueue (especially with image/file attachments) is in flight. */
+.queuePending {
+  position: relative; overflow: hidden;
+  display: flex; align-items: center; gap: var(--space-2_5); min-width: 0;
+  margin: 0 var(--space-3);
+  padding: var(--space-2_5) var(--space-3_5);
+  border: 1px solid color-mix(in srgb, var(--term-accent) 36%, var(--term-frame));
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--term-accent) 7%, var(--term-raise));
+  color: var(--term-fg);
+  box-shadow: 0 2px 10px -6px color-mix(in srgb, var(--term-shadow) 36%, transparent);
+}
+.queuePendingSpinner {
+  flex: none; width: 16px; height: 16px;
+  border: 2px solid color-mix(in srgb, var(--term-accent) 22%, transparent);
+  border-top-color: var(--term-accent); border-radius: 50%;
+  animation: acpQueueSpin .8s linear infinite;
+}
+.queuePendingBody { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
+.queuePendingHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
+.queuePendingTitle { color: var(--term-fg); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 1.35; }
+.queuePendingBadge {
+  display: inline-flex; flex: none; align-items: center;
+  padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--term-accent) 28%, transparent);
+  background: color-mix(in srgb, var(--term-accent) 12%, var(--term-bg));
+  color: var(--term-accent); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; line-height: 1.5; white-space: nowrap;
+}
+.queuePendingPreview {
+  margin: 0; overflow: hidden; color: var(--term-text-2);
+  font-size: var(--fs-micro); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap;
+}
+.queuePendingBar {
+  position: absolute; right: 0; bottom: 0; left: 0; height: 2px;
+  background: color-mix(in srgb, var(--term-accent) 16%, transparent);
+  overflow: hidden; pointer-events: none;
+}
+.queuePendingBar::after {
+  content: ''; position: absolute; top: 0; bottom: 0; left: 0; width: 38%;
+  border-radius: var(--radius-pill); background: var(--term-accent);
+  animation: acpQueueSweep 1.35s var(--ease) infinite;
+}
+@keyframes acpQueueSpin { to { transform: rotate(360deg); } }
+@keyframes acpQueueSweep {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(360%); }
+}
 .queue[data-paused] { border-color: color-mix(in srgb, var(--term-warning) 44%, var(--term-line)); }
 .queueHead { display: flex; align-items: center; gap: var(--space-1_5); padding: 0 var(--space-1); }
 .queueClear {
@@ -1446,5 +1507,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .composerCard, .inputExpandBtn, .button, .toolButton, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .telemetryBarFill, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
-  .trayReading::after, .actionDockPulse { animation: none; }
+  .trayReading::after, .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after { animation: none; }
 }

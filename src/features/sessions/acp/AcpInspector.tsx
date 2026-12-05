@@ -418,9 +418,9 @@ export const AcpInspector = memo(function AcpInspector({
       if (!target) return;
       const root = rootRef.current;
       if (root?.contains(target)) return;
-      // The stage bar's own toggle owns the open state: a pointerdown there must not
-      // close the Inspector and its click reopen it.
-      if (target instanceof Element && target.closest('[data-tool="inspector"]')) return;
+      // The stage bar's own menu/toggle owns the open state: a pointerdown there must not
+      // close the Inspector before its menu item runs.
+      if (target instanceof Element && target.closest('[data-tool="inspector"], [data-tool="more"], [role="menu"]')) return;
       onClose?.();
     };
     document.addEventListener('pointerdown', onPointerDown);

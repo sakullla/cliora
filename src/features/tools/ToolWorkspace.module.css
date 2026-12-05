@@ -11,8 +11,8 @@
   margin: 0;
   padding: 0;
   overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
+  border: 1px solid color-mix(in srgb, var(--line) 92%, transparent);
+  border-radius: var(--radius-2xl);
   background: var(--surface);
   box-shadow: var(--shadow-card);
 }
@@ -59,7 +59,7 @@
 .views button::after { display: none; }
 .views button:hover { color: var(--text); background: var(--row-hover); }
 .views .selected,
-.views .selected:hover { background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-sm), 0 0 0 1px color-mix(in srgb, var(--line-strong) 55%, transparent); }
+.views .selected:hover { background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
 
 .scopeBar { display: flex; flex: 0 0 auto; flex-wrap: nowrap; align-items: center; justify-content: flex-end; gap: var(--space-1_5); min-width: 0; padding: 0; }
 .contextTrail + .scopeBar { margin-left: 0; }

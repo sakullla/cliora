@@ -19,11 +19,13 @@
   position: fixed;
   z-index: var(--z-popover);
   display: grid;
-  min-width: 152px;
-  padding: var(--space-1);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  gap: var(--space-0_5);
+  min-width: 172px;
+  padding: var(--space-1_5);
+  border: 1px solid color-mix(in srgb, var(--line-strong) 84%, transparent);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--surface) 96%, transparent);
+  backdrop-filter: blur(12px);
   box-shadow: var(--shadow-lg);
   animation: reveal var(--fast) var(--ease);
 }

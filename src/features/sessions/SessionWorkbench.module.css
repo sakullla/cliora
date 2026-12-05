@@ -1160,7 +1160,7 @@
   gap: 0;
   min-width: 0;
   padding: var(--space-0_75);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--term-tray-bg);
   box-shadow: inset 0 0 0 1px var(--term-tray-line);
 }
@@ -1262,6 +1262,22 @@
 .inspectorToggleBadge[data-tone='warning'] {
   background: color-mix(in srgb, var(--term-warning) 20%, transparent);
   color: var(--term-warning);
+}
+/* Quiet corner dot on the More button when Inspector is open or holds active items/warnings. */
+.moreActionBtn[data-inspector-dot]::after {
+  content: '';
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--term-accent);
+  box-shadow: 0 0 0 2px var(--term-bar);
+  pointer-events: none;
+}
+.moreActionBtn[data-inspector-dot='warning']::after {
+  background: var(--term-warning);
 }
 .runningActions:not([data-running]) { visibility: hidden; pointer-events: none; }
 .runningActions:not([data-running]) + .actionGroup::before { visibility: hidden; }
@@ -2012,17 +2028,17 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
   width: min(560px, 100%);
   min-height: 62px;
   margin-top: var(--space-6);
-  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-2);
+  padding: var(--space-2) var(--space-3_5) var(--space-2) var(--space-2_5);
   border: 1px solid var(--wb-card-border);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-2xl);
   background: var(--surface);
   color: var(--text);
   text-align: left;
   white-space: normal;
-  box-shadow: none;
-  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+  box-shadow: var(--shadow-card);
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--medium) var(--ease), transform var(--fast) var(--ease);
 }
-.launcherBar:hover:not(:disabled) { border-color: var(--accent-line); background: var(--surface); box-shadow: var(--wb-card-shadow-hover); }
+.launcherBar:hover:not(:disabled) { border-color: var(--accent-line); background: var(--surface); box-shadow: var(--wb-card-shadow-hover); transform: translateY(-1px); }
 .launcherBar:active:not(:disabled) { transform: none; }
 .launcherBar:focus-visible { outline: var(--focus-ring); outline-offset: 3px; border-color: var(--accent); }
 .launcherGlyph { display: grid; flex: none; place-items: center; width: 42px; height: 42px; border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-line) 75%, transparent); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
@@ -2137,7 +2153,10 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .menuEllipsis { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menuCheck { display: inline-flex; flex: none; margin-left: auto; color: var(--accent); }
 .menuDivider { display: block; height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--line); }
-.menuCount { margin-left: auto; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-3); font-size: 10px; font-variant-numeric: tabular-nums; line-height: 16px; }
+.menuCount { margin-left: auto; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-3); font-size: 10px; font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; line-height: 16px; }
+.menuCount[data-tone='accent'] { background: var(--accent-soft); color: var(--accent); }
+.menuCount[data-tone='warning'] { background: var(--warning-soft); color: var(--warning); }
+.menuCount + .menuCheck { margin-left: var(--space-1); }
 .menuError { margin: 0; padding: var(--space-0_5) var(--space-2_5) var(--space-1); color: var(--danger); font-size: 12px; }
 .menuHint { margin: 0; padding: 0 var(--space-2_5) var(--space-1); color: var(--text-3); font-size: 11px; line-height: 1.4; }
 /* Worktree settings dialog: three sections (preference, setup command, cleanup). */

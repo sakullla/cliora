@@ -81,10 +81,10 @@
 :root[data-theme="dark"] .tool-logo-dark { display: block; }
 
 /* ---------- Dialogs and menus ------------------------------------------ */
-.guide-dialog, .confirmation-dialog { margin: auto; max-height: calc(100dvh - 40px); padding: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-2xl); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); overflow: hidden; }
+.guide-dialog, .confirmation-dialog { margin: auto; max-height: calc(100dvh - 40px); padding: 0; border: 1px solid color-mix(in srgb, var(--line-strong) 82%, transparent); border-radius: var(--radius-2xl); background: var(--surface); color: var(--text); box-shadow: var(--shadow-lg); overflow: hidden; }
 .guide-dialog[open], .confirmation-dialog[open] { animation: dialog-in var(--medium) var(--ease); }
 .guide-dialog:focus, .guide-dialog:focus-visible, .confirmation-dialog:focus, .confirmation-dialog:focus-visible { outline: none; }
-.guide-dialog::backdrop, .confirmation-dialog::backdrop, .command-dialog::backdrop { background: var(--overlay); animation: fade-in var(--medium) var(--ease); }
+.guide-dialog::backdrop, .confirmation-dialog::backdrop, .command-dialog::backdrop { background: var(--overlay); backdrop-filter: blur(4px); animation: fade-in var(--medium) var(--ease); }
 /* Avoid double-darkening when a confirmation or secondary dialog opens above an existing modal. */
 dialog[open] ~ .guide-dialog::backdrop,
 dialog[open] ~ .confirmation-dialog::backdrop { background: color-mix(in srgb, var(--overlay) 45%, transparent); }
@@ -132,9 +132,9 @@ dialog[open] ~ .confirmation-dialog::backdrop { background: color-mix(in srgb, v
 .guide-dialog { width: min(760px, calc(100vw - 40px)); flex-direction: column; }
 .guide-dialog-wide { width: min(880px, calc(100vw - 32px)); }
 .guide-dialog[open] { display: flex; }
-.guide-dialog-head { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-5) var(--space-6) var(--space-4); border-bottom: 1px solid var(--line); background: var(--surface); }
-.guide-dialog-head h2 { font-size: var(--fs-heading); line-height: 1.4; font-weight: var(--fw-semibold); }
-.guide-dialog-head p { margin-top: var(--space-0_5); max-width: 72ch; color: var(--text-3); font-size: var(--fs-control); line-height: 1.55; text-wrap: pretty; }
+.guide-dialog-head { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-6) var(--space-3_5); border-bottom: 1px solid color-mix(in srgb, var(--line) 80%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--surface-2) 45%, var(--surface)), var(--surface)); }
+.guide-dialog-head h2 { font-size: var(--fs-heading); line-height: 1.35; letter-spacing: -.015em; font-weight: var(--fw-bold); }
+.guide-dialog-head p { margin-top: var(--space-0_5); max-width: 72ch; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; text-wrap: pretty; }
 .guide-dialog-close { flex: none; width: 32px; min-height: 32px; margin: calc(var(--space-1) * -1) calc(var(--space-2) * -1) 0 auto; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; }
 .guide-dialog-close:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 .guide-dialog-back { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); align-self: center; margin: 0 0 0 calc(var(--space-2) * -1); padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: var(--fs-control); box-shadow: none; }

@@ -11,7 +11,7 @@ import type { AdapterDescriptor } from '../../types/native';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
 import styles from './SessionWorkbench.module.css';
 
-const QUICK_TOOL_LIMIT = 8;
+const QUICK_TOOL_SLOTS = 4;
 
 export function WorkbenchEmpty({ tools, projects, remoteProjects = [], remoteTargets = [], remoteEnabled = false, activeTargetId = 'local', onTargetChange, onManageHosts, onNewSession, onOpenHome }: {
   tools: AdapterDescriptor[];
@@ -27,7 +27,9 @@ export function WorkbenchEmpty({ tools, projects, remoteProjects = [], remoteTar
   onOpenHome: () => void;
 }) {
   const { t } = useTranslation();
-  const quickTools = tools.slice(0, QUICK_TOOL_LIMIT);
+  // Keep one balanced single row of at most 4 cards: show all when <= 4, else 3 tools + the "more" slot.
+  const hasMoreTools = tools.length > QUICK_TOOL_SLOTS;
+  const quickTools = tools.slice(0, hasMoreTools ? QUICK_TOOL_SLOTS - 1 : QUICK_TOOL_SLOTS);
   // Recent places belong to the host sessions will run on: a local folder never appears under an SSH host.
   const onRemote = remoteEnabled && activeTargetId !== 'local';
   const recent = useMemo<{ key: string; name: string; path: string; preferredTool?: string | null; prefill: { projectId?: string; remoteProjectId?: string } }[]>(() => {
@@ -74,9 +76,9 @@ export function WorkbenchEmpty({ tools, projects, remoteProjects = [], remoteTar
         <div className={styles.toolGrid}>{quickTools.map((tool) => <button key={tool.id} type="button" className={styles.toolChip} title={t('sessions.quickToolTitle', { name: tool.name })} onClick={() => onNewSession({ toolId: tool.id })}>
           <span className={styles.launchToolIcon}><ToolIcon toolId={tool.id} size={22} /></span>
           <span className={styles.toolChipName}><strong>{tool.name}</strong>{!tool.yoloAvailable && <small>{t('sessions.toolNoYolo')}</small>}</span>
-        </button>)}{tools.length > QUICK_TOOL_LIMIT && <button type="button" className={styles.toolChip} data-more="" onClick={() => onNewSession()}>
+        </button>)}{hasMoreTools && <button type="button" className={styles.toolChip} data-more="" onClick={() => onNewSession()}>
           <span className={styles.launchToolIcon}><Icon name="more" size={18} /></span>
-          <span className={styles.toolChipName}><strong>{t('sessions.moreTools', { count: tools.length - QUICK_TOOL_LIMIT })}</strong></span>
+          <span className={styles.toolChipName}><strong>{t('sessions.moreTools', { count: tools.length - quickTools.length })}</strong></span>
         </button>}</div>
       </section>}
 

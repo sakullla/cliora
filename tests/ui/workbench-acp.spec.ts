@@ -1279,20 +1279,26 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   await kindFilter.getByRole('button', { name: /全部/ }).click();
   await page.locator('[data-session-id="a1"]').first().click();
 
-  // 2. Right-hand Inspector auto-opens for plan + multi-turn outline, and top-bar toggle controls it.
+  // 2. Right-hand Inspector auto-opens for plan + multi-turn outline, and the More menu toggles it (keeping the top bar uncluttered).
   const stage = page.getByRole('region', { name: '当前会话' });
-  const inspectorToggle = stage.locator('[data-tool="inspector"]');
-  await expect(inspectorToggle).toBeVisible();
-  await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(stage.locator('[data-tool="inspector"]')).toHaveCount(0);
+  const moreButton = stage.locator('[data-tool="more"]');
+  await expect(moreButton).toBeVisible();
   const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
   const inspector = panel.locator('[data-acp-inspector]');
   await expect(inspector).toBeVisible();
   await expect(inspector.locator('[data-acp-inspector-section="plan"]')).toContainText('完善三栏控制台');
   await expect(inspector.locator('[data-acp-inspector-section="turns"]')).toContainText('第一轮：检查目录结构');
-  await inspectorToggle.click();
+  await moreButton.click();
+  const inspectorMenuItem = page.getByRole('menu').locator('[data-tool="inspector"]');
+  await expect(inspectorMenuItem).toBeVisible();
+  await expect(inspectorMenuItem).toHaveAttribute('aria-expanded', 'true');
+  await inspectorMenuItem.click();
   await expect(inspector).toHaveCount(0);
-  await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'false');
-  await inspectorToggle.click();
+  await moreButton.click();
+  const reopenMenuItem = page.getByRole('menu').locator('[data-tool="inspector"]');
+  await expect(reopenMenuItem).toHaveAttribute('aria-expanded', 'false');
+  await reopenMenuItem.click();
   await expect(inspector).toBeVisible();
 
   // 3. NewSessionDialog applies a backend SQLite preset and launches with its full ACP environment.
@@ -1310,4 +1316,82 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
     systemPrompt: { mode: 'override', text: '严格按安全清单审查' },
     mcpServers: [{ name: 'docs', transport: 'stdio', command: 'mcp-docs', args: ['--readonly'] }],
   });
+});
+
+test('rail kind filter stays hidden for single-kind lists on local and remote and resets across host switches', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    remoteHost: true,
+    sessions: [
+      { id: 'lt1', toolId: 'codex', projectId: null, directory: 'C:/work/term-1', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 60_000 },
+      { id: 'lt2', toolId: 'codex', projectId: null, directory: 'C:/work/term-2', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 30_000 },
+    ],
+    conversations: [
+      snapshot({ id: 'la1', state: 'ready', directory: 'C:/work/chat-local' }),
+      snapshot({ id: 'ra1', state: 'ready', projectId: 'remote:folder', directory: '/srv/repo' }),
+      snapshot({ id: 'ra2', state: 'ready', projectId: 'remote:folder', directory: '/srv/repo' }),
+    ],
+  });
+  await openWorkbench(page);
+
+  // Remote host starts with 2 ACP chats and 0 terminals: kind filter must stay hidden.
+  const kindFilter = page.locator('[data-rail-kind-filter]');
+  await expect(page.locator('[data-session-id="ra1"]')).toBeVisible();
+  await expect(page.locator('[data-session-id="ra2"]')).toBeVisible();
+  await expect(kindFilter).toHaveCount(0);
+
+  // Switch to local host (1 ACP chat + 2 terminals): kind filter appears with both kinds.
+  await page.locator('.sidebar-host').getByRole('button', { name: /SSH fixture/ }).click();
+  await page.getByRole('menuitemradio', { name: /本机/ }).click();
+  await expect(kindFilter).toBeVisible();
+  await expect(kindFilter.locator('[data-kind-option="all"]')).toContainText('3');
+  await expect(kindFilter.locator('[data-kind-option="acp"]')).toContainText('1');
+  await expect(kindFilter.locator('[data-kind-option="terminal"]')).toContainText('2');
+
+  // Filter local to terminals only, then switch back to remote (which has only ACP chats):
+  // the filter must reset cleanly instead of leaking into remote and hiding remote chats.
+  await kindFilter.locator('[data-kind-option="terminal"]').click();
+  await expect(page.locator('[data-session-id="la1"]')).toHaveCount(0);
+  await expect(page.locator('[data-session-id="lt1"]')).toBeVisible();
+
+  await page.locator('.sidebar-host').getByRole('button', { name: /本机/ }).click();
+  await page.getByRole('menuitemradio', { name: /SSH fixture/ }).click();
+  await expect(kindFilter).toHaveCount(0);
+  await expect(page.locator('[data-session-id="ra1"]')).toBeVisible();
+  await expect(page.locator('[data-session-id="ra2"]')).toBeVisible();
+});
+
+test('rail kind filter shows identically on remote when both chat and terminal exist, and hides when only terminals exist on local', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    remoteHost: true,
+    sessions: [
+      { id: 'lt1', toolId: 'codex', projectId: null, directory: 'C:/work/term-1', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 60_000 },
+      { id: 'lt2', toolId: 'codex', projectId: null, directory: 'C:/work/term-2', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 30_000 },
+      { id: 'rt1', toolId: 'codex', projectId: 'remote:folder', directory: '/srv/repo', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 20_000 },
+    ],
+    conversations: [
+      snapshot({ id: 'ra1', state: 'ready', projectId: 'remote:folder', directory: '/srv/repo' }),
+    ],
+  });
+  await openWorkbench(page);
+
+  // Remote host has 1 ACP chat + 1 terminal: kind filter appears and filters identically to local.
+  const kindFilter = page.locator('[data-rail-kind-filter]');
+  await expect(kindFilter).toBeVisible();
+  await expect(kindFilter.locator('[data-kind-option="all"]')).toContainText('2');
+  await expect(kindFilter.locator('[data-kind-option="acp"]')).toContainText('1');
+  await expect(kindFilter.locator('[data-kind-option="terminal"]')).toContainText('1');
+  await kindFilter.locator('[data-kind-option="acp"]').click();
+  await expect(page.locator('[data-session-id="ra1"]')).toBeVisible();
+  await expect(page.locator('[data-session-id="rt1"]')).toHaveCount(0);
+
+  // Local host has 2 terminals and 0 ACP chats: kind filter stays hidden and terminals stay visible.
+  await page.locator('.sidebar-host').getByRole('button', { name: /SSH fixture/ }).click();
+  await page.getByRole('menuitemradio', { name: /本机/ }).click();
+  await expect(kindFilter).toHaveCount(0);
+  await expect(page.locator('[data-session-id="lt1"]')).toBeVisible();
+  await expect(page.locator('[data-session-id="lt2"]')).toBeVisible();
 });

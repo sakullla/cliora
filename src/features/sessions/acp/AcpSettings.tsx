@@ -96,6 +96,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
   const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
   const menuId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLButtonElement | null>(null);
   const menuFilterRef = useRef<HTMLInputElement | null>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement | null>());
@@ -167,32 +168,42 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       const cardTop = composerCardTop(button);
       const floorTop = cardTop != null && cardTop < rect.top ? cardTop : rect.top;
       const floorRoom = floorTop - margin - gap;
-      if (floorRoom >= 160 || floorRoom >= belowRoom) {
-        setMenuStyle({
+      const next: CSSProperties = (floorRoom >= 160 || floorRoom >= belowRoom)
+        ? {
           position: 'fixed',
           left,
           bottom: Math.max(margin, window.innerHeight - floorTop + gap),
           top: 'auto',
           width,
           maxHeight: Math.min(capHeight, Math.max(120, floorRoom)),
-        });
-      } else {
-        setMenuStyle({
+        }
+        : {
           position: 'fixed',
           left,
           top: rect.bottom + gap,
           bottom: 'auto',
           width,
           maxHeight: Math.min(capHeight, Math.max(120, belowRoom)),
-        });
-      }
+        };
+      setMenuStyle((current) => (
+        current
+        && current.left === next.left
+        && current.top === next.top
+        && current.bottom === next.bottom
+        && current.width === next.width
+        && current.maxHeight === next.maxHeight
+      ) ? current : next);
+    };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      place();
     };
     place();
     window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [menuOpen, densePopover, hasDescribedCustom, popoverSettings.length]);
 
@@ -534,6 +545,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       </button>}
     </div>}
     {menuOpen && popoverSettings.length > 0 && <div
+      ref={menuRef}
       id={menuId}
       className={styles.settingsMenu}
       style={menuStyle ?? undefined}
@@ -662,7 +674,7 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
   const pickerRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const fieldRef = useRef<HTMLInputElement | null>(null);
-  const [placement, setPlacement] = useState<{ top: number; left: number; placement: 'below' | 'above'; maxHeight: number; width: number } | null>(null);
+  const [placement, setPlacement] = useState<{ top?: number; bottom?: number; left: number; placement: 'below' | 'above'; maxHeight: number; width: number } | null>(null);
   const groups = Array.from(new Set(setting.options.map((option) => option.group).filter((g): g is string => !!g)));
   const showGroupChips = groups.length >= 2 && setting.options.length >= FILTER_FROM;
   const activeGroup = state.group && groups.includes(state.group) ? state.group : '';
@@ -691,15 +703,22 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
       const capHeight = manyOptions ? 460 : 380;
       const chromeHeight = (filterable ? 44 : 0) + (showGroupChips ? 34 : 0) + 46;
       const estimated = Math.min(capHeight, rows.length * rowHeight + chromeHeight);
-      const measured = pickerRef.current ? Math.min(capHeight, pickerRef.current.scrollHeight + 2) : 0;
-      const height = Math.max(estimated, measured);
-      let next = listboxPlacement({
+      // Measure the invariant natural height (chrome + full list scrollHeight) so re-placing
+      // never feeds the popup's own constrained box back into itself (+2px drift loop).
+      const picker = pickerRef.current;
+      const list = listRef.current;
+      const naturalHeight = picker && list && picker.offsetHeight > 0
+        ? (picker.offsetHeight - list.clientHeight) + list.scrollHeight
+        : estimated;
+      const height = Math.min(capHeight, Math.max(estimated, naturalHeight));
+      const base = listboxPlacement({
         anchor: liveAnchor,
         popup: { width, height },
         viewport: { width: window.innerWidth, height: window.innerHeight },
       });
+      let next: { top?: number; bottom?: number; left: number; placement: 'below' | 'above'; maxHeight: number; width: number } = base;
       // Guarantee the rendered popup never clips past the bottom edge even on described lists.
-      if (next.placement === 'below' && next.top + next.maxHeight > window.innerHeight - 8) {
+      if (next.placement === 'below' && (next.top ?? 0) + next.maxHeight > window.innerHeight - 8) {
         const aboveRoom = liveAnchor.top - 12;
         const belowRoom = window.innerHeight - liveAnchor.bottom - 12;
         if (aboveRoom > belowRoom) {
@@ -709,23 +728,44 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
           next = { ...next, maxHeight: Math.max(80, belowRoom) };
         }
       }
-      // An open list must never cover the input it belongs to: above the composer it stops at
-      // the card's top edge, not at the trigger's, so the draft stays readable and editable.
+      // An open list must never cover the input it belongs to: above the composer it anchors by
+      // its bottom edge against the card's top, so filtering or scrolling never causes drift.
       if (next.placement === 'above') {
         const cardTop = composerCardTop(pickerRef.current);
-        if (cardTop != null && cardTop < liveAnchor.top) {
-          const maxHeight = Math.min(next.maxHeight, Math.max(120, cardTop - 12));
-          next = { ...next, maxHeight, top: Math.max(8, cardTop - 4 - maxHeight) };
-        }
+        const floorTop = cardTop != null && cardTop < liveAnchor.top ? cardTop : liveAnchor.top;
+        const maxHeight = Math.min(height, Math.max(120, floorTop - 14));
+        next = {
+          left: next.left,
+          width: next.width,
+          placement: 'above',
+          maxHeight,
+          top: undefined,
+          bottom: Math.max(8, window.innerHeight - floorTop + 6),
+        };
+      } else {
+        next = { ...next, bottom: undefined };
       }
-      setPlacement(next);
+      setPlacement((current) => (
+        current
+        && current.left === next.left
+        && current.top === next.top
+        && current.bottom === next.bottom
+        && current.width === next.width
+        && current.maxHeight === next.maxHeight
+        && current.placement === next.placement
+      ) ? current : next);
+    };
+    const onScroll = (event: Event) => {
+      // Scrolling inside the listbox itself never moves its anchor; ignore it to prevent jitter.
+      if (event.target instanceof Node && pickerRef.current?.contains(event.target)) return;
+      place();
     };
     place();
     window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [anchor, rows.length, filterable, described, manyOptions, showGroupChips]);
 
@@ -785,14 +825,14 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
   }
 
   if (!anchor) return null;
-  const box = placement ?? { top: 0, left: 0, placement: 'below' as const, maxHeight: 320, width: 240 };
+  const box = placement ?? { top: 0, bottom: undefined, left: 0, placement: 'below' as const, maxHeight: 320, width: 240 };
   const optionIds = (index: number) => `${listId}-option-${index}`;
   return <div
     ref={pickerRef}
     className={styles.picker}
     data-acp-picker={setting.key}
     data-placement={box.placement}
-    style={{ top: box.top, left: box.left, width: box.width, maxHeight: box.maxHeight }}
+    style={{ top: box.top ?? 'auto', bottom: box.bottom ?? 'auto', left: box.left, width: box.width, maxHeight: box.maxHeight }}
     role="presentation"
     onKeyDown={key}
   >

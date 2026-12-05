@@ -2478,3 +2478,72 @@ test('the prompt and upload tools are named and titled, the composer fits 720px,
   await input.press('ArrowUp');
   await expect(input).toHaveValue('第一条');
 });
+
+test('a slow enqueue with an image shows an intermediate loading card, blocks duplicate submits, and clears on settle', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'running', agent: imageAgent })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  // Hold the next acp_queue add call so we can inspect the intermediate loading state.
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const origInvoke = internals.invoke.bind(internals);
+    (window as any).__queueAddCalls = 0;
+    internals.invoke = (command: string, args: any) => {
+      if (command === 'acp_queue' && args?.op?.op === 'add') {
+        (window as any).__queueAddCalls += 1;
+        return new Promise((resolve, reject) => {
+          (window as any).__releaseQueueAdd = (failMessage?: string) => {
+            if (failMessage) { reject({ message: failMessage }); return; }
+            Promise.resolve(origInvoke(command, args)).then(resolve, reject);
+          };
+        });
+      }
+      return origInvoke(command, args);
+    };
+  });
+
+  // Attach a small valid PNG image and type a follow-up prompt.
+  await pasteImages(input, ['shot.png']);
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
+  await input.fill('帮我检查这张截图');
+
+  const enqueueButton = panel.locator('[data-acp-enqueue]');
+  await expect(enqueueButton).toBeEnabled();
+  await enqueueButton.click();
+
+  // Intermediate loading card appears with attachment metadata, preview text, and busy button.
+  const pendingCard = panel.locator('[data-acp-queue-pending="queue"]');
+  await expect(pendingCard).toBeVisible();
+  await expect(pendingCard).toHaveAttribute('data-has-attachments', 'true');
+  await expect(pendingCard).toContainText('正在上传附件并加入队列');
+  await expect(pendingCard).toContainText('1 张图片');
+  await expect(pendingCard).toContainText('帮我检查这张截图');
+  await expect(enqueueButton).toBeDisabled();
+  await expect(enqueueButton).toHaveAttribute('aria-busy', 'true');
+
+  // Pressing Enter while the enqueue is in flight must not double-submit.
+  await input.press('Enter');
+  expect(await page.evaluate(() => (window as any).__queueAddCalls)).toBe(1);
+
+  // If the slow enqueue fails, the loading box clears and the draft + image stay intact for retry.
+  await page.evaluate(() => (window as any).__releaseQueueAdd('SSH 传输超时'));
+  await expect(pendingCard).toHaveCount(0);
+  await expect(panel.getByRole('alert')).toContainText('SSH 传输超时');
+  await expect(input).toHaveValue('帮我检查这张截图');
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
+
+  // Retry succeeds: loading box disappears, prompt lands in queue, draft & image clear.
+  await enqueueButton.click();
+  await expect(pendingCard).toBeVisible();
+  await page.evaluate(() => (window as any).__releaseQueueAdd());
+  await expect(pendingCard).toHaveCount(0);
+  await expect(panel.locator('[data-acp-queue] [data-acp-queue-item]')).toHaveCount(1);
+  await expect(input).toHaveValue('');
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(0);
+});

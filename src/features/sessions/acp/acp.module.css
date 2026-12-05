@@ -386,8 +386,8 @@ details[open] > summary > .disclosure,
   color: var(--term-accent);
 }
 .emptyReadyDot[data-has-tool='true'] {
-  background: var(--term-raise);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--term-accent) 18%, transparent), 0 16px 36px -18px var(--term-shadow);
+  background: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--term-accent) 10%, var(--term-raise)), var(--term-raise));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--term-accent) 20%, var(--term-line)), 0 14px 34px -14px color-mix(in srgb, var(--term-accent) 22%, var(--term-shadow));
 }
 .emptyReadyDot :global(.tool-logo) { border-radius: var(--radius); box-shadow: none; }
 .emptyStatusBadge {
@@ -427,19 +427,19 @@ details[open] > summary > .disclosure,
 }
 .emptyAction {
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-2_5);
-  min-height: 48px; padding: var(--space-2) var(--space-3_5) var(--space-2) var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--term-line) 82%, transparent); border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--term-raise) 88%, var(--term-bg)); color: var(--term-fg);
+  min-height: 50px; padding: var(--space-2) var(--space-3_5) var(--space-2) var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-frame) 72%, var(--term-line)); border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--term-raise) 92%, var(--term-bg)); color: var(--term-fg);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 16%, transparent);
   font-size: var(--fs-caption); font-weight: var(--fw-medium); text-align: left;
   cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--medium) var(--ease), transform var(--fast) var(--ease);
 }
 .emptyAction:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--term-accent) 42%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 5%, var(--term-raise));
+  border-color: color-mix(in srgb, var(--term-accent) 46%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 6%, var(--term-raise));
   color: var(--term-fg);
-  box-shadow: 0 10px 24px -14px var(--term-shadow);
+  box-shadow: 0 12px 26px -14px var(--term-shadow);
   transform: translateY(-1px);
 }
 .emptyActionIcon {
@@ -1470,10 +1470,10 @@ details[open] > summary > .disclosure,
   color: var(--term-text-2); font-size: var(--fs-micro);
 }
 .diffHeadEmbedded { min-height: 32px; justify-content: space-between; }
-.diffToggle { display: flex; flex: 1 1 12em; align-items: center; justify-content: flex-start; gap: var(--space-1_5); min-width: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.diffToggle { display: flex; flex: 1 1 10em; align-items: center; justify-content: flex-start; gap: var(--space-1_5); min-width: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .diffGlyph { flex: none; color: var(--term-warning); opacity: .85; }
 .diffToggle:hover .diffPath { color: var(--term-fg); }
-.diffPath { min-width: 0; color: var(--term-text-2); overflow-wrap: anywhere; }
+.diffPath { min-width: 0; flex: 1 1 auto; overflow: hidden; color: var(--term-text-2); text-overflow: ellipsis; white-space: nowrap; }
 .diffPathName { color: var(--term-fg); font-family: var(--font-mono); font-weight: var(--fw-semibold); }
 .diffPieceTitle { color: var(--term-fg); font-size: var(--fs-micro); font-weight: var(--fw-medium); }
 .diffHeadTools { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); max-width: 100%; min-width: 0; margin-left: auto; }

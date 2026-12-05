@@ -236,10 +236,11 @@
   flex-direction: column;
   gap: var(--space-1_5);
   min-width: 0;
-  padding: var(--space-2);
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--term-bg) 74%, var(--term-raise));
-  box-shadow: 0 1px 0 color-mix(in srgb, var(--term-line) 52%, transparent);
+  padding: var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-line) 76%, transparent);
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--term-bg) 78%, var(--term-raise));
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 10%, transparent);
 }
 
 .sectionHead {

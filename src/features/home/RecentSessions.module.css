@@ -1,6 +1,6 @@
 /* Recent work is a compact reading list, with one direct resume action per row. */
 .recent { min-width: 0; container-type: inline-size; }
-.grid { display: grid; gap: 0; margin: 0; padding: var(--space-1); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); list-style: none; }
+.grid { display: grid; gap: 0; margin: 0; padding: var(--space-1); overflow: hidden; border: 1px solid color-mix(in srgb, var(--line) 92%, transparent); border-radius: var(--radius-2xl); background: var(--surface); box-shadow: var(--shadow-card); list-style: none; }
 .card {
   position: relative;
   display: grid;
