@@ -10,6 +10,7 @@ import {
   type ChangedFileEntry,
 } from './changedFilesModel';
 import styles from './acp.module.css';
+import inspectorStyles from './AcpInspector.module.css';
 
 /** Changed files shown inline as preview chips before folding into the filterable file panel (R5). */
 export const CHANGED_FILES_PREVIEW = 6;
@@ -94,7 +95,7 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
   }
 
   return <div
-    className={styles.changedFilesStrip}
+    className={`${styles.changedFilesStrip} ${inspectorStyles.inlineFilesStripRefined}`}
     data-acp-changed-files={segmentId}
     role="region"
     aria-label={t('sessions.acpChangedFilesTitle')}
@@ -114,7 +115,7 @@ export const AcpChangedFilesStrip = memo(function AcpChangedFilesStrip({
           return <button
             key={entry.path}
             type="button"
-            className={styles.changedFileChip}
+            className={`${styles.changedFileChip} ${inspectorStyles.inlineFileChipRefined}`}
             data-acp-changed-file={entry.path}
             data-acp-process-file={entry.path}
             data-change={entry.change}

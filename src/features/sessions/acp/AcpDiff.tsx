@@ -6,6 +6,7 @@ import { AcpCopyButton } from './AcpCopyButton';
 import { splitMatchRuns } from './acpSearch';
 import { displayPath, insideDirectory, visibleControls } from './acpView';
 import styles from './acp.module.css';
+import inspectorStyles from './AcpInspector.module.css';
 
 /** Line budget for an exact Myers diff on the changed core; beyond it only counts + Twiglane fallback are shown. */
 const DIFF_LINE_LIMIT = 4000;
@@ -243,9 +244,9 @@ export function AcpDiff({
     {t(wrap ? 'sessions.acpDiffWrap' : 'sessions.acpDiffNoWrap')}
   </button> : null;
 
-  return <div className={styles.diff} data-content="diff" data-open={expanded || undefined} data-embedded={embedded || undefined}>
+  return <div className={`${styles.diff} ${inspectorStyles.diffCardRefined}`} data-content="diff" data-open={expanded || undefined} data-embedded={embedded || undefined}>
     {embedded
-      ? <div className={styles.diffHeadEmbedded}>
+      ? <div className={`${styles.diffHeadEmbedded} ${inspectorStyles.diffCardHeadRefined}`}>
         <span className={styles.diffPath} title={label || path}>
           <span className={label ? styles.diffPieceTitle : styles.diffPathName}>{label ?? shownPath}</span>
         </span>
@@ -259,7 +260,7 @@ export function AcpDiff({
           <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
         </span>
       </div>
-      : <div className={styles.diffHead}>
+      : <div className={`${styles.diffHead} ${inspectorStyles.diffCardHeadRefined}`}>
         <button
           type="button"
           className={styles.diffToggle}
@@ -327,14 +328,14 @@ export function AcpDiff({
               <span>{twiglaneBusy ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffOpenTwiglaneFull')}</span>
             </button>}
           </div>
-          : <div className={styles.diffRows} data-nowrap={!wrap || undefined} role="table" aria-label={heading}>
+          : <div className={`${styles.diffRows} ${inspectorStyles.diffRowsRefined}`} data-nowrap={!wrap || undefined} role="table" aria-label={heading}>
             {shown.map((row, index) => row.kind === 'skip'
-              ? <div key={index} className={styles.diffSkip} role="row">
+              ? <div key={index} className={`${styles.diffSkip} ${inspectorStyles.diffSkipRefined}`} role="row">
                 <span role="cell">{t('sessions.acpDiffSkip', { count: row.count })}</span>
               </div>
-              : <div key={index} className={styles.diffRow} data-op={row.kind} role="row">
-                <span className={styles.diffLineNo} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
-                <span className={styles.diffLineNo} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
+              : <div key={index} className={`${styles.diffRow} ${inspectorStyles.diffRowRefined}`} data-op={row.kind} role="row">
+                <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
+                <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
                 <span className={styles.diffSign} role="cell" aria-label={t(row.kind === 'insert' ? 'sessions.acpDiffInsertLine' : row.kind === 'delete' ? 'sessions.acpDiffDeleteLine' : 'sessions.acpDiffSameLine')}>
                   {row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : ' '}
                 </span>

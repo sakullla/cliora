@@ -1,0 +1,506 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  INSPECTOR_AUTO_TURN_THRESHOLD,
+  INSPECTOR_DIFF_MIN_WIDTH,
+  INSPECTOR_OVERVIEW_DEFAULT_WIDTH,
+  INSPECTOR_OVERVIEW_MIN_WIDTH,
+  buildInspectorModel,
+  clampInspectorWidth,
+  defaultInspectorWidth,
+  extractInspectorBackgroundTasks,
+  extractInspectorChangedFiles,
+  extractInspectorPlan,
+  extractInspectorSubagents,
+  inspectorHasContent,
+} from '../../src/features/sessions/acp/inspectorModel.ts';
+import {
+  extractTurnOutline,
+  latestTurnTimelineSlice,
+  resolveActiveTurnItemId,
+} from '../../src/features/sessions/acp/turnOutlineModel.ts';
+
+function baseSnapshot(overrides = {}) {
+  return {
+    timeline: [],
+    plans: [],
+    plan: [],
+    background: { known: false, items: [] },
+    terminals: [],
+    state: 'ready',
+    pending: [],
+    lastTurnReason: '',
+    ...overrides,
+  };
+}
+
+test('inspectorHasContent stays false on empty or single-turn plain conversations and turns true on any signal', () => {
+  const empty = baseSnapshot();
+  assert.equal(inspectorHasContent(empty), false);
+
+  const singleTurn = baseSnapshot({
+    timeline: [
+      { kind: 'message', id: 'u1', role: 'user', text: 'Hello', truncated: false, turnId: 't1', subagent: null },
+      { kind: 'message', id: 'a1', role: 'agent', text: 'Hi!', truncated: false, turnId: 't1', subagent: null },
+      { kind: 'turn', id: 'te1', turnId: 't1', reason: 'end_turn' },
+    ],
+  });
+  assert.equal(inspectorHasContent(singleTurn), false);
+
+  // >= 2 turns triggers smart visibility
+  assert.equal(INSPECTOR_AUTO_TURN_THRESHOLD, 2);
+  const twoTurns = baseSnapshot({
+    timeline: [
+      ...singleTurn.timeline,
+      { kind: 'message', id: 'u2', role: 'user', text: 'Second question', truncated: false, turnId: 't2', subagent: null },
+    ],
+  });
+  assert.equal(inspectorHasContent(twoTurns), true);
+
+  // v1 plan triggers smart visibility
+  assert.equal(inspectorHasContent(baseSnapshot({
+    plan: [{ content: 'Inspect repo', priority: 'high', status: 'in_progress' }],
+  })), true);
+
+  // v2 plan triggers smart visibility
+  assert.equal(inspectorHasContent(baseSnapshot({
+    plans: [{ id: 'p1', planId: 'plan-1', entries: [], markdown: '1. Step A', turnId: 't1', subagent: null }],
+  })), true);
+
+  // Changed file diff triggers smart visibility
+  assert.equal(inspectorHasContent(baseSnapshot({
+    timeline: [{
+      kind: 'tool',
+      id: 'tool1',
+      callId: 'c1',
+      title: 'Edit foo.ts',
+      toolKind: 'edit',
+      status: 'completed',
+      content: [{
+        type: 'diff',
+        path: 'src/foo.ts',
+        oldText: 'a\n',
+        newText: 'b\n',
+        truncated: false,
+        change: 'modify',
+        oldPath: null,
+        isBinary: false,
+        partial: false,
+      }],
+      locations: [],
+      rawInput: null,
+      capabilities: [],
+      turnId: 't1',
+      subagent: null,
+      permission: null,
+    }],
+  })), true);
+
+  // Subagent triggers smart visibility
+  assert.equal(inspectorHasContent(baseSnapshot({
+    timeline: [{
+      kind: 'subagent',
+      id: 'sub1',
+      sessionId: 'child-1',
+      parent: null,
+      title: 'Researcher',
+      description: null,
+      state: 'running',
+      stopReason: null,
+      summary: '',
+      cwd: null,
+      additionalDirectories: null,
+      capabilities: [],
+      plan: [],
+      config: [],
+      usage: null,
+      turnId: 't1',
+    }],
+  })), true);
+
+  // Live background task triggers smart visibility; ended session does not
+  const bgSnap = baseSnapshot({
+    state: 'running',
+    background: {
+      known: true,
+      items: [{ kind: 'terminal', id: 'exec-1', title: 'npm test', state: 'running', session: null }],
+    },
+  });
+  assert.equal(inspectorHasContent(bgSnap, { live: true }), true);
+  assert.equal(inspectorHasContent(bgSnap, { live: false }), false);
+});
+
+test('extractInspectorPlan handles v1 plan and v2 plans with progress and activePlan selection', () => {
+  const v1 = extractInspectorPlan(baseSnapshot({
+    plan: [
+      { content: 'Step 1', priority: 'high', status: 'completed' },
+      { content: 'Step 2', priority: 'medium', status: 'in_progress' },
+      { content: 'Step 3', priority: 'low', status: 'pending' },
+    ],
+  }));
+  assert.equal(v1.source, 'v1');
+  assert.equal(v1.totalSteps, 3);
+  assert.equal(v1.completedSteps, 1);
+  assert.equal(v1.progress, 33);
+  assert.equal(v1.finished, false);
+  assert.equal(v1.activePlan?.currentStep, 'Step 2');
+  assert.equal(v1.activePlan?.itemId, null);
+
+  const v2 = extractInspectorPlan(baseSnapshot({
+    plans: [
+      {
+        id: 'plan-item-1',
+        planId: 'p1',
+        entries: [{ content: 'Done step', priority: 'medium', status: 'completed' }],
+        markdown: null,
+        turnId: 't1',
+        subagent: null,
+      },
+      {
+        id: 'plan-item-2',
+        planId: 'p2',
+        entries: [
+          { content: 'Phase 2a', priority: 'high', status: 'completed' },
+          { content: 'Phase 2b', priority: 'high', status: 'in_progress' },
+        ],
+        markdown: null,
+        turnId: 't2',
+        subagent: null,
+      },
+    ],
+    // v1 legacy field should be ignored when v2 plans are present
+    plan: [{ content: 'Legacy duplicate', priority: 'low', status: 'pending' }],
+  }));
+  assert.equal(v2.source, 'v2');
+  assert.equal(v2.plans.length, 2);
+  assert.equal(v2.totalSteps, 3);
+  assert.equal(v2.completedSteps, 2);
+  assert.equal(v2.progress, 67);
+  assert.equal(v2.activePlan?.id, 'plan-item-2');
+  assert.equal(v2.activePlan?.itemId, 'plan-item-2');
+});
+
+test('extractInspectorBackgroundTasks resolves terminals, tools, subagents, stop targets, and filters finished/dismissed', () => {
+  const snapshot = baseSnapshot({
+    state: 'running',
+    terminals: [
+      {
+        terminalId: 'exec-live',
+        command: 'npm run dev',
+        cwd: '/repo',
+        output: 'ready',
+        truncated: false,
+        exitStatus: null,
+        released: false,
+        subagent: null,
+        agentOwned: false,
+        cancel: false,
+      },
+      {
+        terminalId: 'exec-agent',
+        command: 'cargo watch',
+        cwd: '/repo',
+        output: 'watching',
+        truncated: false,
+        exitStatus: null,
+        released: false,
+        subagent: null,
+        agentOwned: true,
+        cancel: true,
+      },
+      {
+        terminalId: 'exec-exited',
+        command: 'echo hi',
+        cwd: '/repo',
+        output: 'hi',
+        truncated: false,
+        exitStatus: { exitCode: 0, signal: null },
+        released: false,
+        subagent: null,
+        agentOwned: false,
+        cancel: false,
+      },
+    ],
+    timeline: [
+      {
+        kind: 'tool',
+        id: 'item-tool-1',
+        callId: 'call-1',
+        title: 'Run dev server',
+        toolKind: 'execute',
+        status: 'in_progress',
+        content: [{ type: 'terminal', terminalId: 'exec-live' }],
+        locations: [],
+        rawInput: null,
+        capabilities: ['cancel'],
+        turnId: 't1',
+        subagent: null,
+        permission: null,
+      },
+      {
+        kind: 'subagent',
+        id: 'item-sub-1',
+        sessionId: 'sub-session-1',
+        parent: null,
+        title: 'Code reviewer',
+        description: null,
+        state: 'running',
+        stopReason: null,
+        summary: '',
+        cwd: null,
+        additionalDirectories: null,
+        capabilities: ['cancel'],
+        plan: [],
+        config: [],
+        usage: null,
+        turnId: 't1',
+      },
+    ],
+    background: {
+      known: true,
+      items: [
+        { kind: 'other', id: 'exec-live', title: '', state: 'running', session: null },
+        { kind: 'terminal', id: 'exec-agent', title: '', state: 'running', session: null },
+        { kind: 'terminal', id: 'exec-exited', title: 'echo hi', state: 'running', session: null },
+        { kind: 'other', id: 'sub-session-1', title: '', state: 'running', session: null },
+        { kind: 'tool', id: 'bg-done', title: 'Already done', state: 'completed', session: null },
+      ],
+    },
+  });
+
+  const tasks = extractInspectorBackgroundTasks(snapshot, { live: true });
+  assert.equal(tasks.length, 3);
+
+  assert.equal(tasks[0].id, 'exec-live');
+  assert.equal(tasks[0].kind, 'terminal');
+  assert.equal(tasks[0].title, 'npm run dev');
+  assert.equal(tasks[0].timelineItemId, 'item-tool-1');
+  assert.deepEqual(tasks[0].stopTarget, { kind: 'killTerminal', terminalId: 'exec-live' });
+
+  assert.equal(tasks[1].id, 'exec-agent');
+  assert.deepEqual(tasks[1].stopTarget, {
+    kind: 'cancelWorkItem',
+    workKind: 'terminal',
+    target: 'exec-agent',
+    subagent: null,
+  });
+
+  assert.equal(tasks[2].id, 'sub-session-1');
+  assert.equal(tasks[2].kind, 'session');
+  assert.equal(tasks[2].title, 'Code reviewer');
+  assert.deepEqual(tasks[2].stopTarget, {
+    kind: 'cancelWorkItem',
+    workKind: 'session',
+    target: 'sub-session-1',
+    subagent: null,
+  });
+
+  // Dismissed IDs are excluded
+  const afterDismiss = extractInspectorBackgroundTasks(snapshot, {
+    live: true,
+    dismissedBackgroundIds: new Set(['exec-live']),
+  });
+  assert.deepEqual(afterDismiss.map((t) => t.id), ['exec-agent', 'sub-session-1']);
+});
+
+test('extractInspectorSubagents aggregates steps, active tool, changed files, tokens, and JSON summary status', () => {
+  const timeline = [
+    {
+      kind: 'subagent',
+      id: 'sub-running',
+      sessionId: 'child-run',
+      parent: null,
+      title: 'Backend worker',
+      description: 'Writes SQLite migration',
+      state: 'running',
+      stopReason: null,
+      summary: '',
+      cwd: null,
+      additionalDirectories: null,
+      capabilities: ['cancel'],
+      plan: [],
+      config: [],
+      usage: { used: 4200, size: 128000, cost: null },
+      turnId: 't1',
+    },
+    {
+      kind: 'message',
+      id: 'sub-thought-1',
+      role: 'thought',
+      text: 'Checking schema',
+      truncated: false,
+      turnId: 't1',
+      subagent: 'child-run',
+    },
+    {
+      kind: 'tool',
+      id: 'sub-tool-1',
+      callId: 'sc1',
+      title: 'Edit migration.sql',
+      toolKind: 'edit',
+      status: 'in_progress',
+      content: [{
+        type: 'diff',
+        path: 'src-tauri/migrations/01.sql',
+        oldText: null,
+        newText: 'CREATE TABLE t(id INT);\n',
+        truncated: false,
+        change: 'add',
+        oldPath: null,
+        isBinary: false,
+        partial: false,
+      }],
+      locations: [],
+      rawInput: null,
+      capabilities: [],
+      turnId: 't1',
+      subagent: 'child-run',
+      permission: null,
+    },
+    {
+      kind: 'subagent',
+      id: 'sub-done',
+      sessionId: 'child-done',
+      parent: null,
+      title: 'Verifier',
+      description: null,
+      state: null,
+      stopReason: null,
+      summary: JSON.stringify({ status: 'completed', summary: 'All 12 tests passed' }),
+      cwd: null,
+      additionalDirectories: null,
+      capabilities: [],
+      plan: [],
+      config: [],
+      usage: null,
+      turnId: 't1',
+    },
+  ];
+
+  const subagents = extractInspectorSubagents(timeline);
+  assert.equal(subagents.length, 2);
+
+  assert.equal(subagents[0].status, 'running');
+  assert.equal(subagents[0].stepCount, 2);
+  assert.equal(subagents[0].changedFilesCount, 1);
+  assert.equal(subagents[0].livePreview, 'Edit migration.sql');
+  assert.equal(subagents[0].tokensUsed, 4200);
+  assert.equal(subagents[0].canCancel, true);
+
+  assert.equal(subagents[1].status, 'done');
+  assert.equal(subagents[1].livePreview, 'All 12 tests passed');
+  assert.equal(subagents[1].canCancel, false);
+});
+
+test('extractTurnOutline and extractInspectorChangedFiles track per-turn stats, statuses, and active viewport turn', () => {
+  const timeline = [
+    { kind: 'message', id: 'u1', role: 'user', text: '**Refactor** `Inspector` layout\nMore details here', truncated: false, turnId: 't1', subagent: null },
+    {
+      kind: 'tool',
+      id: 'tool-t1',
+      callId: 'c1',
+      title: 'Edit a.ts',
+      toolKind: 'edit',
+      status: 'completed',
+      content: [{
+        type: 'diff',
+        path: 'src/a.ts',
+        oldText: 'old\n',
+        newText: 'new1\nnew2\n',
+        truncated: false,
+        change: 'modify',
+        oldPath: null,
+        isBinary: false,
+        partial: false,
+      }],
+      locations: [],
+      rawInput: null,
+      capabilities: [],
+      turnId: 't1',
+      subagent: null,
+      permission: null,
+    },
+    { kind: 'message', id: 'a1', role: 'agent', text: 'Done refactor', truncated: false, turnId: 't1', subagent: null },
+    { kind: 'turn', id: 'te1', turnId: 't1', reason: 'end_turn' },
+    { kind: 'message', id: 'u2', role: 'user', text: 'Run failing check', truncated: false, turnId: 't2', subagent: null },
+    { kind: 'turn', id: 'te2', turnId: 't2', reason: 'failed' },
+    { kind: 'message', id: 'u3', role: 'user', text: 'Now fix b.ts', truncated: false, turnId: 't3', subagent: null },
+    {
+      kind: 'tool',
+      id: 'tool-t3',
+      callId: 'c3',
+      title: 'Edit b.ts',
+      toolKind: 'edit',
+      status: 'in_progress',
+      content: [{
+        type: 'diff',
+        path: 'src/b.ts',
+        oldText: null,
+        newText: 'export const b = 1;\n',
+        truncated: false,
+        change: 'add',
+        oldPath: null,
+        isBinary: false,
+        partial: false,
+      }],
+      locations: [],
+      rawInput: null,
+      capabilities: [],
+      turnId: 't3',
+      subagent: null,
+      permission: null,
+    },
+  ];
+
+  const snapshot = baseSnapshot({ timeline, state: 'running' });
+  const turns = extractTurnOutline(snapshot);
+  assert.equal(turns.length, 3);
+
+  assert.equal(turns[0].index, 1);
+  assert.equal(turns[0].prompt, 'Refactor Inspector layout');
+  assert.equal(turns[0].status, 'done');
+  assert.equal(turns[0].changedFilesCount, 1);
+  assert.equal(turns[0].addedLines, 2);
+  assert.equal(turns[0].removedLines, 1);
+
+  assert.equal(turns[1].index, 2);
+  assert.equal(turns[1].status, 'failed');
+  assert.equal(turns[1].changedFilesCount, 0);
+
+  assert.equal(turns[2].index, 3);
+  assert.equal(turns[2].status, 'running');
+  assert.equal(turns[2].changedFilesCount, 1);
+
+  // Viewport active item mapping
+  assert.equal(resolveActiveTurnItemId(turns, 'tool-t1', null), 'u1');
+  assert.equal(resolveActiveTurnItemId(turns, null, 't2'), 'u2');
+  assert.equal(resolveActiveTurnItemId(turns, 'tool-t3', null), 'u3');
+
+  // Latest turn slice & distinct file scope
+  const latestSlice = latestTurnTimelineSlice(timeline);
+  assert.equal(latestSlice.turnId, 't3');
+  assert.equal(latestSlice.items.length, 2);
+
+  const filesSection = extractInspectorChangedFiles(timeline);
+  assert.equal(filesSection.all.length, 2);
+  assert.equal(filesSection.currentTurn.length, 1);
+  assert.equal(filesSection.currentTurn[0].path, 'src/b.ts');
+  assert.equal(filesSection.hasDistinctTurnScope, true);
+
+  const model = buildInspectorModel(snapshot, { live: true });
+  assert.equal(model.hasContent, true);
+  assert.equal(model.counts.turns, 3);
+  assert.equal(model.counts.files, 2);
+});
+
+test('width helpers smoothly widen from overview to diff and clamp within container bounds', () => {
+  assert.equal(defaultInspectorWidth('overview', 1360), INSPECTOR_OVERVIEW_DEFAULT_WIDTH);
+  const diffDefault = defaultInspectorWidth('diff', 1360);
+  assert.ok(diffDefault >= 520, `expected diff default >= 520, got ${diffDefault}`);
+  assert.ok(diffDefault <= Math.round(1360 * 0.68));
+
+  assert.equal(clampInspectorWidth(100, 'overview', 1360), INSPECTOR_OVERVIEW_MIN_WIDTH);
+  assert.equal(clampInspectorWidth(999, 'overview', 1360), 440);
+  assert.equal(clampInspectorWidth(200, 'diff', 1360), INSPECTOR_DIFF_MIN_WIDTH);
+  assert.equal(clampInspectorWidth(2000, 'diff', 1200), Math.round(1200 * 0.68));
+});
