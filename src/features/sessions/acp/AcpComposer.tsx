@@ -1245,6 +1245,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   function onKeyDown(event: ReactKeyboardEvent<HTMLTextAreaElement>) {
     if (composing(event)) return;
     if (menuOpen) {
+      if ((event.key === 'Home' || event.key === 'End') && menuItems) {
+        event.preventDefault();
+        setMenuIndex(event.key === 'Home' ? 0 : menuItems - 1);
+        return;
+      }
       if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
         if (!menuItems) return;
         event.preventDefault();
@@ -1586,7 +1591,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         ref={inputRef}
         className={styles.input}
         aria-label={t('sessions.acpMessageLabel', { tool: toolName })}
+        role={commands.length || canListFiles ? 'combobox' : undefined}
         aria-autocomplete={commands.length || canListFiles ? 'list' : undefined}
+        aria-haspopup={commands.length || canListFiles ? 'listbox' : undefined}
+        aria-expanded={commands.length || canListFiles ? menuOpen : undefined}
         aria-controls={menuOpen ? listId : undefined}
         aria-activedescendant={activeId}
         placeholder={!live ? t('sessions.acpEndedPlaceholder') : starting ? t('sessions.acpStartingComposerHint') : placeholder}

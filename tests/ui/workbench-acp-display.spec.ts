@@ -14,7 +14,7 @@ const panelOf = (page: Page, id = 'a1') => page.locator(`[data-acp="true"][data-
 const proseOf = (page: Page) => panelOf(page).locator('[data-role="agent"] p').first();
 const codeOf = (page: Page) => panelOf(page).locator('[data-acp-code] pre').first();
 const tableOf = (page: Page) => panelOf(page).locator('[data-role="agent"] table').first();
-const composerOf = (page: Page) => panelOf(page).getByRole('textbox', { name: '给 Codex 的消息', exact: true });
+const composerOf = (page: Page) => panelOf(page).locator('[data-acp-composer] textarea');
 const stageOf = (page: Page) => page.getByRole('region', { name: '当前会话' });
 const displayButton = (page: Page) => stageOf(page).locator('footer').getByRole('button', { name: '会话显示', exact: true });
 

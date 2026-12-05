@@ -14,7 +14,7 @@ import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, snapshot
 
 const panelOf = (page: Page, id = 'a1') => page.locator(`[data-acp="true"][data-pane-session="${id}"]`);
 const stageOf = (page: Page) => page.getByRole('region', { name: '当前会话' });
-const inputOf = (panel: Locator) => panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true });
+const inputOf = (panel: Locator) => panel.locator('[data-acp-composer] textarea');
 const testState = (page: Page) => page.evaluate(() => (window as any).__acpTest);
 const userMessage = (id: string, text: string) => ({ kind: 'message' as const, id, role: 'user' as const, text, truncated: false, turnId: 'turn-0', subagent: null });
 const textAgent = { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [] };
@@ -561,8 +561,18 @@ test('@ lists files and folders as it is typed, marks the match, inserts a refer
   const menu = panel.locator('[data-acp-menu="files"]');
 
   await input.click();
+  await expect(input).toHaveRole('combobox');
+  await expect(input).toHaveAttribute('aria-expanded', 'false');
   await input.pressSequentially('看看 @');
   await expect(menu).toBeVisible();
+  await expect(input).toHaveAttribute('aria-expanded', 'true');
+  await expect(input).toHaveAttribute('aria-controls', await menu.getByRole('listbox').getAttribute('id') ?? '');
+  await expect(menu.getByRole('option').first()).toBeVisible();
+  await input.press('End');
+  await expect(menu.getByRole('option').last()).toHaveAttribute('aria-selected', 'true');
+  await expect(input).toBeFocused();
+  await input.press('Home');
+  await expect(menu.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
   // Folders first, so a tree is walked a segment at a time; then the top-level files.
   await expect(menu.getByRole('option').first()).toHaveAttribute('data-mention-kind', 'directory');
   await expect(menu.getByRole('option', { name: 'src/', exact: true })).toBeVisible();
@@ -618,6 +628,8 @@ test('@ lists files and folders as it is typed, marks the match, inserts a refer
   await expect(menu.getByRole('option', { name: 'README.md', exact: true })).toBeVisible();
   await input.press('Escape');
   await expect(menu).toHaveCount(0);
+  await expect(input).toHaveAttribute('aria-expanded', 'false');
+  await expect(input).not.toHaveAttribute('aria-controls', /./);
   await expect(input).toHaveValue('看看 @rea');
   await input.fill('看看 @README');
   await expect(menu.getByRole('option')).toHaveCount(1);
