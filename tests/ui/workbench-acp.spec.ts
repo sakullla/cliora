@@ -350,7 +350,7 @@ test('a narrow window keeps the conversation composer usable without horizontal 
   await openWorkbench(page);
   const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
   await expect(panel).toBeVisible();
-  await expect(panel.getByRole('textbox')).toBeVisible();
+  await expect(panel.locator('[data-acp-composer] textarea')).toBeVisible();
   await expect(panel.getByRole('button', { name: '发送', exact: true })).toBeVisible();
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   expect(overflow).toBeLessThanOrEqual(1);
@@ -1294,6 +1294,7 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   const inspectorMenuItem = page.getByRole('menu').locator('[data-tool="inspector"]');
   await expect(inspectorMenuItem).toBeVisible();
   await expect(inspectorMenuItem).toHaveAttribute('aria-expanded', 'true');
+  await expect(inspectorMenuItem).toContainText('1');
   await inspectorMenuItem.click();
   await expect(inspector).toHaveCount(0);
   await moreButton.click();

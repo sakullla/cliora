@@ -569,10 +569,14 @@ test('@ lists files and folders as it is typed, marks the match, inserts a refer
   await expect(input).toHaveAttribute('aria-controls', await menu.getByRole('listbox').getAttribute('id') ?? '');
   await expect(menu.getByRole('option').first()).toBeVisible();
   await input.press('End');
-  await expect(menu.getByRole('option').last()).toHaveAttribute('aria-selected', 'true');
+  const lastOption = menu.getByRole('option').last();
+  await expect(lastOption).toHaveAttribute('aria-selected', 'true');
+  await expect(input).toHaveAttribute('aria-activedescendant', await lastOption.getAttribute('id') ?? '');
   await expect(input).toBeFocused();
   await input.press('Home');
-  await expect(menu.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
+  const firstOption = menu.getByRole('option').first();
+  await expect(firstOption).toHaveAttribute('aria-selected', 'true');
+  await expect(input).toHaveAttribute('aria-activedescendant', await firstOption.getAttribute('id') ?? '');
   // Folders first, so a tree is walked a segment at a time; then the top-level files.
   await expect(menu.getByRole('option').first()).toHaveAttribute('data-mention-kind', 'directory');
   await expect(menu.getByRole('option', { name: 'src/', exact: true })).toBeVisible();
@@ -630,6 +634,7 @@ test('@ lists files and folders as it is typed, marks the match, inserts a refer
   await expect(menu).toHaveCount(0);
   await expect(input).toHaveAttribute('aria-expanded', 'false');
   await expect(input).not.toHaveAttribute('aria-controls', /./);
+  await expect(input).not.toHaveAttribute('aria-activedescendant', /./);
   await expect(input).toHaveValue('看看 @rea');
   await input.fill('看看 @README');
   await expect(menu.getByRole('option')).toHaveCount(1);
