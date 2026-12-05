@@ -10,7 +10,7 @@ import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpDuration } from './AcpDuration';
 import { AcpStep } from './AcpStep';
 import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
-import { toolKindView } from './acpView';
+import { activityCommandTitle, toolKindView, visibleControls } from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { processItemKind, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
@@ -226,6 +226,17 @@ export const AcpProcess = memo(function AcpProcess({
     kind: kind === 'thought' ? t('sessions.acpRoleThought') : t(toolKindView(kind).key),
     count,
   }));
+  const liveActivityText = running && !open && segment.activity
+    ? segment.activity.kind === 'running'
+      ? t('sessions.acpProcessRunning', { title: visibleControls(activityCommandTitle(segment.activity.title)) })
+      : segment.activity.kind === 'thinking'
+        ? t('sessions.acpProcessThinking')
+        : segment.activity.kind === 'waiting'
+          ? t('sessions.acpProcessWaiting')
+          : segment.activity.kind === 'replying'
+            ? t('sessions.acpProcessReplying')
+            : t('sessions.acpProcessWorking')
+    : '';
 
   return <section
     className={styles.process}
@@ -240,7 +251,9 @@ export const AcpProcess = memo(function AcpProcess({
       {running && <span className={styles.processPulse} aria-hidden="true" />}
       <span className={styles.processLine}>
         <span className={styles.processTitle}>{t('sessions.acpProcessSummary', { count: summary.steps })}</span>
-        {kinds.length > 0 && <span className={styles.processKinds}>{t('sessions.acpProcessKinds', { kinds: kinds.join(' · ') })}</span>}
+        {liveActivityText
+          ? <span className={styles.processLiveNow} title={liveActivityText}>{' · '}{liveActivityText}</span>
+          : kinds.length > 0 && <span className={styles.processKinds}>{t('sessions.acpProcessKinds', { kinds: kinds.join(' · ') })}</span>}
         {summary.failed > 0 && <>{' · '}<span
           className={styles.processFailed}
           data-acp-process-failed=""

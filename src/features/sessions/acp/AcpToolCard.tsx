@@ -31,6 +31,8 @@ export const AcpToolCard = memo(function AcpToolCard({
   onKillTerminal,
   onCancelWorkItem,
   onOpenPath,
+  dockedApproval = false,
+  onFocusDock,
   forceOpen = false,
   locateNonce = 0,
   searchQuery = '',
@@ -46,6 +48,10 @@ export const AcpToolCard = memo(function AcpToolCard({
   /** Stops this one call; present only where the object published `cancel`. */
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  /** When true, a live permission request is handled by AcpActionDock and renders here as a lightweight status receipt. */
+  dockedApproval?: boolean;
+  /** Expands and focuses the bottom Action Dock on this permission request. */
+  onFocusDock?: () => void;
   /** Automatically opens a folded card when targeted by find or locate. */
   forceOpen?: boolean;
   locateNonce?: number;
@@ -72,8 +78,9 @@ export const AcpToolCard = memo(function AcpToolCard({
   const view = toolKindView(kind);
   const request = call.permission;
   const answerable = !!request && acpCardAnswerable(snapshot, request.requestId);
-  // Failed calls stay compact and folded by default unless they carry an active approval/question (R4).
-  const open = override ?? (answerable || call.status === 'in_progress' || call.status === 'pending');
+  const receiptDocked = answerable && dockedApproval && !request.userQuestion;
+  // Failed calls stay compact and folded by default unless they carry an inline approval/question (R4).
+  const open = override ?? ((answerable && !receiptDocked) || call.status === 'in_progress' || call.status === 'pending');
   const title = call.title || call.callId;
   const summary = toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory);
   const fullSummary = toolSummaryOf(call);
@@ -95,7 +102,8 @@ export const AcpToolCard = memo(function AcpToolCard({
     data-tool-kind={kind}
     data-subagent={call.subagent ?? undefined}
     data-open={open || undefined}
-    data-waiting={answerable || undefined}
+    data-waiting={(answerable && !receiptDocked) || undefined}
+    data-dock-waiting={receiptDocked || undefined}
     data-find-hit={findActive ? 'active' : undefined}
     data-located={located || undefined}
   >
@@ -148,6 +156,22 @@ export const AcpToolCard = memo(function AcpToolCard({
         }}>{t('sessions.acpCancelItem')}</button>
     </div>}
     {stopError && <p className={styles.error} role="alert">{stopError}</p>}
-    {request && answerable && <AcpPermissionCard title={title} request={request} busy={busy} onAnswer={onAnswer} />}
+    {request && answerable && (receiptDocked
+      ? <div className={styles.dockReceiptInline} data-acp-dock-receipt={request.requestId} data-request-id={request.requestId}>
+        <span className={styles.dockReceiptDot} aria-hidden="true" />
+        <Icon name="shield" size={12} className={styles.dockReceiptIcon} />
+        <span className={styles.dockReceiptTag}>
+          {t('sessions.acpDockedWaitingPermission', { defaultValue: '等待审批 · 已停靠至底部行动区' })}
+        </span>
+        {onFocusDock && <button
+          type="button"
+          className={styles.dockReceiptAction}
+          data-acp-receipt-focus=""
+          onClick={onFocusDock}
+        >
+          {t('sessions.acpDockedHandleNow', { defaultValue: '去处理' })}
+        </button>}
+      </div>
+      : <AcpPermissionCard title={title} request={request} busy={busy} onAnswer={onAnswer} />)}
   </div>;
 });
