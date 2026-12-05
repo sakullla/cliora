@@ -1263,22 +1263,6 @@
   background: color-mix(in srgb, var(--term-warning) 20%, transparent);
   color: var(--term-warning);
 }
-/* Quiet corner dot on the More button when Inspector is open or holds active items/warnings. */
-.moreActionBtn[data-inspector-dot]::after {
-  content: '';
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--term-accent);
-  box-shadow: 0 0 0 2px var(--term-bar);
-  pointer-events: none;
-}
-.moreActionBtn[data-inspector-dot='warning']::after {
-  background: var(--term-warning);
-}
 .runningActions:not([data-running]) { visibility: hidden; pointer-events: none; }
 .runningActions:not([data-running]) + .actionGroup::before { visibility: hidden; }
 /* The hidden group keeps its width so the tools never jump, but the well only frames what is visible. */

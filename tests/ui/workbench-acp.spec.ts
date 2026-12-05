@@ -109,7 +109,7 @@ test('a launch opens a conversation, streams one reply, merges its tool call and
   // A stop reads as a quiet mark at the end of the turn, not a rule with a sentence.
   await expect(panel.locator('[data-reason="cancelled"]')).toHaveText('已停止');
   await expect(panel.getByText('本轮已停止。')).toHaveCount(0);
-  await expect(panel.getByRole('textbox')).toBeEnabled();
+  await expect(panel.locator('[data-acp-composer] textarea')).toBeEnabled();
 
   // ACP mode removes duplicate top-bar quick-input and interrupt buttons; Ctrl/Cmd+Shift+M focuses the ACP composer directly.
   const stage = page.getByRole('region', { name: '当前会话' });
@@ -117,7 +117,7 @@ test('a launch opens a conversation, streams one reply, merges its tool call and
   await expect(stage.getByRole('button', { name: /发送中断/ })).toHaveCount(0);
   await stage.locator('header').click();
   await page.keyboard.press(`${process.platform === 'darwin' ? 'Meta' : 'Control'}+Shift+M`);
-  const composer = panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true });
+  const composer = panel.locator('[data-acp-composer] textarea');
   await expect(composer).toBeFocused();
   await expect(page.getByRole('textbox', { name: /编写多行内容/ })).toHaveCount(0);
   await composer.fill('继续，先跑一次单测');
@@ -494,7 +494,7 @@ test('Ctrl+Shift+F searches ACP conversations, toggles case, auto-expands folded
   await search.press('Escape');
   await expect(search).toHaveCount(0);
   await expect(panel.locator('mark')).toHaveCount(0);
-  await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toBeFocused();
+  await expect(panel.locator('[data-acp-composer] textarea')).toBeFocused();
 });
 
 test('split ACP panes dim unfocused body, tell panes apart by their heads without a strip, and keep terminal controls intact', async ({ page }) => {
@@ -646,7 +646,7 @@ test('the pane opens straight onto the timeline: one row of icon actions, value-
   await expect(actions.getByRole('button', { name: '提示词库', exact: true })).toBeVisible();
   await expect(actions.getByRole('button', { name: '附加文件或图片', exact: true })).toBeVisible();
   await expect(actions.getByRole('button', { name: '发送', exact: true })).toHaveAttribute('title', /Enter 发送/);
-  await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toHaveAttribute('placeholder', '输入消息，/ 使用命令、@ 引用文件、可粘贴图片');
+  await expect(panel.locator('[data-acp-composer] textarea')).toHaveAttribute('placeholder', '输入消息，/ 使用命令、@ 引用文件、可粘贴图片');
 
   // Two settings, each showing only its value; the names are their labels.
   const model = composer.getByRole('button', { name: '模型', exact: true });
@@ -1284,6 +1284,7 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   await expect(stage.locator('[data-tool="inspector"]')).toHaveCount(0);
   const moreButton = stage.locator('[data-tool="more"]');
   await expect(moreButton).toBeVisible();
+  expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
   const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
   const inspector = panel.locator('[data-acp-inspector]');
   await expect(inspector).toBeVisible();
@@ -1300,6 +1301,7 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   await expect(reopenMenuItem).toHaveAttribute('aria-expanded', 'false');
   await reopenMenuItem.click();
   await expect(inspector).toBeVisible();
+  expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
 
   // 3. NewSessionDialog applies a backend SQLite preset and launches with its full ACP environment.
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
