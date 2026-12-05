@@ -7,7 +7,8 @@ import {
   CHANGED_FILES_PREVIEW,
 } from './AcpChangedFilesStrip';
 import { AcpCollapseRail } from './AcpCollapseRail';
-import { AcpStep, stepTime, useStepTook } from './AcpStep';
+import { AcpDuration } from './AcpDuration';
+import { AcpStep } from './AcpStep';
 import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { toolKindView } from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
@@ -96,7 +97,6 @@ export const AcpProcess = memo(function AcpProcess({
   const targeted = (id: string) => id === activeFindItemId || id === locatedId;
   const running = !ended;
   const latestId = running ? items[items.length - 1]?.id ?? null : null;
-  const processTook = useStepTook(snapshot.id, `proc:${segment.id}`, running ? 'in_progress' : 'completed');
 
   const changedFiles = useMemo(() => extractChangedFiles(items), [items]);
 
@@ -250,7 +250,7 @@ export const AcpProcess = memo(function AcpProcess({
         </span></>}
         {/* The changed-files strip right below already says how many files changed. */}
         {summary.files > 0 && changedFiles.length === 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
-        {processTook != null && processTook >= 1000 && <>{' · '}<span className={styles.processDuration} data-acp-process-time="">{stepTime(processTook)}</span></>}
+        <AcpDuration sessionId={snapshot.id} id={`proc:${segment.id}`} running={running} kind="process" />
       </span>
     </button>
 

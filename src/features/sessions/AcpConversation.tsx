@@ -607,6 +607,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, []);
 
   const timelineRef = useRef<AcpTimelineHandle | null>(null);
+  // Restoring a window can mount many live composers for their background queues.
+  // Build each virtual timeline and attach its observers only when first shown.
+  const [timelineVisited, setTimelineVisited] = useState(active);
+  if (active && !timelineVisited) setTimelineVisited(true);
   const composerRef = useRef<AcpComposerHandle | null>(null);
   const lastLocated = useRef('');
   const [activity, setActivity] = useState<ProcessActivity | null>(null);
@@ -633,7 +637,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const canSend = live && !login && snapshot.state !== 'starting';
   const showDropOverlay = live && !login && (dragOver || dropActive);
   const [extractAllChangedFiles] = useState(createChangedFilesExtractor);
-  const allChangedFiles = useMemo(() => extractAllChangedFiles(snapshot.timeline), [extractAllChangedFiles, snapshot.timeline]);
+  const needFiles = active || !!diffDrawer;
+  const allChangedFiles = useMemo(() => extractAllChangedFiles(needFiles ? snapshot.timeline : []), [extractAllChangedFiles, needFiles, snapshot.timeline]);
   const allChangedSummary = useMemo(() => summarizeChangedFiles(allChangedFiles), [allChangedFiles]);
   const hasLiveAsk = useMemo(() => {
     if (!live || login || !snapshot.pending.length) return false;
@@ -838,7 +843,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     timelineRef.current?.scrollToItem(stepId);
   }, []);
 
-  const diagnosticsText = snapshot.diagnostics.join('\n');
+  const diagnosticsText = useMemo(() => live ? '' : snapshot.diagnostics.join('\n'), [live, snapshot.diagnostics]);
   // A running conversation keeps them in the pane menu; once it ends they help explain why.
   const showDiagnostics = !live && snapshot.diagnostics.length > 0;
 
@@ -885,7 +890,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             pinned panel is only for the id-less v1 plan, so one plan is never drawn
             twice. */}
         {(snapshot.plans ?? []).length === 0 && <AcpPlan entries={snapshot.plan} />}
-        <AcpTimeline
+        {timelineVisited && <AcpTimeline
           ref={timelineRef}
           onActivity={setActivity}
           onPendingVisibility={setVisiblePending}
@@ -915,7 +920,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           activeFindItemId={searchState.active?.itemId ?? null}
           activeFindGroupId={searchState.active?.groupId ?? null}
           activeFindOccurrence={searchState.active?.occurrence ?? 0}
-        />
+        />}
         {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
           {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
           {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">

@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AcpSessionSnapshot } from '../../../types/acp';
 import { acpIsLive } from '../acpSession';
+import { useAcpSecond } from './AcpDuration';
 import { activityCommandTitle, acpRunPhase, visibleControls, waitedSpan } from './acpView';
 import type { ProcessActivity } from './timelineModel';
 import styles from './acp.module.css';
@@ -52,13 +53,7 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
   }
   prevWaitRef.current = waitOnAgent;
 
-  const [, setTick] = useState(0);
-  // Only a visible wait on the agent ticks, once per second, so streaming chunks and hidden tabs trigger zero extra renders.
-  useEffect(() => {
-    if (!waitOnAgent || !active) return undefined;
-    const timer = window.setInterval(() => setTick((value) => value + 1), 1_000);
-    return () => window.clearInterval(timer);
-  }, [waitOnAgent, active]);
+  useAcpSecond(waitOnAgent && active);
   // Starting is said by the stage bar, the empty card and the input's placeholder: a line
   // here would only repeat "正在连接" (R1).
   if (snapshot.state === 'ready' || snapshot.state === 'starting' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;

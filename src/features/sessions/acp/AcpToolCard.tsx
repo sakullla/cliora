@@ -2,10 +2,12 @@ import { memo, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
-import { acpCardAnswerable } from '../acpSession';
+import { acpCardAnswerable, acpIsLive } from '../acpSession';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpPermissionCard } from './AcpPermissionCard';
-import { failedStepHint, stepTime, useStepTook, useTitleCut } from './AcpStep';
+import { AcpDuration } from './AcpDuration';
+import { failedStepHint, useTitleCut } from './AcpStep';
+import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpInputStreaming, toolKindOf, toolKindView, toolStatusIcon, toolStatusKey } from './acpView';
@@ -83,7 +85,6 @@ export const AcpToolCard = memo(function AcpToolCard({
   const statusLabel = t(request?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : toolStatusKey(call.status));
   const quietCompleted = call.status === 'completed' && !answerable;
   const [titleRef, titleCut] = useTitleCut(open);
-  const took = useStepTook(snapshot.id, call.id, call.status);
   const failedHint = !open && call.status === 'failed' ? failedStepHint(call, snapshot, t) : '';
   const collapsedSummary = failedHint || summary;
 
@@ -111,7 +112,7 @@ export const AcpToolCard = memo(function AcpToolCard({
             the half-written JSON over and over (R24). */}
         {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
       </button>
-      {took != null && took >= 1000 && <span className={styles.stepTime} data-acp-step-time="">{stepTime(took)}</span>}
+      <AcpDuration sessionId={snapshot.id} id={call.id} running={acpIsLive(snapshot) && stepRunning(call.status)} kind="card" />
       {quietCompleted
         ? <span className={styles.toolStatusQuiet} role="img" aria-label={statusLabel} title={statusLabel}>
             <Icon name="check" size={12} />

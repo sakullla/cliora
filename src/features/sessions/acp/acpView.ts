@@ -336,7 +336,7 @@ export function stripOuterCodeFence(text: string): string {
   if (!text) return text;
   const normalized = text.replace(/\r\n/g, '\n');
   const trimmed = normalized.trim();
-  if (!trimmed) return text;
+  if (!trimmed.startsWith('```') && !trimmed.startsWith('~~~')) return text;
   const lines = trimmed.split('\n');
   if (lines.length < 2) return text;
 
@@ -770,6 +770,9 @@ export type ParsedCommandOutput = {
 export function parseCommandOutput(raw: string): ParsedCommandOutput {
   const cleaned = stripOuterCodeFence(raw).replace(/\r\n/g, '\n');
   const lines = cleaned.split('\n');
+  // An internal run of blank lines must cost one scan, even when more output follows.
+  let end = lines.length;
+  while (end > 0 && lines[end - 1] === '') end -= 1;
   let index = 0;
   let startedAt: number | null = null;
   let completedAt: number | null = null;
@@ -834,18 +837,18 @@ export function parseCommandOutput(raw: string): ParsedCommandOutput {
       exitCode: null,
       durationMs: null,
       body: cleaned,
-      lineCount: trimmed ? cleaned.replace(/\n+$/, '').split('\n').length : 0,
+      lineCount: trimmed ? end : 0,
       raw: cleaned,
     };
   }
 
   // Drop at most one blank separator line right after the header envelope.
   if (index < lines.length && lines[index].trim() === '') index += 1;
-  const body = lines.slice(index).join('\n').replace(/\n+$/, '');
+  const body = lines.slice(index, end).join('\n');
   const durationMs = startedAt !== null && completedAt !== null && completedAt >= startedAt
     ? completedAt - startedAt
     : null;
-  const lineCount = body.trim() ? body.split('\n').length : 0;
+  const lineCount = body.trim() ? end - index : 0;
   return {
     structured: true,
     exitCode,

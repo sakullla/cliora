@@ -6,8 +6,9 @@ import { acpCardAnswerable, acpTerminal } from '../acpSession';
 import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
+import { AcpDuration } from './AcpDuration';
 import { AcpInboundImages } from './AcpImagePreview';
-import { rememberStep, stepRunning } from './acpStepMemory';
+import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
@@ -58,10 +59,7 @@ export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState,
         return t('sessions.acpTerminalExit', { code: parsed.exitCode });
       }
       const source = parsed ? (parsed.body || parsed.raw) : stripOuterCodeFence(content.text);
-      const firstLine = source
-        .split('\n')
-        .map((line) => line.trim())
-        .find(Boolean);
+      const firstLine = /^\S[^\n]*/.exec(source.trimStart())?.[0];
       if (firstLine) {
         const compact = previewText(firstLine);
         const line = compact.length > 80 ? `${compact.slice(0, 79)}…` : compact;
@@ -77,30 +75,6 @@ export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState,
 /** Interim text longer than this folds to a few lines, with "show all". */
 const LONG_NOTE = 360;
 const LONG_NOTE_LINES = 4;
-
-/** A quiet duration: seconds below a minute, then minutes, then hours. */
-export function stepTime(ms: number): string {
-  const seconds = Math.max(0, Math.round(ms / 1000));
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  const rest = seconds % 60;
-  if (minutes < 60) return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  const remMinutes = minutes % 60;
-  return remMinutes ? `${hours}h ${remMinutes}m` : `${hours}h`;
-}
-
-/** How long this call has been running, or how long it took. A running one counts up. */
-export function useStepTook(sessionId: string, callId: string, status: AcpToolCall['status']): number | null {
-  const running = stepRunning(status);
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!running) return;
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
-  }, [running]);
-  return rememberStep(`${sessionId}:${callId}`, status, running ? Date.now() : now);
-}
 
 /** Whether a one-line title is cut off with an ellipsis, re-read when its width changes:
  *  the full command block under an open step only repeats a title the line already shows whole.
@@ -288,7 +262,6 @@ export const AcpStep = memo(function AcpStep({
   const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
   const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : t(toolStatusKey(call.status));
-  const took = useStepTook(snapshot.id, call.id, call.status);
   const [titleRef, titleCut] = useTitleCut(open);
 
   return <div
@@ -315,8 +288,7 @@ export const AcpStep = memo(function AcpStep({
       : <span className={styles.stepStatus} data-status={status} data-active={(latest && status === 'in_progress') || undefined}>
           <Icon name={statusIcon(status)} size={12} />{statusWord}
         </span>}
-    {took !== null && took >= 0 && <span className={styles.stepTime} data-acp-took={Math.round(took / 1000)}
-      title={t('sessions.acpStepTook', { time: stepTime(took) })}>{stepTime(took)}</span>}
+    <AcpDuration sessionId={snapshot.id} id={call.id} running={!ended && stepRunning(call.status)} kind="step" />
     {open && <div className={styles.stepBodyRail}>
       <AcpCollapseRail label={title} onCollapse={() => setOverride(false)} headerRef={toggleRef} className={styles.stepCollapseRail} />
       <ToolBody

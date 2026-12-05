@@ -1,5 +1,5 @@
 import type { AcpDiffChange, AcpTimelineItem, AcpToolContent } from '../../../types/acp';
-import { diffLineArrays, splitLines, trimCommonLines } from '../../../lib/textDiff.ts';
+import { splitLines, trimCommonLines } from '../../../lib/textDiff.ts';
 import { displayPath } from './acpView.ts';
 
 /** Above this combined line count, estimate added/removed via O(N) multiset instead of Myers. */
@@ -9,7 +9,7 @@ const FILE_TOOL_KINDS: ReadonlySet<string> = new Set(['edit', 'delete', 'move'])
 
 type DiffContent = Extract<AcpToolContent, { type: 'diff' }>;
 
-/** Cache per immutable DiffContent object so streaming chunks never re-run Myers diff
+/** Cache per immutable DiffContent object so streaming chunks never recompute the counts
  *  on diffs from earlier tool calls. */
 const diffStatsCache = new WeakMap<DiffContent, { added: number; removed: number }>();
 
@@ -98,7 +98,7 @@ function mergeChangeKind(current: AcpDiffChange, next: AcpDiffChange, hadDiff: b
 }
 
 /**
- * Estimates added and removed line counts for one diff piece. Uses exact Myers line diff
+ * Estimates added and removed line counts for one diff piece. Uses exact line counts
  * up to `DIFF_EXACT_LINE_LIMIT` combined lines and falls back to an O(N) line-multiset
  * difference for huge files so 100+ file turns stay instantaneous.
  */
@@ -122,14 +122,21 @@ export function estimateDiffStats(
   if (trimmed.same) return { added: 0, removed: 0 };
 
   if (trimmed.beforeSlice.length + trimmed.afterSlice.length <= DIFF_EXACT_LINE_LIMIT) {
-    const lines = diffLineArrays(trimmed.beforeSlice, trimmed.afterSlice);
-    let added = 0;
-    let removed = 0;
-    for (const line of lines) {
-      if (line.op === 'insert') added += 1;
-      else if (line.op === 'delete') removed += 1;
+    // Only the length of the longest common subsequence is needed for the badge.
+    // One row suffices, including for reordered and repeated lines.
+    const left = trimmed.beforeSlice;
+    const right = trimmed.afterSlice;
+    const lengths = new Uint16Array(right.length + 1);
+    for (const line of left) {
+      let diagonal = 0;
+      for (let j = 1; j <= right.length; j += 1) {
+        const above = lengths[j];
+        lengths[j] = line === right[j - 1] ? diagonal + 1 : Math.max(above, lengths[j - 1]);
+        diagonal = above;
+      }
     }
-    return { added, removed };
+    const matched = lengths[right.length];
+    return { added: right.length - matched, removed: left.length - matched };
   }
 
   const remaining = new Map<string, number>();

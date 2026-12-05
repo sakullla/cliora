@@ -1534,6 +1534,7 @@ test('changedFilesModel aggregates per-file diffs, change kinds, line counts, st
   assert.deepEqual(estimateDiffStats(hugeLines.join('\n'), hugeAfter.join('\n')), { added: 3, removed: 1 });
   const bigAfter = `${bigBefore}\nextra-1\nextra-2`;
   assert.deepEqual(estimateDiffStats(bigBefore, bigAfter), { added: 2, removed: 0 });
+  assert.deepEqual(estimateDiffStats('A\nB\nB\nC', 'B\nC\nB\nA'), { added: 2, removed: 2 });
 });
 
 test('stripOuterCodeFence strips only a single complete wrapping fence and preserves embedded blocks', () => {
@@ -1957,4 +1958,11 @@ test('parseCommandOutput extracts exit code, duration, and body from structured 
   assert.equal(emptyFailed.exitCode, 127);
   assert.equal(emptyFailed.body, '');
   assert.equal(emptyFailed.lineCount, 0);
+
+  const sparse = 'warning' + '\n'.repeat(32_000) + 'last error';
+  for (const header of ['', 'Command output:\n']) {
+    const result = parseCommandOutput(header + sparse + '\n\n');
+    assert.equal(result.body, header ? sparse : sparse + '\n\n');
+    assert.equal(result.lineCount, 32_001);
+  }
 });

@@ -846,8 +846,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const [renderRows, setRenderRows] = useState(active);
   if (active && !renderRows) setRenderRows(true);
   /** The first segment index a short conversation renders beyond the viewport window;
-   *  it walks down to 0 in idle slices once the pane is shown (FULL_RENDER_STEP). */
-  const [fullFrom, setFullFrom] = useState(FULL_RENDER_NONE);
+   *  it walks down to 0 in idle slices once a hidden pane is shown again (FULL_RENDER_STEP).
+   *  A pane that opens in sight renders whole at once, as it always did: only a switch,
+   *  which happens again and again, is what the idle slices make cheap. */
+  const [fullFrom, setFullFrom] = useState(active ? 0 : FULL_RENDER_NONE);
   useEffect(() => {
     if (active) return undefined;
     const timer = window.setTimeout(() => {
@@ -1048,6 +1050,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     // without accumulating multi-pixel rounding drift across dozens of unmounted rows (R3).
     measureElement: (element, entry, instance) => {
       const box = entry?.borderBoxSize?.[0];
+      // A display:none pane reports every row as zero during the deferred unmount.
+      // Preserve its real measurements for the first frame back at the saved anchor.
+      if (!active) {
+        const index = instance.indexFromElement(element);
+        const segment = segmentsRef.current[index];
+        return segment ? instance.itemSizeCache.get(instance.options.getItemKey(index)) ?? estimateSegment(segment) : 0;
+      }
       if (box) return Math.round(box.blockSize * 4) / 4;
       if (!entry) {
         const cached = instance.itemSizeCache.get(instance.options.getItemKey(instance.indexFromElement(element)));
@@ -1115,7 +1124,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
 
   /** Synchronously writes scrollTop to bottom and keeps tracking refs aligned. */
   const scrollToBottomNow = useCallback((node: HTMLDivElement) => {
-    node.scrollTop = node.scrollHeight;
+    node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
     const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
     lastTopRef.current = Math.max(0, Math.min(node.scrollTop, maxTop));
     lastHeightRef.current = node.scrollHeight;
@@ -1400,17 +1409,19 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const reveal = useCallback((id: string, segmentId: string | null, run: (item: HTMLElement) => void) => {
     const node = logRef.current;
     if (!node) return;
+    stopPin();
     if (revealRef.current) window.cancelAnimationFrame(revealRef.current.frame);
+    // A locate takes over from auto-follow even when the target is already mounted.
+    if (followRef.current) {
+      followRef.current = false;
+      setFollowing(false);
+      setAnchor(timelineRef.current[timelineRef.current.length - 1]?.id ?? null);
+    }
     const found = findItemNode(node, id);
     if (!found) {
       const index = keyIndex(segmentId ?? id);
       const target = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
       if (target) {
-        if (followRef.current) {
-          followRef.current = false;
-          setFollowing(false);
-          setAnchor(timelineRef.current[timelineRef.current.length - 1]?.id ?? null);
-        }
         node.scrollTop = Math.max(0, target.start + target.size / 2 - node.clientHeight / 2);
         lastTopRef.current = node.scrollTop;
         lastHeightRef.current = node.scrollHeight;
@@ -1477,6 +1488,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const node = logRef.current;
     if (!node) return;
     stopPin();
+    if (revealRef.current) {
+      window.cancelAnimationFrame(revealRef.current.frame);
+      revealRef.current = null;
+    }
     scrollbarDragRef.current = false;
     upIntentRef.current = -Infinity;
     setFocusedKey(null);
@@ -1487,12 +1502,6 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     followRef.current = true;
     setFollowing(true);
     setAnchor(null);
-    const lastIndex = segmentsRef.current.length - 1;
-    if (lastIndex >= 0) {
-      const offset = virtualRef.current.getOffsetForIndex(lastIndex, 'end');
-      if (offset) node.scrollTop = Math.max(offset[0], node.scrollHeight);
-    }
-    scrollToBottomNow(node);
     pinToBottom();
   }, [scrollToBottomNow]);
 
@@ -1829,12 +1838,17 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         }}
       >
         {!timeline.length && renderEmptyState()}
-        {rows.map((row) => {
+        {rows.map((row, position) => {
           const segment = segments[row.index];
           if (!segment) return null;
           const key = String(row.key);
           const forced = segment.kind !== 'item' && (resolvedFindGroupId === key || locatedGroupId === key);
-          return <div key={key} ref={virtualizer.measureElement} data-index={row.index} data-acp-row={key} className={styles.segmentRow}>
+          // A focused row or an idle-rendered tail can sit outside the viewport range.
+          // Reserve the skipped rows between them as well as those above and below.
+          const previous = rows[position - 1];
+          const gap = previous && previous.index + 1 < row.index ? row.start - previous.end - metrics.gap : 0;
+          return <div key={key} ref={virtualizer.measureElement} data-index={row.index} data-acp-row={key} className={styles.segmentRow}
+            style={gap > 0 ? { marginTop: gap } : undefined}>
             <SegmentRow
               segment={segment}
               retry={canRetry && retryTarget && segment.kind === 'item' && segment.item.id === retryTarget.turnItemId ? retryTarget : null}

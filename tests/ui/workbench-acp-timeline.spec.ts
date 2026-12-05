@@ -46,6 +46,7 @@ test('background conversations defer Markdown until selected', async ({ page }) 
   await openWorkbench(page);
   const rendered = page.locator('[data-role="agent"] h2');
   await expect(rendered).toHaveCount(1);
+  await expect(page.locator('[data-acp="true"] [role="log"]')).toHaveCount(1);
   await page.locator('[role="tab"][data-session-id="a12"]').click();
   await expect(rendered).toHaveCount(1);
   await expect(rendered).toHaveText('reply 12');
@@ -288,8 +289,16 @@ test('"back to latest" reaches the real bottom with a long diff open in the runn
   await expect(jump).toContainText('4');
   await expect.poll(() => log.evaluate((node) => node.scrollTop)).toBe(0);
 
-  // One click must bring the last row into the viewport, not just near an estimate of it.
-  await jump.click();
+  // Press the arrow side and hold through a paint, as a desktop mouse does.
+  // The pressed button must stay under the pointer until release.
+  const box = (await jump.boundingBox())!;
+  const point = { x: box.x + 14, y: box.y + box.height / 2 };
+  await page.mouse.move(point.x, point.y);
+  await page.mouse.down();
+  const stillOverButton = await page.evaluate(({ x, y }) =>
+    document.elementFromPoint(x, y)?.closest('[data-acp-jump]') != null, point);
+  await page.mouse.up();
+  expect(stillOverButton).toBe(true);
   await expect.poll(distance, { timeout: 5000 }).toBeLessThanOrEqual(2);
   await expect(panel.locator('[data-item-id="tool:n3"]')).toBeInViewport();
   await expect(panel.locator('[data-acp-activity]')).toBeInViewport();
@@ -500,6 +509,42 @@ test('a step says how long it ran, counting while it runs and keeping the number
   // A deliberate window: a settled call must not keep counting after it ended.
   await page.waitForTimeout(1500);
   await expect(took).toHaveAttribute('data-acp-took', settled!);
+});
+
+test('the work process clock advances without events, catches up on return and settles interrupted steps', freshPage('page.clock'), async ({ page }) => {
+  await page.clock.install();
+  await installAcpMock(page, { conversations: [
+    snapshot({ id: 'a1', state: 'running', timeline: [
+      userMessage('u1', '执行检查'),
+      toolItem('t1', { toolKind: 'execute', status: 'in_progress' }),
+    ] as any }),
+    snapshot({ id: 'a2' }),
+  ] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const process = panel.locator('[data-acp-process]');
+  const duration = process.locator('[data-acp-process-time]');
+  const step = process.locator('[data-acp-took]');
+  await expect(step).toBeVisible();
+  await page.clock.fastForward(190_000);
+  await expect(duration).toHaveText(/^3m \d+s$/);
+
+  await page.locator('[role="tab"][data-session-id="a2"]').click();
+  await expect(process).toHaveCount(0);
+  await page.clock.fastForward(3_600_000);
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  await expect(duration).toHaveText(/^1h 3m \d+s$/);
+  const resumed = await duration.innerText();
+  await page.clock.fastForward(2000);
+  await expect(duration).not.toHaveText(resumed);
+
+  await send(page, { sessionId: 'a1', seq: 2, kind: 'item', item: turnItem('turn-1', 'cancelled') });
+  await expect(process).toHaveAttribute('data-state', 'interrupted');
+  const settledStep = await step.innerText();
+  const settledProcess = await duration.innerText();
+  await page.clock.fastForward(65_000);
+  await expect(step).toHaveText(settledStep);
+  await expect(duration).toHaveText(settledProcess);
 });
 
 test('a kind opens its latest step across pages, counts stay in the header and changed files open their diff', async ({ page }) => {

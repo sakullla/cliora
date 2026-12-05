@@ -1334,7 +1334,7 @@ async function measureLargeConversation(page, rounds) {
   }
   const afterStream = await sample();
   const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
-  await stage.getByRole('button', { name: copy('结束此会话', 'End this session'), exact: true }).click();
+  await stage.getByRole('button', { name: copy('关闭并结束当前对话', 'Close and end this conversation'), exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: copy('结束进程', 'End process'), exact: true }).click();
   await page.locator('[data-pane-session="acp1"]').waitFor({ state: 'detached', timeout: 30000 });
   await page.waitForTimeout(500);

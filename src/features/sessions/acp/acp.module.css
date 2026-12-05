@@ -449,7 +449,8 @@ details[open] > summary > .disclosure,
 /* Floating overlay anchored at the bottom of the timeline frame (R3): mounting or
    unmounting never alters `.timeline` clientHeight, eliminating the 36px flicker loop. */
 .jumpLatest {
-  position: absolute; left: 50%; bottom: var(--space-3); z-index: 7; transform: translateX(-50%);
+  /* Center with layout so the shared pressed transform cannot move the hit target. */
+  position: absolute; inset-inline: 0; bottom: var(--space-3); z-index: 7; width: max-content; margin-inline: auto;
   pointer-events: auto;
   display: inline-flex; align-items: center; gap: var(--space-1_5); max-width: calc(100% - var(--space-4)); min-height: 30px; padding: 0 var(--space-3_5);
   border: 1px solid var(--term-float-line); border-radius: var(--radius-pill);
