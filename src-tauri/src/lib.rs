@@ -77,6 +77,7 @@ mod path_policy {
 pub mod accounts;
 mod background_process;
 pub mod acp;
+pub mod acp_presets;
 pub mod commands;
 pub mod credentials;
 pub mod database;
@@ -453,6 +454,9 @@ pub fn run() {
             commands::acp_delete_endpoint,
             commands::acp_test_endpoint,
             commands::acp_start_endpoint,
+            commands::list_acp_launch_presets,
+            commands::save_acp_launch_preset,
+            commands::delete_acp_launch_preset,
             commands::acp_reconnect,
             commands::acp_resume_session,
             commands::set_worktree_launch,

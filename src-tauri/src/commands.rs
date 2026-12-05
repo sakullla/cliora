@@ -4130,6 +4130,42 @@ pub async fn acp_delete_endpoint(app: AppHandle, endpoint_id: String) -> Result<
     .await
 }
 
+/// Stored ACP launch presets: protocol preference, additional directories,
+/// system prompt, non-sensitive MCP descriptors and optional endpoint id.
+#[tauri::command]
+pub async fn list_acp_launch_presets(
+    app: AppHandle,
+) -> Result<Vec<crate::acp_presets::AcpLaunchPreset>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp_presets::list(db).map_err(native_error))
+    })
+    .await
+}
+
+/// Create or update one ACP launch preset. Runtime MCP credentials (`environment`,
+/// `headers`) are stripped before persistence and never stored or synced.
+#[tauri::command]
+pub async fn save_acp_launch_preset(
+    app: AppHandle,
+    draft: crate::acp_presets::AcpLaunchPresetDraft,
+) -> Result<crate::acp_presets::AcpLaunchPreset, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp_presets::save(db, draft).map_err(native_error))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_acp_launch_preset(app: AppHandle, id: String) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp_presets::delete(db, &id).map_err(native_error))
+    })
+    .await
+}
+
 /// Test one endpoint by opening a real conversation over it and closing it
 /// again. The credential is read from the shared credential store for this one
 /// attempt and is never returned.

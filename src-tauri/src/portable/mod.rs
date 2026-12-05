@@ -24,7 +24,7 @@ use crate::native::format::{self, FileKind};
 use crate::native::profile::{RegisteredCommon, RegisteredProfile};
 use crate::resources::mcp::McpDefinition;
 
-pub(crate) const SNAPSHOT_VERSION: u32 = 5;
+pub(crate) const SNAPSHOT_VERSION: u32 = 6;
 const MAX_ENTITIES: usize = 10_000;
 
 pub(crate) fn dependency_order(key: &str) -> u8 {
@@ -36,7 +36,7 @@ pub(crate) fn dependency_order(key: &str) -> u8 {
         Some("account") => 4,
         Some("common") => 5,
         Some("profile") => 6,
-        Some("mcp" | "skill" | "library") => 7,
+        Some("mcp" | "skill" | "library" | "acp_preset") => 7,
         Some("binding") => 8,
         Some("deployment") => 9,
         _ => 10,
@@ -159,6 +159,29 @@ fn valid_prompt_metadata(meta:&crate::prompts::PromptMetadata) -> bool {
     let scope=match &meta.scope { crate::prompts::PromptScope::Global=>true,crate::prompts::PromptScope::Workspace{workspace_id}=>valid_id(workspace_id),crate::prompts::PromptScope::Repository{repository_id}=>valid_id(repository_id),crate::prompts::PromptScope::Unresolved{legacy_project_id}=>valid_id(legacy_project_id) };
     scope && (crate::prompts::normalize_tags(&meta.tags).is_ok_and(|tags|tags==meta.tags) || {let category=meta.tags.join(",");category.chars().count()<=80&&crate::prompts::legacy_tags(&category)==meta.tags})
 }
+/// Portable representation of an ACP launch preset. Runtime MCP credentials
+/// (`environment`, `headers`) are structurally absent so secrets never enter
+/// bundles or WebDAV sync.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PortableAcpLaunchPreset {
+    pub id: String,
+    pub name: String,
+    pub protocol: crate::acp::ProtocolPreference,
+    #[serde(default)]
+    pub additional_directories: Vec<String>,
+    #[serde(default)]
+    pub system_prompt: Option<crate::acp_presets::StrictSystemPromptSpec>,
+    #[serde(default)]
+    pub mcp_servers: Vec<crate::acp_presets::AcpPresetMcpServer>,
+    #[serde(default)]
+    pub endpoint_id: Option<String>,
+    #[serde(default)]
+    pub updated_at: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_fields: Vec<String>,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PortablePayload {
@@ -175,6 +198,7 @@ pub enum PortablePayload {
     Account(Box<PortableAccount>),
     Binding(PortableBinding),
     Deployment(resources::PortableDeployment),
+    AcpPreset(PortableAcpLaunchPreset),
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -199,6 +223,7 @@ impl PortableEntity {
             PortablePayload::Account(_) => "account",
             PortablePayload::Binding(_) => "binding",
             PortablePayload::Deployment(_) => "deployment",
+            PortablePayload::AcpPreset(_) => "acp_preset",
         }
     }
     pub fn key(&self) -> String {
@@ -217,6 +242,7 @@ impl PortableEntity {
             PortablePayload::Common(value) => value.revision.clear(),
             PortablePayload::Mcp(value) => value.pending_fields.clear(),
             PortablePayload::Skill(value) => value.pending_fields.clear(),
+            PortablePayload::AcpPreset(value) => value.pending_fields.clear(),
             PortablePayload::Account(value) => {
                 normalize_account_digest(&mut value.account);
                 // The directory is restored with the file, but it is not a second version of the login.
@@ -244,6 +270,7 @@ impl PortableEntity {
             PortablePayload::Account(value) => value.account.label.clone(),
             PortablePayload::Binding(value) => format!("{} 活动配置", value.tool),
             PortablePayload::Deployment(value) => format!("{} · {} 启用状态", value.tool, value.resource_kind),
+            PortablePayload::AcpPreset(value) => value.name.clone(),
         }
     }
     pub fn pending_fields(&self) -> Vec<String> {
@@ -259,6 +286,7 @@ impl PortableEntity {
             PortablePayload::Workspace(_) => vec!["工作位置按来源主机保存为提示；打开前需复核本机 Git，原共享清单需重新关联".into()],
             PortablePayload::Mcp(value) => value.pending_fields.clone(),
             PortablePayload::Skill(value) => value.pending_fields.clone(),
+            PortablePayload::AcpPreset(value) => value.pending_fields.clone(),
             PortablePayload::Account(value) if value.account.context.is_none() && value.account.state == crate::accounts::AccountState::SignedIn => {
                 vec!["登录材料需要在本机重新登录".into()]
             }
@@ -485,6 +513,19 @@ fn localize_entity(registry: &Registry, entity: &mut PortableEntity) -> Result<(
             if !value.definition.cwd.is_empty() && value.definition.cwd != "<待关联路径>" { value.definition.cwd = paths::decode(&value.definition.cwd)?; }
             for arg in &mut value.definition.args { *arg = paths::decode(arg)?; }
             for value in value.definition.env.values_mut() { *value = paths::decode(value)?; }
+        }
+        PortablePayload::AcpPreset(value) => {
+            for dir in &mut value.additional_directories {
+                *dir = paths::decode(dir)?;
+            }
+            for server in &mut value.mcp_servers {
+                if server.transport == crate::acp::McpTransportKind::Stdio {
+                    server.command = paths::decode(&paths::command(&server.command))?;
+                    for arg in &mut server.args {
+                        *arg = paths::decode(arg)?;
+                    }
+                }
+            }
         }
         _ => {}
     }
@@ -899,6 +940,55 @@ fn collect_snapshot_on(
     }
     entities.extend(organization::collect(conn)?);
     entities.extend(resources::collect(conn)?);
+    for preset in crate::acp_presets::list_on(conn)? {
+        let mut pending_fields = Vec::new();
+        let additional_directories = preset
+            .additional_directories
+            .into_iter()
+            .enumerate()
+            .map(|(index, dir)| {
+                let encoded = paths::encode(&dir);
+                if looks_absolute(&encoded) && !paths::is_portable(&encoded) {
+                    pending_fields.push(format!("预设附加目录 {}", index + 1));
+                }
+                encoded
+            })
+            .collect();
+        let mcp_servers = preset
+            .mcp_servers
+            .into_iter()
+            .map(|mut server| {
+                if server.transport == crate::acp::McpTransportKind::Stdio {
+                    server.command = paths::command(&server.command);
+                    if looks_absolute(&server.command) && !paths::is_portable(&server.command) {
+                        pending_fields.push(format!("预设 MCP「{}」命令本机路径", server.name));
+                    }
+                    for (index, arg) in server.args.iter_mut().enumerate() {
+                        *arg = paths::encode(arg);
+                        if looks_absolute(arg) && !paths::is_portable(arg) {
+                            pending_fields.push(format!("预设 MCP「{}」参数 {}", server.name, index + 1));
+                        }
+                    }
+                }
+                server
+            })
+            .collect();
+        let id = preset.id.clone();
+        entities.push(PortableEntity {
+            id,
+            payload: PortablePayload::AcpPreset(PortableAcpLaunchPreset {
+                id: preset.id,
+                name: preset.name,
+                protocol: preset.protocol,
+                additional_directories,
+                system_prompt: preset.system_prompt.map(Into::into),
+                mcp_servers,
+                endpoint_id: preset.endpoint_id,
+                updated_at: preset.updated_at,
+                pending_fields,
+            }),
+        });
+    }
     if entities.len() > MAX_ENTITIES {
         return Err("可迁移资料超过 10000 项".into());
     }
@@ -986,6 +1076,10 @@ pub fn validate_snapshot(snapshot: &PortableSnapshot) -> Result<(), String> {
                     && !value.profile_id.is_empty()
                     && (value.scope_key == "global" || value.scope_key.starts_with("project:")) => {}
             PortablePayload::Deployment(value) if snapshot.schema_version >= 4 && value.valid() && entity.id == value.id() => {}
+            PortablePayload::AcpPreset(value)
+                if snapshot.schema_version >= 6
+                    && value.id == entity.id
+                    && crate::acp_presets::validate_portable_preset(value).is_ok() => {}
             _ => return Err("配置包包含无效资料".into()),
         }
     }
@@ -1281,7 +1375,7 @@ fn apply_import_selecting(
         prepared.push(entity);
     }
     let touched: BTreeSet<String> = prepared.iter().map(PortableEntity::key).collect();
-    let native_changes=prepared.iter().any(|entity|!matches!(entity.payload,PortablePayload::Workspace(_)|PortablePayload::Repository(_)|PortablePayload::Prompt(_)|PortablePayload::Preferences(_)) && !matches!(&entity.payload,PortablePayload::Library(item) if item.kind==crate::library::LibraryKind::Prompt));
+    let native_changes=prepared.iter().any(|entity|!matches!(entity.payload,PortablePayload::Workspace(_)|PortablePayload::Repository(_)|PortablePayload::Prompt(_)|PortablePayload::Preferences(_)|PortablePayload::AcpPreset(_)) && !matches!(&entity.payload,PortablePayload::Library(item) if item.kind==crate::library::LibraryKind::Prompt));
     let result = db.with_connection(|conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
         let current: BTreeMap<_, _> = collect_snapshot_on(&tx, store, registry)?
@@ -1396,6 +1490,7 @@ fn apply_import_selecting(
                     remember_outbox(&tx, &entity.key())?;
                 }
                 PortablePayload::Deployment(value) => resources::queue(&tx, value, false)?,
+                PortablePayload::AcpPreset(value) => crate::acp_presets::restore_on(&tx, value)?,
             }
         }
         resources::refresh_changed(&tx, &prepared)?;
@@ -1637,6 +1732,7 @@ pub fn with_change_notification<T, E>(db: &Database, notify: impl FnOnce(), acti
                 "SELECT json_array(id,name,description,digest,files_json) FROM skill_packages ORDER BY id",
                 "SELECT data FROM auth_accounts ORDER BY id",
                 "SELECT json_array(scope_key,tool,profile_id,context_id) FROM applied_bindings WHERE scope_key='global' OR scope_key LIKE 'project:%' ORDER BY tool, scope_key",
+                "SELECT json_array(id,name,protocol,data_json,updated_at) FROM acp_launch_presets ORDER BY id",
             ] {
                 digest.update(sql.as_bytes());
                 for row in read_rows(conn, sql, |row| row.get::<_, String>(0))? {
