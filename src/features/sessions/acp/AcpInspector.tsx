@@ -27,6 +27,7 @@ import {
   clampInspectorWidth,
   defaultInspectorWidth,
   INSPECTOR_OVERVIEW_DEFAULT_WIDTH,
+  resolveInspectorDiffFiles,
   type InspectorBackgroundTask,
   type InspectorSectionId,
   type InspectorSubagentSummary,
@@ -228,12 +229,17 @@ export const AcpInspector = memo(function AcpInspector({
     [scopedFiles, filesFilter, snapshot.directory],
   );
 
-  const diffFiles = useMemo(() => {
-    if (!activeDiff) return [];
-    if (activeDiff.scope === 'all') return model.files.all;
-    if (activeDiff.files && activeDiff.files.length > 0) return activeDiff.files;
-    return model.files.currentTurn.length > 0 ? model.files.currentTurn : model.files.all;
-  }, [activeDiff, model.files]);
+  const diffFiles = useMemo(
+    () => resolveInspectorDiffFiles(snapshot, model.files, activeDiff),
+    [snapshot, model.files, activeDiff],
+  );
+
+  const canToggleDiffScope = Boolean(
+    activeDiff && model.files.all.length > 0 && (
+      model.files.hasDistinctTurnScope
+      || (activeDiff.segmentId && (activeDiff.scope === 'all' || model.files.all.length > diffFiles.length))
+    ),
+  );
 
   const inDiffMode = Boolean(activeDiff && diffFiles.length > 0);
   const mode: 'overview' | 'diff' = inDiffMode ? 'diff' : 'overview';
@@ -258,16 +264,12 @@ export const AcpInspector = memo(function AcpInspector({
   const isSectionOpen = (section: InspectorSectionId) => !collapsedSections.has(section);
 
   const openFileDiff = useCallback((path: string, scope: 'all' | 'turn' = effectiveFilesScope) => {
-    const files = scope === 'turn' && model.files.currentTurn.length > 0
-      ? model.files.currentTurn
-      : model.files.all;
     updateDiff({
       scope: scope === 'turn' && model.files.hasDistinctTurnScope ? 'turn' : 'all',
       segmentId: null,
-      files,
       activePath: path,
     });
-  }, [effectiveFilesScope, model.files, updateDiff]);
+  }, [effectiveFilesScope, model.files.hasDistinctTurnScope, updateDiff]);
 
   const handleStopBackgroundTask = useCallback((task: InspectorBackgroundTask) => {
     if (!task.stopTarget) return;
@@ -387,19 +389,23 @@ export const AcpInspector = memo(function AcpInspector({
         files={diffFiles}
         activePath={activeDiff.activePath}
         directory={snapshot.directory}
-        scope={model.files.hasDistinctTurnScope ? activeDiff.scope : undefined}
+        scope={canToggleDiffScope ? activeDiff.scope : undefined}
         allFilesCount={model.files.all.length}
-        onToggleScope={model.files.hasDistinctTurnScope
+        onToggleScope={canToggleDiffScope
           ? () => {
               const nextScope = activeDiff.scope === 'all' ? 'turn' : 'all';
-              const nextFiles = nextScope === 'all' ? model.files.all : model.files.currentTurn;
+              const nextFiles = resolveInspectorDiffFiles(snapshot, model.files, {
+                scope: nextScope,
+                segmentId: activeDiff.segmentId,
+                files: activeDiff.files,
+              });
               const keepPath = nextFiles.some((item) => item.path === activeDiff.activePath)
                 ? activeDiff.activePath
                 : (nextFiles[0]?.path ?? activeDiff.activePath);
               updateDiff({
-                ...activeDiff,
                 scope: nextScope,
-                files: nextFiles,
+                segmentId: activeDiff.segmentId ?? null,
+                ...(activeDiff.segmentId && activeDiff.files ? { files: activeDiff.files } : {}),
                 activePath: keepPath,
               });
             }

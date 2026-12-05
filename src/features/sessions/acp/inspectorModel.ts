@@ -13,6 +13,7 @@ import {
   type ChangedFileEntry,
   type ChangedFilesSummary,
 } from './changedFilesModel.ts';
+import { buildSegments, segmentOptions } from './timelineModel.ts';
 import {
   extractTurnOutline,
   latestTurnTimelineSlice,
@@ -515,6 +516,44 @@ export function inspectorHasContent(
     }
   }
   return false;
+}
+
+/**
+ * Live-resolves the file list for the Inspector's embedded Diff mode so newly edited files
+ * during an active turn appear immediately without stale snapshots.
+ * - `scope === 'all'` always reads the live session-wide changed files.
+ * - `scope === 'turn'` with a `segmentId` live-resolves that process or subagent segment from
+ *   the timeline, falling back to `diffState.files` only when that segment has no live match.
+ * - `scope === 'turn'` without a `segmentId` always reads the live current-turn changed files.
+ */
+export function resolveInspectorDiffFiles(
+  snapshot: Pick<AcpSessionSnapshot, 'timeline' | 'state' | 'pending'>,
+  filesSection: InspectorChangedFilesSection,
+  diffState: {
+    scope: 'turn' | 'all';
+    segmentId?: string | null;
+    files?: readonly ChangedFileEntry[];
+  } | null | undefined,
+): readonly ChangedFileEntry[] {
+  if (!diffState) return [];
+  if (diffState.scope === 'all') return filesSection.all;
+  if (diffState.segmentId) {
+    const segments = buildSegments(snapshot.timeline ?? [], segmentOptions(snapshot));
+    for (const segment of segments) {
+      if (segment.kind === 'process' && segment.id === diffState.segmentId) {
+        const liveFiles = extractChangedFiles(segment.items);
+        if (liveFiles.length > 0) return liveFiles;
+      }
+      if (segment.kind === 'subagent' && (segment.id === diffState.segmentId || `subagent:${segment.id}` === diffState.segmentId)) {
+        const liveFiles = extractChangedFiles(segment.children);
+        if (liveFiles.length > 0) return liveFiles;
+      }
+    }
+    if (diffState.files && diffState.files.length > 0) return diffState.files;
+  }
+  if (filesSection.currentTurn.length > 0) return filesSection.currentTurn;
+  if (diffState.files && diffState.files.length > 0) return diffState.files;
+  return filesSection.all;
 }
 
 /** Default width for the right-hand Inspector in overview vs embedded Diff mode. */

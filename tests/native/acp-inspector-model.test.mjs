@@ -13,6 +13,7 @@ import {
   extractInspectorPlan,
   extractInspectorSubagents,
   inspectorHasContent,
+  resolveInspectorDiffFiles,
 } from '../../src/features/sessions/acp/inspectorModel.ts';
 import {
   extractTurnOutline,
@@ -491,6 +492,83 @@ test('extractTurnOutline and extractInspectorChangedFiles track per-turn stats, 
   assert.equal(model.hasContent, true);
   assert.equal(model.counts.turns, 3);
   assert.equal(model.counts.files, 2);
+});
+
+test('resolveInspectorDiffFiles live-updates current turn and segment files, using fallback only when segment has no live match', () => {
+  const mkTool = (id, turnId, path, subagent = null) => ({
+    kind: 'tool',
+    id,
+    callId: id,
+    title: `Edit ${path}`,
+    toolKind: 'edit',
+    status: 'completed',
+    content: [{
+      type: 'diff',
+      path,
+      oldText: 'a\n',
+      newText: 'b\n',
+      truncated: false,
+      change: 'modify',
+      oldPath: null,
+      isBinary: false,
+      partial: false,
+    }],
+    locations: [],
+    rawInput: null,
+    capabilities: [],
+    turnId,
+    subagent,
+    permission: null,
+  });
+
+  const turn1 = [
+    { kind: 'message', id: 'u1', role: 'user', text: 'Turn 1', truncated: false, turnId: 't1', subagent: null },
+    mkTool('tool-1', 't1', 'src/t1.ts'),
+    { kind: 'turn', id: 'te1', turnId: 't1', reason: 'end_turn' },
+  ];
+  const turn2Initial = [
+    { kind: 'message', id: 'u2', role: 'user', text: 'Turn 2', truncated: false, turnId: 't2', subagent: null },
+    mkTool('tool-2a', 't2', 'src/t2a.ts'),
+  ];
+
+  // Live turn grows with a second changed file while Diff mode stays open in 'turn' scope
+  const snapAfterGrow = baseSnapshot({
+    state: 'running',
+    timeline: [...turn1, ...turn2Initial, mkTool('tool-2b', 't2', 'src/t2b.ts')],
+  });
+  const filesAfterGrow = extractInspectorChangedFiles(snapAfterGrow.timeline);
+
+  // Without segmentId, turn scope always reflects live currentTurn files (ignoring stale files snapshot)
+  const liveTurn = resolveInspectorDiffFiles(snapAfterGrow, filesAfterGrow, {
+    scope: 'turn',
+    segmentId: null,
+    files: [filesAfterGrow.currentTurn[0]],
+  });
+  assert.deepEqual(liveTurn.map((f) => f.path), ['src/t2a.ts', 'src/t2b.ts']);
+
+  // With matching segmentId (process segment keyed as 'process:<firstItemId>'), live-resolves the segment
+  const liveSegment = resolveInspectorDiffFiles(snapAfterGrow, filesAfterGrow, {
+    scope: 'turn',
+    segmentId: 'process:tool-2a',
+    files: [filesAfterGrow.currentTurn[0]],
+  });
+  assert.deepEqual(liveSegment.map((f) => f.path), ['src/t2a.ts', 'src/t2b.ts']);
+
+  // With a non-existent segmentId, uses explicit fallback files
+  const fallbackOnly = resolveInspectorDiffFiles(snapAfterGrow, filesAfterGrow, {
+    scope: 'turn',
+    segmentId: 'missing-segment',
+    files: [filesAfterGrow.all[0]],
+  });
+  assert.deepEqual(fallbackOnly.map((f) => f.path), ['src/t1.ts']);
+
+  // All scope always returns full live session files
+  const allLive = resolveInspectorDiffFiles(snapAfterGrow, filesAfterGrow, {
+    scope: 'all',
+    segmentId: 'missing-segment',
+    files: [filesAfterGrow.all[0]],
+  });
+  assert.deepEqual(allLive.map((f) => f.path), ['src/t1.ts', 'src/t2a.ts', 'src/t2b.ts']);
 });
 
 test('width helpers smoothly widen from overview to diff and clamp within container bounds', () => {
