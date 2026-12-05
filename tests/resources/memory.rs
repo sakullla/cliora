@@ -685,6 +685,7 @@ fn payload_kind(payload: &PortablePayload) -> &'static str {
         PortablePayload::Account(_) => "account",
         PortablePayload::Binding(_) => "binding",
         PortablePayload::Deployment(_) => "deployment",
+        PortablePayload::AcpPreset(_) => "acp_preset",
     }
 }
 

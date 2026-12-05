@@ -19,7 +19,7 @@ pub struct Database {
     read_path: Option<std::path::PathBuf>,
 }
 
-pub(crate) const LATEST_VERSION: u32 = 40;
+pub(crate) const LATEST_VERSION: u32 = 41;
 
 impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
@@ -853,6 +853,32 @@ impl Database {
                               PRAGMA user_version = 40;")?;
             tx.commit()?;
         }
+        if version < 41 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS acp_launch_presets (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   protocol TEXT NOT NULL CHECK(protocol IN ('v1', 'auto')),
+                   data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_acp_launch_presets_updated
+                   ON acp_launch_presets(updated_at DESC, name ASC, id ASC);",
+            )?;
+            for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
+                let trigger = format!(
+                    "CREATE TRIGGER IF NOT EXISTS sync_acp_launch_presets_{event} AFTER {event} ON acp_launch_presets BEGIN
+                       INSERT INTO sync_outbox (id,entity_key,object_json,created_at)
+                       VALUES ('acp_preset:' || {row}.id,'acp_preset:' || {row}.id,hex(randomblob(16)),strftime('%s','now'))
+                       ON CONFLICT(id) DO UPDATE SET object_json=excluded.object_json,created_at=excluded.created_at;
+                     END;"
+                );
+                tx.execute_batch(&trigger)?;
+            }
+            tx.execute_batch("PRAGMA user_version = 41;")?;
+            tx.commit()?;
+        }
         crate::secrets::audit::prune(&connection, crate::prompts::timestamp())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -941,6 +967,9 @@ impl Database {
 /// strict CREATE TABLE checks and never repair a contradictory user_version.
 #[cfg(test)]
 pub(crate) fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if target_version < 41 {
+        conn.execute_batch("DROP TABLE IF EXISTS acp_launch_presets;")?;
+    }
     if target_version < 40 {
         conn.execute_batch("ALTER TABLE history_usage DROP COLUMN native_cost_usd;")?;
     }

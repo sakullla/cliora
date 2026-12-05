@@ -735,6 +735,7 @@ fn forget_untracked_outbox(db: &Database) -> Result<(), String> {
         remember_present(conn, &mut tracked, "mcp", "SELECT id FROM mcp_definitions")?;
         remember_present(conn, &mut tracked, "skill", "SELECT id FROM skill_packages")?;
         remember_present(conn, &mut tracked, "account", "SELECT id FROM auth_accounts")?;
+        remember_present(conn, &mut tracked, "acp_preset", "SELECT id FROM acp_launch_presets")?;
         let preferences: Option<String> = conn
             .query_row("SELECT value FROM app_settings WHERE key='preferences'", [], |row| row.get(0))
             .optional()
@@ -1369,6 +1370,10 @@ fn delete_local(
                 if let Some(PortableEntity { payload: PortablePayload::Deployment(value), .. }) = current {
                     super::resources::queue(&tx, &value, true)?;
                 }
+            }
+            "acp_preset" => {
+                tx.execute("DELETE FROM acp_launch_presets WHERE id=?1", [id])
+                    .map_err(|error| error.to_string())?;
             }
             _ => return Err("未知同步资料类型".into()),
         }
@@ -2316,6 +2321,19 @@ fn summary(entity: Option<&PortableEntity>) -> String {
         PortablePayload::Account(value) => format!("{} · {}", value.account.label, value.account.tool_id),
         PortablePayload::Binding(value) => format!("{} · {}", value.tool, value.scope_key),
         PortablePayload::Deployment(value) => format!("{} · {} · {}", value.tool, value.resource_kind, if value.enabled { "启用" } else { "停用" }),
+        PortablePayload::AcpPreset(value) => {
+            let protocol = match value.protocol {
+                crate::acp::ProtocolPreference::V1Only => "v1",
+                crate::acp::ProtocolPreference::Auto => "auto",
+            };
+            format!(
+                "{} · {} · {} 个目录 · {} 个 MCP",
+                value.name,
+                protocol,
+                value.additional_directories.len(),
+                value.mcp_servers.len()
+            )
+        }
     }
 }
 
@@ -2461,6 +2479,41 @@ fn detail(entity: Option<&PortableEntity>) -> String {
             lines.push(format!("工具: {}", value.tool));
             lines.push(format!("资源类型: {}", value.resource_kind));
             lines.push(format!("状态: {}", if value.enabled { "启用" } else { "停用" }));
+        }
+        PortablePayload::AcpPreset(value) => {
+            lines.push(format!("名称: {}", value.name));
+            lines.push(format!(
+                "协议: {}",
+                match value.protocol {
+                    crate::acp::ProtocolPreference::V1Only => "v1",
+                    crate::acp::ProtocolPreference::Auto => "auto",
+                }
+            ));
+            if let Some(endpoint_id) = &value.endpoint_id {
+                lines.push(format!("Endpoint: {endpoint_id}"));
+            }
+            if !value.additional_directories.is_empty() {
+                lines.push(format!("附加目录 ({}):", value.additional_directories.len()));
+                for dir in &value.additional_directories {
+                    lines.push(format!("  - {dir}"));
+                }
+            }
+            if let Some(prompt) = &value.system_prompt {
+                lines.push(format!("系统提示 ({}):", prompt.mode.key()));
+                for line in prompt.text.lines() {
+                    lines.push(format!("  {line}"));
+                }
+            }
+            if !value.mcp_servers.is_empty() {
+                lines.push(format!("MCP 服务 ({}):", value.mcp_servers.len()));
+                for server in &value.mcp_servers {
+                    let target = match server.transport {
+                        crate::acp::McpTransportKind::Stdio => server.command.as_str(),
+                        crate::acp::McpTransportKind::Http | crate::acp::McpTransportKind::Sse => server.url.as_str(),
+                    };
+                    lines.push(format!("  - {} ({}) {}", server.name, server.transport.key(), target));
+                }
+            }
         }
     }
     lines.join("\n")

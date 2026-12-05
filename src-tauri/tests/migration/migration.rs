@@ -4337,7 +4337,7 @@ fn multi_repository_bundle_roundtrip_restores_dependencies_and_retains_orphans()
     let location=temp.path().join("missing-checkout"); multi_repository_fixture(&source,&location);
     let bundle=temp.path().join("organization.cliora");
     export_bundle(&source,&store,&registry,"synthetic-password",None,&bundle).unwrap();
-    let snapshot=unlock_bundle(&bundle,"synthetic-password").unwrap(); assert_eq!(snapshot.schema_version,5);
+    let snapshot=unlock_bundle(&bundle,"synthetic-password").unwrap(); assert_eq!(snapshot.schema_version,SNAPSHOT_VERSION);
     let raw=serde_json::to_string(&snapshot).unwrap();
     assert!(!raw.contains("prompt_usage")); assert!(!raw.contains("batch_receipt")); assert!(!raw.contains("manifestPath"));
     let draft=preview_import(&target,&store,&registry,snapshot.clone()).unwrap();
@@ -4402,7 +4402,7 @@ fn multi_repository_old_schema_one_through_four_keep_missing_prompt_scope() {
 fn multi_repository_snapshot_versions_and_unknown_fields_reject_before_restore() {
     let old=serde_json::json!({"schemaVersion":4,"entities":[{"id":"x","payload":{"kind":"library","value":{"id":"x","kind":"prompt","title":"X","body":"body","category":"","projectId":null,"version":1,"updatedAt":1,"scope":{"kind":"workspace","workspaceId":"must-not-drop"}}}}]});
     assert!(serde_json::from_value::<PortableSnapshot>(old).is_err());
-    let future=PortableSnapshot{schema_version:6,entities:vec![]}; assert!(validate_snapshot(&future).is_err());
+    let future=PortableSnapshot{schema_version:SNAPSHOT_VERSION + 1,entities:vec![]}; assert!(validate_snapshot(&future).is_err());
     let value=PortableEntity{id:"scope".into(),payload:PortablePayload::Prompt(PortablePrompt{item:LibraryItem{id:"scope".into(),kind:crate::library::LibraryKind::Prompt,title:"X".into(),body:"body".into(),category:"".into(),project_id:None,version:1,updated_at:1},metadata:crate::prompts::PromptMetadata{scope:crate::prompts::PromptScope::Global,tags:vec![]}})};
     assert!(validate_snapshot(&PortableSnapshot{schema_version:4,entities:vec![value]}).is_err());
 }
