@@ -14,7 +14,8 @@ import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, snapshot
 
 const panelOf = (page: Page, id = 'a1') => page.locator(`[data-acp="true"][data-pane-session="${id}"]`);
 const stageOf = (page: Page) => page.getByRole('region', { name: '当前会话' });
-const inputOf = (panel: Locator) => panel.locator('[data-acp-composer] textarea');
+const inputOf = (panel: Locator) => panel.getByRole('combobox', { name: '给 Codex 的消息', exact: true })
+  .or(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true }));
 const testState = (page: Page) => page.evaluate(() => (window as any).__acpTest);
 const userMessage = (id: string, text: string) => ({ kind: 'message' as const, id, role: 'user' as const, text, truncated: false, turnId: 'turn-0', subagent: null });
 const textAgent = { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [] };

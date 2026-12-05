@@ -146,8 +146,14 @@ test('long user messages collapse without losing copy, refill, attachments or fi
   await expect(body).not.toHaveAttribute('data-collapsed', '');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await panel.getByRole('log').evaluate((node) => { node.scrollTop = 0; });
   await search.press('Enter');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => {
+    const logBox = await panel.getByRole('log').boundingBox();
+    const markBox = await message.locator('mark').first().boundingBox();
+    return !!logBox && !!markBox && markBox.y >= logBox.y && markBox.y + markBox.height <= logBox.y + logBox.height;
+  }).toBe(true);
   await search.press('Escape');
 
   await message.hover();

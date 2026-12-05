@@ -1654,7 +1654,7 @@ for (const width of widths) {
   await shot('workbench-acp-empty-' + theme + '-' + width, theme, width, async (page) => {
     const panel = boundaryPanel(page);
     await panel.locator('[data-acp-empty]').waitFor();
-    const input = panel.getByRole('textbox', { name: copy('给 Codex 的消息', 'Message to Codex'), exact: true });
+    const input = panel.getByRole('combobox', { name: copy('给 Codex 的消息', 'Message to Codex'), exact: true });
     if (!(await input.isEditable())) throw new Error('An empty conversation takes input');
     return { state: 'empty', editable: true };
   }, false, null, null, null, false, null, 'empty');
@@ -1665,6 +1665,10 @@ for (const width of widths) {
     const message = panel.locator('[data-item-id="u-long"]').first();
     const block = panel.locator('[data-item-id="a-long"] pre').first();
     await block.waitFor();
+    const expand = message.locator('[data-acp-user-expand]');
+    await expect(expand).toHaveAttribute('aria-expanded', 'false');
+    const more = page.getByRole('region', { name: copy('当前会话', 'Current session') }).locator('[data-tool="more"]');
+    if (await more.getAttribute('data-inspector-dot') !== null) throw new Error('The More button must not carry a persistent Inspector dot');
     const observation = await panel.evaluate((node) => {
       const log = node.querySelector('[role="log"]');
       const pre = node.querySelector('[data-item-id="a-long"] pre');
@@ -1675,11 +1679,12 @@ for (const width of widths) {
         preScrolls: !!pre && pre.scrollWidth > pre.clientWidth,
         preInside: !!pre && pre.getBoundingClientRect().right <= paneRight + 1,
         userInside: !!user && user.getBoundingClientRect().right <= paneRight + 1,
+        userCollapsed: user?.querySelector('[data-acp-user-text]')?.hasAttribute('data-collapsed') ?? false,
         userChars: user?.textContent?.length ?? 0,
       };
     });
     if (observation.logOverflow === null || observation.logOverflow > 1) throw new Error('A long message or block must not widen the conversation: ' + JSON.stringify(observation));
-    if (!observation.preInside || !observation.userInside) throw new Error('Long content stays inside the pane: ' + JSON.stringify(observation));
+    if (!observation.preInside || !observation.userInside || !observation.userCollapsed) throw new Error('Long content stays inside the pane and the long prompt starts collapsed: ' + JSON.stringify(observation));
     await message.evaluate((node) => node.scrollIntoView({ block: 'start' }));
     observation.actions = (await actionableButtons(panel, 'A conversation with very long content')).length;
     return observation;
@@ -1764,7 +1769,7 @@ for (const width of widths) {
   // The input and session controls: selectors (folded into "⋯" when narrow), the `/`
   // menu, an attached image with the `@` file menu, the login panel, a form and history.
   const acpPanel = (page) => page.locator('[data-acp="true"][data-pane-session="acp1"]');
-  const acpInput = (page) => acpPanel(page).getByRole('textbox', { name: copy('给 Codex 的消息', 'Message to Codex'), exact: true });
+  const acpInput = (page) => acpPanel(page).getByRole('combobox', { name: copy('给 Codex 的消息', 'Message to Codex'), exact: true });
   await shot('workbench-endpoint-source-' + theme + '-' + width, theme, width, async (page) => {
     await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
     const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });

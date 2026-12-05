@@ -1497,7 +1497,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       const mark = marks[activeFindOccurrence] ?? marks[0] ?? null;
       (mark ?? item).scrollIntoView({ block: 'center' });
     });
-  }, [activeFindItemId, activeFindOccurrence, resolvedFindGroupId, searchQuery, searchCase, active, reveal]);
+  }, [activeFindItemId, activeFindOccurrence, resolvedFindGroupId, searchQuery, searchCase, active, reveal, findRevealRevision]);
 
   /** Brings one item into view and highlights it for a moment (find, locate, a summary jump). */
   const scrollToItem = useCallback((id: string, options?: { focus?: boolean; groupId?: string }) => {
