@@ -15,6 +15,8 @@ import styles from './SessionWorkbench.module.css';
 
 export type SessionTone = 'live' | 'idle' | 'bell' | 'error' | 'ended' | 'warning';
 
+export type SessionKindFilter = 'all' | 'acp' | 'terminal';
+
 /** What a session row or badge shows: the task state, or the command fact that replaces it. */
 export type SessionCommand = {
   /** The semantic slot of the command fact, for styling and tests. */
@@ -132,15 +134,32 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
   const press = useRef<DragPress | null>(null);
   const swallowClick = useRef(false);
   const [drag, setDrag] = useState<DragView | null>(null);
+  const [kindFilter, setKindFilter] = useState<SessionKindFilter>('all');
+  const compact = slim && !narrow;
+  const effectiveKindFilter: SessionKindFilter = compact || narrow ? 'all' : kindFilter;
   // Dragging reorders the visible vertical list only: the narrow strip scrolls sideways and a
   // filtered list hides sessions whose place would be ambiguous.
-  const canDrag = !!onReorder && !narrow && !search.trim();
-  const compact = slim && !narrow;
+  const canDrag = !!onReorder && !narrow && !search.trim() && effectiveKindFilter === 'all';
   const showSearch = !compact && !narrow && (total >= RAIL_SEARCH_MIN || !!search);
   const toggleLabel = compact ? t('sessions.railExpand') : t('sessions.railCollapse');
   const toggleTitle = `${toggleLabel} (${modLabel}+Shift+B) · ${t('sessions.railToggleHint')}`;
 
   const places = placeParts(sessions.map((item) => item.place));
+  const acpCount = sessions.filter((item) => item.kind === 'acp').length;
+  const terminalCount = sessions.filter((item) => item.kind !== 'acp').length;
+  const hasMixedKinds = acpCount > 0 && terminalCount > 0;
+  const showKindFilter = !compact && !narrow && total > 0 && (hasMixedKinds || sessions.length >= 2 || kindFilter !== 'all');
+  const visibleSessions = effectiveKindFilter === 'all'
+    ? sessions
+    : sessions.filter((item) => effectiveKindFilter === 'acp' ? item.kind === 'acp' : item.kind !== 'acp');
+  const hiddenSelected = effectiveKindFilter !== 'all' && selectedId != null
+    ? sessions.find((item) => item.session.id === selectedId && !visibleSessions.some((entry) => entry.session.id === selectedId)) ?? null
+    : null;
+
+  function clearFilters() {
+    if (kindFilter !== 'all') setKindFilter('all');
+    if (search) onSearch('');
+  }
 
   function onListKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === 'Escape' && press.current?.active) { event.preventDefault(); cancelDrag(); return; }
@@ -174,10 +193,12 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
   }
 
   // A collapsed row leaves this list but keeps its state, process and restore record.
-  const collapsedIds = new Set(sessions.filter((item) => item.collapsed).map((item) => item.session.id));
-  const { active: activeSessions, collapsed: collapsedSessions } = partitionCollapsed(sessions, (item) => item.session.id, collapsedIds);
+  const allCollapsedIds = new Set(sessions.filter((item) => item.collapsed).map((item) => item.session.id));
+  const { active: allActiveSessions } = partitionCollapsed(sessions, (item) => item.session.id, allCollapsedIds);
+  const collapsedIds = new Set(visibleSessions.filter((item) => item.collapsed).map((item) => item.session.id));
+  const { active: activeSessions, collapsed: collapsedSessions } = partitionCollapsed(visibleSessions, (item) => item.session.id, collapsedIds);
   // Tasks that need a person and are not on screen: one click brings the next one up.
-  const waiting = activeSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId);
+  const waiting = allActiveSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId);
   const pinnedSessions = activeSessions.filter((item) => item.pinned);
   // A remote transport that may still hold a session is its own group: the connection, not the CLI, is unconfirmed.
   const pendingSessions = activeSessions.filter((item) => !item.pinned && !item.session.running && remoteSessionMayExist(item.session));
@@ -203,6 +224,7 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
   // does: the pane in front of the reader always has its row, and a row never jumps between
   // groups because the arrow keys passed over it.
   const collapsedVisible = collapsedOpen ? collapsedSessions : collapsedSessions.filter((item) => item.session.id === selectedId);
+  const shownCollapsedCount = effectiveKindFilter === 'all' ? collapsedCount : collapsedSessions.length;
 
   function cancelDrag() {
     const current = press.current;
@@ -259,7 +281,6 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
     cancelDrag();
   }
 
-  const hasMixedKinds = sessions.some((item) => item.kind === 'acp') && sessions.some((item) => item.kind === 'terminal');
   // One tab stop for the whole list: the arrow keys move between rows (see onListKeyDown), so
   // Tab leaves the rail instead of walking through every session. The row that holds the stop
   // is the selected one when it is on screen, otherwise the first row that is.
@@ -286,7 +307,7 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
     const quietState = !pending && !command && item.task === 'unknown' && item.session.running && item.taskLabel === t('sessions.stateIdle');
     const dragging = drag?.id === session.id;
     const dropMark = drag && !dragging && drag.group === group && drag.target === session.id ? (drag.after ? 'after' : 'before') : undefined;
-    return <div key={session.id} className={styles.row} data-running={session.running || undefined} data-pending={pending || undefined} data-attention={item.attention || undefined} data-task={item.task} data-bucket={item.bucket} data-collapsed={item.collapsed || undefined} data-marked={item.marked || undefined} data-selected={selected || undefined} data-on-screen={item.pane != null || undefined}
+    return <div key={session.id} className={styles.row} data-running={session.running || undefined} data-pending={pending || undefined} data-attention={item.attention || undefined} data-task={item.task} data-bucket={item.bucket} data-collapsed={item.collapsed || undefined} data-marked={item.marked || undefined} data-selected={selected || undefined} data-on-screen={item.pane != null || undefined} data-session-kind={item.kind || undefined}
       data-drag-group={group} data-drag-id={session.id} data-dragging={dragging || undefined} data-drop={dropMark}
       style={dragging ? { transform: `translateY(${drag.offset}px)` } : undefined}>
       <button type="button" role="tab" tabIndex={session.id === tabbableId ? 0 : -1} data-session-id={session.id} className={styles.session} aria-selected={selected} aria-haspopup="menu" title={tooltip}
@@ -321,7 +342,7 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
             {item.unread && <span className={styles.unreadDot} title={t('sessions.unread')} aria-label={t('sessions.unread')} />}
           </span>
           <span className={styles.sessionSub}>
-            {hasMixedKinds && item.kind && <span className={styles.kindTag} data-session-kind={item.kind} title={modeHint} aria-hidden="true">
+            {item.kind && <span className={styles.kindTag} data-session-kind={item.kind} title={modeHint} aria-hidden="true">
               <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
             </span>}
             <span className={styles.sessionPlace}>{item.title ? <PlaceLabel text={item.place} parts={places.get(item.place)} /> : <span className={styles.placeTail}>{item.name}</span>}</span>
@@ -367,7 +388,37 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
         </div>
         {canLaunch && <IconButton variant="primary" className={styles.railNewSquare} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
       </div>}
-      {!compact && !narrow && waiting.length > 0 && <button type="button" className={styles.railAttention} title={waiting.map((item) => item.title || item.name).join('\n')} onClick={() => onSelect(waiting[0].session.id)}>
+      {showKindFilter && <div className={styles.railKindFilter} role="group" aria-label={t('sessions.filterKindLabel', '会话类型筛选')} data-rail-kind-filter="">
+        {([
+          { key: 'all', label: t('sessions.filterAll'), count: sessions.length },
+          { key: 'acp', label: t('sessions.acpModeChat'), count: acpCount },
+          { key: 'terminal', label: t('sessions.acpModeTerminal'), count: terminalCount },
+        ] as const).map((option) => <button
+          key={option.key}
+          type="button"
+          className={styles.railKindOption}
+          aria-pressed={kindFilter === option.key}
+          data-kind-option={option.key}
+          onClick={() => setKindFilter(option.key)}
+        >
+          <span>{option.label}</span>
+          {option.count > 0 && <em>{option.count}</em>}
+        </button>)}
+      </div>}
+      {hiddenSelected && <div className={styles.railFilterNotice} role="status" data-rail-filter-notice="">
+        <span className={styles.railFilterNoticeText} title={stableTitle(hiddenSelected.title) || hiddenSelected.name}>
+          <Icon name="eyeOff" size={12} />
+          <span>{t('sessions.railSelectedHidden', '当前选中会话已隐藏')}</span>
+        </span>
+        <button type="button" className={styles.railFilterNoticeClear} onClick={() => setKindFilter('all')}>
+          {t('sessions.clearKindFilter', '显示全部')}
+        </button>
+      </div>}
+      {!compact && !narrow && waiting.length > 0 && <button type="button" className={styles.railAttention} title={waiting.map((item) => item.title || item.name).join('\n')} onClick={() => {
+        const target = waiting[0];
+        if (effectiveKindFilter !== 'all' && !visibleSessions.some((item) => item.session.id === target.session.id)) setKindFilter('all');
+        onSelect(target.session.id);
+      }}>
         <SessionActivityIcon tone="bell" slot="rail" className={styles.railAttentionIcon} />
         <span>{t('sessions.attentionJump', { count: waiting.length })}</span>
         <Icon name="arrowRight" size={13} />
@@ -385,13 +436,17 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
         {group.items.map((item) => renderSession(item, group.key))}
       </div>)}
       {/* Collapsed rows keep their state, their process and their restore record; only the list moves them. */}
-      {collapsedCount > 0 && <div className={styles.sessionGroup} role="presentation" data-group="collapsed">
+      {shownCollapsedCount > 0 && <div className={styles.sessionGroup} role="presentation" data-group="collapsed">
         <div className={styles.groupLabel} role="presentation">
-          <button type="button" className={styles.groupToggle} aria-expanded={collapsedOpen} title={collapsedOpen ? t('sessions.collapsedCollapse') : t('sessions.collapsedExpand')} onClick={onToggleCollapsedOpen}><Icon name="chevronDown" size={12} /><span>{t('sessions.collapsedGroup')}</span><em>{collapsedCount}</em></button>
+          <button type="button" className={styles.groupToggle} aria-expanded={collapsedOpen} title={collapsedOpen ? t('sessions.collapsedCollapse') : t('sessions.collapsedExpand')} onClick={onToggleCollapsedOpen}><Icon name="chevronDown" size={12} /><span>{t('sessions.collapsedGroup')}</span><em>{shownCollapsedCount}</em></button>
         </div>
         {collapsedVisible.map((item) => renderSession(item, 'collapsed'))}
       </div>}
-      {total > 0 && sessions.length === 0 && <div className={styles.railNoMatch}><Icon name="search" size={20} /><p>{t('sessions.noFilterMatch')}</p><button type="button" className={styles.railNoMatchClear} onClick={() => onSearch('')}>{t('sessions.clearFilter')}</button></div>}
+      {total > 0 && visibleSessions.length === 0 && <div className={styles.railNoMatch}>
+        <Icon name="search" size={20} />
+        <p>{effectiveKindFilter !== 'all' && !search ? t('sessions.noKindFilterMatch', '当前类型下暂无会话') : t('sessions.noFilterMatch')}</p>
+        <button type="button" className={styles.railNoMatchClear} onClick={clearFilters}>{t('sessions.clearFilter')}</button>
+      </div>}
     </div>
 
     {!narrow && !docked && <div className={styles.railFoot}>
