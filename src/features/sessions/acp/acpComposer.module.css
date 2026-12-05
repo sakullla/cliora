@@ -284,10 +284,11 @@
 .grant:disabled { cursor: progress; opacity: .6; }
 .grantKind { min-width: 0; }
 
-/* `/` and `@` menus: elevated floating palette above the input dock. */
+/* `/` and `@` menus: elevated floating palette above the input dock. It hugs what it lists
+   (a few short paths should not open a full-width ribbon) and stops at a readable width. */
 .menu {
-  position: absolute; bottom: 100%; left: 0; right: 0; z-index: 3; margin-bottom: var(--space-2);
-  display: flex; flex-direction: column; max-height: min(320px, 50vh); min-width: 0; overflow: hidden;
+  position: absolute; bottom: 100%; left: 0; z-index: 3; margin-bottom: var(--space-2);
+  display: flex; flex-direction: column; width: max-content; max-width: min(100%, 640px); max-height: min(320px, 50vh); min-width: 0; overflow: hidden;
   border: 1px solid var(--term-float-line); border-radius: var(--radius-xl);
   background: var(--term-float); color: var(--term-fg);
   box-shadow: 0 20px 44px -16px var(--term-shadow), 0 4px 10px -4px color-mix(in srgb, var(--term-shadow) 38%, transparent);
@@ -480,13 +481,13 @@
   border-color: color-mix(in srgb, var(--term-accent) 36%, var(--term-line));
   color: var(--term-fg);
 }
-.settingsMoreButton[data-active-count]::after {
-  content: '';
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--term-accent);
+/* How many overflowed settings are set away from their default, said in words a dot cannot:
+   the count is what the popover's own badge repeats. */
+.settingsMoreCount {
+  flex: none; min-width: 16px; padding: 0 var(--space-1); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-accent) 14%, transparent);
+  color: var(--term-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 16px; text-align: center;
+  font-variant-numeric: tabular-nums;
 }
 .settingsMoreLabel { white-space: nowrap; }
 .settingsInline .setting { flex: 0 1 auto; }
@@ -905,6 +906,18 @@
 .endedTitle { color: var(--term-fg); font-size: var(--fs-control); font-weight: var(--fw-semibold); line-height: 1.35; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .endedDetail { margin: 0; color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.5; overflow-wrap: anywhere; }
 .endedActions { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin-left: auto; min-width: 0; }
+/* What the hidden input still holds. It survives the end of the conversation, so the bar
+   says so and offers the one action that needs no live session: copy. */
+.endedDraft {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: var(--space-1) var(--space-2);
+  margin-top: var(--space-2_5); padding-top: var(--space-2_5); border-top: 1px solid var(--term-line);
+}
+.endedDraftLabel { grid-column: 1 / -1; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-medium); }
+.endedDraftText {
+  display: -webkit-box; min-width: 0; margin: 0; overflow: hidden; color: var(--term-text-2); font-size: var(--fs-caption); line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+}
+.endedDraftCopy { align-self: start; }
 
 /* The queue above the input card (R11): stacked neatly onto the dock's top edge. */
 .queue {
@@ -948,8 +961,13 @@
 .queueList { display: flex; flex-direction: column; gap: var(--space-1); margin: 0; padding: 0; list-style: none; min-width: 0; }
 /* A long queue or unsent list scrolls inside its own bounded area: its heading, the
    paused line and "copy all" stay in view, and the timeline above keeps its room
-   (at 720px a full list still leaves most of the pane to the conversation). */
+   (at 720px a full list still leaves most of the pane to the conversation). The bound
+   still holds four whole rows at desktop height; the edge that has rows beyond it fades,
+   so a cut row reads as "more below" instead of as a clipped list. */
 .queue > .queueList { max-height: min(140px, max(72px, 100vh - 640px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+.queue > .queueList[data-overflow='more'], .queue > .queueList[data-overflow='both'] { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); }
+.queue > .queueList[data-overflow='start'] { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 16px); mask-image: linear-gradient(to bottom, transparent, #000 16px); }
+.queue > .queueList[data-overflow='both'] { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
 /* An ended conversation's unsent list grows with the window: a tall one shows up to
    260px of it, while at 720px it stops where the timeline would drop below 160px. */
 .unsent > .queueList { max-height: min(260px, max(14vh, 100vh - 608px)); overflow-y: auto; overscroll-behavior: contain; padding-right: var(--space-0_5); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
@@ -988,7 +1006,7 @@
 .queueActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); opacity: .72; transition: opacity var(--fast) var(--ease); }
 .queueItem:hover .queueActions, .queueItem:focus-within .queueActions { opacity: 1; }
 @media (hover: none) { .queueActions { opacity: 1; } }
-.queueActions .trayRemove { width: 22px; height: 22px; color: var(--term-text-2); }
+.queueActions .trayRemove { width: 24px; height: 24px; color: var(--term-text-2); }
 .queueActions .trayRemove[data-tone='accent']:hover:not(:disabled) { background: color-mix(in srgb, var(--term-accent) 16%, transparent); color: var(--term-accent); }
 .queueActions .trayRemove[data-tone='danger']:hover:not(:disabled) { background: color-mix(in srgb, var(--term-danger) 16%, transparent); color: var(--term-danger); }
 .queueActions .trayRemove:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }

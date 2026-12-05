@@ -517,12 +517,16 @@
   box-shadow: inset 0 0 0 1px var(--wb-row-selected-line), 0 1px 2px color-mix(in srgb, var(--text) 6%, transparent);
 }
 .session[aria-selected='true']::before { content: ''; position: absolute; top: 14px; bottom: 14px; left: -5px; width: 3px; border-radius: var(--radius-pill); background: var(--accent); }
-.row:not([data-running]):hover .session,
-.row:not([data-running]):focus-within .session { padding-right: var(--space-10); }
+/* An ended or pending row shows two actions on hover, which need more room than its state
+   label: the gutter is reserved at rest, so hovering never re-truncates the title. */
+.row:not([data-running]) .session { padding-right: var(--space-10); }
 .row:not([data-running]):not([data-pending]) .session:not([aria-selected='true']) .sessionTop strong { color: var(--text-2); }
 .row:not([data-running]):not([data-pending]) .session:not([aria-selected='true']) .sessionIconWrap { filter: grayscale(.5); opacity: .8; }
 .row[data-attention] .session:not([aria-selected='true']) { background: color-mix(in srgb, var(--warning-soft) 75%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning-line) 70%, transparent); }
 .row[data-on-screen] .session:not([aria-selected='true']) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-line) 80%, transparent); }
+/* A row that is both on screen and waiting keeps both rings: the split-pane mark must not
+   replace the one cue that says this session needs a person. */
+.row[data-attention][data-on-screen] .session:not([aria-selected='true']) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning-line) 70%, transparent), inset 0 0 0 3px color-mix(in srgb, var(--accent-line) 80%, transparent); }
 .sessionIconWrap {
   position: relative;
   display: grid;

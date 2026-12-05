@@ -14,6 +14,14 @@ function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
 }
 
+/** The top edge of the input card this control belongs to, when that card is on screen: an
+ *  open list or popover stops there instead of covering the draft. A card that is mounted but
+ *  hidden (an ended conversation keeps its input) reports an empty rect, so it never counts. */
+function composerCardTop(node: Element | null): number | null {
+  const rect = node?.closest('[data-acp-composer-card]')?.getBoundingClientRect();
+  return rect && rect.height > 0 ? rect.top : null;
+}
+
 /** Minimum comfortable inline pill width so labels never squash into `✦ H...` or `Bypass permiss...`. */
 const INLINE_PILL_WIDTH = 128;
 /** Reserved width for the "More settings" trigger + gap when settings overflow. */
@@ -152,17 +160,21 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       const preferredWidth = densePopover ? 432 : hasDescribedCustom ? 368 : 332;
       const width = Math.min(preferredWidth, Math.max(220, window.innerWidth - margin * 2));
       const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
-      const aboveRoom = rect.top - margin - gap;
       const belowRoom = window.innerHeight - rect.bottom - margin - gap;
       const capHeight = densePopover ? 520 : 460;
-      if (aboveRoom >= 160 || aboveRoom >= belowRoom) {
+      // Above the composer the popover stops at the card's top edge, so it never hides the
+      // draft the person is editing while they change a setting.
+      const cardTop = composerCardTop(button);
+      const floorTop = cardTop != null && cardTop < rect.top ? cardTop : rect.top;
+      const floorRoom = floorTop - margin - gap;
+      if (floorRoom >= 160 || floorRoom >= belowRoom) {
         setMenuStyle({
           position: 'fixed',
           left,
-          bottom: Math.max(margin, window.innerHeight - rect.top + gap),
+          bottom: Math.max(margin, window.innerHeight - floorTop + gap),
           top: 'auto',
           width,
-          maxHeight: Math.min(capHeight, Math.max(120, aboveRoom)),
+          maxHeight: Math.min(capHeight, Math.max(120, floorRoom)),
         });
       } else {
         setMenuStyle({
@@ -518,6 +530,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       >
         <Icon name="sliders" size={12} />
         <span className={styles.settingsMoreLabel}>{t('sessions.acpSettingsMore')}</span>
+        {overflowActiveCount > 0 && <span className={styles.settingsMoreCount}>{overflowActiveCount}</span>}
       </button>}
     </div>}
     {menuOpen && popoverSettings.length > 0 && <div
@@ -696,6 +709,15 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
           next = { ...next, maxHeight: Math.max(80, belowRoom) };
         }
       }
+      // An open list must never cover the input it belongs to: above the composer it stops at
+      // the card's top edge, not at the trigger's, so the draft stays readable and editable.
+      if (next.placement === 'above') {
+        const cardTop = composerCardTop(pickerRef.current);
+        if (cardTop != null && cardTop < liveAnchor.top) {
+          const maxHeight = Math.min(next.maxHeight, Math.max(120, cardTop - 12));
+          next = { ...next, maxHeight, top: Math.max(8, cardTop - 4 - maxHeight) };
+        }
+      }
       setPlacement(next);
     };
     place();
@@ -837,7 +859,7 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => onGroup('')}
         >
-          {t('sessions.acpSettingsCount', { count: setting.options.length })}
+          {t('sessions.acpSettingsGroupAll', { count: setting.options.length })}
         </button>
         {groups.map((groupName) => <button
           key={groupName}

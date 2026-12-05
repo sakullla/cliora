@@ -101,6 +101,32 @@ test('collapsing a conversation moves its row and never stops the task behind it
   await expect(page.locator('[role="tab"][data-session-id="a2"][data-collapsed="true"]')).toHaveCount(0);
 });
 
+test('collapsing the conversation on screen keeps its row, and the list is one tab stop', async ({ page }) => {
+  await twoConversations(page);
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+  // The arrows move between rows, so Tab leaves the list instead of walking through every session.
+  await expect(rowOf(page, 'a1')).toHaveAttribute('tabindex', '0');
+  await expect(rowOf(page, 'a2')).toHaveAttribute('tabindex', '-1');
+
+  await rowOf(page, 'a1').click({ button: 'right' });
+  await item(page, '收起为后台').click();
+  await expect(menu(page)).toBeHidden();
+
+  // The pane in front of the reader still shows it, so the folded section keeps that one row
+  // rather than leaving the header and the list disagreeing about the current session.
+  await expect(panelOf(page)).toBeVisible();
+  const kept = page.locator('[data-group="collapsed"] [role="tab"][data-session-id="a1"]');
+  await expect(kept).toBeVisible();
+  await expect(kept).toHaveAttribute('aria-selected', 'true');
+
+  // Another session still folds out of sight until the section is opened.
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '收起为后台').click();
+  await expect(page.locator('[data-collapsed="true"] [role="tab"][data-session-id="a2"]')).toHaveCount(0);
+  await page.getByRole('button', { name: /已收起/ }).click();
+  await expect(page.locator('[data-collapsed="true"] [role="tab"][data-session-id="a2"]')).toBeVisible();
+});
+
 test('a new conversation and a terminal in the same directory keep the row’s tool and place', async ({ page }) => {
   await twoConversations(page);
 

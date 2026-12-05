@@ -333,6 +333,78 @@ test('/ opens the declared commands with keyboard completion, plain / stays text
   await expect(panel.getByRole('list', { name: '附件' })).toHaveCount(0);
 });
 
+test('the command menu scrolls the wrapped selection into view when the arrow keys leave the visible list', async ({ page }) => {
+  await installAcpMock(page, { interaction: 'acp', files: ['README.md'], conversations: [snapshot({ id: 'a1' })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  await page.evaluate(() => (window as any).__acpEvent({ sessionId: 'a1', seq: 2, kind: 'commands', commands: [
+    { name: 'plan', description: 'Plan carefully before executing a task.', hint: null },
+    { name: 'plan', description: 'Plan carefully before executing a task.', hint: null },
+    { name: 'plan', description: '在 workflow 中依据 01 编写 02 技术方案', hint: null },
+    ...Array.from({ length: 21 }, (_, index) => ({ name: `cmd-${index}`, description: `说明 ${index}`, hint: null })),
+  ] }));
+  await input.pressSequentially('/');
+  const commands = panel.getByRole('listbox', { name: '命令', exact: true });
+  await expect(commands.getByRole('option')).toHaveCount(24);
+  // The list is taller than its box, so the first and the last option are not both visible.
+  expect(await commands.evaluate((list) => list.scrollHeight > list.clientHeight)).toBe(true);
+
+  /** Where the selected option sits against the list's own visible box. */
+  const selection = () => commands.evaluate((list) => {
+    const option = list.querySelector<HTMLElement>('[aria-selected="true"]')!;
+    const listBox = list.getBoundingClientRect();
+    const optionBox = option.getBoundingClientRect();
+    return {
+      index: Array.from(list.querySelectorAll('[role="option"]')).indexOf(option),
+      above: listBox.top - optionBox.top,
+      below: optionBox.bottom - listBox.bottom,
+    };
+  });
+
+  // Up from the first option wraps to the last one, which starts below the box.
+  await input.press('ArrowUp');
+  await expect(commands.getByRole('option').nth(23)).toHaveAttribute('aria-selected', 'true');
+  let at = await selection();
+  expect(at.index).toBe(23);
+  expect(at.above).toBeLessThanOrEqual(1);
+  expect(at.below).toBeLessThanOrEqual(1);
+
+  // Down from the last option wraps back to the first one, which starts above it.
+  await input.press('ArrowDown');
+  await expect(commands.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
+  at = await selection();
+  expect(at.index).toBe(0);
+  expect(at.above).toBeLessThanOrEqual(1);
+  expect(at.below).toBeLessThanOrEqual(1);
+
+  // A pointer resting over the list must not take the selection back when the
+  // keyboard scrolls the rows underneath it.
+  await commands.getByRole('option').first().hover();
+  await expect(commands.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
+  await input.press('ArrowUp');
+  await expect(commands.getByRole('option').nth(23)).toHaveAttribute('aria-selected', 'true');
+  at = await selection();
+  expect(at.index).toBe(23);
+  expect(at.above).toBeLessThanOrEqual(1);
+  expect(at.below).toBeLessThanOrEqual(1);
+
+  // A selection the pointer takes on a row that is only partly inside the box is
+  // revealed too, whichever way the selection moved.
+  await input.press('ArrowDown');
+  await expect(commands.getByRole('option').first()).toHaveAttribute('aria-selected', 'true');
+  await commands.evaluate((list) => { list.scrollTop = list.scrollHeight - list.clientHeight - 14; });
+  const lastBox = (await commands.getByRole('option').nth(23).boundingBox())!;
+  await page.mouse.move(lastBox.x + 40, lastBox.y + 5);
+  await expect(commands.getByRole('option').nth(23)).toHaveAttribute('aria-selected', 'true');
+  at = await selection();
+  expect(at.index).toBe(23);
+  expect(at.above).toBeLessThanOrEqual(1);
+  expect(at.below).toBeLessThanOrEqual(1);
+});
+
 test('images follow the agent: refused with a reason for a text-only agent, previewed, removable, sent and bounded otherwise', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', agent: textAgent })] });
   await openWorkbench(page);
@@ -1553,9 +1625,13 @@ test('ten queued and ten unsent prompts scroll inside their own areas at 720px; 
   const list = await bounded(panel.locator('[data-acp-queue]'));
   expect(list.scrolls).toBe(true);
   expect(list.height).toBeLessThanOrEqual(140);
+  // The edge that still has rows beyond it says so, and stops saying it once it is reached.
+  const queueList = panel.locator('[data-acp-queue] > ol');
+  await expect(queueList).toHaveAttribute('data-overflow', 'more');
   // The last entry is reachable by scrolling the queue itself.
   await queue.nth(9).scrollIntoViewIfNeeded();
   await expect(queue.nth(9)).toBeInViewport();
+  await expect(queueList).toHaveAttribute('data-overflow', 'start');
   expect((await log.boundingBox())!.height).toBeGreaterThanOrEqual(220);
 
   await hostState(page, { state: 'closed', lastTurnReason: 'disconnected', seq: 2 });
@@ -1667,6 +1743,28 @@ test('prompts still queued when the conversation ends stay readable and copyable
   await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe(`短的那条\n\n${long}`);
   // Nothing edits or sends them any more.
   await expect(unsent.getByRole('button', { name: /继续发送|立即发送|编辑/ })).toHaveCount(0);
+  expect((await testState(page)).prompts).toEqual([]);
+});
+
+test('a draft typed before the conversation ends stays on screen and copyable, and is never sent', async ({ page }) => {
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.assign(window, { __copied: copied });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { copied.push(value); } } });
+  });
+  const { panel, input } = await runningConversation(page);
+  await input.fill('还没发出去的那条');
+  await hostState(page, { state: 'closed', lastTurnReason: 'disconnected', seq: 2 });
+  await expect(panel.locator('[data-acp-ended]')).toBeVisible();
+  // The input goes with the session, but what it held does not: the bar says so, and the one
+  // action that needs no live session can still take it.
+  const draft = panel.locator('[data-acp-ended-draft]');
+  await expect(draft).toBeVisible();
+  await expect(draft).toContainText('还没发出去的那条');
+  await draft.getByRole('button', { name: '复制草稿', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe('还没发出去的那条');
+  // Nothing presses it any more: the ended panel owns the state and offers no primary action.
+  await expect(panel.locator('[data-acp-primary]')).toHaveCount(0);
   expect((await testState(page)).prompts).toEqual([]);
 });
 
@@ -1928,7 +2026,7 @@ test('six negotiated ACP options fold extras into More settings, label generic O
   const panel = panelOf(page);
   const more = panel.locator('[data-acp-settings-more]');
   await expect(more).toBeVisible();
-  await expect(more).toHaveText('更多配置');
+  await expect(more).toContainText('更多配置');
   await expect(more).toHaveAttribute('data-active-count', '2');
   // No unlabeled generic "Off" pill appears inline.
   const inlineLabels = await panel.locator('[data-acp-settings-inline] button').allInnerTexts();

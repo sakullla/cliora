@@ -89,9 +89,11 @@ details[open] > summary > .disclosure,
 .action[data-variant='quiet']:hover:not(:disabled) { border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); }
 .action[data-variant='danger'] { border-color: color-mix(in srgb, var(--term-danger) 42%, var(--term-frame)); background: color-mix(in srgb, var(--term-danger) 8%, transparent); color: var(--term-danger); }
 .action[data-variant='danger']:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-danger) 60%, var(--term-frame)); background: color-mix(in srgb, var(--term-danger) 16%, transparent); }
-/* A quiet key hint inside an approval button: it reads as a hint, never as a second label. */
+/* A quiet key hint inside an approval button: it reads as a hint, never as a second label.
+   It opts out of the app's filled keycap surface, which on a filled button reads as a count. */
 .actionKbd {
   flex: none; min-width: 1.5em; padding: 0 var(--space-1); border: 1px solid currentColor; border-radius: var(--radius-xs);
+  background: transparent; box-shadow: none; color: inherit;
   font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.35; text-align: center;
   opacity: .55;
 }
@@ -204,7 +206,8 @@ details[open] > summary > .disclosure,
 .planCurrentText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .planMeter {
   position: relative; flex: 0 1 88px; height: 4px; min-width: 40px; margin-left: auto; overflow: hidden;
-  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-line) 95%, transparent);
+  /* The track has to read as "of N" in both themes: --term-line is nearly invisible on the dark card. */
+  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-fg) 16%, transparent);
 }
 .planMeter > span { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); background: var(--acp-running); transition: width var(--medium) var(--ease); }
 .plan[data-finished] .planMeter > span { background: var(--acp-done); }
@@ -503,7 +506,7 @@ details[open] > summary > .disclosure,
   background: var(--term-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 16%, transparent);
 }
 .message[data-role='session'] .roleLabel { color: var(--term-accent-2); }
-.agentBody { min-width: 0; padding-left: 0; color: var(--term-fg); }
+.agentBody { position: relative; min-width: 0; padding-left: 0; color: var(--term-fg); }
 .messageTools {
   display: inline-flex; align-items: center; align-self: flex-end; gap: var(--space-0_5); flex: none;
   padding: var(--space-0_5); border: 1px solid transparent; border-radius: var(--radius-sm);
@@ -562,6 +565,19 @@ details[open] > summary > .disclosure,
 .cursor > span:nth-child(2) { animation-delay: .16s; }
 .cursor > span:nth-child(3) { animation-delay: .32s; }
 @keyframes acpWave { 0%, 80%, 100% { opacity: .28; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-1.5px); } }
+/* While a reply streams, the caret belongs at the end of the text it is writing: when the
+   rendered Markdown ends in a paragraph the dots follow it inline, and the standalone pill
+   (kept for the plain-text path, for a reply that ends in a block, and for assistive tech)
+   draws nothing. */
+.agentBody[data-typing]:has(> [data-tone='terminal'] > p:last-child) > .cursor {
+  position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; opacity: 0; pointer-events: none;
+}
+.agentBody[data-typing]:has(> [data-tone='terminal'] > p:last-child) > [data-tone='terminal'] > p:last-child::after {
+  content: ''; display: inline-block; width: 4.5px; height: 4.5px; margin-left: var(--space-1_5); border-radius: 50%;
+  background: var(--term-accent); box-shadow: 7px 0 0 var(--term-accent), 14px 0 0 var(--term-accent);
+  vertical-align: middle; animation: acpCaret 1.2s ease-in-out infinite;
+}
+@keyframes acpCaret { 0%, 80%, 100% { opacity: .3; } 40% { opacity: 1; } }
 .attachments { display: flex; flex-wrap: wrap; gap: var(--space-1_5); margin: 0; padding: 0; list-style: none; }
 .attachment {
   display: inline-flex; align-items: center; gap: var(--space-1_25); max-width: 100%; min-width: 0;
@@ -986,6 +1002,8 @@ details[open] > summary > .disclosure,
 }
 /* Structured vertical execution rail below the summary toggle; the clickable CollapseRail draws the left border. */
 .processBody {
+  /* Where a step's title starts: the toggle's padding, the chevron, the kind glyph and the two gaps. */
+  --step-title-inset: calc(var(--space-1) + 11px + var(--space-1_5) + 18px + var(--space-1_5));
   position: relative; display: flex; flex-direction: column; gap: var(--space-0_5); min-width: 0;
   margin: var(--space-0_5) 0 0 var(--space-1_5);
   padding: var(--space-0_5) 0 var(--space-0_5) var(--space-4);
@@ -1149,8 +1167,8 @@ details[open] > summary > .disclosure,
   transition: color var(--fast) var(--ease);
 }
 .stepToggle:hover:not(:disabled) { color: var(--term-fg); background: none; }
-.stepChevron { opacity: .38; transition: transform var(--fast) var(--ease), opacity var(--fast) var(--ease), color var(--fast) var(--ease); }
-.step:hover .stepChevron, .step:focus-within .stepChevron, .step[data-open] .stepChevron { opacity: .9; }
+.stepChevron { opacity: .55; transition: transform var(--fast) var(--ease), opacity var(--fast) var(--ease), color var(--fast) var(--ease); }
+.step:hover .stepChevron, .step:focus-within .stepChevron, .step[data-open] .stepChevron { opacity: .95; }
 @media (hover: none) { .stepChevron { opacity: .65; } }
 .stepIcon {
   display: inline-grid; flex: none; place-items: center; width: 18px; height: 18px;
@@ -1198,6 +1216,9 @@ details[open] > summary > .disclosure,
 .step:hover .stepThoughtCopy, .step:focus-within .stepThoughtCopy, .stepThoughtCopy[data-copy-result] { opacity: 1; }
 /* Interim text lines up with the step titles, past the chevron and glyph columns. */
 .stepNoteRow { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; padding: var(--space-1) var(--space-2) var(--space-1) calc(var(--space-5) + var(--space-1)); border-radius: var(--radius-sm); }
+/* Inside a work process the inset is the real title column; the rule above stays as the
+   fallback for a step list that is not one. */
+.stepNoteRow { padding: var(--space-1) var(--space-2) var(--space-1) var(--step-title-inset); }
 .stepNote { margin: 0; color: var(--term-text-2); font-size: var(--fs-caption); line-height: var(--acp-line-height, 1.55); white-space: pre-wrap; overflow-wrap: anywhere; }
 .stepNote[data-folded] { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; }
 .processBody > .notice { padding-left: var(--space-1); }
@@ -2062,6 +2083,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 @media (prefers-reduced-motion: reduce) {
   .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .processPulse, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner > svg, [data-located], .runStatusPulse, .subagentPulse { animation: none; }
   .cursor > span { opacity: .65; }
+  .agentBody[data-typing] > [data-tone='terminal'] > p:last-child::after { animation: none; opacity: .65; }
   .emptyAction:hover:not(:disabled) { transform: none; }
   .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction { transition: none; }
 }

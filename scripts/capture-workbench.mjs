@@ -1850,6 +1850,20 @@ for (const width of widths) {
       actions: await actionableButtons(acpPanel(page).locator('[data-acp-unsent], [data-acp-ended]'), 'A conversation that ended with prompts queued'),
     };
   }, false, null, null, null, false, null, 'queue');
+  // A draft typed before the conversation ended is not lost with the input card: the ended
+  // bar says what it still holds, and the one action that needs no live session can copy it.
+  await shot('workbench-acp-ended-draft-' + theme + '-' + width, theme, width, async (page) => {
+    await acpPanel(page).locator('[data-acp-composer]').waitFor();
+    await acpInput(page).fill(copy('还没发出去：把 720px 下的输入卡也截一张。', 'Not sent yet: also capture the input card at 720px.'));
+    await page.evaluate(() => window.__acpPush({ state: 'closed', endReason: 'exited' }));
+    const draft = acpPanel(page).locator('[data-acp-ended-draft]');
+    await draft.waitFor();
+    return {
+      state: 'ended-draft',
+      draft: (await draft.textContent()).replace(/\s+/g, ' ').trim().slice(0, 80),
+      actions: await actionableButtons(acpPanel(page).locator('[data-acp-ended]'), 'A conversation that ended with a draft'),
+    };
+  }, false, null, null, null, false, null, 'composer');
   // Pictures in the person's messages (R12): a sent pasted PNG and a dropped photo.jpg
   // as thumbnails; the earlier, replayed message has no picture data and shows a named
   // placeholder instead of the media type.

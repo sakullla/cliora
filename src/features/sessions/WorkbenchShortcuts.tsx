@@ -48,7 +48,9 @@ export function WorkbenchShortcuts({ open, onToggle, onClose }: { open: boolean;
     ] },
     // An ACP conversation's input card & navigation: every key the conversation answers to.
     { title: t('sessions.kbGroupConversation'), items: [
-      { keys: [[modLabel, 'Shift', 'M']], label: t('sessions.composerShort') },
+      // The same key opens the terminal's quick input; here it only hands the keyboard to the
+      // input card, so it says that instead of repeating the terminal's wording.
+      { keys: [[modLabel, 'Shift', 'M']], label: t('sessions.kbAcpFocus') },
       { keys: [['Enter']], label: t('sessions.kbAcpSend') },
       { keys: [['Shift', 'Enter']], label: t('sessions.kbNewline') },
       { keys: [[modLabel, 'Enter']], label: t('sessions.kbAcpSendNow') },

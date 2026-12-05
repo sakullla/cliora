@@ -110,6 +110,25 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClear
   const listRef = useRef<HTMLOListElement | null>(null);
   // The editor closed: the keyboard goes back to that row's edit button.
   const refocus = useRef<string | null>(null);
+  // Which edge of a bounded list still has rows beyond it, so the edge that can be reached
+  // says so instead of cutting a row in half with nothing to explain it.
+  const [overflow, setOverflow] = useState<'none' | 'more' | 'start' | 'both'>('none');
+  useEffect(() => {
+    const node = listRef.current;
+    if (!node) return undefined;
+    const measure = () => {
+      const more = node.scrollHeight - node.clientHeight > 1;
+      if (!more) { setOverflow('none'); return; }
+      const atEnd = node.scrollTop + node.clientHeight >= node.scrollHeight - 1;
+      const atStart = node.scrollTop <= 1;
+      setOverflow(atEnd ? 'start' : atStart ? 'more' : 'both');
+    };
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(node);
+    node.addEventListener('scroll', measure, { passive: true });
+    return () => { observer?.disconnect(); node.removeEventListener('scroll', measure); };
+  }, [queue.items.length]);
   useEffect(() => {
     const id = refocus.current;
     if (!id || queue.items.some((item) => item.editing)) return;
@@ -146,7 +165,7 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClear
         {t('sessions.acpQueueClearAll')}
       </button>}
     </div>
-    <ol ref={listRef} className={styles.queueList}>
+    <ol ref={listRef} className={styles.queueList} data-overflow={overflow}>
       {queue.items.map((entry, index) => {
         const preview = queuePreview(entry.text) || t('sessions.acpQueueNoText');
         const first = index === 0;

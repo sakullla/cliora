@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { displayPath } from '../../../lib/paths';
 import { createPortal } from 'react-dom';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
@@ -69,6 +69,8 @@ export type AcpComposerHandle = {
   triggerPrefix: (prefix: '/' | '@') => void;
   /** Open the compact prompt library picker dialog. */
   openPromptPicker: () => void;
+  /** What the input still holds, for a surface that has to show it while the input is hidden. */
+  draftText: () => string;
   focus: () => void;
 };
 
@@ -204,6 +206,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const menuListRef = useRef<HTMLDivElement | null>(null);
+  /** Where the pointer stood when a hover last took the selection. */
+  const hoverPointRef = useRef<{ x: number; y: number } | null>(null);
   const promptPickerRef = useRef<PromptPickerHandle | null>(null);
   const composingRef = useRef(false);
   const [draft, setDraft] = useState('');
@@ -404,12 +408,27 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The draft's `@` references, shown as removable chips under the input. */
   const references = useMemo(() => draftReferences(draft), [draft]);
 
-  // Reveal the active option when the list opens or its results change.
-  useEffect(() => {
+  // Reveal the active option when the list opens, its results change or the
+  // selection moves — a wrap from one end to the other lands outside the visible
+  // box. The committed selection is the authority: it is read after the render
+  // that moved it, never by position in the DOM.
+  useLayoutEffect(() => {
     if (!menuOpen || !menuItems) return;
     const option = menuListRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
     option?.scrollIntoView({ block: 'nearest' });
-  }, [menuOpen, menuItems, slashKey, mentionKey, fileState.query]);
+  }, [menuOpen, menuItems, activeIndex, slashKey, mentionKey, fileState.query]);
+
+  /** Take the selection with the pointer, but only when the pointer really moved.
+   *  A browser re-dispatches a mouse move after the list scrolls under a resting
+   *  pointer; that one repeats the last coordinates, and taking the selection
+   *  from it would pull the keyboard back to whichever row the scroll left under
+   *  the pointer. */
+  function hoverSelect(index: number, event: ReactMouseEvent<HTMLElement>) {
+    const last = hoverPointRef.current;
+    if (last && last.x === event.clientX && last.y === event.clientY) return;
+    hoverPointRef.current = { x: event.clientX, y: event.clientY };
+    setMenuIndex(index);
+  }
 
   // Look up files for the `@` being typed; a stale answer never replaces a newer one.
   const mentionText = mentionOpen ? mention!.query : null;
@@ -1089,6 +1108,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     quoteIntoDraft,
     triggerPrefix,
     openPromptPicker: () => { promptPickerRef.current?.open(); },
+    draftText: () => draftRef.current,
     focus: () => inputRef.current?.focus(),
   }));
 
@@ -1132,7 +1152,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         const step = event.key === 'ArrowDown' ? 1 : -1;
         const next = (activeIndex + step + menuItems) % menuItems;
         setMenuIndex(next);
-        menuListRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[next]?.scrollIntoView({ block: 'nearest' });
         return;
       }
       if ((event.key === 'Enter' && !event.shiftKey) || event.key === 'Tab') {
@@ -1222,6 +1241,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const showKeyHint = !compact && live && hasDraft
     && availableForSettings != null
     && (availableForSettings - settingsReserve) >= 210;
+  // The longer hint also names the key that interrupts the running turn, so it needs more room.
+  const showStopKeyHint = availableForSettings != null && (availableForSettings - settingsReserve) >= 300;
   const activeId = menuItems ? `${listId}-option-${activeIndex}` : undefined;
   // References the draft holds that are not already a tray attachment: they read as
   // removable chips under the input, and removing one deletes its text. While the `@`
@@ -1240,8 +1261,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <span className={styles.menuKeys} aria-hidden="true">{t('sessions.acpMenuKeys')}</span>
       </p>
       {slashOpen ? <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpCommandsLabel')} className={styles.menuList}>
-        {slashMatches.map((command, index) => <div key={command.name} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
-          onMouseDown={(event) => event.preventDefault()} onMouseMove={() => setMenuIndex(index)} onClick={() => choose(index)}>
+        {slashMatches.map((command, index) => <div key={`${command.name}:${index}`} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
+          onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
           <span className={styles.menuLabel}>/{highlightRuns(command.name, slash ?? '').map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
           {command.description && <span className={styles.menuDetail} title={command.description}>{command.description}</span>}
           {command.hint && <span className={styles.menuHint}>{command.hint}</span>}
@@ -1250,7 +1271,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpFilesLabel')} aria-busy={fileState.loading || undefined} className={styles.menuList}>
         {mentionReady && mentionRows.map((option, index) => <div key={`${option.kind}:${option.path}`} id={`${listId}-option-${index}`} role="option"
           aria-selected={index === activeIndex} className={styles.menuOption} data-mention-kind={option.kind} title={option.path}
-          onMouseDown={(event) => event.preventDefault()} onMouseMove={() => setMenuIndex(index)} onClick={() => choose(index)}>
+          onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
           <Icon name={option.kind === 'directory' ? 'folder' : 'file'} size={12} className={styles.menuGlyph} />
           <span className={`${styles.menuLabel} ${styles.menuPath}`}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
           {option.recent && <span className={styles.menuHint}>{t('sessions.acpFilesRecent')}</span>}
@@ -1576,12 +1597,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             </span>}
             {showKeyHint && canSend && phase.action === 'stop' && <span className={styles.keyHint} data-acp-key-hint="queue" aria-hidden="true">
               <kbd>Enter</kbd> {t('sessions.acpKeyQueue')} · <kbd>{modLabel}</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeySendNow')}
+              {showStopKeyHint && <> · <kbd>Esc</kbd> {t('sessions.acpKeyStop')}</>}
             </span>}
             {/* The main control reads the one phase every surface words the same way (R21):
                 Send when the session takes a prompt, Stop (or Queue, with Stop beside it)
                 while it runs. Stop and Send are the same size and the same target, so
-                neither has to be recognized by a small icon (R20). */}
-            <span ref={primaryRef} className={styles.primary} data-acp-primary="" data-phase={phase.phase}>
+                neither has to be recognized by a small icon (R20). An ended conversation
+                keeps this card only to hold what was typed: it offers nothing to press. */}
+            {live && <span ref={primaryRef} className={styles.primary} data-acp-primary="" data-phase={phase.phase}>
               {phase.action === 'stop'
                 ? hasDraft && canSend
                   ? <>
@@ -1591,7 +1614,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                     </>
                   : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
                 : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} title={sendHint} onClick={() => submit()}><Icon name="arrowUp" size={13} />{sending ? t('sessions.acpSending') : t('sessions.acpSend')}</button>}
-            </span>
+            </span>}
           </div>
         </div>
         {settingError && <p className={styles.settingsError} role="alert" data-acp-setting-error="">{settingError}</p>}

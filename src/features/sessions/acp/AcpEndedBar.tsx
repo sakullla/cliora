@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpSessionSnapshot } from '../../../types/acp';
+import { AcpCopyButton } from './AcpCopyButton';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
 
@@ -31,6 +32,7 @@ export function AcpEndedBar({
   snapshot,
   busy = false,
   reattaching = false,
+  draft = '',
   onResume,
   onNewConversation,
   onOpenTerminal,
@@ -38,6 +40,8 @@ export function AcpEndedBar({
   snapshot: AcpSessionSnapshot;
   busy?: boolean;
   reattaching?: boolean;
+  /** What the hidden input still holds: an unsent draft is shown, never dropped silently. */
+  draft?: string;
   onResume?: () => Promise<void>;
   onNewConversation?: () => Promise<void>;
   onOpenTerminal?: () => Promise<void>;
@@ -119,5 +123,10 @@ export function AcpEndedBar({
       </div>
     </div>
     {error && <p className={styles.error} role="alert">{visibleControls(error)}</p>}
+    {draft.trim() && <div className={styles.endedDraft} data-acp-ended-draft="">
+      <span className={styles.endedDraftLabel}>{t('sessions.acpEndedDraftLabel')}</span>
+      <p className={styles.endedDraftText}>{draft}</p>
+      <AcpCopyButton className={styles.endedDraftCopy} text={draft} label={t('sessions.acpEndedDraftCopy')} />
+    </div>}
   </section>;
 }

@@ -505,7 +505,7 @@ export const AcpMessage = memo(function AcpMessage({
       <span className={styles.roleLabel} data-acp-agent-head={role === 'agent' ? '' : undefined}>{role === 'agent' && <AcpAgentMark />}{roleLabel}</span>
       {replyTools && <span className={styles.messageHeadTools}>{replyTools}</span>}
     </div>}
-    <div className={styles.agentBody}>
+    <div className={styles.agentBody} data-typing={(!!cursor && renderMarkdown && !!markdownText) || undefined}>
       {renderMarkdown && markdownText ? <Suspense fallback={plain}><MarkdownView text={markdownText} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
       {truncated}
       {cursor}

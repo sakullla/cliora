@@ -2398,6 +2398,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!session.running && remoteSessionMayExist(session)) return 'ended';
     if (!session.running) return session.exitCode != null && session.exitCode !== 0 ? 'error' : 'ended';
     if (attentionIds.has(session.id)) return 'bell';
+    // The adapter's own screen evidence asks for a person exactly when the task label says so;
+    // the tone has to read the same fact, or "等待批准" would be painted as live work.
+    if (semanticsById.get(session.id)?.attention) return 'bell';
     const program = commandById.get(session.id)?.program;
     if (program?.state === 'blocked') return program.kind === 'auth' ? 'warning' : 'bell';
     if (program?.state === 'error') return 'error';

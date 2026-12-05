@@ -59,7 +59,10 @@ export function WorkbenchComposer({ toolId, toolName, place, draft, active, prom
           event.preventDefault();
           onFilesPaste(files);
         }} onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+          // While an input method composes, Enter and Escape belong to the candidate window:
+          // Escape closes that window, never the quick input itself.
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (event.key === 'Enter' && !event.shiftKey) {
             event.preventDefault();
             onSubmit();
           } else if (event.key === 'Escape') {

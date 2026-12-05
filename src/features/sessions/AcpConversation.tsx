@@ -717,6 +717,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     quoteIntoDraft: (text) => composerRef.current?.quoteIntoDraft(text),
     triggerPrefix: (prefix) => composerRef.current?.triggerPrefix(prefix),
     openPromptPicker: () => composerRef.current?.openPromptPicker(),
+    draftText: () => composerRef.current?.draftText() ?? '',
     focus: () => {
       const current = snapshotRef.current;
       const isLive = acpIsLive(current);
@@ -967,52 +968,52 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           <AcpPendingBar count={waitingApprovals.length} offscreen={offscreenApprovals.length} onLocate={locatePending} />
         </div>
         {error && <p className={styles.acpError} role="alert">{error}</p>}
-        {live ? <>
-          {login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
-            onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
-          {!login && <AcpAskUserDock
-            snapshot={snapshot}
-            toolName={toolName}
-            busyKey={pending}
-            onAnswerPermission={answerDockedPermission}
-            onRespondElicitation={onRespondElicitation}
-            onRespondUrlElicitation={onRespondUrlElicitation}
-            onOpenUrlElicitation={onOpenUrlElicitation}
-            onLocateContext={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
-          />}
-          {/* Hidden rather than removed during a login, so the draft (and a prompt a
-              failed turn gave back) is still there afterwards. */}
-          <AcpComposer
-            ref={composerRef}
-            hidden={login}
-            active={active}
-            snapshot={snapshot}
-            toolName={toolName}
-            live={live}
-            turnBusy={turnBusy}
-            busy={!!pending}
-            canSend={canSend}
-            promptContext={promptContext}
-            workspaces={workspaces}
-            dragActive={showDropOverlay}
-            onSend={async (text, attachments) => {
-              timelineRef.current?.jumpToLatest();
-              await onSend(text, attachments);
-            }}
-            onStop={() => void run('stop', onStop)}
-            onListFiles={onListFiles}
-            onReadImage={onReadImage}
-            onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
-            onSetMode={onSetMode}
-            onSetConfig={onSetConfig}
-            onRevokeGrants={onRevokeGrants}
-          />
-        </> : <>
+        {live && login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
+          onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
+        {live && !login && <AcpAskUserDock
+          snapshot={snapshot}
+          toolName={toolName}
+          busyKey={pending}
+          onAnswerPermission={answerDockedPermission}
+          onRespondElicitation={onRespondElicitation}
+          onRespondUrlElicitation={onRespondUrlElicitation}
+          onOpenUrlElicitation={onOpenUrlElicitation}
+          onLocateContext={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
+        />}
+        {/* Hidden rather than removed while a login stands in for it or the conversation has
+            ended, so the draft (and a prompt a failed turn gave back) is still there afterwards. */}
+        <AcpComposer
+          ref={composerRef}
+          hidden={login || !live}
+          active={active}
+          snapshot={snapshot}
+          toolName={toolName}
+          live={live}
+          turnBusy={turnBusy}
+          busy={!!pending}
+          canSend={canSend}
+          promptContext={promptContext}
+          workspaces={workspaces}
+          dragActive={showDropOverlay}
+          onSend={async (text, attachments) => {
+            timelineRef.current?.jumpToLatest();
+            await onSend(text, attachments);
+          }}
+          onStop={() => void run('stop', onStop)}
+          onListFiles={onListFiles}
+          onReadImage={onReadImage}
+          onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
+          onSetMode={onSetMode}
+          onSetConfig={onSetConfig}
+          onRevokeGrants={onRevokeGrants}
+        />
+        {!live && <>
           <AcpUnsentQueue queue={queueOf(snapshot)} />
           <AcpEndedBar
             snapshot={snapshot}
             reattaching={reattaching}
             busy={!!pending}
+            draft={composerRef.current?.draftText() ?? ''}
             onResume={snapshot.hasSshOwner && snapshot.nativeSessionId
               ? onReattachRemote
               : resumableId ? () => onResumeNative(resumableId) : undefined}

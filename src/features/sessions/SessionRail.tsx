@@ -199,6 +199,10 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
     { key: 'working', label: t('sessions.running'), items: runningSessions, count: runningSessions.length },
     { key: 'ended', label: t('sessions.ended'), items: endedVisible, count: endedSessions.length },
   ].filter((group) => group.count > 0);
+  // A folded collapsed section still shows the session on screen, exactly as the ended group
+  // does: the pane in front of the reader always has its row, and a row never jumps between
+  // groups because the arrow keys passed over it.
+  const collapsedVisible = collapsedOpen ? collapsedSessions : collapsedSessions.filter((item) => item.session.id === selectedId);
 
   function cancelDrag() {
     const current = press.current;
@@ -256,6 +260,11 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
   }
 
   const hasMixedKinds = sessions.some((item) => item.kind === 'acp') && sessions.some((item) => item.kind === 'terminal');
+  // One tab stop for the whole list: the arrow keys move between rows (see onListKeyDown), so
+  // Tab leaves the rail instead of walking through every session. The row that holds the stop
+  // is the selected one when it is on screen, otherwise the first row that is.
+  const renderedIds = [...groups.flatMap((group) => group.items.map((item) => item.session.id)), ...collapsedVisible.map((item) => item.session.id)];
+  const tabbableId = selectedId != null && renderedIds.includes(selectedId) ? selectedId : renderedIds[0] ?? null;
 
   const renderSession = (item: RailSession, group: string) => {
     const { session } = item;
@@ -280,7 +289,7 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
     return <div key={session.id} className={styles.row} data-running={session.running || undefined} data-pending={pending || undefined} data-attention={item.attention || undefined} data-task={item.task} data-bucket={item.bucket} data-collapsed={item.collapsed || undefined} data-marked={item.marked || undefined} data-selected={selected || undefined} data-on-screen={item.pane != null || undefined}
       data-drag-group={group} data-drag-id={session.id} data-dragging={dragging || undefined} data-drop={dropMark}
       style={dragging ? { transform: `translateY(${drag.offset}px)` } : undefined}>
-      <button type="button" role="tab" data-session-id={session.id} className={styles.session} aria-selected={selected} aria-haspopup="menu" title={tooltip}
+      <button type="button" role="tab" tabIndex={session.id === tabbableId ? 0 : -1} data-session-id={session.id} className={styles.session} aria-selected={selected} aria-haspopup="menu" title={tooltip}
         onPointerDown={(event) => onPressStart(event, session.id, group)}
         onPointerMove={onPressMove}
         onPointerUp={onPressEnd}
@@ -380,7 +389,7 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
         <div className={styles.groupLabel} role="presentation">
           <button type="button" className={styles.groupToggle} aria-expanded={collapsedOpen} title={collapsedOpen ? t('sessions.collapsedCollapse') : t('sessions.collapsedExpand')} onClick={onToggleCollapsedOpen}><Icon name="chevronDown" size={12} /><span>{t('sessions.collapsedGroup')}</span><em>{collapsedCount}</em></button>
         </div>
-        {collapsedOpen && collapsedSessions.map((item) => renderSession(item, 'collapsed'))}
+        {collapsedVisible.map((item) => renderSession(item, 'collapsed'))}
       </div>}
       {total > 0 && sessions.length === 0 && <div className={styles.railNoMatch}><Icon name="search" size={20} /><p>{t('sessions.noFilterMatch')}</p><button type="button" className={styles.railNoMatchClear} onClick={() => onSearch('')}>{t('sessions.clearFilter')}</button></div>}
     </div>
