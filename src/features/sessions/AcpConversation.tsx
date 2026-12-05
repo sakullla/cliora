@@ -351,7 +351,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     query: string;
     caseSensitive: boolean;
     active: AcpFindMatch | null;
-  }>({ query: '', caseSensitive: false, active: null });
+    revision: number;
+  }>({ query: '', caseSensitive: false, active: null, revision: 0 });
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const openExternal = useCallback(async (url: string) => {
@@ -552,18 +553,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       if (!match) {
         setSearchState((current) => (current.query === '' && current.active === null
           ? current
-          : { query: '', caseSensitive: false, active: null }));
+          : { query: '', caseSensitive: false, active: null, revision: current.revision }));
         return;
       }
-      setSearchState((current) => {
-        if (current.active
-          && current.active.itemId === match.itemId
-          && current.active.occurrence === match.occurrence
-          && current.active.groupId === match.groupId) {
-          return current;
-        }
-        return { ...current, active: match };
-      });
+      setSearchState((current) => ({ ...current, active: match, revision: current.revision + 1 }));
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
   }), [onSend, setInspectorPreference]);
@@ -759,6 +752,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           activeFindItemId={searchState.active?.itemId ?? null}
           activeFindGroupId={searchState.active?.groupId ?? null}
           activeFindOccurrence={searchState.active?.occurrence ?? 0}
+          findRevealRevision={searchState.revision}
         />}
         {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
           {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
