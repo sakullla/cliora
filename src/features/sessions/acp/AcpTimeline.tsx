@@ -55,6 +55,10 @@ const FULL_RENDER_NONE = Number.MAX_SAFE_INTEGER;
 const OVERSCAN = 6;
 /** How many frames a locate or find waits for its target to be rendered. */
 const REVEAL_FRAMES = 90;
+/** Numbers each mounted timeline. A message remembers the reveal it applied for the
+ *  session, and a timeline mounted again restarts its counters: the scope keeps a new
+ *  reveal from matching one an earlier mount applied. */
+let revealScopes = 0;
 /** How many frames a jump to the latest output may keep re-reading the bottom. */
 const PIN_FRAMES = 120;
 /** How long a wheel, touch or key scroll upward counts as the reader leaving the bottom. */
@@ -347,6 +351,8 @@ type SegmentRowProps = {
   locatedId: string | null;
   locateNonce: number;
   findRevealRevision: number;
+  /** This timeline mount, so the reveal identity is unique within the session. */
+  revealScope: number;
   /** Find or locate targets something folded inside this segment. */
   forced: boolean;
   searchQuery: string;
@@ -390,6 +396,7 @@ const SegmentRow = memo(function SegmentRow({
   locatedId,
   locateNonce,
   findRevealRevision,
+  revealScope,
   forced,
   searchQuery,
   searchCase,
@@ -415,7 +422,7 @@ const SegmentRow = memo(function SegmentRow({
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
           forceOpen={isFindActive || isLocated}
-          forceOpenRevision={`find:${findRevealRevision}:locate:${isLocated ? locateNonce : 0}`}
+          forceOpenRevision={`${revealScope}:find:${findRevealRevision}:locate:${isLocated ? locateNonce : 0}`}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={isFindActive}
@@ -927,6 +934,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const [locatedId, setLocatedId] = useState<string | null>(null);
   const [locatedGroupId, setLocatedGroupId] = useState<string | null>(null);
   const [locateNonce, setLocateNonce] = useState(0);
+  const [revealScope] = useState(() => ++revealScopes);
   /** Fallback local diff drawer when parent does not provide `onOpenDiff`. */
   const [fallbackDiff, setFallbackDiff] = useState<{ files: readonly ChangedFileEntry[]; activePath: string } | null>(null);
   /** The row holding keyboard focus stays rendered while the reader scrolls away. */
@@ -1948,6 +1956,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
               locatedId={contains(key, locatedId) ? locatedId : null}
               locateNonce={contains(key, locatedId) ? locateNonce : 0}
               findRevealRevision={contains(key, activeFindItemId) ? findRevealRevision : 0}
+              revealScope={revealScope}
               forced={forced}
               searchQuery={searchQuery}
               searchCase={searchCase}

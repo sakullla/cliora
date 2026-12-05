@@ -215,6 +215,49 @@ test('streaming with find open keeps a folded match folded and the reader at the
   }).toBe(true);
 });
 
+test('a folded find match stays folded when virtualization unmounts and remounts its row', async ({ page }) => {
+  const longText = [
+    ...Array.from({ length: 14 }, (_, index) => `第 ${index + 1} 行：很长的需求说明。`),
+    '虚拟化查找尾行锚点',
+  ].join('\n');
+  // More than 80 segments (FULL_RENDER_MAX_SEGMENTS) turns on virtualization.
+  await installAcpMock(page, { interaction: 'acp', conversations: [
+    snapshot({ id: 'a1', state: 'ready', timeline: [
+      userMessage('u-long', longText),
+      ...Array.from({ length: 120 }, (_, index) => agentMessage(`r${index}`, `第 ${index} 段较长的回复，用来撑满对话区域。`.repeat(3))),
+    ] as any }),
+  ] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const message = panel.locator('[data-item-id="u-long"]');
+  const toggle = message.locator('[data-acp-user-expand]');
+  await expect(panel.locator('[data-item-id="r119"]')).toBeVisible();
+
+  await page.keyboard.press('Control+Shift+F');
+  const search = page.getByRole('search').getByRole('searchbox');
+  await search.fill('虚拟化查找尾行锚点');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  // Focus leaves the toggle, so nothing keeps the row mounted once it scrolls away.
+  await search.focus();
+
+  await log.evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
+  await expect(message).toHaveCount(0);
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(message.locator('[data-acp-user-text]')).toHaveAttribute('data-collapsed', '');
+  await expect(page.getByRole('search')).toBeVisible();
+
+  // A deliberate step still reveals it again, mounted or not.
+  await log.evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
+  await expect(message).toHaveCount(0);
+  await search.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+});
+
 test('a long user message folds only when it runs past the folded height', async ({ page }) => {
   // Both pass the character threshold; only the one that really runs past 9em folds.
   const narrow = 'ill lil '.repeat(82).trim();

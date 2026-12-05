@@ -169,7 +169,7 @@ export const AcpMessage = memo(function AcpMessage({
   onOpenPath,
   onOpenExternal,
   forceOpen = false,
-  forceOpenRevision = 'initial',
+  forceOpenRevision,
   searchQuery = '',
   searchCase = false,
   findActive = false,
@@ -193,6 +193,7 @@ export const AcpMessage = memo(function AcpMessage({
   onOpenExternal?: (url: string) => Promise<void>;
   /** Automatically opens folded thought or structured cards when targeted by find or locate. */
   forceOpen?: boolean;
+  /** Identifies one deliberate reveal; it is applied once per session, not once per mount. */
   forceOpenRevision?: string;
   searchQuery?: string;
   searchCase?: boolean;
@@ -237,11 +238,19 @@ export const AcpMessage = memo(function AcpMessage({
     observer.observe(node);
     return () => observer.disconnect();
   }, [userFoldCandidate, message.text]);
-  // Starts unforced, so a message that mounts already targeted opens too.
-  const forceRevision = forceOpen ? forceOpenRevision : '';
-  const [prevForceRevision, setPrevForceRevision] = useState('');
-  if (forceRevision !== prevForceRevision) {
-    setPrevForceRevision(forceRevision);
+  // A message opens once per reveal. With a revision (find/locate in the timeline), the
+  // reveal already applied is remembered for the session, so a row that virtualization
+  // unmounts and mounts again keeps what the reader folded since; only a new reveal
+  // (a new revision) opens it again. Without one, the forced state is tracked per mount
+  // and starts unforced, so a message that mounts already targeted opens too.
+  const revisioned = forceOpenRevision !== undefined;
+  const forceRevision = forceOpen ? (forceOpenRevision ?? 'forced') : '';
+  const [rememberedForce, setRememberedForce] = useViewMemory(`force:${message.id}`, '');
+  const [mountedForce, setMountedForce] = useState('');
+  const appliedForce = revisioned ? rememberedForce : mountedForce;
+  if (forceRevision !== appliedForce) {
+    if (revisioned) setRememberedForce(forceRevision);
+    else setMountedForce(forceRevision);
     if (forceRevision) {
       setThoughtOpen(true);
       setStructuredOpen(true);
