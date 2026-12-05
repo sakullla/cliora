@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  ACP_PRESETS_STORAGE_KEY,
+  defaultAdvancedState,
+  localStorageAcpPresetStore,
+  mcpDefinitionHasCredentials,
+  mcpDefinitionToServerDraft,
+  normalizeDirectories,
+  normalizeDirectoryKey,
+  presetsStateEqual,
+  presetToAdvancedState,
+  sanitizeMcpServerForPreset,
+  serverDraftToSpec,
+  serverSpecToDraft,
+  stateToPresetDraft,
+  summarizeAdvancedConfig,
+  uniqueDirectoryPush,
+  validateServerDraft,
+} from '../../src/features/sessions/acpPresetModel.ts';
+
+test('directory normalization deduplicates slashes and Windows drive case', () => {
+  assert.equal(normalizeDirectoryKey('  /work/docs/// '), '/work/docs');
+  assert.equal(normalizeDirectoryKey('C:\\Work\\Docs\\'), 'c:/work/docs');
+  assert.deepEqual(
+    normalizeDirectories(['/work/docs', '/work/docs/', '  ', '/work/api']),
+    ['/work/docs', '/work/api'],
+  );
+  assert.deepEqual(
+    uniqueDirectoryPush(['C:\\Repo\\A'], 'c:/repo/a/'),
+    ['C:\\Repo\\A'],
+  );
+  assert.deepEqual(
+    uniqueDirectoryPush(['/work/a'], '  /work/b  '),
+    ['/work/a', '/work/b'],
+  );
+});
+
+test('MCP sanitization strips runtime credentials and preserves non-secret config', () => {
+  const sanitizedStdio = sanitizeMcpServerForPreset({
+    name: ' docs ',
+    transport: 'stdio',
+    command: ' mcp-docs ',
+    args: [' --root ', '', '/work'],
+    environment: { API_TOKEN: 'secret-value' },
+  });
+  assert.deepEqual(sanitizedStdio, {
+    name: 'docs',
+    transport: 'stdio',
+    command: 'mcp-docs',
+    args: ['--root', '/work'],
+  });
+  assert.equal('environment' in sanitizedStdio, false);
+
+  const sanitizedHttp = sanitizeMcpServerForPreset({
+    name: 'gateway',
+    transport: 'http',
+    url: ' https://mcp.example.com ',
+    headers: { Authorization: 'Bearer secret' },
+  });
+  assert.deepEqual(sanitizedHttp, {
+    name: 'gateway',
+    transport: 'http',
+    url: 'https://mcp.example.com',
+  });
+  assert.equal('headers' in sanitizedHttp, false);
+
+  assert.equal(sanitizeMcpServerForPreset({ name: '  ', transport: 'stdio', command: 'x' }), null);
+});
+
+test('managed MCP library conversion omits env and headers and reports credential boundary', () => {
+  const def = {
+    name: 'github',
+    transport: 'stdio',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-github'],
+    url: '',
+    env: { GITHUB_PERSONAL_ACCESS_TOKEN: 'ghp_xxx' },
+    headers: {},
+  };
+  assert.equal(mcpDefinitionHasCredentials(def), true);
+  assert.equal(mcpDefinitionHasCredentials({ env: {}, headers: {} }), false);
+
+  const draft = mcpDefinitionToServerDraft(def);
+  assert.deepEqual(draft, {
+    name: 'github',
+    transport: 'stdio',
+    command: 'npx',
+    args: '-y @modelcontextprotocol/server-github',
+    url: '',
+  });
+
+  const roundtrip = serverDraftToSpec(draft);
+  assert.deepEqual(roundtrip, {
+    name: 'github',
+    transport: 'stdio',
+    command: 'npx',
+    args: ['-y', '@modelcontextprotocol/server-github'],
+  });
+  assert.deepEqual(serverSpecToDraft(roundtrip), draft);
+});
+
+test('preset roundtrip and dirty comparison normalize whitespace and empty entries', () => {
+  const state = {
+    protocol: 'auto',
+    additionalDirectories: ['/work/docs/', '/work/docs', '/work/specs'],
+    systemPromptText: '  只用中文回答  ',
+    systemPromptMode: 'override',
+    mcpServers: [
+      { name: 'docs', transport: 'stdio', command: 'mcp-docs', args: '--root   /work', url: '' },
+      { name: '   ', transport: 'http', command: '', args: '', url: 'https://ignored.example' },
+    ],
+    endpointId: ' endpoint-1 ',
+  };
+
+  const draft = stateToPresetDraft(state, '  代码审查预设  ');
+  assert.deepEqual(draft, {
+    name: '代码审查预设',
+    protocol: 'auto',
+    additionalDirectories: ['/work/docs/', '/work/specs'],
+    systemPrompt: { mode: 'override', text: '只用中文回答' },
+    mcpServers: [{ name: 'docs', transport: 'stdio', command: 'mcp-docs', args: ['--root', '/work'] }],
+    endpointId: 'endpoint-1',
+  });
+
+  const saved = { ...draft, id: 'preset-1', updatedAt: 1700000000000 };
+  assert.equal(presetsStateEqual(state, saved), true);
+
+  const hydrated = presetToAdvancedState(saved);
+  assert.equal(presetsStateEqual(hydrated, saved), true);
+  assert.equal(presetsStateEqual({ ...hydrated, protocol: 'v1' }, saved), false);
+  assert.equal(presetsStateEqual({ ...hydrated, systemPromptMode: 'append' }, saved), false);
+});
+
+test('validateServerDraft catches missing fields, bad URLs, and SSE in auto/v2 mode', () => {
+  assert.deepEqual(
+    validateServerDraft({ name: '', transport: 'stdio', command: '', args: '', url: '' }, 'v1').map((i) => i.code),
+    ['name_missing', 'command_missing'],
+  );
+  assert.deepEqual(
+    validateServerDraft({ name: 'bad', transport: 'http', command: '', args: '', url: 'ftp://example.com' }, 'v1').map((i) => i.code),
+    ['url_invalid'],
+  );
+  assert.deepEqual(
+    validateServerDraft({ name: 'legacy', transport: 'sse', command: '', args: '', url: 'https://mcp.example.com/sse' }, 'auto'),
+    [{ code: 'sse_in_v2', severity: 'warning' }],
+  );
+  assert.deepEqual(
+    validateServerDraft({ name: 'ok', transport: 'stdio', command: 'mcp-bin', args: '--flag', url: '' }, 'auto'),
+    [],
+  );
+});
+
+test('summarizeAdvancedConfig counts non-default settings and produces ordered badges', () => {
+  const empty = summarizeAdvancedConfig({
+    acpOptions: true,
+    defaultProtocol: 'v1',
+    protocol: 'v1',
+    additionalDirectories: [],
+    systemPromptText: '   ',
+    mcpServers: [],
+    endpointId: '',
+    worktreeOptions: false,
+    hasCustomWorktree: false,
+    resumeOption: false,
+    resumeLatest: false,
+  });
+  assert.equal(empty.activeCount, 0);
+  assert.deepEqual(empty.badges, []);
+
+  const rich = summarizeAdvancedConfig({
+    acpOptions: true,
+    defaultProtocol: 'v1',
+    protocol: 'auto',
+    additionalDirectories: ['/a', '/b', '/a/'],
+    systemPromptText: 'Stay concise.',
+    mcpServers: [
+      { name: 'docs', transport: 'stdio', command: 'mcp-docs', args: '', url: '' },
+      { name: '', transport: 'stdio', command: '', args: '', url: '' },
+    ],
+    endpointId: '',
+    worktreeOptions: true,
+    hasCustomWorktree: true,
+    resumeOption: false,
+    resumeLatest: false,
+  });
+  assert.equal(rich.activeCount, 5);
+  assert.deepEqual(rich.badges, [
+    { kind: 'protocol' },
+    { kind: 'dirs', count: 2 },
+    { kind: 'prompt' },
+    { kind: 'mcp', count: 1 },
+    { kind: 'worktree' },
+  ]);
+});
+
+test('localStorageAcpPresetStore performs CRUD and never persists credentials', async () => {
+  const memory = new Map();
+  const prev = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (key) => (memory.has(key) ? memory.get(key) : null),
+    setItem: (key, value) => { memory.set(key, String(value)); },
+    removeItem: (key) => { memory.delete(key); },
+    clear: () => { memory.clear(); },
+  };
+  try {
+    assert.deepEqual(await localStorageAcpPresetStore.loadPresets(), []);
+    await assert.rejects(() => localStorageAcpPresetStore.savePreset({
+      ...stateToPresetDraft(defaultAdvancedState('v1'), '   '),
+    }));
+
+    const created = await localStorageAcpPresetStore.savePreset({
+      name: 'Research',
+      protocol: 'auto',
+      additionalDirectories: ['/docs'],
+      systemPrompt: { mode: 'append', text: 'Be thorough' },
+      mcpServers: [{ name: 'web', transport: 'http', url: 'https://mcp.example.com', headers: { Authorization: 'Bearer secret' } }],
+      endpointId: null,
+    });
+    assert.ok(created.id);
+    assert.equal(created.name, 'Research');
+    assert.equal('headers' in created.mcpServers[0], false);
+    assert.equal(memory.get(ACP_PRESETS_STORAGE_KEY).includes('Bearer secret'), false);
+
+    const updated = await localStorageAcpPresetStore.savePreset({
+      id: created.id,
+      name: 'Research v2',
+      protocol: 'v1',
+      additionalDirectories: [],
+      systemPrompt: null,
+      mcpServers: [],
+      endpointId: null,
+    });
+    assert.equal(updated.id, created.id);
+    assert.equal(updated.name, 'Research v2');
+
+    const listed = await localStorageAcpPresetStore.loadPresets();
+    assert.equal(listed.length, 1);
+    assert.equal(listed[0].name, 'Research v2');
+
+    await localStorageAcpPresetStore.deletePreset(created.id);
+    assert.deepEqual(await localStorageAcpPresetStore.loadPresets(), []);
+  } finally {
+    if (prev === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prev;
+  }
+});
