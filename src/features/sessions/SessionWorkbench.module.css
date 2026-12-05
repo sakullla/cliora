@@ -2035,7 +2035,7 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
   color: var(--text);
   text-align: left;
   white-space: normal;
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--medium) var(--ease), transform var(--fast) var(--ease);
 }
 .launcherBar:hover:not(:disabled) { border-color: var(--accent-line); background: var(--surface); box-shadow: var(--wb-card-shadow-hover); transform: translateY(-1px); }
