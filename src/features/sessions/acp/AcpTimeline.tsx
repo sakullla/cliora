@@ -346,6 +346,7 @@ type SegmentRowProps = {
   activeFindItemId: string | null;
   locatedId: string | null;
   locateNonce: number;
+  findRevealRevision: number;
   /** Find or locate targets something folded inside this segment. */
   forced: boolean;
   searchQuery: string;
@@ -388,6 +389,7 @@ const SegmentRow = memo(function SegmentRow({
   activeFindItemId,
   locatedId,
   locateNonce,
+  findRevealRevision,
   forced,
   searchQuery,
   searchCase,
@@ -413,6 +415,7 @@ const SegmentRow = memo(function SegmentRow({
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
           forceOpen={isFindActive || isLocated}
+          forceOpenRevision={`find:${findRevealRevision}:locate:${isLocated ? locateNonce : 0}`}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={isFindActive}
@@ -831,6 +834,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   activeFindItemId?: string | null;
   activeFindGroupId?: string | null;
   activeFindOccurrence?: number;
+  findRevealRevision?: number;
   /** What the open turn is doing now, told once in the status line above the input. */
   onActivity?: (activity: ProcessActivity | null) => void;
   /** Which waiting cards (non-docked approvals) are inside the visible part of the log,
@@ -865,6 +869,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   activeFindItemId = null,
   activeFindGroupId = null,
   activeFindOccurrence = 0,
+  findRevealRevision = 0,
   onActivity,
   onPendingVisibility,
 }, ref) {
@@ -1935,6 +1940,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
               activeFindItemId={contains(key, activeFindItemId) ? activeFindItemId : null}
               locatedId={contains(key, locatedId) ? locatedId : null}
               locateNonce={contains(key, locatedId) ? locateNonce : 0}
+              findRevealRevision={findRevealRevision}
               forced={forced}
               searchQuery={searchQuery}
               searchCase={searchCase}

@@ -169,6 +169,7 @@ export const AcpMessage = memo(function AcpMessage({
   onOpenPath,
   onOpenExternal,
   forceOpen = false,
+  forceOpenRevision = 'initial',
   searchQuery = '',
   searchCase = false,
   findActive = false,
@@ -192,6 +193,7 @@ export const AcpMessage = memo(function AcpMessage({
   onOpenExternal?: (url: string) => Promise<void>;
   /** Automatically opens folded thought or structured cards when targeted by find or locate. */
   forceOpen?: boolean;
+  forceOpenRevision?: string;
   searchQuery?: string;
   searchCase?: boolean;
   findActive?: boolean;
@@ -215,10 +217,11 @@ export const AcpMessage = memo(function AcpMessage({
   const [userOpen, setUserOpen] = useViewMemory(`user-fold:${message.id}`, false);
   const [openError, setOpenError] = useState('');
   // Starts unforced, so a message that mounts already targeted opens too.
-  const [prevForceOpen, setPrevForceOpen] = useState(false);
-  if (forceOpen !== prevForceOpen) {
-    setPrevForceOpen(forceOpen);
-    if (forceOpen) {
+  const forceRevision = forceOpen ? forceOpenRevision : '';
+  const [prevForceRevision, setPrevForceRevision] = useState('');
+  if (forceRevision !== prevForceRevision) {
+    setPrevForceRevision(forceRevision);
+    if (forceRevision) {
       setThoughtOpen(true);
       setStructuredOpen(true);
       setUserOpen(true);

@@ -97,13 +97,18 @@ test('a reply renders Markdown, copies a code block as its source and keeps HTML
 });
 
 test('long user messages collapse without losing copy, refill, attachments or find navigation', async ({ page }) => {
-  const longText = [...Array.from({ length: 12 }, (_, index) => `第 ${index + 1} 行：检查长提示词的阅读与操作。`), '最后一行定位锚点'].join('\n');
+  const longText = [
+    ...Array.from({ length: 12 }, (_, index) => `第 ${index + 1} 行：检查长提示词的阅读与操作。`),
+    `src/${'very-long-token-'.repeat(30)}`,
+    '最后一行定位锚点',
+  ].join('\n');
   await page.addInitScript(() => {
     Object.assign(window, { __copied: [] });
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { (window as any).__copied.push(value); } } });
   });
   await installAcpMock(page, { interaction: 'acp', conversations: [
     snapshot({ id: 'a1', state: 'ready', timeline: [
+      ...Array.from({ length: 90 }, (_, index) => agentMessage(`history-${index}`, `历史回复 ${index}`)),
       { ...userMessage('u-long', longText), attachments: [{ type: 'file', name: 'requirements.md' }] },
       userMessage('u-short', '短消息保持原样'),
       agentMessage('m1', '已收到完整要求。'),
@@ -117,6 +122,7 @@ test('long user messages collapse without losing copy, refill, attachments or fi
   const toggle = message.locator('[data-acp-user-expand]');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(body).toHaveAttribute('data-collapsed', '');
+  await expect.poll(() => body.evaluate((node) => node.clientHeight < node.scrollHeight)).toBe(true);
   await expect(message.locator('[data-type="file"]')).toContainText('requirements.md');
   await expect(panel.locator('[data-item-id="u-short"] [data-acp-user-expand]')).toHaveCount(0);
 
@@ -134,10 +140,15 @@ test('long user messages collapse without losing copy, refill, attachments or fi
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await page.keyboard.press('Control+Shift+F');
-  await page.getByRole('search').getByRole('searchbox').fill('最后一行定位锚点');
+  const search = page.getByRole('search').getByRole('searchbox');
+  await search.fill('最后一行定位锚点');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await expect(body).not.toHaveAttribute('data-collapsed', '');
-  await page.getByRole('search').getByRole('searchbox').press('Escape');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await search.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await search.press('Escape');
 
   await message.hover();
   await message.locator('[data-acp-reuse]').click();
