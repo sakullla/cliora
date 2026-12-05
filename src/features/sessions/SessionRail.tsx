@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { memo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
 import { Icon } from '../../components/Icon';
@@ -8,6 +8,7 @@ import { altLabel, modLabel } from '../../lib/shortcut';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { SessionTitle, stableTitle } from './SessionTitle';
 import { placeParts, type PlaceParts } from './railTitle';
+import { ActivityGlyph } from './SessionTerminal';
 import type { WorkbenchSession } from '../../types/launch';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { partitionCollapsed, type TaskBucket, type TaskState } from './sessionTaskState';
@@ -98,7 +99,7 @@ function onIcon(event: MouseEvent<HTMLElement>): boolean {
   return event.target instanceof Element && !!event.target.closest('[data-rail-icon]');
 }
 
-export function SessionRail({ sessions, total, running, ended, search, selectedId, narrow, slim, docked = false, busy, canLaunch, endedCollapsed, collapsedOpen, collapsedCount, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onToggleCollapsedOpen, onReorder }: {
+export type SessionRailProps = {
   sessions: RailSession[];
   total: number;
   running: number;
@@ -128,7 +129,13 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
   onToggleCollapsedOpen: () => void;
   /** A vertical list was rearranged inside one group; `ids` is the group's new order. */
   onReorder?: (group: string, ids: string[]) => void;
-}) {
+};
+
+/**
+ * The session list is memoised: the workbench re-renders for many reasons, and the list only
+ * has to follow the facts it shows.
+ */
+export const SessionRail = memo(function SessionRail({ sessions, total, running, ended, search, selectedId, narrow, slim, docked = false, busy, canLaunch, endedCollapsed, collapsedOpen, collapsedCount, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onToggleCollapsedOpen, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
@@ -152,9 +159,12 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
   const visibleSessions = effectiveKindFilter === 'all'
     ? sessions
     : sessions.filter((item) => effectiveKindFilter === 'acp' ? item.kind === 'acp' : item.kind !== 'acp');
-  const hiddenSelected = effectiveKindFilter !== 'all' && selectedId != null
-    ? sessions.find((item) => item.session.id === selectedId && !visibleSessions.some((entry) => entry.session.id === selectedId)) ?? null
-    : null;
+  // The kind filter hides a row the rail still holds; the text search filters the list before the
+  // rail sees it, so a selected session the search hides is missing from `sessions` altogether.
+  const selectedRow = selectedId != null ? sessions.find((item) => item.session.id === selectedId) ?? null : null;
+  const hiddenSelected = selectedRow && !visibleSessions.some((entry) => entry.session.id === selectedRow.session.id) ? selectedRow : null;
+  const hiddenBySearch = !!search.trim() && selectedId != null && !selectedRow;
+  const selectedHidden = !!hiddenSelected || hiddenBySearch;
 
   function clearFilters() {
     if (kindFilter !== 'all') setKindFilter('all');
@@ -338,7 +348,7 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
         <span className={styles.sessionBody}>
           <span className={styles.sessionTop}>
             {item.pinned && <span className={styles.pinBadge} title={t('sessions.unpinSession')}><Icon name="pin" size={12} /></span>}
-            <strong className={item.title ? undefined : styles.placeLine}>{item.title ? <SessionTitle title={item.title} /> : <PlaceLabel text={item.place} parts={places.get(item.place)} />}</strong>
+            <strong className={item.title ? undefined : styles.placeLine}>{item.title ? <><ActivityGlyph sessionId={session.id} /><SessionTitle title={stableTitle(item.title)} /></> : <PlaceLabel text={item.place} parts={places.get(item.place)} />}</strong>
             {item.unread && <span className={styles.unreadDot} title={t('sessions.unread')} aria-label={t('sessions.unread')} />}
           </span>
           <span className={styles.sessionSub}>
@@ -405,12 +415,12 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
           {option.count > 0 && <em>{option.count}</em>}
         </button>)}
       </div>}
-      {hiddenSelected && <div className={styles.railFilterNotice} role="status" data-rail-filter-notice="">
-        <span className={styles.railFilterNoticeText} title={stableTitle(hiddenSelected.title) || hiddenSelected.name}>
+      {selectedHidden && <div className={styles.railFilterNotice} role="status" data-rail-filter-notice="">
+        <span className={styles.railFilterNoticeText} title={hiddenSelected ? stableTitle(hiddenSelected.title) || hiddenSelected.name : undefined}>
           <Icon name="eyeOff" size={12} />
           <span>{t('sessions.railSelectedHidden', '当前选中会话已隐藏')}</span>
         </span>
-        <button type="button" className={styles.railFilterNoticeClear} onClick={() => setKindFilter('all')}>
+        <button type="button" className={styles.railFilterNoticeClear} onClick={clearFilters}>
           {t('sessions.clearKindFilter', '显示全部')}
         </button>
       </div>}
@@ -454,4 +464,4 @@ export function SessionRail({ sessions, total, running, ended, search, selectedI
       {!compact && <span className={styles.railSummary}>{ended > 0 ? t('sessions.summary', { running, ended }) : t('sessions.totalCount', { count: total })}</span>}
     </div>}
   </aside>;
-}
+});

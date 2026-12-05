@@ -32,6 +32,8 @@ export function TerminalAppearance({ kind, open, theme, fontSize, defaultFontSiz
   const { t } = useTranslation();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
   // One preference, two kinds of session: only the wording and the cursor switch differ.
   const keys = appearanceKeys(kind);
 
@@ -52,6 +54,23 @@ export function TerminalAppearance({ kind, open, theme, fontSize, defaultFontSiz
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', keydown, true); };
   }, [open, onClose]);
 
+  // A dialog owns the keyboard while it is open: the focus parks on the panel itself and goes
+  // back to the control that opened it once the panel closes.
+  useEffect(() => {
+    if (open) {
+      returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : trigger.current;
+      panel.current?.focus({ preventScroll: true });
+      return;
+    }
+    const target = returnFocus.current;
+    returnFocus.current = null;
+    if (!target?.isConnected) return;
+    // A click somewhere else keeps the focus it moved there; only a lost focus is handed back.
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== target) return;
+    target.focus({ preventScroll: true });
+  }, [open]);
+
   const themes: { value: TerminalThemePreference; label: string }[] = [
     { value: 'auto', label: t('sessions.termThemeAuto') },
     { value: 'dark', label: t(keys.themeDark) },
@@ -70,7 +89,7 @@ export function TerminalAppearance({ kind, open, theme, fontSize, defaultFontSiz
 
   return <div className={styles.appearance} ref={root}>
     <Button ref={trigger} variant="ghost" size="sm" className={styles.statusButton} aria-label={t(keys.title)} title={t(keys.title)} aria-expanded={open} aria-controls="terminal-appearance-panel" onClick={onToggle} icon={<Icon name="sliders" size={14} />}><span className={styles.statusButtonLabel}>{t('sessions.displayShort')}</span></Button>
-    {open && <div className={styles.appearancePanel} id="terminal-appearance-panel" role="dialog" aria-label={t(keys.title)}>
+    {open && <div className={styles.appearancePanel} id="terminal-appearance-panel" role="dialog" aria-label={t(keys.title)} ref={panel} tabIndex={-1}>
       <div className={styles.appearanceHead}><span><Icon name="sliders" size={14} />{t(keys.title)}</span><IconButton size="sm" className={styles.iconBtn} aria-label={t('common.dialog.close')} onClick={onClose} icon={<Icon name="close" size={14} />} /></div>
       <div className={styles.appearanceSection}>
         <span className={styles.appearanceLabel}>{t(keys.colors)}</span>

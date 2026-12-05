@@ -55,6 +55,9 @@
 }
 
 .errorBanner {
+  position: sticky;
+  top: var(--space-5);
+  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;

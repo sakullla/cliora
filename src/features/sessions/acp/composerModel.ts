@@ -11,14 +11,27 @@ const IMAGE_EXTENSIONS = /\.(png|jpe?g|gif|webp)$/i;
  *  prompt is sent; the snapshot only ever holds labels. */
 export type ComposerAttachment =
   /** `source`: the dropped file's path, so the same drop is not read twice.
-   *  `index`: 1-based unique number assigned when attached, used for `[图片 N]` / `[Image N]` inline references (R9). */
-  | { id: string; type: 'image'; name: string; mimeType: string; dataBase64: string; size: number; source?: string; index?: number }
+   *  `index`: 1-based unique number assigned when attached, used for `[图片 N]` / `[Image N]` inline references (R9).
+   *  `dataUrl`: the picture's data URL, built once when it was attached, so a render
+   *  never rebuilds megabytes of base64 on every keystroke. */
+  | { id: string; type: 'image'; name: string; mimeType: string; dataBase64: string; size: number; source?: string; index?: number; dataUrl?: string }
   | { id: string; type: 'file'; name: string; path: string; fromMention?: boolean };
 
 export function attachmentPayload(items: ComposerAttachment[]): AcpAttachment[] {
   return items.map((item) => item.type === 'image'
     ? { type: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 }
     : { type: 'file', path: item.path });
+}
+
+/** The picture's data URL: the one built when it was attached, or one built now. */
+export function imageDataUrl(item: { mimeType: string; dataBase64: string; dataUrl?: string }): string {
+  return item.dataUrl ?? `data:${item.mimeType};base64,${item.dataBase64}`;
+}
+
+/** The attachment with its data URL built once, so a render never builds it again. */
+export function withImageDataUrl(item: Extract<ComposerAttachment, { type: 'image' }>): Extract<ComposerAttachment, { type: 'image' }> {
+  if (item.dataUrl) return item;
+  return { ...item, dataUrl: `data:${item.mimeType};base64,${item.dataBase64}` };
 }
 
 export function isImagePath(path: string): boolean {
@@ -992,6 +1005,29 @@ export function removeImageReference(
   result = result.replace(/\n[ \t]+\n/g, '\n').replace(/^[ \t]+$/, '');
   const caret = Math.max(0, Math.min(result.length, firstRemovedAt));
   return { text: result, caret };
+}
+
+/**
+ * The draft without any inline image reference (`[图片 N]`). A prompt whose pictures
+ * cannot come back with it must not point at pictures the agent never received: the
+ * references go, the rest of the text stays, and the caret lands where the first
+ * reference stood.
+ */
+export function stripImageReferences(
+  draft: string,
+  labelPrefixes?: readonly string[],
+): { text: string; caret: number; removed: number } {
+  const spans = findImageReferences(draft, labelPrefixes);
+  if (!spans.length) return { text: draft, caret: draft.length, removed: 0 };
+  let text = draft;
+  let caret = draft.length;
+  // The highest number first, so the references below it keep their positions.
+  for (const index of [...new Set(spans.map((span) => span.index))].sort((a, b) => b - a)) {
+    const result = removeImageReference(text, index, labelPrefixes);
+    text = result.text;
+    caret = result.caret;
+  }
+  return { text, caret, removed: spans.length };
 }
 
 /** References in the submitted message use the order of its actual ACP image blocks.

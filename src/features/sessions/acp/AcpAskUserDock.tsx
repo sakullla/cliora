@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
@@ -120,7 +120,14 @@ function summarizeDockItem(
     return fallback;
   }
   const candidate = item.permission?.subject || item.permission?.description || item.title || item.callId;
-  return previewText(candidate) || fallback;
+  const summary = previewText(candidate) || fallback;
+  // The strip names the tool that asks, so a minimised request is not just its prose:
+  // "写入 src/a.ts · 需要确认" reads as one request, not as a free-floating sentence.
+  const toolTitle = previewText(item.title ?? '');
+  if (toolTitle && !summary.startsWith(toolTitle)) {
+    return previewText(`${toolTitle} · ${summary}`) || fallback;
+  }
+  return summary;
 }
 
 function findPrecedingAgentText(timeline: readonly AcpTimelineItem[], targetItemId: string, subagent: string | null): string | null {
@@ -201,6 +208,9 @@ export function AcpActionDock({
   const prevLiveIdsRef = useRef<string[]>(liveIds);
   const submittedRef = useRef(new Set<string>());
   const dockRef = useRef<HTMLElement | null>(null);
+  // One id prefix per dock, so two split panes never claim the same tab/panel pair.
+  const dockId = useId();
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
   // Sync active request, clean expired drafts, and detect asynchronous withdrawals/expirations.
   useEffect(() => {
@@ -352,6 +362,17 @@ export function AcpActionDock({
         trackAnswerPermission(item.permission.requestId, item.permission.options[index].optionId);
         return;
       }
+      if (kind === 'question' && item.kind === 'tool' && item.permission?.userQuestion) {
+        // A question's digit selects its option and hands over the keyboard; Enter answers,
+        // exactly as the hint on the card promises. It never answers by itself.
+        const index = digit - 1;
+        if (index < 0 || index >= item.permission.options.length) return;
+        const option = dock.querySelectorAll<HTMLButtonElement>('[data-choice-mode="question"] [data-choice-value]')[index];
+        if (!option) return;
+        event.preventDefault();
+        option.focus();
+        return;
+      }
       if (kind === 'access' && item.kind === 'access' && item.requestId && shortcutCtxRef.current.onAnswerAccess) {
         if (digit === 1) {
           event.preventDefault();
@@ -406,6 +427,23 @@ export function AcpActionDock({
     const next = (activeIndex + delta + liveItems.length) % liveItems.length;
     setActiveRequestId(requestIdOf(liveItems[next]));
     setExpiredNotice('');
+  }
+
+  // The request strip is a real tablist: arrows move between requests and the panel
+  // below belongs to the selected tab, so a screen reader can reach what it controls.
+  function handleTabsKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (liveItems.length < 2) return;
+    let next = -1;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (activeIndex + 1) % liveItems.length;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (activeIndex - 1 + liveItems.length) % liveItems.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = liveItems.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    setActiveRequestId(requestIdOf(liveItems[next]));
+    setExpiredNotice('');
+    tabRefs.current[next]?.focus();
   }
 
   function handleDockKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
@@ -562,7 +600,7 @@ export function AcpActionDock({
       </div>
     </div>
 
-    {liveItems.length > 1 && <div className={styles.askTabs} role="tablist" aria-label={dockLabel}>
+    {liveItems.length > 1 && <div className={styles.askTabs} role="tablist" aria-label={dockLabel} onKeyDown={handleTabsKeyDown}>
       {liveItems.map((item, index) => {
         const id = requestIdOf(item);
         const selected = id === activeId;
@@ -573,9 +611,13 @@ export function AcpActionDock({
         const dirty = !!draft && Object.values(draft).some((val) => (Array.isArray(val) ? val.length > 0 : typeof val === 'string' ? val.trim().length > 0 : val === true));
         return <button
           key={id}
+          ref={(node) => { tabRefs.current[index] = node; }}
+          id={`${dockId}-tab-${index}`}
           type="button"
           role="tab"
           aria-selected={selected}
+          aria-controls={`${dockId}-panel`}
+          tabIndex={selected ? 0 : -1}
           className={styles.askTab}
           data-ask-tab={id}
           data-action-kind={itemKind}
@@ -605,7 +647,13 @@ export function AcpActionDock({
       </button>
     </div>}
 
-    <div className={styles.askDockBody} data-acp-ask-body="">
+    <div
+      className={styles.askDockBody}
+      data-acp-ask-body=""
+      role={liveItems.length > 1 ? 'tabpanel' : undefined}
+      id={liveItems.length > 1 ? `${dockId}-panel` : undefined}
+      aria-labelledby={liveItems.length > 1 ? `${dockId}-tab-${activeIndex}` : undefined}
+    >
       {activeItem.kind === 'elicitation' ? <AcpElicitationForm
         key={activeId}
         item={activeItem}

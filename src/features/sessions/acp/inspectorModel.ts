@@ -413,14 +413,15 @@ export function extractInspectorSubagents(
 }
 
 /**
- * Extracts session-wide and latest-turn changed files for the Inspector's Changed Files section.
+ * Builds the Changed Files section from already-aggregated file lists.
+ * The Inspector passes the incremental session-wide list and the latest turn's
+ * list, so a streamed text chunk never re-aggregates the whole timeline.
  */
-export function extractInspectorChangedFiles(
-  timeline: readonly AcpTimelineItem[],
+export function buildInspectorChangedFiles(
+  all: ChangedFileEntry[],
+  currentTurn: ChangedFileEntry[],
+  currentTurnId: string | null,
 ): InspectorChangedFilesSection {
-  const all = extractChangedFiles(timeline);
-  const latestTurn = latestTurnTimelineSlice(timeline);
-  const currentTurn = latestTurn.items.length > 0 ? extractChangedFiles(latestTurn.items) : [];
   const allSummary = summarizeChangedFiles(all);
   const currentTurnSummary = summarizeChangedFiles(currentTurn);
   const hasDistinctTurnScope = currentTurn.length > 0 && (
@@ -433,14 +434,31 @@ export function extractInspectorChangedFiles(
     currentTurn,
     allSummary,
     currentTurnSummary,
-    currentTurnId: latestTurn.turnId,
+    currentTurnId,
     hasDistinctTurnScope,
   };
 }
 
 /**
+ * Extracts session-wide and latest-turn changed files for the Inspector's Changed Files section.
+ * `precomputedAll` is the caller's already-aggregated session-wide list (the Inspector
+ * keeps one incrementally), so the timeline is not walked a second time.
+ */
+export function extractInspectorChangedFiles(
+  timeline: readonly AcpTimelineItem[],
+  precomputedAll?: ChangedFileEntry[],
+): InspectorChangedFilesSection {
+  const all = precomputedAll ?? extractChangedFiles(timeline);
+  const latestTurn = latestTurnTimelineSlice(timeline);
+  const currentTurn = latestTurn.items.length > 0 ? extractChangedFiles(latestTurn.items) : [];
+  return buildInspectorChangedFiles(all, currentTurn, latestTurn.turnId);
+}
+
+/**
  * Aggregates all five Inspector sections (Plan, Changed Files, Background Tasks,
  * Subagents, Turn Outline) plus smart-visibility summary counts.
+ * `precomputedFiles` is the caller's already-built Changed Files section; without it
+ * the section is extracted from the timeline.
  */
 export function buildInspectorModel(
   snapshot: Pick<
@@ -448,10 +466,11 @@ export function buildInspectorModel(
     'timeline' | 'plans' | 'plan' | 'background' | 'terminals' | 'state' | 'pending' | 'lastTurnReason'
   >,
   options: InspectorExtractOptions = {},
+  precomputedFiles?: InspectorChangedFilesSection,
 ): InspectorModel {
   const timeline = snapshot.timeline ?? [];
   const plan = extractInspectorPlan(snapshot);
-  const files = extractInspectorChangedFiles(timeline);
+  const files = precomputedFiles ?? extractInspectorChangedFiles(timeline);
   const background = extractInspectorBackgroundTasks(snapshot, options);
   const subagents = extractInspectorSubagents(timeline);
   const turns = extractTurnOutline(snapshot);

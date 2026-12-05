@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react';
 import type { WorkbenchTerminalSize } from '../../types/launch';
 import { useTranslation } from 'react-i18next';
 import { Terminal } from '@xterm/xterm';
@@ -22,6 +22,39 @@ import { TerminalProgramStatuses } from './terminalProgramStatus';
 import { stripHistorySideEffects } from './terminalReplaySanitizer';
 import { TERMINAL_SCROLL_MULTIPLIER, type TerminalScrollSpeed } from '../../lib/terminalPreferences';
 import styles from './SessionWorkbench.module.css';
+
+/**
+ * The activity glyph a CLI prepends to its window title advances many times a second. It lives
+ * in this small store instead of React state: only the span that shows it re-renders, so the
+ * workbench keeps its render budget for what the reader is looking at.
+ */
+const activityGlyphs = new Map<string, string>();
+const activityGlyphListeners = new Map<string, Set<() => void>>();
+
+/** Publish the live activity glyph of a session; the titles that show it update on their own. */
+export function publishActivityGlyph(sessionId: string, glyph: string) {
+  if ((activityGlyphs.get(sessionId) ?? '') === glyph) return;
+  activityGlyphs.set(sessionId, glyph);
+  activityGlyphListeners.get(sessionId)?.forEach((listener) => listener());
+}
+
+function subscribeActivityGlyph(sessionId: string, listener: () => void) {
+  const listeners = activityGlyphListeners.get(sessionId) ?? new Set<() => void>();
+  listeners.add(listener);
+  activityGlyphListeners.set(sessionId, listeners);
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) activityGlyphListeners.delete(sessionId);
+  };
+}
+
+/** The CLI's live spinner frame in front of a session title. */
+export function ActivityGlyph({ sessionId }: { sessionId: string }) {
+  const subscribe = useCallback((listener: () => void) => subscribeActivityGlyph(sessionId, listener), [sessionId]);
+  const glyph = useSyncExternalStore(subscribe, () => activityGlyphs.get(sessionId) ?? '');
+  if (!glyph) return null;
+  return <><span className={styles.titleGlyph}>{glyph}</span>{' '}</>;
+}
 
 export type TerminalMatch = { row: number; col: number; length: number };
 
@@ -956,8 +989,9 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       knownActivity = activity?.({ title: terminalTitle, lines: footer }) ?? null;
       if (semantics) {
         const read = semantics({ title: terminalTitle, lines: footer });
-        // Publish changed evidence only: an identical repaint is not a new screen.
-        const key = read ? [read.attention ?? '', read.inputReady ?? '', read.screenKey ?? ''].join('|') : 'none';
+        // Publish the facts the workbench acts on: asks for a person and waits for input. The
+        // screen text changes on every repaint, and a new screen is not a new fact.
+        const key = read ? [read.attention ?? '', read.inputReady ?? ''].join('|') : 'none';
         if (key !== publishedSemantics) {
           publishedSemantics = key;
           if (!disposed) bridge.current.semantics(sessionId, read);

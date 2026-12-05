@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpDiffChange } from '../../../types/acp';
@@ -83,6 +83,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const { t } = useTranslation();
   const drawerRef = useRef<HTMLElement | null>(null);
   const fileListRef = useRef<HTMLDivElement | null>(null);
+  const listId = useId();
   const [filter, setFilter] = useState('');
   const [openError, setOpenError] = useState('');
   const [opening, setOpening] = useState(false);
@@ -157,11 +158,49 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const hasMultiple = files.length > 1;
   const canStepPrev = filtered.length > 1 && activeIndex > 0;
   const canStepNext = filtered.length > 1 && activeIndex >= 0 && activeIndex < filtered.length - 1;
+  // The narrow Inspector swaps the sidebar for a pill strip; both are tab patterns.
+  const hasFileStrip = embedded && hasMultiple;
+  const optionId = (index: number) => `${listId}-option-${index}`;
+  const pillId = (index: number) => `${listId}-pill-${index}`;
+  const contentPanelId = `${listId}-content`;
+  const activeOptionId = activeIndex >= 0 ? optionId(activeIndex) : undefined;
 
   function stepFile(delta: -1 | 1) {
     if (!filtered.length) return;
     const base = activeIndex >= 0 ? activeIndex : 0;
     const nextIndex = Math.max(0, Math.min(filtered.length - 1, base + delta));
+    const next = filtered[nextIndex];
+    if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
+  }
+
+  /** The file list owns the keyboard: the arrows move the active file. */
+  function handleListKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown' && event.key !== 'Home' && event.key !== 'End') return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!filtered.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const last = filtered.length - 1;
+    const base = activeIndex >= 0 ? activeIndex : 0;
+    const nextIndex = event.key === 'ArrowUp'
+      ? Math.max(0, base - 1)
+      : event.key === 'ArrowDown'
+        ? Math.min(last, base + 1)
+        : event.key === 'Home' ? 0 : last;
+    const next = filtered[nextIndex];
+    if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
+  }
+
+  /** The pill strip is one tablist: the arrow keys move between the files. */
+  function handlePillKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (!filtered.length) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const last = filtered.length - 1;
+    const base = activeIndex >= 0 ? activeIndex : 0;
+    const nextIndex = event.key === 'ArrowLeft' ? Math.max(0, base - 1) : Math.min(last, base + 1);
     const next = filtered[nextIndex];
     if (next && next.path !== activeEntry?.path) onSelectPath(next.path);
   }
@@ -351,21 +390,31 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       <span>{openError}</span>
     </div>}
 
-    {embedded && hasMultiple && <div className={inspectorStyles.diffFileStrip} data-acp-diff-file-strip="" role="tablist" aria-label={t('sessions.acpDiffDrawerFiles')}>
-      {filtered.map((entry) => {
+    {hasFileStrip && <div
+      className={inspectorStyles.diffFileStrip}
+      data-acp-diff-file-strip=""
+      role="tablist"
+      aria-label={t('sessions.acpDiffDrawerFiles')}
+      onKeyDown={handlePillKeyDown}
+    >
+      {filtered.map((entry, index) => {
         const { name } = fileChipParts(directory ?? '', entry.path);
         const selected = entry.path === activeEntry.path;
         return <button
           key={entry.path}
           type="button"
           role="tab"
+          id={pillId(index)}
+          aria-controls={contentPanelId}
           aria-selected={selected}
+          tabIndex={selected ? 0 : -1}
           className={inspectorStyles.diffFilePill}
           data-selected={selected || undefined}
           title={entry.path}
           onClick={() => onSelectPath(entry.path)}
         >
           <span className={styles.diffDrawerChangeDot} data-change={entry.change} aria-hidden="true" />
+          <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
           <span className={inspectorStyles.diffFilePillName}>{name}</span>
         </button>;
       })}
@@ -395,15 +444,25 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             </button>}
           </div>
         </div>}
-        <div ref={fileListRef} className={styles.diffDrawerFileList} role="listbox" aria-label={t('sessions.acpDiffDrawerFiles')}>
-          {filtered.length > 0 ? filtered.map((entry) => {
+        <div
+          ref={fileListRef}
+          className={styles.diffDrawerFileList}
+          role="listbox"
+          aria-label={t('sessions.acpDiffDrawerFiles')}
+          aria-activedescendant={activeOptionId}
+          tabIndex={0}
+          onKeyDown={handleListKeyDown}
+        >
+          {filtered.length > 0 ? filtered.map((entry, index) => {
             const { name, folder } = fileChipParts(directory ?? '', entry.path);
             const selected = entry.path === activeEntry.path;
             return <div key={entry.path} className={styles.diffDrawerFileItem} data-selected={selected || undefined}>
               <button
                 type="button"
                 role="option"
+                id={optionId(index)}
                 aria-selected={selected}
+                tabIndex={-1}
                 className={styles.diffDrawerFileBtn}
                 data-acp-diff-drawer-file={entry.path}
                 title={entry.path}
@@ -411,6 +470,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               >
                 <span className={styles.diffDrawerFileTop}>
                   <span className={styles.diffDrawerChangeDot} data-change={entry.change} aria-hidden="true" />
+                  <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
                   <span className={styles.diffDrawerFileName}>{name}</span>
                   {(entry.added > 0 || entry.removed > 0) && <span className={styles.diffDrawerFileDelta}>
                     {entry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
@@ -423,6 +483,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                 {onLocateStep && <button
                   type="button"
                   className={styles.processFileLocate}
+                  tabIndex={-1}
                   aria-label={t('sessions.acpDiffDrawerLocate')}
                   title={t('sessions.acpDiffDrawerLocate')}
                   onClick={() => onLocateStep(entry.lastStepId || entry.stepId)}
@@ -432,6 +493,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                 {onOpenPath && <button
                   type="button"
                   className={styles.processFileLocate}
+                  tabIndex={-1}
                   aria-label={t('sessions.acpDiffDrawerOpenExternal')}
                   title={t('sessions.acpDiffDrawerOpenExternal')}
                   onClick={() => handleExternalOpen(entry)}
@@ -444,7 +506,13 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </div>
       </div>}
 
-      <div className={`${styles.diffDrawerContent} ${inspectorStyles.diffContentRefined}`} data-acp-diff-content="">
+      <div
+        className={`${styles.diffDrawerContent} ${inspectorStyles.diffContentRefined}`}
+        data-acp-diff-content=""
+        id={contentPanelId}
+        role={hasFileStrip ? 'tabpanel' : undefined}
+        aria-labelledby={hasFileStrip && activeIndex >= 0 ? pillId(activeIndex) : undefined}
+      >
         {activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
           <p className={styles.note}>{t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}</p>
         </div>}

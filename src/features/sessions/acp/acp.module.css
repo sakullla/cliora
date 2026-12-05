@@ -496,6 +496,8 @@ details[open] > summary > .disclosure,
 .jumpLatest > svg { color: var(--term-accent); }
 .jumpLatest:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-accent) 52%, var(--term-line)); background: color-mix(in srgb, var(--term-accent) 7%, var(--term-float)); color: var(--term-fg); }
 .unread { min-width: 18px; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--term-accent); color: var(--term-on-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 18px; text-align: center; font-variant-numeric: tabular-nums; }
+/* How much text arrived below the reader's anchor: the item count alone cannot say. */
+.unreadSize { color: var(--term-text-3); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 
 /* Messages: calm elevated neutral-indigo user surface on the right, editorial stream for agent replies (R1, R10). */
 .message { position: relative; display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; border-radius: var(--radius); }
@@ -847,7 +849,7 @@ details[open] > summary > .disclosure,
 .codeLines { flex: none; color: var(--term-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; opacity: .82; }
 .codeActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; }
 .codeToggle {
-  display: inline-flex; align-items: center; min-height: 24px; padding: 0 var(--space-2);
+  display: inline-flex; align-items: center; min-height: var(--space-6); padding: 0 var(--space-2);
   border: 1px solid transparent; border-radius: var(--radius-sm);
   background: transparent; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-medium);
   cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
@@ -1123,7 +1125,7 @@ details[open] > summary > .disclosure,
 .processFilesFilter::-webkit-search-cancel-button { appearance: none; }
 .processFilesClear {
   appearance: none; box-shadow: none;
-  display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; min-height: 0; padding: 0;
+  display: inline-grid; flex: none; place-items: center; width: var(--space-6); height: var(--space-6); min-height: 0; padding: 0;
   border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--term-text-3); cursor: pointer;
 }
 .processFilesClear:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
@@ -1562,6 +1564,8 @@ details[open] > summary > .disclosure,
 .terminal .terminalStatus[data-failed] { background: color-mix(in srgb, var(--term-danger) 15%, transparent); color: var(--term-danger); }
 .terminalOutput { max-height: max(240px, 24vh); margin: 0; padding: var(--space-2_5) var(--space-3); overflow: auto; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); font-variant-ligatures: none; tab-size: 2; white-space: pre; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .terminalOutput[data-wrap] { white-space: pre-wrap; overflow-wrap: anywhere; }
+/* "Show all" lifts the short scroll box for one long log; still bounded so the timeline keeps its place. */
+.terminalOutput[data-expanded] { max-height: 70vh; }
 
 /* Interactive decision cards (R4): calm, authoritative desktop confirmation surfaces
    with crisp semantic header identity, structured facts well, and unmistakable action hierarchy. */
@@ -1914,7 +1918,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffDrawerHeading { display: flex; flex: 1 1 14em; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .diffDrawerGlyph { flex: none; color: var(--term-warning); }
 .diffDrawerPathGroup { display: flex; align-items: baseline; gap: var(--space-1_5); min-width: 0; overflow: hidden; }
-.diffDrawerName { flex: none; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-semibold); white-space: nowrap; }
+.diffDrawerName { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-semibold); white-space: nowrap; }
 .diffDrawerFolder { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--term-text-3); font-family: var(--font-mono); font-size: var(--fs-micro); }
 .diffDrawerActions { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-left: auto; }
 .diffDrawerActionBtn {

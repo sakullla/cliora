@@ -33,9 +33,10 @@ import { defaultAcpProtocol, launchInteraction, launchYoloSupport, type AdapterD
 import type { TerminalSemantics } from '../../adapters/contract';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
 import { SessionTitle, stableTitle } from './SessionTitle';
-import { SessionTerminal, backgroundScrollbackRows, cleanTerminalTitle, encodeBase64, popupOwnsFocus, type OutputChunk, type TerminalBridge, type TerminalHandle, type TerminalMatch } from './SessionTerminal';
+import { SessionTerminal, ActivityGlyph, backgroundScrollbackRows, cleanTerminalTitle, encodeBase64, popupOwnsFocus, publishActivityGlyph, type OutputChunk, type TerminalBridge, type TerminalHandle, type TerminalMatch } from './SessionTerminal';
 import { PendingTerminalOutput } from './pendingOutput';
 import { SessionActivityIcon, sessionBadgeTone } from './SessionActivityIcon';
+import { splitActivityGlyph } from './railTitle';
 import type { TerminalTheme } from './terminalTheme';
 import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT, getTerminalPreferences, setTerminalCursorBlink, setTerminalDensity, setTerminalFontSize, setTerminalScrollSpeed, setTerminalSoundEnabled, setTerminalThemePreference, useTerminalPreferences, type TerminalDensity, type TerminalScrollSpeed, type TerminalThemePreference } from '../../lib/terminalPreferences';
 import { commandActivityTone, commandReplacesTask, PlaceLabel, SessionRail, type RailSession, type SessionCommand, type SessionTone } from './SessionRail';
@@ -469,6 +470,18 @@ function reviewReasonText(t: (key: string) => string, code: string | null | unde
 function reviewResultKey(review: TwiglaneReviewState): string {
   return `${review.reviewId}:${review.resultRevision ?? 0}`;
 }
+
+/** The rail's own actions; the memoised list keeps their identity and reads the latest ones. */
+type RailHandlers = {
+  onSelect: (id: string, focusTerminal?: boolean) => void;
+  onNewSession: () => void;
+  onOpenMenu: (session: WorkbenchSession, x: number, y: number) => void;
+  onRemove: (session: WorkbenchSession) => void;
+  onClearEnded: () => void;
+  onToggleSlim: () => void;
+  onToggleCollapsedOpen: () => void;
+  onReorder: (group: string, ids: string[]) => void;
+};
 
 
 function firstTaskLine(text: string | null | undefined): string | null {
@@ -1881,11 +1894,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       });
     },
     title: (id, raw) => {
-      const title = cleanTerminalTitle(raw);
+      const cleaned = cleanTerminalTitle(raw);
+      // The spinner frame a CLI prepends to its title advances many times a second. It lives in
+      // its own store, so only the span that shows it re-renders; the workbench keeps the title
+      // text, which is what the list, the search and the header actually show.
+      const { glyph, text } = splitActivityGlyph(cleaned);
+      publishActivityGlyph(id, glyph);
       setTitles((current) => {
-        if ((current.get(id) ?? '') === title) return current;
+        const previous = current.get(id) ?? '';
+        if (splitActivityGlyph(previous).text === text) return current;
         const next = new Map(current);
-        if (title) next.set(id, title); else next.delete(id);
+        if (cleaned) next.set(id, cleaned); else next.delete(id);
         return next;
       });
     },
@@ -2271,7 +2290,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return;
     }
     const current = selectedIdRef.current;
-    if (!current || !splitRoom) return;
+    if (!current) return;
+    // A narrow window cannot split; say so instead of swallowing the key.
+    if (!splitRoom) {
+      setNotice(t('sessions.splitNeedsWidth'));
+      return;
+    }
     const others = sessionsRef.current.filter((item) => item.id !== current);
     if (!others.length) return;
     const partner = recentSessionIds.find((id) => id !== current && others.some((item) => item.id === id))
@@ -2558,6 +2582,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     seenRunning.current.delete(id);
     endedSeenAt.current.delete(id);
     setTitles((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
+    publishActivityGlyph(id, '');
     setActiveOutputIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
     setScrolledIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
     setAttentionIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
@@ -3885,9 +3910,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   function stepSession(step: 1 | -1) {
     if (arrangedSessions.length < 2) return;
-    setSelectedId((current) => {
-      const index = arrangedSessions.findIndex((item) => item.id === current);
-      return arrangedSessions[(index + step + arrangedSessions.length) % arrangedSessions.length].id;
+    const current = selectedIdRef.current;
+    const index = arrangedSessions.findIndex((item) => item.id === current);
+    if (index < 0) return;
+    const next = arrangedSessions[(index + step + arrangedSessions.length) % arrangedSessions.length].id;
+    setSelectedId(next);
+    // The keyboard follows the selection: a terminal takes it back on its own, a conversation
+    // has no terminal to do it, so the switch hands the keyboard over here.
+    requestAnimationFrame(() => {
+      if (selectedIdRef.current === next && !popupOwnsFocus()) focusSession(next);
     });
   }
 
@@ -4664,8 +4695,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const collapsedIds = useMemo(() => new Set(arrangement.collapsed), [arrangement.collapsed]);
   const isSessionCollapsed = (session: Pick<WorkbenchSession, 'id' | 'remoteSessionId'>) =>
     collapsedIds.has(session.id) || (!!session.remoteSessionId && collapsedIds.has(`remote:${session.remoteSessionId}`));
-  /** One shared task state per session; the rail, the title bar, the panes and the jump read it. */
-  const railSessions: RailSession[] = arrangedSessions.map((session) => {
+  /**
+   * One shared task state per session; the rail, the title bar, the panes and the jump read it.
+   * The list is memoised so the workbench can re-render for its own reasons without rebuilding
+   * every row: the facts below are the ones a row shows.
+   */
+  const railSessions: RailSession[] = useMemo(() => arrangedSessions.map((session) => {
     const evidence = taskEvidenceOf(session);
     const task = taskStateFor(evidence);
     return {
@@ -4689,7 +4724,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       pane: split ? (split.indexOf(session.id) >= 0 ? split.indexOf(session.id) : null) : null,
       kind: conversationOf(session.id) ? 'acp' : 'terminal',
     };
-  });
+  }), [arrangedSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, gitContexts, projects, remoteProjects, reviewStates, semanticsById, sessions, split, t, titles, tools, unreadIds]);
   // A collapsed row hidden by the search filter still counts: the section never claims to be empty.
   const collapsedCount = scopedSessions.filter((session) => isSessionCollapsed(session)).length;
 
@@ -4714,7 +4749,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return <div className={styles.paneHead}>
                       <SessionActivityIcon tone={sessionTone(session)} slot="pane" className={styles.paneDot} label={stateLabel(session, sessionTone(session))} />
                       <ToolIcon toolId={session.toolId} size={14} />
-                      <strong>{taskTitle(session) ? <SessionTitle title={taskTitle(session)} /> : toolName(session)}</strong>
+                      <strong>{taskTitle(session) ? <><ActivityGlyph sessionId={session.id} /><SessionTitle title={stableTitle(taskTitle(session))} /></> : toolName(session)}</strong>
                       <span className={styles.panePlace}>{placeOf(session)}</span>
                       {focused && <span className={styles.paneFocus}>{t('sessions.paneFocused')}</span>}
                       <button type="button" className={styles.paneClose} aria-label={t('sessions.closePane', { name: toolName(session) })} title={t('sessions.closePane', { name: toolName(session) })} onClick={(event) => { event.stopPropagation(); closePane(session.id); }}><Icon name="close" size={12} /></button>
@@ -4779,9 +4814,41 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (selectedIdRef.current === id && !popupOwnsFocus()) focusSession(id);
     });
   }
+  /**
+   * The rail is memoised, so its handlers must keep their identity: the latest ones live in a
+   * ref and the props forward to them.
+   */
+  const railHandlers = useRef<RailHandlers>({
+    onSelect: () => {},
+    onNewSession: () => {},
+    onOpenMenu: () => {},
+    onRemove: () => {},
+    onClearEnded: () => {},
+    onToggleSlim: () => {},
+    onToggleCollapsedOpen: () => {},
+    onReorder: () => {},
+  });
+  railHandlers.current = {
+    onSelect: selectSession,
+    onNewSession: () => openNewSessionDialog(),
+    onOpenMenu: openRowMenu,
+    onRemove: (session) => { void endSession(session); },
+    onClearEnded: () => { void clearEndedSessions(); },
+    onToggleSlim: toggleRail,
+    onToggleCollapsedOpen: () => setCollapsedOpen((value) => !value),
+    onReorder: reorderSessions,
+  };
+  const railSelect = useCallback((id: string, focusTerminal?: boolean) => railHandlers.current.onSelect(id, focusTerminal), []);
+  const railNewSession = useCallback(() => railHandlers.current.onNewSession(), []);
+  const railOpenMenu = useCallback((session: WorkbenchSession, x: number, y: number) => railHandlers.current.onOpenMenu(session, x, y), []);
+  const railRemove = useCallback((session: WorkbenchSession) => railHandlers.current.onRemove(session), []);
+  const railClearEnded = useCallback(() => railHandlers.current.onClearEnded(), []);
+  const railToggleSlim = useCallback(() => railHandlers.current.onToggleSlim(), []);
+  const railToggleCollapsedOpen = useCallback(() => railHandlers.current.onToggleCollapsedOpen(), []);
+  const railReorder = useCallback((group: string, ids: string[]) => railHandlers.current.onReorder(group, ids), []);
   const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={!railDocked} slim={railDocked && railSlim} docked={railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
-    endedCollapsed={endedCollapsed} collapsedOpen={collapsedOpen} collapsedCount={collapsedCount} onToggleCollapsedOpen={() => setCollapsedOpen((value) => !value)}
-    onToggleEnded={toggleEndedCollapsed} onSearch={setRailSearch} onSelect={selectSession} onNewSession={() => openNewSessionDialog()} onOpenMenu={openRowMenu} onRemove={(session) => void endSession(session)} onClearEnded={() => void clearEndedSessions()} onToggleSlim={toggleRail} onReorder={reorderSessions} />;
+    endedCollapsed={endedCollapsed} collapsedOpen={collapsedOpen} collapsedCount={collapsedCount} onToggleCollapsedOpen={railToggleCollapsedOpen}
+    onToggleEnded={toggleEndedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   return <div ref={rootRef} className={styles.root} data-focus-mode={focusMode || undefined} data-empty={(showEmpty && !listError) || undefined} data-term-theme={terminalMode} data-narrow={narrowFrame || undefined} data-compact={compactFrame || undefined} data-tight={tightFrame || undefined} data-rail-docked={railDocked || undefined}>
     {(focusMode || (showEmpty && !listError)) && <h1 className={styles.srOnly} tabIndex={-1}>{t('common.pages.sessions.title')}</h1>}
@@ -4959,7 +5026,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               <div className={styles.stageLead}>
                 <span className={styles.stageIcon} role="img" aria-label={toolName(current)} data-tone={shownCommand ? badgeTone : tone} data-stage-icon="" data-tauri-drag-region="false" title={toolName(current) + ' · ' + t('sessions.stageIconHint')} onDoubleClick={(event) => { event.stopPropagation(); toggleRail(); }}><ToolIcon toolId={current.toolId} size={20} /><SessionActivityIcon tone={shownCommand ? badgeTone : tone} slot="stage" className={styles.stageIconDot} /></span>
                 <div className={styles.identityText}>
-                  <div className={styles.identityTitleRow} data-short={(title ? stableTitle(title) : toolName(current)).length <= SHORT_STAGE_TITLE || undefined}><h2 className={styles.stageTitle} title={title ? toolName(current) + ' · ' + stableTitle(title) : toolName(current)}>{title ? <SessionTitle title={title} /> : toolName(current)}</h2><Badge className={styles.statusChip} tone={sessionBadgeTone(badgeTone)} data-state={badgeTone} data-task={current ? currentTask : undefined} data-command={shownCommand?.tone} title={badgeTitle}><SessionActivityIcon tone={badgeTone} slot="status" className={styles.statusDot} /><span className={styles.statusLabel}><span>{badgeLabel}</span>{stateReserves.map((label) => <span key={label} aria-hidden="true">{label}</span>)}</span></Badge></div>
+                  <div className={styles.identityTitleRow} data-short={(title ? stableTitle(title) : toolName(current)).length <= SHORT_STAGE_TITLE || undefined}><h2 className={styles.stageTitle} title={title ? toolName(current) + ' · ' + stableTitle(title) : toolName(current)}>{title ? <><ActivityGlyph sessionId={current.id} /><SessionTitle title={stableTitle(title)} /></> : toolName(current)}</h2><Badge className={styles.statusChip} tone={sessionBadgeTone(badgeTone)} data-state={badgeTone} data-task={current ? currentTask : undefined} data-command={shownCommand?.tone} title={badgeTitle}><SessionActivityIcon tone={badgeTone} slot="status" className={styles.statusDot} /><span className={styles.statusLabel}><span>{badgeLabel}</span>{stateReserves.map((label) => <span key={label} aria-hidden="true">{label}</span>)}</span></Badge></div>
                   {/* The stage icon already names the CLI; the running time leads the context instead and
                       stays visible while the directory chip gives way. */}
                   {elapsed && <span className={styles.sessionElapsed} title={t('sessions.elapsedTitle', { time: elapsed })}><Icon name="clock" size={12} /><span className={styles.elapsedLabel}><span>{elapsed}</span></span></span>}
@@ -5160,8 +5227,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       {/* A lost SSH link is a connection state to resume, not a CLI failure. */}
                       <span className={styles.endedGlyph}><Icon name={session.reattachable ? 'server' : failed ? 'alert' : 'info'} size={15} /></span>
                       <span className={styles.endedText}><strong>{session.reattachable ? t(session.connectionState === 'unknown' ? 'sessions.sshUnknown' : 'sessions.sshDisconnectedReattachable') : t('sessions.sessionEndedBanner')}</strong>{session.exitCode != null && !session.reattachable && <span className={styles.endedCode}>{t('sessions.exitCode', { code: session.exitCode })}</span>}<span className={styles.endedDetail} title={session.reattachable && session.exitCode != null ? t('sessions.sshExitCodeHint', { code: session.exitCode }) : undefined}>{session.reattachable ? t('sessions.reattachNext') : t('sessions.endedHintShort')}</span></span>
-                      {canResume && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy || restoring} title={t('sessions.resumeSessionHint')} onClick={() => void reconnectLocalSession(session)} icon={<Icon name="refresh" size={13} />}><span className={styles.endedRestartLabel}>{busy === 'restore:' + session.id ? t('sessions.resumingSession') : t('sessions.resumeSession')}</span></Button>}
-                      <Button variant={canResume ? 'secondary' : 'primary'} size="sm" className={styles.endedRestart} disabled={!!busy || restoring} title={session.reattachable ? t('sessions.reattachRemote') : t('sessions.restartHint')} onClick={() => void (session.reattachable ? reattachSession(session) : restartOrCloneSession(session, true))} icon={<Icon name="refresh" size={13} />}><span className={styles.endedRestartLabel}>{session.reattachable ? t(busy === 'reattach:' + session.id ? 'sessions.reattaching' : 'sessions.reattachShort') : busy === 'restart:' + session.id ? t('sessions.restarting') : t('sessions.restartSession')}</span></Button>
+                      {/* Two different recoveries: one reconnects the old session, the other starts a
+                          new run. They carry different marks and their own names, so a narrow bar
+                          that hides the labels still tells them apart. */}
+                      {canResume && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={t('sessions.resumeSession')} title={t('sessions.resumeSessionHint')} onClick={() => void reconnectLocalSession(session)} icon={<Icon name="refresh" size={13} />}><span className={styles.endedRestartLabel}>{busy === 'restore:' + session.id ? t('sessions.resumingSession') : t('sessions.resumeSession')}</span></Button>}
+                      <Button variant={canResume ? 'secondary' : 'primary'} size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={session.reattachable ? t('sessions.reattachShort') : t('sessions.restartSession')} title={session.reattachable ? t('sessions.reattachRemote') : t('sessions.restartHint')} onClick={() => void (session.reattachable ? reattachSession(session) : restartOrCloneSession(session, true))} icon={<Icon name={session.reattachable ? 'server' : 'play'} size={13} />}><span className={styles.endedRestartLabel}>{session.reattachable ? t(busy === 'reattach:' + session.id ? 'sessions.reattaching' : 'sessions.reattachShort') : busy === 'restart:' + session.id ? t('sessions.restarting') : t('sessions.restartSession')}</span></Button>
                       {writeRecoveryNeeded && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy} title={t('common.remoteWrite.unknown')} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={13} />}><span className={styles.endedRestartLabel}>{t('common.remoteWrite.open')}</span></Button>}
                     </div> : null} />;
                 })}
@@ -5169,7 +5239,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 {peekSession && <div className={styles.peekOverlay} role="dialog" aria-label={t('sessions.peekSession')}>
                   <div className={styles.peekBar}>
                     <span className={styles.stageIcon} role="img" aria-label={toolName(peekSession)} data-tone={sessionTone(peekSession)} data-peek-icon=""><ToolIcon toolId={peekSession.toolId} size={18} /><SessionActivityIcon tone={sessionTone(peekSession)} slot="stage" className={styles.stageIconDot} /></span>
-                    <h2 className={styles.peekTitle} title={peekTitle ? peekTool + ' · ' + stableTitle(peekTitle) : peekTool}>{peekTitle ? <SessionTitle title={peekTitle} /> : peekTool}</h2>
+                    <h2 className={styles.peekTitle} title={peekTitle ? peekTool + ' · ' + stableTitle(peekTitle) : peekTool}>{peekTitle ? <><ActivityGlyph sessionId={peekSession.id} /><SessionTitle title={stableTitle(peekTitle)} /></> : peekTool}</h2>
                     {/* The icon names the CLI for assistive tech; a session with its own title also
                         says it visibly, so the cover names the same CLI the stage would. */}
                     {peekTitle && <span className={styles.peekTool}>{peekTool}</span>}
@@ -5285,7 +5355,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 {split && <span className={styles.statusItem} data-tone="accent"><Icon name="columns" size={12} />{t('sessions.splitView')}</span>}
                 <span className={styles.statusTools}>
                   <TerminalAppearance kind={currentIsAcp ? 'acp' : 'terminal'} open={appearanceOpen} theme={themePreference} fontSize={fontSize} defaultFontSize={TERMINAL_FONT_SIZE_DEFAULT} minFontSize={TERMINAL_FONT_SIZE_MIN} maxFontSize={TERMINAL_FONT_SIZE_MAX} density={density} scrollSpeed={scrollSpeed} cursorBlink={cursorBlink} soundEnabled={soundEnabled} onToggle={() => { setMenu(null); setShortcutsOpen(false); setAppearanceOpen((value) => !value); }} onClose={closeAppearance} onTheme={setTerminalTheme} onFontSize={updateFontSize} onDensity={updateDensity} onScrollSpeed={updateScrollSpeed} onCursorBlink={toggleCursorBlink} onSound={toggleSound} />
-                  <WorkbenchShortcuts open={shortcutsOpen} onToggle={() => { setAppearanceOpen(false); setShortcutsOpen((value) => !value); }} onClose={closeShortcuts} />
+                  <WorkbenchShortcuts open={shortcutsOpen} splitAvailable={splitRoom} railFoldable={!!railHost} windowChrome={windowChrome} onToggle={() => { setAppearanceOpen(false); setShortcutsOpen((value) => !value); }} onClose={closeShortcuts} />
                 </span>
               </footer>}
             </div>

@@ -202,7 +202,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             key={child.id}
             call={child}
             snapshot={snapshot}
-            busy={!!busyKey || busyKey === request.requestId}
+            busy={busyKey === request.requestId}
             onAnswer={onAnswer}
             onKillTerminal={onKillTerminal}
             onCancelWorkItem={onCancelWorkItem}

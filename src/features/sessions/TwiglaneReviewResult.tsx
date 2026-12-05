@@ -94,6 +94,11 @@ export function TwiglaneReviewResult({ sessionId, reviewId, host, onClose }: {
         ? 'sessions.reviewReturnExpired'
         : error === 'read' ? 'sessions.savedReviewReadFailed' : 'sessions.savedReviewLoading')}
     </p>
+    {/* An expired review has no result to show: say what to do next instead of leaving
+        the reader without a way forward. */}
+    {error === 'expired' && <p className={styles.savedReviewSummary}>
+      <small>{t('sessions.reviewReturnExpiredAction')}</small>
+    </p>}
     <dl className={styles.savedReviewDetails}>
       <dt>{t('sessions.savedReviewHost')}</dt><dd>{host}</dd>
       {review && <><dt>{t('sessions.savedReviewWorktree')}</dt><dd><code>{displayPath(review.worktreePath)}</code></dd></>}

@@ -1,8 +1,9 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpBackgroundItem, AcpSessionSnapshot } from '../../../types/acp';
+import type { AcpBackgroundItem, AcpDiffChange, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpStateKey } from '../acpSession';
+import { CHANGED_FILES_PAGE } from './AcpChangedFilesStrip';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiffDrawer } from './AcpDiffDrawer';
 import { AcpDuration } from './AcpDuration';
@@ -19,10 +20,12 @@ import {
   visibleControls,
 } from './acpView';
 import {
+  createChangedFilesExtractor,
   filterChangedFiles,
   type ChangedFileEntry,
 } from './changedFilesModel';
 import {
+  buildInspectorChangedFiles,
   buildInspectorModel,
   clampInspectorWidth,
   defaultInspectorWidth,
@@ -33,12 +36,29 @@ import {
   type InspectorSubagentSummary,
 } from './inspectorModel';
 import {
+  latestTurnTimelineSlice,
   resolveActiveTurnItemId,
   type TurnOutlineItem,
 } from './turnOutlineModel';
 import styles from './AcpInspector.module.css';
 
 const INSPECTOR_FILES_FILTER_THRESHOLD = 10;
+
+/** Shared empty timeline so a session without one keeps a stable identity. */
+const EMPTY_TIMELINE: AcpTimelineItem[] = [];
+
+/** The change type a file row carries, as text for assistive tech. */
+function changeBadgeKey(change: AcpDiffChange): string {
+  switch (change) {
+    case 'add': return 'sessions.acpDiffChangeAdd';
+    case 'delete': return 'sessions.acpDiffChangeDelete';
+    case 'rename': return 'sessions.acpDiffChangeRename';
+    case 'copy': return 'sessions.acpDiffChangeCopy';
+    case 'binary': return 'sessions.acpDiffChangeBinary';
+    case 'patch': return 'sessions.acpDiffChangePatch';
+    default: return 'sessions.acpDiffChangeModify';
+  }
+}
 
 export type AcpInspectorDiffState = {
   /** Whether Diff mode shows only the current turn's files or all session files. */
@@ -128,6 +148,72 @@ function turnStatusLabel(
 }
 
 /**
+ * One changed file in the Inspector's file list. The row is memoised on the
+ * aggregated file record, so a streamed text chunk does not re-render every row.
+ */
+const InspectorFileRow = memo(function InspectorFileRow({
+  entry,
+  directory,
+  canExternal,
+  onOpenDiff,
+  onLocate,
+  onOpenExternal,
+}: {
+  entry: ChangedFileEntry;
+  directory: string | undefined;
+  canExternal: boolean;
+  onOpenDiff: (path: string) => void;
+  onLocate?: (stepId: string) => void;
+  onOpenExternal: (entry: ChangedFileEntry) => void;
+}) {
+  const { t } = useTranslation();
+  const { name, folder } = fileChipParts(directory ?? '', entry.path);
+  return <div className={styles.fileRow} role="listitem">
+    <button
+      type="button"
+      className={styles.fileBtn}
+      data-acp-inspector-file={entry.path}
+      data-change={entry.change}
+      title={t('sessions.acpChangedFilesOpenDiff', { path: entry.path })}
+      onClick={() => onOpenDiff(entry.path)}
+    >
+      <span className={styles.fileTop}>
+        <span className={styles.changeDot} data-change={entry.change} aria-hidden="true" />
+        <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
+        <span className={styles.fileName}>{name}</span>
+        {(entry.added > 0 || entry.removed > 0) && <span className={styles.deltaStats}>
+          {entry.added > 0 && <span className={styles.deltaAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
+          {entry.removed > 0 && <span className={styles.deltaRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
+        </span>}
+      </span>
+      {folder && <span className={styles.fileFolder}>{folder}</span>}
+    </button>
+    <div className={styles.fileRowActions}>
+      {onLocate && <button
+        type="button"
+        className={styles.miniIconBtn}
+        data-acp-inspector-file-locate={entry.path}
+        aria-label={t('sessions.acpDiffDrawerLocate')}
+        title={t('sessions.acpDiffDrawerLocate')}
+        onClick={() => onLocate(entry.lastStepId || entry.stepId)}
+      >
+        <Icon name="arrowDown" size={11} />
+      </button>}
+      {canExternal && <button
+        type="button"
+        className={styles.miniIconBtn}
+        data-acp-inspector-file-open={entry.path}
+        aria-label={t('sessions.acpDiffDrawerOpenExternal')}
+        title={t('sessions.acpDiffDrawerOpenExternal')}
+        onClick={() => onOpenExternal(entry)}
+      >
+        <Icon name="arrowUpRight" size={11} />
+      </button>}
+    </div>
+  </div>;
+});
+
+/**
  * Right-hand Engineering Inspector for ACP conversations (three-column workspace):
  * aggregates Plan (v1 & v2), Changed Files, Background Tasks, live Subagents, and
  * Turn Outline, and smoothly widens in place into the embedded Diff review view
@@ -152,6 +238,10 @@ export const AcpInspector = memo(function AcpInspector({
 }: AcpInspectorProps) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLElement | null>(null);
+  // The element that opened the Diff view, so the keyboard gets its focus back.
+  const diffOpenerRef = useRef<HTMLElement | null>(null);
+  const diffOpenerPathRef = useRef<string | null>(null);
+  const wasDiffModeRef = useRef(false);
 
   const [internalDiff, setInternalDiff] = useState<AcpInspectorDiffState | null>(null);
   const controlledDiff = diffState !== undefined;
@@ -164,6 +254,7 @@ export const AcpInspector = memo(function AcpInspector({
 
   const [filesScope, setFilesScope] = useState<'all' | 'turn'>('all');
   const [filesFilter, setFilesFilter] = useState('');
+  const [filesLimit, setFilesLimit] = useState(CHANGED_FILES_PAGE);
   const [collapsedSections, setCollapsedSections] = useState<ReadonlySet<InspectorSectionId>>(() => new Set());
   const [dismissedBgIds, setDismissedBgIds] = useState<ReadonlySet<string>>(() => new Set());
   const [expandedBgOutputId, setExpandedBgOutputId] = useState<string | null>(null);
@@ -176,11 +267,17 @@ export const AcpInspector = memo(function AcpInspector({
   const [parentWidth, setParentWidth] = useState(0);
   const [resizing, setResizing] = useState(false);
 
+  const scopeTablistId = useId();
+  const filesPanelId = `${scopeTablistId}-files`;
+  const turnTabId = `${scopeTablistId}-turn`;
+  const allTabId = `${scopeTablistId}-all`;
+
   useEffect(() => {
     setDismissedBgIds(new Set());
     setExpandedBgOutputId(null);
     setFilesFilter('');
     setFilesScope('all');
+    setFilesLimit(CHANGED_FILES_PAGE);
     setActionError('');
     if (!controlledDiff) setInternalDiff(null);
   }, [snapshot.id, controlledDiff]);
@@ -208,9 +305,50 @@ export const AcpInspector = memo(function AcpInspector({
     return () => observer.disconnect();
   }, [open]);
 
+  // The changed-file lists are aggregated incrementally: a streamed text chunk leaves
+  // every file-touching tool item identical, so nothing is re-aggregated or re-rendered.
+  const [extractAllChangedFiles] = useState(createChangedFilesExtractor);
+  const [extractTurnChangedFiles] = useState(createChangedFilesExtractor);
+  const timeline = snapshot.timeline ?? EMPTY_TIMELINE;
+  const allChangedFiles = useMemo(
+    () => extractAllChangedFiles(timeline),
+    [extractAllChangedFiles, timeline],
+  );
+  const latestTurn = useMemo(() => latestTurnTimelineSlice(timeline), [timeline]);
+  const turnChangedFiles = useMemo(
+    () => extractTurnChangedFiles(latestTurn.items),
+    [extractTurnChangedFiles, latestTurn],
+  );
+  const filesSection = useMemo(
+    () => buildInspectorChangedFiles(allChangedFiles, turnChangedFiles, latestTurn.turnId),
+    [allChangedFiles, turnChangedFiles, latestTurn.turnId],
+  );
+
+  // The model reads the timeline and a few snapshot fields, not the snapshot object
+  // itself, so an unrelated snapshot update does not rebuild every section.
+  const modelInput = useMemo(() => ({
+    timeline,
+    plans: snapshot.plans,
+    plan: snapshot.plan,
+    background: snapshot.background,
+    terminals: snapshot.terminals,
+    state: snapshot.state,
+    pending: snapshot.pending,
+    lastTurnReason: snapshot.lastTurnReason,
+  }), [
+    timeline,
+    snapshot.plans,
+    snapshot.plan,
+    snapshot.background,
+    snapshot.terminals,
+    snapshot.state,
+    snapshot.pending,
+    snapshot.lastTurnReason,
+  ]);
+
   const model = useMemo(
-    () => buildInspectorModel(snapshot, { live, dismissedBackgroundIds: dismissedBgIds }),
-    [snapshot, live, dismissedBgIds],
+    () => buildInspectorModel(modelInput, { live, dismissedBackgroundIds: dismissedBgIds }, filesSection),
+    [modelInput, live, dismissedBgIds, filesSection],
   );
 
   const activeTurnItemId = useMemo(
@@ -229,6 +367,10 @@ export const AcpInspector = memo(function AcpInspector({
     [scopedFiles, filesFilter, snapshot.directory],
   );
 
+  // The list is paged so a turn that edited hundreds of files keeps the DOM bounded.
+  const visibleFiles = useMemo(() => filteredFiles.slice(0, filesLimit), [filteredFiles, filesLimit]);
+  const remainingFiles = filteredFiles.length - visibleFiles.length;
+
   const diffFiles = useMemo(
     () => resolveInspectorDiffFiles(snapshot, model.files, activeDiff),
     [snapshot, model.files, activeDiff],
@@ -243,6 +385,55 @@ export const AcpInspector = memo(function AcpInspector({
 
   const inDiffMode = Boolean(activeDiff && diffFiles.length > 0);
   const mode: 'overview' | 'diff' = inDiffMode ? 'diff' : 'overview';
+
+  // Leaving the Diff view gives the keyboard back to the row that opened it.
+  useEffect(() => {
+    if (inDiffMode) {
+      wasDiffModeRef.current = true;
+      return;
+    }
+    if (!wasDiffModeRef.current) return;
+    wasDiffModeRef.current = false;
+    const opener = diffOpenerRef.current;
+    const path = diffOpenerPathRef.current;
+    diffOpenerRef.current = null;
+    diffOpenerPathRef.current = null;
+    if (opener?.isConnected) {
+      opener.focus({ preventScroll: true });
+      return;
+    }
+    if (!path) return;
+    const row = rootRef.current
+      ? [...rootRef.current.querySelectorAll<HTMLElement>('[data-acp-inspector-file]')]
+        .find((node) => node.dataset.acpInspectorFile === path)
+      : null;
+    row?.focus({ preventScroll: true });
+  }, [inDiffMode]);
+
+  // The narrow Inspector floats over the conversation: a click outside it closes it.
+  useEffect(() => {
+    if (layout !== 'overlay' || !open) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      const root = rootRef.current;
+      if (root?.contains(target)) return;
+      // The stage bar's own toggle owns the open state: a pointerdown there must not
+      // close the Inspector and its click reopen it.
+      if (target instanceof Element && target.closest('[data-tool="inspector"]')) return;
+      onClose?.();
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [layout, open, onClose]);
+
+  const handleInspectorKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
+    if (event.key !== 'Escape') return;
+    if (layout !== 'overlay') return;
+    event.preventDefault();
+    event.stopPropagation();
+    onClose?.();
+  }, [layout, onClose]);
 
   const resolvedWidth = useMemo(() => {
     if (layout === 'overlay' && mode === 'diff') return undefined;
@@ -263,7 +454,29 @@ export const AcpInspector = memo(function AcpInspector({
 
   const isSectionOpen = (section: InspectorSectionId) => !collapsedSections.has(section);
 
+  const setFilesScopeAndReset = useCallback((scope: 'all' | 'turn') => {
+    setFilesScope(scope);
+    setFilesLimit(CHANGED_FILES_PAGE);
+  }, []);
+
+  const setFilesFilterAndReset = useCallback((value: string) => {
+    setFilesFilter(value);
+    setFilesLimit(CHANGED_FILES_PAGE);
+  }, []);
+
+  // The scope tabs are one tablist: the arrow keys move between them.
+  const handleScopeTabKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const next = effectiveFilesScope === 'turn' ? 'all' : 'turn';
+    setFilesScopeAndReset(next);
+    document.getElementById(next === 'turn' ? turnTabId : allTabId)?.focus();
+  }, [effectiveFilesScope, setFilesScopeAndReset, turnTabId, allTabId]);
+
   const openFileDiff = useCallback((path: string, scope: 'all' | 'turn' = effectiveFilesScope) => {
+    const active = typeof document === 'undefined' ? null : document.activeElement;
+    diffOpenerRef.current = active instanceof HTMLElement ? active : null;
+    diffOpenerPathRef.current = path;
     updateDiff({
       scope: scope === 'turn' && model.files.hasDistinctTurnScope ? 'turn' : 'all',
       segmentId: null,
@@ -358,6 +571,10 @@ export const AcpInspector = memo(function AcpInspector({
     ? Math.min(100, Math.round((activeUsage.used / activeUsage.size) * 100))
     : null;
 
+  // A closed or failed connection leaves the panel showing the last known state.
+  const transportPhase = snapshot.transport?.phase;
+  const stale = !live || transportPhase === 'closed' || transportPhase === 'failed';
+
   return <aside
     ref={rootRef}
     className={styles.inspector}
@@ -369,6 +586,7 @@ export const AcpInspector = memo(function AcpInspector({
     data-has-content={model.hasContent || undefined}
     role="complementary"
     aria-label={t('sessions.acpInspectorTitle', '控制台')}
+    onKeyDown={handleInspectorKeyDown}
   >
     {!(layout === 'overlay' && mode === 'diff') && <div
       className={styles.resizer}
@@ -460,6 +678,9 @@ export const AcpInspector = memo(function AcpInspector({
               <Icon name="close" size={13} />
             </button>}
           </div>
+          {stale && <p className={styles.headerStale} data-acp-inspector-stale="">
+            {t('sessions.acpInspectorStale')}
+          </p>}
         </header>
 
         <div className={styles.body} data-acp-inspector-body="">
@@ -582,32 +803,51 @@ export const AcpInspector = memo(function AcpInspector({
 
             {isSectionOpen('files') && <div className={styles.sectionBody}>
               {model.files.hasDistinctTurnScope && <div className={styles.filesToolbar}>
-                <div className={styles.scopeTabs} role="tablist" aria-label={t('sessions.acpChangedFilesTitle')}>
+                <div
+                  className={styles.scopeTabs}
+                  role="tablist"
+                  aria-label={t('sessions.acpChangedFilesTitle')}
+                  onKeyDown={handleScopeTabKeyDown}
+                >
                   <button
                     type="button"
                     role="tab"
+                    id={turnTabId}
+                    aria-controls={filesPanelId}
                     aria-selected={effectiveFilesScope === 'turn'}
+                    tabIndex={effectiveFilesScope === 'turn' ? 0 : -1}
                     className={styles.scopeTab}
                     data-active={effectiveFilesScope === 'turn' || undefined}
                     data-acp-inspector-files-scope="turn"
-                    onClick={() => setFilesScope('turn')}
+                    onClick={() => setFilesScopeAndReset('turn')}
                   >
                     {t('sessions.acpDiffDrawerScopeTurn')} ({model.files.currentTurn.length})
                   </button>
                   <button
                     type="button"
                     role="tab"
+                    id={allTabId}
+                    aria-controls={filesPanelId}
                     aria-selected={effectiveFilesScope === 'all'}
+                    tabIndex={effectiveFilesScope === 'all' ? 0 : -1}
                     className={styles.scopeTab}
                     data-active={effectiveFilesScope === 'all' || undefined}
                     data-acp-inspector-files-scope="all"
-                    onClick={() => setFilesScope('all')}
+                    onClick={() => setFilesScopeAndReset('all')}
                   >
                     {t('sessions.acpDiffDrawerScopeAll', { count: model.files.all.length })}
                   </button>
                 </div>
               </div>}
 
+              <div
+                id={filesPanelId}
+                role={model.files.hasDistinctTurnScope ? 'tabpanel' : undefined}
+                aria-labelledby={model.files.hasDistinctTurnScope
+                  ? (effectiveFilesScope === 'turn' ? turnTabId : allTabId)
+                  : undefined}
+                className={styles.filesPanel}
+              >
               {scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD && <div className={styles.searchBox}>
                 <Icon name="search" size={11} />
                 <input
@@ -617,68 +857,45 @@ export const AcpInspector = memo(function AcpInspector({
                   value={filesFilter}
                   aria-label={t('sessions.acpDiffDrawerFilter')}
                   placeholder={t('sessions.acpDiffDrawerFilter')}
-                  onChange={(event) => setFilesFilter(event.target.value)}
+                  onChange={(event) => setFilesFilterAndReset(event.target.value)}
                 />
                 {filesFilter && <button
                   type="button"
                   className={styles.miniIconBtn}
                   aria-label={t('sessions.acpProcessFilesFilterClear')}
-                  onClick={() => setFilesFilter('')}
+                  onClick={() => setFilesFilterAndReset('')}
                 >
                   <Icon name="close" size={10} />
                 </button>}
               </div>}
 
-              {filteredFiles.length > 0
-                ? <div className={styles.fileList} role="list">
-                  {filteredFiles.map((entry) => {
-                    const { name, folder } = fileChipParts(snapshot.directory ?? '', entry.path);
-                    const canExternal = Boolean(onOpenPath && snapshot.directory && insideDirectory(snapshot.directory, entry.path));
-                    return <div key={entry.path} className={styles.fileRow} role="listitem">
-                      <button
-                        type="button"
-                        className={styles.fileBtn}
-                        data-acp-inspector-file={entry.path}
-                        data-change={entry.change}
-                        title={t('sessions.acpChangedFilesOpenDiff', { path: entry.path })}
-                        onClick={() => openFileDiff(entry.path)}
-                      >
-                        <span className={styles.fileTop}>
-                          <span className={styles.changeDot} data-change={entry.change} aria-hidden="true" />
-                          <span className={styles.fileName}>{name}</span>
-                          {(entry.added > 0 || entry.removed > 0) && <span className={styles.deltaStats}>
-                            {entry.added > 0 && <span className={styles.deltaAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
-                            {entry.removed > 0 && <span className={styles.deltaRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}
-                          </span>}
-                        </span>
-                        {folder && <span className={styles.fileFolder}>{folder}</span>}
-                      </button>
-                      <div className={styles.fileRowActions}>
-                        {onLocateItem && <button
-                          type="button"
-                          className={styles.miniIconBtn}
-                          data-acp-inspector-file-locate={entry.path}
-                          aria-label={t('sessions.acpDiffDrawerLocate')}
-                          title={t('sessions.acpDiffDrawerLocate')}
-                          onClick={() => onLocateItem(entry.lastStepId || entry.stepId)}
-                        >
-                          <Icon name="arrowDown" size={11} />
-                        </button>}
-                        {canExternal && <button
-                          type="button"
-                          className={styles.miniIconBtn}
-                          data-acp-inspector-file-open={entry.path}
-                          aria-label={t('sessions.acpDiffDrawerOpenExternal')}
-                          title={t('sessions.acpDiffDrawerOpenExternal')}
-                          onClick={() => handleOpenExternal(entry)}
-                        >
-                          <Icon name="arrowUpRight" size={11} />
-                        </button>}
-                      </div>
-                    </div>;
-                  })}
-                </div>
+              {visibleFiles.length > 0
+                ? <>
+                  <div className={styles.fileList} role="list">
+                  {visibleFiles.map((entry) => <InspectorFileRow
+                    key={entry.path}
+                    entry={entry}
+                    directory={snapshot.directory}
+                    canExternal={Boolean(onOpenPath && snapshot.directory && insideDirectory(snapshot.directory, entry.path))}
+                    onOpenDiff={openFileDiff}
+                    onLocate={onLocateItem}
+                    onOpenExternal={handleOpenExternal}
+                  />)}
+                  </div>
+                  {remainingFiles > 0 && <button
+                    type="button"
+                    className={styles.filesMore}
+                    data-acp-inspector-files-more=""
+                    onClick={() => setFilesLimit((current) => current + CHANGED_FILES_PAGE)}
+                  >
+                    {t('sessions.acpProcessFilesMore', {
+                      page: Math.min(CHANGED_FILES_PAGE, remainingFiles),
+                      count: remainingFiles,
+                    })}
+                  </button>}
+                </>
                 : <p className={styles.emptyFilterNote}>{t('sessions.acpProcessFilesEmpty')}</p>}
+              </div>
             </div>}
           </section>}
 

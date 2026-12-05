@@ -133,6 +133,7 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
           data-option-kind={option.kind}
           data-choice-value={option.optionId}
           data-selected={selectedIndex === index || undefined}
+          aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
           disabled={busy}
           onFocus={() => setSelectedIndex(index)}
           onClick={() => onAnswer(request.requestId, option.optionId)}

@@ -60,7 +60,9 @@ function useStreamingMarkdownText(text: string, streaming: boolean): string {
   useEffect(() => {
     window.clearTimeout(timerRef.current);
     timerRef.current = undefined;
-    if (!streaming || text.length < 256) {
+    // Short answers are the common case: throttle them too, so a 40-chunk reply does
+    // not re-parse the whole document 40 times.
+    if (!streaming || text.length < 64) {
       lastFlushRef.current = performance.now();
       setShown(text);
       return undefined;

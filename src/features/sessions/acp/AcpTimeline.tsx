@@ -450,7 +450,7 @@ const SegmentRow = memo(function SegmentRow({
         return <AcpToolCard
           call={item}
           snapshot={snapshot}
-          busy={!!busyKey || (!!request && busyKey === request.requestId)}
+          busy={!!request && busyKey === request.requestId}
           onAnswer={handlers.onAnswer}
           onKillTerminal={handlers.onKillTerminal}
           onCancelWorkItem={handlers.onCancelWorkItem}
@@ -469,7 +469,7 @@ const SegmentRow = memo(function SegmentRow({
           access={item}
           toolName={toolName}
           answerable={!!item.requestId && acpCardAnswerable(snapshot, item.requestId)}
-          busy={!!busyKey}
+          busy={!!item.requestId && busyKey === item.requestId}
           onAnswer={handlers.onAnswerAccess}
           directory={snapshot.directory}
           onOpenPath={onOpenPath}
@@ -1631,6 +1631,19 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       }
       return count;
     })();
+  // A streamed reply is one item whose text keeps growing, so the item count alone
+  // under-reports a long answer; this says roughly how much text arrived below the anchor.
+  const unreadChars = following || anchor == null
+    ? 0
+    : (() => {
+      const start = anchorIndex >= 0 ? anchorIndex + 1 : 0;
+      let total = 0;
+      for (let index = start; index < timeline.length; index += 1) {
+        const item = timeline[index];
+        if (item.kind === 'message') total += item.text.length;
+      }
+      return total;
+    })();
 
   function renderDirectoryChip() {
     if (!snapshot.directory) return null;
@@ -1987,6 +2000,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       <Icon name="arrowDown" size={13} />
       <span>{t('sessions.acpJumpLatest')}</span>
       {unread > 0 && <span className={styles.unread} aria-label={t('sessions.acpUnread', { count: unread })}>{unread > 99 ? '99+' : unread}</span>}
+      {unreadChars >= 400 && <span className={styles.unreadSize}>{t('sessions.acpUnreadSize', { size: Math.round(unreadChars / 10) * 10 })}</span>}
     </button>}
     {!onOpenDiff && fallbackDiff && <AcpDiffDrawer
       open

@@ -51,10 +51,14 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [wrap, setWrap] = useState(true);
+  const [expanded, setExpanded] = useState(false);
   // Every arriving line is drawn in the frame it arrives (R24): the text is read once per
   // output value, so a growing command costs a string read and a text update, not a rescan.
   const output = terminal?.output ?? '';
   const text = useMemo(() => terminalText(output), [output]);
+  // A long log is capped to a short scroll box by default; only a log that actually
+  // overflows that box gets the "show all" control, so short output stays quiet.
+  const longOutput = useMemo(() => text.length > 1200 || text.split('\n').length > 16, [text]);
   const outputRef = useRef<HTMLPreElement | null>(null);
   const followRef = useRef(true);
   useLayoutEffect(() => {
@@ -93,6 +97,15 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
       >
         {t('sessions.acpCodeWrap')}
       </button>}
+      {longOutput && <button
+        type="button"
+        className={styles.codeToggle}
+        data-acp-terminal-expand=""
+        aria-expanded={expanded}
+        onClick={() => setExpanded((current) => !current)}
+      >
+        {t(expanded ? 'sessions.acpTerminalOutputCollapse' : 'sessions.acpTerminalOutputExpand')}
+      </button>}
       <AcpCopyButton text={terminalText(terminal.output)} label={t('sessions.acpCopyOutput')} />
       {running && live && !terminal.agentOwned && <button type="button" className={styles.action} data-variant="danger" disabled={busy} onClick={() => {
         setBusy(true);
@@ -112,7 +125,7 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
       }}><Icon name="square" size={11} />{t('sessions.acpCancelItem')}</button>}
     </div>
     {terminal.truncated && <p className={styles.truncatedNote}>{t('sessions.acpTerminalTruncated')}</p>}
-    <pre ref={outputRef} className={styles.terminalOutput} data-wrap={wrap || undefined} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {
+    <pre ref={outputRef} className={styles.terminalOutput} data-wrap={wrap || undefined} data-expanded={expanded || undefined} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {
       const node = event.currentTarget;
       followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 8;
     }}>{text ? renderRuns(text, searchQuery, searchCase) : <span className={styles.muted} data-terminal-state={running ? 'waiting' : 'empty'}>{running ? t('sessions.acpTerminalWaiting') : t('sessions.acpTerminalNoOutput')}</span>}</pre>

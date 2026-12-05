@@ -19,6 +19,8 @@
 .shell[hidden] { display: none; }
 
 .savedReviewSummary { margin: 0 0 var(--space-4); }
+/* The next step after an expired review: a quiet second line, not another alert. */
+.savedReviewSummary small { display: block; margin-top: var(--space-1); color: var(--text-3); font-size: var(--fs-caption); line-height: 1.55; }
 .savedReviewDetails {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);
@@ -46,6 +48,10 @@
   --wb-card-border: color-mix(in srgb, var(--line) 82%, transparent);
   --wb-card-hover-bg: color-mix(in srgb, var(--accent) 3.5%, var(--surface));
   --wb-card-shadow-hover: 0 8px 24px -10px rgb(22 26 34 / 12%), 0 2px 6px -2px rgb(22 26 34 / 5%);
+  /* One control step for the shell's own buttons: the rail's new session, the title bar's tools
+     and the status bar all sit on these two heights, so the same control is one size. */
+  --wb-control-h: var(--control-h-sm);
+  --wb-control-h-title: calc(var(--control-h-sm) - var(--space-1));
 }
 .rail[data-docked] { --wb-rail-bg: var(--sidebar); --wb-row-hover: color-mix(in srgb, var(--text) 5%, transparent); }
 
@@ -333,7 +339,7 @@
 .railCompactLabel { display: none; }
 .rail .railIconBtn[data-variant] { color: var(--text-3); }
 .rail .railIconBtn[data-variant]:hover:not(:disabled) { background: var(--wb-row-hover); color: var(--text); }
-.rail .newSessionBtn[data-size] { flex: none; width: 30px; height: 30px; min-height: 30px; margin-left: auto; padding: 0; border-radius: var(--radius); box-shadow: none; }
+.rail .newSessionBtn[data-size] { flex: none; width: var(--wb-control-h); height: var(--wb-control-h); min-height: var(--wb-control-h); margin-left: auto; padding: 0; border-radius: var(--radius); box-shadow: none; }
 
 /* New session is the rail's one primary task: a raised neutral row with an accent mark, so
    green stays for the live state, the selection and focus. */
@@ -466,8 +472,8 @@
 .railFilterNoticeClear,
 .railFilterNoticeClear:hover:not(:disabled) {
   flex: none;
-  height: 20px;
-  min-height: 20px;
+  height: var(--space-6);
+  min-height: var(--space-6);
   padding: 0 var(--space-1_5);
   border: 0;
   border-radius: var(--radius-pill);
@@ -692,8 +698,10 @@
 .sessionMeta[data-tone='error'] .sessionState { color: var(--danger); }
 .sessionMeta[data-tone='warning'] .sessionState { color: var(--warning); }
 .sessionMeta[data-tone='pending'] .sessionState { color: var(--warning); }
-.row:hover .sessionMeta,
-.row:focus-within .sessionMeta { visibility: hidden; }
+/* The pointer frees the state slot for the row actions. A keyboard user keeps the state word
+   until the actions themselves take the keyboard, so the row still says what it is doing. */
+.row:hover .sessionMeta { visibility: hidden; }
+.row:has(.rowActions:focus-within) .sessionMeta { visibility: hidden; }
 .slimNotice { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border: 2px solid var(--wb-rail-bg); border-radius: 50%; background: var(--accent); box-sizing: content-box; }
 .slimNotice[data-attention] { background: var(--warning); }
 .unreadDot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
@@ -740,8 +748,10 @@
   pointer-events: none;
 }
 .row[data-selected] .rowActions { pointer-events: auto; }
+/* The actions take the state slot only when they are in use: the pointer hovers the row, or the
+   keyboard reaches one of the buttons itself. */
 .row:hover .rowActions,
-.row:focus-within .rowActions { opacity: 1; pointer-events: auto; }
+.rowActions:focus-within { opacity: 1; pointer-events: auto; }
 .rowActions .rowMenuBtn[data-size],
 .rowActions .rowRemove[data-size] { width: 26px; min-height: 0; height: 26px; border-radius: var(--radius-xs); color: var(--text-3); }
 .rowActions .rowRemove[data-variant]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
@@ -783,9 +793,9 @@
 .rail[data-slim] .railHead { justify-items: center; padding: var(--space-3) var(--space-2) var(--space-1_5); }
 .rail[data-slim] .railTitleRow { justify-content: center; }
 .rail[data-slim] .newSessionBtn[data-size] {
-  width: 36px;
-  height: 36px;
-  min-height: 36px;
+  width: var(--wb-control-h);
+  height: var(--wb-control-h);
+  min-height: var(--wb-control-h);
   margin: 0;
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
   border-radius: var(--radius-lg);
@@ -1177,7 +1187,7 @@
   background: var(--term-line);
   pointer-events: none;
 }
-.terminalActions .toolButton[data-size] { position: relative; height: 27px; min-height: 27px; border-radius: var(--radius-sm); }
+.terminalActions .toolButton[data-size] { position: relative; height: var(--wb-control-h-title); min-height: var(--wb-control-h-title); border-radius: var(--radius-sm); }
 .terminalActions .toolButton[data-variant] { color: var(--term-text-2); }
 .terminalActions .toolButton[data-variant]:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); }
 .terminalActions .toolButton[data-variant]:active:not(:disabled) { background: var(--term-press); }
@@ -1194,8 +1204,8 @@
   justify-content: center;
   gap: var(--space-1);
   min-width: 28px;
-  height: 27px;
-  min-height: 27px;
+  height: var(--wb-control-h-title);
+  min-height: var(--wb-control-h-title);
   padding: 0 var(--space-1_5);
   border: 0;
   border-radius: var(--radius-sm);
@@ -1466,6 +1476,7 @@
 .shortcutRow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 30px; border-bottom: 1px dashed var(--term-line); }
 .shortcutRow:last-child { border-bottom: 0; }
 .shortcutRow dt { min-width: 0; color: var(--term-text-2); font-size: var(--fs-caption); }
+.shortcutHint { display: block; color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-regular); }
 .shortcutRow dd { display: inline-flex; flex: none; gap: var(--space-1_5); margin: 0; }
 .keyCombo { display: inline-flex; align-items: center; gap: var(--space-0_5); }
 .keyOr { margin-right: var(--space-0_5); color: var(--term-text-3); font-size: var(--fs-micro); }
@@ -2363,7 +2374,7 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .rail[data-strip] .railFilterNotice,
 .rail[data-strip] .railFoot { display: none; }
 .rail[data-strip] .railCompactLabel { display: grid; place-items: center; width: 26px; color: var(--text-3); }
-.rail[data-strip] .newSessionBtn[data-size] { order: 9; width: var(--control-h-sm); height: var(--control-h-sm); min-height: var(--control-h-sm); margin-left: var(--space-1); }
+.rail[data-strip] .newSessionBtn[data-size] { order: 9; width: var(--wb-control-h); height: var(--wb-control-h); min-height: var(--wb-control-h); margin-left: var(--space-1); }
 .rail[data-strip] .list { flex: 1 1 auto; flex-direction: row; align-items: center; gap: var(--space-1); padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-0_5); overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .rail[data-strip] .sessionGroup { display: flex; flex: none; gap: var(--space-1); }
 .rail[data-strip] .groupLabel { display: none; }
@@ -2475,7 +2486,7 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .reviewGroup { display: grid; gap: var(--space-0_5); }
 .reviewHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding-right: var(--space-1); }
 .reviewLabel { display: block; padding: var(--space-1) var(--space-2) var(--space-0_5); color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
-.reviewRefresh { display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 22px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--term-text-3); }
+.reviewRefresh { display: inline-grid; flex: none; place-items: center; width: var(--space-6); height: var(--space-6); min-height: var(--space-6); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--term-text-3); }
 .reviewRefresh:hover:not(:disabled),
 .reviewRefresh:focus-visible { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .reviewRefresh:focus-visible { outline: 2px solid color-mix(in srgb, var(--term-accent) 55%, transparent); outline-offset: -2px; }

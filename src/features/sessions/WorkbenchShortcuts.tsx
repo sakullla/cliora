@@ -2,14 +2,30 @@ import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
+import type { WindowChrome } from '../../components/WindowControls';
 import { altLabel, modLabel } from '../../lib/shortcut';
 import styles from './SessionWorkbench.module.css';
 
+/** One row of the reference: the keys, what they do and an optional second line. */
+type ShortcutItem = { keys: string[][]; label: string; hint?: string };
+
 /** Keyboard reference for the terminal. Every entry mirrors a handler in terminalKeyAction or the workbench. */
-export function WorkbenchShortcuts({ open, onToggle, onClose }: { open: boolean; onToggle: () => void; onClose: () => void }) {
+export function WorkbenchShortcuts({ open, onToggle, onClose, splitAvailable = true, railFoldable = false, windowChrome = null }: {
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  /** Splitting needs room; a narrow window cannot split, so the reference does not offer the key. */
+  splitAvailable?: boolean;
+  /** A narrow window has no rail to fold, so the reference does not offer the key. */
+  railFoldable?: boolean;
+  /** The desktop window draws its own title bar, where a double-click maximizes instead. */
+  windowChrome?: WindowChrome | null;
+}) {
   const { t } = useTranslation();
   const root = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
+  const panel = useRef<HTMLDivElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -28,14 +44,32 @@ export function WorkbenchShortcuts({ open, onToggle, onClose }: { open: boolean;
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', keydown, true); };
   }, [open, onClose]);
 
-  const groups: { title: string; items: { keys: string[][]; label: string }[] }[] = [
+  // A dialog owns the keyboard while it is open: the focus parks on the panel itself and goes
+  // back to the control that opened it once the panel closes.
+  useEffect(() => {
+    if (open) {
+      returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : trigger.current;
+      panel.current?.focus({ preventScroll: true });
+      return;
+    }
+    const target = returnFocus.current;
+    returnFocus.current = null;
+    if (!target?.isConnected) return;
+    // A click somewhere else keeps the focus it moved there; only a lost focus is handed back.
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== target) return;
+    target.focus({ preventScroll: true });
+  }, [open]);
+
+  const groups: { title: string; items: ShortcutItem[] }[] = [
     { title: t('sessions.kbGroupSessions'), items: [
       { keys: [[altLabel, 'N']], label: t('sessions.shortcutNew') },
-      { keys: [[altLabel, '↑'], [altLabel, '↓']], label: t('sessions.shortcutSwitch') },
+      // Alt+Arrow is not a workbench shortcut: inside a conversation it walks the outline, and in
+      // a terminal it belongs to the CLI. Ctrl+Tab is the chord that cycles sessions everywhere.
       { keys: [['Ctrl', 'Tab']], label: t('sessions.kbCycle') },
       { keys: [[altLabel, 'Shift', '↑'], [altLabel, 'Shift', '↓']], label: t('sessions.kbReorder') },
-      { keys: [[modLabel, 'Shift', 'D']], label: t('sessions.splitView') },
-      { keys: [[modLabel, 'Shift', 'B']], label: t('sessions.kbToggleRail') },
+      ...(splitAvailable ? [{ keys: [[modLabel, 'Shift', 'D']], label: t('sessions.splitView') }] : []),
+      ...(railFoldable ? [{ keys: [[modLabel, 'Shift', 'B']], label: t('sessions.kbToggleRail'), hint: t('sessions.exitFocusMode') }] : []),
     ] },
     { title: t('sessions.kbGroupTerminal'), items: [
       { keys: [[modLabel, 'Shift', 'F']], label: t('sessions.findOutput') },
@@ -67,20 +101,21 @@ export function WorkbenchShortcuts({ open, onToggle, onClose }: { open: boolean;
     ] },
     { title: t('sessions.kbGroupMouse'), items: [
       { keys: [[t('sessions.kbDoubleClick'), t('sessions.kbIconTarget')]], label: t('sessions.kbToggleRail') },
-      { keys: [[t('sessions.kbDoubleClick'), t('sessions.kbTitleTarget')]], label: t('sessions.focusMode') },
+      // The desktop window's title bar belongs to the window: a double-click maximizes it.
+      ...(windowChrome ? [] : [{ keys: [[t('sessions.kbDoubleClick'), t('sessions.kbTitleTarget')]], label: t('sessions.focusMode') }]),
       { keys: [[t('sessions.kbMiddleClick'), t('sessions.kbRowTarget')]], label: t('sessions.kbCloseSession') },
     ] },
   ];
 
   return <div className={styles.shortcuts} ref={root}>
     <Button ref={trigger} variant="ghost" size="sm" className={styles.statusButton} aria-expanded={open} aria-controls="workbench-shortcuts-panel" aria-label={t('sessions.shortcutsTitle')} title={t('sessions.shortcutsTitle')} onClick={onToggle} icon={<Icon name="keyboard" size={14} />}><span className={styles.statusButtonLabel}>{t('sessions.shortcutsShort')}</span></Button>
-    {open && <div className={styles.shortcutsPanel} id="workbench-shortcuts-panel" role="dialog" aria-label={t('sessions.shortcutsTitle')}>
+    {open && <div className={styles.shortcutsPanel} id="workbench-shortcuts-panel" role="dialog" aria-label={t('sessions.shortcutsTitle')} ref={panel} tabIndex={-1}>
       <div className={styles.appearanceHead}><span><Icon name="keyboard" size={14} />{t('sessions.shortcutsTitle')}</span><IconButton size="sm" className={styles.iconBtn} aria-label={t('common.dialog.close')} onClick={onClose} icon={<Icon name="close" size={14} />} /></div>
       <div className={styles.shortcutsBody}>
         {groups.map((group) => <section key={group.title} className={styles.shortcutsGroup}>
           <h3>{group.title}</h3>
           <dl>{group.items.map((item) => <div key={group.title + item.label} className={styles.shortcutRow}>
-            <dt>{item.label}</dt>
+            <dt>{item.label}{item.hint && <small className={styles.shortcutHint}>{item.hint}</small>}</dt>
             <dd>{item.keys.map((combo, index) => <span key={index} className={styles.keyCombo}>{index > 0 && <span className={styles.keyOr}>/</span>}{combo.map((key) => <kbd key={key}>{key}</kbd>)}</span>)}</dd>
           </div>)}</dl>
         </section>)}

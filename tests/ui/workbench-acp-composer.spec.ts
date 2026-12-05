@@ -115,8 +115,11 @@ test('Enter waits for the input method, Shift+Enter adds a line, a running turn 
   await expect(panel.getByRole('img', { name: '图片 图片 1 · shot.png' })).toHaveCount(0);
 
   // Up and down on an empty input walk the earlier prompts, newest first, then back to empty.
+  // The newest prompt carried a picture that cannot come back with it: its reference goes and
+  // the composer says so, instead of pointing the agent at a picture it never received.
   await input.press('ArrowUp');
-  await expect(input).toHaveValue('下一步：跑单测 [图片 1]');
+  await expect(input).toHaveValue('下一步：跑单测');
+  await expect(panel.locator('[data-acp-attach-notice]')).toContainText('上一条消息里的图片无法恢复，已移除图片引用');
   await input.press('ArrowUp');
   await expect(input).toHaveValue('第一行\n第二行');
   await input.press('ArrowUp');

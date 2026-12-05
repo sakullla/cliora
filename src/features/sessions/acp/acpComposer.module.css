@@ -13,6 +13,8 @@
 .composer {
   position: relative; z-index: 4; display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
+  /* One height for every control of the action row, so they share one baseline. */
+  --composer-control-h: var(--control-h-sm);
   /* Match .timelineInner: keep reading-column width changes instantaneous even under
      reduced motion, where the global 0.01ms reset would otherwise lag max-width by a frame. */
   transition: none;
@@ -111,7 +113,7 @@
 .primary { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }
 /* Stop and Send are the same size and the same target: the stop action is a word,
    never only a small square (R20). */
-.primary .button { min-height: 30px; padding: 0 var(--space-3_5) 0 var(--space-3); border-radius: var(--radius-pill); }
+.primary .button { min-height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-3_5) 0 var(--space-3); border-radius: var(--radius-pill); }
 /* An empty draft: the send button rests as a clean neutral pill instead of a washed-out
    accent, so "nothing to send yet" reads at a glance. */
 .primary .button[data-variant='primary']:disabled {
@@ -142,12 +144,17 @@
 .button, .iconButton, .toolButton, .settingsTrigger, .trayRemove, .trayPreviewButton, .customSegmentOption, .customChoiceCard { appearance: none; box-shadow: none; }
 .button {
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1_25);
-  min-height: var(--control-h-sm); max-width: 100%; padding: 0 var(--space-3);
+  min-height: var(--composer-control-h, var(--control-h-sm)); max-width: 100%; padding: 0 var(--space-3);
   border: 1px solid var(--term-frame); border-radius: var(--radius);
   background: transparent; color: var(--term-fg);
   font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1.25; white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), color var(--fast) var(--ease);
 }
+/* The icon-only form of a button in a narrow window: the same target, without the
+   word that does not fit beside it. The primary row pads its buttons, so the narrow
+   form has to outrank that padding. */
+.buttonIcon,
+.primary .buttonIcon { width: var(--composer-control-h, var(--control-h-sm)); padding: 0; }
 .button:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-fg) 22%, var(--term-frame)); background: var(--term-hover); box-shadow: none; }
 .button:active:not(:disabled) { transform: none; background: var(--term-press); box-shadow: none; }
 .button:disabled { cursor: not-allowed; opacity: .45; }
@@ -174,7 +181,7 @@
 
 .toolButton {
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1_25);
-  width: 28px; height: 28px; min-height: 0; padding: 0;
+  width: var(--composer-control-h, var(--control-h-sm)); height: var(--composer-control-h, var(--control-h-sm)); min-height: 0; padding: 0;
   border: 1px solid transparent; border-radius: var(--radius);
   background: transparent; color: var(--term-text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2; white-space: nowrap; cursor: pointer;
@@ -191,7 +198,7 @@
 
 .iconButton {
   display: inline-grid; flex: none; place-items: center;
-  width: 28px; height: 28px; min-height: 0; padding: 0;
+  width: var(--composer-control-h, var(--control-h-sm)); height: var(--composer-control-h, var(--control-h-sm)); min-height: 0; padding: 0;
   border: 1px solid var(--term-line); border-radius: var(--radius);
   background: var(--term-bg); color: var(--term-text-2); cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
@@ -214,7 +221,7 @@
 /* Context usage: crisp pill telemetry with a small ring and K/M/B figures. */
 .usage {
   position: relative; display: inline-flex; flex: none; align-items: center; gap: var(--space-1_25);
-  min-height: 28px; padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  min-height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-2); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-well) 62%, transparent);
   color: var(--term-text-3); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap; cursor: default;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
@@ -272,7 +279,7 @@
 .grant {
   appearance: none; box-shadow: none;
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
-  min-height: 28px; padding: 0 var(--space-2);
+  min-height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--term-accent-2) 26%, transparent); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-accent-2) 11%, transparent); color: var(--term-accent-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.2; white-space: nowrap; cursor: pointer;
@@ -403,7 +410,7 @@
 .trayInsertRef {
   appearance: none; box-shadow: none;
   display: inline-grid; flex: none; place-items: center;
-  width: 22px; height: 22px; min-height: 0; padding: 0;
+  width: var(--space-6); height: var(--space-6); min-height: 0; padding: 0;
   border: 1px solid transparent; border-radius: var(--radius-xs);
   background: transparent; color: var(--term-text-3);
   cursor: pointer;
@@ -423,7 +430,7 @@
   background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 62%, var(--term-bg)));
 }
 .trayItem[data-attachment='image'] .trayRemove {
-  width: 22px; height: 22px; border-radius: var(--radius-xs);
+  width: var(--space-6); height: var(--space-6); border-radius: var(--radius-xs);
 }
 .trayItem[data-attachment='image'] .trayRemove:hover:not(:disabled) {
   background: color-mix(in srgb, var(--term-danger) 12%, transparent);
@@ -442,11 +449,15 @@
 }
 @keyframes trayReading { to { transform: rotate(360deg); } }
 .trayName { min-width: 0; max-width: 24ch; overflow: hidden; color: var(--term-fg); font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-.trayRemove { display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--term-text-3); cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+/* The remove target of a tray chip: at least 24×24, so it can be hit (WCAG 2.5.8). */
+.trayRemove { display: inline-grid; flex: none; place-items: center; width: var(--space-6); height: var(--space-6); min-height: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--term-text-3); cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .trayRemove:hover:not(:disabled) { border-color: transparent; background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .notice { display: flex; align-items: flex-start; gap: var(--space-1_5); min-width: 0; margin: 0; padding: var(--space-1_5) var(--space-1_5) var(--space-1_5) var(--space-2_5); border: 1px solid color-mix(in srgb, var(--term-warning) 45%, var(--term-line)); border-radius: var(--radius); background: color-mix(in srgb, var(--term-warning) 9%, transparent); color: var(--term-fg); font-size: var(--fs-micro); line-height: 1.5; }
 .notice > svg { flex: none; margin-top: var(--space-0_5); color: var(--term-warning); }
 .notice > span { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+/* One line per reason: several refusals are several sentences, not one blob. */
+.noticeText { display: flex; flex-direction: column; gap: var(--space-0_5); }
+.noticeReason { min-width: 0; overflow-wrap: anywhere; }
 
 /* Selectors: recognizable soft-tinted pills in the action row, summary trigger in narrow panes.
    `position: static` lets `.settingsMenu` anchor inside `.actions` without overflowing the card. */
@@ -462,7 +473,7 @@
 .settingsMoreButton {
   appearance: none; box-shadow: none;
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
-  height: 28px; min-height: 0; padding: 0 var(--space-2_5);
+  height: var(--composer-control-h, var(--control-h-sm)); min-height: 0; padding: 0 var(--space-2_5);
   border: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-well) 52%, transparent); color: var(--term-text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2; white-space: nowrap; cursor: pointer;
@@ -491,7 +502,7 @@
 .settingsMoreLabel { white-space: nowrap; }
 .settingsInline .setting { flex: 0 1 auto; }
 .settingsInline .setting[data-type='boolean'] {
-  height: 28px; padding: 0 var(--space-2_5) 0 var(--space-2);
+  height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-2_5) 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--term-line) 80%, transparent); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-well) 56%, transparent);
   color: var(--term-text-2); cursor: pointer;
@@ -502,7 +513,7 @@
    immediately as an interactive control without competing with the send button. */
 .settingTrigger {
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1);
-  min-width: 0; max-width: 15em; height: 28px; padding: 0 var(--space-2_5);
+  min-width: 0; max-width: 15em; height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-2_5);
   border: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-well) 52%, transparent); color: var(--term-fg); cursor: pointer;
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2;
@@ -628,7 +639,7 @@
 .pickerEmpty { margin: 0; padding: var(--space-2_5) var(--space-3); color: var(--term-text-3); font-size: var(--fs-micro); }
 .settingsTrigger {
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_25);
-  min-width: 0; max-width: 100%; min-height: 28px; padding: 0 var(--space-2_5); overflow: hidden;
+  min-width: 0; max-width: 100%; min-height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-2_5); overflow: hidden;
   border: 1px solid var(--term-line); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--term-well) 64%, transparent); color: var(--term-text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); cursor: pointer;
@@ -962,14 +973,16 @@
    paused line and "copy all" stay in view, and the timeline above keeps its room
    (at 720px a full list still leaves most of the pane to the conversation). The bound
    still holds four whole rows at desktop height; the edge that has rows beyond it fades,
-   so a cut row reads as "more below" instead of as a clipped list. */
-.queue > .queueList { max-height: min(140px, max(72px, 100vh - 640px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+   so a cut row reads as "more below" instead of as a clipped list. The subtraction counts
+   the dock's fixed rows, including the action row at --control-h-sm, so raising those
+   controls has to be paid for here or the timeline loses the room it is owed. */
+.queue > .queueList { max-height: min(140px, max(72px, 100vh - 642px)); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .queue > .queueList[data-overflow='more'], .queue > .queueList[data-overflow='both'] { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent); }
 .queue > .queueList[data-overflow='start'] { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 16px); mask-image: linear-gradient(to bottom, transparent, #000 16px); }
 .queue > .queueList[data-overflow='both'] { -webkit-mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 16px, #000 calc(100% - 16px), transparent); }
 /* An ended conversation's unsent list grows with the window: a tall one shows up to
    260px of it, while at 720px it stops where the timeline would drop below 160px. */
-.unsent > .queueList { max-height: min(260px, max(14vh, 100vh - 608px)); overflow-y: auto; overscroll-behavior: contain; padding-right: var(--space-0_5); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
+.unsent > .queueList { max-height: min(260px, max(14vh, 100vh - 610px)); overflow-y: auto; overscroll-behavior: contain; padding-right: var(--space-0_5); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .queueItem {
   position: relative; display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 30px;
   padding: var(--space-0_5) var(--space-1_5) var(--space-0_5) var(--space-2_5);
@@ -1005,7 +1018,7 @@
 .queueActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); opacity: .72; transition: opacity var(--fast) var(--ease); }
 .queueItem:hover .queueActions, .queueItem:focus-within .queueActions { opacity: 1; }
 @media (hover: none) { .queueActions { opacity: 1; } }
-.queueActions .trayRemove { width: 24px; height: 24px; color: var(--term-text-2); }
+.queueActions .trayRemove { width: var(--space-6); height: var(--space-6); color: var(--term-text-2); }
 .queueActions .trayRemove[data-tone='accent']:hover:not(:disabled) { background: color-mix(in srgb, var(--term-accent) 16%, transparent); color: var(--term-accent); }
 .queueActions .trayRemove[data-tone='danger']:hover:not(:disabled) { background: color-mix(in srgb, var(--term-danger) 16%, transparent); color: var(--term-danger); }
 .queueActions .trayRemove:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
@@ -1026,7 +1039,7 @@
 .queueEditorBar > .queueMeta { order: -1; }
 .queueEditorBar .button { min-height: 24px; padding: 0 var(--space-2); font-size: var(--fs-micro); }
 /* An open editor gets the room it needs; the list scrolls past it as before. */
-.queue > .queueList:has([data-editing]) { max-height: min(260px, max(150px, 100vh - 520px)); }
+.queue > .queueList:has([data-editing]) { max-height: min(260px, max(150px, 100vh - 522px)); }
 /* The queue an ended conversation still held: read in full and copied, never sent. */
 .unsent {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
