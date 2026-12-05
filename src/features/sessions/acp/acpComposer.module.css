@@ -39,7 +39,7 @@
 .input,
 .input:focus {
   display: block; width: 100%; min-height: 0; resize: none;
-  padding: var(--space-3) var(--space-4) var(--space-1_5);
+  padding: var(--space-2_5) var(--space-4) var(--space-1);
   border: 0; border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
   background: transparent; color: var(--term-fg); caret-color: var(--term-accent);
   /* The draft reads at the same base size as the reply it answers (R16). */
@@ -72,7 +72,7 @@
 .inputExpandBtn:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 .inputBackdrop {
   position: absolute; top: 0; left: 0; z-index: 0; overflow: hidden; pointer-events: none;
-  padding: var(--space-3) var(--space-4) var(--space-1_5);
+  padding: var(--space-2_5) var(--space-4) var(--space-1);
   border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
   color: transparent; font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.58);
   white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
@@ -95,7 +95,7 @@
 .actions {
   position: relative;
   display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
-  padding: var(--space-1_25) var(--space-3) var(--space-2) var(--space-3_5);
+  padding: var(--space-1) var(--space-3) var(--space-1_5) var(--space-3_5);
 }
 .actionsRow {
   display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between;
@@ -879,7 +879,7 @@
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-4) var(--space-4);
-  border: 1px solid color-mix(in srgb, var(--term-frame) 78%, var(--term-line)); border-radius: var(--radius-xl);
+  border: 1px solid color-mix(in srgb, var(--term-frame) 78%, var(--term-line)); border-radius: var(--acp-card-radius);
   background: var(--term-raise); color: var(--term-text-2);
   box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 26%, transparent), 0 16px 36px -20px var(--term-shadow);
 }
@@ -1101,7 +1101,7 @@
 .askDock {
   position: relative; z-index: 4; display: flex; flex: none; flex-direction: column;
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--acp-waiting) 34%, var(--term-frame)); border-radius: var(--radius-xl);
+  border: 1px solid var(--acp-waiting-line); border-radius: var(--acp-card-radius);
   background: var(--term-raise); color: var(--term-fg);
   box-shadow: inset 0 2px 0 color-mix(in srgb, var(--acp-waiting) 55%, transparent), 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 24%, transparent), 0 16px 36px -20px var(--term-shadow);
   overflow: hidden;

@@ -618,10 +618,10 @@ test('an elicitation form checks its schema, sends nothing invalid, and declines
   await expect(dock).toContainText('待回答（3）');
   const anchor = panel.locator('[data-acp-ask-anchor="q1"]');
   await expect(anchor).toBeVisible();
-  // The anchor is a quiet line that keeps the question's place: no second way in, no repeated wait (R3).
+  // The anchor keeps the question's place in the timeline with a single quiet jump to the bottom Action Dock.
   await expect(anchor).toContainText('问题：补充发布信息 · 在下方作答');
   await expect(anchor).not.toContainText('等待回答');
-  await expect(anchor.getByRole('button')).toHaveCount(0);
+  await expect(anchor.locator('[data-acp-receipt-focus]')).toBeVisible();
   await expect(panel.getByRole('button', { name: '去回答' })).toHaveCount(0);
   const first = dock.locator('form[data-item-id="e1"]');
   await expect(first).toBeVisible();
@@ -1301,7 +1301,7 @@ test('starting and ready empty states, ended recovery banner and copyable diagno
   const readyEmpty = panel.locator('[data-acp-empty="ready"]');
   await expect(readyEmpty).toContainText('Codex 已就绪');
   await expect(stageStatus).toHaveAttribute('title', '等待输入');
-  await readyEmpty.getByRole('button', { name: '@ 引用文件', exact: true }).click();
+  await readyEmpty.getByRole('button', { name: /@ 引用文件/ }).click();
   await expect(inputOf(panel)).toHaveValue('@');
 
   // Failed state reports "启动失败" (not "已结束") before closed state renders recovery banner.

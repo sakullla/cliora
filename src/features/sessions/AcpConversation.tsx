@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { native, nativeAvailable } from '../../lib/native';
 import { getTerminalPreferences, subscribeTerminalPreferences } from '../../lib/terminalPreferences';
-import type { AcpAccessKind, AcpAttachment, AcpBackground, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
 import type { PromptContext } from '../../types/prompts';
 import type { LaunchPreview } from '../../types/launch';
 import type { BusinessWorkspace } from '../../types/workspaces';
@@ -13,15 +13,15 @@ import { acpIsLive, acpNeedsLogin, acpResumeKey, acpStateKey, acpTurnActive } fr
 import type { AcpStore } from './acpStore';
 import { acpWheelOffset } from './acp/acpDisplay';
 import type { AccessAnswer } from './acp/AcpAccessCard';
-import { AcpAskUserDock } from './acp/AcpAskUserDock';
+import { AcpActionDock, pendingActionDockItems } from './acp/AcpAskUserDock';
 import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
 import { AcpCopyButton } from './acp/AcpCopyButton';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
-import { AcpDiffDrawer } from './acp/AcpDiffDrawer';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
 import { AcpHistoryDialog } from './acp/AcpHistoryDialog';
+import { AcpInspector, type AcpInspectorDiffState } from './acp/AcpInspector';
 import { AcpPendingBar } from './acp/AcpPendingBar';
 import { AcpPlan } from './acp/AcpPlan';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
@@ -29,11 +29,11 @@ import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
-import { AcpTerminalOutput } from './acp/AcpTerminalOutput';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
-import { pendingApprovalItems, pendingRequest, visibleControls } from './acp/acpView';
-import { createChangedFilesExtractor, extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
-import { buildSegments, segmentOptions, type ProcessActivity } from './acp/timelineModel';
+import { pendingApprovalItems, pendingRequest } from './acp/acpView';
+import { createChangedFilesExtractor, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
+import { extractInspectorBackgroundTasks, inspectorHasContent, type InspectorSectionId } from './acp/inspectorModel';
+import type { ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
 import styles from './AcpConversation.module.css';
@@ -81,267 +81,13 @@ function acpWheelScroller(target: EventTarget | null, root: HTMLElement, deltaY:
   return null;
 }
 
-const TERMINAL_BG_STATES = new Set([
-  'completed', 'complete', 'done', 'exited', 'stopped', 'cancelled', 'canceled', 'failed', 'error', 'idle', 'released', 'finished', 'closed',
-]);
-
-function isTerminalBgState(state: string): boolean {
-  return TERMINAL_BG_STATES.has(state.trim().toLowerCase());
-}
-
-function backgroundKindIcon(kind: AcpBackground['items'][number]['kind']) {
-  switch (kind) {
-    case 'terminal': return 'terminal' as const;
-    case 'session': return 'branch' as const;
-    case 'tool': return 'tool' as const;
-    default: return 'info' as const;
-  }
-}
-
-function backgroundStateLabel(state: string, t: (key: string) => string): string {
-  const lower = state.trim().toLowerCase();
-  if (!lower || lower === 'running' || lower === 'in_progress') return t('sessions.acpBackgroundRunning');
-  if (lower === 'pending') return t('sessions.acpToolPending');
-  if (lower === 'idle' || lower === 'completed' || lower === 'done' || lower === 'exited' || lower === 'released') {
-    return t('sessions.acpBackgroundDone');
-  }
-  return visibleControls(state);
-}
-
-/** Expandable background work manager above the status dock (R6):
- *  cross-references terminals/timeline to resolve raw exec-* IDs into commands,
- *  automatically hides finished items, and offers live output preview, locate, stop & dismiss. */
-function AcpBackgroundBar({
-  snapshot,
-  live,
-  collapseOnAsk = false,
-  onKillTerminal,
-  onCancelWorkItem,
-  onLocateItem,
-}: {
-  snapshot: AcpSessionSnapshot;
-  live: boolean;
-  collapseOnAsk?: boolean;
-  onKillTerminal: (terminalId: string) => Promise<void>;
-  onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
-  onLocateItem?: (itemId: string) => void;
-}) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const [expandedOutputId, setExpandedOutputId] = useState<string | null>(null);
-  const [dismissedIds, setDismissedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [stoppingId, setStoppingId] = useState<string>('');
-  const [stopError, setStopError] = useState('');
-
-  useEffect(() => {
-    setDismissedIds(new Set());
-    setExpandedOutputId(null);
-    setStopError('');
-  }, [snapshot.id]);
-
-  useEffect(() => {
-    if (collapseOnAsk) setOpen(false);
-  }, [collapseOnAsk]);
-
-  const background = snapshot.background;
-  const rawItems = live && background?.known ? background.items : [];
-
-  const resolvedItems = useMemo(() => {
-    if (!rawItems.length) return [];
-    return rawItems.flatMap((item) => {
-      if (dismissedIds.has(item.id) || isTerminalBgState(item.state)) return [];
-      const terminal = (snapshot.terminals ?? []).find((entry) => entry.terminalId === item.id) ?? null;
-      if (terminal && (terminal.exitStatus || terminal.released)) return [];
-
-      let tool: Extract<AcpSessionSnapshot['timeline'][number], { kind: 'tool' }> | null = null;
-      let subagent: Extract<AcpSessionSnapshot['timeline'][number], { kind: 'subagent' }> | null = null;
-      for (const entry of snapshot.timeline) {
-        if (entry.kind === 'tool' && (
-          entry.callId === item.id
-          || entry.content.some((block) => block.type === 'terminal' && block.terminalId === item.id)
-        )) {
-          tool = entry;
-        } else if (entry.kind === 'subagent' && (entry.sessionId === item.id || (item.session && entry.sessionId === item.session))) {
-          subagent = entry;
-        }
-      }
-      if (tool && (tool.status === 'completed' || tool.status === 'failed' || tool.status === 'cancelled')) return [];
-      if (subagent && (subagent.state === 'idle' || subagent.state === 'cancelled' || subagent.state === 'failed')) return [];
-
-      const inferredKind: AcpBackground['items'][number]['kind'] = item.kind !== 'other'
-        ? item.kind
-        : terminal || item.id.startsWith('exec-') || item.id.startsWith('term-')
-          ? 'terminal'
-          : subagent
-            ? 'session'
-            : tool
-              ? (tool.toolKind === 'execute' ? 'terminal' : 'tool')
-              : 'other';
-
-      const title = item.title
-        || terminal?.command
-        || tool?.title
-        || subagent?.title
-        || item.id;
-      const rawState = item.state || (terminal ? 'running' : tool?.status || subagent?.state || '');
-      const timelineItemId = tool?.id ?? subagent?.id ?? null;
-
-      let stopAction: (() => Promise<void>) | null = null;
-      if (terminal && !terminal.agentOwned) {
-        stopAction = () => onKillTerminal(terminal.terminalId);
-      } else if (terminal && terminal.agentOwned && terminal.cancel && onCancelWorkItem) {
-        stopAction = () => onCancelWorkItem('terminal', terminal.terminalId, null);
-      } else if (tool && (tool.capabilities ?? []).includes('cancel') && onCancelWorkItem) {
-        stopAction = () => onCancelWorkItem('tool', tool.callId, tool.subagent);
-      } else if (subagent && (subagent.capabilities ?? []).includes('cancel') && onCancelWorkItem) {
-        stopAction = () => onCancelWorkItem('session', subagent.sessionId, null);
-      }
-
-      return [{
-        item,
-        kind: inferredKind,
-        title,
-        rawState,
-        terminal,
-        timelineItemId,
-        stopAction,
-      }];
-    });
-  }, [rawItems, dismissedIds, snapshot.terminals, snapshot.timeline, onKillTerminal, onCancelWorkItem]);
-
-  if (!resolvedItems.length) return null;
-  const first = resolvedItems[0];
-  const preview = visibleControls(first.title);
-  const dismissOne = (id: string) => {
-    setDismissedIds((current) => new Set(current).add(id));
-    if (expandedOutputId === id) setExpandedOutputId(null);
-  };
-  const dismissAll = () => {
-    setDismissedIds((current) => {
-      const next = new Set(current);
-      for (const entry of resolvedItems) next.add(entry.item.id);
-      return next;
-    });
-    setExpandedOutputId(null);
-  };
-
-  return <div
-    className={styles.acpBackground}
-    data-acp-background=""
-    data-open={open || undefined}
-    role="region"
-    aria-label={t('sessions.acpBackgroundTasks', { count: resolvedItems.length })}
-  >
-    <div className={styles.acpBackgroundHead}>
-      <button
-        type="button"
-        className={styles.acpBackgroundToggle}
-        data-acp-background-toggle=""
-        aria-expanded={open}
-        aria-label={t(open ? 'sessions.acpBackgroundCollapse' : 'sessions.acpBackgroundExpand')}
-        onClick={() => setOpen((current) => !current)}
-      >
-        <Icon name="chevronRight" size={11} className={styles.acpBackgroundChevron} />
-        <span className={styles.acpBackgroundDot} aria-hidden="true" />
-        <span className={styles.acpBackgroundTitle}>{t('sessions.acpBackgroundTasks', { count: resolvedItems.length })}</span>
-        {!open && preview && <span className={styles.acpBackgroundPreview} data-mono={first.kind === 'terminal' || undefined} title={preview}>{preview}</span>}
-      </button>
-      {open && resolvedItems.length > 1 && <button
-        type="button"
-        className={styles.acpBackgroundClear}
-        data-acp-background-clear=""
-        onClick={dismissAll}
-      >
-        {t('sessions.acpBackgroundDismissAll')}
-      </button>}
-    </div>
-    {open && <ul className={styles.acpBackgroundList} data-acp-background-list="">
-      {resolvedItems.map(({ item, kind, title, rawState, terminal, timelineItemId, stopAction }) => {
-        const showOutput = !!terminal && expandedOutputId === item.id;
-        const displayTitle = visibleControls(title);
-        const stateText = rawState ? backgroundStateLabel(rawState, t) : '';
-        return <li
-          key={`${kind}:${item.id}`}
-          className={styles.acpBackgroundItem}
-          data-background-kind={kind}
-          data-background-id={item.id}
-        >
-          <div className={styles.acpBackgroundRow}>
-            <Icon name={backgroundKindIcon(kind)} size={12} className={styles.acpBackgroundGlyph} />
-            <span className={styles.acpBackgroundName} data-mono={kind === 'terminal' || title === item.id || undefined} title={displayTitle}>
-              {displayTitle}
-            </span>
-            {stateText && <span className={styles.acpBackgroundState} data-running={!rawState || rawState === 'running' || rawState === 'in_progress' || undefined}>
-              {stateText}
-            </span>}
-            <div className={styles.acpBackgroundActions}>
-              {terminal && <button
-                type="button"
-                className={styles.acpBackgroundAction}
-                data-acp-background-output={item.id}
-                aria-expanded={showOutput}
-                title={t(showOutput ? 'sessions.acpBackgroundHideOutput' : 'sessions.acpBackgroundOutput')}
-                onClick={() => setExpandedOutputId((current) => (current === item.id ? null : item.id))}
-              >
-                <Icon name="terminal" size={11} />
-                <span>{t(showOutput ? 'sessions.acpBackgroundHideOutput' : 'sessions.acpBackgroundOutput')}</span>
-              </button>}
-              {timelineItemId && onLocateItem && <button
-                type="button"
-                className={styles.acpBackgroundIconBtn}
-                data-acp-background-locate={item.id}
-                aria-label={t('sessions.acpBackgroundLocate')}
-                title={t('sessions.acpBackgroundLocate')}
-                onClick={() => onLocateItem(timelineItemId)}
-              >
-                <Icon name="arrowUpRight" size={11} />
-              </button>}
-              <AcpCopyButton text={title} label={t('sessions.acpBackgroundCopy')} />
-              {stopAction && <button
-                type="button"
-                className={styles.acpBackgroundStop}
-                data-acp-background-stop={item.id}
-                disabled={stoppingId === item.id}
-                onClick={() => {
-                  setStoppingId(item.id);
-                  setStopError('');
-                  void stopAction()
-                    .catch((value) => setStopError(String((value as { message?: string })?.message ?? value)))
-                    .finally(() => setStoppingId(''));
-                }}
-              >
-                <Icon name="square" size={10} />
-                <span>{t('sessions.acpTerminalKill')}</span>
-              </button>}
-              <button
-                type="button"
-                className={styles.acpBackgroundIconBtn}
-                data-acp-background-dismiss={item.id}
-                aria-label={t('sessions.acpBackgroundDismiss')}
-                title={t('sessions.acpBackgroundDismiss')}
-                onClick={() => dismissOne(item.id)}
-              >
-                <Icon name="close" size={11} />
-              </button>
-            </div>
-          </div>
-          {showOutput && terminal && <div className={styles.acpBackgroundConsole}>
-            <AcpTerminalOutput
-              terminalId={terminal.terminalId}
-              terminal={terminal}
-              live={live}
-              active
-              onKill={onKillTerminal}
-              onCancel={onCancelWorkItem ? (terminalId) => onCancelWorkItem('terminal', terminalId, null) : undefined}
-              shownCommand={title}
-            />
-          </div>}
-        </li>;
-      })}
-    </ul>}
-    {stopError && <p className={styles.acpBackgroundError} role="alert">{stopError}</p>}
-  </div>;
-}
+/** Lightweight right-hand Inspector summary reported to the workbench stage bar. */
+export type AcpInspectorSummary = {
+  open: boolean;
+  hasContent: boolean;
+  badgeCount: number;
+  badgeWarning: boolean;
+};
 
 /** What the workbench may ask of a mounted conversation: native drops route paths
  *  here, Ctrl+Shift+F searches and reveals matches symmetrically to SessionTerminal,
@@ -350,9 +96,11 @@ function AcpBackgroundBar({
 export type AcpConversationHandle = AcpComposerHandle & {
   openHistory: () => void;
   openDiagnostics: () => void;
+  openInspector: (section?: InspectorSectionId) => void;
+  toggleInspector: () => void;
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
   revealMatch: (match: AcpFindMatch | null) => void;
-  /** Jumps to the next pending approval or focuses/expands the live AskUser dock. */
+  /** Jumps to the next pending approval or focuses/expands the live Action Dock. */
   locatePendingOrAsk: () => boolean;
 };
 
@@ -402,6 +150,8 @@ export type AcpConversationBridge = {
   reconnect: (sessionId: string) => Promise<void>;
   resumeHistory: (sessionId: string) => Promise<void>;
   searchRevision: (sessionId: string) => void;
+  inspectorState?: (sessionId: string, state: AcpInspectorSummary) => void;
+  setInspectorOpen?: (sessionId: string, open: boolean) => void;
 };
 
 type AcpConversationProps = {
@@ -410,6 +160,8 @@ type AcpConversationProps = {
   focused?: boolean;
   pane?: number;
   header?: ReactNode;
+  /** Controlled right-hand Inspector preference: null/undefined = smart default, boolean = explicit user choice. */
+  inspectorOpen?: boolean | null;
   /** Scope context & workspace list for the integrated prompt library picker. */
   promptContext?: PromptContext | null;
   workspaces?: BusinessWorkspace[];
@@ -513,6 +265,7 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
   && prev.focused === next.focused
   && prev.pane === next.pane
   && prev.header === next.header
+  && prev.inspectorOpen === next.inspectorOpen
   && samePromptContext(prev.promptContext, next.promptContext)
   && prev.workspaces === next.workspaces
   && prev.dropActive === next.dropActive
@@ -536,6 +289,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   focused = active,
   pane,
   header,
+  inspectorOpen,
   promptContext = null,
   workspaces = [],
   dropActive = false,
@@ -588,12 +342,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [historyOpen, setHistoryOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [dragOver, setDragOver] = useState(false);
-  const [diffDrawer, setDiffDrawer] = useState<{
-    scope: 'turn' | 'all';
-    segmentId: string | null;
-    fallbackFiles: readonly ChangedFileEntry[];
-    activePath: string;
-  } | null>(null);
+  const [localInspectorOpen, setLocalInspectorOpen] = useState<boolean | null>(null);
+  const [inspectorSection, setInspectorSection] = useState<InspectorSectionId | undefined>(undefined);
+  const [diffState, setDiffState] = useState<AcpInspectorDiffState | null>(null);
+  const [dockFocus, setDockFocus] = useState<{ requestId: string | null; nonce: number }>({ requestId: null, nonce: 0 });
+  const [bodyWidth, setBodyWidth] = useState(0);
   const [searchState, setSearchState] = useState<{
     query: string;
     caseSensitive: boolean;
@@ -605,6 +358,18 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (nativeAvailable) await native.openExternalUrl(url);
     else window.open(url, '_blank', 'noopener,noreferrer');
   }, []);
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const node = bodyRef.current;
+    if (!node) return undefined;
+    const measure = () => setBodyWidth(node.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [active]);
 
   const timelineRef = useRef<AcpTimelineHandle | null>(null);
   // Restoring a window can mount many live composers for their background queues.
@@ -628,8 +393,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const turnBusy = acpTurnActive(snapshot) || turnWaiting(snapshot);
   const resumeKey = acpResumeKey(snapshot.resume);
   const placement = pane != null && pane >= 0 ? { gridColumn: pane + 1, gridRow: 1 } : undefined;
-  // Non-docked approvals (normal permissions and out-of-directory access cards);
-  // AskUser items dock in AcpAskUserDock and are never double-counted here (R7).
+  const dockedApprovals = live && !login;
+  // Non-docked approvals (fallback when live Action Dock is inactive).
   const waitingApprovals = pendingApprovalItems(snapshot);
   // The bar is a way to find a card, so it shows only while one is out of sight (R3).
   const [visiblePending, setVisiblePending] = useState<ReadonlySet<string>>(() => new Set());
@@ -637,39 +402,75 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const canSend = live && !login && snapshot.state !== 'starting';
   const showDropOverlay = live && !login && (dragOver || dropActive);
   const [extractAllChangedFiles] = useState(createChangedFilesExtractor);
-  const needFiles = active || !!diffDrawer;
+  const needFiles = active || !!diffState;
   const allChangedFiles = useMemo(() => extractAllChangedFiles(needFiles ? snapshot.timeline : []), [extractAllChangedFiles, needFiles, snapshot.timeline]);
   const allChangedSummary = useMemo(() => summarizeChangedFiles(allChangedFiles), [allChangedFiles]);
-  const hasLiveAsk = useMemo(() => {
-    if (!live || login || !snapshot.pending.length) return false;
-    const pendingSet = new Set(snapshot.pending);
-    return snapshot.timeline.some((item) => {
-      if (item.kind === 'elicitation' && item.decision === 'pending' && item.requestId && pendingSet.has(item.requestId)) return true;
-      if (item.kind === 'tool' && item.permission?.userQuestion && pendingSet.has(item.permission.requestId)) return true;
-      return false;
-    });
-  }, [live, login, snapshot.pending, snapshot.timeline]);
-  const activeDiffFiles = useMemo(() => {
-    if (!diffDrawer) return [];
-    if (diffDrawer.scope === 'all') return allChangedFiles;
-    if (diffDrawer.segmentId) {
-      const segments = buildSegments(snapshot.timeline, segmentOptions(snapshot));
-      for (const segment of segments) {
-        if (segment.kind === 'process' && segment.id === diffDrawer.segmentId) {
-          const liveFiles = extractChangedFiles(segment.items);
-          if (liveFiles.length) return liveFiles;
-        }
-        if (segment.kind === 'subagent' && segment.id === diffDrawer.segmentId) {
-          const liveFiles = extractChangedFiles(segment.children);
-          if (liveFiles.length) return liveFiles;
-        }
-      }
+  const dockItems = useMemo(
+    () => (dockedApprovals
+      ? pendingActionDockItems(snapshot, { includeApprovals: true, includeAccess: true })
+      : []),
+    [snapshot, dockedApprovals],
+  );
+  const inSplit = pane != null;
+  const narrowBody = bodyWidth > 0 && bodyWidth < 860;
+  const inspectorLayout: 'docked' | 'overlay' = (inSplit || narrowBody) ? 'overlay' : 'docked';
+  const hasInspectorContent = useMemo(
+    () => inspectorHasContent(snapshot, { live }),
+    [snapshot, live],
+  );
+  const liveBackgroundTasks = useMemo(
+    () => extractInspectorBackgroundTasks(snapshot, { live }),
+    [snapshot, live],
+  );
+  const activeSubagentsCount = useMemo(
+    () => snapshot.timeline.reduce(
+      (count, item) => (item.kind === 'subagent' && (item.state === 'running' || item.state === 'requires_action') ? count + 1 : count),
+      0,
+    ),
+    [snapshot.timeline],
+  );
+  const pendingPlanSteps = useMemo(() => {
+    const v2 = snapshot.plans ?? [];
+    if (v2.length > 0) {
+      return v2.reduce((sum, plan) => sum + (plan.entries ?? []).filter((entry) => entry.status !== 'completed').length, 0);
     }
-    return diffDrawer.fallbackFiles;
-  }, [diffDrawer, allChangedFiles, snapshot]);
+    return (snapshot.plan ?? []).filter((entry) => entry.status !== 'completed').length;
+  }, [snapshot.plans, snapshot.plan]);
+  const inspectorBadgeCount = (liveBackgroundTasks.length + activeSubagentsCount + allChangedFiles.length) || pendingPlanSteps;
+  const inspectorBadgeWarning = useMemo(
+    () => snapshot.timeline.some((item) => item.kind === 'subagent' && item.state === 'requires_action'),
+    [snapshot.timeline],
+  );
+  const explicitInspectorPref = inspectorOpen !== undefined ? inspectorOpen : localInspectorOpen;
+  const inspectorEffectiveOpen = diffState != null
+    ? true
+    : explicitInspectorPref !== null
+      ? explicitInspectorPref
+      : (!inSplit && !narrowBody && hasInspectorContent);
+
+  const setInspectorPreference = useCallback((next: boolean) => {
+    if (inspectorOpen !== undefined) {
+      bridge.current.setInspectorOpen?.(sessionId, next);
+    } else {
+      setLocalInspectorOpen(next);
+    }
+  }, [inspectorOpen, bridge, sessionId]);
+
+  const inspectorStateRef = useRef({ open: inspectorEffectiveOpen });
+  inspectorStateRef.current = { open: inspectorEffectiveOpen };
 
   useEffect(() => {
-    setDiffDrawer(null);
+    bridge.current.inspectorState?.(sessionId, {
+      open: inspectorEffectiveOpen,
+      hasContent: hasInspectorContent,
+      badgeCount: inspectorBadgeCount,
+      badgeWarning: inspectorBadgeWarning,
+    });
+  }, [bridge, sessionId, inspectorEffectiveOpen, hasInspectorContent, inspectorBadgeCount, inspectorBadgeWarning]);
+
+  useEffect(() => {
+    setDiffState(null);
+    setInspectorSection(undefined);
   }, [snapshot.id]);
 
   useEffect(() => {
@@ -728,6 +529,15 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     },
     openHistory: () => setHistoryOpen(true),
     openDiagnostics: () => setDiagnosticsOpen(true),
+    openInspector: (section) => {
+      if (section) setInspectorSection(section);
+      setInspectorPreference(true);
+    },
+    toggleInspector: () => {
+      const next = !inspectorStateRef.current.open;
+      if (!next) setDiffState(null);
+      setInspectorPreference(next);
+    },
     findMatches: (query, caseSensitive = false) => {
       const snap = snapshotRef.current;
       const matches = searchAcpTimeline(snap, query, caseSensitive, {
@@ -756,7 +566,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
-  }), [onSend]);
+  }), [onSend, setInspectorPreference]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);
   useEffect(() => {
@@ -769,20 +579,20 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, [handles, sessionId, handle]);
   const locatePendingOrAskRef = useRef<() => boolean>(() => false);
   locatePendingOrAskRef.current = () => {
-    if (hasLiveAsk) {
+    if (dockItems.length > 0) {
+      const firstId = pendingRequest(dockItems[0]) ?? dockItems[0].id;
+      setDockFocus((current) => ({ requestId: firstId, nonce: current.nonce + 1 }));
       const dock = bodyRef.current?.querySelector<HTMLElement>('[data-acp-ask-dock]');
-      if (dock) {
-        if (dock.dataset.acpAskDock === 'minimized') {
-          dock.querySelector<HTMLButtonElement>('[data-acp-ask-toggle]')?.click();
-        }
-        requestAnimationFrame(() => {
-          const first = bodyRef.current?.querySelector<HTMLElement>(
-            '[data-acp-ask-dock="expanded"] button:not(:disabled), [data-acp-ask-dock="expanded"] input:not(:disabled), [data-acp-ask-dock="expanded"] textarea:not(:disabled), [data-acp-ask-dock="expanded"] [role="radio"]',
-          );
-          first?.focus();
-        });
-        return true;
+      if (dock && dock.dataset.acpAskDock === 'minimized') {
+        dock.querySelector<HTMLButtonElement>('[data-acp-ask-toggle]')?.click();
       }
+      requestAnimationFrame(() => {
+        const first = bodyRef.current?.querySelector<HTMLElement>(
+          '[data-acp-ask-dock="expanded"] button:not(:disabled), [data-acp-ask-dock="expanded"] input:not(:disabled), [data-acp-ask-dock="expanded"] textarea:not(:disabled), [data-acp-ask-dock="expanded"] [role="radio"]',
+        );
+        first?.focus();
+      });
+      return true;
     }
     if (waitingApprovals.length > 0) {
       locatePending();
@@ -814,6 +624,22 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     } finally { setPending(''); }
   }
 
+  async function answerDockedAccess(accessId: string, decision: AccessAnswer) {
+    if (pending) throw new Error('busy');
+    setPending(accessId);
+    setError('');
+    try {
+      await onAnswerAccess(accessId, decision);
+    } catch (value) {
+      setError(String((value as { message?: string })?.message ?? value));
+      throw value;
+    } finally { setPending(''); }
+  }
+
+  const focusActionDock = useCallback((requestId: string) => {
+    setDockFocus((current) => ({ requestId, nonce: current.nonce + 1 }));
+  }, []);
+
   function locatePending() {
     // Walks the waiting cards in timeline order from the one located last, skipping
     // those on screen. The out-of-sight subset changes after every jump, so indexing
@@ -831,18 +657,27 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }
 
   const openDiff = useCallback((files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => {
-    setDiffDrawer({
+    setDiffState({
       scope: segmentId ? 'turn' : 'all',
       segmentId: segmentId ?? null,
-      fallbackFiles: files,
+      files,
       activePath,
     });
-  }, []);
+    setInspectorPreference(true);
+  }, [setInspectorPreference]);
 
-  const locateDiffStep = useCallback((stepId: string) => {
-    if ((bodyRef.current?.clientWidth ?? 0) < 1040) setDiffDrawer(null);
-    timelineRef.current?.scrollToItem(stepId);
-  }, []);
+  const handleCloseInspector = useCallback(() => {
+    setDiffState(null);
+    setInspectorPreference(false);
+  }, [setInspectorPreference]);
+
+  const locateFromInspector = useCallback((itemId: string) => {
+    if (inspectorLayout === 'overlay') {
+      setDiffState(null);
+      setInspectorPreference(false);
+    }
+    timelineRef.current?.scrollToItem(itemId);
+  }, [inspectorLayout, setInspectorPreference]);
 
   const diagnosticsText = useMemo(() => live ? '' : snapshot.diagnostics.join('\n'), [live, snapshot.diagnostics]);
   // A running conversation keeps them in the pane menu; once it ends they help explain why.
@@ -854,7 +689,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       ref={bodyRef}
       className={styles.acpBody}
       data-acp-body={snapshot.id}
-      data-diff-open={diffDrawer ? '' : undefined}
+      data-inspector-open={inspectorEffectiveOpen ? '' : undefined}
+      data-diff-open={diffState ? '' : undefined}
       data-drop-active={showDropOverlay || undefined}
       onKeyDown={(event) => {
         if (event.defaultPrevented) return;
@@ -899,7 +735,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           toolName={toolName}
           active={active}
           busyKey={pending}
-          dockedAskUser={live && !login}
+          dockedAskUser={dockedApprovals}
+          dockedApprovals={dockedApprovals}
+          onFocusActionDock={focusActionDock}
           onAnswer={(requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
           onAnswerAccess={(accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
           onKillTerminal={onKillTerminal}
@@ -935,27 +773,35 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
           </div>}
         </div>}
-        <AcpBackgroundBar
-          snapshot={snapshot}
-          live={live}
-          collapseOnAsk={hasLiveAsk}
-          onKillTerminal={onKillTerminal}
-          onCancelWorkItem={onCancelWorkItem}
-          onLocateItem={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
-        />
-        {/* What the turn is doing, session-wide changed files and what waits for the person
-            share one row above the input, so the bottom of the pane never stacks status bars. */}
+        {/* What the turn is doing, lightweight inspector summary pills (only when the right-hand
+            Inspector is collapsed), and fallback pending bar share one clean row above the dock. */}
         <div className={acpStyles.statusDock} data-acp-dock="">
           <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={active} />
-          {allChangedFiles.length > 0 && <button
+          {!inspectorEffectiveOpen && liveBackgroundTasks.length > 0 && <button
+            type="button"
+            className={acpStyles.sessionFilesPill}
+            data-acp-background-pill=""
+            title={t('sessions.acpBackgroundTasks', { count: liveBackgroundTasks.length })}
+            onClick={() => {
+              setDiffState(null);
+              setInspectorSection('background');
+              setInspectorPreference(true);
+            }}
+          >
+            <span className={styles.acpBgPillDot} aria-hidden="true" />
+            <span>{t('sessions.acpBackgroundTasks', { count: liveBackgroundTasks.length })}</span>
+            <Icon name="chevronRight" size={10} />
+          </button>}
+          {!inspectorEffectiveOpen && allChangedFiles.length > 0 && <button
             type="button"
             className={acpStyles.sessionFilesPill}
             data-acp-session-files=""
-            data-active={(diffDrawer?.scope === 'all') || undefined}
+            data-active={(diffState?.scope === 'all') || undefined}
             title={t('sessions.acpSessionChangedFilesHint')}
-            onClick={() => setDiffDrawer((current) => (current?.scope === 'all'
-              ? null
-              : { scope: 'all', segmentId: null, fallbackFiles: allChangedFiles, activePath: allChangedFiles[0].path }))}
+            onClick={() => {
+              setDiffState({ scope: 'all', segmentId: null, files: allChangedFiles, activePath: allChangedFiles[0].path });
+              setInspectorPreference(true);
+            }}
           >
             <Icon name="file" size={11} />
             <span>{t('sessions.acpSessionChangedFiles', { count: allChangedSummary.files })}</span>
@@ -965,20 +811,25 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             </span>}
             <Icon name="chevronRight" size={10} />
           </button>}
-          <AcpPendingBar count={waitingApprovals.length} offscreen={offscreenApprovals.length} onLocate={locatePending} />
+          <AcpPendingBar count={dockedApprovals ? 0 : waitingApprovals.length} offscreen={dockedApprovals ? 0 : offscreenApprovals.length} onLocate={locatePending} />
         </div>
         {error && <p className={styles.acpError} role="alert">{error}</p>}
         {live && login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
           onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
-        {live && !login && <AcpAskUserDock
+        {live && !login && <AcpActionDock
           snapshot={snapshot}
           toolName={toolName}
+          active={active && focused}
           busyKey={pending}
+          dockApprovals={dockedApprovals}
           onAnswerPermission={answerDockedPermission}
+          onAnswerAccess={answerDockedAccess}
           onRespondElicitation={onRespondElicitation}
           onRespondUrlElicitation={onRespondUrlElicitation}
           onOpenUrlElicitation={onOpenUrlElicitation}
           onLocateContext={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
+          focusRequestId={dockFocus.requestId}
+          focusNonce={dockFocus.nonce}
         />}
         {/* Hidden rather than removed while a login stands in for it or the conversation has
             ended, so the draft (and a prompt a failed turn gave back) is still there afterwards. */}
@@ -1022,24 +873,21 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           />
         </>}
       </div>
-      {diffDrawer && activeDiffFiles.length > 0 && <AcpDiffDrawer
-        open
-        files={activeDiffFiles}
-        activePath={diffDrawer.activePath}
-        directory={snapshot.directory}
-        scope={diffDrawer.segmentId && allChangedFiles.length > activeDiffFiles.length ? diffDrawer.scope : (diffDrawer.segmentId && diffDrawer.scope === 'all' ? 'all' : undefined)}
-        allFilesCount={allChangedFiles.length}
-        onToggleScope={diffDrawer.segmentId && allChangedFiles.length > 0 ? () => setDiffDrawer((current) => {
-          if (!current) return null;
-          const nextScope = current.scope === 'all' ? 'turn' : 'all';
-          return { ...current, scope: nextScope };
-        }) : undefined}
-        onSelectPath={(path) => setDiffDrawer((current) => (current ? { ...current, activePath: path } : null))}
-        onClose={() => setDiffDrawer(null)}
-        onLocateStep={locateDiffStep}
+      <AcpInspector
+        snapshot={snapshot}
+        live={live}
+        open={inspectorEffectiveOpen}
+        layout={inspectorLayout}
+        diffState={diffState}
+        onDiffStateChange={setDiffState}
+        onClose={handleCloseInspector}
+        onLocateItem={locateFromInspector}
+        onKillTerminal={onKillTerminal}
+        onCancelWorkItem={onCancelWorkItem}
         onOpenPath={onOpenPath}
         onOpenTwiglane={onOpenTwiglane}
-      />}
+        initialSection={inspectorSection}
+      />
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>
           <span className={styles.dropGlyph}><Icon name="upload" size={22} /></span>

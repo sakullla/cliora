@@ -578,6 +578,8 @@ const SegmentRow = memo(function SegmentRow({
           onOpenDiff={handlers.onOpenDiff}
           onLocateItem={handlers.onLocateItem}
           dockedAskUser={dockedAskUser}
+          dockedApprovals={dockedApprovals}
+          onFocusActionDock={canFocusActionDock ? handlers.onFocusActionDock : undefined}
           forceOpen={isFindActive || isLocated}
           locateNonce={isLocated ? locateNonce : 0}
           activeFindItemId={activeFindItemId}
@@ -754,6 +756,8 @@ const SegmentRow = memo(function SegmentRow({
           onOpenDiff={handlers.onOpenDiff}
           onLocateItem={handlers.onLocateItem}
           dockedAskUser={dockedAskUser}
+          dockedApprovals={dockedApprovals}
+          onFocusActionDock={canFocusActionDock ? handlers.onFocusActionDock : undefined}
           forceOpen={forced || activeFindItemId === segment.id || locatedId === segment.id}
           locateNonce={locatedId ? locateNonce : 0}
           activeFindItemId={activeFindItemId}

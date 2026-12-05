@@ -124,12 +124,20 @@ test('locating a waiting card at the top that is not rendered brings it into vie
   await openWorkbench(page);
   const panel = panelOf(page);
   await expect(panel.locator('[data-item-id="a301"]')).toBeVisible();
-  const card = panel.getByRole('group', { name: '需要你的审批：读取会话目录外的文件' });
-  await expect(card).toHaveCount(0);
+  // The timeline row 300 turns up is virtualized out of DOM, while the bottom Action Dock surfaces it immediately.
+  const timelineRow = panel.locator('[role="log"] [data-item-id="access-top"]');
+  await expect(timelineRow).toHaveCount(0);
 
-  await panel.locator('[data-acp-pending]').getByRole('button', { name: '定位' }).click();
-  await expect(card).toBeInViewport();
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  const card = dock.getByRole('group', { name: '需要你的审批：读取会话目录外的文件' });
+  await expect(card).toBeVisible();
   await expect(card).toContainText('D:/outside/top.md');
+
+  // "View context" scrolls the virtualized timeline straight to the unrendered item at turn 1.
+  await dock.locator('[data-acp-ask-context]').click();
+  await expect(timelineRow).toBeInViewport();
+
+  await card.getByRole('button', { name: '允许一次' }).focus();
   await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(card.getByRole('button', { name: '本会话都允许读取' })).toBeFocused();

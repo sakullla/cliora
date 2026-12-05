@@ -55,6 +55,8 @@ type Config = {
   theme?: 'light' | 'dark';
   /** acp_endpoints answers these rows. */
   endpoints?: AcpEndpointSummary[];
+  /** list_acp_launch_presets answers these rows. */
+  launchPresets?: Array<Record<string, unknown>>;
   /** acp_test_endpoint answers this result. */
   endpointTest?: EndpointTest;
   /** acp_save_endpoint rejects with this reason while set. */
@@ -145,6 +147,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       sessions: (config.sessions ?? []) as Array<Record<string, unknown>>,
       /** acp_endpoints answers from here; a save appends one row. */
       endpoints: (config.endpoints ?? []) as AcpEndpointSummary[],
+      launchPresets: (config.launchPresets ?? []) as Array<Record<string, unknown>>,
       endpointSaves: [] as AcpEndpointSettings[],
       endpointDeletes: [] as string[],
       endpointTests: [] as string[],
@@ -513,6 +516,20 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             return null;
           }
           if (command === 'acp_endpoints') return state.endpoints;
+          if (command === 'list_acp_launch_presets') return state.launchPresets;
+          if (command === 'save_acp_launch_preset') {
+            const draft = (args.draft ?? {}) as Record<string, unknown>;
+            const id = String(draft.id || `preset-${state.launchPresets.length + 1}`);
+            const row = { ...draft, id, updatedAt: Date.now() };
+            const index = state.launchPresets.findIndex((item) => item.id === id);
+            if (index >= 0) state.launchPresets[index] = row;
+            else state.launchPresets.push(row);
+            return row;
+          }
+          if (command === 'delete_acp_launch_preset') {
+            state.launchPresets = state.launchPresets.filter((item) => item.id !== args.id);
+            return null;
+          }
           if (command === 'acp_save_endpoint') {
             if (state.failEndpointSave) throw { message: state.failEndpointSave };
             const settings = args.settings as AcpEndpointSettings;

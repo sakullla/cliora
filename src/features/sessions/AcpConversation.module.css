@@ -27,8 +27,7 @@
    no type or class of its own is tried on every element of the document, so every node
    a streamed reply inserted re-styled its whole ancestor chain, every frame (the freeze
    in long conversations). */
-.acpMain:has(> [data-acp-ask-dock='expanded']) > [data-acp-timeline-frame],
-.acpMain:has(> .acpBackground[data-open]) > [data-acp-timeline-frame] {
+.acpMain:has(> [data-acp-ask-dock='expanded']) > [data-acp-timeline-frame] {
   min-height: min(140px, 25%);
 }
 .acpMain > [data-acp-ask-dock='expanded'] {
@@ -47,7 +46,6 @@
 /* Reading and status surfaces outside the timeline inherit the conversation font-size
    preference so zooming scales plans, background tasks, notices and docks together. */
 .acpFooter,
-.acpBackground,
 .acpError,
 .acpMain > [data-acp-ask-dock] {
   --fs-body: var(--acp-fs-base, 14px);
@@ -59,101 +57,10 @@
   display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
 }
-/* Compact expandable bar for host-reported background tasks (R6). */
-.acpBackground {
-  display: flex; flex: none; flex-direction: column; gap: var(--space-1);
-  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
-  padding: var(--space-1) var(--space-1_5);
-  border: 1px solid color-mix(in srgb, var(--term-line) 86%, transparent);
-  border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--term-well) 56%, var(--term-bg));
-  color: var(--term-text-2); font-size: var(--fs-micro);
-}
-.acpBackgroundHead {
-  display: flex; align-items: center; gap: var(--space-1_5); min-width: 0;
-}
-.acpBackgroundToggle {
-  appearance: none; box-shadow: none;
-  display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 24px;
-  padding: 0 var(--space-1_5); border: 0; border-radius: var(--radius-sm);
-  background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.acpBackgroundToggle:hover { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
-.acpBackgroundToggle:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
-.acpBackgroundChevron { flex: none; color: var(--term-text-3); transition: transform var(--fast) var(--ease); }
-.acpBackground[data-open] .acpBackgroundChevron { transform: rotate(90deg); }
-.acpBackgroundDot {
+.acpBgPillDot {
   flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--term-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--term-accent) 22%, transparent);
 }
-.acpBackgroundTitle { flex: none; color: var(--term-fg); font-weight: var(--fw-semibold); white-space: nowrap; }
-.acpBackgroundPreview { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-text-3); text-overflow: ellipsis; white-space: nowrap; }
-.acpBackgroundPreview[data-mono] { font-family: var(--font-mono); font-variant-ligatures: none; }
-.acpBackgroundClear {
-  appearance: none; box-shadow: none;
-  display: inline-flex; flex: none; align-items: center; height: 22px; min-height: 0; padding: 0 var(--space-2);
-  border: 1px solid transparent; border-radius: var(--radius-xs);
-  background: transparent; color: var(--term-text-3); font: inherit; font-size: var(--fs-micro); cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.acpBackgroundClear:hover { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
-.acpBackgroundList {
-  display: flex; flex-direction: column; gap: var(--space-1);
-  margin: 0; padding: var(--space-1_5) var(--space-1) var(--space-0_5);
-  border-top: 1px solid color-mix(in srgb, var(--term-line) 76%, transparent);
-  list-style: none; max-height: 240px; overflow-y: auto;
-  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
-}
-.acpBackgroundItem { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
-.acpBackgroundRow {
-  display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 26px;
-  padding: var(--space-0_5) var(--space-1_5);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--term-bg) 68%, transparent);
-  border: 1px solid color-mix(in srgb, var(--term-line) 68%, transparent);
-}
-.acpBackgroundGlyph { flex: none; color: var(--term-text-3); }
-.acpBackgroundItem[data-background-kind='terminal'] .acpBackgroundGlyph { color: var(--term-accent); }
-.acpBackgroundItem[data-background-kind='session'] .acpBackgroundGlyph { color: var(--term-accent-2); }
-.acpBackgroundName { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-fg); text-overflow: ellipsis; white-space: nowrap; }
-.acpBackgroundName[data-mono] { font-family: var(--font-mono); font-variant-ligatures: none; }
-.acpBackgroundState {
-  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
-  background: var(--term-well); color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap;
-}
-.acpBackgroundState[data-running] {
-  background: color-mix(in srgb, var(--term-accent) 12%, transparent);
-  color: var(--term-accent);
-}
-.acpBackgroundActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
-.acpBackgroundAction,
-.acpBackgroundStop,
-.acpBackgroundIconBtn {
-  appearance: none; box-shadow: none;
-  display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1);
-  height: 22px; min-height: 0; padding: 0 var(--space-1_5);
-  border: 1px solid transparent; border-radius: var(--radius-xs);
-  background: transparent; color: var(--term-text-3); font: inherit; font-size: var(--fs-micro); cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.acpBackgroundIconBtn { width: 22px; padding: 0; }
-.acpBackgroundAction:hover,
-.acpBackgroundIconBtn:hover { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
-.acpBackgroundAction[aria-expanded='true'] {
-  border-color: color-mix(in srgb, var(--term-accent) 40%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 12%, transparent);
-  color: var(--term-accent);
-}
-.acpBackgroundStop { color: var(--term-danger); }
-.acpBackgroundStop:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--term-danger) 40%, var(--term-line));
-  background: color-mix(in srgb, var(--term-danger) 12%, transparent);
-  color: var(--term-danger); box-shadow: none;
-}
-.acpBackgroundStop:disabled { opacity: .45; cursor: not-allowed; }
-.acpBackgroundConsole { min-width: 0; padding-left: var(--space-1); }
-.acpBackgroundError { margin: 0; padding: 0 var(--space-1_5) var(--space-0_5); color: var(--term-danger); font-size: var(--fs-micro); }
 .acpResume {
   display: flex; align-items: center; gap: var(--space-2); margin: 0; min-width: 0;
   padding: var(--space-1_5) var(--space-2_5) var(--space-1_5) var(--space-3);
@@ -248,7 +155,7 @@
 .dropCard > span:last-child { color: var(--term-text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 
 @container acp-body (max-width: 900px) {
-  .acpFooter, .acpBackground, .acpError { max-width: none; }
+  .acpFooter, .acpError { max-width: none; }
 }
 
 @container acp-body (max-width: 560px) {
@@ -260,5 +167,5 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .acpDiagnosticsChevron, .acpBackgroundToggle, .acpBackgroundChevron { transition: none; }
+  .acpDiagnosticsChevron { transition: none; }
 }

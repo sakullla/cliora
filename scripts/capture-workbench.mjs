@@ -766,6 +766,9 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
             credentialReference: 'connection-00000000-0000-4000-8000-000000000000',
             http2PriorKnowledge: false,
           }];
+          if (command === 'list_acp_launch_presets') return [];
+          if (command === 'save_acp_launch_preset') return { ...(args.draft || {}), id: args.draft?.id || 'preset-1', updatedAt: Date.now() };
+          if (command === 'delete_acp_launch_preset') return null;
           if (command === 'acp_save_endpoint' || command === 'acp_delete_endpoint') return null;
           if (command === 'acp_test_endpoint') return {
             ok: false,

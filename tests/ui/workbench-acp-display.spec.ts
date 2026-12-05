@@ -427,12 +427,13 @@ for (const theme of ['light', 'dark'] as const) {
     const surfaces = {
       plan: panel.locator('[data-acp-plan]').first(),
       changed: panel.locator('[data-acp-changed-files]').first(),
-      permission: panel.locator('[data-item-id="tool:c2"]'),
-      access: panel.locator('[data-card="access"]'),
       elicitation: panel.locator('[data-card="url-elicitation"]'),
       ask: panel.locator('[data-acp-ask-dock="expanded"]'),
     };
     for (const locator of Object.values(surfaces)) await expect(locator).toBeVisible();
+    // Docked tool permission and directory access render compact receipts in the timeline and unify inside the Action Dock.
+    await expect(panel.locator('[role="log"] [data-acp-dock-receipt="r1"]')).toBeVisible();
+    await expect(panel.locator('[role="log"] [data-acp-dock-receipt="acc-1"]')).toBeVisible();
     const style = (locator: ReturnType<Page['locator']>) => locator.evaluate((node) => {
       const css = getComputedStyle(node);
       return { radius: css.borderTopLeftRadius, border: css.borderTopColor };
@@ -454,14 +455,14 @@ for (const theme of ['light', 'dark'] as const) {
     }
     // Everything that waits for the person draws the same waiting line.
     const waitingLine = await resolve('borderTopColor', 'var(--acp-waiting-line)');
-    for (const name of ['permission', 'access', 'elicitation', 'ask'] as const) {
+    for (const name of ['elicitation', 'ask'] as const) {
       expect(`${name}:${(await style(surfaces[name])).border}`).toBe(`${name}:${waitingLine}`);
     }
     // ...and that line comes from --acp-waiting: changing the token changes every one of them.
     await page.locator('[data-term-theme]').evaluate((root) => (root as HTMLElement).style.setProperty('--acp-waiting', 'rgb(255, 0, 255)'));
     const magentaLine = await resolve('borderTopColor', 'var(--acp-waiting-line)');
     expect(magentaLine).not.toBe(waitingLine);
-    for (const name of ['permission', 'access', 'elicitation', 'ask'] as const) {
+    for (const name of ['elicitation', 'ask'] as const) {
       // Polled: a card may ease its border colour into the new value.
       await expect.poll(async () => `${name}:${(await style(surfaces[name])).border}`).toBe(`${name}:${magentaLine}`);
     }

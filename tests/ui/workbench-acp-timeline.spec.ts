@@ -954,26 +954,27 @@ test('cards wait near their tool, the pending bar locates them, grants revoke an
   });
   await openWorkbench(page);
   const panel = panelOf(page);
-  // The authorization card sits on the tool call that asked.
-  await expect(panel.locator('[data-item-id="tool:c1"]').getByRole('group', { name: '写入 src/a.ts' })).toBeAttached();
+  // Pending approvals unify in the bottom Action Dock while timeline items keep compact waiting receipts.
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+  await expect(dock).toContainText('待处理（2）');
+  await expect(panel.locator('[role="log"] [data-item-id="tool:c1"] [data-acp-dock-receipt="r1"]')).toBeAttached();
   // The sidebar counts this conversation as waiting for approval.
   await expect(page.locator('[data-session-id="a1"]').first()).toContainText('等待批准');
 
-  // "2 waiting for you" above the composer brings each card into view, in order.
-  const bar = panel.locator('[data-acp-pending]');
-  await expect(bar).toContainText('2 项等你处理');
-  await bar.getByRole('button', { name: '定位' }).click();
-  await expect(panel.locator('[data-item-id="tool:c1"] [data-card="permission"]')).toBeInViewport();
-  await expect(panel.locator('[data-item-id="tool:c1"] [data-card="permission"] button').first()).toBeFocused();
-  // Back at the latest output both cards are out of sight again; the next locate brings the second one.
-  await panel.getByRole('log').evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
-  await expect(bar).toContainText('2 项等你处理');
-  await bar.getByRole('button', { name: '定位' }).click();
-  const card = panel.getByRole('group', { name: '需要你的审批：读取会话目录外的文件' });
-  await expect(card).toBeInViewport();
+  // "View context" jumps to the first waiting item in the timeline.
+  await dock.locator('[data-acp-ask-context]').click();
+  await expect(panel.locator('[role="log"] [data-item-id="tool:c1"]')).toBeInViewport();
+  // Switching to the second pending tab shows the directory access approval and jumps to its timeline anchor.
+  await dock.getByRole('tab').nth(1).click();
+  const card = dock.getByRole('group', { name: '需要你的审批：读取会话目录外的文件' });
+  await expect(card).toBeVisible();
   await expect(card).toContainText('D:/outside/notes.md');
-  await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
+  await dock.locator('[data-acp-ask-context]').click();
+  await expect(panel.locator('[role="log"] [data-item-id="access-1"]')).toBeInViewport();
   // Keyboard answers the card: Tab to "allow for this session", Enter.
+  await card.getByRole('button', { name: '允许一次' }).focus();
+  await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
   await page.keyboard.press('Tab');
   await expect(card.getByRole('button', { name: '本会话都允许读取' })).toBeFocused();
   await page.keyboard.press('Enter');
@@ -981,9 +982,8 @@ test('cards wait near their tool, the pending bar locates them, grants revoke an
   await send(page, { sessionId: 'a1', seq: 2, kind: 'item', item: { ...access, decision: 'allowed_session', requestId: null } });
   await send(page, { sessionId: 'a1', seq: 3, kind: 'pending', pending: ['r1'] });
   await expect(card).toHaveCount(0);
-  await expect(panel.locator('[data-item-id="access-1"]')).toContainText('已允许（本会话）');
-  await panel.getByRole('log').evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
-  await expect(bar).toContainText('1 项等你处理');
+  await expect(panel.locator('[role="log"] [data-item-id="access-1"]')).toContainText('已允许（本会话）');
+  await expect(dock).toContainText('待处理（1）');
 
   // The session grant is a shield in the input card that revokes itself.
   const grant = panel.locator('[data-acp-actions]').getByRole('button', { name: '撤销本会话的写入放行' });
@@ -994,11 +994,11 @@ test('cards wait near their tool, the pending bar locates them, grants revoke an
   await page.evaluate(() => (window as any).__acpSessionState('a1', { grants: [], pending: ['r1'], seq: 4 }));
   await expect(panel.locator('[data-badge="grant"]')).toHaveCount(0);
 
-  // Answering the last card clears the bar.
-  await panel.getByRole('group', { name: '写入 src/a.ts' }).getByRole('button', { name: '允许一次' }).click();
+  // Answering the last card clears the Action Dock.
+  await dock.getByRole('group', { name: '写入 src/a.ts' }).getByRole('button', { name: '允许一次' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'r1', 'allow']]);
   await send(page, { sessionId: 'a1', seq: 5, kind: 'pending', pending: [] });
-  await expect(bar).toHaveCount(0);
+  await expect(panel.locator('[data-acp-ask-dock]')).toHaveCount(0);
 });
 
 test('a YOLO conversation shows its badge without single-pane duplication and records automatic approvals', async ({ page }) => {
@@ -1448,23 +1448,24 @@ test('the pending bar shows only while a waiting card is out of sight, and bring
   ] as any })] });
   await openWorkbench(page);
   const panel = panelOf(page);
-  const card = panel.locator('[data-item-id="tool:c2"] [data-card="permission"]');
-  const bar = panel.locator('[data-acp-pending]');
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  const receipt = panel.locator('[role="log"] [data-item-id="tool:c2"] [data-acp-dock-receipt="r1"]');
   const log = panel.getByRole('log');
-  // In sight at the bottom: nothing to locate.
-  await expect(card).toBeInViewport();
-  await expect(bar).toHaveCount(0);
-  // Scrolled away: the bar appears and still counts every waiting card.
+  // Approval stays focused in the bottom Action Dock with no duplicate pending bar.
+  await expect(dock).toBeVisible();
+  await expect(receipt).toBeInViewport();
+  await expect(panel.locator('[data-acp-pending]')).toHaveCount(0);
+  // Scrolling away keeps the Action Dock accessible; "View context" scrolls back to the receipt.
   await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
-  await expect(card).not.toBeInViewport();
-  await expect(bar).toBeVisible();
-  await expect(bar).toContainText('1 项等你处理');
-  await expect(bar).toHaveAttribute('data-pending-offscreen', '1');
-  // Locating brings the card back, and the bar goes away with nothing left out of sight.
-  await bar.getByRole('button', { name: '定位' }).click();
-  await expect(card).toBeInViewport();
-  await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
-  await expect(bar).toHaveCount(0);
+  await expect(receipt).not.toBeInViewport();
+  await expect(dock).toBeVisible();
+  await dock.locator('[data-acp-ask-context]').click();
+  await expect(receipt).toBeInViewport();
+  // Minimizing the dock collapses it cleanly, and clicking the timeline receipt's "去处理" re-expands it.
+  await dock.locator('[data-acp-ask-minimize]').click();
+  await expect(panel.locator('[data-acp-ask-dock="minimized"]')).toContainText('待处理（1）');
+  await receipt.locator('[data-acp-receipt-focus]').click();
+  await expect(dock).toBeVisible();
 });
 
 test('the pending bar walks three far-apart waiting cards in order without skipping one', async ({ page }) => {
@@ -1481,17 +1482,21 @@ test('the pending bar walks three far-apart waiting cards in order without skipp
   ] as any })] });
   await openWorkbench(page);
   const panel = panelOf(page);
-  const cardOf = (id: string) => panel.locator(`[data-item-id="tool:${id}"] [data-card="permission"]`);
-  const bar = panel.locator('[data-acp-pending]');
-  await expect(bar).toContainText('3 项等你处理');
-  await expect(bar).toHaveAttribute('data-pending-offscreen', '3');
-  // Each click goes to the next card in timeline order, with no scrolling in between;
-  // the out-of-sight set changes after every jump, and none of A, B, C may be skipped.
-  for (const id of ['ca', 'cb', 'cc', 'ca']) {
-    await bar.getByRole('button', { name: '定位' }).click();
-    await expect(cardOf(id)).toBeInViewport();
-    await expect(cardOf(id).getByRole('button', { name: '允许一次' })).toBeFocused();
-    await expect(bar).toHaveAttribute('data-pending-offscreen', '2');
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  const receiptOf = (id: string) => panel.locator(`[role="log"] [data-item-id="tool:${id}"]`);
+  await expect(dock).toContainText('待处理（3）');
+  // Switching tabs walks all three waiting items in timeline order and jumps to each context without skipping one.
+  const targets = [
+    { index: 0, id: 'ca', title: '写入 src/a.ts' },
+    { index: 1, id: 'cb', title: '写入 src/b.ts' },
+    { index: 2, id: 'cc', title: '写入 src/c.ts' },
+    { index: 0, id: 'ca', title: '写入 src/a.ts' },
+  ];
+  for (const target of targets) {
+    await dock.getByRole('tab').nth(target.index).click();
+    await expect(dock.getByRole('group', { name: target.title })).toBeVisible();
+    await dock.locator('[data-acp-ask-context]').click();
+    await expect(receiptOf(target.id)).toBeInViewport();
   }
 });
 
@@ -1506,23 +1511,24 @@ test('a waiting card showing only a sliver at the edge of the log still counts a
   ] as any })] });
   await openWorkbench(page);
   const panel = panelOf(page);
-  const card = panel.locator('[data-item-id="tool:c2"] [data-card="permission"]');
-  const bar = panel.locator('[data-acp-pending]');
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  const receipt = panel.locator('[role="log"] [data-item-id="tool:c2"]');
   const log = panel.getByRole('log');
-  await expect(card).toBeInViewport();
-  await expect(bar).toHaveCount(0);
+  await expect(dock).toBeVisible();
+  await expect(receipt).toBeInViewport();
   // The short conversation has finished joining its rows above the viewport (idle slices).
   await expect(panel.locator('[data-acp-partial]')).toHaveCount(0);
-  // Scroll so only the top few pixels of the card peek in at the bottom of the log.
+  // Even when only a sliver of the tool row peeks into the log, the Action Dock stays fully visible and "View context" restores it.
   await log.evaluate((node, selector) => {
     const target = node.querySelector<HTMLElement>(selector)!;
     const box = node.getBoundingClientRect();
     const rect = target.getBoundingClientRect();
     node.scrollTop += rect.top - box.bottom + 6;
     node.dispatchEvent(new Event('scroll'));
-  }, '[data-item-id="tool:c2"] [data-card="permission"]');
-  await expect(bar).toBeVisible();
-  await expect(bar).toHaveAttribute('data-pending-offscreen', '1');
+  }, '[data-item-id="tool:c2"]');
+  await expect(dock).toBeVisible();
+  await dock.locator('[data-acp-ask-context]').click();
+  await expect(receipt).toBeInViewport();
 });
 
 test('a waiting authorization card stays outside the running process and answers from the keyboard', async ({ page }) => {
@@ -1538,11 +1544,12 @@ test('a waiting authorization card stays outside the running process and answers
   const work = panel.locator('[data-acp-process]');
   await expect(work).toHaveCount(1);
   await expect(work.locator('[data-item-id="tool:r0"]')).toBeVisible();
-  // The call that asks is a whole card after the process, its authorization on it.
+  // The call that asks stays outside the running process, with a waiting receipt in the timeline and its decision in the Action Dock.
   await expect(work.locator('[data-item-id="tool:c2"]')).toHaveCount(0);
-  const card = panel.locator('[data-item-id="tool:c2"]').getByRole('group', { name: '写入 src/a.ts' });
+  await expect(panel.locator('[role="log"] [data-item-id="tool:c2"] [data-acp-dock-receipt="r1"]')).toBeVisible();
+  const card = panel.locator('[data-acp-ask-dock="expanded"]').getByRole('group', { name: '写入 src/a.ts' });
   await expect(card).toBeVisible();
-  // The status line keeps the approval's own word. The card is in sight, so no bar points at it (R3).
+  // The status line keeps the approval's own word.
   await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
   await expect(panel.locator('[data-acp-pending]')).toHaveCount(0);
   // The keyboard reaches its first answer; Enter answers it.
@@ -1560,6 +1567,7 @@ test('a waiting authorization card stays outside the running process and answers
 test('an approval answers its one-off options by digit and Escape, never a lasting one, and never from the input', async ({ page }) => {
   const permission = { requestId: 'r1', turnId: 'turn-1', options: [
     { optionId: 'always', name: '总是允许', kind: 'allow_always' },
+    { optionId: 'session', name: '本会话允许', kind: 'allow_session' },
     { optionId: 'allow', name: '允许一次', kind: 'allow_once' },
     { optionId: 'reject', name: '拒绝', kind: 'reject_once' },
   ] };
@@ -1569,20 +1577,22 @@ test('an approval answers its one-off options by digit and Escape, never a lasti
   ] as any })] });
   await openWorkbench(page);
   const panel = panelOf(page);
-  const card = panel.locator('[data-item-id="tool:c2"] [data-card="permission"]');
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  const card = dock.locator('[data-card="permission"]');
   const answers = () => page.evaluate(() => (window as any).__acpTest.answers);
   await expect(card).toBeVisible();
-  // Numbers follow the one-off options in order; the lasting option has no number and no hint.
+  // Numbers follow the one-off options in order; lasting options (allow_always / allow_session) never get a digit or shortcut.
   const always = card.getByRole('button', { name: '总是允许', exact: true });
+  const session = card.getByRole('button', { name: '本会话允许', exact: true });
   const once = card.getByRole('button', { name: '允许一次', exact: true });
   const reject = card.getByRole('button', { name: '拒绝', exact: true });
-  const dismiss = card.getByRole('button', { name: '暂不处理', exact: true });
   await expect(always.locator('kbd')).toHaveCount(0);
   await expect(always).not.toHaveAttribute('aria-keyshortcuts', /.+/);
+  await expect(session.locator('kbd')).toHaveCount(0);
+  await expect(session).not.toHaveAttribute('aria-keyshortcuts', /.+/);
   await expect(once.locator('kbd')).toHaveText('1');
   await expect(reject.locator('kbd')).toHaveText('2');
-  await expect(dismiss.locator('kbd')).toHaveText('Esc');
-  await expect(card.locator('kbd')).toHaveCount(3);
+  await expect(card.locator('kbd')).toHaveCount(2);
 
   // A digit typed in the input stays in the input.
   const input = panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true });
@@ -1593,21 +1603,24 @@ test('an approval answers its one-off options by digit and Escape, never a lasti
   await page.waitForTimeout(150);
   expect(await answers()).toEqual([]);
 
-  // With focus in the card, 1 answers the first one-off option by its own id, not the lasting one.
+  // With focus in the dock card, 1 answers the first one-off option by its own id, never a lasting one.
   await always.focus();
   await page.keyboard.press('1');
   await expect.poll(answers).toEqual([['a1', 'r1', 'allow']]);
   await expect(once).toBeEnabled();
-  // 2 is the next one-off option; no digit reaches the lasting option.
+  // 2 is the next one-off option; no digit reaches any lasting option.
   await once.focus();
   await page.keyboard.press('2');
   await expect.poll(answers).toEqual([['a1', 'r1', 'allow'], ['a1', 'r1', 'reject']]);
   await expect(once).toBeEnabled();
   await once.focus();
   await page.keyboard.press('3');
-  // Escape answers "暂不处理", which is null.
+  // Escape minimizes the Action Dock without accidentally denying or cancelling the pending request.
   await page.keyboard.press('Escape');
-  await expect.poll(answers).toEqual([['a1', 'r1', 'allow'], ['a1', 'r1', 'reject'], ['a1', 'r1', null]]);
+  await expect(panel.locator('[data-acp-ask-dock="minimized"]')).toBeVisible();
+  // Deliberately waits: Escape must never send null/deny to the host.
+  await page.waitForTimeout(150);
+  expect(await answers()).toEqual([['a1', 'r1', 'allow'], ['a1', 'r1', 'reject']]);
 });
 
 test('finding a command inside a folded process opens it and highlights the step', async ({ page }) => {
@@ -2097,7 +2110,7 @@ test('the status line and a waiting approval do not repeat a verb or claim input
     userMessage('u1', '构建一下'),
     toolItem('v1', { title: '运行 npm run verify', toolKind: 'execute', status: 'pending', rawInput: '{"command":"npm run verify"}', permission }),
   ]);
-  await expect(panel.locator('[data-request-id="r1"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-ask-dock="expanded"] [data-request-id="r1"]')).toBeVisible();
   await expect(panel.locator('[data-acp-raw-progress]')).toHaveCount(0);
 });
 
@@ -2282,7 +2295,7 @@ test('multi-file changed strip review action opens diff drawer with file counter
   const drawer = panel.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
   await expect(drawer.locator('[data-acp-diff-drawer-counter]')).toHaveText('1 / 2');
-  await expect(drawer.locator('[data-acp-diff-drawer-resizer]')).toBeVisible();
+  await expect(panel.locator('[data-acp-inspector-resizer]')).toBeVisible();
   await drawer.locator('[data-acp-diff-drawer-next]').click();
   await expect(drawer.locator('[data-acp-diff-drawer-counter]')).toHaveText('2 / 2');
   await drawer.locator('[data-acp-diff-drawer-close]').click();
@@ -2448,7 +2461,13 @@ test('session-wide changed files pill opens a live Diff drawer with wrap toggle,
   await openWorkbench(page);
   const panel = panelOf(page);
 
-  // Session-wide changed-files pill in the status dock opens the live Diff drawer.
+  // Right-hand Inspector auto-opens for changed files; closing it reveals the lightweight bottom session-files pill.
+  const inspector = panel.locator('[data-acp-inspector]');
+  await expect(inspector).toBeVisible();
+  await inspector.locator('[data-acp-inspector-close]').click();
+  await expect(inspector).toHaveCount(0);
+
+  // Session-wide changed-files pill in the status dock opens the live Diff drawer inside the Inspector.
   const pill = panel.locator('[data-acp-session-files]');
   await expect(pill).toBeVisible();
   await expect(pill).toContainText('共改动 1 个文件');
@@ -2484,12 +2503,13 @@ test('session-wide changed files pill opens a live Diff drawer with wrap toggle,
       pending: ['req-acc-1'],
     }),
   });
-  await expect(pill).toContainText('共改动 2 个文件');
   await expect(drawer.locator('[data-acp-diff-drawer-file="src/two.ts"]')).toBeVisible();
   await drawer.locator('[data-acp-diff-drawer-close]').click();
+  await inspector.locator('[data-acp-inspector-close]').click();
+  await expect(pill).toContainText('共改动 2 个文件');
 
-  // Pressing `1` inside a pending AcpAccessCard answers "allow once".
-  const card = panel.locator('[data-card="access"][data-request-id="req-acc-1"]');
+  // Pressing `1` while the pending AcpAccessCard is docked in the bottom Action Dock answers "allow once".
+  const card = panel.locator('[data-acp-ask-dock="expanded"] [data-card="access"][data-request-id="req-acc-1"]');
   await card.locator('button').first().focus();
   await page.keyboard.press('1');
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.accessAnswers)).toEqual([['a1', 'req-acc-1', 'once']]);

@@ -56,6 +56,8 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onOpenDiff,
   onLocateItem,
   dockedAskUser = false,
+  dockedApprovals = false,
+  onFocusActionDock,
   forceOpen = false,
   locateNonce = 0,
   activeFindItemId = null,
@@ -81,6 +83,8 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   onLocateItem?: (id: string) => void;
   dockedAskUser?: boolean;
+  dockedApprovals?: boolean;
+  onFocusActionDock?: (requestId: string) => void;
   forceOpen?: boolean;
   locateNonce?: number;
   activeFindItemId?: string | null;
@@ -108,16 +112,17 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     if (child.kind === 'tool') {
       const request = child.permission;
       if (!request || !acpCardAnswerable(snapshot, request.requestId)) return false;
-      return !(dockedAskUser && request.userQuestion);
+      if (dockedAskUser && request.userQuestion) return false;
+      return !dockedApprovals;
     }
     if (child.kind === 'access') {
-      return !!child.requestId && acpCardAnswerable(snapshot, child.requestId);
+      return !!child.requestId && acpCardAnswerable(snapshot, child.requestId) && !dockedApprovals;
     }
     if (child.kind === 'elicitation') {
       return child.decision === 'pending' && !!child.requestId && acpCardAnswerable(snapshot, child.requestId) && !dockedAskUser;
     }
     return false;
-  }), [children, snapshot, dockedAskUser]);
+  }), [children, snapshot, dockedAskUser, dockedApprovals]);
 
   const open = choice ?? hasLiveCard;
 
@@ -179,9 +184,18 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         const answerable = !!request && acpCardAnswerable(snapshot, request.requestId);
         if (answerable) {
           if (dockedAskUser && request.userQuestion) {
-            return <p key={child.id} className={styles.turn} data-item-id={child.id} data-acp-ask-anchor={request.requestId} data-located={childLocated || undefined}>
-              <Icon name="info" size={12} />
+            return <p key={child.id} className={`${styles.turn} ${styles.askAnchor}`} data-item-id={child.id} data-acp-ask-anchor={request.requestId} data-located={childLocated || undefined}>
+              <span className={styles.dockReceiptDot} aria-hidden="true" />
+              <Icon name="user" size={12} className={styles.dockReceiptIcon} />
               <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary: child.title || child.callId })}</span>
+              {onFocusActionDock && <button
+                type="button"
+                className={styles.dockReceiptAction}
+                data-acp-receipt-focus=""
+                onClick={() => onFocusActionDock(request.requestId)}
+              >
+                {t('sessions.acpDockedHandleNow', { defaultValue: '去处理' })}
+              </button>}
             </p>;
           }
           return <AcpToolCard
@@ -193,6 +207,8 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             onKillTerminal={onKillTerminal}
             onCancelWorkItem={onCancelWorkItem}
             onOpenPath={onOpenPath}
+            dockedApproval={dockedApprovals}
+            onFocusDock={onFocusActionDock ? () => onFocusActionDock(request.requestId) : undefined}
             forceOpen={childForced}
             locateNonce={childLocated ? locateNonce : 0}
             searchQuery={searchQuery}
@@ -281,6 +297,8 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           onAnswer={onAnswerAccess}
           directory={snapshot.directory}
           onOpenPath={onOpenPath}
+          dockedReceipt={dockedApprovals}
+          onFocusDock={child.requestId && onFocusActionDock ? () => onFocusActionDock(child.requestId!) : undefined}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={childFindActive}
@@ -289,9 +307,19 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       case 'elicitation': {
         const live = child.decision === 'pending' && !!child.requestId && snapshot.pending.includes(child.requestId);
         if (dockedAskUser && live && child.requestId) {
-          return <p key={child.id} className={styles.turn} data-item-id={child.id} data-acp-ask-anchor={child.requestId} data-located={childLocated || undefined}>
-            <Icon name="info" size={12} />
+          const reqId = child.requestId;
+          return <p key={child.id} className={`${styles.turn} ${styles.askAnchor}`} data-item-id={child.id} data-acp-ask-anchor={reqId} data-located={childLocated || undefined}>
+            <span className={styles.dockReceiptDot} aria-hidden="true" />
+            <Icon name={child.mode === 'url' ? 'link' : 'info'} size={12} className={styles.dockReceiptIcon} />
             <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary: previewText(child.message) || t('sessions.acpCardElicitation') })}</span>
+            {onFocusActionDock && <button
+              type="button"
+              className={styles.dockReceiptAction}
+              data-acp-receipt-focus=""
+              onClick={() => onFocusActionDock(reqId)}
+            >
+              {t('sessions.acpDockedHandleNow', { defaultValue: '去处理' })}
+            </button>}
           </p>;
         }
         if (live || child.mode === 'url') {

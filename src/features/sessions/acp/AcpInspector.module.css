@@ -1315,7 +1315,7 @@
 }
 
 .diffSidebarRefined {
-  width: 196px;
+  width: 184px;
   border-right: 1px solid color-mix(in srgb, var(--term-line) 66%, transparent);
   background: color-mix(in srgb, var(--term-bar) 54%, var(--term-bg));
 }
@@ -1377,7 +1377,7 @@
 }
 
 /* Narrow diff view inside Inspector: swap vertical sidebar for horizontal pill bar */
-@container acp-inspector (max-width: 560px) {
+@container acp-inspector (max-width: 460px) {
   .diffSidebarRefined {
     display: none;
   }
