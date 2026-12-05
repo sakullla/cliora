@@ -2102,6 +2102,9 @@ test('built-in diff drawer switches files by keyboard, supports overlay mode at 
   await expect(drawer).toBeVisible();
   await expect(drawer).toContainText('a.ts');
   await noHorizontalOverflow(page);
+  // The full-width overlay Diff has no width to adjust, so it offers no separator.
+  await expect(panel.locator('[data-acp-inspector]')).toHaveAttribute('data-layout', 'overlay');
+  await expect(panel.locator('[data-acp-inspector-resizer]')).toHaveCount(0);
 
   // ArrowDown switches to the second file; ArrowUp switches back.
   await drawer.press('ArrowDown');
@@ -2524,6 +2527,95 @@ test('multi-file changed strip review action opens diff drawer with file counter
   const expandedHeight = (await input.boundingBox())!.height;
   expect(expandedHeight).toBeGreaterThan(compactHeight);
 });
+
+for (const theme of ['light', 'dark'] as const) {
+  test(`overview Inspector separator is reachable by Tab, resizes within its range and shows a clear focus ring in the ${theme} theme`, async ({ page }) => {
+    await installAcpMock(page, {
+      interaction: 'acp',
+      theme,
+      conversations: [snapshot({
+        id: 'a1',
+        state: 'ready',
+        lastTurnReason: 'end_turn',
+        directory: '/work',
+        timeline: [
+          userMessage('u1', '调整样式'),
+          toolItem('edit-1', { title: '编辑 src/a.css', toolKind: 'edit', status: 'completed', content: [{ type: 'diff', path: '/work/src/a.css', oldText: 'gap: 4px;\n', newText: 'gap: 8px;\n', truncated: false }] }),
+          agentMessage('m1', '样式已调整。', { turnId: 'turn-1' }),
+          turnItem('turn-1', 'end_turn'),
+        ] as any,
+      })],
+    });
+    await page.setViewportSize({ width: 1360, height: 820 });
+    await openWorkbench(page);
+    await expect(page.locator(`[data-term-theme="${theme}"]`)).toHaveCount(1);
+    const panel = panelOf(page);
+    const inspector = panel.locator('[data-acp-inspector]');
+    await expect(inspector).toHaveAttribute('data-mode', 'overview');
+    await expect(inspector).toHaveAttribute('data-layout', 'docked');
+    const resizer = inspector.locator('[data-acp-inspector-resizer]');
+    await expect(resizer).toHaveAttribute('role', 'separator');
+    await expect(resizer).toHaveAttribute('aria-orientation', 'vertical');
+    // Overview width is bounded by the fixed Overview limits (the pane is wide enough for the full max).
+    await expect(resizer).toHaveAttribute('aria-valuemin', '252');
+    await expect(resizer).toHaveAttribute('aria-valuemax', '440');
+    const initialWidth = Number(await resizer.getAttribute('aria-valuenow'));
+    expect(initialWidth).toBe(304);
+
+    // The separator is in the Tab sequence: Tab leaves it and Shift+Tab comes back by keyboard.
+    await resizer.focus();
+    await page.keyboard.press('Tab');
+    await expect(resizer).not.toBeFocused();
+    await page.keyboard.press('Shift+Tab');
+    await expect(resizer).toBeFocused();
+    // Read the ring once the focus styles settle; a keyboard focus can be sampled mid-style-update.
+    const ring = () => resizer.evaluate((node) => {
+      const style = getComputedStyle(node);
+      const probe = document.createElement('span');
+      probe.style.color = 'var(--term-accent)';
+      node.parentElement!.appendChild(probe);
+      const accent = getComputedStyle(probe).color;
+      probe.remove();
+      const outlineColor = style.outlineColor;
+      return {
+        focusVisible: node.matches(':focus-visible'),
+        outline: `${style.outlineStyle} ${style.outlineWidth}`,
+        accentRing: outlineColor === accent,
+        distinctFromPanel: outlineColor !== getComputedStyle(node.parentElement!).backgroundColor,
+        accentLine: getComputedStyle(node, '::after').backgroundColor === accent,
+      };
+    });
+    await expect.poll(ring).toEqual({ focusVisible: true, outline: 'solid 2px', accentRing: true, distinctFromPanel: true, accentLine: true });
+
+    // Arrow keys step by 16px, Home/End jump to the advertised limits, and the rendered width follows.
+    await page.keyboard.press('ArrowLeft');
+    await expect(resizer).toHaveAttribute('aria-valuenow', String(initialWidth + 16));
+    await expect.poll(async () => Math.round((await inspector.boundingBox())!.width)).toBe(initialWidth + 16);
+    await page.keyboard.press('ArrowRight');
+    await expect(resizer).toHaveAttribute('aria-valuenow', String(initialWidth));
+    await page.keyboard.press('Home');
+    await expect(resizer).toHaveAttribute('aria-valuenow', '252');
+    await page.keyboard.press('ArrowRight');
+    await expect(resizer).toHaveAttribute('aria-valuenow', '252');
+    await page.keyboard.press('End');
+    await expect(resizer).toHaveAttribute('aria-valuenow', '440');
+    await page.keyboard.press('ArrowLeft');
+    await expect(resizer).toHaveAttribute('aria-valuenow', '440');
+    await expect.poll(async () => Math.round((await inspector.boundingBox())!.width)).toBe(440);
+
+    // Pointer dragging shares the same limits.
+    const box = (await resizer.boundingBox())!;
+    await page.mouse.move(box.x + box.width / 2, box.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 600, box.y + 40, { steps: 4 });
+    await page.mouse.up();
+    await expect(resizer).toHaveAttribute('aria-valuenow', '252');
+
+    // Double-click restores the default width.
+    await resizer.dblclick();
+    await expect(resizer).toHaveAttribute('aria-valuenow', String(initialWidth));
+  });
+}
 
 test('execute tool renders structured mini-console card with parsed exit code, duration, wrap toggle and no ligatures, and composer disables spellcheck/autocorrect', async ({ page }) => {
   const command = 'grep -nE "background|border-color|--bg|--sidebar|--surface" src/styles/shell.css | head -n 45';
