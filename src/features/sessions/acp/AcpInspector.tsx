@@ -29,7 +29,10 @@ import {
   buildInspectorModel,
   clampInspectorWidth,
   defaultInspectorWidth,
+  INSPECTOR_DIFF_MIN_WIDTH,
   INSPECTOR_OVERVIEW_DEFAULT_WIDTH,
+  INSPECTOR_OVERVIEW_MAX_WIDTH,
+  INSPECTOR_OVERVIEW_MIN_WIDTH,
   resolveInspectorDiffFiles,
   type InspectorBackgroundTask,
   type InspectorSectionId,
@@ -442,6 +445,15 @@ export const AcpInspector = memo(function AcpInspector({
       : (overviewWidth ?? defaultInspectorWidth('overview', parentWidth));
     return clampInspectorWidth(raw, mode, parentWidth);
   }, [layout, mode, diffWidth, overviewWidth, parentWidth]);
+  const widthLimits = useMemo(() => ({
+    min: clampInspectorWidth(mode === 'diff' ? INSPECTOR_DIFF_MIN_WIDTH : INSPECTOR_OVERVIEW_MIN_WIDTH, mode, parentWidth),
+    max: clampInspectorWidth(mode === 'diff' ? Number.MAX_SAFE_INTEGER : INSPECTOR_OVERVIEW_MAX_WIDTH, mode, parentWidth),
+  }), [mode, parentWidth]);
+  const setWidth = useCallback((width: number) => {
+    const next = clampInspectorWidth(width, mode, parentWidth);
+    if (mode === 'diff') setDiffWidth(next);
+    else setOverviewWidth(next);
+  }, [mode, parentWidth]);
 
   const toggleSection = useCallback((section: InspectorSectionId) => {
     setCollapsedSections((current) => {
@@ -525,19 +537,14 @@ export const AcpInspector = memo(function AcpInspector({
   function startResize(event: React.PointerEvent<HTMLDivElement>) {
     if (layout === 'overlay' && mode === 'diff') return;
     const panel = rootRef.current;
-    const container = panel?.parentElement;
-    if (!panel || !container) return;
+    if (!panel) return;
     event.preventDefault();
     const startX = event.clientX;
     const startWidth = panel.getBoundingClientRect().width;
-    const containerW = container.clientWidth;
     setResizing(true);
 
     const onMove = (moveEvent: PointerEvent) => {
-      const candidate = startWidth + (startX - moveEvent.clientX);
-      const clamped = clampInspectorWidth(candidate, mode, containerW);
-      if (mode === 'diff') setDiffWidth(clamped);
-      else setOverviewWidth(clamped);
+      setWidth(startWidth + (startX - moveEvent.clientX));
     };
 
     const onUp = () => {
@@ -550,6 +557,22 @@ export const AcpInspector = memo(function AcpInspector({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+  }
+
+  function resizeWithKeyboard(event: React.KeyboardEvent<HTMLDivElement>) {
+    const current = resolvedWidth ?? defaultInspectorWidth(mode, parentWidth);
+    const next = event.key === 'ArrowLeft'
+      ? current + 16
+      : event.key === 'ArrowRight'
+        ? current - 16
+        : event.key === 'Home'
+          ? widthLimits.min
+          : event.key === 'End'
+            ? widthLimits.max
+            : null;
+    if (next == null) return;
+    event.preventDefault();
+    setWidth(next);
   }
 
   function resetResize() {
@@ -596,7 +619,12 @@ export const AcpInspector = memo(function AcpInspector({
       aria-label={t('sessions.acpInspectorResize', '拖拽调整控制台宽度，双击重置')}
       title={t('sessions.acpInspectorResize', '拖拽调整控制台宽度，双击重置')}
       aria-valuenow={resolvedWidth ?? INSPECTOR_OVERVIEW_DEFAULT_WIDTH}
+      aria-valuemin={widthLimits.min}
+      aria-valuemax={widthLimits.max}
+      aria-keyshortcuts="ArrowLeft ArrowRight Home End"
+      tabIndex={0}
       onPointerDown={startResize}
+      onKeyDown={resizeWithKeyboard}
       onDoubleClick={resetResize}
     />}
 

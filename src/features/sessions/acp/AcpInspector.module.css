@@ -89,6 +89,15 @@
   background: var(--term-accent);
 }
 
+.resizer:focus-visible {
+  outline: 2px solid var(--term-accent);
+  outline-offset: 1px;
+}
+
+.resizer:focus-visible::after {
+  background: var(--term-accent);
+}
+
 /* ---------- Inspector Overview Header ---------- */
 
 .header {
