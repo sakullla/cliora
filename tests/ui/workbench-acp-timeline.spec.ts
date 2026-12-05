@@ -96,6 +96,55 @@ test('a reply renders Markdown, copies a code block as its source and keeps HTML
   await expect(panel.locator('[data-item-id="u1"]')).toHaveAttribute('data-role', 'user');
 });
 
+test('long user messages collapse without losing copy, refill, attachments or find navigation', async ({ page }) => {
+  const longText = [...Array.from({ length: 12 }, (_, index) => `第 ${index + 1} 行：检查长提示词的阅读与操作。`), '最后一行定位锚点'].join('\n');
+  await page.addInitScript(() => {
+    Object.assign(window, { __copied: [] });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { (window as any).__copied.push(value); } } });
+  });
+  await installAcpMock(page, { interaction: 'acp', conversations: [
+    snapshot({ id: 'a1', state: 'ready', timeline: [
+      { ...userMessage('u-long', longText), attachments: [{ type: 'file', name: 'requirements.md' }] },
+      userMessage('u-short', '短消息保持原样'),
+      agentMessage('m1', '已收到完整要求。'),
+    ] as any }),
+    snapshot({ id: 'a2', state: 'ready', timeline: [agentMessage('other', '另一个会话')] }),
+  ] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const message = panel.locator('[data-item-id="u-long"]');
+  const body = message.locator('[data-acp-user-text]');
+  const toggle = message.locator('[data-acp-user-expand]');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(body).toHaveAttribute('data-collapsed', '');
+  await expect(message.locator('[data-type="file"]')).toContainText('requirements.md');
+  await expect(panel.locator('[data-item-id="u-short"] [data-acp-user-expand]')).toHaveCount(0);
+
+  await message.hover();
+  await message.getByRole('button', { name: '复制这条消息' }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe(longText);
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(body).not.toHaveAttribute('data-collapsed', '');
+  await page.locator('[role="tab"][data-session-id="a2"]').click();
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await page.keyboard.press('Control+Shift+F');
+  await page.getByRole('search').getByRole('searchbox').fill('最后一行定位锚点');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(body).not.toHaveAttribute('data-collapsed', '');
+  await page.getByRole('search').getByRole('searchbox').press('Escape');
+
+  await message.hover();
+  await message.locator('[data-acp-reuse]').click();
+  await expect(panel.locator('[data-acp-composer] textarea')).toHaveValue(longText);
+  await noHorizontalOverflow(page);
+});
+
 test('scrolling up stops following, counts new items and returns on "back to latest"', async ({ page }) => {
   const history = Array.from({ length: 40 }, (_, index) => agentMessage(`h${index}`, `第 ${index} 段较长的历史回复，用来撑满对话区域。`.repeat(3)));
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: history })] });
@@ -1227,7 +1276,7 @@ test('code wrap toggle, diff copy/line-numbers/incremental expand, thought previ
   const userMsg = panel.locator('[data-item-id="u1"]');
   await userMsg.hover();
   await userMsg.getByRole('button', { name: '回填到输入框', exact: true }).click();
-  const input = panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true });
+  const input = panel.locator('[data-acp-composer] textarea');
   await expect(input).toHaveValue('帮我重构工具栏样式');
   await expect(input).toBeFocused();
   expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
@@ -1595,7 +1644,7 @@ test('an approval answers its one-off options by digit and Escape, never a lasti
   await expect(card.locator('kbd')).toHaveCount(2);
 
   // A digit typed in the input stays in the input.
-  const input = panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true });
+  const input = panel.locator('[data-acp-composer] textarea');
   await input.focus();
   await page.keyboard.press('1');
   await expect(input).toHaveValue('1');
@@ -1739,7 +1788,7 @@ test('interim steps render inline code chips, agent replies offer one-click quot
   const reply = panel.locator('[data-item-id="m-final"]');
   await reply.hover();
   await reply.locator('[data-acp-quote]').click();
-  await expect(panel.getByRole('textbox', { name: '给 Codex 的消息', exact: true })).toHaveValue('> 全部样式已收口。\n\n');
+  await expect(panel.locator('[data-acp-composer] textarea')).toHaveValue('> 全部样式已收口。\n\n');
 
   // Standalone thoughts and tool text outputs both offer one-click copy.
   await send(page, {

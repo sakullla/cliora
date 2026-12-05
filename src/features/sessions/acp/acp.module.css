@@ -511,6 +511,23 @@ details[open] > summary > .disclosure,
   box-shadow: 0 1px 3px -1px color-mix(in srgb, var(--term-shadow) 14%, transparent);
 }
 .userCommandHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
+.userMessageText { min-width: 0; }
+.userMessageText[data-collapsed] {
+  max-height: 9em; overflow: hidden;
+  -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5em), transparent);
+  mask-image: linear-gradient(to bottom, #000 calc(100% - 2.5em), transparent);
+}
+.userMessageExpand {
+  appearance: none; display: inline-flex; align-items: center; align-self: flex-start; gap: var(--space-1);
+  min-height: 24px; padding: 0 var(--space-1_5); border: 0; border-radius: var(--radius-sm);
+  background: transparent; color: var(--term-text-2); box-shadow: none;
+  font-size: var(--fs-micro); font-weight: var(--fw-medium); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.userMessageExpand:hover { background: var(--term-hover); color: var(--term-accent); }
+.userMessageExpand:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+.userMessageChevron { flex: none; transition: transform var(--fast) var(--ease); }
+.userMessageExpand[aria-expanded='true'] .userMessageChevron { transform: rotate(90deg); }
 .messageHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 26px; }
 .messageHeadTools {
   display: inline-flex; align-items: center; gap: var(--space-0_5); flex: none;
@@ -2178,7 +2195,7 @@ button.autoApproveRow:hover .autoApproveSubject,
   .cursor > span { opacity: .65; }
   .agentBody[data-typing] > [data-tone='terminal'] > p:last-child::after { animation: none; opacity: .65; }
   .emptyAction:hover:not(:disabled) { transform: none; }
-  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction, .dockReceiptAction { transition: none; }
+  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .userMessageExpand, .userMessageChevron, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction, .dockReceiptAction { transition: none; }
 }
 /* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
 .thoughtBody strong, .stepThought strong { color: var(--term-fg); font-weight: var(--fw-semibold); }

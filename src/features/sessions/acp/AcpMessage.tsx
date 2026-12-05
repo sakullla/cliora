@@ -212,6 +212,7 @@ export const AcpMessage = memo(function AcpMessage({
   const structuredHeadRef = useRef<HTMLButtonElement | null>(null);
   const [thoughtOpen, setThoughtOpen] = useViewMemory(`thought:${message.id}`, false);
   const [structuredOpen, setStructuredOpen] = useViewMemory(`msg-fold:${message.id}`, false);
+  const [userOpen, setUserOpen] = useViewMemory(`user-fold:${message.id}`, false);
   const [openError, setOpenError] = useState('');
   // Starts unforced, so a message that mounts already targeted opens too.
   const [prevForceOpen, setPrevForceOpen] = useState(false);
@@ -220,6 +221,7 @@ export const AcpMessage = memo(function AcpMessage({
     if (forceOpen) {
       setThoughtOpen(true);
       setStructuredOpen(true);
+      setUserOpen(true);
     }
   }
 
@@ -404,6 +406,8 @@ export const AcpMessage = memo(function AcpMessage({
 
   if (role === 'user') {
     const showReuse = canReuse && !!onReuse && message.text.trim().length > 0;
+    const longMessage = message.text.length > 640 || message.text.split(/\r?\n/).length > 10;
+    const userTextId = `${structuredBodyId}-user`;
     const imageAttachments = message.attachments?.filter((attachment) => attachment.type === 'image') ?? [];
     const imageCount = imageAttachments.length;
     const files = message.attachments?.filter((attachment) => attachment.type !== 'image') ?? [];
@@ -426,15 +430,28 @@ export const AcpMessage = memo(function AcpMessage({
           </span>
           {classification.token && <code className={styles.structuredToken}>{classification.token}</code>}
         </div>}
-        {(() => {
-          // The badge above names the command: the body says only what follows it.
-          const token = hasInlineBadge ? classification.token : null;
-          const lead = message.text.trimStart();
-          const findsToken = !!token && !!searchQuery.trim() && (searchCase ? token.includes(searchQuery.trim()) : token.toLowerCase().includes(searchQuery.trim().toLowerCase()));
-          const body = token && !findsToken && lead.startsWith(token) ? lead.slice(token.length).replace(/^[ \t]*\r?\n?/, '').replace(/^[ \t]+/, '') : message.text;
-          if (token && !body && !truncated) return null;
-          return <p className={styles.plainText}>{body ? renderRuns(body, searchQuery, searchCase) : ' '}{truncated}</p>;
-        })()}
+        <div id={userTextId} className={styles.userMessageText} data-acp-user-text="" data-collapsed={longMessage && !userOpen ? '' : undefined}>
+          {(() => {
+            // The badge above names the command: the body says only what follows it.
+            const token = hasInlineBadge ? classification.token : null;
+            const lead = message.text.trimStart();
+            const findsToken = !!token && !!searchQuery.trim() && (searchCase ? token.includes(searchQuery.trim()) : token.toLowerCase().includes(searchQuery.trim().toLowerCase()));
+            const body = token && !findsToken && lead.startsWith(token) ? lead.slice(token.length).replace(/^[ \t]*\r?\n?/, '').replace(/^[ \t]+/, '') : message.text;
+            if (token && !body && !truncated) return null;
+            return <p className={styles.plainText}>{body ? renderRuns(body, searchQuery, searchCase) : ' '}{truncated}</p>;
+          })()}
+        </div>
+        {longMessage && <button
+          type="button"
+          className={styles.userMessageExpand}
+          data-acp-user-expand=""
+          aria-expanded={userOpen}
+          aria-controls={userTextId}
+          onClick={() => setUserOpen(!userOpen)}
+        >
+          <Icon name="chevronRight" size={11} className={styles.userMessageChevron} />
+          <span>{t(userOpen ? 'sessions.acpMessageCollapse' : 'sessions.acpMessageExpand')}</span>
+        </button>}
         <AcpUserImages messageId={message.id} count={imageCount} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
         {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
           {files.map((attachment, index) => <li key={index} className={styles.attachment} data-type={attachment.type}>
