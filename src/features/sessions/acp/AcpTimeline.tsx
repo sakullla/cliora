@@ -1464,16 +1464,22 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       setFollowing(false);
       setAnchor(timelineRef.current[timelineRef.current.length - 1]?.id ?? null);
     }
-    const found = findItemNode(node, id);
-    if (!found) {
+    // Scrolls the row into the rendered range once. Also used when a row that was still
+    // mounted at the start (kept only while it held focus, say) unmounts before the next frame.
+    let scrolled = false;
+    const bringIntoRange = () => {
+      const host = logRef.current;
+      if (scrolled || !host) return;
+      scrolled = true;
       const index = keyIndex(segmentId ?? id);
       const target = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
       if (target) {
-        node.scrollTop = Math.max(0, target.start + target.size / 2 - node.clientHeight / 2);
-        lastTopRef.current = node.scrollTop;
-        lastHeightRef.current = node.scrollHeight;
+        host.scrollTop = Math.max(0, target.start + target.size / 2 - host.clientHeight / 2);
+        lastTopRef.current = host.scrollTop;
+        lastHeightRef.current = host.scrollHeight;
       }
-    }
+    };
+    if (!findItemNode(node, id)) bringIntoRange();
     let frames = 0;
     const attempt = () => {
       const item = logRef.current && findItemNode(logRef.current, id);
@@ -1482,6 +1488,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         run(item);
         return;
       }
+      bringIntoRange();
       frames += 1;
       if (frames > REVEAL_FRAMES) { revealRef.current = null; return; }
       if (revealRef.current) revealRef.current.frame = window.requestAnimationFrame(attempt);
@@ -1940,7 +1947,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
               activeFindItemId={contains(key, activeFindItemId) ? activeFindItemId : null}
               locatedId={contains(key, locatedId) ? locatedId : null}
               locateNonce={contains(key, locatedId) ? locateNonce : 0}
-              findRevealRevision={findRevealRevision}
+              findRevealRevision={contains(key, activeFindItemId) ? findRevealRevision : 0}
               forced={forced}
               searchQuery={searchQuery}
               searchCase={searchCase}

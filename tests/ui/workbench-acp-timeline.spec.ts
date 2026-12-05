@@ -146,6 +146,8 @@ test('long user messages collapse without losing copy, refill, attachments or fi
   await expect(body).not.toHaveAttribute('data-collapsed', '');
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  // The row stays mounted only while its toggle holds focus; Enter moves focus to the
+  // find box first, so the row can unmount between the reveal and its next frame.
   await panel.getByRole('log').evaluate((node) => { node.scrollTop = 0; });
   await search.press('Enter');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -159,6 +161,89 @@ test('long user messages collapse without losing copy, refill, attachments or fi
   await message.hover();
   await message.locator('[data-acp-reuse]').click();
   await expect(panel.locator('[data-acp-composer] textarea')).toHaveValue(longText);
+  await noHorizontalOverflow(page);
+});
+
+test('streaming with find open keeps a folded match folded and the reader at the latest', async ({ page }) => {
+  const longText = [
+    ...Array.from({ length: 14 }, (_, index) => `第 ${index + 1} 行：很长的需求说明。`),
+    '流式查找尾行锚点',
+  ].join('\n');
+  await installAcpMock(page, { interaction: 'acp', conversations: [
+    snapshot({ id: 'a1', state: 'running', timeline: [
+      userMessage('u-long', longText),
+      ...Array.from({ length: 60 }, (_, index) => agentMessage(`r${index}`, `第 ${index} 段较长的回复，用来撑满对话区域。`.repeat(3))),
+    ] as any }),
+  ] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const message = panel.locator('[data-item-id="u-long"]');
+  const toggle = message.locator('[data-acp-user-expand]');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await expect(panel.locator('[data-item-id="r59"]')).toBeVisible();
+
+  await page.keyboard.press('Control+Shift+F');
+  const search = page.getByRole('search').getByRole('searchbox');
+  await search.fill('流式查找尾行锚点');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  // Back at the latest, output keeps streaming while the find bar stays open.
+  await log.evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  let seq = 2;
+  for (let index = 0; index < 6; index += 1) {
+    await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'live', role: 'agent', text: `流式片段 ${index}，继续输出更多内容。\n\n`, truncated: false, turnId: 'turn-1', subagent: null });
+    // Let the find bar's refresh (about 140ms after output) land before the next chunk.
+    await page.waitForTimeout(200);
+    expect(await distance()).toBeLessThanOrEqual(2);
+  }
+  await expect(panel.locator('[data-item-id="live"]')).toContainText('流式片段 5');
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+  await expect(page.getByRole('search')).toBeVisible();
+
+  // Enter is a deliberate step: it reveals the same match again and reopens it.
+  await search.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => {
+    const logBox = await log.boundingBox();
+    const markBox = await message.locator('mark').first().boundingBox();
+    return !!logBox && !!markBox && markBox.y >= logBox.y && markBox.y + markBox.height <= logBox.y + logBox.height;
+  }).toBe(true);
+});
+
+test('a long user message folds only when it runs past the folded height', async ({ page }) => {
+  // Both pass the character threshold; only the one that really runs past 9em folds.
+  const narrow = 'ill lil '.repeat(82).trim();
+  const prose = 'Short words fill one wide paragraph without line breaks. '.repeat(12).trim();
+  expect(narrow.length).toBeGreaterThan(640);
+  expect(prose.length).toBeGreaterThan(640);
+  await installAcpMock(page, { interaction: 'acp', conversations: [
+    snapshot({ id: 'a1', state: 'ready', timeline: [userMessage('u-narrow', narrow), userMessage('u-prose', prose), agentMessage('m1', '收到。')] as any }),
+  ] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const folded = (node: HTMLElement) => Number.parseFloat(getComputedStyle(node).fontSize) * 9;
+  const narrowMessage = panel.locator('[data-item-id="u-narrow"]');
+  const narrowBody = narrowMessage.locator('[data-acp-user-text]');
+  await expect(narrowBody).toBeVisible();
+  expect(await narrowBody.evaluate((node, limit) => node.scrollHeight <= limit + 1, await narrowBody.evaluate(folded))).toBe(true);
+  await expect(narrowMessage.locator('[data-acp-user-expand]')).toHaveCount(0);
+  await expect(narrowBody).not.toHaveAttribute('data-collapsed', '');
+
+  const proseMessage = panel.locator('[data-item-id="u-prose"]');
+  const proseBody = proseMessage.locator('[data-acp-user-text]');
+  await expect(proseMessage.locator('[data-acp-user-expand]')).toHaveAttribute('aria-expanded', 'false');
+  await expect(proseBody).toHaveAttribute('data-collapsed', '');
+  await expect.poll(() => proseBody.evaluate((node) => node.clientHeight < node.scrollHeight)).toBe(true);
+
+  // A narrower bubble wraps the short-word message past the fold, which then offers it.
+  await narrowBody.evaluate((node) => { (node.parentElement as HTMLElement).style.maxWidth = '180px'; });
+  await expect(narrowMessage.locator('[data-acp-user-expand]')).toHaveAttribute('aria-expanded', 'false');
+  await expect(narrowBody).toHaveAttribute('data-collapsed', '');
   await noHorizontalOverflow(page);
 });
 

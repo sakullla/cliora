@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { MarkdownFileLinks } from '../../../components/MarkdownView';
@@ -216,6 +216,27 @@ export const AcpMessage = memo(function AcpMessage({
   const [structuredOpen, setStructuredOpen] = useViewMemory(`msg-fold:${message.id}`, false);
   const [userOpen, setUserOpen] = useViewMemory(`user-fold:${message.id}`, false);
   const [openError, setOpenError] = useState('');
+  // A long user message folds only when its text really runs past the folded height
+  // (9em), so a wide window never shows a fade and a toggle that change nothing.
+  const userTextRef = useRef<HTMLDivElement | null>(null);
+  const userFoldCandidate = message.role === 'user'
+    && (message.text.length > 640 || message.text.split(/\r?\n/).length > 10);
+  const [userOverflows, setUserOverflows] = useState(true);
+  useLayoutEffect(() => {
+    const node = userTextRef.current;
+    if (!userFoldCandidate || !node) return undefined;
+    const measure = () => {
+      // A hidden pane has no layout yet: keep the last answer until it shows.
+      if (!node.clientWidth) return;
+      const folded = Number.parseFloat(getComputedStyle(node).fontSize) * 9;
+      setUserOverflows(node.scrollHeight > folded + 1);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [userFoldCandidate, message.text]);
   // Starts unforced, so a message that mounts already targeted opens too.
   const forceRevision = forceOpen ? forceOpenRevision : '';
   const [prevForceRevision, setPrevForceRevision] = useState('');
@@ -409,7 +430,7 @@ export const AcpMessage = memo(function AcpMessage({
 
   if (role === 'user') {
     const showReuse = canReuse && !!onReuse && message.text.trim().length > 0;
-    const longMessage = message.text.length > 640 || message.text.split(/\r?\n/).length > 10;
+    const longMessage = userFoldCandidate && userOverflows;
     const userTextId = `${structuredBodyId}-user`;
     const imageAttachments = message.attachments?.filter((attachment) => attachment.type === 'image') ?? [];
     const imageCount = imageAttachments.length;
@@ -433,7 +454,7 @@ export const AcpMessage = memo(function AcpMessage({
           </span>
           {classification.token && <code className={styles.structuredToken}>{classification.token}</code>}
         </div>}
-        <div id={userTextId} className={styles.userMessageText} data-acp-user-text="" data-collapsed={longMessage && !userOpen ? '' : undefined}>
+        <div ref={userTextRef} id={userTextId} className={styles.userMessageText} data-acp-user-text="" data-collapsed={longMessage && !userOpen ? '' : undefined}>
           {(() => {
             // The badge above names the command: the body says only what follows it.
             const token = hasInlineBadge ? classification.token : null;

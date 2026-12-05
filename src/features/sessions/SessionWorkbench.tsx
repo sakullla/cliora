@@ -3825,7 +3825,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       acpHandles.current.get(selectedId)?.revealMatch(null);
       handles.current.get(selectedId)?.revealMatch(null);
     } else if (target.kind === 'acp') {
-      acpHandles.current.get(selectedId)?.revealMatch(target.match);
+      // A deliberate step reveals again even when it lands on the match already shown.
+      acpHandles.current.get(selectedId)?.revealMatch(target.match, { repeat: true });
     } else {
       handles.current.get(selectedId)?.revealMatch(target.match);
     }

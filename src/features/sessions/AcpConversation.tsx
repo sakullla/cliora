@@ -99,7 +99,10 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openInspector: (section?: InspectorSectionId) => void;
   toggleInspector: () => void;
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
-  revealMatch: (match: AcpFindMatch | null) => void;
+  /** Shows a match. A background refresh that lands on the match already shown changes
+   *  nothing; a new query or `repeat` (the person stepping with Enter/Shift+Enter) reveals
+   *  it again, reopening a message they folded since. */
+  revealMatch: (match: AcpFindMatch | null, options?: { repeat?: boolean }) => void;
   /** Jumps to the next pending approval or focuses/expands the live Action Dock. */
   locatePendingOrAsk: () => boolean;
 };
@@ -351,8 +354,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     query: string;
     caseSensitive: boolean;
     active: AcpFindMatch | null;
+    /** Bumped only by a deliberate reveal (new query, Enter/Shift+Enter), never by a
+     *  background refresh, so streaming output does not reopen or scroll to a match. */
     revision: number;
-  }>({ query: '', caseSensitive: false, active: null, revision: 0 });
+    /** The query the active match was last revealed for. */
+    revealedFor: string;
+  }>({ query: '', caseSensitive: false, active: null, revision: 0, revealedFor: '' });
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const openExternal = useCallback(async (url: string) => {
@@ -549,14 +556,22 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         : { ...current, query, caseSensitive }));
       return matches;
     },
-    revealMatch: (match) => {
+    revealMatch: (match, options) => {
       if (!match) {
         setSearchState((current) => (current.query === '' && current.active === null
           ? current
-          : { query: '', caseSensitive: false, active: null, revision: current.revision }));
+          : { query: '', caseSensitive: false, active: null, revision: current.revision, revealedFor: '' }));
         return;
       }
-      setSearchState((current) => ({ ...current, active: match, revision: current.revision + 1 }));
+      setSearchState((current) => {
+        const revealedFor = `${current.caseSensitive ? 'case' : 'any'}\n${current.query}`;
+        const sameMatch = !!current.active
+          && current.active.itemId === match.itemId
+          && current.active.occurrence === match.occurrence
+          && current.active.groupId === match.groupId;
+        if (sameMatch && !options?.repeat && current.revealedFor === revealedFor) return current;
+        return { ...current, active: match, revision: current.revision + 1, revealedFor };
+      });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
   }), [onSend, setInspectorPreference]);
