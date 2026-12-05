@@ -8,7 +8,7 @@ import type { AcpNativeSession, AcpNativeSessionPage, AcpSessionSnapshot } from 
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
 
-const HISTORY_FILTER_FROM = 5;
+const HISTORY_FILTER_FROM = 3;
 
 function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
@@ -214,7 +214,11 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
           <Button size="sm" variant="secondary" onClick={() => void load(sessions.length ? cursor : null)}>{t('sessions.acpHistoryRetry')}</Button>
         </div>}
         {rowError && <p className={styles.historyError} role="alert">{rowError}</p>}
-        {!loadError && !loading && !cancelled && !sessions.length && <p className={styles.historyNote}>{t('sessions.acpHistoryEmpty')}</p>}
+        {!loadError && !loading && !cancelled && !sessions.length && <div className={styles.historyEmpty} role="status">
+          <span className={styles.historyEmptyIcon} aria-hidden="true"><Icon name="clock" size={18} /></span>
+          <p className={styles.historyEmptyText}>{t('sessions.acpHistoryEmpty')}</p>
+          {onNewConversation && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void startNew()} icon={<Icon name="plus" size={12} />}>{t('sessions.acpNewConversation')}</Button>}
+        </div>}
         {(loading || skeleton) && <div className={styles.historyNote} role="status" data-acp-history-reading="">
           <span>{t('sessions.acpHistoryLoadingFor', { tool: toolName, host })}</span>
           <Button size="sm" variant="secondary" data-acp-history-cancel="" onClick={cancelRead}>{t('sessions.acpHistoryCancel')}</Button>
@@ -276,11 +280,22 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
             const asking = confirm === item.nativeId;
             return <li key={item.nativeId} className={styles.historyRow} data-native-id={item.nativeId} data-current={item.current || undefined} data-active={idx === activeIdx || undefined} onMouseMove={() => { if (activeIdx !== idx) setActiveIdx(idx); }}>
               <div className={styles.historyCopy}>
-                <strong className={styles.historyTitle}>{title}</strong>
+                <div className={styles.historyTitleRow}>
+                  <strong className={styles.historyTitle}>{title}</strong>
+                  {item.current && <span className={styles.historyBadge}>
+                    <span className={styles.historyBadgeDot} aria-hidden="true" />
+                    {t('sessions.acpHistoryCurrent')}
+                  </span>}
+                </div>
                 <span className={styles.historyMeta}>
-                  {item.current && <span className={styles.historyBadge}>{t('sessions.acpHistoryCurrent')}</span>}
-                  {updated && <span>{t('sessions.acpHistoryUpdated', { time: updated })}</span>}
-                  {item.cwd && <span className={styles.historyPath} title={displayPath(item.cwd)}>{displayPath(item.cwd)}</span>}
+                  {updated && <span className={styles.historyMetaItem}>
+                    <Icon name="clock" size={11} aria-hidden="true" />
+                    <span>{t('sessions.acpHistoryUpdated', { time: updated })}</span>
+                  </span>}
+                  {item.cwd && <span className={`${styles.historyMetaItem} ${styles.historyPath}`} title={displayPath(item.cwd)}>
+                    <Icon name="folder" size={11} aria-hidden="true" />
+                    <span>{displayPath(item.cwd)}</span>
+                  </span>}
                 </span>
                 {asking && <span className={styles.historyAsk} role="status">{t('sessions.acpHistoryDeleteAsk', { title })}</span>}
               </div>
@@ -293,7 +308,7 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
                       badge says so, and no disabled primary button competes with the rows
                       that can really be resumed. */}
                   {!item.current && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void resume(item)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryResume')}</Button>}
-                  {deletable && !item.current && <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => setConfirm(item.nativeId)} icon={<Icon name="trash" size={12} />}>{t('sessions.acpHistoryDelete')}</Button>}
+                  {deletable && !item.current && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirm(item.nativeId)} icon={<Icon name="trash" size={12} />}>{t('sessions.acpHistoryDelete')}</Button>}
                 </>}
               </div>
             </li>;
@@ -302,8 +317,13 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
         {/* One footer: the next page, and a fresh read of the whole list without closing
             and reopening the dialog (the agent's history may have grown since it opened). */}
         {!loading && (sessions.length > 0 || (cursor && !loadError)) && <div className={styles.historyMore}>
-          {cursor && !loadError && <Button size="sm" variant="secondary" onClick={() => void load(cursor)}>{t('sessions.acpHistoryMore')}</Button>}
-          {sessions.length > 0 && <Button size="sm" variant="ghost" data-acp-history-retry="" disabled={!!busy} onClick={() => void load(null)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryRefresh')}</Button>}
+          {visibleSessions.length > 0 && <span className={styles.historyKeyHint} aria-hidden="true">
+            {t('sessions.acpHistoryKeyHint', { defaultValue: '↑↓ 选择 · Enter 恢复' })}
+          </span>}
+          <div className={styles.historyMoreActions}>
+            {cursor && !loadError && <Button size="sm" variant="secondary" onClick={() => void load(cursor)}>{t('sessions.acpHistoryMore')}</Button>}
+            {sessions.length > 0 && <Button size="sm" variant="ghost" data-acp-history-retry="" disabled={!!busy} onClick={() => void load(null)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryRefresh')}</Button>}
+          </div>
         </div>}
       </>}
     </div>

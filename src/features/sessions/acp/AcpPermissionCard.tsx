@@ -6,21 +6,24 @@ import { visibleControls } from './acpView';
 import cardStyles from './acp.module.css';
 import styles from './acpComposer.module.css';
 
+/** A lasting choice never gets a single key: it must be a deliberate click or Enter. */
+export function lastingOption(kind: string): boolean {
+  return kind.startsWith('allow_always')
+    || kind.includes('always')
+    || kind.startsWith('allow_session')
+    || kind.includes('session');
+}
+
 /** The agent's own options decide the button weight: allowing this once is the
- *  primary choice; allowing always is a lasting decision, so it stays secondary
- *  and is never the easiest button to hit; a reject option stays quiet. */
+ *  primary choice; allowing always / for the session is a lasting decision, so it
+ *  stays secondary and is never the easiest button to hit; a reject option stays quiet. */
 function optionVariant(kind: string): 'primary' | 'secondary' | 'quiet' {
-  if (kind === 'allow_always') return 'secondary';
+  if (lastingOption(kind)) return 'secondary';
   return kind.startsWith('allow') ? 'primary' : 'quiet';
 }
 
-/** A lasting choice never gets a single key: it must be a deliberate click or Enter. */
-function lastingOption(kind: string): boolean {
-  return kind.startsWith('allow_always') || kind.includes('always');
-}
-
 /** Digits 1..9 for the one-off options in their order; a lasting option gets none. */
-function digitShortcuts(options: AcpPermissionRequest['options']): Array<number | null> {
+export function digitShortcuts(options: AcpPermissionRequest['options']): Array<number | null> {
   let next = 1;
   return options.map((option) => {
     if (lastingOption(option.kind) || next > 9) return null;
@@ -161,13 +164,15 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
   const digits = digitShortcuts(request.options);
 
   // Keys act only while focus is inside this card: no global listener, so typing a
-  // digit in the input never answers an approval.
+  // digit in the input never answers an approval. When docked inside AcpActionDock,
+  // Esc bubbles up to minimize the dock and never denies/dismisses the request.
   function handleCardKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
     if (busy || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
     if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
     const target = event.target as HTMLElement | null;
     if (target && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
     if (event.key === 'Escape') {
+      if (docked) return;
       event.preventDefault();
       event.stopPropagation();
       void onAnswer(request.requestId, null);
@@ -179,6 +184,56 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
     event.preventDefault();
     permActionRefs.current[index]?.focus();
     void onAnswer(request.requestId, request.options[index].optionId);
+  }
+
+  if (docked) {
+    const cleanTitle = title.trim();
+    const cleanSubject = request.subject?.trim() ?? '';
+    const showDistinctSubject = !!cleanSubject && cleanSubject.toLowerCase() !== cleanTitle.toLowerCase();
+    return <section
+      className={styles.askDockedForm}
+      role="group"
+      aria-label={title}
+      data-item-id={itemId}
+      data-request-id={request.requestId}
+      data-card="permission"
+      data-docked="true"
+      aria-busy={busy || undefined}
+      onKeyDown={handleCardKeyDown}
+    >
+      {cleanTitle && <div className={styles.actionDockSubject}>
+        <code className={styles.actionDockCommand} data-permission-title="">{visibleControls(cleanTitle)}</code>
+      </div>}
+      {showDistinctSubject && <p className={styles.askPromptMessage} data-permission-subject="">{visibleControls(cleanSubject)}</p>}
+      {request.description && <p className={styles.fieldHint} data-permission-description="">{visibleControls(request.description)}</p>}
+      <div className={styles.askFooter}>
+        <div className={styles.askActions}>
+          {request.options.map((option, index) => <button
+            key={option.optionId}
+            ref={(node) => { permActionRefs.current[index] = node; }}
+            type="button"
+            className={cardStyles.action}
+            data-variant={optionVariant(option.kind)}
+            data-option-kind={option.kind}
+            disabled={busy}
+            onClick={() => onAnswer(request.requestId, option.optionId)}
+            data-shortcut={digits[index] ?? undefined}
+            aria-keyshortcuts={digits[index] != null ? String(digits[index]) : undefined}
+            onKeyDown={(event) => handlePermActionKeyDown(event, index, request.options.length + 1)}
+          >{option.name}{digits[index] != null && <kbd className={cardStyles.actionKbd} aria-hidden="true">{digits[index]}</kbd>}</button>)}
+          <button
+            ref={(node) => { permActionRefs.current[request.options.length] = node; }}
+            type="button"
+            className={cardStyles.action}
+            data-variant="quiet"
+            disabled={busy}
+            onClick={() => onAnswer(request.requestId, null)}
+            onKeyDown={(event) => handlePermActionKeyDown(event, request.options.length, request.options.length + 1)}
+          >{t('sessions.acpPermissionDismiss')}</button>
+        </div>
+        <span className={styles.askShortcutHint}>{t('sessions.acpActionDockShortcutHint', { defaultValue: '数字键快速响应 · Esc 最小化' })}</span>
+      </div>
+    </section>;
   }
 
   return <section className={cardStyles.card} role="group" aria-label={title} data-request-id={request.requestId} data-card="permission" onKeyDown={handleCardKeyDown}>

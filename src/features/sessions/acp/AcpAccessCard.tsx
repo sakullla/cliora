@@ -5,6 +5,7 @@ import type { AcpAccess } from '../../../types/acp';
 import { AcpDiff } from './AcpDiff';
 import { splitMatchRuns } from './acpSearch';
 import { accessAutomatic, accessDecisionKey, accessKindKey, accessTitleKey, displayPath, visibleControls } from './acpView';
+import composerStyles from './acpComposer.module.css';
 import styles from './acp.module.css';
 
 export type AccessAnswer = 'once' | 'session' | 'deny';
@@ -56,6 +57,9 @@ export function AcpAccessCard({
   onAnswer,
   directory,
   onOpenPath,
+  docked = false,
+  dockedReceipt = false,
+  onFocusDock,
   searchQuery = '',
   searchCase = false,
   findActive = false,
@@ -65,9 +69,15 @@ export function AcpAccessCard({
   toolName: string;
   answerable: boolean;
   busy: boolean;
-  onAnswer: (accessId: string, decision: AccessAnswer) => void;
+  onAnswer: (accessId: string, decision: AccessAnswer) => void | Promise<void>;
   directory?: string;
   onOpenPath?: (target: string) => Promise<void>;
+  /** Compact layout inside AcpActionDock (omits outer card chrome; Esc minimizes dock instead of denying). */
+  docked?: boolean;
+  /** Lightweight status receipt inside the timeline while AcpActionDock owns this live approval. */
+  dockedReceipt?: boolean;
+  /** Focuses/expands the Action Dock on this request when the user clicks the timeline receipt. */
+  onFocusDock?: () => void;
   searchQuery?: string;
   searchCase?: boolean;
   findActive?: boolean;
@@ -77,6 +87,39 @@ export function AcpAccessCard({
   const actionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const kind = t(accessKindKey(access.accessKind));
   const pending = access.decision === 'pending';
+
+  if (pending && answerable && access.requestId && dockedReceipt && !docked) {
+    const shownPath = searchQuery.trim() ? access.path : displayPath(directory, access.path);
+    return <div
+      className={styles.dockReceipt}
+      data-item-id={access.id}
+      data-request-id={access.requestId}
+      data-acp-dock-receipt={access.requestId}
+      data-card="access-receipt"
+      data-access-kind={access.accessKind}
+      data-decision={access.decision}
+      data-subagent={access.subagent ?? undefined}
+      data-find-hit={findActive ? 'active' : undefined}
+      data-located={located || undefined}
+    >
+      <span className={styles.dockReceiptDot} aria-hidden="true" />
+      <Icon name="shield" size={12} className={styles.dockReceiptIcon} />
+      <span className={styles.dockReceiptTitle}>{t(accessTitleKey(access.accessKind))}</span>
+      <code className={styles.dockReceiptPath} title={access.path}>{renderRuns(shownPath, searchQuery, searchCase)}</code>
+      <span className={styles.dockReceiptTag}>
+        {t('sessions.acpDockedWaitingAccess', { defaultValue: '已在底部行动区待授权' })}
+      </span>
+      {onFocusDock && <button
+        type="button"
+        className={styles.dockReceiptAction}
+        data-acp-receipt-focus=""
+        onClick={onFocusDock}
+      >
+        {t('sessions.acpDockedHandleNow', { defaultValue: '去处理' })}
+      </button>}
+    </div>;
+  }
+
   if (pending && answerable && access.requestId) {
     const requestId = access.requestId;
     const byUser = access.userPath != null;
@@ -99,16 +142,84 @@ export function AcpAccessCard({
       const target = event.target as HTMLElement | null;
       if (target && target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')) return;
       if (event.key === 'Escape') {
+        if (docked) return;
         event.preventDefault();
         event.stopPropagation();
-        onAnswer(requestId, 'deny');
+        void onAnswer(requestId, 'deny');
         return;
       }
       if (event.key === '1') {
         event.preventDefault();
         actionRefs.current[0]?.focus();
-        onAnswer(requestId, 'once');
+        void onAnswer(requestId, 'once');
+        return;
       }
+      if (docked && event.key === '2') {
+        event.preventDefault();
+        actionRefs.current[byUser ? 1 : 2]?.focus();
+        void onAnswer(requestId, 'deny');
+      }
+    }
+
+    if (docked) {
+      return <section
+        className={composerStyles.askDockedForm}
+        role="group"
+        aria-label={t(accessTitleKey(access.accessKind))}
+        data-item-id={access.id}
+        data-request-id={requestId}
+        data-card="access"
+        data-docked="true"
+        data-access-kind={access.accessKind}
+        data-decision={access.decision}
+        data-subagent={access.subagent ?? undefined}
+        data-by-user={byUser || undefined}
+        aria-busy={busy || undefined}
+        onKeyDown={handleCardKeyDown}
+      >
+        <p className={composerStyles.askPromptMessage}>{t(accessTitleKey(access.accessKind))}</p>
+        <dl className={styles.accessFacts}>
+          <dt>{t('sessions.acpAccessPath')}</dt><dd><code>{renderRuns(access.path, searchQuery, searchCase)}</code></dd>
+          {access.detail && <><dt>{t('sessions.acpAccessCommand')}</dt><dd><code>{renderRuns(access.detail, searchQuery, searchCase)}</code></dd></>}
+        </dl>
+        <p className={styles.note}>{byUser ? t('sessions.acpAccessUserHint', { tool: toolName }) : t('sessions.acpAccessOutsideHint')}</p>
+        <div className={composerStyles.askFooter}>
+          <div className={composerStyles.askActions}>
+            <button
+              ref={(node) => { actionRefs.current[0] = node; }}
+              type="button"
+              className={styles.action}
+              data-variant="primary"
+              data-shortcut={1}
+              aria-keyshortcuts="1"
+              disabled={busy}
+              onClick={() => void onAnswer(requestId, 'once')}
+              onKeyDown={(event) => handleActionKeyDown(event, 0)}
+            >{t('sessions.acpAccessOnce')}<kbd className={styles.actionKbd} aria-hidden="true">1</kbd></button>
+            {!byUser && <button
+              ref={(node) => { actionRefs.current[1] = node; }}
+              type="button"
+              className={styles.action}
+              data-variant="secondary"
+              disabled={busy}
+              onClick={() => void onAnswer(requestId, 'session')}
+              onKeyDown={(event) => handleActionKeyDown(event, 1)}
+            >{t('sessions.acpAccessSession', { kind })}</button>}
+            <button
+              ref={(node) => { actionRefs.current[byUser ? 1 : 2] = node; }}
+              type="button"
+              className={styles.action}
+              data-variant="quiet"
+              data-shortcut={2}
+              aria-keyshortcuts="2"
+              disabled={busy}
+              onClick={() => void onAnswer(requestId, 'deny')}
+              onKeyDown={(event) => handleActionKeyDown(event, byUser ? 1 : 2)}
+            >{t('sessions.acpAccessDeny')}<kbd className={styles.actionKbd} aria-hidden="true">2</kbd></button>
+          </div>
+          <span className={composerStyles.askShortcutHint}>{t('sessions.acpActionDockShortcutHint', { defaultValue: '数字键快速响应 · Esc 最小化' })}</span>
+        </div>
+      </section>;
     }
 
     return <section

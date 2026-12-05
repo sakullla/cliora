@@ -285,6 +285,8 @@ type RowHandlers = {
   onRetryTurn: (target: AcpRetryTarget) => void;
   /** Brings one item into view and highlights it: a work-process summary jump (R18). */
   onLocateItem: (id: string) => void;
+  /** Focuses and expands the bottom Action Dock on a specific pending requestId. */
+  onFocusActionDock?: (requestId: string) => void;
 };
 
 /** The last turn of the conversation, when it ended so that sending its prompt again
@@ -335,6 +337,8 @@ type SegmentRowProps = {
   canOpenExternal: boolean;
   canReuse: boolean;
   dockedAskUser: boolean;
+  dockedApprovals: boolean;
+  canFocusActionDock: boolean;
   renderMarkdown: boolean;
   /** The item streaming now, when this segment holds it. */
   streamingId: string | null;
@@ -377,6 +381,8 @@ const SegmentRow = memo(function SegmentRow({
   canOpenExternal,
   canReuse,
   dockedAskUser,
+  dockedApprovals,
+  canFocusActionDock,
   renderMarkdown,
   streamingId,
   activeFindItemId,
@@ -420,16 +426,25 @@ const SegmentRow = memo(function SegmentRow({
           // A quiet line that keeps the question's place: the dock below is where it is
           // answered, so this neither repeats the wait nor offers a second way in (R3).
           return <p
-            className={styles.turn}
+            className={`${styles.turn} ${styles.askAnchor}`}
             data-item-id={item.id}
             data-acp-ask-anchor={request.requestId}
             data-find-hit={isFindActive ? 'active' : undefined}
             data-located={isLocated || undefined}
           >
-            <Icon name="info" size={12} />
+            <span className={styles.dockReceiptDot} aria-hidden="true" />
+            <Icon name="user" size={12} className={styles.dockReceiptIcon} />
             <span className={styles.askAnchorText}>
               {t('sessions.acpAskAnchorWaiting', { summary: item.title || item.callId })}
             </span>
+            {canFocusActionDock && <button
+              type="button"
+              className={styles.dockReceiptAction}
+              data-acp-receipt-focus=""
+              onClick={() => handlers.onFocusActionDock?.(request.requestId)}
+            >
+              {t('sessions.acpDockedHandleNow', { defaultValue: '去处理' })}
+            </button>}
           </p>;
         }
         return <AcpToolCard
@@ -440,6 +455,8 @@ const SegmentRow = memo(function SegmentRow({
           onKillTerminal={handlers.onKillTerminal}
           onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
+          dockedApproval={dockedApprovals}
+          onFocusDock={request && canFocusActionDock ? () => handlers.onFocusActionDock?.(request.requestId) : undefined}
           forceOpen={isFindActive || isLocated}
           searchQuery={searchQuery}
           searchCase={searchCase}
@@ -456,6 +473,8 @@ const SegmentRow = memo(function SegmentRow({
           onAnswer={handlers.onAnswerAccess}
           directory={snapshot.directory}
           onOpenPath={onOpenPath}
+          dockedReceipt={dockedApprovals}
+          onFocusDock={item.requestId && canFocusActionDock ? () => handlers.onFocusActionDock?.(item.requestId!) : undefined}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={isFindActive}
@@ -605,16 +624,26 @@ const SegmentRow = memo(function SegmentRow({
         // When the bottom AskUser dock owns live requests (R7), keep a lightweight context anchor in the timeline.
         if (dockedAskUser && live && item.requestId) {
           const summary = previewText(item.message) || t('sessions.acpCardElicitation');
+          const reqId = item.requestId;
           return <p
-            className={styles.turn}
+            className={`${styles.turn} ${styles.askAnchor}`}
             data-item-id={item.id}
-            data-acp-ask-anchor={item.requestId}
+            data-acp-ask-anchor={reqId}
             data-decision={item.decision}
             data-find-hit={isFindActive ? 'active' : undefined}
             data-located={isLocated || undefined}
           >
-            <Icon name="info" size={12} />
+            <span className={styles.dockReceiptDot} aria-hidden="true" />
+            <Icon name={item.mode === 'url' ? 'link' : 'info'} size={12} className={styles.dockReceiptIcon} />
             <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary })}</span>
+            {canFocusActionDock && <button
+              type="button"
+              className={styles.dockReceiptAction}
+              data-acp-receipt-focus=""
+              onClick={() => handlers.onFocusActionDock?.(reqId)}
+            >
+              {t('sessions.acpDockedHandleNow', { defaultValue: '去处理' })}
+            </button>}
           </p>;
         }
         if (live || item.mode === 'url') {
@@ -775,6 +804,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
   /** When true, live AskUser requests are docked above the composer and render as lightweight anchors here (R7). */
   dockedAskUser?: boolean;
+  /** When true, live tool permissions and directory access requests are owned by AcpActionDock and render as lightweight receipts here. */
+  dockedApprovals?: boolean;
+  /** Expands and focuses the bottom Action Dock on a specific pending requestId when clicked from a timeline receipt. */
+  onFocusActionDock?: (requestId: string) => void;
   /** Reuses a previous user message in the composer draft (live sessions only). */
   onReuseMessage?: (text: string) => void;
   /** Quotes an agent reply directly into the composer draft (live sessions only). */
@@ -815,6 +848,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onRespondUrlElicitation,
   onOpenUrlElicitation,
   dockedAskUser = false,
+  dockedApprovals = false,
+  onFocusActionDock,
   onReuseMessage,
   onQuoteMessage,
   onRetryTurn,
@@ -964,6 +999,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onReuseMessage,
     onQuoteMessage,
     onRetryTurn,
+    onFocusActionDock,
   });
   handlersRef.current = {
     onAnswer,
@@ -979,6 +1015,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onReuseMessage,
     onQuoteMessage,
     onRetryTurn,
+    onFocusActionDock,
   };
   const locateItemRef = useRef<(id: string) => void>(() => {});
   const [handlers] = useState<RowHandlers>(() => ({
@@ -999,6 +1036,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
     onRetryTurn: (target) => handlersRef.current.onRetryTurn?.(target),
     onLocateItem: (id) => locateItemRef.current(id),
+    onFocusActionDock: (requestId) => handlersRef.current.onFocusActionDock?.(requestId),
   }));
 
   const keyIndex = useCallback((key: string | null) => (key ? segmentsRef.current.findIndex((segment) => segmentKey(segment) === key) : -1), []);
@@ -1642,27 +1680,38 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       return <div className={styles.emptyCard} data-acp-empty="ready">
         <div className={styles.emptyHead}>
           <span className={styles.emptyReadyDot} data-has-tool={toolId ? 'true' : undefined} aria-hidden="true">
-            {toolId ? <ToolIcon toolId={toolId} size={26} /> : <Icon name="sparkle" size={20} />}
+            {toolId ? <ToolIcon toolId={toolId} size={28} /> : <Icon name="sparkle" size={22} />}
             <span className={styles.emptyStatusBadge} />
           </span>
-          <strong className={styles.emptyTitle}>{t('sessions.acpReadyTitle', { tool: toolName })}</strong>
+          <div className={styles.emptyCopy}>
+            <strong className={styles.emptyTitle}>{t('sessions.acpReadyTitle', { tool: toolName })}</strong>
+            <p className={styles.emptyHint}>{t('sessions.acpReadyHint')}</p>
+          </div>
         </div>
-        <p className={styles.emptyHint}>{t('sessions.acpReadyHint')}</p>
         {renderDirectoryChip()}
         {hasQuickActions && <div className={styles.emptyActions}>
           {hasCommands && onQuickTrigger && <button type="button" className={styles.emptyAction} onClick={() => onQuickTrigger('/')}>
             <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="command" size={14} /></span>
-            <span className={styles.emptyActionLabel}>{t('sessions.acpQuickCommand')}</span>
+            <span className={styles.emptyActionText}>
+              <span className={styles.emptyActionLabel}>{t('sessions.acpQuickCommand')}</span>
+              <span className={styles.emptyActionDesc}>{t('sessions.acpQuickCommandDesc', { defaultValue: '浏览内置指令' })}</span>
+            </span>
             <kbd className={styles.emptyActionKey} aria-hidden="true">/</kbd>
           </button>}
           {mentionAvailable && <button type="button" className={styles.emptyAction} onClick={() => onQuickTrigger('@')}>
-            <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="file" size={14} /></span>
-            <span className={styles.emptyActionLabel}>{t('sessions.acpQuickMention')}</span>
+            <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="atSign" size={14} /></span>
+            <span className={styles.emptyActionText}>
+              <span className={styles.emptyActionLabel}>{t('sessions.acpQuickMention')}</span>
+              <span className={styles.emptyActionDesc}>{t('sessions.acpQuickMentionDesc', { defaultValue: '引用工作区文件' })}</span>
+            </span>
             <kbd className={styles.emptyActionKey} aria-hidden="true">@</kbd>
           </button>}
           {onOpenPromptPicker && <button type="button" className={styles.emptyAction} onClick={onOpenPromptPicker}>
             <span className={styles.emptyActionIcon} aria-hidden="true"><Icon name="library" size={14} /></span>
-            <span className={styles.emptyActionLabel}>{t('sessions.acpQuickPrompts')}</span>
+            <span className={styles.emptyActionText}>
+              <span className={styles.emptyActionLabel}>{t('sessions.acpQuickPrompts')}</span>
+              <span className={styles.emptyActionDesc}>{t('sessions.acpQuickPromptsDesc', { defaultValue: '插入常用模板' })}</span>
+            </span>
           </button>}
         </div>}
         <div className={styles.emptyShortcuts} aria-hidden="true">
@@ -1862,6 +1911,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
               canOpenExternal={!!onOpenExternal}
               canReuse={canReuse}
               dockedAskUser={dockedAskUser}
+              dockedApprovals={dockedApprovals}
+              canFocusActionDock={!!onFocusActionDock}
               renderMarkdown={renderMarkdown}
               streamingId={streamingId}
               activeFindItemId={contains(key, activeFindItemId) ? activeFindItemId : null}

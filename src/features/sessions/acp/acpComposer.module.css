@@ -18,32 +18,32 @@
   transition: none;
 }
 .composer[hidden] { display: none; }
-/* The input is the one raised dock of the pane: sculpted radius, crisp hairline frame,
-   soft multi-layer shadow and a calm accent focus ring. */
+/* The input is the one sculpted floating capsule of the pane: generous radius,
+   whisper hairline frame, layered soft shadow, and calm emerald focus halo. */
 .composerCard {
   position: relative; z-index: 1;
   display: flex; flex-direction: column; min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--term-frame) 90%, var(--term-line));
+  border: 1px solid color-mix(in srgb, var(--term-frame) 74%, var(--term-line));
   border-radius: var(--radius-2xl);
   background: var(--term-raise);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 30%, transparent), 0 14px 32px -20px var(--term-shadow);
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 24%, transparent), 0 18px 40px -22px var(--term-shadow);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-.composerCard:hover { border-color: color-mix(in srgb, var(--term-fg) 20%, var(--term-frame)); }
+.composerCard:hover { border-color: color-mix(in srgb, var(--term-fg) 18%, var(--term-frame)); }
 .composerCard:focus-within:not(:has(.picker:focus-within, .settingsMenu:focus-within)) {
-  border-color: color-mix(in srgb, var(--term-accent) 62%, var(--term-frame));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 13%, transparent), 0 14px 34px -20px var(--term-shadow);
+  border-color: color-mix(in srgb, var(--term-accent) 58%, var(--term-frame));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--term-accent) 13%, transparent), 0 18px 42px -22px var(--term-shadow);
 }
 .composer[data-drag] .composerCard { border-color: var(--term-accent); border-style: dashed; }
 
 .input,
 .input:focus {
   display: block; width: 100%; min-height: 0; resize: none;
-  padding: var(--space-2_5) var(--space-3_5) var(--space-1);
+  padding: var(--space-3) var(--space-4) var(--space-1_5);
   border: 0; border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
   background: transparent; color: var(--term-fg); caret-color: var(--term-accent);
   /* The draft reads at the same base size as the reply it answers (R16). */
-  font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.55);
+  font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.58);
   box-shadow: none; outline: none;
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
@@ -53,7 +53,7 @@
 .inputWrap { position: relative; min-width: 0; }
 .inputWrap > .input { position: relative; z-index: 1; }
 .inputWrap:has(.inputExpandBtn) > .input,
-.inputWrap:has(.inputExpandBtn) > .inputBackdrop { padding-right: calc(var(--space-3_5) + var(--space-6) + var(--space-0_5)); }
+.inputWrap:has(.inputExpandBtn) > .inputBackdrop { padding-right: calc(var(--space-4) + var(--space-6) + var(--space-0_5)); }
 .inputExpandBtn {
   appearance: none; box-shadow: none;
   position: absolute; top: var(--space-2); right: var(--space-2); z-index: 2;
@@ -72,9 +72,9 @@
 .inputExpandBtn:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 .inputBackdrop {
   position: absolute; top: 0; left: 0; z-index: 0; overflow: hidden; pointer-events: none;
-  padding: var(--space-2_5) var(--space-3_5) var(--space-1);
+  padding: var(--space-3) var(--space-4) var(--space-1_5);
   border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
-  color: transparent; font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.55);
+  color: transparent; font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.58);
   white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
 }
 .draftMark {
@@ -95,7 +95,7 @@
 .actions {
   position: relative;
   display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
-  padding: var(--space-1) var(--space-2_5) var(--space-1_5) var(--space-3);
+  padding: var(--space-1_25) var(--space-3) var(--space-2) var(--space-3_5);
 }
 .actionsRow {
   display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between;
@@ -284,14 +284,13 @@
 .grant:disabled { cursor: progress; opacity: .6; }
 .grantKind { min-width: 0; }
 
-/* `/` and `@` menus: elevated floating palette above the input dock. It hugs what it lists
-   (a few short paths should not open a full-width ribbon) and stops at a readable width. */
+/* `/` and `@` menus: elevated floating desktop palette above the input dock. */
 .menu {
   position: absolute; bottom: 100%; left: 0; z-index: 3; margin-bottom: var(--space-2);
   display: flex; flex-direction: column; width: max-content; max-width: min(100%, 640px); max-height: min(320px, 50vh); min-width: 0; overflow: hidden;
-  border: 1px solid var(--term-float-line); border-radius: var(--radius-xl);
+  border: 1px solid color-mix(in srgb, var(--term-float-line) 88%, transparent); border-radius: var(--radius-xl);
   background: var(--term-float); color: var(--term-fg);
-  box-shadow: 0 20px 44px -16px var(--term-shadow), 0 4px 10px -4px color-mix(in srgb, var(--term-shadow) 38%, transparent);
+  box-shadow: 0 22px 48px -16px var(--term-shadow), 0 4px 12px -4px color-mix(in srgb, var(--term-shadow) 34%, transparent);
 }
 .menuHead {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin: 0;
@@ -463,9 +462,9 @@
 .settingsMoreButton {
   appearance: none; box-shadow: none;
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
-  height: 28px; min-height: 0; padding: 0 var(--space-2);
-  border: 1px solid color-mix(in srgb, var(--term-line) 88%, transparent); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--term-well) 64%, transparent); color: var(--term-text-2);
+  height: 28px; min-height: 0; padding: 0 var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-well) 52%, transparent); color: var(--term-text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2; white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -504,8 +503,8 @@
 .settingTrigger {
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1);
   min-width: 0; max-width: 15em; height: 28px; padding: 0 var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--term-line) 88%, transparent); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--term-well) 64%, transparent); color: var(--term-fg); cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-well) 52%, transparent); color: var(--term-fg); cursor: pointer;
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -529,9 +528,9 @@
 /* The open list (R19): modern floating command-style listbox inside the window. */
 .picker {
   position: fixed; z-index: 35; display: flex; flex-direction: column; min-width: 0; overflow: hidden;
-  border: 1px solid var(--term-float-line); border-radius: var(--radius-xl);
+  border: 1px solid color-mix(in srgb, var(--term-float-line) 88%, transparent); border-radius: var(--radius-xl);
   background: var(--term-float); color: var(--term-fg);
-  box-shadow: 0 22px 48px -16px var(--term-shadow), 0 6px 14px -6px color-mix(in srgb, var(--term-shadow) 42%, transparent);
+  box-shadow: 0 22px 48px -16px var(--term-shadow), 0 6px 14px -6px color-mix(in srgb, var(--term-shadow) 38%, transparent);
 }
 .pickerHead { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; padding: var(--space-2) var(--space-2_5) var(--space-1_5) var(--space-3); background: transparent; }
 .pickerBack {
@@ -642,8 +641,8 @@
 .settingsMenu {
   position: fixed; z-index: 30;
   display: flex; flex-direction: column; align-items: stretch; min-width: 0; overflow: hidden;
-  border: 1px solid var(--term-float-line); border-radius: var(--radius-xl); background: var(--term-float);
-  box-shadow: 0 22px 48px -16px var(--term-shadow);
+  border: 1px solid color-mix(in srgb, var(--term-float-line) 88%, transparent); border-radius: var(--radius-xl); background: var(--term-float);
+  box-shadow: 0 22px 48px -16px var(--term-shadow), 0 6px 14px -6px color-mix(in srgb, var(--term-shadow) 36%, transparent);
 }
 .settingsMenuHead {
   display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-2);
@@ -875,14 +874,14 @@
 .authOthers { margin: 0; padding-left: var(--space-4); color: var(--term-text-2); font-size: var(--fs-micro); line-height: 1.55; overflow-wrap: anywhere; }
 .authTerminal { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2_5); min-width: 0; padding-top: var(--space-2_5); border-top: 1px solid var(--term-line); }
 
-/* Ended / failed / disconnected recovery dock, matching the composer card elevation (R7). */
+/* Ended / failed / disconnected recovery dock, matching the composer capsule elevation (R7). */
 .endedBar {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
-  padding: var(--space-3_5) var(--space-4);
-  border: 1px solid var(--term-frame); border-radius: var(--acp-card-radius);
+  padding: var(--space-4) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--term-frame) 78%, var(--term-line)); border-radius: var(--radius-xl);
   background: var(--term-raise); color: var(--term-text-2);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 36%, transparent), 0 14px 32px -20px var(--term-shadow);
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 26%, transparent), 0 16px 36px -20px var(--term-shadow);
 }
 .endedBar[data-failed] {
   border-color: color-mix(in srgb, var(--acp-failed) 38%, var(--term-frame));
@@ -919,14 +918,14 @@
 }
 .endedDraftCopy { align-self: start; }
 
-/* The queue above the input card (R11): stacked neatly onto the dock's top edge. */
+/* The queue above the input card (R11): stacked softly onto the composer capsule's top edge. */
 .queue {
   display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
-  margin: 0 var(--space-3) calc(var(--space-1_5) * -1);
+  margin: 0 var(--space-4) calc(var(--space-1_5) * -1);
   padding: var(--space-1_5) var(--space-2_5) var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--term-frame) 72%, var(--term-line));
+  border: 1px solid color-mix(in srgb, var(--term-frame) 56%, var(--term-line));
   border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  background: color-mix(in srgb, var(--term-well) 74%, var(--term-bg));
+  background: color-mix(in srgb, var(--term-well) 64%, var(--term-bg));
 }
 .queue[data-paused] { border-color: color-mix(in srgb, var(--term-warning) 44%, var(--term-line)); }
 .queueHead { display: flex; align-items: center; gap: var(--space-1_5); padding: 0 var(--space-1); }
@@ -1062,10 +1061,10 @@
 .choiceList { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
 .choiceCard {
   appearance: none; box-shadow: none;
-  display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0;
-  padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--term-line); border-radius: var(--radius);
-  background: var(--term-bg); color: var(--term-fg);
+  display: flex; align-items: flex-start; gap: var(--space-2_5); width: 100%; min-width: 0;
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--term-line) 82%, transparent); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--term-bg) 78%, transparent); color: var(--term-fg);
   text-align: left; font: inherit; font-size: var(--fs-caption); line-height: 1.45; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -1098,32 +1097,68 @@
 .choiceTitle { color: var(--term-fg); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
 .choiceDesc { color: var(--term-text-3); font-size: var(--fs-micro); line-height: 1.4; overflow-wrap: anywhere; }
 
-/* Bottom-docked collapsible AskUser container above the composer (R7). */
+/* Bottom-docked unified Action Dock above the composer (Permissions + Access + AskUser/Elicitation). */
 .askDock {
   position: relative; z-index: 4; display: flex; flex: none; flex-direction: column;
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
-  border: 1px solid var(--acp-waiting-line); border-radius: var(--acp-card-radius);
+  border: 1px solid color-mix(in srgb, var(--acp-waiting) 34%, var(--term-frame)); border-radius: var(--radius-xl);
   background: var(--term-raise); color: var(--term-fg);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--term-shadow) 28%, transparent), 0 10px 26px -18px var(--term-shadow);
+  box-shadow: inset 0 2px 0 color-mix(in srgb, var(--acp-waiting) 55%, transparent), 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 24%, transparent), 0 16px 36px -20px var(--term-shadow);
   overflow: hidden;
 }
 .askDockHead {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-  gap: var(--space-1_5) var(--space-2); padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid var(--term-line);
-  background: color-mix(in srgb, var(--term-well) 64%, var(--term-raise)); min-width: 0;
+  gap: var(--space-1_5) var(--space-2); padding: var(--space-2) var(--space-3_5);
+  border-bottom: 1px solid color-mix(in srgb, var(--term-line) 76%, transparent);
+  background: color-mix(in srgb, var(--term-well) 48%, var(--term-raise)); min-width: 0;
 }
 .askDockHeadLeft { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .askDockHeadRight { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .askDockBadge, .askMinBadge {
-  display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-1_25);
   color: var(--acp-waiting); font-size: var(--fs-micro); font-weight: var(--fw-semibold); white-space: nowrap;
+}
+.actionDockPulse {
+  flex: none; width: 6px; height: 6px; border-radius: 50%;
+  background: var(--acp-waiting);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--acp-waiting) 20%, transparent);
+  animation: actionDockPulse 1.5s ease-in-out infinite;
+}
+@keyframes actionDockPulse { 0%, 100% { opacity: .45; } 50% { opacity: 1; } }
+.actionKindPill {
+  display: inline-flex; flex: none; align-items: center;
+  padding: 1px var(--space-2); border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--acp-waiting) 24%, transparent);
+  background: color-mix(in srgb, var(--acp-waiting) 10%, transparent);
+  color: var(--acp-waiting); font-size: 11px; font-weight: var(--fw-semibold); line-height: 1.4; white-space: nowrap;
+}
+.actionKindPill[data-kind='question'],
+.actionKindPill[data-kind='elicitation'] {
+  border-color: color-mix(in srgb, var(--term-accent) 26%, transparent);
+  background: color-mix(in srgb, var(--term-accent) 10%, transparent);
+  color: var(--term-accent);
+}
+.actionKindPill[data-kind='access'] {
+  border-color: color-mix(in srgb, var(--term-accent-2) 28%, transparent);
+  background: color-mix(in srgb, var(--term-accent-2) 10%, transparent);
+  color: var(--term-accent-2);
+}
+.actionDockSubject {
+  display: flex; min-width: 0; padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--term-line) 82%, transparent);
+  border-radius: var(--radius);
+  background: var(--term-code-bg, color-mix(in srgb, var(--term-bg) 72%, var(--term-well)));
+}
+.actionDockCommand {
+  display: block; width: 100%; min-width: 0;
+  color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: 1.5;
+  font-variant-ligatures: none; white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .askSourceTag {
   display: inline-flex; flex: 0 1 auto; align-items: center; min-width: 0; max-width: 24ch;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  padding: 0 var(--space-1_5); border: 1px solid var(--term-line); border-radius: var(--radius-pill);
-  background: var(--term-bg); color: var(--term-text-2); font-size: var(--fs-micro); line-height: 1.55;
+  padding: 0 var(--space-2); border: 1px solid color-mix(in srgb, var(--term-line) 76%, transparent); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-bg) 68%, transparent); color: var(--term-text-3); font-size: 11px; line-height: 1.6;
 }
 .askPager { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
 .askPagerIndex { color: var(--term-text-2); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }
@@ -1131,8 +1166,8 @@
   appearance: none; box-shadow: none;
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
   height: 24px; min-height: 0; padding: 0 var(--space-2);
-  border: 1px solid var(--term-line); border-radius: var(--radius-pill);
-  background: var(--term-bg); color: var(--term-text-2);
+  border: 1px solid color-mix(in srgb, var(--term-line) 82%, transparent); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-bg) 72%, transparent); color: var(--term-text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -1141,7 +1176,7 @@
 }
 .askExpandButton {
   border-color: color-mix(in srgb, var(--term-accent) 44%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 10%, var(--term-bg)); color: var(--term-accent);
+  background: color-mix(in srgb, var(--term-accent) 10%, var(--term-bg)); color: var(--term-accent); font-weight: var(--fw-semibold);
 }
 .askExpandChevron { transform: rotate(180deg); }
 .askIconAction {
@@ -1153,45 +1188,50 @@
 }
 .askIconAction:hover:not(:disabled) { border-color: var(--term-line); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .askTabs {
-  display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1_5) var(--space-3) 0;
+  display: flex; align-items: center; gap: var(--space-1); padding: var(--space-1_5) var(--space-3_5) 0;
   overflow-x: auto; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
 .askTab {
   appearance: none; box-shadow: none;
-  display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); max-width: 24ch; min-width: 0;
+  display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); max-width: 26ch; min-width: 0;
   height: 26px; min-height: 0; padding: 0 var(--space-2);
-  border: 1px solid var(--term-line); border-radius: var(--radius);
+  border: 1px solid color-mix(in srgb, var(--term-line) 80%, transparent); border-radius: var(--radius-pill);
   background: transparent; color: var(--term-text-2); font: inherit; font-size: var(--fs-micro); cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .askTab:hover:not(:disabled) { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 .askTab[aria-selected='true'] {
-  border-color: color-mix(in srgb, var(--term-accent) 55%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 10%, var(--term-bg)); color: var(--term-fg); font-weight: var(--fw-semibold);
+  border-color: color-mix(in srgb, var(--term-accent) 52%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 11%, var(--term-bg)); color: var(--term-fg); font-weight: var(--fw-semibold);
 }
-.askTabNum { flex: none; font-family: var(--font-mono); color: var(--term-text-3); }
+.askTabNum { flex: none; font-family: var(--font-mono); font-size: 11px; color: var(--term-text-3); }
 .askTab[aria-selected='true'] .askTabNum { color: var(--term-accent); }
+.askTabIcon { flex: none; color: var(--term-text-3); }
+.askTab[aria-selected='true'] .askTabIcon { color: var(--term-accent); }
+.askTab[data-action-kind='permission'] .askTabIcon { color: var(--acp-waiting); }
+.askTab[data-action-kind='access'] .askTabIcon { color: var(--term-accent-2); }
 .askTabLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .askTabDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--term-accent); }
 .askDockBody {
-  max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3);
+  max-height: min(46vh, 360px); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3) var(--space-3_5);
   scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
 }
 /* A long form scrolls inside the dock; its answer buttons stay in reach at the bottom
    instead of scrolling away under the input. */
 .askDockBody .askFooter {
   position: sticky; bottom: calc(-1 * var(--space-3)); z-index: 1;
-  margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-3));
-  padding: var(--space-2) var(--space-3);
-  border-top: 1px solid var(--term-line);
+  margin: 0 calc(-1 * var(--space-3_5)) calc(-1 * var(--space-3));
+  padding: var(--space-2) var(--space-3_5);
+  border-top: 1px solid color-mix(in srgb, var(--term-line) 76%, transparent);
   background: var(--term-raise);
 }
 .askDockMinimized {
   position: relative; z-index: 4; display: flex; flex: none; align-items: center; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-1_5) var(--space-3);
-  border: 1px solid var(--acp-waiting-line); border-radius: var(--acp-card-radius);
+  border: 1px solid color-mix(in srgb, var(--acp-waiting) 34%, var(--term-frame)); border-radius: var(--radius-lg);
   background: var(--term-raise); color: var(--term-fg);
+  box-shadow: 0 2px 10px -6px var(--term-shadow);
 }
 .askMinSummary { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--term-text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .askMinActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }
@@ -1237,55 +1277,92 @@
    wider than the select under it. Text fields and selects share the pane's size. */
 .field .fieldInput:not([type='checkbox']):not([type='radio']):not([type='file']) { font-size: var(--fs-caption); color: var(--term-fg); }
 
-/* History dialog (an app dialog: app tokens). */
-.history { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; }
+/* History dialog (an app dialog: refined minimalist desktop modal styling). */
+.history { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
 .historyFilterBox {
-  display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 32px; padding: 0 var(--space-1_5) 0 var(--space-2_5);
-  border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface-2);
+  display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 36px; padding: 0 var(--space-2) 0 var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--control-line) 84%, transparent); border-radius: var(--radius); background: var(--surface-2);
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 .historyFilterBox:focus-within {
   border-color: var(--accent); background: var(--surface);
-  box-shadow: 0 0 0 2px var(--accent-ring);
+  box-shadow: 0 0 0 3px var(--accent-ring);
 }
 .historyFilterGlyph { flex: none; color: var(--text-3); }
 .historyFilterBox:focus-within .historyFilterGlyph { color: var(--accent); }
 .historyFilterBox .historyFilter,
 .historyFilterBox .historyFilter:focus,
 .historyFilterBox .historyFilter:focus-visible {
-  flex: 1 1 auto; width: 100%; min-width: 0; min-height: 30px; padding: 0;
+  flex: 1 1 auto; width: 100%; min-width: 0; min-height: 34px; padding: 0;
   border: 0; border-radius: 0; background: transparent; color: var(--text);
   font: inherit; font-size: var(--fs-caption); box-shadow: none; outline: none;
 }
 .historyFilter::placeholder { color: var(--text-3); }
 .historyFilterCount {
-  flex: none; padding: 0 var(--space-1); color: var(--text-3);
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--text) 6%, transparent); color: var(--text-3);
   font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .historyFilterClear {
   appearance: none; box-shadow: none;
-  display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; min-height: 0; padding: 0;
+  display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0;
   border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); cursor: pointer;
 }
 .historyFilterClear:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
 .historyFilterClear:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 .historyNote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin: 0; color: var(--text-2); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.historyEmpty {
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-2_5);
+  padding: var(--space-6) var(--space-4); border: 1px dashed color-mix(in srgb, var(--line) 90%, transparent);
+  border-radius: var(--radius-lg); background: color-mix(in srgb, var(--surface-2) 60%, transparent); text-align: center;
+}
+.historyEmptyIcon {
+  display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: var(--radius-lg);
+  background: var(--surface); border: 1px solid var(--line); color: var(--text-3);
+}
+.historyEmptyText { margin: 0; color: var(--text-2); font-size: var(--fs-caption); }
 .historyError { margin: 0; color: var(--danger); font-size: var(--fs-caption); overflow-wrap: anywhere; }
-.historyList { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); }
-.historyRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; padding: var(--space-2_5) var(--space-3); transition: background-color var(--fast) var(--ease); }
+.historyList {
+  display: flex; flex-direction: column; margin: 0; padding: var(--space-1); list-style: none;
+  gap: var(--space-0_5); overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent); border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+.historyRow {
+  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0;
+  padding: var(--space-2_5) var(--space-3); border-radius: var(--radius-sm);
+  transition: background-color var(--fast) var(--ease);
+}
 .historyRow:hover,
 .historyRow[data-active] { background: var(--row-hover); }
-.historyRow[data-active] { box-shadow: inset 2px 0 0 var(--accent); }
-.historyRow[data-current] { background: color-mix(in srgb, var(--accent-soft) 55%, var(--surface)); }
-.historyRow + .historyRow { border-top: 1px solid var(--line); }
-.historyCopy { display: flex; flex: 1 1 16em; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
-.historyTitle { color: var(--text); font-size: var(--fs-control); overflow-wrap: anywhere; }
-.historyMeta { display: flex; flex-wrap: wrap; gap: var(--space-0_5) var(--space-2); color: var(--text-3); font-size: var(--fs-micro); }
+.historyRow[data-active]::before {
+  content: ''; position: absolute; left: 3px; top: 8px; bottom: 8px; width: 2.5px;
+  border-radius: var(--radius-pill); background: var(--accent);
+}
+.historyRow[data-current] { background: color-mix(in srgb, var(--accent-soft) 52%, var(--surface)); }
+.historyRow + .historyRow { border-top: 0; }
+.historyCopy { display: flex; flex: 1 1 16em; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.historyTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.historyTitle { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); line-height: 1.35; overflow-wrap: anywhere; }
+.historyMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); color: var(--text-3); font-size: var(--fs-micro); }
+.historyMetaItem { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.historyMetaItem > svg { flex: none; opacity: .72; }
 .historyPath { min-width: 0; font-family: var(--font-mono); overflow-wrap: anywhere; }
-.historyBadge { padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent); font-weight: var(--fw-semibold); }
-.historyAsk { color: var(--danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
-.historyActions { display: flex; flex: none; flex-wrap: wrap; gap: var(--space-1); }
-.historyMore { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--space-2); }
+.historyBadge {
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
+  padding: 1px var(--space-2); border-radius: var(--radius-pill);
+  background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: var(--fw-semibold); line-height: 1.4;
+}
+.historyBadgeDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.historyAsk {
+  display: inline-block; margin-top: var(--space-0_5); padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm); background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger); font-size: var(--fs-micro); font-weight: var(--fw-medium); overflow-wrap: anywhere;
+}
+.historyActions { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
+.historyMore { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding-top: var(--space-0_5); }
+.historyKeyHint { color: var(--text-3); font-size: var(--fs-micro); opacity: .78; }
+.historyMoreActions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin-left: auto; }
 /* Loading rows keep the shape of the list that is coming (R21): a title bar and a
    meta bar beside the two action buttons, no motion of their own. */
 .skeletonBar { display: block; height: 10px; border-radius: var(--radius-xs); background: var(--surface-2); }
@@ -1356,5 +1433,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .composerCard, .inputExpandBtn, .button, .toolButton, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .telemetryBarFill, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
-  .trayReading::after { animation: none; }
+  .trayReading::after, .actionDockPulse { animation: none; }
 }
