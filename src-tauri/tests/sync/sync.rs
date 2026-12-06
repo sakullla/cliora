@@ -32,6 +32,7 @@ impl CredentialStore for MemoryCredentials {
 struct ServerState {
     files: BTreeMap<String, (Vec<u8>, u32)>,
     fail_manifest_write: bool,
+    truncate_manifest_write: bool,
     fail_space_write: bool,
     fail_space_finalization: bool,
     fail_auth: bool,
@@ -169,6 +170,11 @@ fn serve(mut stream: TcpStream, shared: &Arc<Mutex<ServerState>>) {
                 (412, Vec::new(), None)
             } else {
                 let version = existing.unwrap_or(0) + 1;
+                let length = if state.truncate_manifest_write && path.ends_with("/manifest.cliora") {
+                    0
+                } else {
+                    length
+                };
                 state
                     .files
                     .insert(path.into(), (body[..length].to_vec(), version));
@@ -1291,6 +1297,41 @@ fn model_token_limits_and_editing_values_survive_webdav_semantic_scrubbing() {
     assert_eq!(incoming.editing.as_ref().unwrap().intents[0].value.as_ref().unwrap()["maxTokens"],32);
     let transported=serde_json::to_string(&incoming).unwrap();
     assert!(!transported.contains("must-not-sync"));assert!(!transported.contains("/device/only"));
+}
+
+#[test]
+fn empty_manifest_keeps_changes_pending_until_the_server_copy_is_restored() {
+    let server = Server::new();
+    let temp = tempfile::tempdir().unwrap();
+    let db = database(temp.path());
+    let store = MemoryCredentials::default();
+    let registry = Registry::builtins();
+    configure(&db, &store, setup(&server)).unwrap();
+    put_library(&db, "synced");
+    run(&db, &store, &registry, false).unwrap();
+    let path = "/dav/manifest.cliora";
+    let backup = server.state.lock().unwrap().files[path].0.clone();
+    put_library(&db, "pending");
+    server.state.lock().unwrap().truncate_manifest_write = true;
+
+    // The server acknowledges the PUT but saves an empty manifest. The first
+    // run must detect this before it advances local heads or clears the outbox.
+    for _ in 0..2 {
+        assert_eq!(run(&db, &store, &registry, false).unwrap_err(), EMPTY_MANIFEST_ERROR);
+        assert_eq!(body(&db).as_deref(), Some("pending"));
+        assert_eq!(status(&db).unwrap().pending_changes, 1);
+        assert!(server.state.lock().unwrap().files[path].0.is_empty());
+    }
+    {
+        let mut remote = server.state.lock().unwrap();
+        remote.truncate_manifest_write = false;
+        let (bytes, revision) = remote.files.get_mut(path).unwrap();
+        *bytes = backup;
+        *revision += 1;
+    }
+    let recovered = run(&db, &store, &registry, false).unwrap();
+    assert_eq!(recovered.uploaded, 1);
+    assert_eq!(recovered.pending_changes, 0);
 }
 
 #[test]

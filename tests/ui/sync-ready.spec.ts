@@ -7,6 +7,7 @@ type SyncSeed = {
   enabled?: boolean;
   lastSuccess?: number | null;
   lastError?: string | null;
+  syncFailure?: string;
   pending?: number;
   items?: unknown[];
   previewItems?: unknown[];
@@ -105,6 +106,10 @@ async function install(page: Page, seed: SyncSeed = {}) {
         }
         if (command === 'sync_webdav_now') {
           control.syncCalls += 1;
+          if (control.syncFailure) {
+            control.lastError = control.syncFailure;
+            throw { message: control.syncFailure };
+          }
           control.lastError = null;
           control.pending = 0;
           const produced = control.syncResult;
@@ -349,7 +354,7 @@ test('auto sync is a switch and a connection error replaces the on state', async
   await page.evaluate(() => { (window as unknown as { __syncReady: { lastError: string | null } }).__syncReady.lastError = 'WebDAV 无法连接：offline'; });
   await page.getByRole('tab', { name: '通用', exact: true }).click();
   await page.getByRole('tab', { name: '同步与备份' }).click();
-  await expect(webdav.getByText('连接异常', { exact: true })).toBeVisible();
+  await expect(webdav.getByText('同步异常', { exact: true })).toBeVisible();
   await expect(webdav.getByRole('button', { name: '立即同步', exact: true })).toHaveCount(0);
   await expect(webdav.getByRole('button', { name: '修改连接', exact: true })).toHaveCount(1);
 });
@@ -427,13 +432,24 @@ test('pending uploads stay usable and a connection failure can be retried', asyn
   });
   await page.getByRole('tab', { name: '通用', exact: true }).click();
   await page.getByRole('tab', { name: '同步与备份' }).click();
-  await expect(webdav.getByText('连接失败：WebDAV 无法连接：offline')).toBeVisible();
+  await expect(webdav.getByText('同步失败：WebDAV 无法连接：offline')).toBeVisible();
   await expect(webdav.getByText('当前可用', { exact: true })).toBeVisible();
   await expect(webdav.getByText('https://sync.example.com/cliora/')).toHaveCount(0);
   await webdav.getByRole('button', { name: '重试', exact: true }).click();
-  await expect(webdav.getByText('连接失败：WebDAV 无法连接：offline')).toHaveCount(0);
+  await expect(webdav.getByText('同步失败：WebDAV 无法连接：offline')).toHaveCount(0);
   await expect(webdav.getByText('当前可用', { exact: true })).toBeVisible();
   await expect(webdav.getByRole('button', { name: '修改连接', exact: true })).toBeVisible();
+});
+
+test('a failed retry shows the persisted sync error once and keeps uploads pending', async ({ page }) => {
+  const failure = '远端清单 manifest.cliora 为 0 字节。请从 WebDAV 版本历史或备份恢复该文件后重试。';
+  await install(page, { configured: true, pending: 7, lastError: 'WebDAV 无法连接', syncFailure: failure });
+  await openMigration(page);
+  const webdav = page.getByRole('region', { name: 'WebDAV 同步' });
+  await webdav.getByRole('button', { name: '重试', exact: true }).click();
+  await expect(webdav.getByText(`同步失败：${failure}`, { exact: true })).toBeVisible();
+  await expect(webdav.getByText(failure, { exact: true })).toHaveCount(0);
+  await expect(webdav.getByText('尚未上传 7 项。已应用的内容仍可使用。')).toBeVisible();
 });
 
 test('pending uploads stay visible beside a real blocker without replacing readiness', async ({ page }) => {

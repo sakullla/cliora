@@ -12,6 +12,7 @@ use reqwest::header::{ETAG, IF_MATCH, IF_NONE_MATCH};
 use reqwest::{Method, StatusCode, Url};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::{
@@ -24,6 +25,8 @@ use crate::adapters::Registry;
 
 const MAX_REMOTE: usize = 96 * 1024 * 1024;
 const MAX_HEADS: usize = 8;
+const EMPTY_MANIFEST_ERROR: &str =
+    "远端清单 manifest.cliora 为 0 字节。请从 WebDAV 版本历史或备份恢复该文件后重试。";
 #[cfg(not(test))]
 static SYNC_LOCK: Mutex<()> = Mutex::new(());
 
@@ -495,10 +498,11 @@ fn read_manifest(
     if etag.starts_with("W/") {
         return Err("WebDAV 返回弱 ETag，无法安全进行条件写入".into());
     }
-    if crypto::peek_sync_space(&bytes)? != space_id {
-        return Err("远端同步空间不匹配".into());
+    if bytes.is_empty() {
+        return Err(EMPTY_MANIFEST_ERROR.into());
     }
-    let plain = crypto::open_sync(key, space_id, &bytes)?;
+    let plain = crypto::open_sync(key, space_id, &bytes)
+        .map_err(|error| format!("读取远端清单 manifest.cliora 失败：{error}"))?;
     let manifest: Manifest =
         serde_json::from_slice(&plain).map_err(|_| "同步清单结构损坏".to_string())?;
     validate_manifest(&manifest, space_id)?;
@@ -516,11 +520,18 @@ fn save_manifest(
     let manifest = &upgraded;
     validate_manifest(manifest, &manifest.space_id)?;
     let plain = serde_json::to_vec(manifest).map_err(|_| "无法整理同步清单".to_string())?;
-    dav.put(
-        "manifest.cliora",
-        crypto::seal_sync(key, &manifest.space_id, &plain)?,
-        etag,
-    )
+    let bytes = crypto::seal_sync(key, &manifest.space_id, &plain)?;
+    let digest = Sha256::digest(&bytes);
+    if !dav.put("manifest.cliora", bytes, etag)? {
+        return Ok(false);
+    }
+    // A successful PUT alone does not establish that the server kept the manifest.
+    // Only acknowledge the outbox after reading back the encrypted bytes we published.
+    match dav.read("manifest.cliora")? {
+        Some((stored, _)) if stored.is_empty() => Err(EMPTY_MANIFEST_ERROR.into()),
+        Some((stored, _)) if Sha256::digest(&stored) == digest => Ok(true),
+        _ => Err("远端清单 manifest.cliora 写入后已变化或丢失，请重试同步".into()),
+    }
 }
 
 fn read_config(db: &Database) -> Result<Option<SyncConfig>, String> {
@@ -1235,10 +1246,12 @@ fn read_version(
     entity_key: &str,
     head: &Version,
 ) -> Result<Option<PortableEntity>, String> {
+    let path = version_path(&head.id)?;
     let (bytes, _) = dav
-        .read(&version_path(&head.id)?)?
+        .read(&path)?
         .ok_or("远端版本文件缺失")?;
-    let plaintext = crypto::open_sync(key, space_id, &bytes)?;
+    let plaintext = crypto::open_sync(key, space_id, &bytes)
+        .map_err(|error| format!("读取远端版本 {path} 失败：{error}"))?;
     let object: VersionObject =
         serde_json::from_slice(&plaintext).map_err(|_| "远端版本结构损坏".to_string())?;
     if object.key != entity_key

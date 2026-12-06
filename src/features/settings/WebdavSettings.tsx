@@ -485,7 +485,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       {!status.enabled && !status.lastError && <p className={styles.heroNote}><Icon name="ban" size={14} />{t('settings.webdav.pausedNote')}</p>}
       {status.lastError && <div className={styles.heroError}>
         <Icon name="alert" size={16} />
-        <span className={styles.heroErrorText}>{t('settings.webdav.connectionFailed', { error: status.lastError })}</span>
+        <span className={styles.heroErrorText}>{t('settings.webdav.syncFailureDetail', { error: status.lastError })}</span>
         <span className={styles.actions}>
           <Button disabled={busy} icon={<Icon name="refresh" size={14} />} onClick={() => void syncNow()}>{t('settings.webdav.retry')}</Button>
           <Button disabled={busy} onClick={() => onEdit(true)}>{t('settings.webdav.editConnection')}</Button>
@@ -538,7 +538,8 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
       {error && <div className={styles.heroFoot}><span className={styles.footHint}>{t('settings.webdav.statusFailed')}</span><Button variant="primary" loading={busy} icon={<Icon name="refresh" size={14} />} onClick={() => void retryStatus()}>{t('settings.webdav.retry')}</Button></div>}
     </Card>}
 
-    {error && <Notice tone="error" onDismiss={() => setError('')}>{error}</Notice>}
+    {error && (!status?.configured || error !== status.lastError) &&
+      <Notice tone="error" onDismiss={() => setError('')}>{error}</Notice>}
     {message && <Notice tone="success" onDismiss={() => setMessage('')}>{message}</Notice>}
 
     {!!localOnly.length && <Card className={styles.card} data-local-only>

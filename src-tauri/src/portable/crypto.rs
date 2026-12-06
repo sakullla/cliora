@@ -410,8 +410,15 @@ pub fn open_sync(key: &[u8; 32], space_id: &str, bytes: &[u8]) -> Result<Vec<u8>
     if bytes.len() > MAX_CONTAINER {
         return Err("同步资料超过大小限制".into());
     }
-    let envelope: SyncEnvelope =
-        serde_json::from_slice(bytes).map_err(|_| "同步资料格式损坏".to_string())?;
+    let envelope: SyncEnvelope = serde_json::from_slice(bytes).map_err(|error| {
+        if bytes.is_empty() {
+            "WebDAV 返回了空文件"
+        } else if error.is_eof() {
+            "同步资料不完整，文件在读取结束前已截断"
+        } else {
+            "文件不是有效的 Cliora 加密同步资料"
+        }
+    })?;
     if envelope.magic != "cliora-sync" || envelope.version != 1 || envelope.space_id != space_id {
         return Err("同步空间或版本不匹配".into());
     }
@@ -451,19 +458,4 @@ pub fn open_sync(key: &[u8; 32], space_id: &str, bytes: &[u8]) -> Result<Vec<u8>
             },
         )
         .map_err(|_| "同步口令错误或远端资料已损坏".to_string())
-}
-
-pub fn peek_sync_space(bytes: &[u8]) -> Result<String, String> {
-    if bytes.len() > MAX_CONTAINER {
-        return Err("同步资料超过大小限制".into());
-    }
-    let envelope: SyncEnvelope =
-        serde_json::from_slice(bytes).map_err(|_| "同步资料格式损坏".to_string())?;
-    if envelope.magic != "cliora-sync"
-        || envelope.version != 1
-        || uuid::Uuid::parse_str(&envelope.space_id).is_err()
-    {
-        return Err("同步空间或版本不匹配".into());
-    }
-    Ok(envelope.space_id)
 }
