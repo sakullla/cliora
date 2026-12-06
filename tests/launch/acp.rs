@@ -24,6 +24,13 @@ pub(super) fn events_of(id: &str) -> Vec<AcpEvent> {
     guard(&EVENTS).iter().filter(|event| event.session_id == id).cloned().collect()
 }
 
+pub(super) fn published_snapshot_in(directory: &Path) -> bool {
+    guard(&EVENTS).iter().any(|event| match &event.update {
+        AcpUpdate::Snapshot { snapshot } => Path::new(&snapshot.directory) == directory,
+        _ => false,
+    })
+}
+
 /// The messages of a snapshot, in timeline order.
 pub(super) fn messages(snapshot: &AcpSessionSnapshot) -> Vec<AcpMessage> {
     snapshot

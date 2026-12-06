@@ -7,7 +7,7 @@
 //! the versioned list/resume/close/delete calls and the v2 configuration
 //! mapping — all against the official v2 field shapes pinned in
 //! `tests/fixtures/acp/v2-baseline.json`.
-use super::tests::{messages, pair, snapshot_of, spec, temp_dir, wait_for, Agent};
+use super::tests::{messages, pair, published_snapshot_in, snapshot_of, spec, temp_dir, wait_for, Agent};
 use crate::acp::protocol::{EnvironmentSupport, SystemPromptSupport};
 use super::*;
 use std::time::Duration;
@@ -336,24 +336,43 @@ fn a_v2_resume_asks_for_the_whole_replay_and_never_session_load() {
 }
 
 #[test]
-fn a_v2_resume_that_fails_keeps_the_record_and_creates_nothing() {
+fn an_occupied_v2_session_can_be_retried_without_publishing_a_failed_tab() {
     let directory = temp_dir();
     let mut start = spec(directory.path());
     start.protocol = ProtocolPreference::Auto;
-    start.resume_native_id = Some("native-gone".into());
+    start.resume_native_id = Some("native-occupied".into());
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
         initialize_v2(&mut agent, full_v2_capabilities());
         let resume = agent.next_line();
         assert_eq!(resume["method"], "session/resume");
-        refuse(&agent, &resume, -32002, "unknown session", Value::Null);
+        refuse(&agent, &resume, -32602, "Invalid request: This Codex session is in use by another Codex client", Value::Null);
         drain(&mut agent)
     });
-    let error = open(start, io).expect_err("恢复失败不能自动新建");
-    assert!(error.contains("unknown session") && error.contains("原记录与环境已保留"), "{error}");
+    let error = open(start.clone(), io).expect_err("恢复失败不能自动新建");
+    assert!(error.contains("另一个客户端占用") && error.contains("重试恢复"), "{error}");
     let frames = worker.join().unwrap();
     assert!(frames.iter().all(|frame| frame["method"] != "session/new"), "{frames:?}");
     assert!(frames.iter().all(|frame| frame["method"] != "session/load"), "v2 不发送 session/load：{frames:?}");
+    assert!(!published_snapshot_in(directory.path()), "未注册的失败尝试不能在工作台创建标签");
+
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize_v2(&mut agent, full_v2_capabilities());
+        let resume = agent.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "native-occupied");
+        reply(&agent, &resume, json!({}));
+        let close = agent.next_line();
+        assert_eq!(close["method"], "session/close");
+        reply(&agent, &close, json!({}));
+    });
+    let snapshot = open(start, io).unwrap();
+    assert_eq!(snapshot.resume, "resumed");
+    assert!(published_snapshot_in(directory.path()));
+    close(&snapshot.id).unwrap();
+    assert!(super::lookup(&snapshot.id).is_err());
+    worker.join().unwrap();
 }
 
 #[test]

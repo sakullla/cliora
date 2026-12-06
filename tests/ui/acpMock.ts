@@ -63,6 +63,7 @@ type Config = {
   failEndpointSave?: string | null;
   /** Saved sessions whose startup restore fails with a detail message. */
   restoreFailures?: Array<{ session: Record<string, unknown>; detail: string; candidates?: unknown[] }>;
+  holdRestoreReport?: boolean;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -79,6 +80,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       failInteractionSave: config.failInteractionSave ?? false,
       failLaunch: config.failLaunch ?? null,
       conversations,
+      forgottenRestoreIds: [] as string[],
+      releaseRestoreReport: null as (() => void) | null,
       installedOn: [] as string[],
       interactionSaves: [] as string[],
       launches: [] as Array<Record<string, unknown>>,
@@ -359,8 +362,24 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'set_preferred_terminal') return settings();
           if (command === 'get_tray_status') return { available: true, error: null };
           if (command === 'list_workbench_sessions') return state.sessions;
-          if (command === 'list_workbench_restore_sessions') return (config.restoreFailures ?? []).map((item) => item.session);
-          if (command === 'restore_workbench_sessions') return { restored: {}, failures: (config.restoreFailures ?? []).map((item) => ({ session: item.session, detail: item.detail, candidates: item.candidates ?? [] })) };
+          if (command === 'list_workbench_restore_sessions') return (config.restoreFailures ?? [])
+            .map((item) => item.session).filter((session) => !state.forgottenRestoreIds.includes(String(session.id)));
+          if (command === 'restore_workbench_sessions') {
+            const failures = (config.restoreFailures ?? []).map((item) => ({ session: item.session, detail: item.detail, candidates: item.candidates ?? [] }));
+            if (config.holdRestoreReport) {
+              const first = failures[0];
+              if (first) emit('cliora:workbench-restore', {
+                restoreId: 'batch', savedSessionId: first.session.id, stage: 'failed', detail: first.detail,
+              });
+              await new Promise<void>((resolve) => { state.releaseRestoreReport = resolve; });
+              state.releaseRestoreReport = null;
+            }
+            return { restored: {}, failures };
+          }
+          if (command === 'forget_workbench_restore') {
+            state.forgottenRestoreIds.push(args.sessionId);
+            return null;
+          }
           if (command === 'list_projects') return [];
           if (command === 'list_business_workspaces' || command === 'list_workspace_session_contexts') return [];
           if (command === 'list_remote_projects') return config.remoteHost ? [{ id: 'folder', targetId: 'ssh-fixture', name: 'repo', path: '/srv/repo', updatedAt: 1 }] : [];

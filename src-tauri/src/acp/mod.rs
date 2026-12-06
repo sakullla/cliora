@@ -261,9 +261,8 @@ pub struct AcpStart {
     pub session_markers: &'static [&'static str],
     /// First turn submitted once the session exists.
     pub initial_prompt: Option<String>,
-    /// Native session to load instead of creating one. Honoured only when the
-    /// agent negotiates loadSession; otherwise a new session is created and the
-    /// snapshot reports why.
+    /// Native session to continue using the agent's negotiated resume method.
+    /// If it cannot be continued, the launch returns the failure.
     pub resume_native_id: Option<String>,
     /// How long one protocol request may wait for its response. A prompt turn
     /// is not a request with a deadline and never uses this.
@@ -896,6 +895,8 @@ pub(crate) struct Session {
     /// An attempt that will be retried on a fresh transport stays silent: its
     /// failure is not a conversation the view ever shows.
     silent: AtomicBool,
+    /// An opening attempt can receive protocol updates before it has a tab.
+    opening: AtomicBool,
     /// Orders state changes, their seq and their events (see `order`).
     order: Order,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
@@ -1104,9 +1105,8 @@ impl Session {
             last_turn_reason: Mutex::new(""),
             end_reason: Mutex::new(""),
             seq: AtomicU64::new(0),
-            // An attach rebuilds a private snapshot from the owner's buffered
-            // history. Publish it once the owner acknowledges the replay.
             silent: AtomicBool::new(spec.ssh_owner.is_some_and(|(_, attaching)| attaching)),
+            opening: AtomicBool::new(false),
             order: Order::default(),
             writer: Mutex::new(Some(writer)),
             shutdown: Mutex::new(shutdown),
@@ -1169,7 +1169,7 @@ impl Session {
     /// event, read under the publication order.
     fn publish(&self) {
         let _order = self.order();
-        if self.silent.load(Ordering::SeqCst) { return; }
+        if self.silent.load(Ordering::SeqCst) || self.opening.load(Ordering::SeqCst) { return; }
         let mut snapshot = self.snapshot();
         let seq = self.next_seq();
         snapshot.seq = seq;
@@ -5115,6 +5115,9 @@ fn open_attempt(
         secret_session,
         session_transport,
     ));
+    // Keep startup updates in order, but don't create a tab before workbench
+    // actions can actually reach this session.
+    session.opening.store(true, Ordering::SeqCst);
     // A retried connection says what the first one answered, so the view can
     // explain the downgrade instead of silently showing version 1.
     if let Some(reason) = guard(&session.connection).downgrade.clone() {
@@ -5174,15 +5177,11 @@ fn open_attempt(
     let reply = match handshake {
         Ok(reply) => reply,
         Err(failure) => {
+            session.silence();
             let end_reason = if let OpenFailure::Failed(message) = &failure {
                 session.fail(message);
                 "failed"
-            } else {
-                // This attempt is replaced by a retried connection, so it never
-                // becomes a conversation the view could show.
-                session.silence();
-                "exited"
-            };
+            } else { "exited" };
             crate::session_baseline::forget(&id);
             session.exited(None, end_reason);
             return Err(failure);
@@ -5192,6 +5191,7 @@ fn open_attempt(
     match session.establish() {
         Ok(resumed) => {
             if let Err(error) = session.become_ready(resumed) {
+                session.silence();
                 session.fail(&error);
                 crate::session_baseline::forget(&id);
                 session.exited(None, "failed");
@@ -5202,6 +5202,7 @@ fn open_attempt(
         // session stays, lists the agent's methods and waits for the user.
         Err(SetupError::AuthRequired(reason)) => session.require_auth(reason),
         Err(SetupError::Failed(error)) => {
+            session.silence();
             session.fail(&error);
             crate::session_baseline::forget(&id);
             session.exited(None, "failed");
@@ -5212,12 +5213,11 @@ fn open_attempt(
     if attached && matches!(*guard(&session.state), "closed" | "failed") {
         return Err(OpenFailure::Failed("重连期间 SSH 连接已断开".into()));
     }
+    let _order = session.order();
     sessions().insert(id, Arc::clone(&session));
-    if attached {
-        let _order = session.order();
-        session.silent.store(false, Ordering::SeqCst);
-        session.publish();
-    }
+    session.opening.store(false, Ordering::SeqCst);
+    session.silent.store(false, Ordering::SeqCst);
+    session.publish();
     Ok(session.snapshot())
 }
 
@@ -5405,6 +5405,12 @@ impl Session {
                         return Err(SetupError::AuthRequired(error.message));
                     }
                     *guard(&self.resume) = "failed";
+                    if error.reply && error.message.contains("session is in use by another") {
+                        self.diagnostic(&error.message);
+                        return Err(SetupError::Failed(
+                            "原会话正被另一个客户端占用。请在该客户端关闭会话，然后重试恢复。原记录与环境已保留。".into(),
+                        ));
+                    }
                     let reason = format!(
                         "无法恢复原会话（{method}）：{}。原记录与环境已保留；如需新会话请明确新建，首条提示不会自动重发",
                         error.message

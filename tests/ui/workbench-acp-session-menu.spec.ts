@@ -15,6 +15,29 @@ const rowOf = (page: Page, id: string) => page.locator(`[role="tab"][data-sessio
 const menu = (page: Page) => page.getByRole('menu');
 const item = (page: Page, name: string) => page.getByRole('menuitem', { name, exact: true });
 
+test('dismissing an occupied restore record stays closed when its batch completes', async ({ page }) => {
+  const saved = { id: 'occupied', toolId: 'codex', interaction: 'acp', directory: 'C:/repo', mode: 'normal' };
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'kept' })],
+    restoreFailures: [
+      { session: saved, detail: '原会话正被另一个客户端占用。请在该客户端关闭会话，然后重试恢复。' },
+      { session: { ...saved, id: 'other' }, detail: '另一个恢复结果' },
+    ],
+    holdRestoreReport: true,
+  });
+  await openWorkbench(page);
+  const row = page.locator('[data-restore-row="occupied"]');
+  await expect(row.getByRole('alert')).toContainText('另一个客户端占用');
+  await expect(row.getByRole('button', { name: '重试恢复' })).toBeEnabled();
+  await row.getByRole('button', { name: '不再恢复' }).click();
+  await expect(row).toHaveCount(0);
+  expect((await testState(page)).forgottenRestoreIds).toEqual(['occupied']);
+  await page.evaluate(() => (window as any).__acpTest.releaseRestoreReport());
+  await expect(page.locator('[data-restore-row="other"]').getByRole('alert')).toHaveText('另一个恢复结果');
+  await expect(row).toHaveCount(0);
+  await expect(rowOf(page, 'kept')).toBeVisible();
+});
+
 /** Two conversations: the first is on screen, the second waits in the list. */
 async function twoConversations(page: Page, extra: Parameters<typeof installAcpMock>[1] = {}) {
   await installAcpMock(page, {

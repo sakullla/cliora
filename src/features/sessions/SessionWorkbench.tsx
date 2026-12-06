@@ -962,6 +962,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // The ref is the source of truth: native events can arrive before React commits a render,
   // and a stale read there would drop a row or place it twice.
   const restoreRowsRef = useRef<RestoreRow[]>([]);
+  const dismissedRestoreIds = useRef(new Set<string>());
   function writeRestoreRows(next: RestoreRow[]) {
     restoreRowsRef.current = next;
     setRestoreRows(next);
@@ -989,6 +990,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return saved.map((session) => ({ saved: session, stage: 'queued' as const, detail: '', candidates: [] }));
   }
   function markRestoreRowFailed(saved: SavedWorkbenchSession, detail: string, candidates: WorkbenchRestoreCandidate[]) {
+    if (dismissedRestoreIds.current.has(saved.id)) return;
     const row: RestoreRow = { saved, stage: 'failed', detail, candidates };
     const index = restoreRowsRef.current.findIndex((item) => item.saved.id === saved.id);
     if (index < 0) { writeRestoreRows([...restoreRowsRef.current, row]); return; }
@@ -1007,30 +1009,23 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!restoreRowsRef.current.some((item) => item.saved.id === savedId)) return;
     writeRestoreRows(restoreRowsRef.current.filter((item) => item.saved.id !== savedId));
   }
-  /** Forget one saved record and its row: the exit every row has, whatever its stage. */
-  function forgetRestoreRow(savedId: string) {
-    void native.forgetWorkbenchRestore(savedId)
-      .then(() => {
-        dropRestoreRow(savedId);
-        setArrangement((current) => (current.collapsed.includes(savedId) || current.reviewMarks.includes(savedId))
-          ? { ...current, collapsed: current.collapsed.filter((item) => item !== savedId), reviewMarks: current.reviewMarks.filter((item) => item !== savedId) }
-          : current);
-      })
-      .catch((value) => setActionError(String(value?.message ?? value)));
+  /** A batch response may still mention the record after its failure was dismissed. */
+  async function forgetRestoreRow(savedId: string) {
+    try {
+      await native.forgetWorkbenchRestore(savedId);
+      dismissedRestoreIds.current.add(savedId);
+      dropRestoreRow(savedId);
+      setArrangement((current) => (current.collapsed.includes(savedId) || current.reviewMarks.includes(savedId))
+        ? { ...current, collapsed: current.collapsed.filter((item) => item !== savedId), reviewMarks: current.reviewMarks.filter((item) => item !== savedId) }
+        : current);
+    } catch (value) {
+      setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
+    }
   }
   /** Forgets every failed row at once; rows still waiting keep their own exit. */
   function forgetFailedRestoreRows() {
     const failed = restoreRowsRef.current.filter((row) => row.stage === 'failed' && !restoringIds.has(row.saved.id));
-    void Promise.allSettled(failed.map((row) => native.forgetWorkbenchRestore(row.saved.id).then(() => {
-      dropRestoreRow(row.saved.id);
-      setArrangement((current) => (current.collapsed.includes(row.saved.id) || current.reviewMarks.includes(row.saved.id))
-        ? { ...current, collapsed: current.collapsed.filter((item) => item !== row.saved.id), reviewMarks: current.reviewMarks.filter((item) => item !== row.saved.id) }
-        : current);
-    })))
-      .then((results) => {
-        const rejected = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
-        if (rejected) setActionError(String(rejected.reason?.message ?? rejected.reason));
-      });
+    void Promise.all(failed.map((row) => forgetRestoreRow(row.saved.id)));
   }
   /** The session list is the authority on what already runs: a saved record that is live must not
    *  keep a pending row, or it would wait forever for a restore that native deliberately skips. */
