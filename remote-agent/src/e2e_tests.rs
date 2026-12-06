@@ -1,7 +1,6 @@
 //! End-to-end tests driving the real `cliora-remote-agent --stdio` server and
 //! full-duplex multiplexed binary frame protocol over live pipes.
 
-use std::collections::HashMap;
 use std::fs;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
@@ -116,6 +115,24 @@ impl AgentClient {
     }
 }
 
+fn wait_for_marker(path: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !path.exists() {
+        assert!(Instant::now() < deadline, "fixture did not create {path:?}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "launched as a child by the multiplexing test"]
+fn exec_owned_child_fixture() {
+    let Some(gate) = std::env::var_os("CLIORA_TEST_EXEC_GATE") else { return };
+    let gate = std::path::PathBuf::from(gate);
+    fs::write(gate.with_extension("ready"), []).unwrap();
+    wait_for_marker(&gate);
+    print!("exec-fixture-survived");
+}
+
 #[test]
 fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
     let home = tempfile::tempdir().unwrap();
@@ -131,58 +148,45 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
     assert_eq!(pong.req_id, 999);
     assert_eq!(pong.payload, b"hb-1");
 
-    // Launch a long-running read AND a medium read AND a fast read concurrently.
-    let (long_cmd, short_cmd, long_timeout_ms, short_timeout_ms, max_elapsed_secs) =
-        if cfg!(windows) {
-            (
-                "Start-Sleep -Seconds 25",
-                "Start-Sleep -Milliseconds 200; [Console]::Write('survived')",
-                30_000u64,
-                15_000u64,
-                18u64,
-            )
-        } else {
-            ("sleep 10", "sleep 0.2 && printf survived", 15_000u64, 5_000u64, 6u64)
-        };
-    let cancel_id = client.send_req(
+    // Each subprocess announces that it started, then waits for its own file.
+    // Process startup and a fixed delay no longer decide the response order.
+    let program = std::env::current_exe().unwrap();
+    let cancelled_gate = home.path().join("cancelled.release");
+    let survivor_gate = home.path().join("survivor.release");
+    let mut launch = |gate: &std::path::Path| client.send_req(
         "cli.exec_owned",
-        serde_json::json!({ "shellCommand": long_cmd, "timeoutMs": long_timeout_ms }),
+        serde_json::json!({
+            "program": program, "args": ["--ignored", "--exact", "e2e_tests::exec_owned_child_fixture", "--nocapture"],
+            "env": { "CLIORA_TEST_EXEC_GATE": gate },
+            "timeoutMs": 90_000,
+        }),
         &[],
     );
-    let survive_id = client.send_req(
-        "cli.exec_owned",
-        serde_json::json!({ "shellCommand": short_cmd, "timeoutMs": short_timeout_ms }),
-        &[],
-    );
+    let cancel_id = launch(&cancelled_gate);
+    let survive_id = launch(&survivor_gate);
+    wait_for_marker(&cancelled_gate.with_extension("ready"));
+    wait_for_marker(&survivor_gate.with_extension("ready"));
     let fast_id = client.send_req("sys.probe", serde_json::json!({}), &[]);
-
-    // Immediately cancel only `cancel_id`
     client.send(&Frame::new(FrameKind::Cancel, cancel_id, Vec::new()));
 
-    let start = Instant::now();
-    let mut responses: HashMap<u64, Frame> = HashMap::new();
-    let mut order = Vec::new();
-    while responses.len() < 3 {
-        let frame = client.recv().expect("frame");
-        order.push(frame.req_id);
-        responses.insert(frame.req_id, frame);
-    }
-    let elapsed = start.elapsed();
-
-    // Must complete far sooner than the long sleep (cancellation worked!)
-    assert!(elapsed < Duration::from_secs(max_elapsed_secs), "elapsed={elapsed:?}");
-    // Fast request must beat the 200ms sleep request (out-of-order multiplexing!);
-    // cancel_id may legitimately settle before or after fast_id depending on OS scheduling.
-    let fast_pos = order.iter().position(|id| *id == fast_id).unwrap();
-    let survive_pos = order.iter().position(|id| *id == survive_id).unwrap();
-    assert!(fast_pos < survive_pos, "order={order:?}");
-
-    let cancelled_frame = &responses[&cancel_id];
+    // The probe and cancellation must settle while the survivor is still blocked.
+    client.reader.get_ref().set_read_timeout(Some(Duration::from_secs(15))).unwrap();
+    let first = client.recv().expect("probe or cancellation frame");
+    let second = client.recv().expect("other frame");
+    let (cancelled_frame, probe_frame) = if first.req_id == cancel_id {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(cancelled_frame.req_id, cancel_id);
+    assert_eq!(probe_frame.req_id, fast_id);
     assert_eq!(cancelled_frame.kind, FrameKind::Err);
     let err: RpcError = serde_json::from_slice(&cancelled_frame.payload).unwrap();
     assert_eq!(err.code, "cancelled");
 
-    let survived_frame = &responses[&survive_id];
+    fs::write(&survivor_gate, []).unwrap();
+    let survived_frame = client.recv().expect("survivor frame");
+    assert_eq!(survived_frame.req_id, survive_id);
     assert_eq!(survived_frame.kind, FrameKind::Res);
     let (meta_bytes, bin_bytes) = decode_rpc_payload(&survived_frame.payload).unwrap();
     let exec_res: ExecOwnedResult = serde_json::from_slice(meta_bytes).unwrap();
@@ -195,10 +199,9 @@ fn stdio_handshake_ping_multiplexing_cancel_and_eof_shutdown() {
         String::from_utf8_lossy(stdout),
         String::from_utf8_lossy(stderr),
     );
-    assert_eq!(String::from_utf8_lossy(stdout), "survived");
+    assert!(String::from_utf8_lossy(stdout).contains("exec-fixture-survived"));
     assert!(stderr.is_empty());
 
-    let probe_frame = &responses[&fast_id];
     assert_eq!(probe_frame.kind, FrameKind::Res);
     let (probe_bytes, _) = decode_rpc_payload(&probe_frame.payload).unwrap();
     let probe: SysProbeResult = serde_json::from_slice(probe_bytes).unwrap();

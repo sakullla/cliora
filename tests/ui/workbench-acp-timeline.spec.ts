@@ -477,7 +477,9 @@ const longHistory = Array.from({ length: 200 }, (_, index) => agentMessage(`h${i
 const openLongSteps = async (panel: ReturnType<typeof panelOf>) => {
   const step = panel.locator('[data-item-id="tool:long-diff"]');
   await expect(step).toBeVisible();
-  await step.getByRole('button', { name: /编辑 src\/app\.ts/ }).click();
+  // Prepare the expanded layout without Playwright scrolling a step into view.
+  // The user action under test starts after the log has followed the resize.
+  await step.getByRole('button', { name: /编辑 src\/app\.ts/ }).evaluate((button) => (button as HTMLButtonElement).click());
   const diff = step.locator('[data-content="diff"]');
   await expect(diff).toBeVisible();
   // 400 diff rows are drawn, each of them a line the row estimate knew nothing about.
@@ -485,7 +487,7 @@ const openLongSteps = async (panel: ReturnType<typeof panelOf>) => {
   // A thought step opened in place is as tall as its lines: nothing clamps it.
   const note = panel.locator('[data-item-id="long-thought"]');
   await expect(note).toBeVisible();
-  await note.getByRole('button').first().click();
+  await note.getByRole('button').first().evaluate((button) => (button as HTMLButtonElement).click());
   await expect(note).toHaveAttribute('data-open', 'true');
   const height = await panel.locator('[role="log"] [data-acp-row]').evaluateAll((rows) => Math.max(...rows.map((row) => row.getBoundingClientRect().height)));
   // At least one row is now far taller than the 334px a process row is estimated at.
@@ -493,6 +495,7 @@ const openLongSteps = async (panel: ReturnType<typeof panelOf>) => {
 };
 
 const scrollToTop = async (log: ReturnType<ReturnType<typeof panelOf>['getByRole']>) => log.evaluate((node) => {
+  node.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true, cancelable: true }));
   node.scrollTop = 0;
   node.dispatchEvent(new Event('scroll'));
 });
@@ -560,6 +563,7 @@ test('the keyboard "back to latest" lands the same way and output arriving durin
   await expect(jump).toContainText('1');
   // Enter on the focused button, with output arriving in the same instant.
   await jump.focus();
+  await expect(jump).toBeFocused();
   await page.keyboard.press('Enter');
   for (let index = 0; index < 3; index += 1) {
     await send(page, { sessionId: 'a1', seq: seq++, kind: 'tool', call: toolCall(`during${index}`, { title: `同时到达 ${index}`, toolKind: 'read', status: 'completed' }) });
