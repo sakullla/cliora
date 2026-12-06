@@ -2763,43 +2763,66 @@ test('critical-width streaming with live tok/s and changing context usage does n
       info: { title: null, updatedAt: null, usage: { used: 18400, size: 200000, cost: null } },
     })],
   });
-  await page.setViewportSize({ width: 1360, height: 820 });
+  await page.setViewportSize({ width: 1480, height: 820 });
   await openWorkbench(page);
   const panel = panelOf(page);
   await expect(inputOf(panel)).toBeVisible();
 
+  const resizeAndSettle = async (width: number) => {
+    await page.setViewportSize({ width, height: 820 });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
+    await panel.evaluate(async (node) => {
+      const composer = node.querySelector<HTMLElement>('[data-acp-composer]');
+      const raf = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      let prev = -1;
+      for (let step = 0; step < 6; step += 1) {
+        await raf();
+        const current = composer?.clientWidth ?? 0;
+        if (step >= 2 && current > 0 && current === prev) break;
+        prev = current;
+      }
+    });
+  };
+
   // Open docked Inspector so the composer sits in the real critical-width range.
   const inspectorToggle = page.locator('[data-tool="inspector"]');
+  const inspector = panel.locator('[data-acp-inspector]');
   await expect(inspectorToggle).toBeVisible();
   if ((await inspectorToggle.getAttribute('aria-pressed')) !== 'true') {
     await inspectorToggle.click();
   }
-  await expect(panel.locator('[data-acp-inspector]')).toBeVisible();
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toHaveAttribute('data-layout', 'docked');
 
-  // Locate the exact viewport width just above the 2 -> 1 inline-pill collapse threshold.
-  // Because fittedInlineBudget uses hysteresis, reset wide before each probe so we find
-  // the exact collapse threshold where the old +5px meta jump entered an infinite flicker loop.
+  // Keep the binary search strictly above AcpConversation's docked-inspector breakpoint
+  // (`bodyWidth >= 860`) so Inspector stays docked and inlineCount(width) is strictly monotonic.
   const settings = panel.locator('[data-acp-settings]');
   const inlineCount = () => settings.locator('[data-setting]').count();
-  let low = 820;
-  let high = 1360;
-  await page.setViewportSize({ width: high, height: 820 });
+  const minDockedViewport = await panel.evaluate((node) => {
+    const bodyWidth = node.getBoundingClientRect().width;
+    const chromeOverhead = Math.max(0, window.innerWidth - bodyWidth);
+    return Math.ceil(chromeOverhead + 872);
+  });
+  let low = Math.max(1160, minDockedViewport);
+  let high = 1480;
+  await resizeAndSettle(high);
+  await expect(inspector).toHaveAttribute('data-layout', 'docked');
   await expect.poll(inlineCount).toBeGreaterThanOrEqual(2);
   while (high - low > 4) {
     const mid = Math.floor((low + high) / 2);
-    await page.setViewportSize({ width: 1360, height: 820 });
-    await page.waitForTimeout(20);
-    await page.setViewportSize({ width: mid, height: 820 });
-    await page.waitForTimeout(40);
+    // Reset wide before each probe so fittedInlineBudget hysteresis does not skew the collapse threshold.
+    await resizeAndSettle(1480);
+    await resizeAndSettle(mid);
     if ((await inlineCount()) >= 2) high = mid;
     else low = mid;
   }
-  // Land just inside the 2-pill side of the critical boundary (where old +5px meta jump triggered oscillation).
+  // Land just inside the 2-pill side of the docked-Inspector critical boundary (where old +5px meta jump oscillated).
   const criticalWidth = high + 2;
-  await page.setViewportSize({ width: 1360, height: 820 });
-  await page.waitForTimeout(20);
-  await page.setViewportSize({ width: criticalWidth, height: 820 });
-  await expect.poll(inlineCount).toBe(2);
+  await resizeAndSettle(1480);
+  await resizeAndSettle(criticalWidth);
+  await expect(inspector).toBeVisible();
+  await expect(inspector).toHaveAttribute('data-layout', 'docked');
+  await expect(settings.locator('[data-setting]')).toHaveCount(2);
 
   // Verify context usage numbers use tabular-nums to prevent digit-width jitter.
   const usageFontNumeric = await panel.locator('[data-acp-telemetry] span').first().evaluate(
@@ -2892,8 +2915,7 @@ test('critical-width streaming with live tok/s and changing context usage does n
 
   // Shrinking smoothly across the fold threshold collapses monotonically with zero horizontal overflow.
   for (const width of [criticalWidth - 24, 960, 720]) {
-    await page.setViewportSize({ width, height: 820 });
-    await page.waitForTimeout(60);
+    await resizeAndSettle(width);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     expect(overflow).toBeLessThanOrEqual(1);
   }
