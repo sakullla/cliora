@@ -422,6 +422,9 @@ for (const theme of ['light', 'dark'] as const) {
     await openWorkbench(page);
     await expect(page.locator('[data-term-theme]')).toHaveAttribute('data-term-theme', theme);
     const panel = panelOf(page);
+    // Close the docked Inspector so the pinned v1 Plan surface is visible for radius inspection (R6).
+    const inspectorClose = panel.locator('[data-acp-inspector-close]');
+    if (await inspectorClose.isVisible()) await inspectorClose.click();
     const work = panel.locator('[data-acp-process]').first();
     await work.locator(':scope > button[aria-expanded]').click();
     const surfaces = {
@@ -502,4 +505,52 @@ test('viewing the context of a docked question rings its quiet timeline line', a
   });
   // Polled: the ring may ease in.
   await expect.poll(() => anchor.evaluate((node) => getComputedStyle(node).boxShadow)).toContain(`${accent} 0px 0px 0px 2px`);
+});
+
+test('Inspector and embedded Diff view scale together with the session font size (R6)', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  const edit = toolItem('e1', {
+    title: '编辑 src/demo.ts',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [{
+      type: 'diff',
+      path: 'src/demo.ts',
+      oldText: 'export const count = 1;\n',
+      newText: 'export const count = 2;\n',
+      truncated: false,
+    }],
+  });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      plan: [{ content: '检查字号缩放', priority: 'high', status: 'in_progress' }],
+      timeline: [agentMessage('m1', '正文用于对照字号缩放。'), edit] as never,
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const inspector = panel.locator('[data-acp-inspector]');
+  await expect(inspector).toBeVisible();
+
+  const inspectorBaseBefore = Number.parseFloat(await styleOf(inspector, 'fontSize'));
+  const planStepBefore = Number.parseFloat(await styleOf(inspector.locator('[data-acp-inspector-section="plan"] li').first(), 'fontSize'));
+
+  const dialog = await openDisplayPanel(page);
+  for (let i = 0; i < 4; i += 1) {
+    await dialog.getByRole('button', { name: '增大会话字号', exact: true }).click();
+  }
+  await page.keyboard.press('Escape');
+
+  await expect.poll(() => styleOf(proseOf(page), 'fontSize')).toBe('18px');
+  await expect.poll(async () => Number.parseFloat(await styleOf(inspector, 'fontSize'))).toBeGreaterThan(inspectorBaseBefore);
+  await expect.poll(async () => Number.parseFloat(await styleOf(inspector.locator('[data-acp-inspector-section="plan"] li').first(), 'fontSize'))).toBeGreaterThan(planStepBefore);
+
+  // Switch Inspector into embedded Diff view and verify diff rows also inherit the scaled font size.
+  await inspector.locator('[data-acp-inspector-file="src/demo.ts"]').click();
+  const diffRows = inspector.locator('[data-acp-diff-content] [role="table"]').first();
+  await expect(diffRows).toBeVisible();
+  const scaledDiffSize = Number.parseFloat(await styleOf(diffRows, 'fontSize'));
+  expect(scaledDiffSize).toBeGreaterThanOrEqual(15);
 });

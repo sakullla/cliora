@@ -47,9 +47,8 @@ export function AcpEndedBar({
   onOpenTerminal?: () => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const [action, setAction] = useState<'' | 'reopen' | 'terminal'>('');
+  const [action, setAction] = useState<'' | 'resume' | 'new' | 'terminal'>('');
   const [error, setError] = useState('');
-  const primary = onResume ?? onNewConversation;
 
   const failed = snapshot.state === 'failed';
   // Why the conversation ended, not how the last turn did: 'exited' and 'failed' ended
@@ -68,7 +67,7 @@ export function AcpEndedBar({
       : t('sessions.acpEndedHint');
   const disabled = busy || reattaching || !!action;
 
-  async function runAction(kind: 'reopen' | 'terminal', task: () => Promise<void>) {
+  async function runAction(kind: 'resume' | 'new' | 'terminal', task: () => Promise<void>) {
     if (disabled) return;
     setAction(kind);
     setError('');
@@ -97,18 +96,31 @@ export function AcpEndedBar({
         <p className={styles.endedDetail}>{detail}</p>
       </div>
       <div className={styles.endedActions}>
-        {primary && <button
+        {onResume && <button
           type="button"
           className={styles.button}
           data-variant="primary"
+          data-acp-ended-resume=""
           disabled={disabled}
-          aria-busy={action === 'reopen' || undefined}
-          onClick={() => void runAction('reopen', primary)}
+          aria-busy={(reattaching || action === 'resume') || undefined}
+          onClick={() => void runAction('resume', onResume)}
         >
           <Icon name="refresh" size={13} />
-          {onResume
-            ? t(reattaching || action === 'reopen' ? 'sessions.reattaching' : 'sessions.reattachShort')
-            : t(action === 'reopen' ? 'sessions.acpReopening' : 'sessions.acpRestoreReopen')}
+          {t(reattaching || action === 'resume' ? 'sessions.reattaching' : 'sessions.reattachShort')}
+        </button>}
+        {onNewConversation && <button
+          type="button"
+          className={styles.button}
+          data-variant={onResume ? 'secondary' : 'primary'}
+          data-acp-ended-new=""
+          disabled={disabled}
+          aria-busy={action === 'new' || undefined}
+          onClick={() => void runAction('new', onNewConversation)}
+        >
+          <Icon name={onResume ? 'plus' : 'refresh'} size={13} />
+          {action === 'new'
+            ? t('sessions.acpReopening')
+            : t(onResume ? 'sessions.acpEndedNewConversation' : 'sessions.acpRestoreReopen')}
         </button>}
         {onOpenTerminal && <button
           type="button"

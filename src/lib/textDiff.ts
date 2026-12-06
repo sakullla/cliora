@@ -7,6 +7,22 @@ export type DiffLine = { op: DiffOp; text: string; pieces?: DiffPiece[] };
 export type DiffRow =
   | { kind: 'skip'; count: number }
   | { kind: DiffOp; text: string; pieces?: DiffPiece[] };
+export type NumberedDiffSkipRow = {
+  kind: 'skip';
+  count: number;
+  oldStart: number;
+  oldEnd: number;
+  newStart: number;
+  newEnd: number;
+};
+export type NumberedDiffLineRow = {
+  kind: DiffOp;
+  text: string;
+  pieces?: DiffPiece[];
+  oldLine: number | null;
+  newLine: number | null;
+};
+export type NumberedDiffRow = NumberedDiffSkipRow | NumberedDiffLineRow;
 export type FieldChange = { path: string; kind: 'change' | 'add' | 'remove'; before?: string; after?: string };
 
 const CONTEXT = 2;
@@ -100,14 +116,14 @@ function normalize(text: string) {
   return text.split('\n').map(line => line.trimEnd()).join('\n').trim();
 }
 
-export function diffRows(lines: DiffLine[]): DiffRow[] {
+export function diffRows(lines: DiffLine[], context = CONTEXT): DiffRow[] {
   if (!lines.length) return [];
   const changed = lines.flatMap((line, index) => line.op === 'equal' ? [] : [index]);
   if (!changed.length) return [];
   const ranges: Array<[number, number]> = [];
   for (const index of changed) {
-    const start = Math.max(0, index - CONTEXT);
-    const end = Math.min(lines.length, index + CONTEXT + 1);
+    const start = Math.max(0, index - context);
+    const end = Math.min(lines.length, index + context + 1);
     const last = ranges[ranges.length - 1];
     if (last && start <= last[1] + 1) last[1] = Math.max(last[1], end);
     else ranges.push([start, end]);
@@ -124,6 +140,301 @@ export function diffRows(lines: DiffLine[]): DiffRow[] {
   }
   if (cursor < lines.length) rows.push({ kind: 'skip', count: lines.length - cursor });
   return rows;
+}
+
+function estimateMultisetCounts(before: readonly string[], after: readonly string[]): { added: number; removed: number } {
+  const remaining = new Map<string, number>();
+  for (const line of before) remaining.set(line, (remaining.get(line) ?? 0) + 1);
+  let matched = 0;
+  for (const line of after) {
+    const count = remaining.get(line) ?? 0;
+    if (count > 0) {
+      remaining.set(line, count - 1);
+      matched += 1;
+    }
+  }
+  return {
+    added: Math.max(0, after.length - matched),
+    removed: Math.max(0, before.length - matched),
+  };
+}
+
+export function buildNumberedDiffRows(
+  oldText: string | null,
+  newText: string,
+  options: { context?: number; lineLimit?: number } = {},
+): {
+  rows: NumberedDiffRow[];
+  added: number;
+  removed: number;
+  tooLarge: boolean;
+  beforeLines: string[];
+  afterLines: string[];
+} {
+  const context = options.context ?? CONTEXT;
+  const lineLimit = options.lineLimit ?? 4000;
+  const after = splitLines(newText);
+  if (oldText == null) {
+    const rows: NumberedDiffRow[] = after.map((text, index) => ({
+      kind: 'insert',
+      text,
+      oldLine: null,
+      newLine: index + 1,
+    }));
+    return { rows, added: after.length, removed: 0, tooLarge: false, beforeLines: [], afterLines: after };
+  }
+  const before = splitLines(oldText);
+  const trimmed = trimCommonLines(before, after, context);
+  if (trimmed.same) {
+    return { rows: [], added: 0, removed: 0, tooLarge: false, beforeLines: before, afterLines: after };
+  }
+  if (trimmed.beforeSlice.length + trimmed.afterSlice.length > lineLimit) {
+    const stats = estimateMultisetCounts(trimmed.beforeSlice, trimmed.afterSlice);
+    return { rows: [], added: stats.added, removed: stats.removed, tooLarge: true, beforeLines: before, afterLines: after };
+  }
+  const lines = diffLineArrays(trimmed.beforeSlice, trimmed.afterSlice);
+  const rawRows = diffRows(lines, context);
+  let oldNo = trimmed.leadingSkipped + 1;
+  let newNo = trimmed.leadingSkipped + 1;
+  const rows: NumberedDiffRow[] = [];
+  const pushSkip = (count: number, oldStart: number, newStart: number) => {
+    if (count <= 0) return;
+    const oldEnd = oldStart + count - 1;
+    const newEnd = newStart + count - 1;
+    const previous = rows[rows.length - 1];
+    if (previous?.kind === 'skip') {
+      previous.count += count;
+      previous.oldEnd = oldEnd;
+      previous.newEnd = newEnd;
+    } else {
+      rows.push({ kind: 'skip', count, oldStart, oldEnd, newStart, newEnd });
+    }
+  };
+  if (trimmed.leadingSkipped > 0) {
+    pushSkip(trimmed.leadingSkipped, 1, 1);
+  }
+  for (const row of rawRows) {
+    if (row.kind === 'skip') {
+      const skipOldStart = oldNo;
+      const skipNewStart = newNo;
+      oldNo += row.count;
+      newNo += row.count;
+      pushSkip(row.count, skipOldStart, skipNewStart);
+      continue;
+    }
+    if (row.kind === 'delete') {
+      const current = oldNo;
+      oldNo += 1;
+      rows.push({ ...row, oldLine: current, newLine: null });
+      continue;
+    }
+    if (row.kind === 'insert') {
+      const current = newNo;
+      newNo += 1;
+      rows.push({ ...row, oldLine: null, newLine: current });
+      continue;
+    }
+    const oldCurrent = oldNo;
+    const newCurrent = newNo;
+    oldNo += 1;
+    newNo += 1;
+    rows.push({ ...row, oldLine: oldCurrent, newLine: newCurrent });
+  }
+  if (trimmed.trailingSkipped > 0) {
+    pushSkip(trimmed.trailingSkipped, oldNo, newNo);
+  }
+  return {
+    rows,
+    added: lines.filter((line) => line.op === 'insert').length,
+    removed: lines.filter((line) => line.op === 'delete').length,
+    tooLarge: false,
+    beforeLines: before,
+    afterLines: after,
+  };
+}
+
+export function expandNumberedSkipRow(
+  row: NumberedDiffSkipRow,
+  beforeLines: readonly string[],
+  options: { expanded: number; position: 'leading' | 'middle' | 'trailing' },
+): NumberedDiffRow[] {
+  const expanded = Math.max(0, Math.min(row.count, Math.floor(options.expanded)));
+  if (expanded === 0) return [row];
+  const makeEqual = (offset: number, count: number): NumberedDiffLineRow[] => {
+    const out: NumberedDiffLineRow[] = [];
+    for (let i = 0; i < count; i += 1) {
+      const oldLine = row.oldStart + offset + i;
+      const newLine = row.newStart + offset + i;
+      out.push({
+        kind: 'equal',
+        text: beforeLines[oldLine - 1] ?? '',
+        oldLine,
+        newLine,
+      });
+    }
+    return out;
+  };
+  if (expanded >= row.count) {
+    return makeEqual(0, row.count);
+  }
+  const remaining = row.count - expanded;
+  if (options.position === 'leading') {
+    return [
+      {
+        kind: 'skip',
+        count: remaining,
+        oldStart: row.oldStart,
+        oldEnd: row.oldStart + remaining - 1,
+        newStart: row.newStart,
+        newEnd: row.newStart + remaining - 1,
+      },
+      ...makeEqual(remaining, expanded),
+    ];
+  }
+  if (options.position === 'trailing') {
+    return [
+      ...makeEqual(0, expanded),
+      {
+        kind: 'skip',
+        count: remaining,
+        oldStart: row.oldStart + expanded,
+        oldEnd: row.oldEnd,
+        newStart: row.newStart + expanded,
+        newEnd: row.newEnd,
+      },
+    ];
+  }
+  const topCount = Math.ceil(expanded / 2);
+  const bottomCount = expanded - topCount;
+  const out: NumberedDiffRow[] = [
+    ...makeEqual(0, topCount),
+    {
+      kind: 'skip',
+      count: remaining,
+      oldStart: row.oldStart + topCount,
+      oldEnd: row.oldEnd - bottomCount,
+      newStart: row.newStart + topCount,
+      newEnd: row.newEnd - bottomCount,
+    },
+  ];
+  if (bottomCount > 0) {
+    out.push(...makeEqual(row.count - bottomCount, bottomCount));
+  }
+  return out;
+}
+
+function normalizePatchPath(rawPath: string): string {
+  const normalized = rawPath.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+  return normalized || 'file';
+}
+
+function formatPatchRange(start: number, count: number): string {
+  return count === 1 ? String(start) : `${start},${count}`;
+}
+
+export function formatUnifiedPatch(
+  path: string,
+  oldText: string | null,
+  newText: string,
+  options: { context?: number; oldPath?: string | null } = {},
+): string {
+  const context = Math.max(0, options.context ?? 3);
+  const toPath = normalizePatchPath(path);
+  const after = splitLines(newText);
+
+  if (oldText == null) {
+    const header = [`--- /dev/null`, `+++ b/${toPath}`];
+    if (!after.length) return `${header.join('\n')}\n`;
+    return [
+      ...header,
+      `@@ -0,0 +${formatPatchRange(1, after.length)} @@`,
+      ...after.map((line) => `+${line}`),
+    ].join('\n') + '\n';
+  }
+
+  const fromPath = normalizePatchPath(options.oldPath ?? path);
+  const before = splitLines(oldText);
+  const trimmed = trimCommonLines(before, after, context);
+  if (trimmed.same) return '';
+
+  const header = [`--- a/${fromPath}`, `+++ b/${toPath}`];
+  if (trimmed.beforeSlice.length + trimmed.afterSlice.length > 8000) {
+    const oldStart = trimmed.beforeSlice.length ? trimmed.leadingSkipped + 1 : trimmed.leadingSkipped;
+    const newStart = trimmed.afterSlice.length ? trimmed.leadingSkipped + 1 : trimmed.leadingSkipped;
+    return [
+      ...header,
+      `@@ -${formatPatchRange(oldStart, trimmed.beforeSlice.length)} +${formatPatchRange(newStart, trimmed.afterSlice.length)} @@`,
+      ...trimmed.beforeSlice.map((line) => `-${line}`),
+      ...trimmed.afterSlice.map((line) => `+${line}`),
+    ].join('\n') + '\n';
+  }
+
+  const script = diffLineArrays(trimmed.beforeSlice, trimmed.afterSlice);
+  const changed: number[] = [];
+  for (let i = 0; i < script.length; i += 1) {
+    if (script[i].op !== 'equal') changed.push(i);
+  }
+  if (!changed.length) return '';
+
+  const annotated: Array<{ op: DiffOp; text: string; oldLine: number; newLine: number }> = [];
+  let oldCursor = trimmed.leadingSkipped;
+  let newCursor = trimmed.leadingSkipped;
+  for (const line of script) {
+    if (line.op === 'equal') {
+      oldCursor += 1;
+      newCursor += 1;
+      annotated.push({ op: line.op, text: line.text, oldLine: oldCursor, newLine: newCursor });
+    } else if (line.op === 'delete') {
+      oldCursor += 1;
+      annotated.push({ op: line.op, text: line.text, oldLine: oldCursor, newLine: newCursor });
+    } else {
+      newCursor += 1;
+      annotated.push({ op: line.op, text: line.text, oldLine: oldCursor, newLine: newCursor });
+    }
+  }
+
+  const ranges: Array<[number, number]> = [];
+  for (const index of changed) {
+    const start = Math.max(0, index - context);
+    const end = Math.min(annotated.length, index + context + 1);
+    const last = ranges[ranges.length - 1];
+    if (last && start <= last[1]) last[1] = Math.max(last[1], end);
+    else ranges.push([start, end]);
+  }
+
+  const out: string[] = [...header];
+  for (const [start, end] of ranges) {
+    let oldCount = 0;
+    let newCount = 0;
+    let firstOld = -1;
+    let firstNew = -1;
+    const body: string[] = [];
+    for (let i = start; i < end; i += 1) {
+      const entry = annotated[i];
+      if (entry.op === 'equal') {
+        if (firstOld < 0) firstOld = entry.oldLine;
+        if (firstNew < 0) firstNew = entry.newLine;
+        oldCount += 1;
+        newCount += 1;
+        body.push(` ${entry.text}`);
+      } else if (entry.op === 'delete') {
+        if (firstOld < 0) firstOld = entry.oldLine;
+        oldCount += 1;
+        body.push(`-${entry.text}`);
+      } else {
+        if (firstNew < 0) firstNew = entry.newLine;
+        newCount += 1;
+        body.push(`+${entry.text}`);
+      }
+    }
+    const prevOld = start > 0 ? annotated[start - 1].oldLine : trimmed.leadingSkipped;
+    const prevNew = start > 0 ? annotated[start - 1].newLine : trimmed.leadingSkipped;
+    const oldStart = oldCount > 0 ? firstOld : prevOld;
+    const newStart = newCount > 0 ? firstNew : prevNew;
+    out.push(`@@ -${formatPatchRange(oldStart, oldCount)} +${formatPatchRange(newStart, newCount)} @@`);
+    out.push(...body);
+  }
+  return `${out.join('\n')}\n`;
 }
 
 function myers(a: string[], b: string[]): DiffLine[] {

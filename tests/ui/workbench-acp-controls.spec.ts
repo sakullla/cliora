@@ -915,8 +915,13 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   expect(await state()).toBe('running');
 
   // A form is a question, not an approval.
+  // While the Action Dock is expanded, it owns the waiting state without duplicating the status pill (R9);
+  // minimizing the dock reveals the unified waiting status pill.
   const form = { kind: 'elicitation', id: 'el1', message: '怎么继续？', requestedSchema: { type: 'object', properties: { note: { type: 'string', title: '备注' } } }, toolCallId: null, decision: 'pending', requestId: 'req-2', turnId: 'turn-1', subagent: null };
   await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { state: 'waiting_permission', pending: ['req-2'], timeline, seq: 6 }), [userMessage('u1', '开始'), form]);
+  await expect(panel.locator('[data-acp-ask-dock="expanded"]')).toBeVisible();
+  await expect(status).toHaveCount(0);
+  await panel.locator('[data-acp-ask-minimize]').click();
   await expect(status).toHaveAttribute('data-acp-status', 'waiting_answer');
   await expect(status).toContainText('等待回答');
   await expect(primary).toHaveAttribute('data-phase', 'waiting_answer');

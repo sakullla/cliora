@@ -38,6 +38,8 @@ export type AcpActionDockProps = {
   /** External request to expand and focus one request; bumping the nonce repeats it. */
   focusRequestId?: string | null;
   focusNonce?: number;
+  /** Reports whether the dock is currently expanded with live pending items (R9: hides duplicate waiting status pill). */
+  onExpandedChange?: (expanded: boolean) => void;
 };
 
 export type AcpAskUserDockProps = AcpActionDockProps;
@@ -188,6 +190,7 @@ export function AcpActionDock({
   onLocateContext,
   focusRequestId = null,
   focusNonce = 0,
+  onExpandedChange,
 }: AcpActionDockProps) {
   const { t } = useTranslation();
   const liveItems = useMemo(
@@ -202,6 +205,15 @@ export function AcpActionDock({
 
   const [activeRequestId, setActiveRequestId] = useState<string | null>(() => liveIds[0] ?? null);
   const [minimized, setMinimized] = useState(false);
+  const isExpanded = liveItems.length > 0 && !minimized;
+  const onExpandedChangeRef = useRef(onExpandedChange);
+  onExpandedChangeRef.current = onExpandedChange;
+  useEffect(() => {
+    onExpandedChangeRef.current?.(isExpanded);
+  }, [isExpanded]);
+  useEffect(() => () => {
+    onExpandedChangeRef.current?.(false);
+  }, []);
   const [drafts, setDrafts] = useState<Record<string, Record<string, FormValue>>>({});
   const [expiredNotice, setExpiredNotice] = useState('');
 
@@ -680,6 +692,11 @@ export function AcpActionDock({
         title={activeItem.title || activeItem.callId}
         itemId={activeItem.id}
         request={activeItem.permission}
+        toolKind={activeItem.toolKind}
+        locations={activeItem.locations}
+        rawInput={activeItem.rawInput}
+        content={activeItem.content}
+        directory={snapshot.directory}
         busy={busyKey === activeId}
         docked
         onAnswer={trackAnswerPermission}

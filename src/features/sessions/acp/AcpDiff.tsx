@@ -1,8 +1,19 @@
-import { type ReactNode, useEffect, useId, useMemo, useState } from 'react';
+import { type ReactNode, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import { diffLineArrays, diffRows, splitLines, trimCommonLines, type DiffOp, type DiffPiece } from '../../../lib/textDiff';
+import { writeClipboard } from '../../../lib/clipboard';
+import {
+  buildNumberedDiffRows,
+  expandNumberedSkipRow,
+  formatUnifiedPatch,
+  type DiffPiece,
+  type NumberedDiffLineRow,
+  type NumberedDiffSkipRow,
+} from '../../../lib/textDiff';
 import { AcpCopyButton } from './AcpCopyButton';
+import type { HighlightRun } from './acpHighlight';
+import { AcpSessionContext } from './acpImageCache';
+import { readHighlight, writeHighlight } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { displayPath, insideDirectory, visibleControls } from './acpView';
 import styles from './acp.module.css';
@@ -14,97 +25,97 @@ const DIFF_LINE_LIMIT = 4000;
 const ROW_LIMIT = 400;
 /** Context lines retained around the trimmed changed region. */
 const DIFF_CONTEXT = 2;
+/** Context lines revealed per click on a skipped unchanged block. */
+const SKIP_EXPAND_STEP = 20;
+/** Syntax highlighting safety bounds for Diff views (R8, ADR-6). */
+const DIFF_HIGHLIGHT_MAX_ROWS = 800;
+const DIFF_HIGHLIGHT_MAX_SIDE_CHARS = 24_000;
 
-type NumberedDiffRow =
-  | { kind: 'skip'; count: number }
-  | { kind: DiffOp; text: string; pieces?: DiffPiece[]; oldLine: number | null; newLine: number | null };
+type DisplayRow =
+  | (NumberedDiffSkipRow & { skipKey: string })
+  | NumberedDiffLineRow;
 
-type Computed = { rows: NumberedDiffRow[]; added: number; removed: number; tooLarge: boolean };
+const HIGHLIGHTABLE_EXTS = new Set([
+  'js', 'jsx', 'mjs', 'cjs', 'javascript',
+  'ts', 'tsx', 'mts', 'cts', 'typescript',
+  'json', 'jsonc', 'json5',
+  'rs', 'rust',
+  'py', 'python', 'python3',
+  'sh', 'bash', 'zsh', 'shell',
+  'toml',
+  'yml', 'yaml',
+  'go', 'golang',
+  'css',
+  'html', 'htm', 'xml', 'svg', 'vue',
+  'sql',
+]);
 
-function estimateMultisetCounts(before: readonly string[], after: readonly string[]): { added: number; removed: number } {
-  const remaining = new Map<string, number>();
-  for (const line of before) remaining.set(line, (remaining.get(line) ?? 0) + 1);
-  let matched = 0;
-  for (const line of after) {
-    const count = remaining.get(line) ?? 0;
-    if (count > 0) {
-      remaining.set(line, count - 1);
-      matched += 1;
-    }
-  }
-  return {
-    added: Math.max(0, after.length - matched),
-    removed: Math.max(0, before.length - matched),
-  };
+function languageFromPath(path: string): string | null {
+  const base = path.split(/[\\/]/).pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  if (dot <= 0 || dot === base.length - 1) return null;
+  const ext = base.slice(dot + 1).toLowerCase();
+  return HIGHLIGHTABLE_EXTS.has(ext) ? ext : null;
 }
 
-function compute(oldText: string | null, newText: string): Computed {
-  const after = splitLines(newText);
-  if (oldText == null) {
-    // A new file is all additions: no edit script is needed.
-    const rows: NumberedDiffRow[] = after.map((text, index) => ({
-      kind: 'insert',
-      text,
-      oldLine: null,
-      newLine: index + 1,
-    }));
-    return { rows, added: after.length, removed: 0, tooLarge: false };
+function splitHighlightLines(runs: HighlightRun[]): HighlightRun[][] {
+  const lines: HighlightRun[][] = [[]];
+  for (const run of runs) {
+    const parts = run.text.split('\n');
+    for (let i = 0; i < parts.length; i += 1) {
+      if (i > 0) lines.push([]);
+      if (parts[i]) lines[lines.length - 1].push({ text: parts[i], className: run.className });
+    }
   }
-  const before = splitLines(oldText);
-  const trimmed = trimCommonLines(before, after, DIFF_CONTEXT);
-  if (trimmed.same) {
-    return { rows: [], added: 0, removed: 0, tooLarge: false };
-  }
-  if (trimmed.beforeSlice.length + trimmed.afterSlice.length > DIFF_LINE_LIMIT) {
-    const stats = estimateMultisetCounts(trimmed.beforeSlice, trimmed.afterSlice);
-    return { rows: [], added: stats.added, removed: stats.removed, tooLarge: true };
-  }
-  const lines = diffLineArrays(trimmed.beforeSlice, trimmed.afterSlice);
-  const rawRows = diffRows(lines);
-  let oldNo = trimmed.leadingSkipped + 1;
-  let newNo = trimmed.leadingSkipped + 1;
-  const rows: NumberedDiffRow[] = [];
-  if (trimmed.leadingSkipped > 0) {
-    rows.push({ kind: 'skip', count: trimmed.leadingSkipped });
-  }
-  for (const row of rawRows) {
-    if (row.kind === 'skip') {
-      oldNo += row.count;
-      newNo += row.count;
-      const previous = rows[rows.length - 1];
-      if (previous?.kind === 'skip') previous.count += row.count;
-      else rows.push({ kind: 'skip', count: row.count });
+  return lines;
+}
+
+function renderSyntaxRuns(runs: HighlightRun[] | undefined, fallbackText: string): ReactNode {
+  if (!runs || !runs.length) return visibleControls(fallbackText) || ' ';
+  return runs.map((run, index) => {
+    const text = visibleControls(run.text);
+    return run.className ? <span key={index} className={run.className}>{text}</span> : text;
+  });
+}
+
+function mergePiecesWithSyntax(pieces: readonly DiffPiece[], runs: readonly HighlightRun[]): ReactNode {
+  const out: ReactNode[] = [];
+  let pIdx = 0;
+  let pOff = 0;
+  let rIdx = 0;
+  let rOff = 0;
+  let key = 0;
+
+  while (pIdx < pieces.length) {
+    const piece = pieces[pIdx];
+    const pRemain = piece.text.length - pOff;
+    if (pRemain <= 0) {
+      pIdx += 1;
+      pOff = 0;
       continue;
     }
-    if (row.kind === 'delete') {
-      const current = oldNo;
-      oldNo += 1;
-      rows.push({ ...row, oldLine: current, newLine: null });
+    const run = rIdx < runs.length ? runs[rIdx] : null;
+    const rRemain = run ? run.text.length - rOff : pRemain;
+    if (run && rRemain <= 0) {
+      rIdx += 1;
+      rOff = 0;
       continue;
     }
-    if (row.kind === 'insert') {
-      const current = newNo;
-      newNo += 1;
-      rows.push({ ...row, oldLine: null, newLine: current });
-      continue;
-    }
-    const oldCurrent = oldNo;
-    const newCurrent = newNo;
-    oldNo += 1;
-    newNo += 1;
-    rows.push({ ...row, oldLine: oldCurrent, newLine: newCurrent });
+    const take = Math.min(pRemain, rRemain);
+    const slice = visibleControls(piece.text.slice(pOff, pOff + take));
+    const tokenClass = run?.className ?? '';
+    const opClass = piece.op === 'insert'
+      ? styles.diffWordIns
+      : piece.op === 'delete'
+        ? styles.diffWordDel
+        : '';
+    const combined = [opClass, tokenClass].filter(Boolean).join(' ');
+    out.push(combined ? <span key={key++} className={combined}>{slice}</span> : slice);
+    pOff += take;
+    if (run) rOff += take;
   }
-  if (trimmed.trailingSkipped > 0) {
-    const previous = rows[rows.length - 1];
-    if (previous?.kind === 'skip') previous.count += trimmed.trailingSkipped;
-    else rows.push({ kind: 'skip', count: trimmed.trailingSkipped });
-  }
-  return {
-    rows,
-    added: lines.filter((line) => line.op === 'insert').length,
-    removed: lines.filter((line) => line.op === 'delete').length,
-    tooLarge: false,
-  };
+
+  return out.length ? out : ' ';
 }
 
 function renderHighlighted(text: string, query: string, caseSensitive: boolean) {
@@ -117,15 +128,24 @@ function renderHighlighted(text: string, query: string, caseSensitive: boolean) 
     : run.text);
 }
 
-function renderRowContent(row: Extract<NumberedDiffRow, { text: string }>, query: string, caseSensitive: boolean) {
+function renderRowContent(
+  row: NumberedDiffLineRow,
+  query: string,
+  caseSensitive: boolean,
+  syntaxRuns?: HighlightRun[],
+) {
   if (query.trim()) return renderHighlighted(row.text, query, caseSensitive);
-  if (!row.pieces?.length) return visibleControls(row.text) || ' ';
-  return row.pieces.map((piece, index) => {
-    const text = visibleControls(piece.text);
-    if (piece.op === 'insert') return <span key={index} className={styles.diffWordIns}>{text}</span>;
-    if (piece.op === 'delete') return <span key={index} className={styles.diffWordDel}>{text}</span>;
-    return text;
-  });
+  if (row.pieces?.length) {
+    if (syntaxRuns?.length) return mergePiecesWithSyntax(row.pieces, syntaxRuns);
+    return row.pieces.map((piece, index) => {
+      const text = visibleControls(piece.text);
+      if (piece.op === 'insert') return <span key={index} className={styles.diffWordIns}>{text}</span>;
+      if (piece.op === 'delete') return <span key={index} className={styles.diffWordDel}>{text}</span>;
+      return text;
+    });
+  }
+  if (syntaxRuns?.length) return renderSyntaxRuns(syntaxRuns, row.text);
+  return visibleControls(row.text) || ' ';
 }
 
 /**
@@ -138,6 +158,8 @@ export function AcpDiff({
   oldText,
   newText,
   truncated,
+  partial = false,
+  oldPath = null,
   previousOmitted = false,
   label,
   badge,
@@ -156,6 +178,10 @@ export function AcpDiff({
   oldText: string | null;
   newText: string;
   truncated: boolean;
+  /** Partial patch snippet without full surrounding file context (disables skip expansion). */
+  partial?: boolean;
+  /** Previous path when renamed or copied, used for unified patch headers. */
+  oldPath?: string | null;
   previousOmitted?: boolean;
   /** The heading; defaults to "new" or "edit" with the path. */
   label?: string;
@@ -178,6 +204,7 @@ export function AcpDiff({
   searchCase?: boolean;
 }) {
   const { t } = useTranslation();
+  const sessionId = useContext(AcpSessionContext);
   const bodyId = useId();
   const [expanded, setExpanded] = useState(open || forceOpen);
   const [prevForceOpen, setPrevForceOpen] = useState(forceOpen);
@@ -186,23 +213,64 @@ export function AcpDiff({
     if (forceOpen) setExpanded(true);
   }
   const [rowLimit, setRowLimit] = useState(ROW_LIMIT);
+  const [expandedSkips, setExpandedSkips] = useState<Record<string, number>>({});
   const [wrap, setWrap] = useState(true);
   const [openError, setOpenError] = useState('');
+  const [patchResult, setPatchResult] = useState<'' | 'copied' | 'failed'>('');
+  const patchTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(patchTimerRef.current), []);
+
   // Compute line diffs lazily when expanded so a batch tool call with dozens of folded diffs
   // spends zero CPU and memory until the reader opens one.
-  const diff = useMemo(() => (expanded ? compute(oldText, newText) : null), [expanded, oldText, newText]);
+  const diff = useMemo(
+    () => (expanded ? buildNumberedDiffRows(oldText, newText, { context: DIFF_CONTEXT, lineLimit: DIFF_LINE_LIMIT }) : null),
+    [expanded, oldText, newText],
+  );
 
   useEffect(() => {
     setRowLimit(ROW_LIMIT);
+    setExpandedSkips({});
   }, [path, oldText, newText]);
+
+  const canExpandSkip = oldText != null && !partial && !previousOmitted;
+
+  const displayRows = useMemo<DisplayRow[]>(() => {
+    if (!diff || diff.tooLarge) return [];
+    const out: DisplayRow[] = [];
+    const total = diff.rows.length;
+    for (let index = 0; index < total; index += 1) {
+      const row = diff.rows[index];
+      if (row.kind !== 'skip') {
+        out.push(row);
+        continue;
+      }
+      const skipKey = `${row.oldStart}:${row.oldEnd}:${row.newStart}:${row.newEnd}`;
+      const revealed = canExpandSkip ? (expandedSkips[skipKey] ?? 0) : 0;
+      if (!revealed) {
+        out.push({ ...row, skipKey });
+        continue;
+      }
+      const position: 'leading' | 'middle' | 'trailing' = index === 0
+        ? 'leading'
+        : index === total - 1
+          ? 'trailing'
+          : 'middle';
+      const expandedChunk = expandNumberedSkipRow(row, diff.beforeLines, { expanded: revealed, position });
+      for (const piece of expandedChunk) {
+        if (piece.kind === 'skip') out.push({ ...piece, skipKey });
+        else out.push(piece);
+      }
+    }
+    return out;
+  }, [diff, canExpandSkip, expandedSkips]);
 
   const minLimitForSearch = useMemo(() => {
     const trimmed = searchQuery.trim();
-    if (!diff || !forceOpen || !trimmed || diff.rows.length <= ROW_LIMIT) return ROW_LIMIT;
+    if (!diff || !forceOpen || !trimmed || displayRows.length <= ROW_LIMIT) return ROW_LIMIT;
     const needle = searchCase ? trimmed : trimmed.toLowerCase();
     let lastHit = -1;
-    for (let index = diff.rows.length - 1; index >= 0; index -= 1) {
-      const row = diff.rows[index];
+    for (let index = displayRows.length - 1; index >= 0; index -= 1) {
+      const row = displayRows[index];
       if (row.kind === 'skip') continue;
       const hay = visibleControls(row.text);
       if ((searchCase ? hay : hay.toLowerCase()).includes(needle)) {
@@ -211,11 +279,66 @@ export function AcpDiff({
       }
     }
     return lastHit >= ROW_LIMIT ? Math.ceil((lastHit + 1) / ROW_LIMIT) * ROW_LIMIT : ROW_LIMIT;
-  }, [forceOpen, searchQuery, searchCase, diff]);
+  }, [forceOpen, searchQuery, searchCase, diff, displayRows]);
 
   const effectiveLimit = Math.max(rowLimit, minLimitForSearch);
-  const shown = diff ? diff.rows.slice(0, effectiveLimit) : [];
-  const hidden = diff ? diff.rows.length - shown.length : 0;
+  const shown = diff ? displayRows.slice(0, effectiveLimit) : [];
+  const hidden = diff ? displayRows.length - shown.length : 0;
+
+  const language = useMemo(() => languageFromPath(path), [path]);
+  const syntaxEligible = Boolean(
+    expanded
+    && language
+    && diff
+    && !diff.tooLarge
+    && shown.length > 0
+    && shown.length <= DIFF_HIGHLIGHT_MAX_ROWS
+    && (oldText == null || oldText.length <= DIFF_HIGHLIGHT_MAX_SIDE_CHARS)
+    && newText.length <= DIFF_HIGHLIGHT_MAX_SIDE_CHARS,
+  );
+  const [syntaxLines, setSyntaxLines] = useState<{
+    oldLines: HighlightRun[][] | null;
+    newLines: HighlightRun[][] | null;
+  }>({ oldLines: null, newLines: null });
+
+  useEffect(() => {
+    if (!syntaxEligible || !language) {
+      setSyntaxLines((prev) => (prev.oldLines || prev.newLines ? { oldLines: null, newLines: null } : prev));
+      return undefined;
+    }
+    const cachedOld = oldText != null ? readHighlight(sessionId, oldText, language) : null;
+    const cachedNew = readHighlight(sessionId, newText, language);
+    if ((oldText == null || cachedOld) && cachedNew) {
+      setSyntaxLines({
+        oldLines: cachedOld ? splitHighlightLines(cachedOld) : null,
+        newLines: splitHighlightLines(cachedNew),
+      });
+      return undefined;
+    }
+    let cancelled = false;
+    void import('./acpHighlight').then((module) => Promise.all([
+      oldText != null
+        ? (cachedOld ? Promise.resolve(cachedOld) : module.highlight(oldText, language).then((runs) => {
+            if (runs) writeHighlight(sessionId, oldText, language, runs);
+            return runs;
+          }))
+        : Promise.resolve(null),
+      cachedNew
+        ? Promise.resolve(cachedNew)
+        : module.highlight(newText, language).then((runs) => {
+            if (runs) writeHighlight(sessionId, newText, language, runs);
+            return runs;
+          }),
+    ])).then(([oldRuns, newRuns]) => {
+      if (cancelled) return;
+      setSyntaxLines({
+        oldLines: oldRuns ? splitHighlightLines(oldRuns) : null,
+        newLines: newRuns ? splitHighlightLines(newRuns) : null,
+      });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [syntaxEligible, language, sessionId, oldText, newText]);
+
   const heading = label ?? (oldText == null ? t('sessions.acpDiffNew', { path }) : t('sessions.acpDiffEdit', { path }));
   const canOpenPath = !!onOpenPath && !!directory && insideDirectory(directory, path);
   // The heading reads in words with only the path in mono; a path inside the session
@@ -244,6 +367,40 @@ export function AcpDiff({
     {t(wrap ? 'sessions.acpDiffWrap' : 'sessions.acpDiffNoWrap')}
   </button> : null;
 
+  const patchLabel = patchResult === 'copied'
+    ? t('sessions.acpCopied')
+    : patchResult === 'failed'
+      ? t('sessions.acpCopyFailed')
+      : t('sessions.acpDiffCopyPatch');
+  const copyPatchButton = canWrapToggle ? <button
+    type="button"
+    className={styles.codeToggle}
+    data-diff-copy-patch=""
+    data-copy-result={patchResult || undefined}
+    aria-label={patchLabel}
+    title={patchLabel}
+    onClick={() => {
+      const patch = formatUnifiedPatch(path, oldText, newText, { oldPath });
+      void writeClipboard(patch).then((ok) => {
+        setPatchResult(ok ? 'copied' : 'failed');
+        window.clearTimeout(patchTimerRef.current);
+        patchTimerRef.current = window.setTimeout(() => setPatchResult(''), 1600);
+      });
+    }}
+  >
+    {patchLabel}
+  </button> : null;
+
+  function handleExpandSkip(row: NumberedDiffSkipRow & { skipKey: string }) {
+    if (!canExpandSkip) return;
+    const step = row.count <= SKIP_EXPAND_STEP ? row.count : SKIP_EXPAND_STEP;
+    setExpandedSkips((current) => ({
+      ...current,
+      [row.skipKey]: (current[row.skipKey] ?? 0) + step,
+    }));
+    setRowLimit((current) => current + step);
+  }
+
   return <div className={`${styles.diff} ${inspectorStyles.diffCardRefined}`} data-content="diff" data-open={expanded || undefined} data-embedded={embedded || undefined}>
     {embedded
       ? <div className={`${styles.diffHeadEmbedded} ${inspectorStyles.diffCardHeadRefined}`}>
@@ -256,6 +413,7 @@ export function AcpDiff({
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}
           {wrapButton}
+          {copyPatchButton}
           {embeddedActions}
           <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
         </span>
@@ -281,6 +439,7 @@ export function AcpDiff({
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}
           {wrapButton}
+          {copyPatchButton}
           {canOpenPath && <button
             type="button"
             className={styles.iconAction}
@@ -329,18 +488,38 @@ export function AcpDiff({
             </button>}
           </div>
           : <div className={`${styles.diffRows} ${inspectorStyles.diffRowsRefined}`} data-nowrap={!wrap || undefined} role="table" aria-label={heading}>
-            {shown.map((row, index) => row.kind === 'skip'
-              ? <div key={index} className={`${styles.diffSkip} ${inspectorStyles.diffSkipRefined}`} role="row">
-                <span role="cell">{t('sessions.acpDiffSkip', { count: row.count })}</span>
-              </div>
-              : <div key={index} className={`${styles.diffRow} ${inspectorStyles.diffRowRefined}`} data-op={row.kind} role="row">
+            {shown.map((row, index) => {
+              if (row.kind === 'skip') {
+                const step = Math.min(SKIP_EXPAND_STEP, row.count);
+                return <div key={`skip:${row.skipKey}:${row.oldStart}`} className={`${styles.diffSkip} ${inspectorStyles.diffSkipRefined}`} role="row">
+                  {canExpandSkip
+                    ? <button
+                      type="button"
+                      role="cell"
+                      className={styles.diffSkipBtn}
+                      data-diff-skip-expand=""
+                      aria-label={t('sessions.acpDiffSkipExpandAria', { step, count: row.count })}
+                      onClick={() => handleExpandSkip(row)}
+                    >
+                      <Icon name="chevronsUpDown" size={11} />
+                      <span>{t('sessions.acpDiffSkip', { count: row.count })}</span>
+                      <span className={styles.diffSkipHint}>{t('sessions.acpDiffSkipExpandHint')}</span>
+                    </button>
+                    : <span role="cell">{t('sessions.acpDiffSkip', { count: row.count })}</span>}
+                </div>;
+              }
+              const rowSyntax = row.kind === 'delete'
+                ? (row.oldLine != null ? syntaxLines.oldLines?.[row.oldLine - 1] : undefined)
+                : (row.newLine != null ? syntaxLines.newLines?.[row.newLine - 1] : undefined);
+              return <div key={index} className={`${styles.diffRow} ${inspectorStyles.diffRowRefined}`} data-op={row.kind} role="row">
                 <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
                 <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
                 <span className={styles.diffSign} role="cell" aria-label={t(row.kind === 'insert' ? 'sessions.acpDiffInsertLine' : row.kind === 'delete' ? 'sessions.acpDiffDeleteLine' : 'sessions.acpDiffSameLine')}>
                   {row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : ' '}
                 </span>
-                <span className={styles.diffText} role="cell">{renderRowContent(row, searchQuery, searchCase)}</span>
-              </div>)}
+                <span className={styles.diffText} role="cell">{renderRowContent(row, searchQuery, searchCase, rowSyntax)}</span>
+              </div>;
+            })}
             {hidden > 0 && <div className={styles.diffMoreBar}>
               <span className={styles.note}>{t('sessions.acpDiffMoreRows', { count: hidden })}</span>
               <button

@@ -19,6 +19,7 @@ import { AcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
 import { AcpSettings } from './AcpSettings';
 import { AcpTelemetryMeter } from './AcpTelemetryMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
+import { clearAcpDraft, readAcpDraft, writeAcpDraft } from './acpDraftStorage';
 import {
   beginAcpSend, composerAttachments, endAcpSend, queueOf, queuePreview, queuedLabels,
   type QueuedPrompt,
@@ -221,10 +222,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const hoverPointRef = useRef<{ x: number; y: number } | null>(null);
   const promptPickerRef = useRef<PromptPickerHandle | null>(null);
   const composingRef = useRef(false);
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => readAcpDraft(snapshot.id));
   const draftRef = useRef(draft);
   draftRef.current = draft;
-  const [caret, setCaret] = useState(0);
+  const draftSessionRef = useRef(snapshot.id);
+  const [caret, setCaret] = useState(() => draft.length);
   const caretRef = useRef(caret);
   caretRef.current = caret;
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
@@ -292,6 +294,56 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   expandedRef.current = expandedInput;
   const [tallDraft, setTallDraft] = useState(false);
   const sessionId = snapshot.id;
+  const draftDirtyRef = useRef(false);
+  const sessionIdRef = useRef(sessionId);
+  sessionIdRef.current = sessionId;
+  // Restore persisted plain-text draft when switching session id, and debounce-persist edits (R9).
+  useEffect(() => {
+    if (draftSessionRef.current === sessionId) return;
+    if (draftDirtyRef.current && draftRef.current.trim()) {
+      writeAcpDraft(draftSessionRef.current, draftRef.current);
+      draftDirtyRef.current = false;
+    }
+    draftSessionRef.current = sessionId;
+    const restored = readAcpDraft(sessionId);
+    draftRef.current = restored;
+    caretRef.current = restored.length;
+    setDraft(restored);
+    setCaret(restored.length);
+  }, [sessionId]);
+
+  useEffect(() => {
+    const flushIfDirty = () => {
+      if (!draftDirtyRef.current) return;
+      draftDirtyRef.current = false;
+      if (draftRef.current.trim()) writeAcpDraft(sessionIdRef.current, draftRef.current);
+      else clearAcpDraft(sessionIdRef.current);
+    };
+    window.addEventListener('pagehide', flushIfDirty);
+    window.addEventListener('beforeunload', flushIfDirty);
+    return () => {
+      window.removeEventListener('pagehide', flushIfDirty);
+      window.removeEventListener('beforeunload', flushIfDirty);
+      flushIfDirty();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!draft.trim()) {
+      draftDirtyRef.current = false;
+      clearAcpDraft(sessionId);
+      return undefined;
+    }
+    draftDirtyRef.current = true;
+    const timer = window.setTimeout(() => {
+      draftDirtyRef.current = false;
+      if (draftRef.current.trim()) writeAcpDraft(sessionId, draftRef.current);
+      else clearAcpDraft(sessionId);
+    }, 180);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [sessionId, draft]);
   /** The waiting prompts, as the host (or the remote session kernel) holds them. */
   const queue = queueOf(snapshot);
   /** A send of this session waits for the host. Kept outside this view, so a pane
@@ -935,7 +987,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       resetImageSeqIfEmpty(remaining);
       setNotices([]);
       setAnnouncement(now ? t('sessions.acpSendAnnounceNow') : t('sessions.acpSendAnnounceSent'));
-      if (fromDraft) setDraft((current) => (current === sentDraft ? '' : current));
+      if (fromDraft) {
+        if (draftRef.current === sentDraft) {
+          draftRef.current = '';
+          draftDirtyRef.current = false;
+          clearAcpDraft(sessionId);
+        }
+        setDraft((current) => (current === sentDraft ? '' : current));
+      }
     } catch (value) {
       if (fromDraft) setError(errorText(value));
       throw value;
@@ -992,6 +1051,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       }
       setNotices(lost ? [t('sessions.acpRetryAttachmentsLost')] : []);
       if (draftRef.current.trim() === text.trim()) {
+        draftRef.current = '';
+        draftDirtyRef.current = false;
+        clearAcpDraft(sessionId);
         setDraft('');
         setCaret(0);
       }
@@ -1057,8 +1119,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       ? t('sessions.acpSendAnnounceNow')
       : t('sessions.acpSendAnnounceQueued', { count: queueOf(snapshotRef.current).items.length + 1 }));
     if (fromDraft) {
+      if (draftRef.current === sentDraft) {
+        draftRef.current = '';
+        draftDirtyRef.current = false;
+        clearAcpDraft(sessionId);
+        setCaret(0);
+      }
       setDraft((current) => (current === sentDraft ? '' : current));
-      if (draftRef.current === sentDraft) setCaret(0);
       historyIndex.current = null;
       historyTextRef.current = null;
     }

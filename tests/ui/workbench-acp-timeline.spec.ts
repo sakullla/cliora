@@ -1165,6 +1165,10 @@ test('the plan follows its updates and disappears when empty; the title and usag
   await expect(panel.locator('[data-acp-usage]')).toHaveCount(0);
   const plan = (statuses: string[]) => statuses.map((status, index) => ({ content: `步骤 ${index + 1}`, priority: index === 0 ? 'high' : 'medium', status }));
   await send(page, { sessionId: 'a1', seq: 2, kind: 'plan', entries: plan(['in_progress', 'pending', 'pending']) });
+  // On desktop width the docked Inspector opens in overview mode and owns the v1 Plan (R6).
+  await expect(panel.locator('[data-acp-inspector-section="plan"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
+  await panel.locator('[data-acp-inspector-close]').click();
   const panelPlan = panel.locator('[data-acp-plan]');
   await expect(panelPlan).toContainText('计划 · 0/3');
   await expect(panelPlan.locator('li').nth(0)).toHaveAttribute('data-status', 'in_progress');
@@ -1346,7 +1350,12 @@ for (const theme of ['light'] as const) {
     const panel = panelOf(page);
     await expect(panel).toBeVisible();
     await expect(page.locator(`[data-term-theme="${theme}"]`)).toHaveCount(1);
+    // Expanded Action Dock deduplicates the waiting status pill; minimizing restores it (R9).
+    await expect(panel.locator('[data-acp-ask-dock="expanded"]')).toBeVisible();
+    await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
+    await panel.locator('[data-acp-ask-minimize]').click();
     await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+    await panel.locator('[data-acp-ask-expand]').click();
     await noHorizontalOverflow(page);
 
     await page.setViewportSize({ width: 1360, height: 820 });
@@ -1834,9 +1843,13 @@ test('a waiting authorization card stays outside the running process and answers
   await expect(panel.locator('[role="log"] [data-item-id="tool:c2"] [data-acp-dock-receipt="r1"]')).toBeVisible();
   const card = panel.locator('[data-acp-ask-dock="expanded"]').getByRole('group', { name: '写入 src/a.ts' });
   await expect(card).toBeVisible();
-  // The status line keeps the approval's own word.
-  await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+  // Expanded Action Dock suppresses the duplicate waiting status pill; minimizing reveals it (R9).
+  await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
   await expect(panel.locator('[data-acp-pending]')).toHaveCount(0);
+  await panel.locator('[data-acp-ask-minimize]').click();
+  await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+  await panel.locator('[data-acp-ask-expand]').click();
+  await expect(card).toBeVisible();
   // The keyboard reaches its first answer; Enter answers it.
   await card.getByRole('button', { name: '允许一次' }).focus();
   await expect(card.getByRole('button', { name: '允许一次' })).toBeFocused();
@@ -1970,6 +1983,12 @@ test('a v1 plan keeps the pinned panel and adds no timeline entry', async ({ pag
   })] });
   await openWorkbench(page);
   const panel = panelOf(page);
+  // Docked Inspector overview shows v1 Plan without duplicating the top pinned panel (R6).
+  await expect(panel.locator('[data-acp-inspector-section="plan"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
+  await expect(panel.locator('[data-plan-id]')).toHaveCount(0);
+  // Closing Inspector restores the pinned v1 Plan panel without adding a timeline entry.
+  await panel.locator('[data-acp-inspector-close]').click();
   await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
   await expect(panel.locator('[data-acp-main] > [data-acp-plan]')).toHaveCount(1);
   await expect(panel.locator('[data-plan-id]')).toHaveCount(0);
@@ -2915,4 +2934,263 @@ test('session-wide changed files pill opens a live Diff drawer with wrap toggle,
   await card.locator('button').first().focus();
   await page.keyboard.press('1');
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.accessAnswers)).toEqual([['a1', 'req-acc-1', 'once']]);
+});
+
+test('Alt+ArrowUp/Down preserves native cursor movement in ACP composer while jumping turns outside inputs (R3)', async ({ page }) => {
+  const filler = (label: string) => Array.from({ length: 8 }, (_, i) => `${label} 回复段落 ${i}：撑出足够滚动距离。`.repeat(3)).join('\n\n');
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'ready',
+      timeline: [
+        userMessage('u1', '第一轮问题'),
+        agentMessage('m1', filler('第一轮')),
+        userMessage('u2', '第二轮问题'),
+        agentMessage('m2', filler('第二轮')),
+        userMessage('u3', '第三轮问题'),
+        agentMessage('m3', filler('第三轮')),
+      ],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const input = panel.locator('[data-acp-composer] textarea');
+
+  // Focusing the composer textarea and pressing Alt+ArrowUp must NOT jump turns or exit auto-follow.
+  await input.fill('第一行内容\n第二行内容');
+  await input.focus();
+  await expect(panel.locator('[data-item-id="m3"]')).toBeVisible();
+  await expect.poll(() => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThanOrEqual(4);
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(input).toBeFocused();
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+  await expect.poll(() => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThanOrEqual(4);
+  const scrollBeforeJump = await log.evaluate((node) => node.scrollTop);
+  expect(scrollBeforeJump).toBeGreaterThan(200);
+
+  // Moving focus out of editable inputs to the timeline log preserves Alt+ArrowUp turn jumping.
+  await log.focus();
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+  await expect.poll(() => log.evaluate((node) => node.scrollTop)).toBeLessThan(scrollBeforeJump - 80);
+});
+
+test('timeline scrollspy highlights active turn in Inspector and docked overview deduplicates v1 Plan (R6)', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  const filler = (label: string) => Array.from({ length: 12 }, (_, i) => `${label} 长段落 ${i}：确保每轮高度超过半屏。`.repeat(3)).join('\n\n');
+  const edit = toolItem('e1', {
+    title: '编辑 src/plan.ts',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [{ type: 'diff', path: 'src/plan.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n', truncated: false }],
+  });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'ready',
+      plan: [{ content: '整理架构', priority: 'high', status: 'in_progress' }],
+      timeline: [
+        { ...userMessage('u1', '第一轮目标'), turnId: 'turn-1' },
+        { ...agentMessage('m1', filler('第一轮')), turnId: 'turn-1' },
+        { ...userMessage('u2', '第二轮目标'), turnId: 'turn-2' },
+        { ...edit, turnId: 'turn-2' },
+        { ...agentMessage('m2', filler('第二轮')), turnId: 'turn-2' },
+        { ...userMessage('u3', '第三轮目标'), turnId: 'turn-3' },
+        { ...agentMessage('m3', filler('第三轮')), turnId: 'turn-3' },
+      ] as any,
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const inspector = panel.locator('[data-acp-inspector]');
+  await expect(inspector).toBeVisible();
+
+  // Docked Inspector overview renders Plan, so top pinned v1 Plan is suppressed.
+  await expect(inspector.locator('[data-acp-inspector-section="plan"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
+
+  // Switching Inspector to Diff mode restores the pinned top v1 Plan.
+  await inspector.locator('[data-acp-inspector-file="src/plan.ts"]').click();
+  await expect(inspector.locator('[data-acp-diff-drawer]')).toBeVisible();
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
+
+  // Returning to overview hides the duplicate top v1 Plan again.
+  await inspector.locator('[data-acp-inspector-back]').click();
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
+
+  // Scrolling from bottom to top updates aria-current="location" on the Turn Outline.
+  const turn1 = inspector.locator('[data-acp-inspector-turn="turn-1"]');
+  const turn3 = inspector.locator('[data-acp-inspector-turn="turn-3"]');
+  await expect(turn3).toHaveAttribute('aria-current', 'location');
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(turn1).toHaveAttribute('aria-current', 'location');
+  await expect(turn3).not.toHaveAttribute('aria-current', 'location');
+});
+
+test('multi-match find marks only the current occurrence with data-find-current and streaming unread counts anchor growth (R7)', async ({ page }) => {
+  const repeated = '第一处 alpha 命中，中间间隔一段说明，第二处 alpha 命中，再间隔一段，第三处 alpha 命中。';
+  const filler = Array.from({ length: 22 }, (_, i) => agentMessage(`h${i}`, `历史消息 ${i}：撑满滚动容器。`.repeat(3)));
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      timeline: [...filler, userMessage('u1', '检查关键词'), agentMessage('m-multi', repeated)],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+
+  // Search "alpha" inside a single message with 3 occurrences.
+  await log.focus();
+  await page.keyboard.press('Control+Shift+F');
+  const search = page.getByRole('search').getByRole('searchbox');
+  await expect(search).toBeVisible();
+  await search.fill('alpha');
+
+  const marks = panel.locator('[data-item-id="m-multi"] mark');
+  await expect(marks).toHaveCount(3);
+  await expect(marks.nth(0)).toHaveAttribute('data-find-current', 'true');
+  await expect(marks.nth(1)).not.toHaveAttribute('data-find-current', 'true');
+  await expect(marks.nth(2)).not.toHaveAttribute('data-find-current', 'true');
+
+  // Verify the current mark has distinct highlight styling compared to non-current marks.
+  const bg0 = await marks.nth(0).evaluate((el) => getComputedStyle(el).backgroundColor);
+  const bg1 = await marks.nth(1).evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(bg0).not.toBe(bg1);
+
+  // Stepping with Enter moves data-find-current cleanly to occurrence 1 and then 2.
+  await search.press('Enter');
+  await expect(marks.nth(0)).not.toHaveAttribute('data-find-current', 'true');
+  await expect(marks.nth(1)).toHaveAttribute('data-find-current', 'true');
+  await search.press('Enter');
+  await expect(marks.nth(1)).not.toHaveAttribute('data-find-current', 'true');
+  await expect(marks.nth(2)).toHaveAttribute('data-find-current', 'true');
+  await search.press('Escape');
+
+  // Streaming unread: scroll up while the SAME last message continues receiving chunks.
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  const jump = panel.locator('[data-acp-jump]');
+  await expect(jump).toBeVisible();
+  await expect(jump).not.toHaveAttribute('data-has-unread', 'true');
+
+  await send(page, { sessionId: 'a1', seq: 2, kind: 'chunk', messageId: 'm-multi', role: 'agent', text: '\n新增流式片段。', truncated: false, turnId: 'turn-1', subagent: null });
+  await expect(jump).toHaveAttribute('data-has-unread', 'true');
+  await expect(jump).toContainText('1');
+  await expect(jump).toContainText('新输出');
+
+  await send(page, { sessionId: 'a1', seq: 3, kind: 'chunk', messageId: 'm-multi', role: 'agent', text: '继续输出更多字符。'.repeat(60), truncated: false, turnId: 'turn-1', subagent: null });
+  await expect(jump).toContainText(/约 \d+ 字/);
+
+  await jump.click();
+  await expect(jump).toHaveCount(0);
+});
+
+test('embedded Diff expands skipped context, applies syntax highlighting, copies unified patch, and keeps narrow file filter (R8)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { __copied: [] });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => { (window as any).__copied.push(value); } },
+    });
+  });
+
+  const beforeLines = Array.from({ length: 42 }, (_, i) => `export const value${i + 1} = ${i + 1};`);
+  const afterLines = [...beforeLines];
+  afterLines[1] = 'export const value2 = 200;';
+  afterLines[39] = 'export const value40 = 4000;';
+
+  const manyDiffs = [
+    toolItem('e-main', {
+      title: '编辑 src/calc.ts',
+      toolKind: 'edit',
+      status: 'completed',
+      content: [{
+        type: 'diff',
+        path: 'src/calc.ts',
+        oldText: beforeLines.join('\n') + '\n',
+        newText: afterLines.join('\n') + '\n',
+        truncated: false,
+      }],
+    }),
+    toolItem('e-partial', {
+      title: '局部补丁 src/partial.ts',
+      toolKind: 'edit',
+      status: 'completed',
+      content: [{
+        type: 'diff',
+        path: 'src/partial.ts',
+        oldText: beforeLines.join('\n') + '\n',
+        newText: afterLines.join('\n') + '\n',
+        truncated: false,
+        change: 'patch',
+        partial: true,
+      }],
+    }),
+    ...Array.from({ length: 13 }, (_, idx) => toolItem(`e-extra-${idx}`, {
+      title: `编辑 src/file-${idx}.ts`,
+      toolKind: 'edit',
+      status: 'completed',
+      content: [{
+        type: 'diff',
+        path: `src/file-${idx}.ts`,
+        oldText: `export const n = ${idx};\n`,
+        newText: `export const n = ${idx + 1};\n`,
+        truncated: false,
+      }],
+    })),
+  ];
+
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', directory: 'C:/work', timeline: [userMessage('u1', '批量重构'), ...manyDiffs] as any })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const inspector = panel.locator('[data-acp-inspector]');
+  await expect(inspector).toBeVisible();
+
+  // Open src/calc.ts in embedded Diff view.
+  await inspector.locator('[data-acp-inspector-file="src/calc.ts"]').click();
+  const drawer = inspector.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+
+  // Syntax highlighting tokens render asynchronously for .ts files.
+  await expect.poll(() => drawer.locator('[data-content="diff"] .tok-keyword').count()).toBeGreaterThan(0);
+
+  // Clicking the skipped context bar expands adjacent unchanged lines.
+  const skipBtn = drawer.locator('[data-diff-skip-expand]').first();
+  await expect(skipBtn).toBeVisible();
+  const rowsBefore = await drawer.locator('[data-content="diff"] [data-op]').count();
+  await skipBtn.click();
+  await expect.poll(() => drawer.locator('[data-content="diff"] [data-op]').count()).toBeGreaterThan(rowsBefore);
+
+  // Copy Patch emits standard unified diff text.
+  await drawer.locator('[data-diff-copy-patch]').first().click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toContain('--- a/src/calc.ts');
+  const copiedPatch = await page.evaluate(() => (window as any).__copied.at(-1) as string);
+  expect(copiedPatch).toContain('+++ b/src/calc.ts');
+  expect(copiedPatch).toContain('@@ ');
+  expect(copiedPatch).toContain('-export const value2 = 2;');
+  expect(copiedPatch).toContain('+export const value2 = 200;');
+
+  // Partial patch diff must NOT offer expandable skip buttons.
+  await drawer.locator('[data-acp-diff-drawer-file="src/partial.ts"]').click();
+  await expect(drawer.locator('[data-diff-skip-expand]')).toHaveCount(0);
+
+  // Narrow viewport (< 460px drawer width via 720px window overlay) keeps file filter above .diffFileStrip.
+  await page.setViewportSize({ width: 440, height: 760 });
+  const stripFilter = drawer.locator('[data-acp-diff-strip-filter]');
+  await expect(stripFilter).toBeVisible();
+  await stripFilter.fill('file-11');
+  const pills = drawer.locator('[data-acp-diff-file-strip] [role="tab"]');
+  await expect(pills).toHaveCount(1);
+  await expect(pills.first()).toContainText('file-11.ts');
 });

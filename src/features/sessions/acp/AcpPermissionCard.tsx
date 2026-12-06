@@ -1,10 +1,121 @@
-import { useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpPermissionRequest } from '../../../types/acp';
-import { visibleControls } from './acpView';
+import { buildNumberedDiffRows } from '../../../lib/textDiff';
+import type { AcpPermissionRequest, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../../types/acp';
+import { displayPath, visibleControls } from './acpView';
 import cardStyles from './acp.module.css';
 import styles from './acpComposer.module.css';
+
+const PREVIEW_PARAM_INLINE_MAX = 120;
+const PREVIEW_PARAM_DETAIL_MAX = 1200;
+const PREVIEW_DIFF_LINES_MAX = 8;
+const PREVIEW_DIFF_LINE_CHARS = 120;
+
+function clipPreview(text: string, max: number): string {
+  const clean = visibleControls(text).trim();
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, max - 1)}…`;
+}
+
+type PermissionPreviewData = {
+  targets: string[];
+  moreTargets: number;
+  paramInline: string;
+  paramDetail: string;
+  diffStats: { added: number; removed: number; isBinary: boolean; extraDiffs: number } | null;
+  diffLines: Array<{ op: 'insert' | 'delete'; text: string }>;
+  hasExpandableDetails: boolean;
+};
+
+function buildPermissionPreview(options: {
+  cleanTitle: string;
+  locations?: AcpToolLocation[];
+  rawInput?: string | null;
+  content?: AcpToolContent[];
+  directory?: string;
+}): PermissionPreviewData | null {
+  const { cleanTitle, locations, rawInput, content, directory } = options;
+  const targetList: string[] = [];
+  const seenTargets = new Set<string>();
+  const addTarget = (rawPath: string, line?: number | null) => {
+    const shown = displayPath(directory, rawPath);
+    if (!shown) return;
+    const label = line != null ? `${shown}:${line}` : shown;
+    if (seenTargets.has(label)) return;
+    seenTargets.add(label);
+    targetList.push(label);
+  };
+  for (const loc of locations ?? []) addTarget(loc.path, loc.line);
+  const diffs = (content ?? []).filter((entry): entry is Extract<AcpToolContent, { type: 'diff' }> => entry.type === 'diff');
+  for (const diff of diffs) addTarget(diff.path, null);
+
+  let paramInline = '';
+  let paramDetail = '';
+  const trimmedInput = rawInput?.trim() ?? '';
+  if (trimmedInput && trimmedInput !== cleanTitle) {
+    try {
+      const parsed = JSON.parse(trimmedInput) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        const parts: string[] = [];
+        for (const [key, value] of Object.entries(record)) {
+          if (value == null || value === '') continue;
+          const valStr = typeof value === 'string' ? value : JSON.stringify(value);
+          if (!valStr) continue;
+          parts.push(`${key}=${valStr.replace(/\s+/g, ' ')}`);
+          if (parts.length >= 4) break;
+        }
+        const summary = parts.join(' · ');
+        const pretty = JSON.stringify(parsed, null, 2);
+        if (summary && summary !== cleanTitle) {
+          paramInline = clipPreview(summary, PREVIEW_PARAM_INLINE_MAX);
+        }
+        if (pretty.length > PREVIEW_PARAM_INLINE_MAX || pretty.includes('\n')) {
+          paramDetail = clipPreview(pretty, PREVIEW_PARAM_DETAIL_MAX);
+        }
+      } else {
+        paramInline = clipPreview(trimmedInput.replace(/\s+/g, ' '), PREVIEW_PARAM_INLINE_MAX);
+        if (trimmedInput.length > PREVIEW_PARAM_INLINE_MAX || trimmedInput.includes('\n')) {
+          paramDetail = clipPreview(trimmedInput, PREVIEW_PARAM_DETAIL_MAX);
+        }
+      }
+    } catch {
+      paramInline = clipPreview(trimmedInput.replace(/\s+/g, ' '), PREVIEW_PARAM_INLINE_MAX);
+      if (trimmedInput.length > PREVIEW_PARAM_INLINE_MAX || trimmedInput.includes('\n')) {
+        paramDetail = clipPreview(trimmedInput, PREVIEW_PARAM_DETAIL_MAX);
+      }
+    }
+  }
+
+  let diffStats: PermissionPreviewData['diffStats'] = null;
+  const diffLines: Array<{ op: 'insert' | 'delete'; text: string }> = [];
+  if (diffs.length > 0) {
+    const first = diffs[0];
+    if (first.isBinary) {
+      diffStats = { added: 0, removed: 0, isBinary: true, extraDiffs: Math.max(0, diffs.length - 1) };
+    } else {
+      const computed = buildNumberedDiffRows(first.oldText, first.newText, { context: 0, lineLimit: 800 });
+      diffStats = {
+        added: computed.added,
+        removed: computed.removed,
+        isBinary: false,
+        extraDiffs: Math.max(0, diffs.length - 1),
+      };
+      for (const row of computed.rows) {
+        if (row.kind !== 'insert' && row.kind !== 'delete') continue;
+        diffLines.push({ op: row.kind, text: clipPreview(row.text, PREVIEW_DIFF_LINE_CHARS) });
+        if (diffLines.length >= PREVIEW_DIFF_LINES_MAX) break;
+      }
+    }
+  }
+
+  if (!targetList.length && !paramInline && !paramDetail && !diffStats) return null;
+  const targets = targetList.slice(0, 3);
+  const moreTargets = Math.max(0, targetList.length - targets.length);
+  const hasExpandableDetails = Boolean(paramDetail || diffLines.length > 0);
+  return { targets, moreTargets, paramInline, paramDetail, diffStats, diffLines, hasExpandableDetails };
+}
 
 /** A lasting choice never gets a single key: it must be a deliberate click or Enter. */
 export function lastingOption(kind: string): boolean {
@@ -39,23 +150,50 @@ export function digitShortcuts(options: AcpPermissionRequest['options']): Array<
  * request id; every option is disabled while an answer is in flight, so a double
  * click never answers twice.
  */
-export function AcpPermissionCard({ title, request, busy, docked = false, itemId, onAnswer }: {
+export function AcpPermissionCard({
+  title,
+  request,
+  busy,
+  docked = false,
+  itemId,
+  toolKind,
+  locations,
+  rawInput,
+  content,
+  directory,
+  onAnswer,
+}: {
   title: string;
   request: AcpPermissionRequest;
   busy: boolean;
   /** Compact docked layout inside AcpAskUserDock (omits redundant outer header). */
   docked?: boolean;
   itemId?: string;
+  toolKind?: AcpToolKind;
+  locations?: AcpToolLocation[];
+  rawInput?: string | null;
+  content?: AcpToolContent[];
+  directory?: string;
   onAnswer: (requestId: string, optionId: string | null) => void | Promise<void>;
 }) {
   const { t } = useTranslation();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const permActionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   useEffect(() => {
     setSelectedIndex(null);
+    setDetailsOpen(false);
   }, [request.requestId]);
+
+  const dockedPreview = useMemo(
+    () => (docked && !request.userQuestion
+      ? buildPermissionPreview({ cleanTitle: title.trim(), locations, rawInput, content, directory })
+      : null),
+    [docked, request.userQuestion, title, locations, rawInput, content, directory],
+  );
+  void toolKind;
 
   function handlePermActionKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number, total: number) {
     if (busy || total < 2 || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
@@ -207,6 +345,57 @@ export function AcpPermissionCard({ title, request, busy, docked = false, itemId
       </div>}
       {showDistinctSubject && <p className={styles.askPromptMessage} data-permission-subject="">{visibleControls(cleanSubject)}</p>}
       {request.description && <p className={styles.fieldHint} data-permission-description="">{visibleControls(request.description)}</p>}
+      {dockedPreview && <div className={cardStyles.permPreview} data-permission-preview="">
+        {dockedPreview.targets.length > 0 && <div className={cardStyles.permPreviewRow}>
+          <span className={cardStyles.permPreviewLabel}>{t('sessions.acpPermissionTarget')}</span>
+          <span className={cardStyles.permPreviewTargets}>
+            {dockedPreview.targets.map((target) => <code key={target} className={cardStyles.permPreviewChip} title={target}>{target}</code>)}
+            {dockedPreview.moreTargets > 0 && <span className={cardStyles.permPreviewChip}>+{dockedPreview.moreTargets}</span>}
+          </span>
+          {dockedPreview.diffStats && !dockedPreview.diffStats.isBinary && (dockedPreview.diffStats.added > 0 || dockedPreview.diffStats.removed > 0) && <span className={cardStyles.diffStats} data-permission-diff-stats="">
+            {dockedPreview.diffStats.added > 0 && <span className={cardStyles.diffAdded}>{t('sessions.acpDiffAdded', { count: dockedPreview.diffStats.added })}</span>}
+            {dockedPreview.diffStats.removed > 0 && <span className={cardStyles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: dockedPreview.diffStats.removed })}</span>}
+          </span>}
+          {dockedPreview.hasExpandableDetails && <button
+            type="button"
+            className={cardStyles.permPreviewToggle}
+            data-permission-preview-toggle=""
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((current) => !current)}
+          >
+            <Icon name={detailsOpen ? 'chevronDown' : 'chevronRight'} size={11} />
+            <span>{t(detailsOpen ? 'sessions.acpPermissionHideDetails' : 'sessions.acpPermissionShowDetails')}</span>
+          </button>}
+        </div>}
+        {(dockedPreview.paramInline || (!dockedPreview.targets.length && dockedPreview.diffStats)) && <div className={cardStyles.permPreviewRow}>
+          {dockedPreview.paramInline && <>
+            <span className={cardStyles.permPreviewLabel}>{t('sessions.acpPermissionParams')}</span>
+            <code className={cardStyles.permPreviewInline} data-permission-params="" title={dockedPreview.paramInline}>{dockedPreview.paramInline}</code>
+          </>}
+          {!dockedPreview.targets.length && dockedPreview.diffStats && !dockedPreview.diffStats.isBinary && (dockedPreview.diffStats.added > 0 || dockedPreview.diffStats.removed > 0) && <span className={cardStyles.diffStats} data-permission-diff-stats="">
+            {dockedPreview.diffStats.added > 0 && <span className={cardStyles.diffAdded}>{t('sessions.acpDiffAdded', { count: dockedPreview.diffStats.added })}</span>}
+            {dockedPreview.diffStats.removed > 0 && <span className={cardStyles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: dockedPreview.diffStats.removed })}</span>}
+          </span>}
+          {!dockedPreview.targets.length && dockedPreview.hasExpandableDetails && <button
+            type="button"
+            className={cardStyles.permPreviewToggle}
+            data-permission-preview-toggle=""
+            aria-expanded={detailsOpen}
+            onClick={() => setDetailsOpen((current) => !current)}
+          >
+            <Icon name={detailsOpen ? 'chevronDown' : 'chevronRight'} size={11} />
+            <span>{t(detailsOpen ? 'sessions.acpPermissionHideDetails' : 'sessions.acpPermissionShowDetails')}</span>
+          </button>}
+        </div>}
+        {detailsOpen && dockedPreview.hasExpandableDetails && <div className={cardStyles.permPreviewDetails} data-permission-preview-details="">
+          {dockedPreview.diffLines.length > 0 && <div className={cardStyles.permPreviewDiff} aria-label={t('sessions.acpPermissionDiffPreview')}>
+            {dockedPreview.diffLines.map((line, idx) => <div key={idx} className={cardStyles.permPreviewDiffLine} data-op={line.op}>
+              {line.op === 'insert' ? '+' : '−'} {line.text}
+            </div>)}
+          </div>}
+          {dockedPreview.paramDetail && <pre className={cardStyles.permPreviewPre}>{dockedPreview.paramDetail}</pre>}
+        </div>}
+      </div>}
       <div className={styles.askFooter}>
         <div className={styles.askActions}>
           {request.options.map((option, index) => <button

@@ -5,6 +5,7 @@ import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
 import { writeClipboard } from '../../../lib/clipboard';
 import { displayPath } from '../../../lib/paths';
+import { isEditableTarget } from '../../../lib/shortcut';
 import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
@@ -853,6 +854,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   /** Which waiting cards (non-docked approvals) are inside the visible part of the log,
    *  so the pending bar only shows when one is out of sight (R3). */
   onPendingVisibility?: (visibleIds: ReadonlySet<string>) => void;
+  /** Enables RAF-throttled reporting of the turn currently visible in the viewport (R6). */
+  trackActiveTurn?: boolean;
+  /** Called with the user-message itemId of the active turn in view while `trackActiveTurn` is true. */
+  onActiveTurnChange?: (itemId: string | null) => void;
 }>(function AcpTimeline({
   snapshot,
   toolName,
@@ -885,6 +890,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   findRevealRevision = 0,
   onActivity,
   onPendingVisibility,
+  trackActiveTurn = false,
+  onActiveTurnChange,
 }, ref) {
   const { t } = useTranslation();
   const sessionId = useContext(AcpSessionContext) || snapshot.id;
@@ -935,8 +942,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const locateTimerRef = useRef<number | undefined>(undefined);
   const revealRef = useRef<{ id: string; frame: number; run: (item: HTMLElement) => void } | null>(null);
   const [following, setFollowing] = useState(followRef.current);
-  /** The last item the reader had when leaving the bottom. */
-  const [anchor, setAnchor] = useState<string | null>(null);
+  /** The last item (and its text length) the reader had when leaving the bottom. */
+  const [anchor, setAnchor] = useState<{ id: string; textLength: number } | null>(null);
   const [locatedId, setLocatedId] = useState<string | null>(null);
   const [locatedGroupId, setLocatedGroupId] = useState<string | null>(null);
   const [locateNonce, setLocateNonce] = useState(0);
@@ -1476,7 +1483,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     if (followRef.current) {
       followRef.current = false;
       setFollowing(false);
-      setAnchor(timelineRef.current[timelineRef.current.length - 1]?.id ?? null);
+      const tail = timelineRef.current[timelineRef.current.length - 1];
+      setAnchor(tail ? { id: tail.id, textLength: tail.kind === 'message' ? tail.text.length : 0 } : null);
     }
     // Scrolls the row into the rendered range once. Also used when a row that was still
     // mounted at the start (kept only while it held focus, say) unmounts before the next frame.
@@ -1510,15 +1518,33 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     revealRef.current = { id, frame: window.requestAnimationFrame(attempt), run };
   }, [keyIndex]);
 
+  const syncCurrentFindMark = useCallback((itemId: string | null, occurrence: number): HTMLElement | null => {
+    const root = logRef.current;
+    if (!root) return null;
+    const prev = root.querySelectorAll<HTMLElement>('mark[data-find-current]');
+    const item = itemId ? findItemNode(root, itemId) : null;
+    const marks = item ? item.querySelectorAll<HTMLElement>('mark') : null;
+    const target = marks && marks.length > 0 ? (marks[occurrence] ?? marks[0]) : null;
+    for (const node of prev) {
+      if (node !== target) node.removeAttribute('data-find-current');
+    }
+    if (target && target.getAttribute('data-find-current') !== 'true') {
+      target.setAttribute('data-find-current', 'true');
+    }
+    return target;
+  }, []);
+
   // When find navigation targets an item, scroll to the matching mark (or container) once expanded.
   useEffect(() => {
-    if (!activeFindItemId || !active) return;
+    if (!activeFindItemId || !active) {
+      syncCurrentFindMark(null, 0);
+      return;
+    }
     reveal(activeFindItemId, resolvedFindGroupId, (item) => {
-      const marks = item.querySelectorAll<HTMLElement>('mark');
-      const mark = marks[activeFindOccurrence] ?? marks[0] ?? null;
+      const mark = syncCurrentFindMark(activeFindItemId, activeFindOccurrence);
       (mark ?? item).scrollIntoView({ block: 'center' });
     });
-  }, [activeFindItemId, activeFindOccurrence, resolvedFindGroupId, searchQuery, searchCase, active, reveal, findRevealRevision]);
+  }, [activeFindItemId, activeFindOccurrence, resolvedFindGroupId, searchQuery, searchCase, active, reveal, findRevealRevision, syncCurrentFindMark]);
 
   /** Brings one item into view and highlights it for a moment (find, locate, a summary jump). */
   const scrollToItem = useCallback((id: string, options?: { focus?: boolean; groupId?: string }) => {
@@ -1578,6 +1604,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const log = logRef.current;
     if (!log) return userTurns.length - 1;
     const logRect = log.getBoundingClientRect();
+    const maxTop = Math.max(0, log.scrollHeight - log.clientHeight);
+    if (maxTop > 8 && log.scrollTop >= maxTop - 4) {
+      const lastEl = log.querySelector<HTMLElement>(`[data-item-id="${CSS.escape(userTurns[userTurns.length - 1].id)}"]`);
+      if (lastEl && lastEl.getBoundingClientRect().top < logRect.bottom - 12) {
+        return userTurns.length - 1;
+      }
+    }
     const probeY = logRect.top + Math.min(96, logRect.height * 0.25);
     let best = -1;
     for (let index = 0; index < userTurns.length; index += 1) {
@@ -1599,6 +1632,54 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     return userTurns.length - 1;
   }, [userTurns]);
 
+  // Throttled scrollspy for Turn Outline: runs only while the Inspector is open (R6).
+  const onActiveTurnChangeRef = useRef(onActiveTurnChange);
+  onActiveTurnChangeRef.current = onActiveTurnChange;
+  const activeTurnFrameRef = useRef(0);
+  const lastActiveTurnIdRef = useRef<string | null | undefined>(undefined);
+  const scheduleActiveTurnReport = useCallback(() => {
+    if (!trackActiveTurn || !active || activeTurnFrameRef.current) return;
+    activeTurnFrameRef.current = window.requestAnimationFrame(() => {
+      activeTurnFrameRef.current = 0;
+      const turns = userTurnsRef.current;
+      const nextId = turns.length > 0
+        ? (turns[visibleTurnIndex()]?.id ?? turns[turns.length - 1].id)
+        : null;
+      if (nextId !== lastActiveTurnIdRef.current) {
+        lastActiveTurnIdRef.current = nextId;
+        onActiveTurnChangeRef.current?.(nextId);
+      }
+    });
+  }, [trackActiveTurn, active, visibleTurnIndex]);
+
+  useEffect(() => {
+    if (!trackActiveTurn || !active) {
+      if (activeTurnFrameRef.current) {
+        window.cancelAnimationFrame(activeTurnFrameRef.current);
+        activeTurnFrameRef.current = 0;
+      }
+      lastActiveTurnIdRef.current = undefined;
+      return undefined;
+    }
+    const logNode = logRef.current;
+    if (!logNode) return undefined;
+    scheduleActiveTurnReport();
+    logNode.addEventListener('scroll', scheduleActiveTurnReport, { passive: true });
+    window.addEventListener('resize', scheduleActiveTurnReport);
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleActiveTurnReport);
+    observer?.observe(logNode);
+    if (innerRef.current) observer?.observe(innerRef.current);
+    return () => {
+      logNode.removeEventListener('scroll', scheduleActiveTurnReport);
+      window.removeEventListener('resize', scheduleActiveTurnReport);
+      observer?.disconnect();
+      if (activeTurnFrameRef.current) {
+        window.cancelAnimationFrame(activeTurnFrameRef.current);
+        activeTurnFrameRef.current = 0;
+      }
+    };
+  }, [trackActiveTurn, active, userTurns.length, scheduleActiveTurnReport]);
+
   const jumpTurn = useCallback((delta: -1 | 1) => {
     if (userTurns.length < 2) return false;
     const currentVisible = visibleTurnIndex();
@@ -1608,8 +1689,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const next = Math.max(0, Math.min(userTurns.length - 1, base + delta));
     lastTurnJumpRef.current = next;
     scrollToItem(userTurns[next].id, { focus: false });
+    scheduleActiveTurnReport();
     return true;
-  }, [userTurns, visibleTurnIndex, scrollToItem]);
+  }, [userTurns, visibleTurnIndex, scrollToItem, scheduleActiveTurnReport]);
 
   useImperativeHandle(ref, () => ({ scrollToItem, jumpToLatest, jumpTurn }), [scrollToItem, jumpToLatest, jumpTurn]);
 
@@ -1643,8 +1725,12 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     settle();
   }
 
-  const anchorIndex = anchor ? timeline.findIndex((item) => item.id === anchor) : -1;
-  const unread = following || anchor == null
+  const anchorIndex = anchor ? timeline.findIndex((item) => item.id === anchor.id) : -1;
+  const anchorItem = anchorIndex >= 0 ? timeline[anchorIndex] : null;
+  const anchorGrowth = !following && anchor && anchorItem?.kind === 'message'
+    ? Math.max(0, anchorItem.text.length - anchor.textLength)
+    : 0;
+  const unreadItems = following || anchor == null
     ? 0
     : (() => {
       const start = anchorIndex >= 0 ? anchorIndex + 1 : 0;
@@ -1657,13 +1743,14 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       }
       return count;
     })();
+  const unread = unreadItems > 0 ? unreadItems : (anchorGrowth > 0 ? 1 : 0);
   // A streamed reply is one item whose text keeps growing, so the item count alone
-  // under-reports a long answer; this says roughly how much text arrived below the anchor.
+  // under-reports a long answer; include incremental growth on the anchor item itself (R7).
   const unreadChars = following || anchor == null
     ? 0
     : (() => {
       const start = anchorIndex >= 0 ? anchorIndex + 1 : 0;
-      let total = 0;
+      let total = anchorGrowth;
       for (let index = start; index < timeline.length; index += 1) {
         const item = timeline[index];
         if (item.kind === 'message') total += item.text.length;
@@ -1779,6 +1866,22 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
 
   // A hidden pane clears its rows shortly after hiding; its scroll container keeps its full height.
   const rows = renderRows ? virtualizer.getVirtualItems() : [];
+  const renderedRowsKey = activeFindItemId ? rows.map((row) => String(row.key)).join('\u0000') : '';
+  // Keep data-find-current synchronized even when virtualized rows unmount and remount (R7).
+  useLayoutEffect(() => {
+    if (!activeFindItemId || !active || !searchQuery.trim()) {
+      syncCurrentFindMark(null, 0);
+      return;
+    }
+    const found = syncCurrentFindMark(activeFindItemId, activeFindOccurrence);
+    if (!found) {
+      const frame = window.requestAnimationFrame(() => {
+        syncCurrentFindMark(activeFindItemId, activeFindOccurrence);
+      });
+      return () => window.cancelAnimationFrame(frame);
+    }
+    return undefined;
+  }, [activeFindItemId, activeFindOccurrence, searchQuery, searchCase, active, findRevealRevision, renderedRowsKey, syncCurrentFindMark]);
   const total = virtualizer.getTotalSize();
   const padTop = rows.length ? Math.round(rows[0].start - metrics.margin) : 0;
   const padBottom = rows.length ? Math.max(0, Math.round(total - (rows[rows.length - 1].end - metrics.margin))) : Math.round(total);
@@ -1848,6 +1951,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       }}
       onKeyDown={(event) => {
         if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
+          if (isEditableTarget(event.target)) return;
           if (userTurns.length >= 2) {
             event.preventDefault();
             jumpTurn(event.key === 'ArrowUp' ? -1 : 1);
@@ -1911,7 +2015,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         if (atBottom === followRef.current) return;
         followRef.current = atBottom;
         setFollowing(atBottom);
-        setAnchor(atBottom ? null : timeline[timeline.length - 1]?.id ?? null);
+        const tail = timeline[timeline.length - 1];
+        setAnchor(atBottom || !tail ? null : { id: tail.id, textLength: tail.kind === 'message' ? tail.text.length : 0 });
       }}
     >
       <div
@@ -2022,13 +2127,19 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       type="button"
       className={styles.jumpLatest}
       data-acp-jump=""
+      data-has-unread={(unread > 0 || unreadChars > 0) || undefined}
+      data-unread-chars={unreadChars > 0 ? unreadChars : undefined}
       onMouseDown={(event) => event.preventDefault()}
       onClick={jumpToLatest}
     >
       <Icon name="arrowDown" size={13} />
       <span>{t('sessions.acpJumpLatest')}</span>
       {unread > 0 && <span className={styles.unread} aria-label={t('sessions.acpUnread', { count: unread })}>{unread > 99 ? '99+' : unread}</span>}
-      {unreadChars >= 400 && <span className={styles.unreadSize}>{t('sessions.acpUnreadSize', { size: Math.round(unreadChars / 10) * 10 })}</span>}
+      {unreadChars >= 400
+        ? <span className={styles.unreadSize}>{t('sessions.acpUnreadSize', { size: Math.round(unreadChars / 10) * 10 })}</span>
+        : anchorGrowth > 0 && unreadItems === 0 && unreadChars > 0
+          ? <span className={styles.unreadSize}>{t('sessions.acpUnreadStreaming')}</span>
+          : null}
     </button>}
     {!onOpenDiff && fallbackDiff && <AcpDiffDrawer
       open

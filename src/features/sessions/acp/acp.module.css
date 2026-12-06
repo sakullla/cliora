@@ -1546,7 +1546,26 @@ details[open] > summary > .disclosure,
 .diffRows[data-nowrap] .diffText { white-space: pre; overflow-wrap: normal; }
 .diffWordIns { border-radius: var(--radius-2xs); background: color-mix(in srgb, var(--term-success) 25%, transparent); }
 .diffWordDel { border-radius: var(--radius-2xs); background: color-mix(in srgb, var(--term-danger) 25%, transparent); }
+.diffRows :global(.tok-keyword), .diffRows :global(.tok-operatorKeyword), .diffRows :global(.tok-modifier) { color: var(--term-syn-keyword, var(--term-accent)); }
+.diffRows :global(.tok-string), .diffRows :global(.tok-string2), .diffRows :global(.tok-regexp) { color: var(--term-syn-string, var(--term-success)); }
+.diffRows :global(.tok-number), .diffRows :global(.tok-bool), .diffRows :global(.tok-atom), .diffRows :global(.tok-literal) { color: var(--term-syn-number, var(--term-warning)); }
+.diffRows :global(.tok-comment), .diffRows :global(.tok-meta) { color: var(--term-text-3); font-style: italic; }
+.diffRows :global(.tok-typeName), .diffRows :global(.tok-className), .diffRows :global(.tok-namespace), .diffRows :global(.tok-tagName) { color: var(--term-syn-type, var(--term-accent-2)); }
+.diffRows :global(.tok-propertyName), .diffRows :global(.tok-attributeName), .diffRows :global(.tok-labelName) { color: var(--term-syn-prop, var(--term-text-2)); }
+.diffRows :global(.tok-definition), .diffRows :global(.tok-function) { color: var(--term-syn-fn, var(--term-fg)); font-weight: var(--fw-medium); }
+.diffRows :global(.tok-invalid) { color: var(--term-danger); }
 .diffSkip { padding: var(--space-1) var(--space-3); border-block: 1px solid var(--term-line); background: color-mix(in srgb, var(--term-well) 70%, transparent); color: var(--term-text-3); text-align: center; }
+.diffSkipBtn {
+  appearance: none; box-shadow: none;
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1_5);
+  width: 100%; min-height: 24px; padding: var(--space-0_5) var(--space-2);
+  border: 0; border-radius: var(--radius-xs); background: transparent;
+  color: var(--term-text-2); font: inherit; font-size: var(--fs-micro); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.diffSkipBtn:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
+.diffSkipBtn:focus-visible { outline: 2px solid var(--term-accent); outline-offset: -2px; }
+.diffSkipHint { color: var(--term-accent); font-family: var(--font-sans); font-weight: var(--fw-medium); }
 .diffMoreBar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-3); border-top: 1px solid var(--term-line); background: var(--term-well); }
 
 /* Embedded terminal output: crisp mini-console card + status pill + scrollable mono well. */
@@ -1639,6 +1658,72 @@ details[open] > summary > .disclosure,
 .accessFacts dt { color: var(--term-text-3); font-weight: var(--fw-semibold); }
 .accessFacts dd { min-width: 0; margin: 0; }
 .accessFacts code { display: inline-block; max-width: 100%; padding: 1px var(--space-1_5); border-radius: var(--radius-xs); background: color-mix(in srgb, var(--term-well) 85%, transparent); color: var(--term-fg); font-family: var(--font-mono); overflow-wrap: anywhere; white-space: pre-wrap; }
+
+/* Docked permission preview summary (R9): compact target/param/diff digest inside Action Dock. */
+.permPreview {
+  display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-line) 82%, transparent);
+  border-radius: var(--radius);
+  background: var(--term-code-bg, color-mix(in srgb, var(--term-bg) 72%, var(--term-well)));
+  font-size: var(--fs-micro);
+}
+.permPreviewRow {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0;
+}
+.permPreviewLabel {
+  flex: none; color: var(--term-text-3); font-weight: var(--fw-semibold); white-space: nowrap;
+}
+.permPreviewTargets {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; flex: 1 1 auto;
+}
+.permPreviewChip {
+  display: inline-flex; align-items: center; max-width: 100%;
+  padding: 1px var(--space-1_5); border: 1px solid var(--term-line); border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--term-well) 84%, transparent);
+  color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-micro);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.permPreviewInline {
+  flex: 1 1 10em; min-width: 0; overflow: hidden;
+  color: var(--term-text-2); font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap;
+}
+.permPreviewToggle {
+  appearance: none; box-shadow: none;
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
+  margin-left: auto; padding: 0 var(--space-1_5); min-height: 22px;
+  border: 0; border-radius: var(--radius-xs); background: transparent;
+  color: var(--term-accent); font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium);
+  cursor: pointer; transition: background-color var(--fast) var(--ease);
+}
+.permPreviewToggle:hover:not(:disabled) { background: var(--term-hover); box-shadow: none; }
+.permPreviewToggle:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+.permPreviewDetails {
+  display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0;
+  padding-top: var(--space-1_5); border-top: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent);
+}
+.permPreviewPre {
+  margin: 0; padding: var(--space-1_5) var(--space-2); max-height: 120px; overflow: auto;
+  border-radius: var(--radius-xs); background: var(--term-bg); color: var(--term-text-2);
+  font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.45;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+}
+.permPreviewDiff {
+  display: flex; flex-direction: column; max-height: 132px; overflow: auto;
+  border-radius: var(--radius-xs); background: var(--term-bg);
+  font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.45;
+  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+}
+.permPreviewDiffLine {
+  padding: 0 var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--term-text-2);
+}
+.permPreviewDiffLine[data-op='insert'] {
+  background: color-mix(in srgb, var(--term-success) 11%, transparent); color: var(--term-success);
+}
+.permPreviewDiffLine[data-op='delete'] {
+  background: color-mix(in srgb, var(--term-danger) 11%, transparent); color: var(--term-danger);
+}
 .accessRecord { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; padding: var(--space-1) 0; color: var(--term-text-2); font-size: var(--fs-micro); border-radius: var(--radius-sm); }
 .accessLine { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); min-width: 0; }
 .accessLine > svg { flex: none; color: var(--term-success); }
@@ -2079,15 +2164,15 @@ button.autoApproveRow:hover .autoApproveSubject,
 }
 .pendingLocate:hover:not(:disabled) { opacity: .88; }
 
-/* Search hit and transient locate highlights (R4, R6). */
+/* Search hit and transient locate highlights (R4, R6, R7). */
 .findMark {
   padding: 0 1px; border-radius: var(--radius-2xs);
   background: color-mix(in srgb, var(--term-warning) 32%, transparent);
   color: inherit;
 }
-[data-find-hit='active'] .findMark {
-  background: color-mix(in srgb, var(--term-accent) 34%, transparent);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--term-accent) 55%, transparent);
+.findMark[data-find-current='true'] {
+  background: color-mix(in srgb, var(--term-accent) 40%, transparent);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--term-accent) 72%, transparent);
 }
 [data-find-hit='match'] {
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--term-warning) 55%, transparent);

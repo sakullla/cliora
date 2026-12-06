@@ -390,34 +390,58 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       <span>{openError}</span>
     </div>}
 
-    {hasFileStrip && <div
-      className={inspectorStyles.diffFileStrip}
-      data-acp-diff-file-strip=""
-      role="tablist"
-      aria-label={t('sessions.acpDiffDrawerFiles')}
-      onKeyDown={handlePillKeyDown}
-    >
-      {filtered.map((entry, index) => {
-        const { name } = fileChipParts(directory ?? '', entry.path);
-        const selected = entry.path === activeEntry.path;
-        return <button
-          key={entry.path}
-          type="button"
-          role="tab"
-          id={pillId(index)}
-          aria-controls={contentPanelId}
-          aria-selected={selected}
-          tabIndex={selected ? 0 : -1}
-          className={inspectorStyles.diffFilePill}
-          data-selected={selected || undefined}
-          title={entry.path}
-          onClick={() => onSelectPath(entry.path)}
-        >
-          <span className={styles.diffDrawerChangeDot} data-change={entry.change} aria-hidden="true" />
-          <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
-          <span className={inspectorStyles.diffFilePillName}>{name}</span>
-        </button>;
-      })}
+    {hasFileStrip && <div className={inspectorStyles.diffStripWrap} data-acp-diff-strip-wrap="">
+      {files.length > DRAWER_FILTER_THRESHOLD && <div className={inspectorStyles.diffStripFilterWrap}>
+        <div className={styles.processFilesFilterBox}>
+          <Icon name="search" size={12} />
+          <input
+            type="search"
+            className={styles.processFilesFilter}
+            data-acp-diff-strip-filter=""
+            value={filter}
+            aria-label={t('sessions.acpDiffDrawerFilter')}
+            placeholder={t('sessions.acpDiffDrawerFilter')}
+            onChange={(event) => setFilter(event.target.value)}
+          />
+          {filter && <button
+            type="button"
+            className={styles.processFilesClear}
+            aria-label={t('sessions.acpProcessFilesFilterClear')}
+            onClick={() => setFilter('')}
+          >
+            <Icon name="close" size={11} />
+          </button>}
+        </div>
+      </div>}
+      <div
+        className={inspectorStyles.diffFileStrip}
+        data-acp-diff-file-strip=""
+        role="tablist"
+        aria-label={t('sessions.acpDiffDrawerFiles')}
+        onKeyDown={handlePillKeyDown}
+      >
+        {filtered.length > 0 ? filtered.map((entry, index) => {
+          const { name } = fileChipParts(directory ?? '', entry.path);
+          const selected = entry.path === activeEntry.path;
+          return <button
+            key={entry.path}
+            type="button"
+            role="tab"
+            id={pillId(index)}
+            aria-controls={contentPanelId}
+            aria-selected={selected}
+            tabIndex={selected ? 0 : -1}
+            className={inspectorStyles.diffFilePill}
+            data-selected={selected || undefined}
+            title={entry.path}
+            onClick={() => onSelectPath(entry.path)}
+          >
+            <span className={styles.diffDrawerChangeDot} data-change={entry.change} aria-hidden="true" />
+            <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
+            <span className={inspectorStyles.diffFilePillName}>{name}</span>
+          </button>;
+        }) : <span className={inspectorStyles.diffStripEmpty}>{t('sessions.acpProcessFilesEmpty')}</span>}
+      </div>
     </div>}
 
     <div className={styles.diffDrawerBody} data-has-sidebar={hasMultiple || undefined}>
@@ -555,6 +579,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     oldText={piece.oldText}
                     newText={piece.newText}
                     truncated={piece.truncated}
+                    partial={piece.partial || piece.change === 'patch'}
+                    oldPath={piece.oldPath}
                     label={multi ? t('sessions.acpDiffDrawerStepHeading', { index: index + 1, title: piece.stepTitle }) : undefined}
                     open
                     embedded

@@ -20,6 +20,10 @@
 
 .inspector {
   container: acp-inspector / inline-size;
+  --fs-body: var(--acp-fs-base, 14px);
+  --fs-control: var(--acp-fs-base, 14px);
+  --fs-caption: var(--acp-fs-code, 13px);
+  --fs-micro: var(--acp-fs-meta, 12px);
   position: relative;
   display: flex;
   flex: none;
@@ -1342,11 +1346,19 @@
    ========================================================================== */
 
 .diffDrawerShell {
+  --fs-body: var(--acp-fs-base, 14px);
+  --fs-control: var(--acp-fs-base, 14px);
+  --fs-caption: var(--acp-fs-code, 13px);
+  --fs-micro: var(--acp-fs-meta, 12px);
   border-left-color: color-mix(in srgb, var(--term-line) 74%, transparent);
   background: var(--term-bg);
 }
 
 .diffDrawerEmbedded {
+  --fs-body: var(--acp-fs-base, 14px);
+  --fs-control: var(--acp-fs-base, 14px);
+  --fs-caption: var(--acp-fs-code, 13px);
+  --fs-micro: var(--acp-fs-meta, 12px);
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -1409,17 +1421,33 @@
   background: color-mix(in srgb, var(--term-bar) 54%, var(--term-bg));
 }
 
-.diffFileStrip {
+.diffStripWrap {
   display: none;
+  flex: none;
+  flex-direction: column;
+  border-bottom: 1px solid color-mix(in srgb, var(--term-line) 64%, transparent);
+  background: color-mix(in srgb, var(--term-bar) 48%, var(--term-bg));
+}
+
+.diffStripFilterWrap {
+  padding: var(--space-1_5) var(--space-2_5) 0;
+}
+
+.diffFileStrip {
+  display: flex;
   flex: none;
   align-items: center;
   gap: var(--space-1);
   overflow-x: auto;
   padding: var(--space-1_5) var(--space-2_5);
-  border-bottom: 1px solid color-mix(in srgb, var(--term-line) 64%, transparent);
-  background: color-mix(in srgb, var(--term-bar) 48%, var(--term-bg));
   scrollbar-width: thin;
   scrollbar-color: var(--term-thumb) transparent;
+}
+
+.diffStripEmpty {
+  color: var(--term-text-3);
+  font-size: var(--fs-micro);
+  padding: var(--space-0_5) var(--space-1);
 }
 
 .diffFilePill {
@@ -1471,7 +1499,7 @@
     display: none;
   }
 
-  .diffFileStrip {
+  .diffStripWrap {
     display: flex;
   }
 }

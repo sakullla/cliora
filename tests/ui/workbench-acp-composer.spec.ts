@@ -812,7 +812,10 @@ test('allow always is secondary to allow once, the pane shows one state, and a f
   await expect(state).toHaveText('等你处理');
   expect(await state.evaluate((node) => node.getBoundingClientRect().width)).toBeLessThanOrEqual(1);
 
-  // Every entry done: one line with n/n, the list folded until opened.
+  // Every entry done: docked Inspector shows the plan without duplicating the top pinned panel (R6);
+  // closing the Inspector restores the pinned panel folded to n/n until opened.
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
+  await panel.locator('[data-acp-inspector-close]').click();
   const plan = panel.locator('[data-acp-plan]');
   await expect(plan).toContainText('计划 · 2/2');
   await expect(plan).not.toHaveAttribute('open', '');
@@ -1020,6 +1023,8 @@ test('the plan keeps the reader\'s fold while the host republishes the same plan
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', plan: plan as any })] });
   await openWorkbench(page);
   const panel = panelOf(page);
+  // Close docked Inspector so the pinned v1 Plan panel is shown at the top (R6).
+  await panel.locator('[data-acp-inspector-close]').click();
   const planBox = panel.locator('[data-acp-plan]');
   const first = planBox.locator('li').first();
   await expect(first).toBeVisible();
@@ -1394,6 +1399,8 @@ test('an ended SSH conversation continues its native session in the same remote 
   const ended = panelOf(page, original.id).locator('[data-acp-ended]');
   await expect(ended.getByRole('button', { name: '历史会话', exact: true })).toHaveCount(0);
   await expect(ended.getByRole('button', { name: '在同一目录新开对话', exact: true })).toHaveCount(0);
+  // R9: resumable ended conversations keep both "继续会话" (primary) and "新建对话" (secondary).
+  await expect(ended.getByRole('button', { name: '新建对话', exact: true })).toBeVisible();
   const resume = ended.getByRole('button', { name: '继续会话', exact: true });
   await resume.click();
   await expect(ended.getByRole('alert')).toContainText('恢复暂时失败');
@@ -2547,4 +2554,163 @@ test('a slow enqueue with an image shows an intermediate loading card, blocks du
   await expect(panel.locator('[data-acp-queue] [data-acp-queue-item]')).toHaveCount(1);
   await expect(input).toHaveValue('');
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(0);
+});
+
+test('docked permission card shows target/params/diff preview and deduplicates waiting status pill (R9)', async ({ page }) => {
+  const permission = {
+    requestId: 'perm-1',
+    turnId: 'turn-1',
+    options: [
+      { optionId: 'allow', name: '允许一次', kind: 'allow_once' },
+      { optionId: 'reject', name: '拒绝', kind: 'reject_once' },
+    ],
+  };
+  const editTool = {
+    kind: 'tool',
+    id: 'tool:edit-perm',
+    callId: 'edit-perm',
+    title: '写入 src/config.ts',
+    toolKind: 'edit',
+    status: 'pending',
+    locations: [{ path: 'C:/work/src/config.ts', line: 12 }],
+    rawInput: JSON.stringify({ path: 'src/config.ts', mode: 'replace', strict: true }),
+    content: [{
+      type: 'diff',
+      path: 'C:/work/src/config.ts',
+      oldText: 'export const timeout = 1000;\nexport const retries = 1;\n',
+      newText: 'export const timeout = 5000;\nexport const retries = 3;\nexport const backoff = true;\n',
+      truncated: false,
+      change: 'modify',
+      oldPath: null,
+      isBinary: false,
+      partial: false,
+    }],
+    capabilities: [],
+    turnId: 'turn-1',
+    subagent: null,
+    permission,
+  };
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      directory: 'C:/work',
+      state: 'waiting_permission',
+      pending: ['perm-1'],
+      timeline: [userMessage('u1', '更新超时配置'), editTool] as any,
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const dock = panel.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+
+  // Expanded Action Dock suppresses the duplicate flashing waiting status pill above it.
+  await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
+
+  // Target path, parameter digest, and diff delta stats are immediately visible inside the docked card.
+  const preview = dock.locator('[data-permission-preview]');
+  await expect(preview).toBeVisible();
+  await expect(preview).toContainText('src/config.ts:12');
+  await expect(preview.locator('[data-permission-params]')).toContainText('mode=replace');
+  await expect(preview.locator('[data-permission-diff-stats]')).toContainText('+3');
+  await expect(preview.locator('[data-permission-diff-stats]')).toContainText('−2');
+
+  // Expanding details shows the bounded diff snippet and formatted parameters without jumping to timeline.
+  const toggle = preview.locator('[data-permission-preview-toggle]');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const details = preview.locator('[data-permission-preview-details]');
+  await expect(details).toBeVisible();
+  await expect(details).toContainText('export const backoff = true;');
+  await expect(details).toContainText('"strict": true');
+
+  // Minimizing the dock brings back the single waiting status pill.
+  await dock.locator('[data-acp-ask-minimize]').click();
+  await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+});
+
+test('ended resumable ACP conversation offers both resume and new conversation actions side by side (R9)', async ({ page }) => {
+  const endedSnap = snapshot({
+    id: 'acp-ended-local',
+    directory: 'C:/work/app',
+    state: 'closed',
+    endReason: 'closed',
+    nativeSessionId: 'native-local-1',
+    agent: { ...snapshot({ id: 'defaults' }).agent, loadSession: true },
+    timeline: [userMessage('u1', '上次任务'), agentMessage('m1', '已完成。')],
+  });
+  await installAcpMock(page, { interaction: 'acp', conversations: [endedSnap] });
+  await openWorkbench(page);
+  const ended = panelOf(page, endedSnap.id).locator('[data-acp-ended]');
+  await expect(ended).toBeVisible();
+
+  const resumeBtn = ended.locator('[data-acp-ended-resume]');
+  const newBtn = ended.locator('[data-acp-ended-new]');
+  await expect(resumeBtn).toBeVisible();
+  await expect(resumeBtn).toHaveAttribute('data-variant', 'primary');
+  await expect(resumeBtn).toContainText('继续会话');
+  await expect(newBtn).toBeVisible();
+  await expect(newBtn).toHaveAttribute('data-variant', 'secondary');
+  await expect(newBtn).toContainText('新建对话');
+
+  await newBtn.click();
+  await expect.poll(async () => (await testState(page)).launches.at(-1)).toMatchObject({
+    toolId: 'codex',
+    interaction: 'acp',
+    directory: 'C:/work/app',
+    sessionId: null,
+  });
+});
+
+test('ACP plain-text draft persists in localStorage across reloads and clears on send or enqueue (R9)', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'ready', timeline: [agentMessage('m1', '准备好了')] })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+
+  const multilineDraft = '第一段待发送说明\n第二段补充细节';
+  await input.fill(multilineDraft);
+  await expect.poll(() => page.evaluate(() => {
+    const raw = localStorage.getItem('cliora:acp-drafts');
+    return raw ? JSON.parse(raw).a1 : null;
+  })).toBe(multilineDraft);
+
+  // Reloading restores the draft automatically for the same session id.
+  await page.reload();
+  await openWorkbench(page);
+  const reloadedPanel = panelOf(page);
+  const reloadedInput = inputOf(reloadedPanel);
+  await expect(reloadedInput).toHaveValue(multilineDraft);
+
+  // Sending clears the stored draft immediately so a subsequent reload starts empty.
+  await reloadedInput.press('Enter');
+  await expect(reloadedInput).toHaveValue('');
+  await expect.poll(() => page.evaluate(() => {
+    const raw = localStorage.getItem('cliora:acp-drafts');
+    return raw ? JSON.parse(raw).a1 ?? null : null;
+  })).toBeNull();
+
+  await page.reload();
+  await openWorkbench(page);
+  await expect(inputOf(panelOf(page))).toHaveValue('');
+
+  // While a turn is running, enqueueing a new draft also clears localStorage.
+  await hostState(page, { state: 'running', seq: 10 }, 'a1');
+  const queuedDraft = '下一轮排队提示词';
+  await inputOf(panelOf(page)).fill(queuedDraft);
+  await expect.poll(() => page.evaluate(() => {
+    const raw = localStorage.getItem('cliora:acp-drafts');
+    return raw ? JSON.parse(raw).a1 : null;
+  })).toBe(queuedDraft);
+  await panelOf(page).locator('[data-acp-enqueue]').click();
+  await expect(inputOf(panelOf(page))).toHaveValue('');
+  await expect.poll(() => page.evaluate(() => {
+    const raw = localStorage.getItem('cliora:acp-drafts');
+    return raw ? JSON.parse(raw).a1 ?? null : null;
+  })).toBeNull();
 });

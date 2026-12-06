@@ -103,6 +103,8 @@ export type AcpInspectorProps = {
   onOpenTwiglane?: () => Promise<void>;
   /** Optional section emphasized/opened on mount. */
   initialSection?: InspectorSectionId;
+  /** Reports the real-time docked width in px (0 when closed or overlay) so find layers avoid overlapping Inspector actions. */
+  onDockedWidthChange?: (width: number) => void;
 };
 
 function backgroundKindIcon(kind: AcpBackgroundItem['kind']) {
@@ -238,6 +240,7 @@ export const AcpInspector = memo(function AcpInspector({
   onOpenPath,
   onOpenTwiglane,
   initialSection,
+  onDockedWidthChange,
 }: AcpInspectorProps) {
   const { t } = useTranslation();
   const rootRef = useRef<HTMLElement | null>(null);
@@ -454,6 +457,18 @@ export const AcpInspector = memo(function AcpInspector({
     if (mode === 'diff') setDiffWidth(next);
     else setOverviewWidth(next);
   }, [mode, parentWidth]);
+
+  const reportedDockedWidth = open && layout === 'docked'
+    ? (resolvedWidth ?? INSPECTOR_OVERVIEW_DEFAULT_WIDTH)
+    : 0;
+  const onDockedWidthChangeRef = useRef(onDockedWidthChange);
+  onDockedWidthChangeRef.current = onDockedWidthChange;
+  useEffect(() => {
+    onDockedWidthChangeRef.current?.(reportedDockedWidth);
+  }, [reportedDockedWidth]);
+  useEffect(() => () => {
+    onDockedWidthChangeRef.current?.(0);
+  }, []);
 
   const toggleSection = useCallback((section: InspectorSectionId) => {
     setCollapsedSections((current) => {
