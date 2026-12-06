@@ -250,6 +250,14 @@ test('switching the picker scope keeps the dialog still and the rows in place wh
   await expect(rows.first()).toBeVisible();
   await expect(results).not.toHaveAttribute('aria-busy', 'true');
   const frame = async () => ({ dialog: await picker.boundingBox(), results: await results.boundingBox() });
+  // Measure once the opening animation has settled: two reads in a row give the same frame.
+  let settled = '';
+  await expect.poll(async () => {
+    const next = JSON.stringify(await frame());
+    const same = next === settled;
+    settled = next;
+    return same;
+  }).toBe(true);
   const before = await frame();
   const count = await rows.count();
   // Hold the next prompt queries so the loading state of the other scope can be inspected.

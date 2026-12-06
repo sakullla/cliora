@@ -878,19 +878,35 @@ test('opening the earlier steps keeps the lines being read where they are', asyn
   await expect(noteStep).toHaveAttribute('data-open', 'true');
   const earlier = work.getByRole('button', { name: '更早的 13 步' });
   await expect(earlier).toBeVisible();
+  // Every read below waits for the log to settle: the opened note is measured and the
+  // follow has finished, so a reading and the action after it see the same layout.
+  let lastLayout = '';
+  const settled = () => expect.poll(async () => {
+    const next = JSON.stringify(await log.evaluate((node) => [node.scrollTop, node.scrollHeight, node.clientHeight]));
+    const same = next === lastLayout;
+    lastLayout = next;
+    return same;
+  }).toBe(true);
+  await settled();
   // Scroll so the earlier line sits near the top: what is being read is the steps below it.
   const buttonBox = (await earlier.boundingBox())!;
   const logBox = (await log.boundingBox())!;
-  await log.evaluate((node, delta) => { node.scrollTop += delta; node.dispatchEvent(new Event('scroll')); }, buttonBox.y - logBox.y - 16);
+  // An upward wheel first, as a reader's scroll starts, so the move counts as leaving the
+  // bottom rather than as a layout shift that follow would undo.
+  await log.evaluate((node, delta) => {
+    node.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true, cancelable: true }));
+    node.scrollTop += delta;
+    node.dispatchEvent(new Event('scroll'));
+  }, buttonBox.y - logBox.y - 16);
   await expect(panel.locator('[data-acp-jump]')).toBeVisible();
   const lastStep = work.locator('[data-item-id="tool:s19"]');
+  await settled();
   const before = (await lastStep.boundingBox())!;
 
   await earlier.click();
   await expect(work.locator('[data-item-id]')).toHaveCount(21);
   // The inserted steps take the room above; the line that was under the eyes stays put.
-  const after = (await lastStep.boundingBox())!;
-  expect(Math.abs(after.y - before.y)).toBeLessThanOrEqual(1);
+  await expect.poll(async () => Math.abs((await lastStep.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1);
   // And it was the compensation, not the bottom pin: the reader was not following.
   await expect(panel.locator('[data-acp-jump]')).toBeVisible();
 });
