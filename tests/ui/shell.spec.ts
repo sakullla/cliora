@@ -1022,7 +1022,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await expect(codex.locator('strong')).toHaveText('✨ 远端修复');
   await codex.click({ button: 'right' });
   const rowMenu = page.getByRole('menu', { name: 'Codex 会话操作' });
-  await expect(rowMenu.getByRole('menuitem')).toHaveText(['置顶', '标记待审阅', '收起为后台', '再开一个', '复制工作目录路径', '打开所在文件夹', '结束此会话']);
+  await expect(rowMenu.getByRole('menuitem')).toHaveText(['置顶', '标记待审阅', '收起为后台', '重命名会话', '再开一个', '复制工作目录路径', '打开所在文件夹', '结束此会话']);
   await page.keyboard.press('Escape');
   await expect(rowMenu).toHaveCount(0);
   await expect(codex).toBeFocused();
@@ -1202,9 +1202,10 @@ test('workbench modal dialog scales to 40+ CLIs, supports on-demand composer, fi
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
   await expect(dialog).toBeVisible();
 
-  // Select workspace project (which auto-selects Claude Code) and choose YOLO mode + library prompt
+  // Select workspace project (which auto-selects Claude Code) and choose YOLO mode in Advanced + library prompt
   await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Alpha/ }).click();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await dialog.getByRole('radio', { name: /YOLO/ }).click();
   await dialog.getByRole('button', { name: '代码审查' }).click();
   await dialog.getByRole('button', { name: '启动会话' }).click();

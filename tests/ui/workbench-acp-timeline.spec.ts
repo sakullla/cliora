@@ -1285,7 +1285,7 @@ test('a YOLO conversation shows its badge without single-pane duplication and re
   await expect(panel.locator('[data-item-id="n1"]')).toContainText('已自动允许：运行 npm test');
   // A write the host made keeps its diff and says who wrote it.
   const wrote = panel.locator('[data-item-id="access-2"]');
-  await expect(wrote).toContainText('Codex 通过 Cliora 写入 src/a.ts');
+  await expect(wrote).toContainText('Codex 通过栖点写入 src/a.ts');
   await expect(wrote.locator('[data-op="insert"]')).toHaveCount(1);
   // The path reads once, in the diff heading; the decision is a badge there (R5).
   const occurrences = (text: string, needle: string) => text.split(needle).length - 1;

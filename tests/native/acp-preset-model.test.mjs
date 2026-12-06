@@ -15,6 +15,7 @@ import {
   serverSpecToDraft,
   stateToPresetDraft,
   summarizeAdvancedConfig,
+  summarizeLaunchOverview,
   uniqueDirectoryPush,
   validateServerDraft,
 } from '../../src/features/sessions/acpPresetModel.ts';
@@ -191,6 +192,102 @@ test('summarizeAdvancedConfig counts non-default settings and produces ordered b
     { kind: 'prompt' },
     { kind: 'mcp', count: 1 },
     { kind: 'worktree' },
+  ]);
+});
+
+test('summarizeLaunchOverview projects collapsed trigger badges and override count accurately', () => {
+  const base = {
+    endpointId: '',
+    endpointName: '',
+    interaction: 'terminal',
+    savedInteraction: 'terminal',
+    acpUsable: true,
+    acpState: 'supported',
+    acpManualDependency: null,
+    launchMode: 'normal',
+    isRemote: false,
+    place: 'direct',
+    resumeOption: false,
+    resumeLatest: false,
+    acpOptions: false,
+    defaultProtocol: 'v1',
+    protocol: 'v1',
+    additionalDirectories: [],
+    systemPromptText: '',
+    mcpServers: [],
+    worktreeOptions: false,
+    hasCustomWorktree: false,
+  };
+
+  // Default terminal + direct folder: single neutral access badge, zero active overrides.
+  const plainTerminal = summarizeLaunchOverview(base);
+  assert.equal(plainTerminal.activeCount, 0);
+  assert.deepEqual(plainTerminal.badges, [
+    { kind: 'access_terminal', tone: 'neutral' },
+  ]);
+
+  // Default unverified ACP with manual dependency: surfaces ACP + unverified + dependency without counting as user overrides.
+  const unverifiedAcp = summarizeLaunchOverview({
+    ...base,
+    interaction: 'acp',
+    savedInteraction: 'acp',
+    acpOptions: true,
+    acpState: 'unverified',
+    acpManualDependency: 'acp-bridge',
+  });
+  assert.equal(unverifiedAcp.activeCount, 0);
+  assert.deepEqual(unverifiedAcp.badges, [
+    { kind: 'access_acp', tone: 'accent' },
+    { kind: 'acp_unverified', tone: 'warning' },
+    { kind: 'acp_dependency', tone: 'warning', label: 'acp-bridge' },
+  ]);
+
+  // One-off ACP override + YOLO + worktree + extra dirs + prompt: reflects all effective choices cleanly.
+  const customized = summarizeLaunchOverview({
+    ...base,
+    interaction: 'acp',
+    savedInteraction: 'terminal',
+    acpOptions: true,
+    launchMode: 'yolo',
+    place: 'worktree',
+    worktreeOptions: true,
+    hasCustomWorktree: false,
+    additionalDirectories: ['/work/docs'],
+    systemPromptText: 'Be brief',
+  });
+  assert.equal(customized.activeCount, 5);
+  assert.deepEqual(customized.badges, [
+    { kind: 'access_acp', tone: 'accent' },
+    { kind: 'mode_yolo', tone: 'warning' },
+    { kind: 'place_worktree', tone: 'accent' },
+    { kind: 'dirs', tone: 'accent', count: 1 },
+    { kind: 'prompt', tone: 'accent', count: undefined },
+  ]);
+
+  // Resume latest suppresses worktree badge and shows resume badge instead.
+  const resumed = summarizeLaunchOverview({
+    ...base,
+    place: 'worktree',
+    resumeOption: true,
+    resumeLatest: true,
+  });
+  assert.equal(resumed.activeCount, 1);
+  assert.deepEqual(resumed.badges, [
+    { kind: 'access_terminal', tone: 'neutral' },
+    { kind: 'resume', tone: 'accent' },
+  ]);
+
+  // Endpoint replaces local CLI badges.
+  const endpoint = summarizeLaunchOverview({
+    ...base,
+    endpointId: 'ep-1',
+    endpointName: 'Team Gateway',
+    interaction: 'acp',
+    launchMode: 'yolo',
+  });
+  assert.equal(endpoint.activeCount, 1);
+  assert.deepEqual(endpoint.badges, [
+    { kind: 'endpoint', tone: 'accent', label: 'Team Gateway' },
   ]);
 });
 

@@ -89,6 +89,7 @@ test('the new-session dialog starts from the saved default mode and follows the 
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const modes = dialog.getByRole('radiogroup', { name: '启动模式' });
   await expect(modes.getByRole('radio', { name: /普通/ })).toHaveAttribute('aria-checked', 'true');
   await chooseRepository(page, 'team-0/api', /^api 电商平台/);
@@ -102,7 +103,9 @@ test('the new-session dialog uses the CLI default mode for a plain opening', asy
   await install(page, 48, 'normal', 'yolo');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const modes = page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('radiogroup', { name: '启动模式' });
+  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const modes = dialog.getByRole('radiogroup', { name: '启动模式' });
   await expect(modes.getByRole('radio', { name: /YOLO/ })).toHaveAttribute('aria-checked', 'true');
 });
 

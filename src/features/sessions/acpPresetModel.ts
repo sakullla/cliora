@@ -90,6 +90,57 @@ export type AdvancedConfigSummary = {
   badges: AdvancedSummaryBadge[];
 };
 
+export type LaunchSummaryBadgeTone = 'neutral' | 'accent' | 'warning';
+
+export type LaunchSummaryBadgeKind =
+  | 'endpoint'
+  | 'access_acp'
+  | 'access_terminal'
+  | 'acp_unverified'
+  | 'acp_dependency'
+  | 'mode_yolo'
+  | 'place_worktree'
+  | 'resume'
+  | 'protocol'
+  | 'dirs'
+  | 'prompt'
+  | 'mcp';
+
+export type LaunchSummaryBadge = {
+  kind: LaunchSummaryBadgeKind;
+  tone: LaunchSummaryBadgeTone;
+  count?: number;
+  label?: string;
+};
+
+export type LaunchOverviewInput = {
+  endpointId: string;
+  endpointName?: string;
+  interaction: 'terminal' | 'acp';
+  savedInteraction: 'terminal' | 'acp';
+  acpUsable: boolean;
+  acpState: 'supported' | 'unverified' | 'unsupported';
+  acpManualDependency?: string | null;
+  launchMode: 'normal' | 'yolo';
+  isRemote: boolean;
+  place: 'direct' | 'worktree';
+  resumeOption: boolean;
+  resumeLatest: boolean;
+  acpOptions: boolean;
+  defaultProtocol: AcpProtocolPreference;
+  protocol: AcpProtocolPreference;
+  additionalDirectories: readonly string[];
+  systemPromptText: string;
+  mcpServers: readonly AcpServerDraft[];
+  worktreeOptions: boolean;
+  hasCustomWorktree: boolean;
+};
+
+export type LaunchOverviewSummary = {
+  activeCount: number;
+  badges: LaunchSummaryBadge[];
+};
+
 export const ACP_PRESETS_STORAGE_KEY = 'cliora:acp-launch-presets';
 
 const WINDOWS_DRIVE_PREFIX = /^[a-zA-Z]:/;
@@ -368,6 +419,86 @@ export function summarizeAdvancedConfig(input: {
   if (input.resumeOption && input.resumeLatest) {
     badges.push({ kind: 'resume' });
     activeCount += 1;
+  }
+
+  return { activeCount, badges };
+}
+
+/**
+ * Compute compact overview badges and non-default override count for the
+ * collapsed "Advanced settings" trigger in NewSessionDialog.
+ */
+export function summarizeLaunchOverview(input: LaunchOverviewInput): LaunchOverviewSummary {
+  const inner = summarizeAdvancedConfig({
+    acpOptions: input.acpOptions,
+    defaultProtocol: input.defaultProtocol,
+    protocol: input.protocol,
+    additionalDirectories: input.additionalDirectories,
+    systemPromptText: input.systemPromptText,
+    mcpServers: input.mcpServers,
+    endpointId: input.endpointId,
+    worktreeOptions: input.worktreeOptions,
+    hasCustomWorktree: input.hasCustomWorktree,
+    resumeOption: input.resumeOption,
+    resumeLatest: input.resumeLatest,
+  });
+
+  if (input.endpointId) {
+    return {
+      activeCount: Math.max(1, inner.activeCount),
+      badges: [
+        {
+          kind: 'endpoint',
+          tone: 'accent',
+          label: input.endpointName?.trim() || undefined,
+        },
+      ],
+    };
+  }
+
+  const badges: LaunchSummaryBadge[] = [];
+  let activeCount = inner.activeCount;
+
+  if (input.interaction === 'acp') {
+    badges.push({
+      kind: 'access_acp',
+      tone: input.acpUsable ? 'accent' : 'warning',
+    });
+    if (input.acpUsable && input.acpState === 'unverified') {
+      badges.push({ kind: 'acp_unverified', tone: 'warning' });
+    }
+    const depName = input.acpManualDependency?.trim();
+    if (input.acpUsable && depName) {
+      badges.push({ kind: 'acp_dependency', tone: 'warning', label: depName });
+    }
+  } else {
+    badges.push({ kind: 'access_terminal', tone: 'neutral' });
+  }
+
+  if (input.interaction !== input.savedInteraction) {
+    activeCount += 1;
+  }
+
+  if (input.launchMode === 'yolo') {
+    badges.push({ kind: 'mode_yolo', tone: 'warning' });
+    activeCount += 1;
+  }
+
+  const worktreeSelected = !input.isRemote && !input.resumeLatest && input.place === 'worktree';
+  if (worktreeSelected) {
+    badges.push({ kind: 'place_worktree', tone: 'accent' });
+    if (!(input.worktreeOptions && input.hasCustomWorktree)) {
+      activeCount += 1;
+    }
+  }
+
+  if (input.resumeOption && input.resumeLatest) {
+    badges.push({ kind: 'resume', tone: 'accent' });
+  }
+
+  for (const badge of inner.badges) {
+    if (badge.kind === 'endpoint' || badge.kind === 'worktree' || badge.kind === 'resume') continue;
+    badges.push({ kind: badge.kind, tone: 'accent', count: badge.count });
   }
 
   return { activeCount, badges };

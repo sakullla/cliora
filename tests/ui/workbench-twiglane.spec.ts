@@ -349,7 +349,7 @@ test('a local session can start a review and sees the receipt', async ({ page })
 
   // The entry lives in the existing Git menu, next to the real uncommitted count.
   const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
-  await expect(group.getByRole('status')).toHaveText('在 Twiglane 审查、提交或合入；Cliora 不会写入仓库。');
+  await expect(group.getByRole('status')).toHaveText('在 Twiglane 审查、提交或合入；栖点不会写入仓库。');
   await expect(group).toContainText('feature/twiglane · 4f3c2b1 · 46 个未提交文件');
 
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
@@ -667,7 +667,7 @@ test('reviewing again after a return uses a new reviewId and the current HEAD, a
 
   // 旧审查迟到的 returned 不覆盖新审查。
   await emit(page, 'cliora://review?v=2&event=returned&reviewId=' + first.reviewId + S1 + '&outcome=committed&headOid=' + NEXT + '&worktreeState=clean');
-  await expect(page.getByRole('alert').first()).toContainText('原 cliora 审查会话已失效');
+  await expect(page.getByRole('alert').first()).toContainText('原栖点审查会话已失效');
   await expect(first.group.getByRole('status')).toHaveText('正在等待 Twiglane 确认…');
 });
 
@@ -772,8 +772,8 @@ test('an unknown reviewId is reported instead of silently ignored', async ({ pag
 
   // 注册表里没有这个 review：明确说明无法返回，而不是停在原来的会话上假装无事。
   const alert = page.getByRole('alert').first();
-  await expect(alert).toContainText('原 cliora 审查会话已失效，无法返回。');
-  await expect(alert).toContainText('请在 cliora 中重新发起这次审查');
+  await expect(alert).toContainText('原栖点审查会话已失效，无法返回。');
+  await expect(alert).toContainText('请在栖点中重新发起这次审查');
   await expect(rail.getByRole('tab')).toHaveCount(1);
   await expectNoSessionOrGitWrite(page);
 });
@@ -800,7 +800,7 @@ test('a returned link for a closed session is reported without starting a replac
   ));
 
   const alert = page.getByRole('alert').first();
-  await expect(alert).toContainText('原 cliora 审查会话已失效，无法返回。');
+  await expect(alert).toContainText('原栖点审查会话已失效，无法返回。');
   // 不创建替代会话，也不发起任何 Git 操作。
   await expectNoSessionOrGitWrite(page);
   const links = await page.evaluate(() => (window as unknown as { __harness: { links: string[] } }).__harness.links);
@@ -823,7 +823,7 @@ test('a superseded reviewId is reported and never overwrites the newer review', 
     'cliora://review?v=2&event=returned&reviewId=aaaaaaaa-1111-4222-8333-444444444444&sessionId=s1-0000-0000-0000-000000000000&outcome=merged&headOid=1a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d&worktreeState=clean',
   ));
 
-  await expect(page.getByRole('alert').first()).toContainText('原 cliora 审查会话已失效，无法返回。');
+  await expect(page.getByRole('alert').first()).toContainText('原栖点审查会话已失效，无法返回。');
   await expectNoSessionOrGitWrite(page);
   // 新 review 仍是唯一有效的一条，旧事件没有被当成结果展示。
   const latest = await page.evaluate(() => {

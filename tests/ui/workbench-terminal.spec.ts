@@ -454,7 +454,10 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
           // A Settings toggle changes a launch-relevant prop, so the workbench lists projects again.
           if (command === 'set_remote_ssh_enabled') { (window as unknown as { __sshEnabled?: boolean }).__sshEnabled = args.enabled; return bootstrap(); }
           if (command === 'set_theme') return { preferences: { schema_version: 1, managed_tools: ['codex', 'claude_code'], theme: args.theme }, tools: [] };
-          if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: false, projectModelOverride: false, launchForm: 'terminal', nativeConfig: { state: 'available', reason: '' }, launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' }, resources: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } }, { id: 'claude_code', name: 'Claude Code', interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: false, projectModelOverride: false, launchForm: 'terminal', nativeConfig: { state: 'available', reason: '' }, launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' }, resources: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } }], managedIds: ['codex', 'claude_code'], preservedUnknown: [] };
+          if (command === 'list_cli_adapters') {
+            const resumeLatestAvailable = !!(window as unknown as { __resumeLatestAvailable?: boolean }).__resumeLatestAvailable;
+            return { registered: [{ id: 'codex', name: 'Codex', interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable, projectModelOverride: false, launchForm: 'terminal', nativeConfig: { state: 'available', reason: '' }, launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' }, resources: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } }, { id: 'claude_code', name: 'Claude Code', interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable, projectModelOverride: false, launchForm: 'terminal', nativeConfig: { state: 'available', reason: '' }, launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' }, resources: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } }], managedIds: ['codex', 'claude_code'], preservedUnknown: [] };
+          }
           if (command === 'get_launch_settings') {
             const harness = window as unknown as { __worktreeLaunch?: string; __worktreeLaunchError?: string | null };
             const error = harness.__worktreeLaunchError ?? null;
@@ -1619,7 +1622,7 @@ test('the empty launchpad keeps every entry without decorative motion or floatin
   await expect(stage.getByRole('heading', { name: '还没有进行中的会话' })).toBeVisible();
   const launcher = stage.getByRole('button', { name: '新建会话', exact: true });
   await expect(launcher).toBeVisible();
-  await expect(stage.getByRole('region', { name: '直接启动 CLI' })).toBeVisible();
+  await expect(stage.getByRole('region', { name: '选择 CLI' })).toBeVisible();
   await expect(stage.getByRole('region', { name: '最近项目' })).toHaveCount(0);
   const surfaces = await launcher.evaluate((element) => {
     const empty = element.closest('[class*="emptyShell"]')?.parentElement;
@@ -3374,6 +3377,7 @@ test('the new-session dialog follows the start preference saved in Settings', as
   await expect(dialog.getByRole('button', { name: '启动会话' })).toHaveAttribute('data-variant', 'primary');
   // The dialog decides one launch; it does not nest another settings dialog.
   await expect(dialog.getByRole('button', { name: /工作树设置|管理工作树/ })).toHaveCount(0);
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await expect(dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: /^当前目录/ })).toHaveAttribute('aria-checked', 'true');
   await dialog.getByRole('button', { name: '取消' }).click();
   // The preference is changed in Settings while the workbench stays mounted.
@@ -3387,6 +3391,8 @@ test('the new-session dialog follows the start preference saved in Settings', as
   await page.keyboard.press('Escape');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  await expect(dialog.locator('[data-advanced-summary-badge="place_worktree"]')).toHaveText('工作树');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await expect(dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: /^新建工作树/ })).toHaveAttribute('aria-checked', 'true');
   await dialog.getByLabel('初始提示词（可选）').fill('feat: hello?\nmore');
   await dialog.getByRole('button', { name: '启动会话' }).click();
@@ -3535,7 +3541,9 @@ test('an unrecognized worktree preference is shown and is not rewritten', async 
   await page.keyboard.press('Escape');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const place = page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('radiogroup', { name: '启动位置' });
+  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const place = dialog.getByRole('radiogroup', { name: '启动位置' });
   await expect(place.getByRole('radio', { name: /^当前目录/ })).toHaveAttribute('aria-checked', 'true');
   expect(await page.evaluate(() => (window as unknown as { __worktreeSaves?: string[] }).__worktreeSaves ?? [])).toEqual([]);
 });
@@ -3818,9 +3826,9 @@ test('the new-session dialog starts from the default base saved in Settings and 
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
   await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: '新建工作树' }).click();
   await expect(dialog.locator('code').filter({ hasText: 'origin/develop' })).toBeVisible();
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const note = dialog.getByText('使用设置中为这个仓库指定的默认基点。');
   await expect(note).toBeVisible();
   // Choosing another base for this launch is explicit and the note no longer applies.
@@ -3879,18 +3887,16 @@ test('a new worktree shows its base and is created without blocking other sessio
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  const place = dialog.getByRole('radiogroup', { name: '启动位置' });
-  // The saved preference (direct) seeds the choice, and the plain path needs no setup.
-  await expect(place.getByRole('radio', { name: '当前目录' })).toHaveAttribute('aria-checked', 'true');
   await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const place = dialog.getByRole('radiogroup', { name: '启动位置' });
+  // The saved preference (direct) seeds the choice, and launch controls live in Advanced settings.
+  await expect(place.getByRole('radio', { name: '当前目录' })).toHaveAttribute('aria-checked', 'true');
   await place.getByRole('radio', { name: '新建工作树' }).click();
   // The repository default and its real short commit are visible before any write.
   await expect(dialog.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
   await expect(dialog.locator('code').filter({ hasText: 'c0ffee1' })).toBeVisible();
-  // Base, branch and the setup command are the folded advanced options; the summary above keeps
-  // the base readable while they are closed.
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   // Without a saved default base the repository trunk is used and no Settings note appears.
   await expect(dialog.getByText('使用设置中为这个仓库指定的默认基点。')).toHaveCount(0);
   // Base and branch are values edited in place; the default creation needs neither.
@@ -3954,6 +3960,7 @@ test('a failed environment setup retries inside the worktree it already created'
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
   await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: '新建工作树' }).click();
   await expect(dialog.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
   await dialog.getByRole('button', { name: '启动会话' }).click();
@@ -4080,13 +4087,12 @@ test('the dialog shows the branch it will create and edits it in place', async (
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
   await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await dialog.getByRole('radio', { name: '新建工作树' }).click();
   // No editor is open, and the base the creation would use is on screen.
   await expect(dialog.getByLabel('基点 ref')).toHaveCount(0);
   await expect(dialog.getByLabel('分支名', { exact: true })).toHaveCount(0);
   await expect(dialog.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
-  // Base, branch and setup command are the advanced values; they appear when those options open.
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const branch = dialog.locator('code[data-source]');
   await expect(branch).toBeVisible();
   await expect(branch).toHaveText('shop');
@@ -5077,21 +5083,21 @@ test('the new-session dialog leads with the task and keeps folded drafts', async
   await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
   const advanced = dialog.getByRole('button', { name: /^高级设置/ });
-  // Launching in the folder itself has nothing to fold, so no empty toggle is offered.
-  await expect(advanced).toHaveCount(0);
-  // The launch place and its base stay readable while the details are folded.
-  await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: /新建工作树/ }).click();
+  // Advanced settings stays reachable for plain local launches, showing a compact collapsed summary.
   await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+  await expect(advanced.locator('[data-advanced-summary-badge="access_terminal"]')).toHaveText('终端');
   await expect(dialog.locator('#new-session-advanced')).toBeHidden();
-  await expect(dialog.locator('[data-place-field]')).toContainText('基于');
-  await expect(dialog.locator('#worktree-setup-command')).toBeHidden();
+  await expect(dialog.locator('[data-place-field]')).toHaveCount(0);
+  // Expanding opens the Launch tab with place/mode/worktree controls.
   await advanced.click();
   await expect(advanced).toHaveAttribute('aria-expanded', 'true');
+  await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: /新建工作树/ }).click();
   await dialog.locator('#worktree-setup-command').fill('npm ci');
+  // Folding shows the worktree summary pill and never loses an edited value.
   await advanced.click();
   await expect(dialog.locator('#new-session-advanced')).toBeHidden();
+  await expect(advanced.locator('[data-advanced-summary-badge="place_worktree"]')).toHaveText('工作树');
   await advanced.click();
-  // Folding never loses an edited value.
   await expect(dialog.locator('#worktree-setup-command')).toHaveValue('npm ci');
   await expect(task).toHaveValue('feat: 结算流程');
   // There is one launch button: an empty prompt opens the CLI with no task at all.
@@ -6078,4 +6084,66 @@ test('split view supports pointer drag, keyboard resize, double-click 50/50 rese
   await expect.poll(async () => (await paneS2.boundingBox())!.x).toBeLessThan((await paneS1.boundingBox())!.x);
   // Focused session identity remains s1 after swapping.
   await expect(paneS1).toHaveAttribute('data-focused', 'true');
+});
+
+test('WorkbenchEmpty copy is consistent, resumeLatest disables launch place with reason, and blocking worktree alerts stay visible while collapsed (R10)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __emptySessions: true,
+      __worktreeLaunch: 'worktree',
+      __resumeLatestAvailable: true,
+      __projects: [
+        { id: 'p1', name: 'Shop', path: 'C:/shop', available: true, preferredTool: null, lastOpened: 2, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {}, workspaceBacked: false },
+      ],
+    });
+  });
+  await installWorkbenchMock(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+
+  // WorkbenchEmpty quick tools title matches its hint copy.
+  const emptyToolsSection = page.getByRole('region', { name: '选择 CLI' });
+  await expect(emptyToolsSection).toBeVisible();
+  await expect(emptyToolsSection).toContainText('选择工具，配置后启动');
+
+  // Open new session dialog while default preference is worktree and workspace is home (no folder):
+  // blocking missing-folder alert must be visible immediately in the collapsed main pane.
+  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
+  await expect(dialog).toBeVisible();
+  const missingAlert = dialog.locator('[data-worktree-alert="missing-folder"]');
+  await expect(missingAlert).toBeVisible();
+  await expect(missingAlert).toContainText('先在“工作目录”里选择项目或文件夹');
+
+  // Quick action opens Advanced settings directly on the Launch tab.
+  await missingAlert.getByRole('button', { name: '配置工作树', exact: true }).click();
+  await expect(dialog.locator('#new-session-advanced')).toBeVisible();
+  const placeGroup = dialog.getByRole('radiogroup', { name: '启动位置', exact: true });
+  await expect(placeGroup.getByRole('radio', { name: /^新建工作树/ })).toHaveAttribute('aria-checked', 'true');
+
+  // Checking resumeLatest disables Launch Place with an explanation instead of hiding it.
+  const resumeCheckbox = dialog.getByRole('checkbox', { name: /继续该目录下的最近一次会话/ });
+  await expect(resumeCheckbox).toBeVisible();
+  await resumeCheckbox.check();
+  await expect(placeGroup.getByRole('radio', { name: /^当前目录/ })).toBeDisabled();
+  await expect(placeGroup.getByRole('radio', { name: /^新建工作树/ })).toBeDisabled();
+  await expect(dialog.locator('[data-place-disabled-reason]')).toContainText('继续最近会话');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  await expect(dialog.locator('[data-advanced-summary-badge="resume"]')).toHaveText('恢复会话');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  await resumeCheckbox.uncheck();
+
+  // Canceling after typing a prompt clears it so reopening with a project does not pollute the proposed worktree branch.
+  await dialog.getByLabel('初始提示词（可选）', { exact: true }).fill('feat: stale-canceled-task');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+
+  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  await expect(dialog.getByLabel('初始提示词（可选）', { exact: true })).toHaveValue('');
+  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  await page.getByRole('option', { name: /Shop/ }).click();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const proposedBranch = dialog.locator('code[data-source="proposed"]');
+  await expect(proposedBranch).toBeVisible();
+  await expect(proposedBranch).not.toContainText('stale-canceled-task');
 });

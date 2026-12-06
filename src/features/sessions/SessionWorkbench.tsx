@@ -3026,6 +3026,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree' }, targetOverride?: string) {
     setDialogError('');
     setEndpointId('');
+    setInitialPrompt('');
     const dialogTarget = targetOverride || activeTargetId;
     const inheritedValue = adoptWorkspaceTarget(dialogTarget);
     // A repository chosen last time keeps its project scope (prompts, worktree base).
@@ -5860,7 +5861,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     <NewSessionDialog
       open={newDialogOpen}
       active={active}
-      onClose={() => setNewDialogOpen(false)}
+      onClose={() => {
+        setNewDialogOpen(false);
+        setInitialPrompt('');
+      }}
       activeRemoteTarget={activeRemoteTarget}
       activeTargetId={activeTargetId}
       launching={launchingNew}

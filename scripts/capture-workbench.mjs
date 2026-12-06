@@ -2370,8 +2370,11 @@ for (const width of widths) {
     await dialog.getByRole('button', { name: copy('工作目录 / 项目', 'Working directory / project'), exact: true }).click();
     await page.getByRole('option', { name: /栖点/ }).click();
     await dialog.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill('feat: 结算流程');
+    const advancedBtn = dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) });
+    await advancedBtn.click();
     await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
-    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).waitFor();
+    await advancedBtn.click();
+    await advancedBtn.waitFor();
   });
   // Four task states from real evidence: an approval screen, a marked round, background work
   // and a row the user moved out of the way. Nothing here is a completion claim.
@@ -2412,10 +2415,10 @@ for (const width of widths) {
     const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
     await dialog.getByRole('button', { name: copy('工作目录 / 项目', 'Working directory / project'), exact: true }).click();
     await page.getByRole('option', { name: /栖点/ }).click();
-    await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
-    // The base, branch and setup command are the folded advanced options now.
+    // Launch controls live inside the advanced panel; open it first to select New worktree.
     await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).click();
     await dialog.locator('#new-session-advanced').waitFor({ state: 'visible' });
+    await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
     return dialog;
   };
   // A new worktree: the repository default and its short commit are visible, and the

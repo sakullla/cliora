@@ -49,7 +49,10 @@ test('a launch opens a conversation, streams one reply, merges its tool call and
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
-  // The dialog says how this launch will talk to the CLI and where, before it starts.
+  // Collapsed main pane shows a compact ACP summary badge; full launch details live in Advanced settings.
+  await expect(dialog.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
+  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   await expect(dialog.locator('[data-acp-launch]')).toContainText('ACP 对话 · Codex');
   await expect(dialog.locator('[data-acp-launch]')).toContainText('工作目录');
   await dialog.locator('[data-dialog-save]').click();
@@ -180,6 +183,12 @@ test('a declared but unverified ACP entry may be tried and is never described as
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
+  // Collapsed view summarizes ACP + unverified + missing dependency without a standalone right-hand chip.
+  await expect(dialog.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
+  await expect(dialog.locator('[data-advanced-summary-badge="acp_unverified"]')).toHaveText('未验证');
+  await expect(dialog.locator('[data-advanced-summary-badge="acp_dependency"]')).toHaveText('acp-bridge');
+  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const summary = dialog.locator('[data-acp-launch]');
   await expect(summary).toHaveAttribute('data-acp-state', 'unverified');
   // The stored mode still applies: the launch is a conversation, and the dialog says so.
@@ -206,17 +215,22 @@ test('primary option strip switches one launch between the terminal and a conver
   const advanced = (dialog: ReturnType<Page['getByRole']>) => dialog.getByRole('button', { name: /高级设置/ });
   const access = (dialog: ReturnType<Page['getByRole']>) => dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
 
-  // The saved mode is a conversation: the primary option strip exposes the switch directly.
+  // The saved mode is a conversation: collapsed view stays compact and Advanced settings holds the switch.
   let dialog = await open();
+  await expect(dialog.locator('[data-launch-access]')).toHaveCount(0);
+  await expect(dialog.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
+  await advanced(dialog).click();
   await expect(access(dialog).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
   await expect(dialog.locator('[data-launch-access-hint]')).toContainText('设置里保存的默认启动方式');
-  await advanced(dialog).click();
   await expect(dialog.locator('[data-acp-session-options]')).toBeVisible();
   await access(dialog).getByRole('radio', { name: '终端' }).click();
-  // A terminal launch has no conversation options and no conversation chip; the hint says it is for this launch.
+  // A terminal launch has no conversation options and no conversation status card; the hint says it is for this launch.
   await expect(dialog.locator('[data-acp-session-options]')).toHaveCount(0);
   await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
   await expect(dialog.locator('[data-launch-access-hint]')).toContainText('只对这次启动生效');
+  // Collapsing reflects the one-off terminal override in the summary pills.
+  await advanced(dialog).click();
+  await expect(dialog.locator('[data-advanced-summary-badge="access_terminal"]')).toHaveText('终端');
   await dialog.locator('[data-dialog-save]').click();
   await expect(dialog).toHaveCount(0);
   let launches = await page.evaluate(() => (window as any).__acpTest.launches);
@@ -226,10 +240,10 @@ test('primary option strip switches one launch between the terminal and a conver
 
   // The next opening starts from the saved mode again, and the conversation can be chosen back.
   dialog = await open();
+  await advanced(dialog).click();
   await expect(access(dialog).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
   await access(dialog).getByRole('radio', { name: '终端' }).click();
   await access(dialog).getByRole('radio', { name: 'ACP 对话' }).click();
-  await advanced(dialog).click();
   await expect(dialog.locator('[data-acp-session-options]')).toBeVisible();
   await dialog.locator('[data-dialog-save]').click();
   launches = await page.evaluate(() => (window as any).__acpTest.launches);
@@ -241,8 +255,10 @@ test('a terminal start mode can switch one launch to a conversation', async ({ p
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  // A terminal launch shows no conversation chip, and the tool's ACP entry is one click away on the primary strip.
+  // A terminal launch shows its compact summary badge and lets Advanced settings switch to ACP.
   await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
+  await expect(dialog.locator('[data-advanced-summary-badge="access_terminal"]')).toHaveText('终端');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const access = dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
   await expect(access.getByRole('radio', { name: '终端' })).toHaveAttribute('aria-checked', 'true');
   await access.getByRole('radio', { name: 'ACP 对话' }).click();
@@ -258,6 +274,9 @@ test('a saved conversation mode on a tool without an ACP entry keeps ACP disable
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
   await expect(dialog.locator('[data-dialog-save]')).toBeDisabled();
+  // Blocking ACP alert stays visible in the main pane while collapsed.
+  await expect(dialog.locator('[data-acp-launch][data-acp-state="unsupported"]')).toBeVisible();
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const access = dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
   const acpOption = access.getByRole('radio', { name: 'ACP 对话' });
   await expect(acpOption).toBeDisabled();
@@ -389,10 +408,11 @@ test('a conversation can start in YOLO when its entry declares the client form',
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const yolo = dialog.locator('[data-yolo-route]');
   await expect(yolo).toHaveAttribute('data-yolo-route', 'acp');
   await expect(yolo).toBeEnabled();
-  await expect(yolo).toContainText('由 Cliora 自动批准');
+  await expect(yolo).toContainText('由栖点自动批准');
   await yolo.click();
   await expect(yolo).toHaveAttribute('aria-checked', 'true');
   await dialog.locator('[data-dialog-save]').click();
@@ -410,9 +430,11 @@ test('an ACP entry without a YOLO declaration keeps YOLO unavailable and says wh
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
   const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const yolo = dialog.locator('[data-yolo-route]');
   await expect(yolo).toBeDisabled();
   await expect(yolo).toContainText('没有声明 YOLO 方式');
+  await expect(yolo).toContainText('高级设置');
   await dialog.locator('[data-dialog-save]').click();
   const launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches.at(-1)).toMatchObject({ interaction: 'acp', mode: 'normal' });
@@ -1544,4 +1566,129 @@ test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only P
   await page.getByRole('dialog').getByRole('button', { name: '结束进程', exact: true }).click();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-session-names') || '{}').a1 ?? null)).toBeNull();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:acp-drafts') || '{}').a1 ?? null)).toBeNull();
+});
+
+test('new session dialog stays minimal while collapsed, clears canceled prompt, guards error banner, cancels preset delete, and supports keyboard nav (R10)', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    failLaunch: '模拟启动失败：校验错误条无漏缝',
+    acp: {
+      state: 'unverified',
+      evidence: 'handshake',
+      reason: '入口已声明，尚未完成真实会话验证',
+      entry: { executable: 'codex-acp', args: [], origin: 'bridge', yolo: { kind: 'client' } },
+    },
+    launchPresets: [
+      {
+        id: 'preset-r10',
+        name: '审查预设',
+        protocol: 'auto',
+        additionalDirectories: ['/work/docs'],
+        systemPrompt: { mode: 'override', text: '保持简洁' },
+        mcpServers: [],
+        endpointId: null,
+        updatedAt: Date.now(),
+      },
+    ],
+  });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
+  await expect(dialog).toBeVisible();
+
+  // 1. Collapsed main pane omits access/mode/place controls and standalone acp chip, showing compact summary pills instead.
+  await expect(dialog.locator('[data-launch-access]')).toHaveCount(0);
+  await expect(dialog.locator('[data-place-field]')).toHaveCount(0);
+  await expect(dialog.locator('[data-mode]')).toHaveCount(0);
+  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
+  const advancedBtn = dialog.getByRole('button', { name: /^高级设置/ });
+  await expect(advancedBtn).toBeVisible();
+  await expect(advancedBtn.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
+  await expect(advancedBtn.locator('[data-advanced-summary-badge="acp_unverified"]')).toHaveText('未验证');
+
+  // 2. Canceling the dialog clears uncommitted initialPrompt on reopen.
+  const promptField = dialog.getByLabel('初始提示词（可选）', { exact: true });
+  await promptField.fill('不应残留的旧任务提示词');
+  await dialog.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByLabel('初始提示词（可选）', { exact: true })).toHaveValue('');
+
+  // 3. Expanding Advanced settings opens the Launch tab first, and keyboard navigation works across tablist & radiogroups.
+  await advancedBtn.click();
+  const tablist = dialog.getByRole('tablist', { name: '高级设置' });
+  const launchTab = tablist.locator('#adv-tab-launch');
+  const workspaceTab = tablist.locator('#adv-tab-workspace');
+  const protocolTab = tablist.locator('#adv-tab-protocol');
+  await expect(launchTab).toHaveAttribute('aria-selected', 'true');
+  await expect(launchTab).toHaveAttribute('tabindex', '0');
+  await expect(workspaceTab).toHaveAttribute('tabindex', '-1');
+  await launchTab.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(workspaceTab).toBeFocused();
+  await expect(workspaceTab).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('End');
+  await expect(protocolTab).toBeFocused();
+  await expect(protocolTab).toHaveAttribute('aria-selected', 'true');
+  await page.keyboard.press('Home');
+  await expect(launchTab).toBeFocused();
+  await expect(launchTab).toHaveAttribute('aria-selected', 'true');
+
+  // Radiogroup keyboard navigation (Launch Mode -> YOLO) with roving tabIndex.
+  const modeGroup = dialog.getByRole('radiogroup', { name: '启动模式', exact: true });
+  const normalRadio = modeGroup.locator('[data-mode="normal"]');
+  const yoloRadio = modeGroup.locator('[data-mode="yolo"]');
+  await expect(normalRadio).toHaveAttribute('tabindex', '0');
+  await expect(yoloRadio).toHaveAttribute('tabindex', '-1');
+  await normalRadio.focus();
+  await page.keyboard.press('ArrowRight');
+  await expect(yoloRadio).toBeFocused();
+  await expect(yoloRadio).toHaveAttribute('aria-checked', 'true');
+  await expect(yoloRadio).toHaveAttribute('tabindex', '0');
+  await expect(normalRadio).toHaveAttribute('tabindex', '-1');
+
+  // Folding back reflects YOLO in the collapsed summary bar.
+  await advancedBtn.click();
+  await expect(advancedBtn.locator('[data-advanced-summary-badge="mode_yolo"]')).toHaveText('YOLO');
+
+  // 4. Preset delete confirmation supports Cancel button and Escape without closing the dialog.
+  await advancedBtn.click();
+  await dialog.getByLabel('选择 ACP 启动预设', { exact: true }).selectOption('preset-r10');
+  await dialog.getByRole('button', { name: '删除预设', exact: true }).click();
+  const confirmBox = dialog.locator('[data-preset-delete-confirm]');
+  await expect(confirmBox).toBeVisible();
+  await confirmBox.getByRole('button', { name: '取消', exact: true }).click();
+  await expect(confirmBox).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+
+  await dialog.getByRole('button', { name: '删除预设', exact: true }).click();
+  await expect(confirmBox).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(confirmBox).toHaveCount(0);
+  // Pressing Escape canceled delete confirmation without closing NewSessionDialog.
+  await expect(dialog).toBeVisible();
+
+  // 5. Error banner stays pinned outside the scroll viewport with no top leak gap.
+  await dialog.locator('[data-dialog-save]').click();
+  const errorAlert = dialog.getByRole('alert').filter({ hasText: '模拟启动失败' });
+  await expect(errorAlert).toBeVisible();
+  const errorTop = await errorAlert.evaluate((el) => {
+    const bannerRect = el.getBoundingClientRect();
+    const scrollPane = el.parentElement?.nextElementSibling as HTMLElement | null;
+    const scrollRect = scrollPane?.getBoundingClientRect();
+    return {
+      bannerBottom: bannerRect.bottom,
+      scrollTop: scrollRect ? scrollRect.top : null,
+    };
+  });
+  expect(errorTop.scrollTop).not.toBeNull();
+  expect(errorTop.scrollTop!).toBeGreaterThanOrEqual(errorTop.bannerBottom - 1);
+
+  // 6. Narrow 720px viewport keeps collapsed dialog compact with Launch button visible and no horizontal overflow.
+  await advancedBtn.click();
+  await page.setViewportSize({ width: 720, height: 720 });
+  await expect(dialog.locator('[data-dialog-save]')).toBeInViewport();
+  await noHorizontalOverflow(page);
 });

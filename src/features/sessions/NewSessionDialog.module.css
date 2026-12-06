@@ -43,21 +43,34 @@
 
 /* ---------- Left / Core Launch Pane ---------- */
 
-.mainPane {
+.mainColumn {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
   min-width: 0;
   min-height: 0;
-  padding: var(--space-5) var(--space-6);
+  overflow: hidden;
+  background: var(--surface);
+}
+
+.mainErrorSlot {
+  flex: none;
+  padding: var(--space-4) var(--space-6) 0;
+  background: var(--surface);
+}
+
+.mainPane {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-3_5);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-4) var(--space-6);
   overflow-y: auto;
   background: var(--surface);
 }
 
 .errorBanner {
-  position: sticky;
-  top: var(--space-5);
-  z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -391,35 +404,13 @@
   font-weight: var(--fw-medium);
 }
 
-/* Modern Segmented Controls Strip */
-
-.controlStrip {
-  display: grid;
-  gap: var(--space-2);
-  padding: var(--space-3) var(--space-3_5);
-  border: 1px solid color-mix(in srgb, var(--line) 88%, transparent);
-  border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--surface-2) 56%, var(--surface));
-}
-
-.controlRow {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-2_5) var(--space-3_5);
-  align-items: flex-end;
-}
-
-.controlGroup {
-  display: grid;
-  gap: var(--space-1);
-  min-width: 0;
-}
+/* Segmented Controls (used in Advanced Launch & Prompt tabs) */
 
 .controlLabel {
-  font-size: var(--fs-micro);
+  font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
-  color: var(--text-3);
-  letter-spacing: 0.02em;
+  color: var(--text-2);
+  letter-spacing: 0.01em;
 }
 
 .segmentControl {
@@ -486,6 +477,7 @@
 }
 
 .controlHint {
+  margin: 0;
   font-size: var(--fs-micro);
   color: var(--text-3);
   line-height: 1.45;
@@ -500,32 +492,10 @@
   color: var(--info);
 }
 
-.baseSummary {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1_5);
-  padding-top: var(--space-1_5);
-  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
-  font-size: var(--fs-caption);
-}
+/* Blocking Launch Alerts */
 
-.baseSummaryLabel {
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-}
-
-.baseSummaryError {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  margin: 0;
-  color: var(--danger);
-  font-size: var(--fs-micro);
-}
-
-.acpAlert {
+.acpAlert,
+.worktreeAlert {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -537,55 +507,68 @@
   color: var(--warning);
 }
 
-.acpAlert > :global(svg) {
+.acpAlert > :global(svg),
+.worktreeAlert > :global(svg) {
   flex: none;
+  align-self: flex-start;
+  margin-top: var(--space-0_5);
 }
 
-.acpAlertCopy {
+.acpAlertCopy,
+.worktreeAlertCopy {
   display: grid;
   flex: 1 1 200px;
   gap: var(--space-0_5);
   min-width: 0;
 }
 
-.acpAlertCopy > strong {
+.acpAlertCopy > strong,
+.worktreeAlertCopy > strong {
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
 }
 
-.acpAlertCopy > small {
+.acpAlertCopy > small,
+.worktreeAlertCopy > small {
   color: var(--text-2);
   font-size: var(--fs-micro);
   line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
-/* Advanced Toggle Row & Summary Badges */
+.worktreeAlertActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  margin-left: auto;
+}
+
+/* Compact Single-Row Advanced Settings Trigger & Summary Pills */
 
 .advancedBar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-2);
   margin-top: auto;
-  padding-top: var(--space-1);
+  padding-top: var(--space-0_5);
 }
 
 .advancedToggle {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: var(--space-1_5);
-  max-width: 100%;
+  gap: var(--space-2);
+  width: 100%;
   min-width: 0;
-  height: 32px;
-  min-height: 32px;
-  padding: 0 var(--space-3);
+  min-height: 36px;
+  padding: var(--space-1_5) var(--space-3);
   border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--surface-2) 60%, var(--surface));
   color: var(--text-2);
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
-  box-shadow: var(--shadow-sm);
+  text-align: left;
+  box-shadow: var(--shadow-xs);
   cursor: pointer;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -621,6 +604,7 @@
 }
 
 .advancedSectionsHint {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--text-3);
@@ -636,6 +620,8 @@
 
 .advancedBadges {
   display: inline-flex;
+  flex: 1 1 auto;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-1);
   min-width: 0;
@@ -645,14 +631,25 @@
 .advancedSummaryPill {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 var(--space-1_5);
+  height: 20px;
+  padding: 0 var(--space-1_75);
   border-radius: var(--radius-pill);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10px;
-  font-weight: var(--fw-semibold);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
   white-space: nowrap;
+  flex: none;
+}
+
+.advancedSummaryPill[data-tone='neutral'] {
+  background: var(--surface-3);
+  color: var(--text-2);
+}
+
+.advancedSummaryPill[data-tone='warning'] {
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
 .advancedCountDot {
@@ -671,7 +668,8 @@
 }
 
 .advancedChevron {
-  margin-left: var(--space-0_5);
+  margin-left: auto;
+  flex: none;
   transition: transform var(--fast) var(--ease);
 }
 
@@ -679,34 +677,65 @@
   transform: rotate(180deg);
 }
 
-.acpChip {
-  display: inline-flex;
+/* Advanced Launch Tab Controls */
+
+.launchControlsStack {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.launchField {
+  display: grid;
+  gap: var(--space-1_5);
+  padding-top: var(--space-2_5);
+  border-top: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+}
+
+.launchField:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.launchFieldRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.launchStatusBox {
+  display: grid;
+  gap: var(--space-1_5);
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+
+.launchStatusBox[data-acp-state='unverified'] {
+  border-color: color-mix(in srgb, var(--warning-line) 75%, var(--line));
+}
+
+.launchStatusHead {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-1_5);
-  margin-left: auto;
-  min-width: 0;
-  max-width: 100%;
-  padding: var(--space-1) var(--space-2_5);
-  border-radius: var(--radius-pill);
-  background: var(--surface-2);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-caption);
+  color: var(--text);
 }
 
-.acpChip > :global(svg) {
-  flex: none;
+.launchStatusHead > :global(svg) {
   color: var(--accent);
-}
-
-.acpChipText {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.acpChipBadge {
   flex: none;
-  padding: 1px var(--space-1_5);
+}
+
+.launchStatusBadge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 var(--space-1_5);
   border-radius: var(--radius-pill);
   background: var(--surface-3);
   color: var(--text-2);
@@ -714,9 +743,43 @@
   font-weight: var(--fw-semibold);
 }
 
-.acpChipBadge[data-tone='warning'] {
+.launchStatusBadge[data-tone='warning'] {
   background: var(--warning-soft);
   color: var(--warning);
+}
+
+.launchStatusText {
+  margin: 0;
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.launchStatusNote {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1_5);
+  margin: 0;
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+  line-height: 1.45;
+}
+
+.launchStatusNote > :global(svg) {
+  flex: none;
+  margin-top: var(--space-0_5);
+  color: var(--text-3);
+}
+
+.launchStatusNote[data-tone='warning'],
+.launchStatusNote[data-tone='warning'] > :global(svg) {
+  color: var(--warning);
+}
+
+.presetDeleteConfirm {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
 }
 
 /* ---------- Right / Expandable Advanced Workbench ---------- */
@@ -2031,6 +2094,17 @@
     overflow-y: auto;
   }
 
+  .shell[data-expanded] .mainColumn {
+    overflow: visible;
+  }
+
+  .shell[data-expanded] .mainErrorSlot {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    padding-bottom: var(--space-2);
+  }
+
   .shell[data-expanded] .mainPane {
     overflow: visible;
   }
@@ -2055,6 +2129,10 @@
 }
 
 @media (max-width: 640px) {
+  .mainErrorSlot {
+    padding: var(--space-3) var(--space-4) 0;
+  }
+
   .mainPane {
     padding: var(--space-4);
   }

@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { native, nativeAvailable } from '../../lib/native';
 import { displayPath, shortPath } from '../../lib/paths';
 import { formatFailure } from '../../lib/feedback';
+import { navigateChoices } from '../../lib/choiceNavigation';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
@@ -12,7 +13,8 @@ import type {
   AcpProtocolPreference,
   AcpSystemPromptMode,
 } from '../../types/acp';
-import type { WorktreeBase, WorktreeBasePreview } from '../../types/launch';
+import type { LaunchMode, WorktreeBase, WorktreeBasePreview } from '../../types/launch';
+import type { AcpCapability } from '../../types/native';
 import type { PromptContext } from '../../types/prompts';
 import type { McpDefinition } from '../../types/resources';
 import type { BusinessWorkspace } from '../../types/workspaces';
@@ -41,7 +43,14 @@ export type QuickProjectDirectory = {
   group?: string;
 };
 
-export type AcpAdvancedTab = 'workspace' | 'prompt' | 'mcp' | 'protocol';
+export type AcpAdvancedTab = 'launch' | 'workspace' | 'prompt' | 'mcp' | 'protocol';
+
+export type AcpAdvancedLaunchAcp = {
+  capability: AcpCapability | null;
+  state: 'supported' | 'unverified' | 'unsupported';
+  usable: boolean;
+  reason: string;
+};
 
 export type AcpAdvancedConfigProps = {
   active?: boolean;
@@ -51,6 +60,20 @@ export type AcpAdvancedConfigProps = {
   resumeOption: boolean;
   endpointOption: boolean;
   defaultProtocol: AcpProtocolPreference;
+
+  // Launch tab state
+  toolLabel: string;
+  workspaceLabel: string;
+  accessOption: boolean;
+  dialogInteraction: 'terminal' | 'acp';
+  savedInteraction: 'terminal' | 'acp';
+  onSelectInteraction: (interaction: 'terminal' | 'acp') => void;
+  launchAcp: AcpAdvancedLaunchAcp;
+  dialogPlace: 'direct' | 'worktree';
+  onChoosePlace: (place: 'direct' | 'worktree') => void;
+  launchMode: LaunchMode;
+  onChooseMode: (mode: LaunchMode) => void;
+  dialogYolo: { available: boolean; reason: 'terminal' | 'acp' | null };
 
   // Worktree & resume state
   prepareDirectory: string | null;
@@ -115,12 +138,31 @@ export type AcpAdvancedConfigProps = {
   presetStore?: AcpPresetStore;
   loadMcpDefinitions?: () => Promise<McpDefinition[]>;
   initialTab?: AcpAdvancedTab;
+  requestedTab?: { tab: AcpAdvancedTab; seq: number } | null;
 };
 
 function folderBasename(path: string): string {
   const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '');
   const idx = normalized.lastIndexOf('/');
   return idx >= 0 ? normalized.slice(idx + 1) || normalized : normalized;
+}
+
+/** WAI-ARIA radiogroup keyboard navigation supporting arrow keys, Home, and End. */
+export function navigateRadioGroup(event: KeyboardEvent<HTMLElement>) {
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+  if (event.altKey || event.ctrlKey || event.metaKey) return;
+  const choices = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button[role="radio"]:not(:disabled)')];
+  const current = choices.indexOf(event.target as HTMLButtonElement);
+  if (current < 0 || !choices.length) return;
+  event.preventDefault();
+  const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
+  const next = event.key === 'Home'
+    ? 0
+    : event.key === 'End'
+      ? choices.length - 1
+      : (current + (forward ? 1 : -1) + choices.length) % choices.length;
+  choices[next].focus();
+  choices[next].click();
 }
 
 const TRANSPORTS: readonly AcpMcpTransport[] = ['stdio', 'http', 'sse'];
@@ -134,6 +176,18 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
     resumeOption,
     endpointOption,
     defaultProtocol,
+    toolLabel,
+    workspaceLabel,
+    accessOption,
+    dialogInteraction,
+    savedInteraction,
+    onSelectInteraction,
+    launchAcp,
+    dialogPlace,
+    onChoosePlace,
+    launchMode,
+    onChooseMode,
+    dialogYolo,
     prepareDirectory,
     dialogTaskLine,
     basePreview,
@@ -192,6 +246,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
     presetStore = localStorageAcpPresetStore,
     loadMcpDefinitions,
     initialTab,
+    requestedTab,
   } = props;
 
   const { t } = useTranslation();
@@ -199,15 +254,16 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
   // Compute visible tabs intelligently based on active launch capabilities.
   const availableTabs = useMemo<AcpAdvancedTab[]>(() => {
     const tabs: AcpAdvancedTab[] = [];
-    if (acpOptions || worktreeOptions || resumeOption) tabs.push('workspace');
+    if (!endpointId) tabs.push('launch');
+    if (acpOptions) tabs.push('workspace');
     if (acpOptions) tabs.push('prompt');
     if (acpOptions) tabs.push('mcp');
     if (acpOptions || endpointOption) tabs.push('protocol');
     return tabs;
-  }, [acpOptions, worktreeOptions, resumeOption, endpointOption]);
+  }, [endpointId, acpOptions, endpointOption]);
 
   const [tab, setTab] = useState<AcpAdvancedTab>(() =>
-    initialTab && availableTabs.includes(initialTab) ? initialTab : (availableTabs[0] ?? 'workspace'),
+    initialTab && availableTabs.includes(initialTab) ? initialTab : (availableTabs[0] ?? 'launch'),
   );
 
   useEffect(() => {
@@ -215,6 +271,12 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
       setTab(availableTabs[0]);
     }
   }, [availableTabs, tab]);
+
+  useEffect(() => {
+    if (requestedTab && availableTabs.includes(requestedTab.tab)) {
+      setTab(requestedTab.tab);
+    }
+  }, [requestedTab, availableTabs]);
 
   // Preset bar state
   const showPresetBar = acpOptions || endpointOption;
@@ -227,6 +289,20 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [presetFeedback, setPresetFeedback] = useState<{ tone: 'info' | 'error'; text: string } | null>(null);
   const presetNameInputRef = useRef<HTMLInputElement>(null);
+  const presetDeleteTriggerRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!confirmDeleteId) return;
+    const onEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setConfirmDeleteId(null);
+      requestAnimationFrame(() => presetDeleteTriggerRef.current?.focus());
+    };
+    document.addEventListener('keydown', onEscape, true);
+    return () => document.removeEventListener('keydown', onEscape, true);
+  }, [confirmDeleteId]);
 
   useEffect(() => {
     if (!showPresetBar) return;
@@ -513,20 +589,26 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
   }
 
   const activeEndpoint = endpointId ? endpointRows.find((item) => item.id === endpointId) ?? null : null;
+  const conversation = !endpointId && dialogInteraction === 'acp';
 
   // Tab badge counts
-  const workspaceTabCount = (acpOptions ? acpDirectories.length : 0) + (worktreeOptions && (branchDraft.trim() || baseChoice || prepareCommand.trim()) ? 1 : 0);
+  const launchTabActive = !endpointId && (
+    launchMode === 'yolo'
+    || (!isRemote && !resumeLatest && dialogPlace === 'worktree')
+    || (resumeOption && resumeLatest)
+    || (accessOption && dialogInteraction !== savedInteraction)
+  );
+  const workspaceTabCount = acpOptions ? acpDirectories.length : 0;
   const promptTabActive = acpOptions && !!acpPrompt.trim();
   const mcpTabCount = acpOptions ? acpServers.filter((item) => item.name.trim()).length : 0;
   const protocolTabActive = !!endpointId || (acpOptions && acpProtocol !== defaultProtocol);
 
   function tabLabel(kind: AcpAdvancedTab): string {
     switch (kind) {
+      case 'launch':
+        return t('sessions.acpTabLaunch', '启动');
       case 'workspace':
-        if (acpOptions && worktreeOptions) return t('sessions.acpTabWorkspaceWorktree', '目录与工作树');
-        if (worktreeOptions) return t('sessions.advancedSectionWorktree');
-        if (acpOptions) return t('sessions.acpTabDirectories', '附加目录');
-        return t('sessions.advancedSectionResume');
+        return t('sessions.acpTabDirectories', '附加目录');
       case 'prompt':
         return t('sessions.acpTabSystemPrompt', '系统提示');
       case 'mcp':
@@ -540,8 +622,10 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
 
   function tabIcon(kind: AcpAdvancedTab) {
     switch (kind) {
+      case 'launch':
+        return 'sliders';
       case 'workspace':
-        return worktreeOptions && !acpOptions ? 'gitWorktree' : 'folder';
+        return 'folder';
       case 'prompt':
         return 'quote';
       case 'mcp':
@@ -615,16 +699,31 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
               </Button>
               {selectedPreset && (
                 confirmDeleteId === selectedPreset.id ? (
-                  <Button
-                    size="sm"
-                    variant="danger"
-                    disabled={presetBusy}
-                    onClick={() => void handleDeletePreset(selectedPreset)}
-                  >
-                    {t('sessions.acpPresetConfirmDelete', '确认删除')}
-                  </Button>
+                  <span className={styles.presetDeleteConfirm} data-preset-delete-confirm="">
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      autoFocus
+                      disabled={presetBusy}
+                      onClick={() => void handleDeletePreset(selectedPreset)}
+                    >
+                      {t('sessions.acpPresetConfirmDelete', '确认删除')}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={presetBusy}
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        requestAnimationFrame(() => presetDeleteTriggerRef.current?.focus());
+                      }}
+                    >
+                      {t('common.dialog.cancel')}
+                    </Button>
+                  </span>
                 ) : (
                   <IconButton
+                    ref={presetDeleteTriggerRef}
                     size="sm"
                     disabled={presetBusy}
                     icon={<Icon name="trash" size={13} />}
@@ -698,11 +797,18 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
 
       {/* Workbench Tab Strip */}
       {availableTabs.length > 1 && (
-        <div className={styles.advTabs} role="tablist" aria-label={t('sessions.newSessionAdvanced')}>
+        <div
+          className={styles.advTabs}
+          role="tablist"
+          aria-label={t('sessions.newSessionAdvanced')}
+          onKeyDown={navigateChoices}
+        >
           {availableTabs.map((kind) => {
             const selected = tab === kind;
             const count = kind === 'workspace' ? workspaceTabCount : kind === 'mcp' ? mcpTabCount : 0;
-            const hasDot = (kind === 'prompt' && promptTabActive) || (kind === 'protocol' && protocolTabActive);
+            const hasDot = (kind === 'launch' && launchTabActive)
+              || (kind === 'prompt' && promptTabActive)
+              || (kind === 'protocol' && protocolTabActive);
             return (
               <button
                 key={kind}
@@ -711,6 +817,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                 id={`adv-tab-${kind}`}
                 aria-selected={selected}
                 aria-controls={`adv-panel-${kind}`}
+                tabIndex={selected ? 0 : -1}
                 data-adv-tab={kind}
                 className={styles.advTab}
                 onClick={() => setTab(kind)}
@@ -727,122 +834,229 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
 
       {/* Scrollable Tab Body */}
       <div className={styles.advBody}>
-        {/* TAB 1: Directories & Worktree (+ Resume Latest) */}
-        {tab === 'workspace' && (
+        {/* TAB 0: Launch (Access / Permission Mode / Place & Worktree / Resume Latest) */}
+        {tab === 'launch' && !endpointId && (
           <div
-            id="adv-panel-workspace"
+            id="adv-panel-launch"
             role="tabpanel"
-            aria-labelledby={availableTabs.length > 1 ? 'adv-tab-workspace' : undefined}
+            aria-labelledby={availableTabs.length > 1 ? 'adv-tab-launch' : undefined}
             className={styles.advPane}
           >
-            {acpOptions && (
-              <section className={styles.advCard} aria-label={t('sessions.acpAdditionalDirs')}>
-                <header className={styles.advCardHead}>
-                  <div className={styles.advCardTitleGroup}>
-                    <h3 className={styles.advCardTitle}>{t('sessions.acpAdditionalDirs')}</h3>
-                    <p className={styles.advCardDesc}>
-                      {t('sessions.acpAdditionalDirsDesc', '授权本次对话额外读写其他目录，例如共享文档库或关联仓库。')}
-                    </p>
-                  </div>
-                  {acpDirectories.length > 0 && (
-                    <span className={styles.advCountPill}>{acpDirectories.length}</span>
-                  )}
-                </header>
-
-                <div className={styles.dirInputRow}>
-                  <input
-                    id="acp-additional-directory"
-                    className={styles.textInput}
-                    value={acpDirectoryDraft}
-                    placeholder={t('sessions.acpAdditionalDirPlaceholder')}
-                    aria-label={t('sessions.acpAdditionalDirs')}
-                    spellCheck={false}
-                    autoComplete="off"
-                    onChange={(event) => onChangeAcpDirectoryDraft(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
-                      event.preventDefault();
-                      onAddAcpDirectory(acpDirectoryDraft);
-                    }}
-                  />
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={!acpDirectoryDraft.trim()}
-                    onClick={() => onAddAcpDirectory(acpDirectoryDraft)}
-                  >
-                    {t('sessions.acpAdditionalDirAdd')}
-                  </Button>
+            <section className={styles.advCard} aria-label={t('sessions.acpTabLaunch', '启动')}>
+              <header className={styles.advCardHead}>
+                <div className={styles.advCardTitleGroup}>
+                  <h3 className={styles.advCardTitle}>{t('sessions.acpTabLaunch', '启动')}</h3>
+                  <p className={styles.advCardDesc}>{t('sessions.launchSettingsCardDesc')}</p>
                 </div>
+              </header>
 
-                {(!isRemote && (onPickFolder || quickProjectOptions.length > 0)) && (
-                  <div className={styles.dirQuickActions}>
-                    {onPickFolder && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        disabled={pickingFolder}
-                        icon={<Icon name="folder" size={13} />}
-                        onClick={() => void handleBrowseFolder()}
+              <div className={styles.launchControlsStack}>
+                {accessOption && (() => {
+                  const acpDisabled = !launchAcp.usable;
+                  const terminalTabIndex = dialogInteraction === 'terminal' || acpDisabled ? 0 : -1;
+                  const acpTabIndex = dialogInteraction === 'acp' && !acpDisabled ? 0 : -1;
+                  return (
+                    <div className={styles.launchField} data-launch-access="">
+                      <div className={styles.launchFieldRow}>
+                        <span className={styles.controlLabel} aria-hidden="true">{t('sessions.launchAccessLabel')}</span>
+                        <div
+                          className={styles.segmentControl}
+                          role="radiogroup"
+                          aria-label={t('sessions.launchAccessLabel')}
+                          onKeyDown={navigateRadioGroup}
+                        >
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={dialogInteraction === 'terminal'}
+                            tabIndex={terminalTabIndex}
+                            data-launch-access-option="terminal"
+                            className={styles.segmentOption}
+                            title={t('sessions.launchAccessTerminalHint', { tool: toolLabel })}
+                            onClick={() => onSelectInteraction('terminal')}
+                          >
+                            <Icon name="terminal" size={13} />
+                            <span>{t('sessions.launchAccessTerminal')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={dialogInteraction === 'acp'}
+                            tabIndex={acpTabIndex}
+                            data-launch-access-option="acp"
+                            className={styles.segmentOption}
+                            disabled={acpDisabled}
+                            title={launchAcp.usable ? t('sessions.launchAccessAcpHint', { tool: toolLabel }) : launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: toolLabel })}
+                            onClick={() => onSelectInteraction('acp')}
+                          >
+                            <Icon name="chat" size={13} />
+                            <span>{t('sessions.launchAccessAcp')}</span>
+                          </button>
+                        </div>
+                      </div>
+                      <p className={styles.controlHint} data-launch-access-hint="">
+                        {t(dialogInteraction === 'acp' ? 'sessions.launchAccessAcpHint' : 'sessions.launchAccessTerminalHint', { tool: toolLabel })}
+                        {' '}
+                        {dialogInteraction === savedInteraction ? t('sessions.launchAccessDefault') : t('sessions.launchAccessOnce')}
+                      </p>
+
+                      {conversation && launchAcp.usable && (
+                        <div
+                          className={styles.launchStatusBox}
+                          role="status"
+                          data-acp-launch=""
+                          data-acp-state={launchAcp.state}
+                        >
+                          <div className={styles.launchStatusHead}>
+                            <Icon name="command" size={13} />
+                            <strong>{t('sessions.launchInteractionAcp', { tool: toolLabel })}</strong>
+                            {launchAcp.state === 'unverified' && (
+                              <span className={styles.launchStatusBadge} data-tone="warning">
+                                {t('sessions.acpUnverifiedBadge')}
+                              </span>
+                            )}
+                          </div>
+                          <p className={styles.launchStatusText} data-acp-reason="">
+                            {t('sessions.launchInteractionAcpPlace', { place: workspaceLabel })}
+                          </p>
+                          {launchAcp.state === 'unverified' && (
+                            <p className={styles.launchStatusNote} data-acp-unverified="">
+                              <Icon name="info" size={12} />
+                              <span>{t('sessions.launchInteractionAcpUnverified')}</span>
+                            </p>
+                          )}
+                          {launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer && (
+                            <p className={styles.launchStatusNote} data-tone="warning" data-acp-dependency="">
+                              <Icon name="alert" size={12} />
+                              <span>
+                                {t('sessions.launchInteractionAcpDependency', {
+                                  name: launchAcp.capability.entry.dependency.name,
+                                  hint: launchAcp.capability.entry.dependency.installHint,
+                                })}
+                              </span>
+                            </p>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {(() => {
+                  const unavailable = dialogYolo.reason === 'acp' ? t('sessions.yoloUnsupportedAcp') : t('sessions.yoloUnsupported');
+                  const yoloDescription = !dialogYolo.available ? unavailable : conversation ? t('sessions.modeYoloAcpDesc') : t('sessions.modeYoloDesc');
+                  const activeModeHint = !dialogYolo.available
+                    ? unavailable
+                    : launchMode === 'yolo'
+                      ? yoloDescription
+                      : t('sessions.modeNormalDesc');
+                  const normalTabIndex = launchMode === 'normal' || !dialogYolo.available ? 0 : -1;
+                  const yoloTabIndex = launchMode === 'yolo' && dialogYolo.available ? 0 : -1;
+                  return (
+                    <div className={styles.launchField}>
+                      <div className={styles.launchFieldRow}>
+                        <span className={styles.controlLabel} aria-hidden="true">{t('sessions.launchModeLabel')}</span>
+                        <div
+                          className={styles.segmentControl}
+                          role="radiogroup"
+                          aria-label={t('sessions.launchModeLabel')}
+                          onKeyDown={navigateRadioGroup}
+                        >
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={launchMode === 'normal'}
+                            tabIndex={normalTabIndex}
+                            data-mode="normal"
+                            className={styles.segmentOption}
+                            title={t('sessions.modeNormalDesc')}
+                            onClick={() => onChooseMode('normal')}
+                          >
+                            <Icon name="shield" size={13} />
+                            <span>{t('sessions.modeNormal')}</span>
+                            <span className="sr-only">{t('sessions.modeNormalDesc')}</span>
+                          </button>
+                          <button
+                            type="button"
+                            role="radio"
+                            aria-checked={launchMode === 'yolo'}
+                            tabIndex={yoloTabIndex}
+                            disabled={!dialogYolo.available}
+                            title={yoloDescription}
+                            data-mode="yolo"
+                            data-yolo-route={conversation ? 'acp' : 'terminal'}
+                            className={styles.segmentOption}
+                            onClick={() => onChooseMode('yolo')}
+                          >
+                            <Icon name="sparkle" size={13} />
+                            <span>{t('sessions.modeYolo')}</span>
+                            <span className="sr-only">{yoloDescription}</span>
+                          </button>
+                        </div>
+                      </div>
+                      <p className={styles.controlHint}>{activeModeHint}</p>
+                    </div>
+                  );
+                })()}
+
+                {!isRemote && (
+                  <div className={styles.launchField} data-place-field="">
+                    <div className={styles.launchFieldRow}>
+                      <span className={styles.controlLabel} aria-hidden="true">{t('sessions.worktreePlace')}</span>
+                      <div
+                        className={styles.segmentControl}
+                        role="radiogroup"
+                        aria-label={t('sessions.worktreePlace')}
+                        onKeyDown={navigateRadioGroup}
                       >
-                        {t('sessions.acpBrowseFolder', '浏览本地文件夹')}
-                      </Button>
-                    )}
-                    {quickProjectOptions.length > 0 && (
-                      <FilterSelect
-                        className={styles.dirProjectSelect}
-                        label={t('sessions.acpQuickPickProject', '从已有项目快选')}
-                        placeholder={t('sessions.acpQuickPickProject', '从已有项目快选…')}
-                        value=""
-                        options={quickProjectOptions}
-                        searchable
-                        triggerDetail={false}
-                        onChange={(picked) => {
-                          if (picked) onAddAcpDirectory(picked);
-                        }}
-                      />
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={dialogPlace === 'direct'}
+                          tabIndex={dialogPlace === 'direct' ? 0 : -1}
+                          disabled={resumeLatest}
+                          className={styles.segmentOption}
+                          title={t('sessions.worktreePlaceDirectDesc')}
+                          onClick={() => onChoosePlace('direct')}
+                        >
+                          <Icon name="folder" size={13} />
+                          <span>{t('sessions.worktreePlaceDirect')}</span>
+                          <span className="sr-only">{t('sessions.worktreePlaceDirectDesc')}</span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={dialogPlace === 'worktree'}
+                          tabIndex={dialogPlace === 'worktree' ? 0 : -1}
+                          disabled={resumeLatest}
+                          className={styles.segmentOption}
+                          title={t('sessions.worktreePlaceNewDesc')}
+                          onClick={() => onChoosePlace('worktree')}
+                        >
+                          <Icon name="gitWorktree" size={13} />
+                          <span>{t('sessions.worktreePlaceNew')}</span>
+                          <span className="sr-only">{t('sessions.worktreePlaceNewDesc')}</span>
+                        </button>
+                      </div>
+                    </div>
+                    {resumeLatest ? (
+                      <p className={styles.controlHint} data-place-disabled-reason="">
+                        {t('sessions.worktreeDisabledByResume')}
+                      </p>
+                    ) : dialogPlace === 'worktree' && !prepareDirectory ? (
+                      <p className={styles.infoNote} role="status">
+                        <Icon name="info" size={14} />
+                        <span>{t('sessions.worktreeNeedsFolder')}</span>
+                      </p>
+                    ) : (
+                      <p className={styles.controlHint}>
+                        {dialogPlace === 'worktree' ? t('sessions.worktreePlaceNewDesc') : t('sessions.worktreePlaceDirectDesc')}
+                      </p>
                     )}
                   </div>
                 )}
-
-                {folderPickError && (
-                  <p className={styles.inlineAlert} role="alert">
-                    <Icon name="alert" size={13} />
-                    <span>{folderPickError}</span>
-                  </p>
-                )}
-
-                {acpDirectories.length > 0 ? (
-                  <ul className={styles.dirList} aria-label={t('sessions.acpAdditionalDirs')}>
-                    {acpDirectories.map((directory) => {
-                      const shown = displayPath(directory);
-                      return (
-                        <li key={directory} className={styles.dirItem}>
-                          <span className={styles.dirGlyph} aria-hidden="true">
-                            <Icon name="folder" size={14} />
-                          </span>
-                          <span className={styles.dirCopy}>
-                            <strong>{folderBasename(shown)}</strong>
-                            <small title={shown}>{shortPath(shown)}</small>
-                          </span>
-                          <IconButton
-                            size="sm"
-                            icon={<Icon name="close" size={12} />}
-                            aria-label={t('sessions.acpRemoveEntry', { name: directory })}
-                            title={t('sessions.acpRemoveEntry', { name: directory })}
-                            onClick={() => onRemoveAcpDirectory(directory)}
-                          />
-                        </li>
-                      );
-                    })}
-                  </ul>
-                ) : (
-                  <p className={styles.emptyNote}>
-                    {t('sessions.acpAdditionalDirsEmpty', '尚未添加附加目录，默认仅访问主工作区。')}
-                  </p>
-                )}
-              </section>
-            )}
+              </div>
+            </section>
 
             {worktreeOptions && prepareDirectory && (() => {
               const baseLoading = baseBusy && !basePreview;
@@ -918,6 +1132,12 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                       )}
                     </div>
 
+                    {basePreview && !basePreview.available && (
+                      <p className={styles.inlineAlert} role="alert">
+                        <Icon name="alert" size={13} />
+                        <span>{basePreview.reason || t('sessions.worktreeBaseUnavailable')}</span>
+                      </p>
+                    )}
                     {basePreview?.degraded && <p className={styles.fieldHint}>{basePreview.degraded}</p>}
                     {!baseChoice && basePreview?.available && basePreview.kind === 'default' && basePreview.configuredDefault && (
                       <p className={styles.fieldHint}>{t('sessions.worktreeBaseConfigured')}</p>
@@ -1058,6 +1278,123 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
           </div>
         )}
 
+        {/* TAB 1: Additional Directories */}
+        {tab === 'workspace' && acpOptions && (
+          <div
+            id="adv-panel-workspace"
+            role="tabpanel"
+            aria-labelledby={availableTabs.length > 1 ? 'adv-tab-workspace' : undefined}
+            className={styles.advPane}
+          >
+            <section className={styles.advCard} aria-label={t('sessions.acpAdditionalDirs')}>
+                <header className={styles.advCardHead}>
+                  <div className={styles.advCardTitleGroup}>
+                    <h3 className={styles.advCardTitle}>{t('sessions.acpAdditionalDirs')}</h3>
+                    <p className={styles.advCardDesc}>
+                      {t('sessions.acpAdditionalDirsDesc', '授权本次对话额外读写其他目录，例如共享文档库或关联仓库。')}
+                    </p>
+                  </div>
+                  {acpDirectories.length > 0 && (
+                    <span className={styles.advCountPill}>{acpDirectories.length}</span>
+                  )}
+                </header>
+
+                <div className={styles.dirInputRow}>
+                  <input
+                    id="acp-additional-directory"
+                    className={styles.textInput}
+                    value={acpDirectoryDraft}
+                    placeholder={t('sessions.acpAdditionalDirPlaceholder')}
+                    aria-label={t('sessions.acpAdditionalDirs')}
+                    spellCheck={false}
+                    autoComplete="off"
+                    onChange={(event) => onChangeAcpDirectoryDraft(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
+                      event.preventDefault();
+                      onAddAcpDirectory(acpDirectoryDraft);
+                    }}
+                  />
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={!acpDirectoryDraft.trim()}
+                    onClick={() => onAddAcpDirectory(acpDirectoryDraft)}
+                  >
+                    {t('sessions.acpAdditionalDirAdd')}
+                  </Button>
+                </div>
+
+                {(!isRemote && (onPickFolder || quickProjectOptions.length > 0)) && (
+                  <div className={styles.dirQuickActions}>
+                    {onPickFolder && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        disabled={pickingFolder}
+                        icon={<Icon name="folder" size={13} />}
+                        onClick={() => void handleBrowseFolder()}
+                      >
+                        {t('sessions.acpBrowseFolder', '浏览本地文件夹')}
+                      </Button>
+                    )}
+                    {quickProjectOptions.length > 0 && (
+                      <FilterSelect
+                        className={styles.dirProjectSelect}
+                        label={t('sessions.acpQuickPickProject', '从已有项目快选')}
+                        placeholder={t('sessions.acpQuickPickProject', '从已有项目快选…')}
+                        value=""
+                        options={quickProjectOptions}
+                        searchable
+                        triggerDetail={false}
+                        onChange={(picked) => {
+                          if (picked) onAddAcpDirectory(picked);
+                        }}
+                      />
+                    )}
+                  </div>
+                )}
+
+                {folderPickError && (
+                  <p className={styles.inlineAlert} role="alert">
+                    <Icon name="alert" size={13} />
+                    <span>{folderPickError}</span>
+                  </p>
+                )}
+
+                {acpDirectories.length > 0 ? (
+                  <ul className={styles.dirList} aria-label={t('sessions.acpAdditionalDirs')}>
+                    {acpDirectories.map((directory) => {
+                      const shown = displayPath(directory);
+                      return (
+                        <li key={directory} className={styles.dirItem}>
+                          <span className={styles.dirGlyph} aria-hidden="true">
+                            <Icon name="folder" size={14} />
+                          </span>
+                          <span className={styles.dirCopy}>
+                            <strong>{folderBasename(shown)}</strong>
+                            <small title={shown}>{shortPath(shown)}</small>
+                          </span>
+                          <IconButton
+                            size="sm"
+                            icon={<Icon name="close" size={12} />}
+                            aria-label={t('sessions.acpRemoveEntry', { name: directory })}
+                            title={t('sessions.acpRemoveEntry', { name: directory })}
+                            onClick={() => onRemoveAcpDirectory(directory)}
+                          />
+                        </li>
+                      );
+                    })}
+                  </ul>
+                ) : (
+                  <p className={styles.emptyNote}>
+                    {t('sessions.acpAdditionalDirsEmpty', '尚未添加附加目录，默认仅访问主工作区。')}
+                  </p>
+                )}
+              </section>
+          </div>
+        )}
+
         {/* TAB 2: System Prompt */}
         {tab === 'prompt' && acpOptions && (
           <div
@@ -1082,11 +1419,13 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                   role="radiogroup"
                   aria-label={t('sessions.acpSystemPromptMode')}
                   data-acp-prompt-mode={acpPromptMode}
+                  onKeyDown={navigateRadioGroup}
                 >
                   <button
                     type="button"
                     role="radio"
                     aria-checked={acpPromptMode === 'append'}
+                    tabIndex={acpPromptMode === 'append' ? 0 : -1}
                     data-acp-prompt-mode-option="append"
                     className={styles.segmentOption}
                     onClick={() => onChangeAcpPromptMode('append')}
@@ -1097,6 +1436,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                     type="button"
                     role="radio"
                     aria-checked={acpPromptMode === 'override'}
+                    tabIndex={acpPromptMode === 'override' ? 0 : -1}
                     data-acp-prompt-mode-option="override"
                     className={styles.segmentOption}
                     onClick={() => onChangeAcpPromptMode('override')}
@@ -1123,7 +1463,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                       workspaces={businessWorkspaces}
                       triggerClassName={styles.promptPickerBtn}
                       triggerLabel={t('sessions.acpInsertPromptTemplate', '插入提示词模板')}
-                      triggerTitle={t('sessions.acpInsertPromptTemplateHint', '从 Cliora 资料库选择并插入到系统提示')}
+                      triggerTitle={t('sessions.acpInsertPromptTemplateHint', '从栖点资料库选择并插入到系统提示')}
                       onPick={(doc) => onChangeAcpPrompt(acpPrompt ? `${acpPrompt}\n\n${doc.body}` : doc.body)}
                     />
                     {acpPrompt && (
@@ -1310,6 +1650,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                             className={styles.mcpTransportSwitch}
                             role="radiogroup"
                             aria-label={t('sessions.acpMcpTransport')}
+                            onKeyDown={navigateRadioGroup}
                           >
                             {TRANSPORTS.map((transport) => (
                               <button
@@ -1317,6 +1658,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                                 type="button"
                                 role="radio"
                                 aria-checked={server.transport === transport}
+                                tabIndex={server.transport === transport ? 0 : -1}
                                 className={styles.mcpTransportOption}
                                 onClick={() => onUpdateAcpServer(index, { transport })}
                               >
@@ -1434,11 +1776,13 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                   className={styles.choiceCardGrid}
                   role="radiogroup"
                   aria-label={t('sessions.acpProtocolLabel')}
+                  onKeyDown={navigateRadioGroup}
                 >
                   <button
                     type="button"
                     role="radio"
                     aria-checked={acpProtocol === 'v1'}
+                    tabIndex={acpProtocol === 'v1' ? 0 : -1}
                     data-acp-protocol="v1"
                     className={styles.choiceCard}
                     onClick={() => onChangeAcpProtocol('v1')}
@@ -1454,6 +1798,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                     type="button"
                     role="radio"
                     aria-checked={acpProtocol === 'auto'}
+                    tabIndex={acpProtocol === 'auto' ? 0 : -1}
                     data-acp-protocol="auto"
                     className={styles.choiceCard}
                     onClick={() => onChangeAcpProtocol('auto')}
@@ -1485,11 +1830,13 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                   className={styles.endpointCardList}
                   role="radiogroup"
                   aria-label={t('sessions.acpSourceLabel')}
+                  onKeyDown={navigateRadioGroup}
                 >
                   <button
                     type="button"
                     role="radio"
                     aria-checked={!endpointId}
+                    tabIndex={!endpointId || !activeEndpoint ? 0 : -1}
                     data-endpoint-option="local"
                     className={styles.endpointCard}
                     onClick={() => onChangeEndpointId('')}
@@ -1514,6 +1861,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                         type="button"
                         role="radio"
                         aria-checked={selected}
+                        tabIndex={selected ? 0 : -1}
                         data-endpoint-option={endpoint.id}
                         className={styles.endpointCard}
                         onClick={() => onChangeEndpointId(endpoint.id)}

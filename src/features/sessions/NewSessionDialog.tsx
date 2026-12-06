@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
@@ -22,15 +22,16 @@ import type { BusinessWorkspace } from '../../types/workspaces';
 import { PromptPicker } from './PromptPicker';
 import {
   AcpAdvancedConfig,
+  navigateRadioGroup,
   type AcpAdvancedTab,
   type QuickProjectDirectory,
 } from './AcpAdvancedConfig';
 import {
-  summarizeAdvancedConfig,
+  summarizeLaunchOverview,
   type AcpAdvancedState,
   type AcpPresetStore,
   type AcpServerDraft,
-  type AdvancedSummaryBadge,
+  type LaunchSummaryBadge,
 } from './acpPresetModel';
 import styles from './NewSessionDialog.module.css';
 
@@ -258,6 +259,12 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
   } = props;
 
   const { t } = useTranslation();
+  const [requestedTab, setRequestedTab] = useState<{ tab: AcpAdvancedTab; seq: number } | null>(null);
+
+  const openAdvancedLaunchTab = useCallback(() => {
+    setRequestedTab((prev) => ({ tab: 'launch', seq: (prev?.seq ?? 0) + 1 }));
+    if (!advancedOpen) onToggleAdvanced();
+  }, [advancedOpen, onToggleAdvanced]);
 
   // Default Tauri folder picker for ACP additional directories on local host.
   const defaultPickAdditionalFolder = useCallback(async (): Promise<string | null> => {
@@ -295,44 +302,66 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
 
   const advancedSections = useMemo(
     () => [
+      !endpointId ? t('sessions.advancedSectionLaunch') : null,
       acpOptions ? t('sessions.advancedSectionAcp') : null,
       worktreeOptions ? t('sessions.advancedSectionWorktree') : null,
       resumeOption ? t('sessions.advancedSectionResume') : null,
       endpointOption ? t('sessions.advancedSectionEndpoint') : null,
     ].filter((item): item is string => !!item),
-    [acpOptions, worktreeOptions, resumeOption, endpointOption, t],
+    [endpointId, acpOptions, worktreeOptions, resumeOption, endpointOption, t],
   );
 
   const showAdvancedPane = advancedOpen && advancedSections.length > 0;
+  const acpManualDependency = launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer
+    ? launchAcp.capability.entry.dependency.name
+    : null;
 
-  const advancedSummary = useMemo(
-    () => summarizeAdvancedConfig({
+  const launchSummary = useMemo(
+    () => summarizeLaunchOverview({
+      endpointId,
+      endpointName: activeEndpoint?.name,
+      interaction: dialogInteraction,
+      savedInteraction,
+      acpUsable: launchAcp.usable,
+      acpState: launchAcp.state,
+      acpManualDependency,
+      launchMode,
+      isRemote: !!activeRemoteTarget,
+      place: dialogPlace,
+      resumeOption,
+      resumeLatest,
       acpOptions,
       defaultProtocol: toolDefaultProtocol,
       protocol: acpProtocol,
       additionalDirectories: acpDirectories,
       systemPromptText: acpPrompt,
       mcpServers: acpServers,
-      endpointId,
       worktreeOptions,
       hasCustomWorktree: !!(branchDraft.trim() || baseChoice || prepareCommand.trim()),
-      resumeOption,
-      resumeLatest,
     }),
     [
+      endpointId,
+      activeEndpoint?.name,
+      dialogInteraction,
+      savedInteraction,
+      launchAcp.usable,
+      launchAcp.state,
+      acpManualDependency,
+      launchMode,
+      activeRemoteTarget,
+      dialogPlace,
+      resumeOption,
+      resumeLatest,
       acpOptions,
       toolDefaultProtocol,
       acpProtocol,
       acpDirectories,
       acpPrompt,
       acpServers,
-      endpointId,
       worktreeOptions,
       branchDraft,
       baseChoice,
       prepareCommand,
-      resumeOption,
-      resumeLatest,
     ],
   );
 
@@ -351,8 +380,24 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
     return workspaceSelectOptions;
   }, [workspaceUnavailable, workspaceSelectOptions, workspaceValue, workspaceValueLabel, t]);
 
-  function summaryBadgeText(badge: AdvancedSummaryBadge): string {
+  function summaryBadgeText(badge: LaunchSummaryBadge): string {
     switch (badge.kind) {
+      case 'endpoint':
+        return badge.label || activeEndpoint?.name || t('sessions.advancedSectionEndpoint');
+      case 'access_acp':
+        return t('sessions.launchAccessAcp');
+      case 'access_terminal':
+        return t('sessions.launchAccessTerminal');
+      case 'acp_unverified':
+        return t('sessions.acpUnverifiedBadge');
+      case 'acp_dependency':
+        return badge.label ?? '';
+      case 'mode_yolo':
+        return t('sessions.modeYolo');
+      case 'place_worktree':
+        return t('sessions.advancedSectionWorktree');
+      case 'resume':
+        return t('sessions.advancedSectionResume');
       case 'protocol':
         return acpProtocol === 'auto'
           ? t('sessions.acpBadgeProtocolAuto', 'Auto v2')
@@ -363,14 +408,12 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
         return t('sessions.acpBadgePrompt', '系统提示');
       case 'mcp':
         return t('sessions.acpBadgeMcp', { count: badge.count ?? 0, defaultValue: `${badge.count ?? 0} MCP` });
-      case 'endpoint':
-        return activeEndpoint?.name || t('sessions.advancedSectionEndpoint');
-      case 'worktree':
-        return t('sessions.advancedSectionWorktree');
-      case 'resume':
-        return t('sessions.advancedSectionResume');
     }
   }
+
+  const worktreeMissingFolder = !endpointId && showPlace && dialogPlace === 'worktree' && !prepareDirectory;
+  const worktreeBaseBlocked = worktreeOptions && ((!!basePreview && !basePreview.available) || !!baseError);
+  const quickToolsHasSelected = quickTools.some((item) => item.id === selectedToolId);
 
   const canSubmit = !launching && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
 
@@ -396,28 +439,31 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
       >
         <div className={styles.columns}>
           {/* Left / Main Core Launch Column */}
-          <div className={styles.mainPane}>
+          <div className={styles.mainColumn}>
             {dialogError && (
-              <div className={styles.errorBanner} role="alert">
-                <Icon name="alert" size={15} />
-                <div className={styles.errorBannerCopy}>
-                  <p>{dialogError}</p>
+              <div className={styles.mainErrorSlot}>
+                <div className={styles.errorBanner} role="alert">
+                  <Icon name="alert" size={15} />
+                  <div className={styles.errorBannerCopy}>
+                    <p>{dialogError}</p>
+                  </div>
+                  {conversation && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      disabled={launching}
+                      onClick={() => onLaunch('terminal')}
+                      icon={<Icon name="terminal" size={13} />}
+                    >
+                      {t('sessions.acpFallbackTerminal')}
+                    </Button>
+                  )}
                 </div>
-                {conversation && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={launching}
-                    onClick={() => onLaunch('terminal')}
-                    icon={<Icon name="terminal" size={13} />}
-                  >
-                    {t('sessions.acpFallbackTerminal')}
-                  </Button>
-                )}
               </div>
             )}
 
-            {/* Active remote ACP endpoint banner replaces local tool + folder */}
+            <div className={styles.mainPane}>
+              {/* Active remote ACP endpoint banner replaces local tool + folder */}
             {endpointId && (
               <div className={styles.endpointBanner} role="status" data-endpoint-active="">
                 <span className={styles.endpointGlyph} aria-hidden="true">
@@ -498,22 +544,27 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
                       className={styles.toolCapsules}
                       role="radiogroup"
                       aria-label={t('sessions.quickPickTools')}
+                      onKeyDown={navigateRadioGroup}
                     >
-                      {quickTools.map((tool) => (
-                        <button
-                          key={tool.id}
-                          type="button"
-                          role="radio"
-                          aria-checked={selectedToolId === tool.id}
-                          aria-label={tool.name}
-                          title={tool.name}
-                          className={styles.toolCapsule}
-                          onClick={() => onPickTool(tool.id)}
-                        >
-                          <ToolIcon toolId={tool.id} size={14} />
-                          <span className={styles.toolCapsuleName}>{tool.name}</span>
-                        </button>
-                      ))}
+                      {quickTools.map((tool, index) => {
+                        const checked = selectedToolId === tool.id;
+                        return (
+                          <button
+                            key={tool.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={checked}
+                            tabIndex={checked || (!quickToolsHasSelected && index === 0) ? 0 : -1}
+                            aria-label={tool.name}
+                            title={tool.name}
+                            className={styles.toolCapsule}
+                            onClick={() => onPickTool(tool.id)}
+                          >
+                            <ToolIcon toolId={tool.id} size={14} />
+                            <span className={styles.toolCapsuleName}>{tool.name}</span>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}
@@ -568,181 +619,7 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
               </div>
             </div>
 
-            {/* Segmented Controls Strip: Access / Place / Permission Mode */}
-            {!endpointId && (
-              <div className={styles.controlStrip} data-place-field={showPlace ? '' : undefined}>
-                <div className={styles.controlRow}>
-                  {accessOption && (
-                    <div className={styles.controlGroup} data-launch-access="">
-                      <span className={styles.controlLabel} aria-hidden="true">{t('sessions.launchAccessLabel')}</span>
-                      <div
-                        className={styles.segmentControl}
-                        role="radiogroup"
-                        aria-label={t('sessions.launchAccessLabel')}
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={dialogInteraction === 'terminal'}
-                          data-launch-access-option="terminal"
-                          className={styles.segmentOption}
-                          title={t('sessions.launchAccessTerminalHint', { tool: toolLabel })}
-                          onClick={() => {
-                            onSelectInteraction('terminal');
-                            onClearDialogError();
-                          }}
-                        >
-                          <Icon name="terminal" size={13} />
-                          <span>{t('sessions.launchAccessTerminal')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={dialogInteraction === 'acp'}
-                          data-launch-access-option="acp"
-                          className={styles.segmentOption}
-                          disabled={!launchAcp.usable}
-                          title={launchAcp.usable ? t('sessions.launchAccessAcpHint', { tool: toolLabel }) : launchAcp.reason || t('sessions.launchAcpUnavailable', { tool: toolLabel })}
-                          onClick={() => {
-                            onSelectInteraction('acp');
-                            onClearDialogError();
-                          }}
-                        >
-                          <Icon name="chat" size={13} />
-                          <span>{t('sessions.launchAccessAcp')}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {showPlace && (
-                    <div className={styles.controlGroup}>
-                      <span className={styles.controlLabel} aria-hidden="true">{t('sessions.worktreePlace')}</span>
-                      <div
-                        className={styles.segmentControl}
-                        role="radiogroup"
-                        aria-label={t('sessions.worktreePlace')}
-                      >
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={dialogPlace === 'direct'}
-                          className={styles.segmentOption}
-                          title={t('sessions.worktreePlaceDirectDesc')}
-                          onClick={() => onChoosePlace('direct')}
-                        >
-                          <Icon name="folder" size={13} />
-                          <span>{t('sessions.worktreePlaceDirect')}</span>
-                          <span className="sr-only">{t('sessions.worktreePlaceDirectDesc')}</span>
-                        </button>
-                        <button
-                          type="button"
-                          role="radio"
-                          aria-checked={dialogPlace === 'worktree'}
-                          className={styles.segmentOption}
-                          title={t('sessions.worktreePlaceNewDesc')}
-                          onClick={() => onChoosePlace('worktree')}
-                        >
-                          <Icon name="gitWorktree" size={13} />
-                          <span>{t('sessions.worktreePlaceNew')}</span>
-                          <span className="sr-only">{t('sessions.worktreePlaceNewDesc')}</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className={styles.controlGroup}>
-                    <span className={styles.controlLabel} aria-hidden="true">{t('sessions.launchModeLabel')}</span>
-                    <div
-                      className={styles.segmentControl}
-                      role="radiogroup"
-                      aria-label={t('sessions.launchModeLabel')}
-                    >
-                      <button
-                        type="button"
-                        role="radio"
-                        aria-checked={launchMode === 'normal'}
-                        data-mode="normal"
-                        className={styles.segmentOption}
-                        title={t('sessions.modeNormalDesc')}
-                        onClick={() => onChooseMode('normal')}
-                      >
-                        <Icon name="shield" size={13} />
-                        <span>{t('sessions.modeNormal')}</span>
-                        <span className="sr-only">{t('sessions.modeNormalDesc')}</span>
-                      </button>
-                      {(() => {
-                        const unavailable = dialogYolo.reason === 'acp' ? t('sessions.yoloUnsupportedAcp') : t('sessions.yoloUnsupported');
-                        const description = !dialogYolo.available ? unavailable : conversation ? t('sessions.modeYoloAcpDesc') : t('sessions.modeYoloDesc');
-                        return (
-                          <button
-                            type="button"
-                            role="radio"
-                            aria-checked={launchMode === 'yolo'}
-                            disabled={!dialogYolo.available}
-                            title={description}
-                            data-mode="yolo"
-                            data-yolo-route={conversation ? 'acp' : 'terminal'}
-                            className={styles.segmentOption}
-                            onClick={() => onChooseMode('yolo')}
-                          >
-                            <Icon name="sparkle" size={13} />
-                            <span>{t('sessions.modeYolo')}</span>
-                            <span className="sr-only">{description}</span>
-                          </button>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                </div>
-
-                {accessOption && (
-                  <span className={styles.controlHint} data-launch-access-hint="">
-                    {t(dialogInteraction === 'acp' ? 'sessions.launchAccessAcpHint' : 'sessions.launchAccessTerminalHint', { tool: toolLabel })}
-                    {' '}
-                    {dialogInteraction === savedInteraction ? t('sessions.launchAccessDefault') : t('sessions.launchAccessOnce')}
-                  </span>
-                )}
-
-                {showPlace && dialogPlace === 'worktree' && !prepareDirectory && (
-                  <p className={styles.infoNote} role="status">
-                    <Icon name="info" size={14} />
-                    <span>{t('sessions.worktreeNeedsFolder')}</span>
-                  </p>
-                )}
-
-                {/* Compact worktree base summary remains readable when advanced panel is folded */}
-                {worktreeOptions && !advancedOpen && (
-                  <div className={styles.baseSummary} data-busy={baseBusy || undefined} role="status">
-                    <span className={styles.baseSummaryLabel}>{t('sessions.worktreeBase')}</span>
-                    <code
-                      className={styles.monoCode}
-                      data-loading={baseBusy && !basePreview ? '' : undefined}
-                      title={basePreview?.reference ?? undefined}
-                    >
-                      {baseBusy && !basePreview ? t('sessions.worktreeBaseLoading') : basePreview?.available ? basePreview.reference ?? '' : '—'}
-                    </code>
-                    {basePreview?.available && basePreview.shortCommit && (
-                      <code className={styles.monoOid} title={basePreview.commit ?? undefined}>
-                        {t('sessions.worktreeBaseOid', { short: basePreview.shortCommit })}
-                      </code>
-                    )}
-                    {basePreview && !basePreview.available && (
-                      <p className={styles.baseSummaryError} role="alert">{basePreview.reason || t('sessions.worktreeBaseUnavailable')}</p>
-                    )}
-                    {baseError && (
-                      <span className={styles.baseSummaryError} role="alert">
-                        <span>{baseError}</span>
-                        <Button size="sm" disabled={baseBusy} onClick={onUpdateBase}>{t('sessions.worktreeBaseRetry')}</Button>
-                      </span>
-                    )}
-                    {baseStale && <span className={styles.controlHint} role="status">{t('sessions.worktreeBaseStale')}</span>}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Blocked ACP conversation notice */}
+            {/* Blocking ACP unavailable notice */}
             {conversation && !launchAcp.usable && (
               <div className={styles.acpAlert} role="alert" data-acp-launch="" data-acp-state={launchAcp.state}>
                 <Icon name="alert" size={14} />
@@ -762,89 +639,107 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
               </div>
             )}
 
-            {/* Advanced settings trigger + summary badges + quiet ACP status chip */}
-            {(advancedSections.length > 0 || (conversation && launchAcp.usable)) && (
-              <div className={styles.advancedBar}>
-                {advancedSections.length > 0 && (
-                  <button
-                    type="button"
-                    className={styles.advancedToggle}
-                    aria-expanded={advancedOpen}
-                    aria-controls="new-session-advanced"
-                    onClick={onToggleAdvanced}
+            {/* Blocking worktree missing-folder notice */}
+            {worktreeMissingFolder && (
+              <div className={styles.worktreeAlert} role="alert" data-worktree-alert="missing-folder">
+                <Icon name="alert" size={14} />
+                <span className={styles.worktreeAlertCopy}>
+                  <strong>{t('sessions.worktreePlaceNew')}</strong>
+                  <small>{t('sessions.worktreeNeedsFolder')}</small>
+                </span>
+                <span className={styles.worktreeAlertActions}>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<Icon name="folder" size={13} />}
+                    onClick={onPickWorkspaceFolder}
                   >
-                    <Icon name="sliders" size={13} />
-                    <span className={styles.advancedToggleLabel}>{t('sessions.newSessionAdvanced')}</span>
-                    {!advancedOpen && advancedSummary.badges.length > 0 ? (
-                      <span className={styles.advancedBadges}>
-                        {advancedSummary.badges.slice(0, 3).map((badge, idx) => (
-                          <span key={`${badge.kind}-${idx}`} className={styles.advancedSummaryPill}>
-                            {summaryBadgeText(badge)}
-                          </span>
-                        ))}
-                        {advancedSummary.badges.length > 3 && (
-                          <span className={styles.advancedSummaryPill}>+{advancedSummary.badges.length - 3}</span>
-                        )}
-                      </span>
-                    ) : (
-                      <small className={styles.advancedSectionsHint}>{advancedSections.join(' · ')}</small>
-                    )}
-                    {advancedSummary.activeCount > 0 && (
-                      <span className={styles.advancedCountDot} aria-hidden="true">{advancedSummary.activeCount}</span>
-                    )}
-                    <Icon name="chevronRight" size={12} className={styles.advancedChevron} />
-                  </button>
-                )}
-
-                {conversation && launchAcp.usable && (
-                  <span
-                    className={styles.acpChip}
-                    role="status"
-                    data-acp-launch=""
-                    data-acp-state={launchAcp.state}
-                    title={t('sessions.launchInteractionAcpPlace', { place: workspaceValueLabel(workspaceValue) })}
-                  >
-                    <Icon name="command" size={12} />
-                    <span className={styles.acpChipText}>{t('sessions.launchInteractionAcp', { tool: toolLabel })}</span>
-                    <span className="sr-only" data-acp-reason="">
-                      {t('sessions.launchInteractionAcpPlace', { place: workspaceValueLabel(workspaceValue) })}
-                    </span>
-                    {launchAcp.state === 'unverified' && (
-                      <span
-                        className={styles.acpChipBadge}
-                        data-acp-unverified=""
-                        title={t('sessions.launchInteractionAcpUnverified')}
-                      >
-                        {t('sessions.acpUnverifiedBadge')}
-                        <span className="sr-only">{t('sessions.launchInteractionAcpUnverified')}</span>
-                      </span>
-                    )}
-                    {launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer && (
-                      <span
-                        className={styles.acpChipBadge}
-                        data-tone="warning"
-                        data-acp-dependency=""
-                        title={t('sessions.launchInteractionAcpDependency', {
-                          name: launchAcp.capability.entry.dependency.name,
-                          hint: launchAcp.capability.entry.dependency.installHint,
-                        })}
-                      >
-                        {launchAcp.capability.entry.dependency.name}
-                        <span className="sr-only">
-                          {t('sessions.launchInteractionAcpDependency', {
-                            name: launchAcp.capability.entry.dependency.name,
-                            hint: launchAcp.capability.entry.dependency.installHint,
-                          })}
-                        </span>
-                      </span>
-                    )}
-                  </span>
-                )}
+                    {t('sessions.pickFolder')}
+                  </Button>
+                  {!advancedOpen && (
+                    <Button size="sm" variant="ghost" onClick={openAdvancedLaunchTab}>
+                      {t('sessions.worktreeAlertOpenAdvanced')}
+                    </Button>
+                  )}
+                </span>
               </div>
             )}
+
+            {/* Blocking worktree base error / unavailable notice */}
+            {worktreeBaseBlocked && (
+              <div className={styles.worktreeAlert} role="alert" data-worktree-alert="base">
+                <Icon name="alert" size={14} />
+                <span className={styles.worktreeAlertCopy}>
+                  <strong>{t('sessions.worktreeBaseFailed')}</strong>
+                  {basePreview && !basePreview.available && (
+                    <small>{basePreview.reason || t('sessions.worktreeBaseUnavailable')}</small>
+                  )}
+                  {baseError && <small>{baseError}</small>}
+                </span>
+                <span className={styles.worktreeAlertActions}>
+                  {baseError && (
+                    <Button size="sm" variant="secondary" disabled={baseBusy} onClick={onUpdateBase}>
+                      {t('sessions.worktreeBaseRetry')}
+                    </Button>
+                  )}
+                  {baseError && basePreview && (
+                    <Button size="sm" variant="ghost" onClick={onUseCachedBase}>
+                      {t('sessions.worktreeBaseUseCache')}
+                    </Button>
+                  )}
+                  {!advancedOpen && (
+                    <Button size="sm" variant="ghost" onClick={openAdvancedLaunchTab}>
+                      {t('sessions.worktreeAlertOpenAdvanced')}
+                    </Button>
+                  )}
+                </span>
+              </div>
+            )}
+
+            {/* Compact single-row Advanced Settings trigger + effective summary badges */}
+            {advancedSections.length > 0 && (
+              <div className={styles.advancedBar}>
+                <button
+                  type="button"
+                  className={styles.advancedToggle}
+                  aria-expanded={advancedOpen}
+                  aria-controls="new-session-advanced"
+                  onClick={onToggleAdvanced}
+                >
+                  <Icon name="sliders" size={13} />
+                  <span className={styles.advancedToggleLabel}>{t('sessions.newSessionAdvanced')}</span>
+                  {!advancedOpen && launchSummary.badges.length > 0 ? (
+                    <span className={styles.advancedBadges}>
+                      {launchSummary.badges.slice(0, 4).map((badge, idx) => (
+                        <span
+                          key={`${badge.kind}-${idx}`}
+                          className={styles.advancedSummaryPill}
+                          data-advanced-summary-badge={badge.kind}
+                          data-tone={badge.tone}
+                        >
+                          {summaryBadgeText(badge)}
+                        </span>
+                      ))}
+                      {launchSummary.badges.length > 4 && (
+                        <span className={styles.advancedSummaryPill} data-tone="neutral">
+                          +{launchSummary.badges.length - 4}
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <small className={styles.advancedSectionsHint}>{advancedSections.join(' · ')}</small>
+                  )}
+                  {launchSummary.activeCount > 0 && (
+                    <span className={styles.advancedCountDot} aria-hidden="true">{launchSummary.activeCount}</span>
+                  )}
+                  <Icon name="chevronRight" size={12} className={styles.advancedChevron} />
+                </button>
+              </div>
+            )}
+            </div>
           </div>
 
-          {/* Right / Expandable Column: Tabbed ACP & Worktree Advanced Workbench */}
+          {/* Right / Expandable Column: Tabbed Launch, ACP & Worktree Advanced Workbench */}
           {showAdvancedPane && (
             <aside className={styles.advancedColumn} aria-label={t('sessions.newSessionAdvanced')}>
               <AcpAdvancedConfig
@@ -855,6 +750,21 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
                 resumeOption={resumeOption}
                 endpointOption={endpointOption}
                 defaultProtocol={toolDefaultProtocol}
+                toolLabel={toolLabel}
+                workspaceLabel={workspaceValueLabel(workspaceValue)}
+                accessOption={accessOption}
+                dialogInteraction={dialogInteraction}
+                savedInteraction={savedInteraction}
+                onSelectInteraction={(interaction) => {
+                  onSelectInteraction(interaction);
+                  onClearDialogError();
+                }}
+                launchAcp={launchAcp}
+                dialogPlace={dialogPlace}
+                onChoosePlace={onChoosePlace}
+                launchMode={launchMode}
+                onChooseMode={onChooseMode}
+                dialogYolo={dialogYolo}
                 prepareDirectory={prepareDirectory}
                 dialogTaskLine={dialogTaskLine}
                 basePreview={basePreview}
@@ -916,6 +826,7 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
                 presetStore={presetStore}
                 loadMcpDefinitions={loadMcpDefinitions}
                 initialTab={initialAdvancedTab}
+                requestedTab={requestedTab}
               />
             </aside>
           )}
