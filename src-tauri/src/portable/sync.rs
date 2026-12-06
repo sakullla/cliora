@@ -70,7 +70,15 @@ pub struct SyncSetup {
     pub encryption_password: String,
     #[serde(default)]
     pub previous_encryption_password: String,
+    pub confirmed_space_id: Option<String>,
     pub enabled: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub enum ConfigureResult {
+    Connected(Box<SyncStatus>),
+    Replacement { #[serde(rename = "replacementSpaceId")] replacement_space_id: String },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -556,10 +564,23 @@ fn webdav_key(key: &str) -> bool {
 fn webdav_entity(entity: &PortableEntity) -> bool {
     webdav_key(&entity.key()) && match &entity.payload {
         PortablePayload::Deployment(value) => crate::accounts::selection::split_key(&value.scope_key).1 == "global",
-        PortablePayload::Prompt(value) => matches!(value.metadata.scope,crate::prompts::PromptScope::Global),
-        PortablePayload::Library(value) if value.kind==crate::library::LibraryKind::Prompt => value.project_id.is_none(),
+        PortablePayload::Prompt(value) => value.item.project_id.is_none() && matches!(value.metadata.scope,crate::prompts::PromptScope::Global),
+        PortablePayload::Library(value) => value.project_id.is_none(),
+        PortablePayload::AcpPreset(value) => !preset_has_local_paths(value),
         _ => true,
     }
+}
+
+fn preset_has_local_paths(preset: &super::PortableAcpLaunchPreset) -> bool {
+    fn local(value: &str) -> bool {
+        // Windows treats a Unix-rooted path as drive-relative. A peer may have
+        // written it on Unix, so check both forms independently of this OS.
+        value.starts_with(['/', '\\']) || super::looks_absolute(value)
+    }
+    preset.additional_directories.iter().any(|dir| local(dir))
+        || preset.mcp_servers.iter().any(|server| local(&server.command) || server.args.iter().any(|arg| {
+            local(arg) || arg.starts_with('-') && arg.split_once('=').is_some_and(|(_, value)| local(value))
+        }))
 }
 
 fn setting_keys(conn:&Connection,name:&str)->Result<BTreeSet<String>,String>{
@@ -571,33 +592,61 @@ fn write_keys(conn:&Connection,name:&str,keys:&BTreeSet<String>)->Result<(),Stri
 }
 /// Record scope transitions before a later deletion can erase their source metadata.
 pub(crate) fn remember_prompt_scope(conn:&Connection,id:&str,scope:&crate::prompts::PromptScope)->Result<(),String>{
-    let key=format!("library:{id}");
+    remember_library_scope(conn, id, !matches!(scope, crate::prompts::PromptScope::Global))
+}
+
+pub(crate) fn remember_library_scope(conn: &Connection, id: &str, local: bool) -> Result<(), String> {
+    let label = conn.query_row("SELECT title FROM library_items WHERE id=?1", [id], |r| r.get::<_, String>(0))
+        .optional().map_err(|e| e.to_string())?.unwrap_or_else(|| id.into());
+    remember_scope(conn, LocalOnlyItem { key: format!("library:{id}"), label, kind: "library".into(),
+        reason: "项目或仓库范围的资料保留在本机，可通过加密迁移包保留归属".into() }, local)
+}
+
+fn preset_item(preset: &super::PortableAcpLaunchPreset) -> LocalOnlyItem {
+    LocalOnlyItem { key: format!("acp_preset:{}", preset.id), label: preset.name.clone(), kind: "acp_preset".into(),
+        reason: "启动预设包含仅适用于本机的路径，可通过加密迁移包迁移".into() }
+}
+
+pub(crate) fn remember_preset_scope(conn: &Connection, preset: crate::acp_presets::AcpLaunchPreset) -> Result<(), String> {
+    let portable = preset.into();
+    remember_scope(conn, preset_item(&portable), preset_has_local_paths(&portable))
+}
+
+fn remember_scope(conn: &Connection, item: LocalOnlyItem, local: bool) -> Result<(), String> {
+    let key = item.key.clone();
     let mut keys=setting_keys(conn,"webdav_local_only_keys")?;
+    if !local && !keys.contains(&key) { return Ok(()); }
     let text:Option<String>=conn.query_row("SELECT value FROM app_settings WHERE key='webdav_local_only_details'",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
     let mut details:BTreeMap<String,LocalOnlyItem>=text.as_deref().map(serde_json::from_str).transpose().map_err(|_|"本机同步保留记录损坏")?.unwrap_or_default();
-    if !matches!(scope,crate::prompts::PromptScope::Global) {
+    if local {
         keys.insert(key.clone());
-        let label=conn.query_row("SELECT title FROM library_items WHERE id=?1",[id],|r|r.get::<_,String>(0)).optional().map_err(|e|e.to_string())?.unwrap_or_else(||id.into());
-        details.insert(key.clone(),LocalOnlyItem{key:key.clone(),label,kind:"library".into(),reason:"此范围的提示词保留在本机；即使从本机移除也不会向云端发布替代的通用内容或删除".into()});
-    } else if !setting_keys(conn,"webdav_remote_unsupported_keys")?.contains(&key) { keys.remove(&key);details.remove(&key); }
+        details.insert(key, item);
+    } else { keys.remove(&key);details.remove(&key); }
     write_keys(conn,"webdav_local_only_keys",&keys)?;
     conn.execute("INSERT INTO app_settings(key,value) VALUES('webdav_local_only_details',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[serde_json::to_string(&details).map_err(|e|e.to_string())?]).map_err(|e|e.to_string())?;
     Ok(())
 }
 
-fn prompt_local_items(conn:&Connection)->Result<Vec<LocalOnlyItem>,String>{
+fn scoped_local_items(conn:&Connection)->Result<Vec<LocalOnlyItem>,String>{
     let rows=super::read_rows(conn,"SELECT id,title,category,project_id FROM library_items WHERE kind='prompt' ORDER BY id",|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,Option<String>>(3)?)))?;
     let mut result=Vec::new();
     for(id,title,category,project_id)in rows{
         let item=crate::library::LibraryItem{id:id.clone(),kind:crate::library::LibraryKind::Prompt,title:title.clone(),body:String::new(),category,project_id,version:0,updated_at:0};
         let meta=super::prompt_metadata_on(conn,&item)?;
-        if !matches!(meta.scope,crate::prompts::PromptScope::Global){ result.push(LocalOnlyItem{key:format!("library:{id}"),label:title,kind:"library".into(),reason:"项目、仓库或待关联范围的提示词保留在本机，当前 WebDAV 不支持此范围；可用加密迁移包保留完整归属".into()}); }
+        if item.project_id.is_some() || !matches!(meta.scope,crate::prompts::PromptScope::Global){ result.push(LocalOnlyItem{key:format!("library:{id}"),label:title,kind:"library".into(),reason:"项目、仓库或待关联范围的提示词保留在本机，当前 WebDAV 不支持此范围；可用加密迁移包保留完整归属".into()}); }
+    }
+    result.extend(super::read_rows(conn, "SELECT id,title FROM library_items WHERE kind='rule' AND project_id IS NOT NULL", |row|
+        Ok(LocalOnlyItem { key: format!("library:{}", row.get::<_, String>(0)?), label: row.get(1)?, kind: "library".into(),
+            reason: "项目规则仅保留在本机".into() }))?);
+    for preset in crate::acp_presets::list_on(conn)? {
+        let portable = preset.into();
+        if preset_has_local_paths(&portable) { result.push(preset_item(&portable)); }
     }
     Ok(result)
 }
 fn local_only_items(db:&Database)->Result<Vec<LocalOnlyItem>,String>{
     db.with_read_connection(|conn|{
-        let mut items=prompt_local_items(conn)?;
+        let mut items=scoped_local_items(conn)?;
         for(kind,sql)in [("workspace","SELECT id,name FROM workspace_projects ORDER BY id"),("repository","SELECT id,name FROM workspace_repositories ORDER BY id")]{
             for(id,label)in super::read_rows(conn,sql,|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?{items.push(LocalOnlyItem{key:format!("{kind}:{id}"),label,kind:kind.into(),reason:"项目组织与工作位置仅保留在本机；使用加密迁移包迁移，或在另一产品打开同一份项目清单".into()});}
         }
@@ -605,7 +654,7 @@ fn local_only_items(db:&Database)->Result<Vec<LocalOnlyItem>,String>{
         let details:Option<String>=conn.query_row("SELECT value FROM app_settings WHERE key='webdav_local_only_details'",[],|r|r.get(0)).optional().map_err(|e|e.to_string())?;
         let details:BTreeMap<String,LocalOnlyItem>=details.as_deref().map(serde_json::from_str).transpose().map_err(|_|"本机同步保留记录损坏")?.unwrap_or_default();
         for key in setting_keys(conn,"webdav_local_only_keys")? {
-            if key.starts_with("library:")&&!remote.contains(&key)&&items.iter().all(|item|item.key!=key) {
+            if (key.starts_with("library:") || key.starts_with("acp_preset:"))&&!remote.contains(&key)&&items.iter().all(|item|item.key!=key) {
                 items.push(details.get(&key).cloned().unwrap_or_else(||LocalOnlyItem{label:key.clone(),key,kind:"library".into(),reason:"此前的范围提示词保留屏障仍在，未发布云端删除；请通过兼容迁移包处理".into()}));
             }
         }
@@ -630,14 +679,14 @@ fn local_only_keys(db: &Database, additional: &BTreeSet<String>) -> Result<BTree
         let mut keys: BTreeSet<String> = previous.as_deref().map(serde_json::from_str).transpose()
             .map_err(|_| "本机同步范围记录损坏")?.unwrap_or_default();
         keys.extend(additional.iter().cloned());
-        keys.extend(prompt_local_items(&tx)?.into_iter().map(|item|item.key));
-        keys.extend(setting_keys(&tx,"webdav_remote_unsupported_keys")?);
+        keys.extend(scoped_local_items(&tx)?.into_iter().map(|item|item.key));
         keys.extend(super::resources::collect(&tx)?.into_iter().filter(|entity| !webdav_entity(entity)).map(|entity| entity.key()));
         let text = serde_json::to_string(&keys).map_err(|error| error.to_string())?;
         if previous.as_deref() != Some(text.as_str()) {
             tx.execute("INSERT INTO app_settings(key,value) VALUES ('webdav_local_only_keys',?1) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [text])
                 .map_err(|error| error.to_string())?;
         }
+        keys.extend(setting_keys(&tx,"webdav_remote_unsupported_keys")?);
         tx.commit().map_err(|error| error.to_string())?;
         Ok(keys)
     })
@@ -948,7 +997,7 @@ pub fn configure(
     db: &Database,
     store: &dyn CredentialStore,
     setup: SyncSetup,
-) -> Result<SyncStatus, String> {
+) -> Result<ConfigureResult, String> {
     #[cfg(test)]
     let fixture_lock = fixture_sync_lock(db)?;
     #[cfg(test)]
@@ -963,7 +1012,7 @@ pub fn configure(
     }
     let dav = Dav::new(url.clone(), &setup.username, &setup.auth_password)?;
     let old = read_config(db)?;
-    let encryption_password = if setup.encryption_password.is_empty() {
+    let mut encryption_password = if setup.encryption_password.is_empty() {
         setup.auth_password.clone()
     } else {
         setup.encryption_password.clone()
@@ -981,22 +1030,31 @@ pub fn configure(
         Some((old_bytes, etag)) => {
             // A newly supplied working password repairs a locked/lost local
             // credential. Only consult the old store when rotation needs it.
-            let opened = crypto::open_sync_space(&encryption_password, &old_bytes).ok()
+            let unlock = |password: &str| crypto::open_sync_space(password, &old_bytes).ok()
+                .map(|space| (space, password.to_owned()));
+            let opened = unlock(&encryption_password)
                 .or_else(|| previous_password.as_deref()
-                    .and_then(|password| crypto::open_sync_space(password, &old_bytes).ok()))
+                    .and_then(unlock))
                 .or_else(|| old.as_ref().filter(|item| item.endpoint == url.as_str())
                     .and_then(|existing| store.get(&existing.space_secret_id).ok())
-                    .and_then(|password| crypto::open_sync_space(&password, &old_bytes).ok()))
+                    .and_then(|password| unlock(&password)))
                 .ok_or("同步空间无法用当前或旧加密口令解锁；本机连接保持不变")?;
-            let (space_id, key) = opened;
-            if old.as_ref().is_some_and(|existing| {
-                existing.endpoint == url.as_str() && existing.space_id != space_id
-            }) {
-                return Err("远端同步空间已更换；本机连接保持不变".into());
-            }
+            let ((space_id, key), working_password) = opened;
             read_manifest(&dav, &space_id, &key)?.ok_or("远端同步清单缺失；请先恢复远端备份")?;
+            if setup.confirmed_space_id.as_ref().is_some_and(|id| id != &space_id) {
+                return Err("确认期间远端空间已变化，请重新验证连接".into());
+            }
+            let replacement = old.as_ref().is_some_and(|existing| {
+                existing.endpoint == url.as_str() && existing.space_id != space_id
+            });
+            if replacement && setup.confirmed_space_id.is_none() {
+                return Ok(ConfigureResult::Replacement { replacement_space_id: space_id });
+            }
             test_connection(&dav)?;
-            if crypto::open_primary_sync_space(&encryption_password, &old_bytes).is_err() {
+            if replacement {
+                // Joining another space must not rotate its other devices' passphrases.
+                encryption_password = working_password;
+            } else if crypto::open_primary_sync_space(&encryption_password, &old_bytes).is_err() {
                 let etag = etag.ok_or("WebDAV 未返回同步空间 ETag，无法安全轮换口令")?;
                 if etag.starts_with("W/") {
                     return Err("WebDAV 返回弱 ETag，无法安全轮换口令".into());
@@ -1032,6 +1090,9 @@ pub fn configure(
             (space_id, key, false)
         }
         None => {
+            if setup.confirmed_space_id.is_some() {
+                return Err("确认期间远端空间已消失，请检查地址".into());
+            }
             if dav.read("manifest.cliora")?.is_some() {
                 return Err(
                     "远端清单存在但空间密钥文件缺失；请先恢复远端备份，本机资料未改动".into(),
@@ -1077,7 +1138,17 @@ pub fn configure(
         if old.as_ref().is_some_and(|item| item.space_id != space_id || item.endpoint != url.as_str()) {
             tx.execute("DELETE FROM sync_entity_state", []).map_err(|error| error.to_string())?;
             tx.execute("DELETE FROM sync_seen", []).map_err(|error| error.to_string())?;
-            tx.execute("DELETE FROM app_settings WHERE key='sync_conflicts'", []).map_err(|error| error.to_string())?;
+            // Older clients mixed remote exclusions into the local set. Keep explicit
+            // device-level scope decisions, including deleted items, across a switch.
+            let remote = setting_keys(&tx, "webdav_remote_unsupported_keys")?;
+            if !remote.is_empty() {
+                let mut local = setting_keys(&tx, "webdav_local_only_keys")?;
+                let retained = super::read_rows(&tx, "SELECT j.key FROM app_settings s, json_each(s.value) j WHERE s.key='webdav_local_only_details'", |row| row.get::<_, String>(0))?;
+                local.retain(|key| !remote.contains(key) || retained.contains(key));
+                write_keys(&tx, "webdav_local_only_keys", &local)?;
+            }
+            tx.execute("DELETE FROM app_settings WHERE key IN ('sync_conflicts','sync_last_receipt','webdav_remote_unsupported_keys')", []).map_err(|error| error.to_string())?;
+            tx.execute("UPDATE sync_config SET last_success=NULL WHERE id=1", []).map_err(|error| error.to_string())?;
         }
         tx.execute("INSERT INTO sync_config (id,endpoint,username,auth_secret_id,space_secret_id,space_id,epoch,enabled,last_success,last_error,retry_after,failure_count)
             VALUES (1,?1,?2,?3,?4,?5,1,?6,NULL,NULL,0,0)
@@ -1166,7 +1237,7 @@ pub fn configure(
             Ok(())
         })?;
     }
-    status(db)
+    status(db).map(|status| ConfigureResult::Connected(Box::new(status)))
 }
 
 pub fn set_enabled(db: &Database, enabled: bool) -> Result<SyncStatus, String> {
@@ -1561,6 +1632,15 @@ fn seen_versions(db: &Database) -> Result<BTreeSet<String>, String> {
     })
 }
 
+fn seen_id(entity_key: &str, version: &Version) -> String {
+    // Old clients marked even skipped heads as seen, before checking project rules and preset paths.
+    if entity_key.starts_with("library:") || entity_key.starts_with("acp_preset:") {
+        format!("scoped:{}", version.id)
+    } else {
+        version.id.clone()
+    }
+}
+
 fn mark_seen(db: &Database, ids: &[String]) -> Result<(), String> {
     db.with_connection(|conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
@@ -1650,11 +1730,6 @@ fn run_once(
     progress: &dyn Fn(&SyncProgress),
 ) -> Result<SyncStatus, String> {
     report_progress(progress, "connect", "", 0, 0);
-    // Finish a previously interrupted resource removal before its definition
-    // is considered for deletion again. This never installs missing CLIs.
-    if let Some((home, _)) = super::restore_roots(db) {
-        super::resources::apply_pending(db, store, registry, &home)?;
-    }
     let dav = Dav::new(
         endpoint(&config.endpoint)?,
         &config.username,
@@ -1664,13 +1739,14 @@ fn run_once(
     let (space_id, key) =
         read_space(&dav, &password)?.ok_or("远端同步空间缺失，请检查地址；本机资料未改动")?;
     if space_id != config.space_id {
-        return Err("远端同步空间已更换，本机资料未改动".into());
+        return Err("远端同步空间已更换，请在「修改连接」中验证并确认新空间".into());
     }
     report_progress(progress, "read", "", 0, 0);
     let (mut manifest, etag) = read_manifest(&dav, &space_id, &key)?
         .ok_or("远端同步清单缺失，请检查地址；本机资料未改动")?;
-    if manifest.space_id != config.space_id {
-        return Err("远端同步空间已更换，本机资料未改动".into());
+    // Recover interrupted resource writes only after verifying the configured space and manifest.
+    if let Some((home, _)) = super::restore_roots(db) {
+        super::resources::apply_pending(db, store, registry, &home)?;
     }
     let pending_tokens = outbox_tokens(db)?;
     let (snapshot, blocked_entities) = super::collect_reported(db, store, registry)?;
@@ -1686,7 +1762,7 @@ fn run_once(
         }
         for head in heads {
             // Legacy deployment heads need their scope inspected even when seen.
-            if !seen.contains(&head.id) || entity_key.starts_with("deployment:") {
+            if !seen.contains(&seen_id(entity_key, head)) || entity_key.starts_with("deployment:") {
                 let entity = read_version(&dav, &key, &manifest.space_id, entity_key, head)?;
                 if entity.as_ref().is_some_and(|item| !webdav_entity(item)) {
                     excluded.insert(entity_key.clone());
@@ -1697,11 +1773,14 @@ fn run_once(
         }
     }
     remember_remote_unsupported(db,&remote_unsupported)?;
-    let excluded = local_only_keys(db, &remote_unsupported)?;
+    let mut excluded = local_only_keys(db, &BTreeSet::new())?;
     let local: BTreeMap<String, PortableEntity> = snapshot
         .entities
         .into_iter()
-        .filter(|item| webdav_entity(item) && !excluded.contains(&item.key()))
+        .filter(|item| {
+            if !webdav_entity(item) { excluded.insert(item.key()); }
+            !excluded.contains(&item.key())
+        })
         .map(|item| (item.key(), item))
         .collect();
     let states = local_states(db)?;
@@ -1958,8 +2037,9 @@ fn run_once(
     }
     let all_head_ids: Vec<String> = manifest
         .heads
-        .values()
-        .flat_map(|heads| heads.iter().map(|head| head.id.clone()))
+        .iter()
+        .filter(|(key, _)| processed_keys.contains(*key))
+        .flat_map(|(key, heads)| heads.iter().map(move |head| seen_id(key, head)))
         .collect();
     mark_seen(db, &all_head_ids)?;
     for conflict in &status.conflicts {
@@ -2021,7 +2101,7 @@ pub fn run_with_progress(
                 transfers: result.transfers.clone(),
             };
             let receipt_json = serde_json::to_string(&receipt).map_err(|error| error.to_string())?;
-            let complete = result.conflicts.is_empty() && result.blockers.is_empty() && result.pending_changes == 0 && result.local_only.is_empty();
+            let complete = result.conflicts.is_empty() && result.blockers.is_empty() && result.pending_changes == 0;
             let previous_success = config.last_success;
             db.with_connection(|conn| {
                 let tx = conn.transaction().map_err(|error| error.to_string())?;

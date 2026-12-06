@@ -286,7 +286,7 @@ export default {
     localOnlyMore: 'Show {{count}} more items',
     localOnlyLess: 'Collapse local-only items',
     syncLimited: 'Supported items processed; {{count}} items kept locally',
-    syncLimitedDetail: 'Received {{downloaded}}, uploaded {{uploaded}}. The scopes of {{count}} items are unsupported; this is not a complete sync.',
+    syncLimitedDetail: 'Received {{downloaded}} and uploaded {{uploaded}}. {{count}} items are kept on this device.',
     statusFailed: 'Could not read sync status',
     statusLoading: 'Reading sync status…',
     statusUnknownHint: 'The connection is unknown. Local data and the encrypted bundle tools remain available; retry before changing the connection.',
@@ -328,6 +328,7 @@ export default {
     liveReceived: 'Receiving “{{name}}”',
     liveUploaded: 'Uploading “{{name}}”',
     kind: {
+      acp_preset: 'ACP launch preset',
       workspace: 'Business project',
       repository: 'Repository information',
       preferences: 'Preferences',
@@ -393,6 +394,9 @@ export default {
     syncing: 'Syncing…',
     syncNow: 'Sync now',
     editConnection: 'Edit connection',
+    replaceSpaceTitle: 'Switch to the new sync space?',
+    replaceSpaceDetail: 'The space at {{endpoint}} has changed. The next sync will compare eligible local items with the new space and keep conflicting versions for review.',
+    useSpace: 'Use new space',
     notConnected: 'Not connected',
     notConnectedHint: 'Have the WebDAV URL, username, and password ready; it takes about a minute.',
     configure: 'Set up WebDAV',
@@ -472,6 +476,7 @@ export default {
   },
   migration: {
     kind: {
+      acp_preset: 'ACP launch preset',
       workspace: 'Business project',
       repository: 'Repository information',
       preferences: 'Preferences',

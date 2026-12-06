@@ -51,7 +51,7 @@ const scenarios = {
   },
   failing: { configured: true, lastSuccess: now - 86400 * 3, lastError: 'WebDAV 无法连接：connection refused (sync.example.com:443)' },
   paused: { configured: true, enabled: false, lastSuccess: now - 86400 },
-  'local-only': { configured: true, lastSuccess: null, receipt: { at: now, compared: 12, uploaded: 0, downloaded: 0, transfers: [] }, localOnly: [
+  'local-only': { configured: true, lastSuccess: now, receipt: { at: now, compared: 12, uploaded: 0, downloaded: 0, transfers: [] }, localOnly: [
     { key: 'workspace:business-a', kind: 'workspace', label: '北辰业务平台', reason: '业务项目名单和工作位置保留在本机；使用加密迁移包迁移，或在另一产品打开同一份项目清单。' },
     { key: 'repository:service-a', kind: 'repository', label: 'service-a', reason: '来源主机的位置提示不发布到 WebDAV，接收端需明确关联本机目录。' },
     { key: 'library:project-review', kind: 'library', label: '北辰项目审查提示词', reason: '项目范围与独立标签完整保留，不上传为通用提示词，也不发布伪删除。' },

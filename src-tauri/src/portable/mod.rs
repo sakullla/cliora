@@ -182,6 +182,54 @@ pub struct PortableAcpLaunchPreset {
     pub pending_fields: Vec<String>,
 }
 
+impl From<crate::acp_presets::AcpLaunchPreset> for PortableAcpLaunchPreset {
+    fn from(preset: crate::acp_presets::AcpLaunchPreset) -> Self {
+        let mut pending_fields = Vec::new();
+        let additional_directories = preset
+            .additional_directories
+            .into_iter()
+            .enumerate()
+            .map(|(index, dir)| {
+                let encoded = paths::encode(&dir);
+                if looks_absolute(&encoded) && !paths::is_portable(&encoded) {
+                    pending_fields.push(format!("预设附加目录 {}", index + 1));
+                }
+                encoded
+            })
+            .collect();
+        let mcp_servers = preset
+            .mcp_servers
+            .into_iter()
+            .map(|mut server| {
+                if server.transport == crate::acp::McpTransportKind::Stdio {
+                    server.command = paths::command(&server.command);
+                    if looks_absolute(&server.command) && !paths::is_portable(&server.command) {
+                        pending_fields.push(format!("预设 MCP「{}」命令本机路径", server.name));
+                    }
+                    for (index, arg) in server.args.iter_mut().enumerate() {
+                        *arg = paths::encode(arg);
+                        if looks_absolute(arg) && !paths::is_portable(arg) {
+                            pending_fields.push(format!("预设 MCP「{}」参数 {}", server.name, index + 1));
+                        }
+                    }
+                }
+                server
+            })
+            .collect();
+        Self {
+            id: preset.id,
+            name: preset.name,
+            protocol: preset.protocol,
+            additional_directories,
+            system_prompt: preset.system_prompt.map(Into::into),
+            mcp_servers,
+            endpoint_id: preset.endpoint_id,
+            updated_at: preset.updated_at,
+            pending_fields,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PortablePayload {
@@ -941,52 +989,9 @@ fn collect_snapshot_on(
     entities.extend(organization::collect(conn)?);
     entities.extend(resources::collect(conn)?);
     for preset in crate::acp_presets::list_on(conn)? {
-        let mut pending_fields = Vec::new();
-        let additional_directories = preset
-            .additional_directories
-            .into_iter()
-            .enumerate()
-            .map(|(index, dir)| {
-                let encoded = paths::encode(&dir);
-                if looks_absolute(&encoded) && !paths::is_portable(&encoded) {
-                    pending_fields.push(format!("预设附加目录 {}", index + 1));
-                }
-                encoded
-            })
-            .collect();
-        let mcp_servers = preset
-            .mcp_servers
-            .into_iter()
-            .map(|mut server| {
-                if server.transport == crate::acp::McpTransportKind::Stdio {
-                    server.command = paths::command(&server.command);
-                    if looks_absolute(&server.command) && !paths::is_portable(&server.command) {
-                        pending_fields.push(format!("预设 MCP「{}」命令本机路径", server.name));
-                    }
-                    for (index, arg) in server.args.iter_mut().enumerate() {
-                        *arg = paths::encode(arg);
-                        if looks_absolute(arg) && !paths::is_portable(arg) {
-                            pending_fields.push(format!("预设 MCP「{}」参数 {}", server.name, index + 1));
-                        }
-                    }
-                }
-                server
-            })
-            .collect();
-        let id = preset.id.clone();
         entities.push(PortableEntity {
-            id,
-            payload: PortablePayload::AcpPreset(PortableAcpLaunchPreset {
-                id: preset.id,
-                name: preset.name,
-                protocol: preset.protocol,
-                additional_directories,
-                system_prompt: preset.system_prompt.map(Into::into),
-                mcp_servers,
-                endpoint_id: preset.endpoint_id,
-                updated_at: preset.updated_at,
-                pending_fields,
-            }),
+            id: preset.id.clone(),
+            payload: PortablePayload::AcpPreset(preset.into()),
         });
     }
     if entities.len() > MAX_ENTITIES {
@@ -1453,6 +1458,7 @@ fn apply_import_selecting(
                 }
                 PortablePayload::Library(value) => {
                     restore_library(&tx,value)?;
+                    sync::remember_library_scope(&tx, &value.id, value.project_id.is_some())?;
                 }
                 PortablePayload::Prompt(value) => {
                     restore_library(&tx,&value.item)?;

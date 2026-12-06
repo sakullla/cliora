@@ -32,6 +32,7 @@ export interface WebdavSetup {
   authPassword: string;
   encryptionPassword: string;
   previousEncryptionPassword: string;
+  confirmedSpaceId?: string;
   enabled: boolean;
 }
 

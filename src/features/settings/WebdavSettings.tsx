@@ -123,7 +123,16 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     setBusy(true); setError(''); setMessage('');
     try {
       // An empty encryption password tells the engine to use the connection password.
-      const next = await native.configureWebdav({ ...setup, encryptionPassword: '', previousEncryptionPassword: '' });
+      const request = { ...setup, encryptionPassword: '', previousEncryptionPassword: '' };
+      let next = await native.configureWebdav(request);
+      if ('replacementSpaceId' in next) {
+        const accepted = await confirmAction(t('settings.webdav.replaceSpaceDetail', { endpoint: request.endpoint }), () => mounted.current, {
+          title: t('settings.webdav.replaceSpaceTitle'), confirmLabel: t('settings.webdav.useSpace'),
+        });
+        if (!accepted) return;
+        next = await native.configureWebdav({ ...request, confirmedSpaceId: next.replacementSpaceId });
+        if ('replacementSpaceId' in next) throw new Error(t('settings.webdav.configureFailed'));
+      }
       setStatus(next); onEdit(false);
       setSetup(emptySetup(next.endpoint ?? '', next.enabled));
       setMessage(t('settings.webdav.configured'));
@@ -394,12 +403,12 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     </div>;
   }
 
-  function resultView(activity: Activity | null, headline: string, detail: string, conflictCount: number, moved: number, onClose: () => void, localOnlyCount = 0) {
+  function resultView(activity: Activity | null, headline: string, detail: string, conflictCount: number, moved: number, onClose: () => void) {
     const received = activity?.transfers.filter((item) => item.direction === 'download') ?? [];
     const sent = activity?.transfers.filter((item) => item.direction !== 'download') ?? [];
     return <div className={`sync-dialog sync-activity ${styles.dialogBody}`}>
       <div className={styles.result}>
-        <span className={styles.resultMark} data-tone={conflictCount > 0 || localOnlyCount > 0 ? 'warn' : undefined} aria-hidden="true"><Icon name={conflictCount > 0 || localOnlyCount > 0 ? 'alert' : 'check'} size={24} /></span>
+        <span className={styles.resultMark} data-tone={conflictCount > 0 ? 'warn' : undefined} aria-hidden="true"><Icon name={conflictCount > 0 ? 'alert' : 'check'} size={24} /></span>
         <div className={styles.resultCopy}>
           <p className={styles.headline}>{headline}</p>
           <p className={styles.detail}>{detail}</p>
@@ -413,7 +422,8 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
     </div>;
   }
 
-  const missingProjects = projects.filter((project) => !project.available);
+  const relinkPaths = new Set(status?.blockers?.filter((item) => item.action === 'relink').map((item) => missingDirectoryPath(item.detail)));
+  const missingProjects = projects.filter((project) => !project.available && !!project.path && relinkPaths.has(project.path));
   const blockers = (status?.blockers ?? []).filter((blocker) => {
     if (blocker.action !== 'relink') return true;
     const path = missingDirectoryPath(blocker.detail);
@@ -426,9 +436,8 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
   const localOnly = status?.localOnly ?? [];
   const visibleLocalOnly = localOnlyExpanded ? localOnly : localOnly.slice(0, PREVIEW_LIMIT);
   const applyCount = missingProjects.length + blockers.length;
-  const issueCount = applyCount + conflicts.length + localOnly.length;
-  const itemIssues = issueCount > 0;
-  const issueWhy = localOnly.length && !applyCount && !conflicts.length ? t('settings.webdav.localOnlyHint', { count: localOnly.length }) : conflicts.length && applyCount
+  const itemIssues = applyCount + conflicts.length > 0;
+  const issueWhy = conflicts.length && applyCount
     ? t('settings.webdav.issueWhyBoth', { conflicts: conflicts.length, apply: applyCount })
     : conflicts.length
       ? t('settings.webdav.issueWhyConflicts', { count: conflicts.length })
@@ -462,6 +471,7 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
           hint={passwordShort ? t('settings.webdav.passwordMore', { count: Math.max(0, MIN_PASSPHRASE - setup.authPassword.length) }) : t('settings.webdav.passwordOk')}
           onChange={(value) => setSetup({ ...setup, authPassword: value, encryptionPassword: '', previousEncryptionPassword: '' })} />
         <div className={styles.callout}><Icon name="shield" size={16} /><span>{t('settings.webdav.securityNote')}</span></div>
+        {error && <Notice tone="error">{error}</Notice>}
         <div className={styles.dialogFoot}>
           <Button disabled={busy} onClick={() => onEdit(false)}>{t('common.dialog.cancel')}</Button>
           <Button type="submit" variant="primary" data-dialog-save disabled={!canSave}>{busy ? t('settings.webdav.verifying') : t('settings.webdav.save')}</Button>
@@ -632,10 +642,10 @@ export function WebdavSettings({ active, editing, onEdit, revision = 0 }: { acti
         {!!run.lines.length && <TransferList items={run.lines.map((line) => ({ ...line, key: line.id }))} live />}
         <p className={styles.runHint}>{t('settings.webdav.progressBackground')}</p>
       </div>}
-      {run && !run.running && resultView(resultActivity, resultSummary?.headline ?? t('settings.webdav.emptyTransfer'), resultSummary?.detail ?? t('settings.webdav.emptyTransfer'), run.result?.conflicts.length ?? 0, resultSummary?.moved ?? 0, closeRun, run.result?.localOnly?.length ?? 0)}
+      {run && !run.running && resultView(resultActivity, resultSummary?.headline ?? t('settings.webdav.emptyTransfer'), resultSummary?.detail ?? t('settings.webdav.emptyTransfer'), run.result?.conflicts.length ?? 0, resultSummary?.moved ?? 0, closeRun)}
     </GuideDialog>
     <GuideDialog open={receiptOpen && !run?.open} title={t('settings.webdav.progressDoneTitle')} hint={receiptAt ? receiptAt.absolute : undefined} onClose={() => setReceiptOpen(false)}>
-      {activitySummary && activity && resultView(activity, activitySummary.headline, activitySummary.detail, conflicts.length, activitySummary.moved, () => setReceiptOpen(false), localOnly.length)}
+      {activitySummary && activity && resultView(activity, activitySummary.headline, activitySummary.detail, conflicts.length, activitySummary.moved, () => setReceiptOpen(false))}
     </GuideDialog>
   </section>;
 }

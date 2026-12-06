@@ -208,6 +208,12 @@ pub fn remove(db: &Database, id: &str) -> Result<(), String> {
     db.with_connection(|conn| {
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         tx.execute("UPDATE history_sessions SET project_id=NULL WHERE project_id=?1", [id]).map_err(|e| e.to_string())?;
+        // The foreign key clears project_id on deletion. Preserve the WebDAV boundary first.
+        let mut items = tx.prepare("SELECT id FROM library_items WHERE project_id=?1").map_err(|e| e.to_string())?;
+        for item in items.query_map([id], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())? {
+            crate::portable::sync::remember_library_scope(&tx, &item.map_err(|e| e.to_string())?, true)?;
+        }
+        drop(items);
         tx.execute("DELETE FROM projects WHERE id=?1", [id]).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
     })

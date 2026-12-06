@@ -286,7 +286,7 @@ export default {
     localOnlyMore: '查看其余 {{count}} 项',
     localOnlyLess: '收起本地保留列表',
     syncLimited: '已处理可同步部分，仍有 {{count}} 项本地保留',
-    syncLimitedDetail: '接收 {{downloaded}} 项，上传 {{uploaded}} 项；{{count}} 项范围不受当前同步支持，不能视为全部同步完成。',
+    syncLimitedDetail: '接收 {{downloaded}} 项，上传 {{uploaded}} 项。另有 {{count}} 项仅保留在本机。',
     statusFailed: '无法读取同步状态',
     statusLoading: '正在读取同步状态…',
     statusUnknownHint: '连接状态未知。本机资料与加密配置包仍可使用；请先重试读取，再修改连接。',
@@ -328,6 +328,7 @@ export default {
     liveReceived: '接收「{{name}}」',
     liveUploaded: '上传「{{name}}」',
     kind: {
+      acp_preset: 'ACP 启动预设',
       workspace: '业务项目',
       repository: '仓库信息',
       preferences: '偏好',
@@ -393,6 +394,9 @@ export default {
     syncing: '正在同步…',
     syncNow: '立即同步',
     editConnection: '修改连接',
+    replaceSpaceTitle: '切换到新的同步空间？',
+    replaceSpaceDetail: '{{endpoint}} 中的空间与上次连接时不同。确认后，下次同步会将本机可同步资料与新空间重新比对，有差异的同名版本会保留供你处理。',
+    useSpace: '使用新空间',
     notConnected: '尚未连接',
     notConnectedHint: '准备好 WebDAV 地址、用户名和密码，约一分钟完成。',
     configure: '配置 WebDAV',
@@ -472,6 +476,7 @@ export default {
   },
   migration: {
     kind: {
+      acp_preset: 'ACP 启动预设',
       workspace: '业务项目',
       repository: '仓库信息',
       preferences: '偏好',

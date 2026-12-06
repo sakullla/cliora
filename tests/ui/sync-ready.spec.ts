@@ -7,6 +7,7 @@ type SyncSeed = {
   enabled?: boolean;
   lastSuccess?: number | null;
   lastError?: string | null;
+  replacementSpaceId?: string;
   syncFailure?: string;
   pending?: number;
   items?: unknown[];
@@ -98,6 +99,9 @@ async function install(page: Page, seed: SyncSeed = {}) {
         if (command === 'get_webdav_status' || command === 'set_webdav_enabled') return status();
         if (command === 'configure_webdav') {
           control.lastConfigure = args.setup;
+          if (control.replacementSpaceId && control.replacementSpaceId !== args.setup?.confirmedSpaceId) {
+            return { replacementSpaceId: control.replacementSpaceId };
+          }
           control.configured = true;
           control.enabled = args.setup?.enabled !== false;
           control.endpoint = args.setup?.endpoint ?? control.endpoint;
@@ -119,7 +123,7 @@ async function install(page: Page, seed: SyncSeed = {}) {
           const transfers = produced?.transfers ?? [];
           const receipt = produced?.receipt ?? { at: 1700000000, compared, uploaded, downloaded, transfers };
           control.storedReceipt = receipt;
-          if (!control.localOnly.length && !control.conflicts.length && !control.blockers.length) control.lastSuccess = 1700000000;
+          if (!control.conflicts.length && !control.blockers.length) control.lastSuccess = 1700000000;
           return { ...status(), uploaded, downloaded, compared, transfers, receipt, lastSuccess: control.lastSuccess, pendingChanges: 0 };
         }
         if (command === 'retry_restore_blocker') {
@@ -393,6 +397,23 @@ test('an unconnected WebDAV dialog collects only the connection', async ({ page 
     previousEncryptionPassword: '',
     enabled: true,
   });
+});
+
+test('switching spaces verifies the replacement and waits for confirmation', async ({ page }) => {
+  await install(page, { configured: true, enabled: false, lastError: '远端同步空间已更换，本机资料未改动', replacementSpaceId: 'space-b' });
+  await openMigration(page);
+  await page.getByRole('button', { name: '修改连接' }).click();
+  await page.getByLabel('用户名', { exact: true }).fill('me');
+  await page.getByLabel('连接口令', { exact: true }).fill('connection-pw');
+  const save = page.getByRole('button', { name: '验证并保存' });
+  await save.click();
+  const confirm = page.getByRole('dialog', { name: '切换到新的同步空间？' });
+  await confirm.getByRole('button', { name: '取消' }).click();
+  await expect(save).toBeEnabled();
+  await save.click();
+  await confirm.getByRole('button', { name: '使用新空间' }).click();
+  await expect(page.getByRole('button', { name: '立即同步', exact: true })).toBeEnabled();
+  await expect(page.getByText(/远端同步空间已更换/)).toHaveCount(0);
 });
 
 test('a connected WebDAV with nothing blocking shows sync, the last result, and readiness', async ({ page }) => {
@@ -706,7 +727,7 @@ test('unsupported project organization and scoped prompts remain local and the r
   const result=page.getByRole('dialog', { name: '同步结果', exact: true });
   await expect(result.getByText('已处理可同步部分，仍有 3 项本地保留')).toBeVisible();
   await expect(result.getByText('已经和云端一致', { exact: true })).toHaveCount(0);
-  await expect(result.getByText(/不能视为全部同步完成/)).toBeVisible();
+  await expect(result.getByText(/另有 3 项仅保留在本机/)).toBeVisible();
   await result.getByRole('button', { name: '知道了', exact: true }).click();
   await page.getByRole('button', { name: '导出加密配置包', exact: true }).click();
   const exporting=page.getByRole('region', { name: '导出加密配置包', exact: true });

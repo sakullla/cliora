@@ -259,6 +259,13 @@ fn webdav_projects_and_project_configuration_stay_local_with_legacy_heads() {
     };
     let deployment_key = format!("deployment:{}", deployment.id());
     let mut legacy = vec![
+        PortableEntity { id: "legacy-rule".into(), payload: PortablePayload::Library(crate::library::LibraryItem {
+            id: "legacy-rule".into(), kind: crate::library::LibraryKind::Rule, title: "Remote project rule".into(),
+            project_id: Some("foreign".into()), body: "private".into(), category: String::new(), version: 1, updated_at: 0,
+        }) },
+        PortableEntity { id: "legacy-preset".into(), payload: PortablePayload::AcpPreset(serde_json::from_value(
+            serde_json::json!({"id":"legacy-preset", "name":"Remote preset", "protocol":"auto", "additionalDirectories":["/device/other"]})
+        ).unwrap()) },
         PortableEntity { id: super::super::binding_id(&binding.tool, &binding.scope_key), payload: PortablePayload::Binding(binding) },
         PortableEntity { id: deployment.id(), payload: PortablePayload::Deployment(deployment) },
     ];
@@ -304,6 +311,8 @@ fn webdav_projects_and_project_configuration_stay_local_with_legacy_heads() {
     let received = run(&fresh, &store, &registry, false).unwrap();
     assert_eq!((received.uploaded, received.downloaded), (0, 0));
     assert!(crate::projects::get(&fresh, "same").is_err());
+    assert!(crate::library::get(&fresh, "legacy-rule").is_err());
+    assert!(crate::acp_presets::get(&fresh, "legacy-preset").unwrap().is_none());
     assert!(received.blockers.is_empty());
     assert!(resolve(&db, &store, &registry, "project:same", None).is_err());
     assert!(resolve(&db, &store, &registry, &deployment_key, None).is_err());
@@ -343,8 +352,84 @@ fn setup(server: &Server) -> SyncSetup {
         auth_password: "secret-passphrase".into(),
         encryption_password: String::new(),
         previous_encryption_password: String::new(),
+        confirmed_space_id: None,
         enabled: true,
     }
+}
+
+#[test]
+fn replaced_space_needs_confirmation_and_compares_again_without_old_history() {
+    let server = Server::new();
+    let temp = tempfile::tempdir().unwrap();
+    let db = database(&temp.path().join("local"));
+    let peer = database(&temp.path().join("peer"));
+    let store = MemoryCredentials::default();
+    let registry = Registry::builtins();
+    configure(&db, &store, setup(&server)).unwrap();
+    put_library(&db, "previously published");
+    run(&db, &store, &registry, false).unwrap();
+    put_library(&db, "local edit");
+    let old = read_config(&db).unwrap().unwrap();
+    server.state.lock().unwrap().files.clear();
+    configure(&peer, &store, setup(&server)).unwrap();
+    put_library(&peer, "other space");
+    run(&peer, &store, &registry, false).unwrap();
+    let before = server.state.lock().unwrap().files.clone();
+    assert!(run(&db, &store, &registry, true).unwrap_err().contains("同步空间已更换"));
+    let ConfigureResult::Replacement { replacement_space_id } = configure(&db, &store, setup(&server)).unwrap() else {
+        panic!("expected a confirmation for the newly verified space");
+    };
+    let mut request = setup(&server);
+    request.confirmed_space_id = Some(old.space_id);
+    assert!(configure(&db, &store, request.clone()).is_err());
+    assert_eq!(read_config(&db).unwrap().unwrap().auth_secret_id, old.auth_secret_id);
+    assert_eq!(server.state.lock().unwrap().files, before);
+    assert_eq!(body(&db).as_deref(), Some("local edit"));
+    request.confirmed_space_id = Some(replacement_space_id);
+    let ConfigureResult::Connected(status) = configure(&db, &store, request).unwrap() else {
+        panic!("verified space was not adopted");
+    };
+    assert!(status.last_error.is_none() && status.receipt.is_none() && status.last_success.is_none());
+    assert_eq!(status.pending_changes, 1);
+    let result = run(&db, &store, &registry, false).unwrap();
+    assert_eq!(result.conflicts.len(), 1);
+    assert_eq!(result.conflicts[0].key, "library:library-1");
+    assert_eq!(body(&db).as_deref(), Some("local edit"));
+}
+
+#[test]
+fn local_rule_and_path_bound_preset_do_not_upload_or_publish_deletions() {
+    let server = Server::new();
+    let temp = tempfile::tempdir().unwrap();
+    let db = database(temp.path());
+    let store = MemoryCredentials::default();
+    let registry = Registry::builtins();
+    configure(&db, &store, setup(&server)).unwrap();
+    let rule = |project_id, expected_version| crate::library::LibraryDraft {
+        id: Some("rule".into()), kind: crate::library::LibraryKind::Rule, title: "Rule".into(),
+        category: String::new(), body: "content".into(), project_id, expected_version,
+    };
+    let preset = |dirs: Vec<&str>| serde_json::from_value(serde_json::json!({
+        "id": "preset", "name": "Preset", "additionalDirectories": dirs
+    })).unwrap();
+    let global = crate::library::save(&db, rule(None, None)).unwrap();
+    crate::acp_presets::save(&db, preset(vec!["cliora-home:/portable"])).unwrap();
+    assert_eq!(run(&db, &store, &registry, false).unwrap().uploaded, 2);
+    let before = server.state.lock().unwrap().files.clone();
+    db.with_connection(|conn| {
+        conn.execute("INSERT INTO projects(id,name,path,last_opened) VALUES('p','Local','/device/work',0)", []).unwrap();
+        Ok(())
+    }).unwrap();
+    crate::library::save(&db, rule(Some("p".into()), Some(global.version))).unwrap();
+    crate::acp_presets::save(&db, preset(vec![r"Z:\device\work"])).unwrap();
+    let result = run(&db, &store, &registry, false).unwrap();
+    assert_eq!((result.uploaded, result.downloaded, result.pending_changes), (0, 0, 0));
+    assert!(result.local_only.iter().any(|item| item.key == "library:rule"));
+    assert!(result.local_only.iter().any(|item| item.key == "acp_preset:preset"));
+    crate::projects::remove(&db, "p").unwrap();
+    crate::acp_presets::delete(&db, "preset").unwrap();
+    run(&db, &store, &registry, false).unwrap();
+    assert_eq!(server.state.lock().unwrap().files, before);
 }
 
 fn seed_named_mcp(db: &Database, id: &str, command: &str) {
@@ -2105,7 +2190,7 @@ fn multi_repository_legacy_prompt_without_metadata_is_local_only() {
 }
 
 #[test]
-fn multi_repository_sync_does_not_claim_full_success_for_unsupported_organization() {
+fn multi_repository_sync_records_success_for_eligible_items_and_lists_local_organization() {
     let server = Server::new();
     let temp = tempfile::tempdir().unwrap();
     let db = database(temp.path());
@@ -2114,7 +2199,8 @@ fn multi_repository_sync_does_not_claim_full_success_for_unsupported_organizatio
     db.with_connection(|conn| { conn.execute("INSERT INTO workspace_projects(id,name) VALUES ('business','Business')", []).unwrap(); Ok(()) }).unwrap();
     configure(&db, &store, setup(&server)).unwrap();
     let result = run(&db, &store, &registry, false).unwrap();
-    assert!(result.last_success.is_none(), "uploading supported items must not claim the organization was synced");
+    assert!(result.last_success.is_some());
+    assert_eq!(result.pending_changes, 0);
     let status = serde_json::to_value(result).unwrap();
     assert!(status["localOnly"].as_array().is_some_and(|items| items.iter().any(|item| item["key"] == "workspace:business")));
 }

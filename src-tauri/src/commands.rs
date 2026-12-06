@@ -720,7 +720,7 @@ pub fn get_webdav_status(app: AppHandle) -> Result<portable::sync::SyncStatus, A
 pub async fn configure_webdav(
     app: AppHandle,
     setup: portable::sync::SyncSetup,
-) -> Result<portable::sync::SyncStatus, ApiError> {
+) -> Result<portable::sync::ConfigureResult, ApiError> {
     let db = app.state::<AppState>().database(&app)?;
     blocking(move || {
         portable::sync::configure(&db, &AppCredentialStore, setup).map_err(native_error)

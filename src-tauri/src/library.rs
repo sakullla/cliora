@@ -179,6 +179,7 @@ pub fn save(db: &Database, mut draft: LibraryDraft) -> Result<LibraryItem, Strin
         }.map_err(|error| error.to_string())?;
         if changed != 1 { return Err("资料已在其他窗口更改，请重新读取后再保存".into()); }
         if let Some(meta)=prompt_meta {crate::prompts::restore_metadata(&tx,&id,&meta)?;}
+        else { crate::portable::sync::remember_library_scope(&tx, &id, draft.project_id.is_some())?; }
         tx.commit().map_err(|error| error.to_string())
     })?;
     get(db, &id)
@@ -191,6 +192,8 @@ pub fn delete(db: &Database, id: &str, expected_version: u64) -> Result<(), Stri
         if item.kind==LibraryKind::Prompt {
             let meta=crate::prompts::effective_metadata(&tx,&item)?;
             crate::portable::sync::remember_prompt_scope(&tx,id,&meta.scope)?;
+        } else if item.project_id.is_some() {
+            crate::portable::sync::remember_library_scope(&tx, id, true)?;
         }
         tx.execute("DELETE FROM library_items WHERE id=?1 AND version=?2",params![id,expected_version as i64]).map_err(|e|e.to_string())?;
         tx.commit().map_err(|e|e.to_string())

@@ -387,22 +387,31 @@ pub fn list(db: &Database) -> Result<Vec<AcpLaunchPreset>, String> {
 
 pub fn get(db: &Database, id: &str) -> Result<Option<AcpLaunchPreset>, String> {
     let id = validate_id(id)?;
-    db.with_read_connection(|conn| {
-        let row: Option<(String, String, String, String, i64)> = conn
-            .query_row(
-                "SELECT id, name, protocol, data_json, updated_at
-                 FROM acp_launch_presets
-                 WHERE id = ?1",
-                [&id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
-            )
-            .optional()
-            .map_err(|error| error.to_string())?;
-        row.map(|(id, name, protocol, data_json, updated_at)| {
-            row_to_preset(id, name, protocol, data_json, updated_at)
-        })
-        .transpose()
+    db.with_read_connection(|conn| get_on(conn, &id))
+}
+
+fn get_on(conn: &Connection, id: &str) -> Result<Option<AcpLaunchPreset>, String> {
+    let row: Option<(String, String, String, String, i64)> = conn
+        .query_row(
+            "SELECT id, name, protocol, data_json, updated_at
+             FROM acp_launch_presets
+             WHERE id = ?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    row.map(|(id, name, protocol, data_json, updated_at)| {
+        row_to_preset(id, name, protocol, data_json, updated_at)
     })
+    .transpose()
+}
+
+fn record_sync_scope(conn: &Connection, id: &str) -> Result<(), String> {
+    if let Some(preset) = get_on(conn, id)? {
+        crate::portable::sync::remember_preset_scope(conn, preset)?;
+    }
+    Ok(())
 }
 
 pub fn save(db: &Database, draft: AcpLaunchPresetDraft) -> Result<AcpLaunchPreset, String> {
@@ -427,7 +436,8 @@ pub fn save(db: &Database, draft: AcpLaunchPresetDraft) -> Result<AcpLaunchPrese
     let protocol = draft.protocol;
 
     db.with_connection(|conn| {
-        conn.execute(
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
             "INSERT INTO acp_launch_presets (id, name, protocol, data_json, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(id) DO UPDATE SET
@@ -444,7 +454,8 @@ pub fn save(db: &Database, draft: AcpLaunchPresetDraft) -> Result<AcpLaunchPrese
             ],
         )
         .map_err(|error| error.to_string())?;
-        Ok(())
+        record_sync_scope(&tx, &id)?;
+        tx.commit().map_err(|e| e.to_string())
     })?;
 
     Ok(AcpLaunchPreset {
@@ -462,13 +473,15 @@ pub fn save(db: &Database, draft: AcpLaunchPresetDraft) -> Result<AcpLaunchPrese
 pub fn delete(db: &Database, id: &str) -> Result<(), String> {
     let id = validate_id(id)?;
     db.with_connection(|conn| {
-        let affected = conn
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        record_sync_scope(&tx, &id)?;
+        let affected = tx
             .execute("DELETE FROM acp_launch_presets WHERE id = ?1", [&id])
             .map_err(|error| error.to_string())?;
         if affected == 0 {
             return Err("预设不存在，可能已被删除".into());
         }
-        Ok(())
+        tx.commit().map_err(|e| e.to_string())
     })
 }
 
@@ -516,7 +529,7 @@ pub(crate) fn restore_on(conn: &Connection, value: &PortableAcpLaunchPreset) -> 
         ],
     )
     .map_err(|error| error.to_string())?;
-    Ok(())
+    record_sync_scope(conn, &id)
 }
 
 #[cfg(test)]
