@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react';
 import type { WorkbenchTerminalSize } from '../../types/launch';
 import { useTranslation } from 'react-i18next';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type IDisposable } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
@@ -12,6 +12,7 @@ import { writeClipboard } from '../../lib/clipboard';
 import { contrastFloor, terminalTheme, type TerminalTheme } from './terminalTheme';
 import { registerTerminalLinks, type TerminalLinks } from './terminalLinks';
 import { TerminalScrollbar } from './TerminalScrollbar';
+import { computeScrollbarMatchMarks, findBufferMatches, type ScrollbarMatchMark, type TerminalMatch, type TerminalMatchSpan } from './terminalSearch';
 import { TerminalWebglLifecycle } from './terminalWebgl';
 import { TerminalRenderPause } from './terminalRenderPause';
 import type { OutputChunk, PendingTerminalOutput } from './pendingOutput';
@@ -56,7 +57,7 @@ export function ActivityGlyph({ sessionId }: { sessionId: string }) {
   return <><span className={styles.titleGlyph}>{glyph}</span>{' '}</>;
 }
 
-export type TerminalMatch = { row: number; col: number; length: number };
+export type { TerminalMatch, TerminalMatchSpan };
 
 /** One output event. `offset` is the stream position of its first byte when the host reports it. */
 export type { OutputChunk } from './pendingOutput';
@@ -84,6 +85,8 @@ export type TerminalHandle = {
   scrollToBottom: () => void;
   selectAll: () => void;
   hasSelection: () => boolean;
+  getSelection: () => string;
+  clearSelection: () => void;
   copySelection: () => boolean;
   paste: (text: string) => void;
   readonly bracketedPaste: boolean;
@@ -91,6 +94,7 @@ export type TerminalHandle = {
   pasteFiles: (files: File[]) => void;
   readOutput: () => string;
   findMatches: (query: string, caseSensitive?: boolean) => TerminalMatch[];
+  highlightMatches: (matches: TerminalMatch[], activeIndex: number) => void;
   revealMatch: (match: TerminalMatch | null) => void;
 };
 
@@ -288,9 +292,8 @@ export function terminalKeyAction(event: Pick<KeyboardEvent, 'key' | 'code' | 'c
   if (mod && !altKey && !shiftKey && key === '0') return { kind: 'shortcut', action: 'zoomReset' };
   if (altKey && !ctrlKey && !metaKey && !shiftKey) {
     // macOS turns Option+N into a dead key (`key` is 'Dead'), so the physical key decides.
+    // Alt+Arrow belongs to the running CLI; Ctrl+Tab cycles sessions everywhere.
     if (lower === 'n' || event.code === 'KeyN') return { kind: 'shortcut', action: 'newSession' };
-    if (options.canSwitch && key === 'ArrowUp') return { kind: 'shortcut', action: 'prevSession' };
-    if (options.canSwitch && key === 'ArrowDown') return { kind: 'shortcut', action: 'nextSession' };
   }
   return null;
 }
@@ -471,6 +474,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
   shownRef.current = active || peeking;
   const viewportRef = useRef<HTMLElement | null>(null);
   const userScrollRef = useRef(false);
+  const findStateRef = useRef<{ matches: TerminalMatch[]; activeIndex: number } | null>(null);
   const [, setScrollVersion] = useState(0);
   const imeRef = useRef<TerminalIme | null>(null);
   const startedAtRef = useRef(startedAt);
@@ -948,7 +952,9 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       }
       // The public buffer reports the virtual viewport's authoritative position.
       // xterm 6 no longer uses a native DOM scrollTop for terminal history.
-      const away = userScrollRef.current && isAwayFromBottom();
+      const atBottom = !isAwayFromBottom();
+      if (awayFromBottom && atBottom) userScrollRef.current = false;
+      const away = userScrollRef.current && !atBottom;
       if (away && activeRef.current) scheduleRepaint();
       if (away === awayFromBottom) return;
       awayFromBottom = away;
@@ -1021,9 +1027,21 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       if (!activityTimer) activityTimer = window.setTimeout(inspectActivity, activeRef.current ? ACTIVE_ACTIVITY_INSPECT_MS : HIDDEN_ACTIVITY_INSPECT_MS);
       // Do not start a second animation frame when xterm already follows the
       // last row. Keep the deferred correction for a genuinely moved viewport.
-      if (activeRef.current && !awayFromBottom && term.buffer.active.viewportY < term.buffer.active.baseY) scrollToLatest();
+      if (activeRef.current && !awayFromBottom && !userScrollRef.current && term.buffer.active.viewportY < term.buffer.active.baseY) scrollToLatest();
       reportScroll();
       bridge.current.outputWritten(sessionId);
+    });
+
+    const MAX_FIND_DECORATIONS = 500;
+    const findDisposables: IDisposable[] = [];
+    const clearFindDecorations = () => {
+      while (findDisposables.length) {
+        try { findDisposables.pop()?.dispose(); } catch { /* Already disposed. */ }
+      }
+    };
+    const bufferChangeSub = term.buffer.onBufferChange(() => {
+      clearFindDecorations();
+      if (!disposed) setScrollVersion((version) => version + 1);
     });
 
     const handle: TerminalHandle = {
@@ -1033,6 +1051,8 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       scrollToBottom: scrollToLatest,
       selectAll: () => { if (!disposed) term.selectAll(); },
       hasSelection: () => !disposed && term.hasSelection(),
+      getSelection: () => (!disposed && term.hasSelection() ? term.getSelection() : ''),
+      clearSelection: () => { if (!disposed) term.clearSelection(); },
       copySelection: () => !disposed && copySelection(),
       paste: (text: string) => { if (!disposed && activeRef.current && runningRef.current && text) term.paste(text); },
       get bracketedPaste() { return term.modes.bracketedPasteMode; },
@@ -1064,25 +1084,50 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
         return lines.join('\n');
       },
       findMatches: (query: string, caseSensitive = false) => {
-        const trimmed = query.trim();
-        const needle = caseSensitive ? trimmed : trimmed.toLowerCase();
-        if (disposed || !needle) return [];
-        const buffer = term.buffer.active;
-        const found: TerminalMatch[] = [];
-        for (let row = 0; row < buffer.length; row += 1) {
-          const line = buffer.getLine(row);
-          if (!line) continue;
-          const raw = line.translateToString(true);
-          const text = caseSensitive ? raw : raw.toLowerCase();
+        if (disposed) return [];
+        return findBufferMatches(term.buffer.active, query, { caseSensitive, cols: term.cols });
+      },
+      highlightMatches: (matches: TerminalMatch[], activeIndex: number) => {
+        findStateRef.current = matches.length ? { matches, activeIndex } : null;
+        clearFindDecorations();
+        if (!disposed && matches.length > 0 && term.buffer.active.type === 'normal') {
+          const buffer = term.buffer.active;
+          const cursorLine = buffer.baseY + buffer.cursorY;
           let start = 0;
-          while (start <= text.length - needle.length) {
-            const index = text.indexOf(needle, start);
-            if (index < 0) break;
-            found.push({ row, col: index, length: needle.length });
-            start = index + Math.max(1, needle.length);
+          let end = matches.length;
+          if (matches.length > MAX_FIND_DECORATIONS) {
+            const center = Math.max(0, Math.min(matches.length - 1, activeIndex));
+            start = Math.max(0, Math.min(matches.length - MAX_FIND_DECORATIONS, center - Math.floor(MAX_FIND_DECORATIONS / 2)));
+            end = start + MAX_FIND_DECORATIONS;
+          }
+          for (let index = start; index < end; index += 1) {
+            const match = matches[index];
+            const isActive = index === activeIndex;
+            const spans = match.spans?.length ? match.spans : [{ row: match.row, col: match.col, length: match.length }];
+            for (const span of spans) {
+              try {
+                const marker = term.registerMarker(span.row - cursorLine);
+                if (!marker || marker.isDisposed) continue;
+                findDisposables.push(marker);
+                const decoration = term.registerDecoration({
+                  marker,
+                  x: Math.max(0, span.col),
+                  width: Math.max(1, span.length),
+                  height: 1,
+                  layer: isActive ? 'top' : 'bottom',
+                });
+                if (!decoration) continue;
+                findDisposables.push(decoration);
+                decoration.onRender((element) => {
+                  element.dataset.termFindMatch = isActive ? 'current' : 'other';
+                  element.classList.add(styles.termFindDecoration);
+                  element.classList.toggle(styles.termFindDecorationCurrent, isActive);
+                });
+              } catch { /* Buffer may have scrolled or switched while decorating. */ }
+            }
           }
         }
-        return found;
+        if (!disposed) setScrollVersion((version) => version + 1);
       },
       revealMatch: (match: TerminalMatch | null) => {
         if (disposed) return;
@@ -1091,8 +1136,10 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
           return;
         }
         try {
+          userScrollRef.current = true;
           term.select(match.col, match.row, match.length);
           term.scrollToLine(Math.max(0, match.row - 3));
+          reportScroll();
         } catch { /* The buffer may have changed since this match was found. */ }
       },
     };
@@ -1385,6 +1432,9 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       gridSub.dispose();
       scrollSub.dispose();
       parsedSub.dispose();
+      bufferChangeSub.dispose();
+      clearFindDecorations();
+      findStateRef.current = null;
       cursorSub.dispose();
       subscription.dispose();
       binarySubscription.dispose();
@@ -1540,11 +1590,20 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
 
   // A temporary look shows this same node without making it active, so fit stays idle.
   const placement: CSSProperties | undefined = pane != null && pane >= 0 && !peeking ? { gridColumn: pane + 1, gridRow: 1 } : undefined;
+  const term = termRef.current;
+  const scrollbarMarks: ScrollbarMatchMark[] | undefined =
+    term && findStateRef.current?.matches.length && term.buffer.active.type === 'normal'
+      ? computeScrollbarMatchMarks(
+        findStateRef.current.matches,
+        findStateRef.current.activeIndex,
+        term.buffer.active.baseY + term.rows,
+      )
+      : undefined;
   return <div className={styles.terminalInstance} hidden={!active && !peeking} style={placement} data-pane-session={sessionId} data-focused={(active && focused) || undefined} data-running={running || undefined} data-peeking={peeking || undefined}>
     {header}
     <div className={styles.terminalBody}>
       <div ref={host} className={styles.terminalHost} aria-label={label} data-blink={(cursorBlink && active && focused && running) || undefined} />
-      <TerminalScrollbar terminal={termRef.current} viewport={viewportRef.current} onUserScroll={() => { userScrollRef.current = true; }} />
+      <TerminalScrollbar terminal={term} viewport={viewportRef.current} marks={scrollbarMarks} onUserScroll={() => { userScrollRef.current = true; }} />
       {overlay}
     </div>
     {footer}

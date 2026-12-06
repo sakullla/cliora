@@ -105,7 +105,7 @@ export function TerminalAppearance({ kind, open, theme, fontSize, defaultFontSiz
       </div>
       <div className={styles.appearanceSwitches}>
         {keys.cursorBlink && <button type="button" role="switch" aria-checked={cursorBlink} onClick={onCursorBlink}><span><Icon name="terminal" size={14} />{t('sessions.cursorBlink')}</span><span className={styles.switchTrack} aria-hidden="true"><i /></span></button>}
-        <button type="button" role="switch" aria-checked={soundEnabled} onClick={onSound}><span><Icon name="info" size={14} />{t('sessions.sound')}</span><span className={styles.switchTrack} aria-hidden="true"><i /></span></button>
+        <button type="button" role="switch" aria-checked={soundEnabled} onClick={onSound}><span><Icon name="bell" size={14} />{t('sessions.sound')}</span><span className={styles.switchTrack} aria-hidden="true"><i /></span></button>
       </div>
       {keys.note && <p className={styles.appearanceFoot} data-appearance-note>{t(keys.note)}</p>}
       <div className={styles.appearanceFoot}><Icon name="command" size={12} /><span>{t('sessions.displayShortcutHint', { shortcut: modLabel })}</span></div>

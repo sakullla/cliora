@@ -5624,3 +5624,271 @@ test('markdown tables keep short identifier columns horizontal and scroll wide t
     expect(layout.pageOverflow).toBeLessThanOrEqual(1);
   }
 });
+
+test('terminal context quote keeps full multi-line selection without touching clipboard and quick input guards empty submits, draft badge, clear, and history', async ({ page }) => {
+  await page.addInitScript(() => {
+    const writes: string[] = [];
+    Object.assign(window, { __clipboardWrites: writes });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: async (text: string) => { writes.push(text); },
+        readText: async () => 'keep-my-clipboard',
+      },
+    });
+  });
+  await openWorkbench(page);
+  const stage = page.getByRole('region', { name: '当前会话' });
+  const multiLines = [
+    'LINE1_ALPHA_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_END1',
+    'LINE2_BETA_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_END2',
+    'LINE3_GAMMA_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_END3',
+    'LINE4_DELTA_0123456789_ABCDEFGHIJKLMNOPQRSTUVWXYZ_END4',
+  ];
+  await page.evaluate((text) => {
+    (window as unknown as { __output: (t: string) => void }).__output('\r\n' + text + '\r\n');
+  }, multiLines.join('\r\n'));
+  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('LINE4_DELTA');
+
+  // Select all via terminal surface right-click menu, then right-click again to quote into composer.
+  const screen = page.locator('.xterm-screen:visible').first();
+  await screen.click({ button: 'right' });
+  const menu1 = page.getByRole('menu', { name: '终端操作', exact: true });
+  await menu1.getByRole('menuitem', { name: '全选', exact: true }).click();
+  await screen.click({ button: 'right' });
+  const menu2 = page.getByRole('menu', { name: '终端操作', exact: true });
+  await menu2.getByRole('menuitem', { name: '引用到快捷输入', exact: true }).click();
+
+  const composer = stage.getByRole('region', { name: '多行输入与提示词投递' });
+  const textarea = composer.getByRole('textbox');
+  await expect(textarea).toBeFocused();
+  const quoted = await textarea.inputValue();
+  expect(quoted.length).toBeGreaterThan(150);
+  for (const line of multiLines) expect(quoted).toContain(line);
+  // System clipboard must stay untouched and no "已复制" toast should show.
+  expect(await page.evaluate(() => (window as unknown as { __clipboardWrites: string[] }).__clipboardWrites)).toEqual([]);
+  await expect(stage.getByRole('status').filter({ hasText: '已复制' })).toHaveCount(0);
+
+  // Clear button resets draft and disables submit; Enter on empty/whitespace sends nothing to PTY.
+  await composer.getByRole('button', { name: '清空', exact: true }).click();
+  await expect(textarea).toHaveValue('');
+  await expect(textarea).toBeFocused();
+  const sendBtn = composer.getByRole('button', { name: '发送', exact: true });
+  await expect(sendBtn).toBeDisabled();
+  await page.evaluate(() => { (window as unknown as { __writeLog: unknown[] }).__writeLog.length = 0; });
+  await textarea.press('Enter');
+  await textarea.fill('   ');
+  await expect(sendBtn).toBeDisabled();
+  await textarea.press('Enter');
+  expect(await writes(page)).toEqual([]);
+
+  // Collapsing with a non-empty draft marks the toolbar quick-input trigger with a visible draft indicator.
+  await textarea.fill('draft-kept-on-collapse');
+  await textarea.press('Escape');
+  await expect(composer).toHaveCount(0);
+  const trigger = stage.getByRole('button', { name: '快捷输入', exact: true });
+  await expect(trigger).toHaveAttribute('data-has-draft', 'true');
+  await trigger.click();
+  await expect(textarea).toHaveValue('draft-kept-on-collapse');
+
+  // Sending builds per-session history navigable via ArrowUp / ArrowDown.
+  await textarea.fill('first-history-cmd');
+  await sendBtn.click();
+  await expect(textarea).toHaveValue('');
+  await textarea.fill('second-history-cmd');
+  await textarea.press('Enter');
+  await expect(textarea).toHaveValue('');
+
+  await textarea.press('ArrowUp');
+  await expect(textarea).toHaveValue('second-history-cmd');
+  await textarea.press('ArrowUp');
+  await expect(textarea).toHaveValue('first-history-cmd');
+  await textarea.press('ArrowDown');
+  await expect(textarea).toHaveValue('second-history-cmd');
+  await textarea.press('ArrowDown');
+  await expect(textarea).toHaveValue('');
+});
+
+test('terminal find matches across soft wraps, locks scroll during streaming with decorations and scrollbar marks, and thumb drag preserves grab point', async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 680 });
+  await openWorkbench(page);
+  const stage = page.getByRole('region', { name: '当前会话' });
+  const longWrappedPath = '/srv/project/cliora/packages/very-long-module-name/sub/nested/directory/with/segments/softWrappedTargetFile.tsx';
+  await page.evaluate((wrappedPath) => {
+    const lines: string[] = [
+      `wrapped-ref ${wrappedPath}`,
+      'hit-000 target-keyword-alpha',
+    ];
+    for (let i = 1; i <= 140; i += 1) {
+      lines.push(i % 45 === 0 ? `hit-${i} target-keyword-alpha` : `filler-row-${String(i).padStart(3, '0')}`);
+    }
+    (window as unknown as { __output: (t: string) => void }).__output('\r\n' + lines.join('\r\n') + '\r\n');
+  }, longWrappedPath);
+  const viewport = page.locator('.xterm-scrollable-element:visible');
+  await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('filler-row-140');
+  await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(20);
+
+  // 1. Soft-wrapped path spanning multiple physical rows is found as one match.
+  await page.keyboard.press('Control+Shift+F');
+  const find = stage.getByRole('searchbox', { name: '在终端输出中查找…' });
+  await find.fill(longWrappedPath);
+  await expect(stage).toContainText('1 / 1');
+
+  // 2. Multi-hit search highlights current vs other hits (xterm decorations + scrollbar ticks)
+  //    and locks the historical viewport position while live output streams.
+  await find.fill('target-keyword-alpha');
+  await expect(stage).toContainText(/^.*1 \/ 4/);
+  await expect.poll(async () => (await readScroll(viewport)).top).toBeLessThan(15);
+  await expect(page.locator('[data-scroll-away]')).toHaveCount(1);
+  await expect(page.locator('[data-term-find-match="current"]').first()).toBeVisible();
+  await expect(page.locator('[data-terminal-scroll-mark="current"]')).toHaveCount(1);
+  await expect.poll(() => page.locator('[data-terminal-scroll-mark="other"]').count()).toBeGreaterThanOrEqual(2);
+
+  const lockedTop = (await readScroll(viewport)).top;
+  const maxBeforeStream = (await readScroll(viewport)).max;
+  for (let batch = 0; batch < 5; batch += 1) {
+    await page.evaluate((b) => {
+      const chunk = Array.from({ length: 6 }, (_, i) => `live-stream-batch-${b}-line-${i}`).join('\r\n');
+      (window as unknown as { __output: (t: string) => void }).__output(chunk + '\r\n');
+    }, batch);
+    await page.waitForTimeout(60);
+  }
+  await expect.poll(async () => (await readScroll(viewport)).max).toBeGreaterThan(maxBeforeStream + 20);
+  // Viewport stayed locked near the historical match instead of snapping to the bottom.
+  expect(Math.abs((await readScroll(viewport)).top - lockedTop)).toBeLessThanOrEqual(3);
+
+  // 3. Close find, return to bottom, then verify thumb pointerdown grab offset doesn't jump
+  //    and dragging to bottom aligns thumb bottom edge flush with track bottom.
+  await find.press('Escape');
+  await expect(page.locator('[data-terminal-scroll-mark]')).toHaveCount(0);
+  await page.getByRole('button', { name: '回到最新输出', exact: true }).click();
+  await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
+
+  const scrollbar = page.getByRole('scrollbar', { name: '终端滚动条', exact: true });
+  await scrollbar.focus();
+  await page.keyboard.press('Home');
+  await expect.poll(async () => (await readScroll(viewport)).top).toBe(0);
+  const thumb = scrollbar.locator('[class*="terminalScrollThumb"]');
+  const thumbBoxAtTop = (await thumb.boundingBox())!;
+  const trackBox = (await scrollbar.boundingBox())!;
+  // Pressing the bottom-ish half of the thumb must not jump the buffer position.
+  await page.mouse.move(thumbBoxAtTop.x + thumbBoxAtTop.width / 2, thumbBoxAtTop.y + thumbBoxAtTop.height * 0.75);
+  await page.mouse.down();
+  expect((await readScroll(viewport)).top).toBe(0);
+  // Drag all the way to the bottom of the track.
+  await page.mouse.move(trackBox.x + trackBox.width / 2, trackBox.y + trackBox.height, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await readScroll(viewport)).remaining).toBe(0);
+  const thumbBoxAtBottom = (await thumb.boundingBox())!;
+  expect(Math.abs((thumbBoxAtBottom.y + thumbBoxAtBottom.height) - (trackBox.y + trackBox.height))).toBeLessThanOrEqual(1.5);
+});
+
+test('OSC progress bar, narrow/split status retention, auto-dismissing floating notice, and compact ended bar labels', async ({ page }) => {
+  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
+  await page.setViewportSize({ width: 1280, height: 760 });
+  await openWorkbench(page);
+  const stage = page.getByRole('region', { name: '当前会话' });
+
+  // Inject deterministic OSC 9;4 progress on s1 -> top thin progress bar reflects 64%.
+  await page.evaluate(() => {
+    (window as unknown as { __output: (t: string, id?: string) => void }).__output('\x1b]9;4;1;64\x07', 's1');
+  });
+  const progressBar = stage.locator('[data-terminal-progress="normal"]');
+  await expect(progressBar).toHaveAttribute('data-progress-percent', '64');
+  await expect(progressBar).toHaveCSS('height', '2px');
+
+  // Split view shows short command status directly inside each pane header.
+  await stage.getByRole('button', { name: '分屏', exact: true }).click();
+  await page.evaluate(() => {
+    (window as unknown as { __output: (t: string, id?: string) => void }).__output('\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;2\x07', 's2');
+  });
+  await expect(page.locator('[data-pane-session="s1"] [class*="paneHead"]')).toContainText('进度 64%');
+  await expect(page.locator('[data-pane-session="s2"] [class*="paneHead"]')).toContainText('命令退出码 2');
+  await stage.getByRole('button', { name: '分屏', exact: true }).click();
+
+  // At 720px narrow width (data-tight), salient progress status label stays visible.
+  await page.setViewportSize({ width: 720, height: 760 });
+  await expect(page.locator('[data-term-theme]')).toHaveAttribute('data-narrow', 'true');
+  const statusChip = stage.locator('[class*="statusChip"]').first();
+  await expect(statusChip.locator('[class*="statusLabel"] > span:first-child')).toBeVisible();
+  await expect(statusChip).toContainText('进度 64%');
+
+  // Wait for narrow-layout refit to settle before measuring terminal height.
+  const screenEl = page.locator('[data-pane-session="s1"] .xterm-screen');
+  let settledHeight = -1;
+  await expect.poll(async () => {
+    const next = Math.round((await screenEl.boundingBox())?.height ?? 0);
+    const stable = next > 0 && next === settledHeight;
+    settledHeight = next;
+    return stable;
+  }, { intervals: [120] }).toBe(true);
+  const canvasHeightBefore = (await screenEl.boundingBox())!.height;
+  await page.keyboard.press('Control+Shift+D');
+  const notice = page.locator('[data-workbench-notice]');
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('窗口太窄，暂时无法分屏');
+  const canvasHeightDuring = (await screenEl.boundingBox())!.height;
+  expect(Math.abs(canvasHeightDuring - canvasHeightBefore)).toBeLessThanOrEqual(1);
+  // Auto-dismisses without manual click.
+  await expect(notice).toHaveCount(0, { timeout: 7500 });
+
+  // Compact width (<=620px) ended bar clearly distinguishes Resume and Restart labels alongside exit code.
+  await page.setViewportSize({ width: 580, height: 760 });
+  await page.evaluate(() => {
+    (window as unknown as { __exit: (code: number, id?: string) => void }).__exit(3, 's1');
+  });
+  const endedBar = page.locator('[data-pane-session="s1"] [class*="endedBar"]');
+  await expect(endedBar).toBeVisible();
+  await expect(endedBar).toContainText('退出码 3');
+  const resumeBtn = endedBar.getByRole('button', { name: '恢复会话', exact: true });
+  const restartBtn = endedBar.getByRole('button', { name: '重新启动', exact: true });
+  await expect(resumeBtn.locator('[class*="endedRestartShort"]')).toBeVisible();
+  await expect(resumeBtn.locator('[class*="endedRestartShort"]')).toHaveText('恢复');
+  await expect(restartBtn.locator('[class*="endedRestartShort"]')).toBeVisible();
+  await expect(restartBtn.locator('[class*="endedRestartShort"]')).toHaveText('重启');
+});
+
+test('Alt+Arrow no longer switches sessions, shortcuts panel filters by session kind, and appearance sound uses bell icon', async ({ page }) => {
+  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
+  await openWorkbench(page);
+  const stage = page.getByRole('region', { name: '当前会话' });
+  const selectedTab = page.locator('[role="tab"][aria-selected="true"]');
+  await expect(selectedTab).toContainText('Codex');
+
+  // Alt+ArrowUp / Alt+ArrowDown must NOT hijack session switching; Ctrl+Tab switches sessions.
+  await page.locator('.xterm-helper-textarea:visible').focus();
+  await page.keyboard.press('Alt+ArrowDown');
+  await page.keyboard.press('Alt+ArrowUp');
+  await expect(selectedTab).toContainText('Codex');
+  await page.keyboard.press('Control+Tab');
+  await expect(selectedTab).toContainText('Claude Code');
+
+  // Terminal session shortcuts panel shows terminal group (with Esc and Ctrl+C) and hides ACP conversation group.
+  await stage.getByRole('button', { name: '键盘快捷键', exact: true }).click();
+  const shortcuts = page.getByRole('dialog', { name: '键盘快捷键' });
+  await expect(shortcuts.getByRole('heading', { name: '终端', exact: true })).toBeVisible();
+  await expect(shortcuts.getByRole('heading', { name: '对话', exact: true })).toHaveCount(0);
+  await expect(shortcuts).toContainText('关闭查找、面板或预览');
+  await expect(shortcuts).toContainText('发送中断信号');
+  await page.keyboard.press('Escape');
+  await expect(shortcuts).toHaveCount(0);
+
+  // Appearance panel sound switch uses the bell icon instead of info.
+  await stage.getByRole('button', { name: '终端显示', exact: true }).click();
+  const appearance = page.getByRole('dialog', { name: '终端显示' });
+  const soundPath = await appearance.getByRole('switch', { name: '提示音', exact: true }).locator('svg path').getAttribute('d');
+  expect(soundPath).toContain('M6 16.5v-5a6 6 0 0 1 12 0v5');
+  await page.keyboard.press('Escape');
+
+  // ACP session shortcuts panel shows conversation group (including Mod+Shift+E) and hides terminal group.
+  await installAcpMock(page, {
+    conversations: [acpSnapshot({ id: 'acp-kb-1', timeline: [agentMessage('m-kb', 'hello')] })],
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await stage.getByRole('button', { name: '键盘快捷键', exact: true }).click();
+  await expect(shortcuts.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
+  await expect(shortcuts.getByRole('heading', { name: '终端', exact: true })).toHaveCount(0);
+  await expect(shortcuts).toContainText('切换控制台（审查面板）');
+  await expect(shortcuts).toContainText('关闭查找、面板或预览');
+});

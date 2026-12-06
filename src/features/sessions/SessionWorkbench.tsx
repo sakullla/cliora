@@ -383,7 +383,7 @@ function playWorkbenchChime(kind: 'bell' | 'exit') {
 
 type MenuState = (
   | { kind: 'session'; sessionId: string; x: number; y: number; besideId: string | null }
-  | { kind: 'terminal'; sessionId: string; x: number; y: number; hasSelection: boolean; selection: string; surface: boolean }
+  | { kind: 'terminal'; sessionId: string; x: number; y: number; hasSelection: boolean; selection: string; findSelection: string; surface: boolean }
   /** Right-click on a conversation: what acts on its text, then the session menu. */
   | { kind: 'conversation'; sessionId: string; x: number; y: number; selection: string }
 ) & {
@@ -683,6 +683,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [listError, setListError] = useState('');
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
+  const [noticePaused, setNoticePaused] = useState(false);
+  useEffect(() => {
+    if (!notice) {
+      setNoticePaused(false);
+      return;
+    }
+    if (noticePaused) return;
+    const timer = window.setTimeout(() => setNotice(''), 5000);
+    return () => window.clearTimeout(timer);
+  }, [notice, noticePaused]);
   const [busy, setBusy] = useState('');
   const [retrying, setRetrying] = useState(false);
   const [reload, setReload] = useState(0);
@@ -933,10 +943,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const findIndexRef = useRef(0);
   const findKeyRef = useRef('');
   const findSessionRef = useRef<string | null>(null);
+  const findMatchesCountRef = useRef(0);
   const findRefreshTimer = useRef(0);
 
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
+  const [composerHistory, setComposerHistory] = useState<Record<string, string[]>>({});
+  const [composerSendingIds, setComposerSendingIds] = useState<Set<string>>(() => new Set());
   const composerSending = useRef(new Set<string>());
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
   useLayoutEffect(() => {
@@ -1859,7 +1872,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const next = target ?? !composerOpen;
     setAppearanceOpen(false);
     setComposerOpen(next);
-    if (next) requestAnimationFrame(() => composerInputRef.current?.focus());
+    if (next) requestAnimationFrame(() => {
+      const node = composerInputRef.current;
+      if (node) {
+        node.focus();
+        node.setSelectionRange(node.value.length, node.value.length);
+      }
+    });
     else focusSession(selectedId);
   }
 
@@ -2233,6 +2252,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     const previousId = findSessionRef.current;
     if (previousId && previousId !== selectedId) {
+      handles.current.get(previousId)?.highlightMatches([], -1);
       handles.current.get(previousId)?.revealMatch(null);
       // Paused, not cleared: coming back to the same match must not reopen what the reader folded.
       acpHandles.current.get(previousId)?.revealMatch(null, { suspend: true });
@@ -2243,7 +2263,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       findIndexRef.current = 0;
       findKeyRef.current = '';
       findSessionRef.current = null;
+      findMatchesCountRef.current = 0;
       if (selectedId) {
+        handles.current.get(selectedId)?.highlightMatches([], -1);
         handles.current.get(selectedId)?.revealMatch(null);
         acpHandles.current.get(selectedId)?.revealMatch(null);
       }
@@ -2257,6 +2279,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const nextIndex = key === findKeyRef.current ? Math.min(findIndexRef.current, Math.max(0, matches.length - 1)) : 0;
       findKeyRef.current = key;
       findIndexRef.current = nextIndex;
+      findMatchesCountRef.current = matches.length;
       setFindMatches(matches);
       setFindIndex(nextIndex);
       acpHandle.revealMatch(matches[nextIndex]?.kind === 'acp' ? matches[nextIndex].match : null);
@@ -2266,16 +2289,26 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!handle) {
       setFindMatches([]);
       setFindIndex(0);
+      findMatchesCountRef.current = 0;
       return;
     }
-    const matches: WorkbenchFindMatch[] = handle.findMatches(findQuery, findCase).map((match) => ({ kind: 'terminal', match }));
+    const terminalMatches = handle.findMatches(findQuery, findCase);
+    const matches: WorkbenchFindMatch[] = terminalMatches.map((match) => ({ kind: 'terminal', match }));
     const key = selectedId + '\n' + findQuery + '\n' + findCase;
-    const nextIndex = key === findKeyRef.current ? Math.min(findIndexRef.current, Math.max(0, matches.length - 1)) : 0;
+    const sameQuery = key === findKeyRef.current;
+    const hadMatches = findMatchesCountRef.current > 0;
+    const nextIndex = sameQuery ? Math.min(findIndexRef.current, Math.max(0, matches.length - 1)) : 0;
     findKeyRef.current = key;
     findIndexRef.current = nextIndex;
+    findMatchesCountRef.current = terminalMatches.length;
     setFindMatches(matches);
     setFindIndex(nextIndex);
-    handle.revealMatch(matches[nextIndex]?.kind === 'terminal' ? matches[nextIndex].match : null);
+    handle.highlightMatches(terminalMatches, terminalMatches.length ? nextIndex : -1);
+    // Keep the reader's locked scroll position during live output refreshes of the same query;
+    // jump immediately when the query changes or the first match appears.
+    if (!sameQuery || !hadMatches || !terminalMatches.length) {
+      handle.revealMatch(terminalMatches[nextIndex] ?? null);
+    }
   }, [findOpen, findQuery, findCase, selectedId, findRevision]);
 
   useEffect(() => { if (!splitRoom) setSplit(null); }, [splitRoom]);
@@ -2609,6 +2642,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       delete next[id];
       return next;
     });
+    setComposerHistory((current) => {
+      if (!(id in current)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    composerSending.current.delete(id);
+    setComposerSendingIds((current) => toggleInSet(current, id, false));
     pending.current.delete(id);
     writers.current.delete(id);
     handles.current.delete(id);
@@ -3748,7 +3789,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (peekSessionIdRef.current) return;
     if (!selected || !selected.running || composerSending.current.has(selected.id)) return;
     const text = composerDrafts[selected.id] ?? '';
+    if (!text.trim()) return;
     composerSending.current.add(selected.id);
+    setComposerSendingIds((current) => toggleInSet(current, selected.id, true));
     try {
       // A conversation prepares its own secret references when it sends (promptConversation)
       // and has no bracketed paste to wrap.
@@ -3759,12 +3802,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const input = !conversation && outgoing.includes('\n') && handles.current.get(selected.id)?.bracketedPaste
         ? `\x1b[200~${outgoing.replace(/\x1b/g, '')}\x1b[201~` : outgoing;
       if (!await sendToSession(selected, input + '\r')) return;
-      if (text) setComposerDrafts((current) => current[selected.id] === text ? { ...current, [selected.id]: '' } : current);
+      setComposerHistory((current) => {
+        const list = current[selected.id] ?? [];
+        if (list[list.length - 1] === text) return current;
+        const next = [...list, text];
+        if (next.length > 30) next.splice(0, next.length - 30);
+        return { ...current, [selected.id]: next };
+      });
+      setComposerDrafts((current) => current[selected.id] === text ? { ...current, [selected.id]: '' } : current);
       if (selectedIdRef.current === selected.id) requestAnimationFrame(() => composerInputRef.current?.focus());
     } catch (error) {
       bridge.current.writeError(error);
     } finally {
       composerSending.current.delete(selected.id);
+      setComposerSendingIds((current) => toggleInSet(current, selected.id, false));
     }
   }
 
@@ -3824,6 +3875,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // A deliberate step reveals again even when it lands on the match already shown.
       acpHandles.current.get(selectedId)?.revealMatch(target.match, { repeat: true });
     } else {
+      const terminalMatches = findMatches
+        .filter((entry): entry is { kind: 'terminal'; match: TerminalMatch } => entry.kind === 'terminal')
+        .map((entry) => entry.match);
+      handles.current.get(selectedId)?.highlightMatches(terminalMatches, next);
       handles.current.get(selectedId)?.revealMatch(target.match);
     }
   }
@@ -4020,9 +4075,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     const handle = handles.current.get(session.id);
     const hasSelection = !!handle?.hasSelection();
-    // The first selected line seeds find; a selection read here survives the menu taking focus.
-    const selection = surface && hasSelection ? (handle?.readOutput() ?? '').split('\n').map((line) => line.trim()).find(Boolean)?.slice(0, 120) ?? '' : '';
-    setMenu({ kind: 'terminal', sessionId: session.id, x, y, trigger, hasSelection, selection, surface });
+    // Preserve full multi-line selection for quoting; keep a compact single-line seed for find.
+    const rawSelection = surface && hasSelection ? (handle?.getSelection() ?? '').slice(0, 20000) : '';
+    const selection = rawSelection.trim() ? rawSelection : '';
+    const findSelection = selection ? selection.split('\n').map((line) => line.trim()).find(Boolean)?.slice(0, 120) ?? '' : '';
+    setMenu({ kind: 'terminal', sessionId: session.id, x, y, trigger, hasSelection: !!selection, selection, findSelection, surface });
   }
 
   /** Shift+F10 and the ContextMenu key reach the same menu a right-click opens. The terminal
@@ -4546,14 +4603,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
-      const step = event.key === 'ArrowDown' ? 1 : event.key === 'ArrowUp' ? -1 : 0;
-      if (step) {
-        if (event.defaultPrevented) return;
-        if (filteredSessions.length < 2) return;
-        event.preventDefault();
-        stepSession(step);
-        return;
-      }
       // Option+N on macOS reports a dead key, so match the physical key as well.
       if ((event.key.toLowerCase() === 'n' || event.code === 'KeyN') && terminalTools.length > 0) {
         event.preventDefault();
@@ -4743,10 +4792,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function paneHeader(session: WorkbenchSession) {
     // Focus follows the same rule the terminal pane uses: on screen and selected.
     const focused = renderActive && session.id === selectedId;
+    const paneCommand = commandOf(session);
+    const paneTask = taskStateOf(session);
+    const shownPaneCommand = paneCommand && commandReplacesTask(paneTask) ? paneCommand : null;
+    const paneStatusText = shownPaneCommand
+      ? shownPaneCommand.label
+      : (paneTask === 'needsYou' || paneTask === 'error' ? taskLabelOf(session) : '');
+    const paneStatusTone = shownPaneCommand ? shownPaneCommand.activityTone : sessionTone(session);
     return <div className={styles.paneHead}>
-                      <SessionActivityIcon tone={sessionTone(session)} slot="pane" className={styles.paneDot} label={stateLabel(session, sessionTone(session))} />
+                      <SessionActivityIcon tone={paneStatusTone} slot="pane" className={styles.paneDot} label={stateLabel(session, sessionTone(session))} />
                       <ToolIcon toolId={session.toolId} size={14} />
                       <strong>{taskTitle(session) ? <><ActivityGlyph sessionId={session.id} /><SessionTitle title={stableTitle(taskTitle(session))} /></> : toolName(session)}</strong>
+                      {paneStatusText && <span className={styles.paneStatus} data-tone={paneStatusTone} data-command={shownPaneCommand?.tone} title={paneStatusText}>{paneStatusText}</span>}
+                      {session.mode === 'yolo' && <span className={styles.paneMode} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(session.mode)}</span>}
                       <span className={styles.panePlace}>{placeOf(session)}</span>
                       {focused && <span className={styles.paneFocus}>{t('sessions.paneFocused')}</span>}
                       <button type="button" className={styles.paneClose} aria-label={t('sessions.closePane', { name: toolName(session) })} title={t('sessions.closePane', { name: toolName(session) })} onClick={(event) => { event.stopPropagation(); closePane(session.id); }}><Icon name="close" size={12} /></button>
@@ -4906,7 +4964,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             </div>;
           })}
         </div>}
-        {notice && <div className={styles.banner} data-tone="status" role="status"><div className={styles.bannerCopy}><p>{notice}</p></div><IconButton size="sm" icon={<Icon name="close" size={14} />} onClick={() => setNotice('')} aria-label={t('common.dismissError')} /></div>}
+        {notice && <div className={styles.noticeToast} role="status" data-workbench-notice=""
+          onMouseEnter={() => setNoticePaused(true)}
+          onMouseLeave={() => setNoticePaused(false)}
+          onFocus={() => setNoticePaused(true)}
+          onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setNoticePaused(false); }}>
+          <Icon name="info" size={14} />
+          <p>{notice}</p>
+          <IconButton size="sm" className={styles.noticeToastClose} icon={<Icon name="close" size={13} />} onClick={() => setNotice('')} aria-label={t('common.dismissError')} />
+        </div>}
         {worktreeOps.map((operation) => {
           const failed = operation.stage === 'failed';
           const finished = failed || operation.stage === 'succeeded';
@@ -5014,6 +5080,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const feedbackPanelTarget = feedback ? sessions.find(item => item.id === feedback.sessionId) ?? conversationRows.find(item => item.id === feedback.sessionId) ?? null : null;
           const feedbackPanelHere = !!feedback && (current?.id === feedback.sessionId
             || (activeTargetId === 'local' && !scopedSessions.some((item) => item.id === feedback.sessionId)));
+          const currentCommandState = current && current.running && !currentIsAcp ? commandById.get(current.id) ?? null : null;
+          const currentProgress = currentCommandState?.progress ?? null;
+          const hasComposerDraft = !!current && !currentIsAcp && current.running && !composerOpen && !!(composerDrafts[current.id]?.trim());
           return <div className={styles.window} hidden={!current && !feedbackPanelHere} data-split={split ? 'true' : undefined} data-tone={tone}>
             {current && <header className={styles.stageBar} data-window-titlebar={windowChrome ?? undefined} data-tauri-drag-region={windowChrome ? 'deep' : undefined} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop
@@ -5025,7 +5094,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               <div className={styles.stageLead}>
                 <span className={styles.stageIcon} role="img" aria-label={toolName(current)} data-tone={shownCommand ? badgeTone : tone} data-stage-icon="" data-tauri-drag-region="false" title={toolName(current) + ' · ' + t('sessions.stageIconHint')} onDoubleClick={(event) => { event.stopPropagation(); toggleRail(); }}><ToolIcon toolId={current.toolId} size={20} /><SessionActivityIcon tone={shownCommand ? badgeTone : tone} slot="stage" className={styles.stageIconDot} /></span>
                 <div className={styles.identityText}>
-                  <div className={styles.identityTitleRow} data-short={(title ? stableTitle(title) : toolName(current)).length <= SHORT_STAGE_TITLE || undefined}><h2 className={styles.stageTitle} title={title ? toolName(current) + ' · ' + stableTitle(title) : toolName(current)}>{title ? <><ActivityGlyph sessionId={current.id} /><SessionTitle title={stableTitle(title)} /></> : toolName(current)}</h2><Badge className={styles.statusChip} tone={sessionBadgeTone(badgeTone)} data-state={badgeTone} data-task={current ? currentTask : undefined} data-command={shownCommand?.tone} title={badgeTitle}><SessionActivityIcon tone={badgeTone} slot="status" className={styles.statusDot} /><span className={styles.statusLabel}><span>{badgeLabel}</span>{stateReserves.map((label) => <span key={label} aria-hidden="true">{label}</span>)}</span></Badge></div>
+                  <div className={styles.identityTitleRow} data-short={(title ? stableTitle(title) : toolName(current)).length <= SHORT_STAGE_TITLE || undefined}><h2 className={styles.stageTitle} title={title ? toolName(current) + ' · ' + stableTitle(title) : toolName(current)}>{title ? <><ActivityGlyph sessionId={current.id} /><SessionTitle title={stableTitle(title)} /></> : toolName(current)}</h2><Badge className={styles.statusChip} tone={sessionBadgeTone(badgeTone)} data-state={badgeTone} data-task={current ? currentTask : undefined} data-command={shownCommand?.tone} data-attention={current ? semanticsById.get(current.id)?.attention : undefined} title={badgeTitle}><SessionActivityIcon tone={badgeTone} slot="status" className={styles.statusDot} /><span className={styles.statusLabel}><span>{badgeLabel}</span>{stateReserves.map((label) => <span key={label} aria-hidden="true">{label}</span>)}</span></Badge></div>
                   {/* The stage icon already names the CLI; the running time leads the context instead and
                       stays visible while the directory chip gives way. */}
                   {elapsed && <span className={styles.sessionElapsed} title={t('sessions.elapsedTitle', { time: elapsed })}><Icon name="clock" size={12} /><span className={styles.elapsedLabel}><span>{elapsed}</span></span></span>}
@@ -5055,7 +5124,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     </button>
                   </span>}
                   {!currentIsAcp && <span className={`${styles.actionGroup} ${styles.runningActions}`} data-running={current.running || undefined} aria-hidden={current.running ? undefined : true}>
-                    <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.composerTrigger}`} aria-label={t('sessions.composerShort')} aria-pressed={composerOpen} title={t('sessions.composerShort') + ` (${modLabel}+Shift+M)`} disabled={!current.running} onClick={() => toggleComposer()} icon={<Icon name="pencil" size={14} />}><span className={styles.toolLabel}>{t('sessions.composerShort')}</span></Button>
+                    <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.composerTrigger}`} data-has-draft={hasComposerDraft || undefined} aria-label={t('sessions.composerShort')} aria-pressed={composerOpen} title={(hasComposerDraft ? `${t('sessions.composerShort')} · ${t('sessions.composerDraftReady')}` : t('sessions.composerShort')) + ` (${modLabel}+Shift+M)`} disabled={!current.running} onClick={() => toggleComposer()} icon={<Icon name="pencil" size={14} />}><span className={styles.toolLabel}>{t('sessions.composerShort')}</span>{hasComposerDraft && <span className={styles.composerDraftDot} aria-hidden="true" />}</Button>
                     <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.interruptBtn}`} aria-label={t('sessions.sendInterrupt')} title={t('sessions.sendInterrupt')} disabled={!current.running} onClick={() => void sendToSession(current, '\x03')} icon={<Icon name="ban" size={14} />}><span className={styles.toolLabel}>{t('sessions.interruptShort')}</span></Button>
                   </span>}
                   {/* An ended session's banner owns its recovery actions (continue, write recovery); the toolbar
@@ -5074,7 +5143,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               {captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={windowChrome ?? undefined} />}
             </header>}
 
-            <div className={styles.screen}>
+            <div className={styles.screen} data-has-progress={currentProgress?.kind}>
+              {currentProgress && <div className={styles.termProgressBar} data-terminal-progress={currentProgress.kind} data-progress-percent={currentProgress.percent ?? undefined} aria-hidden="true" style={currentProgress.percent != null ? { '--term-progress': `${currentProgress.percent}%` } as CSSProperties : undefined}><span className={styles.termProgressFill} /></div>}
               {/* 收到的一批审阅意见先只读展示；写入终端必须由用户在目标会话里再次确认。
                   面板绑定批次所属的会话：恢复换了会话 id 后面板跟着新会话；原会话已经不在工作台时
                   仍然保留预览与复制，避免一次恢复就把意见正文弄丢。 */}
@@ -5207,8 +5277,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       {/* Two different recoveries: one reconnects the old session, the other starts a
                           new run. They carry different marks and their own names, so a narrow bar
                           that hides the labels still tells them apart. */}
-                      {canResume && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={t('sessions.resumeSession')} title={t('sessions.resumeSessionHint')} onClick={() => void reconnectLocalSession(session)} icon={<Icon name="refresh" size={13} />}><span className={styles.endedRestartLabel}>{busy === 'restore:' + session.id ? t('sessions.resumingSession') : t('sessions.resumeSession')}</span></Button>}
-                      <Button variant={canResume ? 'secondary' : 'primary'} size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={session.reattachable ? t('sessions.reattachShort') : t('sessions.restartSession')} title={session.reattachable ? t('sessions.reattachRemote') : t('sessions.restartHint')} onClick={() => void (session.reattachable ? reattachSession(session) : restartOrCloneSession(session, true))} icon={<Icon name={session.reattachable ? 'server' : 'play'} size={13} />}><span className={styles.endedRestartLabel}>{session.reattachable ? t(busy === 'reattach:' + session.id ? 'sessions.reattaching' : 'sessions.reattachShort') : busy === 'restart:' + session.id ? t('sessions.restarting') : t('sessions.restartSession')}</span></Button>
+                      {canResume && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={t('sessions.resumeSession')} title={t('sessions.resumeSessionHint')} onClick={() => void reconnectLocalSession(session)} icon={<Icon name="refresh" size={13} />}><span className={styles.endedRestartLabel}>{busy === 'restore:' + session.id ? t('sessions.resumingSession') : t('sessions.resumeSession')}</span><span className={styles.endedRestartShort} aria-hidden="true">{t('sessions.resumeShort')}</span></Button>}
+                      <Button variant={canResume ? 'secondary' : 'primary'} size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={session.reattachable ? t('sessions.reattachShort') : t('sessions.restartSession')} title={session.reattachable ? t('sessions.reattachRemote') : t('sessions.restartHint')} onClick={() => void (session.reattachable ? reattachSession(session) : restartOrCloneSession(session, true))} icon={<Icon name={session.reattachable ? 'server' : 'play'} size={13} />}><span className={styles.endedRestartLabel}>{session.reattachable ? t(busy === 'reattach:' + session.id ? 'sessions.reattaching' : 'sessions.reattachShort') : busy === 'restart:' + session.id ? t('sessions.restarting') : t('sessions.restartSession')}</span><span className={styles.endedRestartShort} aria-hidden="true">{session.reattachable ? t('sessions.reattachShort') : t('sessions.restartShort')}</span></Button>
                       {writeRecoveryNeeded && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy} title={t('common.remoteWrite.unknown')} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={13} />}><span className={styles.endedRestartLabel}>{t('common.remoteWrite.open')}</span></Button>}
                     </div> : null} />;
                 })}
@@ -5229,7 +5299,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   <div className={styles.peekBody} />
                 </div>}
               </div>
-              {current?.running && !currentIsAcp && composerOpen && <WorkbenchComposer active={active} toolId={current.toolId} toolName={toolName(current)} place={placeOf(current)} draft={composerDrafts[current.id] ?? ''} promptContext={sessionPromptContext(current)} promptSourceKey={current.id} workspaces={businessWorkspaces} inputRef={composerInputRef} onChange={updateComposerDraft} onFilesPaste={(files) => { const conversation = acpHandles.current.get(current.id); if (conversation) conversation.addFiles(files); else handles.current.get(current.id)?.pasteFiles(files); }} onSubmit={() => void submitComposer()} onClose={() => toggleComposer(false)} />}
+              {current?.running && !currentIsAcp && composerOpen && <WorkbenchComposer active={active} toolId={current.toolId} toolName={toolName(current)} place={placeOf(current)} draft={composerDrafts[current.id] ?? ''} sending={composerSendingIds.has(current.id)} history={composerHistory[current.id] ?? []} promptContext={sessionPromptContext(current)} promptSourceKey={current.id} workspaces={businessWorkspaces} inputRef={composerInputRef} onChange={updateComposerDraft} onFilesPaste={(files) => { const conversation = acpHandles.current.get(current.id); if (conversation) conversation.addFiles(files); else handles.current.get(current.id)?.pasteFiles(files); }} onSubmit={() => void submitComposer()} onClose={() => toggleComposer(false)} />}
               {current && <footer className={styles.statusBar}>
                 <span className={styles.statusItem} data-host={remote ? 'remote' : 'local'} title={`${t('common.host.label')}：${hostLabel}${remoteHost ? ` · ${remoteHost.user}@${remoteHost.host}` : ''}`}><Icon name={remote ? 'server' : 'monitor'} size={12} />{hostLabel}</span>
                 {/* Git is one chip: branch name, a worktree glyph when this checkout is a linked worktree,
@@ -5332,7 +5402,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 {split && <span className={styles.statusItem} data-tone="accent"><Icon name="columns" size={12} />{t('sessions.splitView')}</span>}
                 <span className={styles.statusTools}>
                   <TerminalAppearance kind={currentIsAcp ? 'acp' : 'terminal'} open={appearanceOpen} theme={themePreference} fontSize={fontSize} defaultFontSize={TERMINAL_FONT_SIZE_DEFAULT} minFontSize={TERMINAL_FONT_SIZE_MIN} maxFontSize={TERMINAL_FONT_SIZE_MAX} density={density} scrollSpeed={scrollSpeed} cursorBlink={cursorBlink} soundEnabled={soundEnabled} onToggle={() => { setMenu(null); setShortcutsOpen(false); setAppearanceOpen((value) => !value); }} onClose={closeAppearance} onTheme={setTerminalTheme} onFontSize={updateFontSize} onDensity={updateDensity} onScrollSpeed={updateScrollSpeed} onCursorBlink={toggleCursorBlink} onSound={toggleSound} />
-                  <WorkbenchShortcuts open={shortcutsOpen} splitAvailable={splitRoom} railFoldable={!!railHost} windowChrome={windowChrome} onToggle={() => { setAppearanceOpen(false); setShortcutsOpen((value) => !value); }} onClose={closeShortcuts} />
+                  <WorkbenchShortcuts open={shortcutsOpen} sessionKind={current ? (currentIsAcp ? 'acp' : 'terminal') : null} splitAvailable={splitRoom} railFoldable={!!railHost} windowChrome={windowChrome} onToggle={() => { setAppearanceOpen(false); setShortcutsOpen((value) => !value); }} onClose={closeShortcuts} />
                 </span>
               </footer>}
             </div>
@@ -5418,8 +5488,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               title-bar menu, so a click while selecting can never end, restart or move the session. */}
           {menu.selection ? <>
             <button role="menuitem" onClick={() => { handle?.copySelection(); handle?.focus(); }}><Icon name="copy" size={14} /><span>{t('sessions.copySelection')}</span><kbd>{modLabel}+C</kbd></button>
-            <button role="menuitem" onClick={() => { setFindQuery(menu.selection); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: findSelectionPreview(menu.selection) })}</span></button>
-            {session.running && <button role="menuitem" onClick={() => { const text = menu.selection; handle?.copySelection(); setComposerDrafts((current) => ({ ...current, [session.id]: current[session.id] ? `${current[session.id]}\n${text}` : text })); toggleComposer(true); }}><Icon name="pencil" size={14} /><span>{t('sessions.quoteSelection')}</span></button>}
+            <button role="menuitem" onClick={() => { setFindQuery(menu.findSelection || menu.selection); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: findSelectionPreview(menu.findSelection || menu.selection) })}</span></button>
+            {session.running && <button role="menuitem" onClick={() => { const text = menu.selection; handle?.clearSelection(); setComposerDrafts((current) => ({ ...current, [session.id]: current[session.id] ? `${current[session.id]}\n${text}` : text })); toggleComposer(true); }}><Icon name="pencil" size={14} /><span>{t('sessions.quoteSelection')}</span></button>}
           </> : <button role="menuitem" onClick={() => handle?.selectAll()}><Icon name="check" size={14} /><span>{t('sessions.selectAll')}</span></button>}
           {session.running && <button role="menuitem" onClick={() => void pasteIntoSession(session)}><Icon name="clipboard" size={14} /><span>{t('sessions.pasteClipboard')}</span><kbd>{modLabel}+V</kbd></button>}
           <span className={styles.menuDivider} role="separator" />
@@ -5427,7 +5497,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           <button role="menuitem" onClick={() => void copyTerminalOutput(session)}><Icon name="clipboard" size={14} /><span>{t('sessions.copyOutput')}</span></button>
           <button role="menuitem" title={t('sessions.clearViewHint')} onClick={() => { handle?.clear(); handle?.focus(); }}><Icon name="trash" size={14} /><span>{t('sessions.clearView')}</span></button>
           <span className={styles.menuDivider} role="separator" />
-          <button role="menuitem" onClick={(event) => { event.stopPropagation(); refreshLedger(); setMenu({ kind: 'terminal', sessionId: session.id, x: menu.x, y: menu.y, trigger: null, hasSelection: false, selection: '', surface: false }); }}><Icon name="more" size={14} /><span>{t('sessions.moreSessionActions')}</span></button>
+          <button role="menuitem" onClick={(event) => { event.stopPropagation(); refreshLedger(); setMenu({ kind: 'terminal', sessionId: session.id, x: menu.x, y: menu.y, trigger: null, hasSelection: false, selection: '', findSelection: '', surface: false }); }}><Icon name="more" size={14} /><span>{t('sessions.moreSessionActions')}</span></button>
         </> : menu.kind === 'terminal' ? <>
           {/* Title-bar menu: the next step for this session. Text actions live on right-click,
               list arrangement on the session list, the interrupt and display on the toolbar. */}

@@ -9,11 +9,13 @@ import styles from './SessionWorkbench.module.css';
 /** One row of the reference: the keys, what they do and an optional second line. */
 type ShortcutItem = { keys: string[][]; label: string; hint?: string };
 
-/** Keyboard reference for the terminal. Every entry mirrors a handler in terminalKeyAction or the workbench. */
-export function WorkbenchShortcuts({ open, onToggle, onClose, splitAvailable = true, railFoldable = false, windowChrome = null }: {
+/** Keyboard reference for the workbench. Groups follow the active session kind so irrelevant keys stay out of sight. */
+export function WorkbenchShortcuts({ open, onToggle, onClose, sessionKind = null, splitAvailable = true, railFoldable = false, windowChrome = null }: {
   open: boolean;
   onToggle: () => void;
   onClose: () => void;
+  /** Focus the reference on the active session mode; null shows only global & session keys. */
+  sessionKind?: 'terminal' | 'acp' | null;
   /** Splitting needs room; a narrow window cannot split, so the reference does not offer the key. */
   splitAvailable?: boolean;
   /** A narrow window has no rail to fold, so the reference does not offer the key. */
@@ -70,18 +72,22 @@ export function WorkbenchShortcuts({ open, onToggle, onClose, splitAvailable = t
       { keys: [[altLabel, 'Shift', '↑'], [altLabel, 'Shift', '↓']], label: t('sessions.kbReorder') },
       ...(splitAvailable ? [{ keys: [[modLabel, 'Shift', 'D']], label: t('sessions.splitView') }] : []),
       ...(railFoldable ? [{ keys: [[modLabel, 'Shift', 'B']], label: t('sessions.kbToggleRail'), hint: t('sessions.exitFocusMode') }] : []),
+      { keys: [['Esc']], label: t('sessions.kbCloseOverlay') },
     ] },
-    { title: t('sessions.kbGroupTerminal'), items: [
+    ...(sessionKind === 'terminal' ? [{ title: t('sessions.kbGroupTerminal'), items: [
       { keys: [[modLabel, 'Shift', 'F']], label: t('sessions.findOutput') },
       { keys: [[modLabel, 'Shift', 'M']], label: t('sessions.composerShort') },
       { keys: [['Shift', 'Enter']], label: t('sessions.kbNewline') },
       { keys: [[modLabel, 'C']], label: t('sessions.kbCopy') },
+      { keys: [['Ctrl', 'C']], label: t('sessions.kbInterrupt') },
       { keys: [[modLabel, 'V']], label: t('sessions.pasteClipboard') },
       { keys: [['Shift', t('sessions.kbWheel')]], label: t('sessions.kbHistory') },
       { keys: [[modLabel, t('sessions.kbClick')]], label: t('sessions.kbLink') },
-    ] },
+    ] }] : []),
     // An ACP conversation's input card & navigation: every key the conversation answers to.
-    { title: t('sessions.kbGroupConversation'), items: [
+    ...(sessionKind === 'acp' ? [{ title: t('sessions.kbGroupConversation'), items: [
+      { keys: [[modLabel, 'Shift', 'F']], label: t('sessions.acpFindConversation') },
+      { keys: [[modLabel, 'Shift', 'E']], label: t('sessions.kbAcpInspector') },
       // The same key opens the terminal's quick input; here it only hands the keyboard to the
       // input card, so it says that instead of repeating the terminal's wording.
       { keys: [[modLabel, 'Shift', 'M']], label: t('sessions.kbAcpFocus') },
@@ -94,17 +100,19 @@ export function WorkbenchShortcuts({ open, onToggle, onClose, splitAvailable = t
       { keys: [['Esc']], label: t('sessions.kbAcpStop') },
       { keys: [['@']], label: t('sessions.kbAcpMention') },
       { keys: [['/']], label: t('sessions.kbAcpCommand') },
-    ] },
-    { title: t('sessions.kbGroupView'), items: [
-      { keys: [[modLabel, '+'], [modLabel, '−']], label: t('sessions.kbZoom') },
-      { keys: [[modLabel, '0']], label: t('sessions.kbZoomReset') },
-    ] },
-    { title: t('sessions.kbGroupMouse'), items: [
-      { keys: [[t('sessions.kbDoubleClick'), t('sessions.kbIconTarget')]], label: t('sessions.kbToggleRail') },
-      // The desktop window's title bar belongs to the window: a double-click maximizes it.
-      ...(windowChrome ? [] : [{ keys: [[t('sessions.kbDoubleClick'), t('sessions.kbTitleTarget')]], label: t('sessions.focusMode') }]),
-      { keys: [[t('sessions.kbMiddleClick'), t('sessions.kbRowTarget')]], label: t('sessions.kbCloseSession') },
-    ] },
+    ] }] : []),
+    ...(sessionKind !== null ? [
+      { title: t('sessions.kbGroupView'), items: [
+        { keys: [[modLabel, '+'], [modLabel, '−']], label: t('sessions.kbZoom') },
+        { keys: [[modLabel, '0']], label: t('sessions.kbZoomReset') },
+      ] },
+      { title: t('sessions.kbGroupMouse'), items: [
+        { keys: [[t('sessions.kbDoubleClick'), t('sessions.kbIconTarget')]], label: t('sessions.kbToggleRail') },
+        // The desktop window's title bar belongs to the window: a double-click maximizes it.
+        ...(windowChrome ? [] : [{ keys: [[t('sessions.kbDoubleClick'), t('sessions.kbTitleTarget')]], label: t('sessions.focusMode') }]),
+        { keys: [[t('sessions.kbMiddleClick'), t('sessions.kbRowTarget')]], label: t('sessions.kbCloseSession') },
+      ] },
+    ] : []),
   ];
 
   return <div className={styles.shortcuts} ref={root}>

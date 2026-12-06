@@ -943,6 +943,31 @@
   transition: opacity var(--medium) var(--ease);
 }
 .window[data-tone='live'] .screen::after { opacity: .9; animation: wbSweep 2.8s linear infinite; }
+.screen[data-has-progress]::after { opacity: 0; animation: none; }
+.termProgressBar {
+  position: absolute;
+  z-index: 20;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 2px;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--term-line) 55%, transparent);
+  pointer-events: none;
+}
+.termProgressFill {
+  display: block;
+  width: var(--term-progress, 100%);
+  height: 100%;
+  background: var(--term-accent);
+  transition: width var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.termProgressBar[data-terminal-progress='warning'] .termProgressFill { background: var(--term-warning); }
+.termProgressBar[data-terminal-progress='error'] .termProgressFill { background: var(--term-danger); }
+.termProgressBar[data-terminal-progress='indeterminate'] .termProgressFill {
+  width: 35%;
+  animation: wbSweep 1.8s linear infinite;
+}
 /* In the desktop window this bar is the window's title bar: one fixed height shared with the
    sidebar's brand row and the macOS traffic lights, and room at the right for caption buttons. */
 .stageBar[data-window-titlebar],
@@ -1270,7 +1295,18 @@
 /* The well's own padding replaces the divider spacing; the margin takes the difference so the toolbar keeps its width and the title does not move when a session ends. */
 .terminalActions:has(> .runningActions:not([data-running])) > .actionGroup:last-child { margin-block: calc(var(--space-0_75) * -1); margin-left: calc(var(--group-space) + var(--group-space) - var(--space-0_75)); margin-right: calc(var(--space-0_75) * -1); padding: var(--space-0_75); border-radius: var(--radius-lg); background: var(--term-tray-bg); box-shadow: inset 0 0 0 1px var(--term-tray-line); }
 /* Quick input is the everyday action: crisp accent-tinted pill integrated cleanly inside the tray. */
-.terminalActions .composerTrigger[data-variant] { gap: var(--space-1_5); padding: 0 var(--space-2_5); background: color-mix(in srgb, var(--term-accent) 11%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-accent) 22%, transparent); color: var(--term-accent); }
+.terminalActions .composerTrigger[data-variant] { position: relative; gap: var(--space-1_5); padding: 0 var(--space-2_5); background: color-mix(in srgb, var(--term-accent) 11%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-accent) 22%, transparent); color: var(--term-accent); }
+.composerDraftDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--term-warning);
+  box-shadow: 0 0 0 1.5px var(--term-chrome);
+  pointer-events: none;
+}
 .terminalActions .composerTrigger[data-variant]:hover:not(:disabled) { background: color-mix(in srgb, var(--term-accent) 17%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-accent) 32%, transparent); color: var(--term-accent); }
 .terminalActions .composerTrigger[data-variant] > :global(svg) { color: inherit; }
 .terminalActions .composerTrigger[aria-pressed='true'][data-variant],
@@ -1625,12 +1661,16 @@
 .terminalHost[data-blink] :global(.xterm-rows .xterm-cursor.xterm-cursor-blink.xterm-cursor-block) { animation: wbCursorBlock 1.2s ease-in-out infinite !important; }
 .terminalHost[data-blink] :global(.xterm-rows .xterm-cursor.xterm-cursor-blink.xterm-cursor-underline) { animation: wbCursorUnderline 1.2s ease-in-out infinite !important; }
 .terminalHost[data-scroll-away] :global(.xterm-cursor) { visibility: hidden !important; animation: none !important; }
-.terminalScrollTrack { position: absolute; z-index: 4; top: 10px; bottom: 10px; right: 2px; width: 14px; padding: 0; border: 0; border-radius: var(--radius-pill); background: transparent; cursor: ns-resize; touch-action: none; }
-.terminalScrollThumb { position: absolute; top: 0; right: 4px; width: 4px; min-height: 32px; border-radius: var(--radius-pill); background: var(--term-thumb); pointer-events: none; transition: background-color var(--fast) var(--ease), width var(--fast) var(--ease), right var(--fast) var(--ease); }
+.terminalScrollTrack { position: absolute; z-index: 4; top: var(--space-3); bottom: var(--space-2); right: 2px; width: 14px; padding: 0; border: 0; border-radius: var(--radius-pill); background: transparent; cursor: ns-resize; touch-action: none; }
+.terminalScrollMark { position: absolute; z-index: 1; right: 2px; left: 2px; height: 2px; border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-warning) 78%, transparent); pointer-events: none; }
+.terminalScrollMark[data-terminal-scroll-mark='current'] { z-index: 2; right: 1px; left: 1px; height: 3px; background: var(--term-accent); }
+.terminalScrollThumb { position: absolute; z-index: 3; top: 0; right: 4px; width: 4px; min-height: min(32px, 100%); border-radius: var(--radius-pill); background: var(--term-thumb); pointer-events: none; transition: background-color var(--fast) var(--ease), width var(--fast) var(--ease), right var(--fast) var(--ease); }
 .terminalScrollTrack:hover .terminalScrollThumb,
 .terminalScrollTrack:focus-visible .terminalScrollThumb,
 .terminalScrollTrack[data-dragging] .terminalScrollThumb { right: 3px; width: 6px; background: var(--term-accent); }
 .terminalScrollTrack:focus-visible { outline: none; }
+.termFindDecoration { border-radius: var(--radius-xs); background: color-mix(in srgb, var(--term-warning) 28%, transparent); pointer-events: none; }
+.termFindDecorationCurrent { background: color-mix(in srgb, var(--term-accent) 36%, transparent); box-shadow: inset 0 0 0 1.5px var(--term-accent); }
 .terminalLinkHint {
   position: fixed;
   z-index: 50;
@@ -1684,6 +1724,12 @@
 .paneDot[data-tone='bell'] { color: var(--term-warning); }
 .paneDot[data-tone='error'] { color: var(--term-danger); }
 .paneFocus { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--term-inspector-active-bg); color: var(--term-accent); font-weight: var(--fw-semibold); line-height: 18px; }
+.paneStatus { flex: none; max-width: 140px; overflow: hidden; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--term-well); color: var(--term-text-2); font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
+.paneStatus[data-tone='live'] { background: color-mix(in srgb, var(--term-accent) 14%, transparent); color: var(--term-accent); }
+.paneStatus[data-tone='bell'],
+.paneStatus[data-tone='warning'] { background: color-mix(in srgb, var(--term-warning) 16%, transparent); color: var(--term-warning); }
+.paneStatus[data-tone='error'] { background: color-mix(in srgb, var(--term-danger) 16%, transparent); color: var(--term-danger); }
+.paneMode { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-warning) 16%, transparent); color: var(--term-warning); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 18px; white-space: nowrap; }
 .paneClose { display: grid; flex: none; place-items: center; width: 24px; height: 24px; min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--term-text-3); box-shadow: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .paneClose:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
 
@@ -1715,6 +1761,7 @@
 .endedBar[data-failed] .endedCode { background: color-mix(in srgb, var(--term-danger) 12%, transparent); color: var(--term-danger); }
 .endedDetail { min-width: 0; overflow: hidden; color: var(--term-text-3); font-size: var(--fs-micro); text-overflow: ellipsis; }
 .endedBar .endedRestart[data-variant] { flex: none; font-size: var(--fs-caption); }
+.endedRestartShort { display: none; }
 
 .jumpLatest {
   position: absolute;
@@ -1907,7 +1954,10 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .promptMore > button[data-select-trigger] { height: 24px; min-height: 24px; padding: 0 var(--space-6) 0 var(--space-2); border: 1px dashed var(--term-line); border-radius: var(--radius-pill); background-color: transparent; background-position: right 8px center; color: var(--term-text-2); font-size: var(--fs-micro); }
 .promptMore > button[data-select-trigger][data-empty] span { color: inherit; }
 .promptMore > button[data-select-trigger]:hover:not(:disabled) { border-color: color-mix(in srgb, var(--term-accent) 45%, var(--term-line)); background-color: color-mix(in srgb, var(--term-accent) 8%, transparent); color: var(--term-accent); }
-.composerHead .composerClose[data-size] { flex: none; width: calc(var(--control-h-sm) - var(--space-1_5)); height: calc(var(--control-h-sm) - var(--space-1_5)); min-height: 0; margin-left: auto; color: var(--term-text-3); }
+.composerHeadActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; }
+.composerHead .composerClear[data-size] { flex: none; height: calc(var(--control-h-sm) - var(--space-1_5)); min-height: 0; padding: 0 var(--space-1_5); color: var(--term-text-3); font-size: var(--fs-micro); }
+.composerHead .composerClear[data-size]:hover:not(:disabled) { color: var(--term-fg); }
+.composerHead .composerClose[data-size] { flex: none; width: calc(var(--control-h-sm) - var(--space-1_5)); height: calc(var(--control-h-sm) - var(--space-1_5)); min-height: 0; color: var(--term-text-3); }
 .composerInputRow { display: flex; align-items: flex-end; gap: var(--space-2); min-width: 0; }
 .promptMark { flex: none; align-self: flex-start; padding-top: var(--space-0_5); color: var(--term-accent); font-family: var(--font-mono); font-size: 18px; font-weight: var(--fw-semibold); line-height: 1.2; }
 .composerTextarea,
@@ -2307,6 +2357,29 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .bannerCopy p { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; }
 .bannerActions { display: flex; align-items: center; gap: var(--space-2); }
 .banner[data-tone='status'] { border-color: var(--info-line); background: var(--info-soft); }
+.noticeToast {
+  position: absolute;
+  z-index: 26;
+  bottom: 46px;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  max-width: min(520px, calc(100% - var(--space-6)));
+  padding: var(--space-1_5) var(--space-1_5) var(--space-1_5) var(--space-3);
+  border: 1px solid var(--info-line);
+  border-radius: var(--radius-pill);
+  background: var(--term-float);
+  color: var(--term-fg);
+  font-size: var(--fs-caption);
+  box-shadow: var(--shadow-lg);
+  transform: translateX(-50%);
+  animation: wbFadeRise 150ms var(--ease);
+}
+.noticeToast > :global(svg) { flex: none; color: var(--term-accent); }
+.noticeToast > p { margin: 0; min-width: 0; color: var(--term-fg); line-height: 1.4; }
+.noticeToastClose[data-size] { flex: none; width: 22px; height: 22px; min-height: 22px; border-radius: 50%; color: var(--term-text-3); }
+.noticeToastClose[data-size]:hover:not(:disabled) { color: var(--term-fg); }
 .loading { display: flex; align-items: center; gap: var(--space-2_5); margin: auto; color: var(--text-3); font-size: var(--fs-caption); }
 .loading p { margin: 0; }
 .loadingMark { width: 15px; height: 15px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: wbSpin .8s linear infinite; }
@@ -2331,6 +2404,7 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
   .appearancePanel,
   .shortcutsPanel,
   .toastPill,
+  .noticeToast,
   .findPanel,
   .jumpLatest,
   .composerDock,
@@ -2345,7 +2419,10 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
   .slimNotice,
   .emptyGlyph,
   .window[data-tone='live'] .screen::after,
+  .termProgressBar[data-terminal-progress='indeterminate'] .termProgressFill,
   .emptyGlyphCursor { animation: none; }
+  .termProgressBar[data-terminal-progress='indeterminate'] .termProgressFill { width: 100%; opacity: .6; }
+  .termProgressFill { transition: none; }
   .toolChip,
   .launchToolIcon,
   .launcherBar,
@@ -2420,8 +2497,10 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-tight] .reattachBtn[data-size] { width: 28px; padding: 0; }
 .root[data-tight] .reattachBtn .toolLabel { display: none; }
 .root[data-tight] .inspectorToggle .toolLabel { display: none; }
-.root[data-tight] .statusChip { padding: 0 var(--space-1_5); }
-.root[data-tight] .statusChip .statusLabel { display: none; }
+.root[data-tight] .statusChip:not([data-command]):not([data-attention]) { padding: 0 var(--space-1_5); }
+.root[data-tight] .statusChip:not([data-command]):not([data-attention]) .statusLabel { display: none; }
+.root[data-tight] .statusChip[data-command] .statusLabel > span[aria-hidden='true'],
+.root[data-tight] .statusChip[data-attention] .statusLabel > span[aria-hidden='true'] { display: none; }
 .root[data-tight] .terminalActions .toolButton[data-size] { width: 28px; }
 .root[data-tight] .sessionElapsed { padding-left: var(--space-2); }
 .root[data-tight] .statusBar { gap: var(--space-1_5); padding: 0 var(--space-1_5) 0 var(--space-2); }
@@ -2434,7 +2513,9 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-compact] .identityTitleRow > h2 { font-size: var(--fs-control); }
 .root[data-compact] .identitySub { gap: var(--space-2); }
 .root[data-compact] .sessionElapsed,
-.root[data-compact] .statusChip .statusLabel,
+.root[data-compact] .statusChip:not([data-command]):not([data-attention]) .statusLabel,
+.root[data-compact] .statusChip[data-command] .statusLabel > span[aria-hidden='true'],
+.root[data-compact] .statusChip[data-attention] .statusLabel > span[aria-hidden='true'],
 .root[data-compact] .endedDetail,
 .root[data-compact] .composerPlace,
 .root[data-compact] .composerPromptLabel,
@@ -2460,10 +2541,13 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-compact] .stageTail .endBtn[data-size] { width: 30px; padding: 0; justify-content: center; }
 .root[data-compact] .endBtn > .statusLabel { display: none; }
 .root[data-compact] .terminalBody { padding: var(--space-2_5) var(--space-1_5) var(--space-1) var(--space-2_5); }
+.root[data-compact] .terminalScrollTrack { top: var(--space-2_5); bottom: var(--space-1); }
 .root[data-compact] .findLayer { top: 8px; right: 14px; left: 14px; }
-.root[data-compact] .endedBar { margin: 0 var(--space-2) var(--space-2); }
-.root[data-compact] .endedRestart[data-size] { width: 30px; padding: 0; }
+.root[data-compact] .endedBar { flex-wrap: wrap; gap: var(--space-1_5) var(--space-2); margin: 0 var(--space-2) var(--space-2); padding: var(--space-1_5) var(--space-2); }
+.root[data-compact] .endedGlyph { display: none; }
+.root[data-compact] .endedRestart[data-size] { width: auto; padding: 0 var(--space-2); }
 .root[data-compact] .endedRestartLabel { display: none; }
+.root[data-compact] .endedRestartShort { display: inline; }
 .root[data-compact] .jumpLatest { right: 16px; width: 32px; padding: 0; justify-content: center; }
 .root[data-compact] .jumpLatest > span { display: none; }
 .root[data-compact] .composerDock { padding: var(--space-1_5); }
