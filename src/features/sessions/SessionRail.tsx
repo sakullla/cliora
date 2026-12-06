@@ -246,11 +246,13 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
     });
     return () => cancelAnimationFrame(frame);
   }, [renamingSessionId]);
-  const commitRename = (id: string) => {
+  const commitRename = (id: string, restoreFocus = false) => {
     if (renameFinishedRef.current) return;
     renameFinishedRef.current = true;
     onCommitRename?.(id, renameDraft);
-    requestAnimationFrame(() => listRef.current?.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(id)}"]`)?.focus());
+    if (restoreFocus) {
+      requestAnimationFrame(() => listRef.current?.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(id)}"]`)?.focus());
+    }
   };
   const cancelRename = (id: string) => {
     if (renameFinishedRef.current) return;
@@ -463,13 +465,13 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
             onChange={(event) => setRenameDraft(event.target.value)}
             onClick={(event) => event.stopPropagation()}
             onPointerDown={(event) => event.stopPropagation()}
-            onBlur={() => commitRename(session.id)}
+            onBlur={() => commitRename(session.id, false)}
             onKeyDown={(event) => {
               event.stopPropagation();
               if (event.nativeEvent.isComposing) return;
               if (event.key === 'Enter') {
                 event.preventDefault();
-                commitRename(session.id);
+                commitRename(session.id, true);
               } else if (event.key === 'Escape') {
                 event.preventDefault();
                 cancelRename(session.id);

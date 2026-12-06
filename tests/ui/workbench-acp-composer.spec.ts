@@ -2738,3 +2738,200 @@ test('ACP plain-text draft persists in localStorage across reloads and clears on
     return raw ? JSON.parse(raw).a1 ?? null : null;
   })).toBeNull();
 });
+
+test('critical-width streaming with live tok/s and changing context usage does not oscillate composer setting pills (R12)', async ({ page }) => {
+  const choice = (value: string, name: string) => ({ value, name, description: null, group: null });
+  const config = {
+    modes: null,
+    models: null,
+    options: [
+      { id: 'mode', name: '权限模式', description: null, category: 'mode', type: 'select' as const, currentValue: 'bypass', options: [choice('ask', '提问'), choice('bypass', 'Bypass permissions')] },
+      { id: 'model', name: 'Model', description: null, category: 'model', type: 'select' as const, currentValue: 'opus', options: [choice('opus', 'Claude Opus 4.6'), choice('sonnet', 'Claude Sonnet')] },
+      { id: 'effort', name: '思考强度', description: null, category: 'thought_level', type: 'select' as const, currentValue: 'high', options: [choice('low', '低'), choice('high', '高')] },
+      { id: 'fast', name: 'Fast mode', description: null, category: null, type: 'select' as const, currentValue: 'off', options: [choice('off', 'Off'), choice('on', 'On')] },
+    ],
+  };
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      commands: [{ name: 'review', description: '审查', hint: null }],
+      config,
+      timeline: [userMessage('u1', '持续输出测试')],
+      plan: [{ content: '检查稳定性', priority: 'medium', status: 'in_progress' }],
+      info: { title: null, updatedAt: null, usage: { used: 18400, size: 200000, cost: null } },
+    })],
+  });
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await expect(inputOf(panel)).toBeVisible();
+
+  // Open docked Inspector so the composer sits in the real critical-width range.
+  const inspectorToggle = page.locator('[data-tool="inspector"]');
+  await expect(inspectorToggle).toBeVisible();
+  if ((await inspectorToggle.getAttribute('aria-pressed')) !== 'true') {
+    await inspectorToggle.click();
+  }
+  await expect(panel.locator('[data-acp-inspector]')).toBeVisible();
+
+  // Locate the exact viewport width just above the 2 -> 1 inline-pill collapse threshold.
+  // Because fittedInlineBudget uses hysteresis, reset wide before each probe so we find
+  // the exact collapse threshold where the old +5px meta jump entered an infinite flicker loop.
+  const settings = panel.locator('[data-acp-settings]');
+  const inlineCount = () => settings.locator('[data-setting]').count();
+  let low = 820;
+  let high = 1360;
+  await page.setViewportSize({ width: high, height: 820 });
+  await expect.poll(inlineCount).toBeGreaterThanOrEqual(2);
+  while (high - low > 4) {
+    const mid = Math.floor((low + high) / 2);
+    await page.setViewportSize({ width: 1360, height: 820 });
+    await page.waitForTimeout(20);
+    await page.setViewportSize({ width: mid, height: 820 });
+    await page.waitForTimeout(40);
+    if ((await inlineCount()) >= 2) high = mid;
+    else low = mid;
+  }
+  // Land just inside the 2-pill side of the critical boundary (where old +5px meta jump triggered oscillation).
+  const criticalWidth = high + 2;
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await page.waitForTimeout(20);
+  await page.setViewportSize({ width: criticalWidth, height: 820 });
+  await expect.poll(inlineCount).toBe(2);
+
+  // Verify context usage numbers use tabular-nums to prevent digit-width jitter.
+  const usageFontNumeric = await panel.locator('[data-acp-telemetry] span').first().evaluate(
+    (node) => getComputedStyle(node).fontVariantNumeric,
+  );
+  expect(usageFontNumeric).toContain('tabular-nums');
+
+  // Install a MutationObserver tracking every inline-pill count or mode change during streaming.
+  await panel.evaluate((node) => {
+    const target = node.querySelector('[data-acp-settings]')!;
+    const snapshotLayout = () => `${target.getAttribute('data-acp-settings')}:${target.querySelectorAll('[data-setting]').length}`;
+    const changes: string[] = [snapshotLayout()];
+    const observer = new MutationObserver(() => {
+      const current = snapshotLayout();
+      if (changes[changes.length - 1] !== current) changes.push(current);
+    });
+    observer.observe(target, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-acp-settings', 'data-setting'] });
+    (window as any).__r12Observer = { observer, changes };
+  });
+
+  // Stream chunks and mutate context usage numbers repeatedly across streaming -> ready -> running cycles.
+  await page.evaluate(async () => {
+    const usages = [18400, 19800, 24100, 31900, 48700, 62300, 77900, 88200];
+    let seq = 10;
+    for (let index = 0; index < 16; index += 1) {
+      (window as any).__acpEvent({
+        sessionId: 'a1',
+        seq: (seq += 1),
+        kind: 'chunk',
+        messageId: 'm-stream',
+        role: 'agent',
+        text: 'x'.repeat(40),
+        truncated: false,
+      });
+      if (index % 2 === 0) {
+        const used = usages[Math.floor(index / 2) % usages.length];
+        (window as any).__acpEvent({
+          sessionId: 'a1',
+          seq: (seq += 1),
+          kind: 'info',
+          info: { title: null, updatedAt: null, usage: { used, size: 200000, cost: null } },
+        });
+      }
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+  });
+
+  const telemetry = panel.locator('[data-acp-telemetry]');
+  await expect(telemetry).toHaveAttribute('data-acp-telemetry', 'streaming');
+  await expect(telemetry).toHaveAttribute('aria-valuenow', '88200');
+  await expect(telemetry.locator('[data-acp-telemetry-sep]')).toHaveCount(1);
+  await expect(telemetry.locator('[data-acp-telemetry-rate]')).toHaveCount(1);
+
+  // Toggle idle -> running -> streaming again to confirm showLiveRate start/stop never shakes settings.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', {
+    state: 'ready',
+    info: { title: null, updatedAt: null, usage: { used: 88200, size: 200000, cost: null } },
+    seq: 60,
+  }));
+  await expect(telemetry).toHaveAttribute('data-acp-telemetry', 'idle');
+  await page.evaluate(async () => {
+    (window as any).__acpSessionState('a1', {
+      state: 'running',
+      info: { title: null, updatedAt: null, usage: { used: 88200, size: 200000, cost: null } },
+      seq: 61,
+    });
+    for (let index = 0; index < 14; index += 1) {
+      (window as any).__acpEvent({
+        sessionId: 'a1',
+        seq: 62 + index,
+        kind: 'chunk',
+        messageId: 'm-stream-2',
+        role: 'agent',
+        text: 'y'.repeat(40),
+        truncated: false,
+      });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }
+  });
+  await expect(telemetry).toHaveAttribute('data-acp-telemetry', 'streaming');
+  await page.waitForTimeout(160);
+
+  const recordedChanges = await page.evaluate(() => {
+    const tracker = (window as any).__r12Observer;
+    tracker.observer.disconnect();
+    return tracker.changes as string[];
+  });
+  // Layout stays rock-solid throughout streaming, rate compacting, and usage changes (zero oscillation).
+  expect(recordedChanges).toEqual(['inline:2']);
+
+  // Shrinking smoothly across the fold threshold collapses monotonically with zero horizontal overflow.
+  for (const width of [criticalWidth - 24, 960, 720]) {
+    await page.setViewportSize({ width, height: 820 });
+    await page.waitForTimeout(60);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    expect(overflow).toBeLessThanOrEqual(1);
+  }
+});
+
+test('SessionRail inline rename preserves external click focus on blur while restoring row focus on Enter (R4)', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'ready', timeline: [agentMessage('m1', '你好')] })],
+  });
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const composerInput = inputOf(panel);
+  await expect(composerInput).toBeVisible();
+
+  const row = page.locator('[data-session-id="a1"]').first();
+  await row.click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '重命名会话', exact: true }).click();
+  const renameInput = page.locator('[data-session-rename-input="a1"]');
+  await expect(renameInput).toBeVisible();
+  await renameInput.fill('失焦提交标题');
+
+  // Clicking the ACP composer blurs the rename input: it commits the new name without stealing focus back.
+  await composerInput.click();
+  await expect(renameInput).toHaveCount(0);
+  await expect(page.locator('[data-session-id="a1"]').first()).toContainText('失焦提交标题');
+  // Wait two animation frames to prove no deferred rAF focus steal occurred.
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(composerInput).toBeFocused();
+
+  // Confirming via Enter commits the name and returns keyboard focus to the rail row button.
+  await page.locator('[data-session-id="a1"]').first().click({ button: 'right' });
+  await page.getByRole('menuitem', { name: '重命名会话', exact: true }).click();
+  await expect(renameInput).toBeVisible();
+  await renameInput.fill('回车确认标题');
+  await renameInput.press('Enter');
+  await expect(renameInput).toHaveCount(0);
+  await expect(page.locator('[data-session-id="a1"]').first()).toContainText('回车确认标题');
+  await expect(page.locator('[data-session-id="a1"]').first()).toBeFocused();
+});

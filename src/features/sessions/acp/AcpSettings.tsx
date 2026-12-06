@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionConfig } from '../../../types/acp';
 import {
-  acpSettings, binarySwitchInfo, customSettingControlKind, inlineSettingBudget, isPrimarySettingCategory,
+  acpSettings, binarySwitchInfo, customSettingControlKind, fittedInlineBudget, inlineSettingBudget, isPrimarySettingCategory,
   listboxPlacement, partitionAcpSettings, selectableRows, settingInlineLabel, settingLabel, settingRows,
   settingTriggerLabel, typeaheadRow,
   type AcpSetting, type SettingRow,
@@ -20,29 +20,6 @@ function errorText(value: unknown): string {
 function composerCardTop(node: Element | null): number | null {
   const rect = node?.closest('[data-acp-composer-card]')?.getBoundingClientRect();
   return rect && rect.height > 0 ? rect.top : null;
-}
-
-/** Minimum comfortable inline pill width so labels never squash into `✦ H...` or `Bypass permiss...`. */
-const INLINE_PILL_WIDTH = 128;
-/** Reserved width for the "More settings" trigger + gap when settings overflow. */
-const MORE_BUTTON_WIDTH = 96;
-
-function fittedInlineBudget(
-  settings: readonly AcpSetting[],
-  baseBudget: number,
-  availableWidth: number | null | undefined,
-): number {
-  if (baseBudget <= 0 || availableWidth == null || !Number.isFinite(availableWidth)) return baseBudget;
-  const primaryCount = settings.filter((setting) => isPrimarySettingCategory(setting.category)).length;
-  const secondaryCount = settings.length - primaryCount;
-  const noOverflow = primaryCount > 0
-    ? (secondaryCount === 0 && primaryCount <= baseBudget)
-    : (secondaryCount <= Math.min(baseBudget, 2));
-  if (noOverflow && availableWidth >= settings.length * INLINE_PILL_WIDTH) {
-    return baseBudget;
-  }
-  const byRoom = Math.floor(Math.max(0, availableWidth - MORE_BUTTON_WIDTH) / INLINE_PILL_WIDTH);
-  return Math.min(baseBudget, byRoom);
 }
 
 /** From this many options on, the open list carries a filter field. */
@@ -101,13 +78,24 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
   const menuFilterRef = useRef<HTMLInputElement | null>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement | null>());
 
+  const settingsKey = settings.map((setting) => setting.key).join('|');
+  const prevBudgetRef = useRef<{ key: string; budget: number } | null>(null);
+  const previousBudget = prevBudgetRef.current && prevBudgetRef.current.key === settingsKey
+    ? prevBudgetRef.current.budget
+    : null;
   const valueOf = (setting: AcpSetting) => (Object.hasOwn(shown, setting.key) ? shown[setting.key] : setting.value);
-  const budget = fittedInlineBudget(settings, inlineSettingBudget(containerWidth, compact), availableWidth);
+  const budget = fittedInlineBudget(settings, inlineSettingBudget(containerWidth, compact), availableWidth, previousBudget);
   const { inline, overflow, overflowActiveCount } = partitionAcpSettings(settings, budget, valueOf);
   const menuOnly = compact || inline.length === 0;
   const hasPopover = menuOnly || overflow.length > 0;
   const popoverSettings = menuOnly ? settings : overflow;
   const densePopover = popoverSettings.length >= 6;
+
+  useLayoutEffect(() => {
+    prevBudgetRef.current = !compact && availableWidth != null && Number.isFinite(availableWidth)
+      ? { key: settingsKey, budget }
+      : null;
+  }, [settingsKey, budget, availableWidth, compact]);
 
   // A config the host published replaces every value shown optimistically.
   useEffect(() => { setShown({}); }, [config]);

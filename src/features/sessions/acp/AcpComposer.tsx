@@ -32,9 +32,9 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
   return acp.queue(sessionId, op);
 }
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, baseName, composerPlaceholder, draftReferences, draftTokens, filesUnavailableKey,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, INLINE_PILL_WIDTH, MORE_BUTTON_WIDTH, attachmentPayload, baseName, composerPlaceholder, draftReferences, draftTokens, filesUnavailableKey,
   submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands, mentionOptions,
-  mentionQuery, nextImageIndex, promptHistory, readBase64, removeImageReference, removeReference, slashQuery, stripImageReferences, withImageDataUrl,
+  mentionQuery, nextImageIndex, nextRateFits, promptHistory, readBase64, removeImageReference, removeReference, slashQuery, stripImageReferences, withImageDataUrl,
   type ComposerAttachment, type MentionOption,
 } from './composerModel';
 import { acpRunPhase } from './acpView';
@@ -43,9 +43,40 @@ import styles from './acpComposer.module.css';
 /** Below this pane width (one half of a split), or in a window this narrow, the
  *  selectors fold into the compact menu trigger. */
 const COMPACT_WIDTH = 560;
-/** Room the live speed figure needs beside the controls before it shows its number. */
-const RATE_ROOM = 76;
 const COMPACT_WINDOW = 760;
+
+/**
+ * Measures `.actionsMeta` width excluding all live output-rate elements
+ * (`[data-acp-telemetry-sep]`, `[data-acp-telemetry-rate]` and their flex gaps, or the
+ * entire telemetry pill when no context usage is shown). Keeping `meta` invariant across
+ * streaming start/stop and `data-compact` flips breaks the ResizeObserver feedback loop
+ * with `AcpSettings` (R12).
+ */
+function measureStableMetaWidth(container: HTMLElement | null): number {
+  if (!container) return 0;
+  const metaGap = parseFloat(getComputedStyle(container).columnGap) || 0;
+  const widths: number[] = [];
+  for (const child of Array.from(container.children) as HTMLElement[]) {
+    const rectWidth = child.getBoundingClientRect().width;
+    if (!(rectWidth > 0)) continue;
+    if (child.hasAttribute('data-acp-telemetry')) {
+      if (!child.hasAttribute('data-acp-usage')) continue;
+      const telemetryGap = parseFloat(getComputedStyle(child).columnGap) || 0;
+      const sep = child.querySelector<HTMLElement>('[data-acp-telemetry-sep]');
+      const rate = child.querySelector<HTMLElement>('[data-acp-telemetry-rate]');
+      const sepWidth = sep ? sep.getBoundingClientRect().width : 0;
+      const rateWidth = rate ? rate.getBoundingClientRect().width : 0;
+      const subtracted = (sepWidth > 0 ? sepWidth + telemetryGap : 0)
+        + (rateWidth > 0 ? rateWidth + telemetryGap : 0);
+      const stableWidth = Math.max(0, rectWidth - subtracted);
+      if (stableWidth > 0) widths.push(stableWidth);
+      continue;
+    }
+    widths.push(rectWidth);
+  }
+  if (!widths.length) return 0;
+  return Math.round(widths.reduce((sum, w) => sum + w, 0) + (widths.length - 1) * metaGap);
+}
 
 export type AcpComposerHandle = {
   /** Attach pasted or dropped file objects (images; other files are refused with a reason). */
@@ -443,11 +474,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (node.clientWidth > 0) {
         const width = Math.round(node.clientWidth);
         const tools = Math.round(toolIconsRef.current?.offsetWidth ?? 0);
-        // The live speed figure comes and goes with every turn: it never counts against the
-        // settings, it takes whatever room the settings leave (see `rateFits`).
-        const rate = rightMetaRef.current?.querySelector<HTMLElement>('[data-acp-telemetry-rate]');
-        const rateWidth = rate && !rate.hasAttribute('data-compact') ? Math.round(rate.offsetWidth) : 0;
-        const meta = Math.max(0, Math.round(rightMetaRef.current?.offsetWidth ?? 0) - rateWidth);
+        // The live speed figure (sep + pulse dot + tok/s + flex gaps) comes and goes with every
+        // turn and toggles `data-compact`: strip its entire footprint so it never shifts
+        // `availableForSettings` or feeds back into `AcpSettings` (R12).
+        const meta = measureStableMetaWidth(rightMetaRef.current);
         const primary = Math.round(primaryRef.current?.offsetWidth ?? 0);
         const rightCore = meta + primary + (meta > 0 && primary > 0 ? 6 : 0);
         // The tools column stretches; what it uses is its children plus their gaps.
@@ -455,10 +485,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         const used = children.length
           ? Math.round(children.reduce((sum, child) => sum + child.offsetWidth, 0) + (children.length - 1) * 8)
           : tools;
-        const fits = width - used - rightCore - 40 >= RATE_ROOM;
+        const rateSlack = width - used - rightCore - 40;
         setComposerWidth((prev) => (prev === width ? prev : width));
         setRowMetrics((prev) => (prev.tools === tools && prev.rightCore === rightCore ? prev : { tools, rightCore }));
-        setRateFits((prev) => (prev === fits ? prev : fits));
+        setRateFits((prev) => {
+          const next = nextRateFits(rateSlack, prev);
+          return prev === next ? prev : next;
+        });
         setCompact(width < COMPACT_WIDTH || window.innerWidth <= COMPACT_WINDOW);
       }
     };
@@ -1415,7 +1448,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const inlineCount = Math.min(declaredSettingCount, maxInlineBudget);
   const settingsReserve = declaredSettingCount === 0
     ? 0
-    : inlineCount * 128 + (declaredSettingCount > inlineCount ? 96 : 0);
+    : inlineCount * INLINE_PILL_WIDTH + (declaredSettingCount > inlineCount ? MORE_BUTTON_WIDTH : 0);
   const showKeyHint = !compact && live && hasDraft
     && availableForSettings != null
     && (availableForSettings - settingsReserve) >= 210;

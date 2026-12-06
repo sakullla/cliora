@@ -241,7 +241,7 @@
 .usageFill { fill: none; stroke: var(--term-accent-2); stroke-width: 2; stroke-linecap: round; }
 .usage[data-level='high'] { background: color-mix(in srgb, var(--term-warning) 10%, transparent); color: var(--term-warning); }
 .usage[data-level='high'] .usageFill { stroke: var(--term-warning); }
-.usageText { min-width: 0; }
+.usageText { min-width: 0; font-variant-numeric: tabular-nums; }
 .usageTip {
   position: absolute; right: 0; bottom: calc(100% + var(--space-1_5)); z-index: 4;
   width: max-content; max-width: min(320px, 70vw); padding: var(--space-2) var(--space-2_5);
@@ -271,7 +271,7 @@
 .telemetryTip { display: flex; flex-direction: column; gap: var(--space-1_5); max-width: min(320px, 76vw); }
 .telemetryTipGroup { display: flex; flex-direction: column; gap: var(--space-0_5); }
 .telemetryTipHeading { color: var(--term-text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.3; }
-.telemetryTipLine { color: var(--term-fg); font-size: var(--fs-micro); line-height: 1.4; }
+.telemetryTipLine { color: var(--term-fg); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; line-height: 1.4; }
 /* Output speed: the same quiet pill as the context meter. While output streams it reads
    in the body color with an accent dot; between stretches the dot dims and the figure
    (now the turn's average) returns to the meta color. Its width holds two to four digits

@@ -127,7 +127,7 @@ export function AcpTelemetryMeter({ snapshot, live, compact, inlineRate = true }
       <span className={styles.usageText} aria-hidden="true">{usageLabel}</span>
     </>}
     {showLiveRate && <>
-      {usage && <span className={styles.telemetrySep} aria-hidden="true" />}
+      {usage && <span className={styles.telemetrySep} data-acp-telemetry-sep="" aria-hidden="true" />}
       <span className={styles.telemetryRateInline} data-acp-telemetry-rate="" data-compact={inlineRate ? undefined : ''} aria-hidden="true">
         <span className={styles.rateDot} />
         {inlineRate && <span className={styles.usageText}>{t('sessions.acpRateValue', { rate: formatRate(rate!.live!) })}</span>}

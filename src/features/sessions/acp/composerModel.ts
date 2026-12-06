@@ -488,6 +488,85 @@ export function inlineSettingBudget(containerWidth: number | null | undefined, c
   return 3;
 }
 
+/** Minimum comfortable inline pill width so labels never squash into `✦ H...` or `Bypass permiss...`. */
+export const INLINE_PILL_WIDTH = 128;
+/** Reserved width for the "More settings" trigger + gap when settings overflow. */
+export const MORE_BUTTON_WIDTH = 96;
+/** Hysteresis deadband (px) so tiny width jitter near a boundary never flips inline pill count (R12). */
+export const INLINE_BUDGET_HYSTERESIS = 20;
+
+/**
+ * Computes how many settings can comfortably render inline inside `availableWidth`,
+ * applying hysteresis against `previousBudget` (expanding requires `hysteresis` px
+ * more room than collapsing) so critical-width streaming or telemetry updates never
+ * oscillate settings pills (R12).
+ */
+export function fittedInlineBudget(
+  settings: readonly AcpSetting[],
+  baseBudget: number,
+  availableWidth: number | null | undefined,
+  previousBudget?: number | null,
+  hysteresis = INLINE_BUDGET_HYSTERESIS,
+): number {
+  const maxBudget = Math.max(0, Math.floor(baseBudget));
+  if (maxBudget <= 0 || availableWidth == null || !Number.isFinite(availableWidth)) return maxBudget;
+  const width = Math.max(0, availableWidth);
+  const deadband = Math.max(0, hysteresis);
+  const prev = previousBudget != null && Number.isFinite(previousBudget)
+    ? Math.max(0, Math.floor(previousBudget))
+    : null;
+
+  const primaryCount = settings.filter((setting) => isPrimarySettingCategory(setting.category)).length;
+  const secondaryCount = settings.length - primaryCount;
+  const noOverflow = primaryCount > 0
+    ? (secondaryCount === 0 && primaryCount <= maxBudget)
+    : (secondaryCount <= Math.min(maxBudget, 2));
+
+  if (noOverflow) {
+    const allInlineThreshold = settings.length * INLINE_PILL_WIDTH;
+    // Only apply expand hysteresis when the previous layout actually hid at least one setting.
+    const expandAllThreshold = prev != null && prev < settings.length
+      ? allInlineThreshold + deadband
+      : allInlineThreshold;
+    if (width >= expandAllThreshold) {
+      return maxBudget;
+    }
+  }
+
+  const overflowCap = noOverflow ? Math.min(maxBudget, Math.max(0, settings.length - 1)) : maxBudget;
+  for (let k = overflowCap; k >= 1; k -= 1) {
+    const collapseThreshold = k * INLINE_PILL_WIDTH + MORE_BUTTON_WIDTH;
+    const threshold = prev != null && k > prev ? collapseThreshold + deadband : collapseThreshold;
+    if (width >= threshold) {
+      return k;
+    }
+  }
+  return 0;
+}
+
+/** Minimum free row slack (px) required to keep the live tok/s figure inline beside controls. */
+export const RATE_HIDE_ROOM = 76;
+/** Hysteresis deadband (px) before a collapsed rate indicator expands back to inline tok/s (R12). */
+export const RATE_HYSTERESIS = 16;
+export const RATE_SHOW_ROOM = RATE_HIDE_ROOM + RATE_HYSTERESIS;
+
+/**
+ * Hysteresis gate for showing the live `tok/s` figure inline vs compact pulse dot.
+ * Once hidden (`previous === false`), expanding back requires `showRoom` px; once shown
+ * (`previous === true`), it stays inline until slack drops below `hideRoom` px (R12).
+ */
+export function nextRateFits(
+  slack: number,
+  previous: boolean,
+  hideRoom = RATE_HIDE_ROOM,
+  showRoom = hideRoom + RATE_HYSTERESIS,
+): boolean {
+  if (!Number.isFinite(slack)) return previous;
+  const low = Math.max(0, hideRoom);
+  const high = Math.max(low, showRoom);
+  return previous ? slack >= low : slack >= high;
+}
+
 /** Whether an overflowed setting is currently enabled or set to a non-default choice. */
 export function isSettingOverflowActive(setting: AcpSetting, value: string | boolean = setting.value): boolean {
   if (setting.type === 'boolean') return value === true;
