@@ -11,7 +11,7 @@ import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { AcpToolContext, imageFileName } from './acpImageCache';
-import { useViewMemory } from './acpRenderCache';
+import { useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { classifyAcpMessage, inlineRuns, previewText, visibleControls, visibleMessageText } from './acpView';
 import styles from './acp.module.css';
@@ -238,24 +238,14 @@ export const AcpMessage = memo(function AcpMessage({
     observer.observe(node);
     return () => observer.disconnect();
   }, [userFoldCandidate, message.text]);
-  // A message opens once per reveal. With a revision (find/locate in the timeline), the
-  // reveal already applied is remembered for the session, so a row that virtualization
-  // unmounts and mounts again keeps what the reader folded since; only a new reveal
-  // (a new revision) opens it again. Without one, the forced state is tracked per mount
-  // and starts unforced, so a message that mounts already targeted opens too.
+  // A message opens once per reveal; with a revision (find/locate) the applied reveal is
+  // remembered for the session, so a remount keeps what the reader folded since.
   const revisioned = forceOpenRevision !== undefined;
   const forceRevision = forceOpen ? (forceOpenRevision ?? 'forced') : '';
-  const [rememberedForce, setRememberedForce] = useViewMemory(`force:${message.id}`, '');
-  const [mountedForce, setMountedForce] = useState('');
-  const appliedForce = revisioned ? rememberedForce : mountedForce;
-  if (forceRevision !== appliedForce) {
-    if (revisioned) setRememberedForce(forceRevision);
-    else setMountedForce(forceRevision);
-    if (forceRevision) {
-      setThoughtOpen(true);
-      setStructuredOpen(true);
-      setUserOpen(true);
-    }
+  if (useRevealOnce(`force:${message.id}`, forceRevision, revisioned)) {
+    setThoughtOpen(true);
+    setStructuredOpen(true);
+    setUserOpen(true);
   }
 
   // Called on every render, before the per-role returns below, so the hook order

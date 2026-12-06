@@ -204,6 +204,8 @@ test('streaming with find open keeps a folded match folded and the reader at the
   await expect.poll(distance).toBeLessThanOrEqual(2);
   await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
   await expect(page.getByRole('search')).toBeVisible();
+  // The refreshes landed on the match the reader folded; none of them reopened it.
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 
   // Enter is a deliberate step: it reveals the same match again and reopens it.
   await search.press('Enter');
@@ -254,6 +256,41 @@ test('a folded find match stays folded when virtualization unmounts and remounts
   // A deliberate step still reveals it again, mounted or not.
   await log.evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
   await expect(message).toHaveCount(0);
+  await search.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+});
+
+test('a folded find match stays folded when the reader visits another session with find open', async ({ page }) => {
+  const longText = [
+    ...Array.from({ length: 14 }, (_, index) => `第 ${index + 1} 行：很长的需求说明。`),
+    '切换会话查找锚点',
+  ].join('\n');
+  await installAcpMock(page, { interaction: 'acp', conversations: [
+    snapshot({ id: 'a1', state: 'ready', timeline: [userMessage('u-long', longText), agentMessage('m1', '收到。')] as any }),
+    snapshot({ id: 'a2', seq: 1, state: 'ready', timeline: [userMessage('u-other', '另一个会话'), agentMessage('m2', '好的。')] as any }),
+  ] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const message = panel.locator('[data-item-id="u-long"]');
+  const toggle = message.locator('[data-acp-user-expand]');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  const search = await openFind(page);
+  await search.fill('切换会话查找锚点');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  // Away and back with find still open: the match is shown again, the fold is kept.
+  await page.locator('[role="tab"][data-session-id="a2"]').click();
+  await expect(panelOf(page, 'a2').locator('[data-item-id="u-other"]')).toBeVisible();
+  await expect(message.locator('mark')).toHaveCount(0);
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  await expect(page.getByRole('search')).toBeVisible();
+  await expect(message.locator('mark').first()).toHaveText('切换会话查找锚点');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  // A deliberate step still reopens it.
   await search.press('Enter');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
 });
@@ -1486,6 +1523,40 @@ test('startup messages fold into one line, the agent is named once per round and
   await expect(group.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
 });
 
+test('a folded startup group holding the find match stays folded when virtualization remounts it', async ({ page }) => {
+  // More than 80 segments (FULL_RENDER_MAX_SEGMENTS) turns on virtualization.
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'ready', timeline: [
+    agentMessage('s1', '## Context\n\n- 启动查找锚点', { turnId: '' }),
+    userMessage('u1', 'hi'),
+    ...Array.from({ length: 120 }, (_, index) => agentMessage(`r${index}`, `第 ${index} 段较长的回复，用来撑满对话区域。`.repeat(3))),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const group = panel.locator('[data-acp-startup]');
+  const toggle = group.locator(':scope > button[aria-expanded]');
+  await expect(panel.locator('[data-item-id="r119"]')).toBeVisible();
+
+  const search = await openFind(page);
+  await search.fill('启动查找锚点');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  // Focus leaves the toggle, so nothing keeps the row mounted once it scrolls away.
+  await search.focus();
+
+  await log.evaluate((node) => { node.scrollTop = node.scrollHeight; node.dispatchEvent(new Event('scroll')); });
+  await expect(group).toHaveCount(0);
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  // A deliberate step still reveals it again.
+  await search.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(group.locator('mark').first()).toHaveText('启动查找锚点');
+});
+
 test('a stopped turn ends with a quiet mark, a failed one still explains itself', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'ready', lastTurnReason: 'failed', timeline: [
     userMessage('u1', '先停一下'),
@@ -2610,6 +2681,13 @@ for (const theme of ['light', 'dark'] as const) {
     await page.mouse.move(box.x + box.width / 2 + 600, box.y + 40, { steps: 4 });
     await page.mouse.up();
     await expect(resizer).toHaveAttribute('aria-valuenow', '252');
+    // Dragging far past the other end stops at the same maximum the keyboard reaches.
+    const narrowBox = (await resizer.boundingBox())!;
+    await page.mouse.move(narrowBox.x + narrowBox.width / 2, narrowBox.y + 40);
+    await page.mouse.down();
+    await page.mouse.move(narrowBox.x + narrowBox.width / 2 - 900, narrowBox.y + 40, { steps: 4 });
+    await page.mouse.up();
+    await expect(resizer).toHaveAttribute('aria-valuenow', '440');
 
     // Double-click restores the default width.
     await resizer.dblclick();

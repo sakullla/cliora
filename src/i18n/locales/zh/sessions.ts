@@ -1314,7 +1314,7 @@ export default {
   // 右侧三栏工程控制台（Inspector）
   acpInspectorTitle: '控制台',
   acpInspectorOpen: '打开控制台',
-  acpInspectorResize: '拖拽调整控制台宽度，双击重置',
+  acpInspectorResize: '拖拽或用方向键、Home/End 调整控制台宽度，双击重置',
   acpInspectorClose: '收起控制台',
   acpInspectorBackOverview: '返回概览',
   acpInspectorBackOverviewHint: '返回控制台概览（Esc）',

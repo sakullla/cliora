@@ -1314,7 +1314,7 @@ export default {
   // Right-hand engineering Inspector
   acpInspectorTitle: 'Inspector',
   acpInspectorOpen: 'Open inspector',
-  acpInspectorResize: 'Drag to resize inspector width, double-click to reset',
+  acpInspectorResize: 'Drag or use the arrow keys, Home and End to resize the inspector; double-click to reset',
   acpInspectorClose: 'Hide inspector',
   acpInspectorBackOverview: 'Overview',
   acpInspectorBackOverviewHint: 'Back to inspector overview (Esc)',

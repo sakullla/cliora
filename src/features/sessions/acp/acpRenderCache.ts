@@ -143,6 +143,29 @@ export function toolBodyPropsEqual<P extends { call: AcpToolCall; snapshot: AcpT
  * A piece of view state that outlives the component showing it: the value starts from
  * what this session's view remembered under `key` and every change is remembered.
  */
+/**
+ * Whether a find or locate reveal opens a folded view on this render; call it during
+ * render and open when it returns true. `forceKey` is '' while nothing targets the view.
+ * With a revision (`revisioned`), the reveal already applied is remembered for the
+ * session under `key`: a view that virtualization unmounts and mounts again, or that
+ * loses the target for a moment (find paused while the reader visits another session),
+ * keeps what the reader folded since, and only a new reveal opens it again. Without
+ * one, the state is per mount and starts unforced, so a view that mounts already
+ * targeted opens too.
+ */
+export function useRevealOnce(key: string, forceKey: string, revisioned: boolean): boolean {
+  const [remembered, setRemembered] = useViewMemory(key, '');
+  const [mounted, setMounted] = useState('');
+  if (revisioned) {
+    if (!forceKey || forceKey === remembered) return false;
+    setRemembered(forceKey);
+    return true;
+  }
+  if (forceKey === mounted) return false;
+  setMounted(forceKey);
+  return !!forceKey;
+}
+
 export function useViewMemory<T>(key: string, fallback: T): [T, (value: T) => void] {
   const sessionId = useContext(AcpSessionContext);
   const [value, setValue] = useState<T>(() => {

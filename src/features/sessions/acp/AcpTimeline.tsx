@@ -404,6 +404,8 @@ const SegmentRow = memo(function SegmentRow({
   const { t } = useTranslation();
   const onOpenPath = canOpenPath ? handlers.onOpenPath : undefined;
   const onOpenExternal = canOpenExternal ? handlers.onOpenExternal : undefined;
+  /** The find reveal this row shows, unique within the session; each view adds its locate. */
+  const revealRevision = `${revealScope}:find:${findRevealRevision}`;
 
   function itemView(item: AcpTimelineItem) {
     const isFindActive = activeFindItemId === item.id;
@@ -422,7 +424,7 @@ const SegmentRow = memo(function SegmentRow({
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
           forceOpen={isFindActive || isLocated}
-          forceOpenRevision={`${revealScope}:find:${findRevealRevision}:locate:${isLocated ? locateNonce : 0}`}
+          forceOpenRevision={`${revealRevision}:locate:${isLocated ? locateNonce : 0}`}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={isFindActive}
@@ -592,6 +594,7 @@ const SegmentRow = memo(function SegmentRow({
           onFocusActionDock={canFocusActionDock ? handlers.onFocusActionDock : undefined}
           forceOpen={isFindActive || isLocated}
           locateNonce={isLocated ? locateNonce : 0}
+          revealRevision={revealRevision}
           activeFindItemId={activeFindItemId}
           locatedId={locatedId}
           searchQuery={searchQuery}
@@ -724,6 +727,8 @@ const SegmentRow = memo(function SegmentRow({
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
           forceOpen={forced}
+          locateNonce={locateNonce}
+          revealRevision={revealRevision}
           activeFindItemId={activeFindItemId}
           locatedId={locatedId}
           searchQuery={searchQuery}
@@ -770,6 +775,7 @@ const SegmentRow = memo(function SegmentRow({
           onFocusActionDock={canFocusActionDock ? handlers.onFocusActionDock : undefined}
           forceOpen={forced || activeFindItemId === segment.id || locatedId === segment.id}
           locateNonce={locatedId ? locateNonce : 0}
+          revealRevision={revealRevision}
           activeFindItemId={activeFindItemId}
           locatedId={locatedId}
           searchQuery={searchQuery}

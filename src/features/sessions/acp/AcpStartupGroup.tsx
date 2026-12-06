@@ -1,11 +1,11 @@
-import { memo, useId, useRef, useState } from 'react';
+import { memo, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpMediaRecord } from '../../../types/acp';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpMessage } from './AcpMessage';
 import { carriesInboundImage } from './acpMediaModel';
-import { useViewMemory } from './acpRenderCache';
+import { useRevealOnce, useViewMemory } from './acpRenderCache';
 import type { AcpMessageItem } from './timelineModel';
 import { visibleControls } from './acpView';
 import styles from './acp.module.css';
@@ -34,6 +34,8 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
   toolName,
   renderMarkdown,
   forceOpen = false,
+  locateNonce = 0,
+  revealRevision,
   onOpenPath,
   onOpenExternal,
   activeFindItemId = null,
@@ -49,6 +51,11 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
   toolName: string;
   renderMarkdown: boolean;
   forceOpen?: boolean;
+  /** Bumped by each deliberate locate of something inside. */
+  locateNonce?: number;
+  /** Identifies the timeline's current find reveal. With it, a reveal already applied is
+   *  remembered for the session, so a remount keeps what the reader folded since. */
+  revealRevision?: string;
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   onOpenExternal?: (url: string) => Promise<void>;
   activeFindItemId?: string | null;
@@ -60,12 +67,9 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useViewMemory(id, false);
-  // Starts unforced, so a group that mounts already targeted opens too.
-  const [prevForceOpen, setPrevForceOpen] = useState(false);
-  if (forceOpen !== prevForceOpen) {
-    setPrevForceOpen(forceOpen);
-    if (forceOpen) setOpen(true);
-  }
+  const revisioned = revealRevision !== undefined;
+  const forceKey = forceOpen ? (revisioned ? `${revealRevision}:locate:${locateNonce}` : 'forced') : '';
+  if (useRevealOnce(`group-force:${id}`, forceKey, revisioned)) setOpen(true);
   const preview = previewOf(items);
 
   return <section className={styles.startup} data-acp-startup={id} data-open={open || undefined} aria-label={t('sessions.acpStartupTitle')}>
@@ -90,6 +94,7 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
           forceOpen={isFindActive || isLocated}
+          forceOpenRevision={revisioned ? `${revealRevision}:locate:${isLocated ? locateNonce : 0}` : undefined}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={isFindActive}

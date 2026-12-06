@@ -101,8 +101,10 @@ export type AcpConversationHandle = AcpComposerHandle & {
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
   /** Shows a match. A background refresh that lands on the match already shown changes
    *  nothing; a new query or `repeat` (the person stepping with Enter/Shift+Enter) reveals
-   *  it again, reopening a message they folded since. */
-  revealMatch: (match: AcpFindMatch | null, options?: { repeat?: boolean }) => void;
+   *  it again, reopening a message they folded since. Clearing with `suspend` (the reader
+   *  switched to another session while find stays open) remembers the match, so coming
+   *  back to the same query and match shows it again without reopening a fold. */
+  revealMatch: (match: AcpFindMatch | null, options?: { repeat?: boolean; suspend?: boolean }) => void;
   /** Jumps to the next pending approval or focuses/expands the live Action Dock. */
   locatePendingOrAsk: () => boolean;
 };
@@ -359,7 +361,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     revision: number;
     /** The query the active match was last revealed for. */
     revealedFor: string;
-  }>({ query: '', caseSensitive: false, active: null, revision: 0, revealedFor: '' });
+    /** The reveal paused by a session switch, resumed without a new revision. */
+    suspended: { revealedFor: string; match: AcpFindMatch } | null;
+  }>({ query: '', caseSensitive: false, active: null, revision: 0, revealedFor: '', suspended: null });
 
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const openExternal = useCallback(async (url: string) => {
@@ -558,19 +562,30 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     },
     revealMatch: (match, options) => {
       if (!match) {
-        setSearchState((current) => (current.query === '' && current.active === null
-          ? current
-          : { query: '', caseSensitive: false, active: null, revision: current.revision, revealedFor: '' }));
+        setSearchState((current) => {
+          const suspended = options?.suspend
+            ? (current.active ? { revealedFor: current.revealedFor, match: current.active } : current.suspended)
+            : null;
+          if (current.query === '' && current.active === null && current.suspended === suspended) return current;
+          return { query: '', caseSensitive: false, active: null, revision: current.revision, revealedFor: '', suspended };
+        });
         return;
       }
       setSearchState((current) => {
         const revealedFor = `${current.caseSensitive ? 'case' : 'any'}\n${current.query}`;
-        const sameMatch = !!current.active
-          && current.active.itemId === match.itemId
-          && current.active.occurrence === match.occurrence
-          && current.active.groupId === match.groupId;
-        if (sameMatch && !options?.repeat && current.revealedFor === revealedFor) return current;
-        return { ...current, active: match, revision: current.revision + 1, revealedFor };
+        const same = (shown: AcpFindMatch | null) => !!shown
+          && shown.itemId === match.itemId
+          && shown.occurrence === match.occurrence
+          && shown.groupId === match.groupId;
+        if (!options?.repeat) {
+          if (same(current.active) && current.revealedFor === revealedFor) return current;
+          // Back from another session on the same query and match: show it again, but
+          // keep the revision so a message folded since stays folded.
+          if (current.suspended && same(current.suspended.match) && current.suspended.revealedFor === revealedFor) {
+            return { ...current, active: match, revealedFor, suspended: null };
+          }
+        }
+        return { ...current, active: match, revision: current.revision + 1, revealedFor, suspended: null };
       });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),

@@ -12,7 +12,7 @@ import { AcpMessage } from './AcpMessage';
 import { AcpPlan } from './AcpPlan';
 import { AcpStep } from './AcpStep';
 import { AcpToolCard } from './AcpToolCard';
-import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
+import { useRevealOnce, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { formatTokens, previewText, subagentStateKey, subagentSummaryView, visibleControls } from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
@@ -60,6 +60,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onFocusActionDock,
   forceOpen = false,
   locateNonce = 0,
+  revealRevision,
   activeFindItemId = null,
   locatedId = null,
   searchQuery = '',
@@ -87,6 +88,9 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onFocusActionDock?: (requestId: string) => void;
   forceOpen?: boolean;
   locateNonce?: number;
+  /** Identifies the timeline's current find reveal. With it, a reveal already applied is
+   *  remembered for the session, so a remount keeps what the reader folded since. */
+  revealRevision?: string;
   activeFindItemId?: string | null;
   locatedId?: string | null;
   searchQuery?: string;
@@ -100,12 +104,9 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   const [choice, setChoice] = useViewMemory<boolean | null>(`subagent:${item.id}`, null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
-  const forceKey = forceOpen ? `open:${locateNonce}` : '';
-  const [prevForceKey, setPrevForceKey] = useState('');
-  if (forceKey !== prevForceKey) {
-    setPrevForceKey(forceKey);
-    if (forceOpen) setChoice(true);
-  }
+  const revisioned = revealRevision !== undefined;
+  const forceKey = forceOpen ? (revisioned ? `${revealRevision}:locate:${locateNonce}` : `open:${locateNonce}`) : '';
+  if (useRevealOnce(`subagent-force:${item.id}`, forceKey, revisioned)) setChoice(true);
 
   // Keep the subagent open by default whenever a nested child carries a live non-docked approval/question card (R4, R7).
   const hasLiveCard = useMemo(() => children.some((child) => {
@@ -265,6 +266,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
           forceOpen={childForced}
+          forceOpenRevision={revisioned ? `${revealRevision}:locate:${childLocated ? locateNonce : 0}` : undefined}
           searchQuery={searchQuery}
           searchCase={searchCase}
           findActive={childFindActive}

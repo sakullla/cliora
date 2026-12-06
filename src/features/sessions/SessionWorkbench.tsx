@@ -2239,7 +2239,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const previousId = findSessionRef.current;
     if (previousId && previousId !== selectedId) {
       handles.current.get(previousId)?.revealMatch(null);
-      acpHandles.current.get(previousId)?.revealMatch(null);
+      // Paused, not cleared: coming back to the same match must not reopen what the reader folded.
+      acpHandles.current.get(previousId)?.revealMatch(null, { suspend: true });
     }
     if (!findOpen || !selectedId || !findQuery.trim()) {
       setFindMatches([]);
