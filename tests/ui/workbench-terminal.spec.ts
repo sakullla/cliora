@@ -6049,17 +6049,22 @@ test('split view supports pointer drag, keyboard resize, double-click 50/50 rese
   await page.mouse.up();
 
   await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBeGreaterThan(55);
-  const draggedLeft = (await paneS1.boundingBox())!;
-  const draggedRight = (await paneS2.boundingBox())!;
-  expect(draggedLeft.width).toBeGreaterThan(draggedRight.width + 80);
-  expect(draggedRight.width).toBeGreaterThanOrEqual(318);
+  await expect.poll(async () => {
+    const [left, right] = await Promise.all([paneS1.boundingBox(), paneS2.boundingBox()]);
+    if (!left || !right) return null;
+    const gap = Math.abs(right.x - (left.x + left.width));
+    return gap <= 2 && left.width > right.width + 80 && right.width >= 318;
+  }).toBe(true);
 
   // Open Find in left pane (pane 0) while asymmetric: find bar stays strictly inside pane 0.
   await page.keyboard.press('Control+Shift+F');
   const findPanel = stage.getByRole('search');
   await expect(findPanel).toBeVisible();
-  const findBox = (await findPanel.boundingBox())!;
-  expect(findBox.x + findBox.width).toBeLessThanOrEqual(draggedLeft.x + draggedLeft.width + 2);
+  await expect.poll(async () => {
+    const [left, findBox] = await Promise.all([paneS1.boundingBox(), findPanel.boundingBox()]);
+    if (!left || !findBox) return false;
+    return findBox.x >= left.x - 1 && findBox.x + findBox.width <= left.x + left.width + 2;
+  }).toBe(true);
   await page.keyboard.press('Escape');
 
   // Keyboard resize on separator: ArrowLeft, ArrowRight, Home, End, and double-click resets to 50/50.
