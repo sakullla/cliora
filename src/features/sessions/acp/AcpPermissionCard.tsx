@@ -70,9 +70,9 @@ function buildPermissionPreview(options: {
         const pretty = JSON.stringify(parsed, null, 2);
         if (summary && summary !== cleanTitle) {
           paramInline = clipPreview(summary, PREVIEW_PARAM_INLINE_MAX);
-        }
-        if (pretty.length > PREVIEW_PARAM_INLINE_MAX || pretty.includes('\n')) {
-          paramDetail = clipPreview(pretty, PREVIEW_PARAM_DETAIL_MAX);
+          if (pretty.length > PREVIEW_PARAM_INLINE_MAX || pretty.includes('\n')) {
+            paramDetail = clipPreview(pretty, PREVIEW_PARAM_DETAIL_MAX);
+          }
         }
       } else {
         paramInline = clipPreview(trimmedInput.replace(/\s+/g, ' '), PREVIEW_PARAM_INLINE_MAX);
@@ -110,7 +110,7 @@ function buildPermissionPreview(options: {
     }
   }
 
-  if (!targetList.length && !paramInline && !paramDetail && !diffStats) return null;
+  if (!targetList.length && !paramInline && !diffStats) return null;
   const targets = targetList.slice(0, 3);
   const moreTargets = Math.max(0, targetList.length - targets.length);
   const hasExpandableDetails = Boolean(paramDetail || diffLines.length > 0);

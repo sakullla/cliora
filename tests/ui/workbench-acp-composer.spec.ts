@@ -2629,6 +2629,30 @@ test('docked permission card shows target/params/diff preview and deduplicates w
   // Minimizing the dock brings back the single waiting status pill.
   await dock.locator('[data-acp-ask-minimize]').click();
   await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+
+  // A pending permission with only empty-valued JSON rawInput and no locations/diffs renders no blank preview box.
+  const emptyTool = {
+    kind: 'tool',
+    id: 'tool:empty-perm',
+    callId: 'empty-perm',
+    title: '执行检查',
+    toolKind: 'other',
+    status: 'pending',
+    locations: [],
+    rawInput: JSON.stringify({ cwd: '' }),
+    content: [],
+    capabilities: [],
+    turnId: 'turn-1',
+    subagent: null,
+    permission: { requestId: 'perm-empty', turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }] },
+  };
+  await hostState(page, { state: 'waiting_permission', pending: ['perm-empty'], timeline: [userMessage('u1', '检查'), emptyTool], seq: 4 }, 'a1');
+  const expandedDock = panel.locator('[data-acp-ask-dock="expanded"]');
+  if (await panel.locator('[data-acp-ask-expand]').isVisible()) {
+    await panel.locator('[data-acp-ask-expand]').click();
+  }
+  await expect(expandedDock).toBeVisible();
+  await expect(expandedDock.locator('[data-permission-preview]')).toHaveCount(0);
 });
 
 test('ended resumable ACP conversation offers both resume and new conversation actions side by side (R9)', async ({ page }) => {

@@ -295,6 +295,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [tallDraft, setTallDraft] = useState(false);
   const sessionId = snapshot.id;
   const draftDirtyRef = useRef(false);
+  const draftRestoringRef = useRef(false);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   // Restore persisted plain-text draft when switching session id, and debounce-persist edits (R9).
@@ -305,6 +306,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       draftDirtyRef.current = false;
     }
     draftSessionRef.current = sessionId;
+    draftRestoringRef.current = true;
     const restored = readAcpDraft(sessionId);
     draftRef.current = restored;
     caretRef.current = restored.length;
@@ -329,6 +331,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   }, []);
 
   useEffect(() => {
+    if (draftSessionRef.current !== sessionId || draft !== draftRef.current) return undefined;
+    if (draftRestoringRef.current) {
+      draftRestoringRef.current = false;
+      return undefined;
+    }
     if (!draft.trim()) {
       draftDirtyRef.current = false;
       clearAcpDraft(sessionId);

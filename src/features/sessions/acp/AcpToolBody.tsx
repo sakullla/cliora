@@ -278,6 +278,8 @@ export function AcpToolBody({
             oldText={content.oldText}
             newText={content.newText}
             truncated={content.truncated}
+            partial={content.partial || content.change === 'patch'}
+            oldPath={content.oldPath}
             open={totalDiffs <= MULTI_DIFF_OPEN_LIMIT || currentDiff < MULTI_DIFF_OPEN_LIMIT}
             forceOpen={forceOpen}
             directory={snapshot.directory}

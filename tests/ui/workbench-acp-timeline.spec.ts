@@ -3194,3 +3194,77 @@ test('embedded Diff expands skipped context, applies syntax highlighting, copies
   await expect(pills).toHaveCount(1);
   await expect(pills.first()).toContainText('file-11.ts');
 });
+
+test('inline standalone timeline Diff cards disable skip expansion for partial patches and preserve oldPath on copy patch (R8)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, { __copied: [] });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => { (window as any).__copied.push(value); } },
+    });
+  });
+
+  const beforeLines = Array.from({ length: 30 }, (_, i) => `export const item${i + 1} = ${i + 1};`);
+  const afterLines = [...beforeLines];
+  afterLines[1] = 'export const item2 = 22;';
+  afterLines[27] = 'export const item28 = 288;';
+
+  const partialTool = toolItem('t-partial', {
+    title: '局部应用 src/snippet.ts',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [{
+      type: 'diff',
+      path: 'src/snippet.ts',
+      oldText: beforeLines.join('\n') + '\n',
+      newText: afterLines.join('\n') + '\n',
+      truncated: false,
+      change: 'patch',
+      oldPath: null,
+      isBinary: false,
+      partial: true,
+    }],
+  });
+  const renameTool = toolItem('t-rename', {
+    title: '重命名 src/newName.ts',
+    toolKind: 'move',
+    status: 'completed',
+    content: [{
+      type: 'diff',
+      path: 'src/newName.ts',
+      oldText: 'export const legacy = 1;\n',
+      newText: 'export const legacy = 2;\n',
+      truncated: false,
+      change: 'rename',
+      oldPath: 'src/oldName.ts',
+      isBinary: false,
+      partial: false,
+    }],
+  });
+
+  // Omit leading user message so both tool calls render standalone inline in the timeline (AcpToolBody).
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', directory: 'C:/work', timeline: [partialTool, renameTool] as any })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+
+  // Open the inline partial diff card: skip bar must stay non-expandable (no button).
+  const partialCard = panel.locator('[data-item-id="tool:t-partial"]');
+  await partialCard.getByRole('button', { name: /局部应用 src\/snippet\.ts/ }).click();
+  await expect(partialCard.locator('[data-content="diff"]')).toBeVisible();
+  await expect(partialCard.locator('[data-diff-skip-expand]')).toHaveCount(0);
+  await expect(partialCard.locator('[data-content="diff"]')).toContainText('行未改动');
+
+  // Open the inline renamed diff card and copy its unified patch: headers must preserve oldPath -> path.
+  const renameCard = panel.locator('[data-item-id="tool:t-rename"]');
+  await renameCard.getByRole('button', { name: /重命名 src\/newName\.ts/ }).click();
+  await expect(renameCard.locator('[data-content="diff"]')).toBeVisible();
+  await renameCard.locator('[data-diff-copy-patch]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toContain('--- a/src/oldName.ts');
+  const patch = await page.evaluate(() => (window as any).__copied.at(-1) as string);
+  expect(patch).toContain('+++ b/src/newName.ts');
+  expect(patch).toContain('-export const legacy = 1;');
+  expect(patch).toContain('+export const legacy = 2;');
+});
