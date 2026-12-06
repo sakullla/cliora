@@ -5921,3 +5921,161 @@ test('Alt+Arrow no longer switches sessions, shortcuts panel filters by session 
   await expect(shortcuts).toContainText('切换控制台（审查面板）');
   await expect(shortcuts).toContainText('关闭查找、面板或预览');
 });
+
+test('rail search auto-expands folded ended/collapsed groups, Ctrl+Tab skips folded rows, inline rename persists and migrates, YOLO/hover/narrow strip stay visible (R4)', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __twoSessions: true,
+      __moreSessions: [
+        { id: 's3', toolId: 'codex', projectId: null, directory: 'C:/work/collapsed-secret', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 40_000 },
+        { id: 's4', toolId: 'claude_code', projectId: null, directory: 'C:/work/ended-archive', mode: 'normal', running: false, exitCode: 0, startedAt: Date.now() - 90_000 },
+      ],
+      __restoreReport: { restored: { 'old-named-id': 's2' }, failures: [] },
+    });
+    if (!localStorage.getItem('cliora:workbench-rail-arrange')) {
+      localStorage.setItem('cliora:workbench-rail-arrange', JSON.stringify({ pinned: [], order: ['s1', 's2', 's3', 's4'], collapsed: ['s3'], reviewMarks: [] }));
+    }
+    if (!localStorage.getItem('cliora:workbench-ended-collapsed')) {
+      localStorage.setItem('cliora:workbench-ended-collapsed', 'true');
+    }
+    if (!localStorage.getItem('cliora:workbench-session-names')) {
+      localStorage.setItem('cliora:workbench-session-names', JSON.stringify({ 'old-named-id': '迁移后的会话名' }));
+    }
+  });
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await openWorkbench(page);
+
+  const rail = page.getByRole('complementary', { name: '会话列表' });
+  const stage = page.getByRole('region', { name: '当前会话' });
+
+  // Restore migration: old-named-id migrated to s2 in localStorage and displays in rail.
+  await expect(rail.locator('[role="tab"][data-session-id="s2"]')).toContainText('迁移后的会话名');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-session-names') || '{}'))).toEqual({ s2: '迁移后的会话名' });
+
+  // Inline YOLO badge is directly visible on s2 without hovering.
+  await expect(rail.locator('[role="tab"][data-session-id="s2"] [data-mode="yolo"]')).toBeVisible();
+
+  // Hovering a running row keeps .sessionMeta visible instead of hiding it.
+  await page.evaluate(() => (window as unknown as { __output: (t: string, id?: string) => void }).__output('\x1b]9;4;1;42\x07', 's1'));
+  const s1Row = rail.locator('[data-drag-id="s1"]');
+  const s1Meta = s1Row.locator('[class*="sessionMeta"]');
+  await expect(s1Meta).toContainText('进度 42%');
+  await s1Row.hover();
+  await expect.poll(() => s1Meta.evaluate((el) => getComputedStyle(el).visibility)).toBe('visible');
+
+  // Folded ended (s4) and collapsed (s3) groups start hidden; Ctrl+Tab skips both and only cycles s1 <-> s2.
+  await expect(rail.locator('[role="tab"][data-session-id="s3"]')).toHaveCount(0);
+  await expect(rail.locator('[role="tab"][data-session-id="s4"]')).toHaveCount(0);
+  await expect(rail.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 's1');
+  await page.keyboard.press('Control+Tab');
+  await expect(rail.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 's2');
+  await page.keyboard.press('Control+Tab');
+  await expect(rail.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 's1');
+
+  // Searching temporarily expands matching folded ended and collapsed groups; clearing restores original fold state.
+  const searchInput = rail.getByRole('searchbox');
+  await searchInput.fill('ended-archive');
+  await expect(rail.locator('[role="tab"][data-session-id="s4"]')).toBeVisible();
+  await searchInput.fill('collapsed-secret');
+  await expect(rail.locator('[role="tab"][data-session-id="s3"]')).toBeVisible();
+  await searchInput.fill('');
+  await expect(rail.locator('[role="tab"][data-session-id="s3"]')).toHaveCount(0);
+  await expect(rail.locator('[role="tab"][data-session-id="s4"]')).toHaveCount(0);
+
+  // Inline rename via row menu updates rail & stage bar, persists across reload, and clears back to auto title.
+  await rail.locator('[role="tab"][data-session-id="s1"]').click({ button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: '重命名会话', exact: true }).click();
+  const renameInput = page.locator('[data-session-rename-input="s1"]');
+  await expect(renameInput).toBeVisible();
+  await renameInput.fill('发布前验收终端');
+  await renameInput.press('Enter');
+  await expect(rail.locator('[role="tab"][data-session-id="s1"]')).toContainText('发布前验收终端');
+  await expect(stage.locator('header h2')).toContainText('发布前验收终端');
+  await searchInput.fill('发布前验收');
+  await expect(rail.locator('[role="tab"][data-session-id="s1"]')).toBeVisible();
+  await searchInput.fill('');
+
+  // Reload preserves the renamed session title.
+  await page.reload();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(rail.locator('[role="tab"][data-session-id="s1"]')).toContainText('发布前验收终端');
+  await expect(stage.locator('header h2')).toContainText('发布前验收终端');
+
+  // Narrow 720px strip keeps menu and close buttons visibly clickable on the selected tab.
+  await page.setViewportSize({ width: 720, height: 760 });
+  await expect(rail).toHaveAttribute('data-strip', 'true');
+  const selectedStripRow = rail.locator('[data-drag-id="s1"][data-selected]');
+  const stripMenuBtn = selectedStripRow.locator('[class*="rowMenuBtn"]');
+  const stripCloseBtn = selectedStripRow.locator('[class*="rowRemove"]');
+  await expect(stripMenuBtn).toBeVisible();
+  await expect(stripCloseBtn).toBeVisible();
+  await stripMenuBtn.click();
+  await expect(page.getByRole('menu')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Closing the session via strip close button cleans up its stored custom name.
+  await stripCloseBtn.click();
+  await page.getByRole('dialog').getByRole('button', { name: '结束进程', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-session-names') || '{}').s1 ?? null)).toBeNull();
+});
+
+test('split view supports pointer drag, keyboard resize, double-click 50/50 reset, find layer tracking, and pane swap (R5)', async ({ page }) => {
+  await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
+  await page.setViewportSize({ width: 1360, height: 800 });
+  await openWorkbench(page);
+
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await page.keyboard.press('Control+Shift+D');
+  const resizer = stage.locator('[data-split-resizer]');
+  await expect(resizer).toBeVisible();
+  await expect(resizer).toHaveAttribute('aria-valuenow', '50');
+
+  const paneS1 = stage.locator('[data-pane-session="s1"]');
+  const paneS2 = stage.locator('[data-pane-session="s2"]');
+  await expect(paneS1).toBeVisible();
+  await expect(paneS2).toBeVisible();
+
+  // Drag separator rightwards: left pane grows, right pane shrinks, both stay >= 320px.
+  const resizerBox = (await resizer.boundingBox())!;
+  await page.mouse.move(resizerBox.x + resizerBox.width / 2, resizerBox.y + resizerBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(resizerBox.x + resizerBox.width / 2 + 120, resizerBox.y + resizerBox.height / 2, { steps: 6 });
+  await page.mouse.up();
+
+  await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBeGreaterThan(55);
+  const draggedLeft = (await paneS1.boundingBox())!;
+  const draggedRight = (await paneS2.boundingBox())!;
+  expect(draggedLeft.width).toBeGreaterThan(draggedRight.width + 80);
+  expect(draggedRight.width).toBeGreaterThanOrEqual(318);
+
+  // Open Find in left pane (pane 0) while asymmetric: find bar stays strictly inside pane 0.
+  await page.keyboard.press('Control+Shift+F');
+  const findPanel = stage.getByRole('search');
+  await expect(findPanel).toBeVisible();
+  const findBox = (await findPanel.boundingBox())!;
+  expect(findBox.x + findBox.width).toBeLessThanOrEqual(draggedLeft.x + draggedLeft.width + 2);
+  await page.keyboard.press('Escape');
+
+  // Keyboard resize on separator: ArrowLeft, ArrowRight, Home, End, and double-click resets to 50/50.
+  await resizer.focus();
+  const beforeKey = Number(await resizer.getAttribute('aria-valuenow'));
+  await page.keyboard.press('ArrowLeft');
+  await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBeLessThan(beforeKey);
+  await page.keyboard.press('End');
+  const maxVal = Number(await resizer.getAttribute('aria-valuemax'));
+  await expect(resizer).toHaveAttribute('aria-valuenow', String(maxVal));
+  await page.keyboard.press('Home');
+  const minVal = Number(await resizer.getAttribute('aria-valuemin'));
+  await expect(resizer).toHaveAttribute('aria-valuenow', String(minVal));
+  await resizer.dblclick();
+  await expect(resizer).toHaveAttribute('aria-valuenow', '50');
+
+  // Swap left & right panes via pane header button: positions exchange cleanly.
+  const leftBefore = (await paneS1.boundingBox())!.x;
+  const rightBefore = (await paneS2.boundingBox())!.x;
+  expect(leftBefore).toBeLessThan(rightBefore);
+  await paneS1.locator('[data-pane-swap]').click();
+  await expect.poll(async () => (await paneS2.boundingBox())!.x).toBeLessThan((await paneS1.boundingBox())!.x);
+  // Focused session identity remains s1 after swapping.
+  await expect(paneS1).toHaveAttribute('data-focused', 'true');
+});

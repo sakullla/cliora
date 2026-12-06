@@ -332,3 +332,50 @@ test('an action the host never reported stays out of the menu, and a closed one 
   await expect(item(page, '删除历史会话…')).toBeVisible();
   await page.keyboard.press('Escape');
 });
+
+test('row menu renames ACP sessions inline (Enter/Esc/clear) and opens read-only ACP peek (R4, R5)', async ({ page }) => {
+  await twoConversations(page);
+
+  // Rename via row menu: Enter commits and persists to cliora:workbench-session-names.
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '重命名会话').click();
+  const input = page.locator('[data-session-rename-input="a2"]');
+  await expect(input).toBeVisible();
+  await expect(input).toBeFocused();
+  await input.fill('前端定制对话标题');
+  await input.press('Enter');
+  await expect(input).toHaveCount(0);
+  await expect(rowOf(page, 'a2')).toContainText('前端定制对话标题');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-session-names') || '{}').a2)).toBe('前端定制对话标题');
+
+  // Escape cancels rename without overwriting the committed name.
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '重命名会话').click();
+  await expect(input).toBeVisible();
+  await input.fill('不应保存的临时文本');
+  await input.press('Escape');
+  await expect(input).toHaveCount(0);
+  await expect(rowOf(page, 'a2')).toContainText('前端定制对话标题');
+
+  // Read-only Peek displays the custom title in the peek bar and renders the ACP conversation read-only.
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '临时查看').click();
+  const peekDialog = page.getByRole('dialog', { name: '临时查看' });
+  await expect(peekDialog).toBeVisible();
+  await expect(peekDialog).toContainText('前端定制对话标题');
+  const peekBody = page.locator('[data-acp="true"][data-pane-session="a2"][data-peeking="true"]');
+  await expect(peekBody).toBeVisible();
+  await expect(peekBody).toContainText('second answer');
+  await expect(peekBody.locator('[data-acp-composer]')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(peekDialog).toHaveCount(0);
+  await expect(rowOf(page, 'a1')).toHaveAttribute('aria-selected', 'true');
+
+  // Clearing the rename input restores the automatic title and removes the stored entry.
+  await rowOf(page, 'a2').click({ button: 'right' });
+  await item(page, '重命名会话').click();
+  await input.fill('');
+  await input.press('Enter');
+  await expect(rowOf(page, 'a2')).not.toContainText('前端定制对话标题');
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-session-names'))).toBeNull();
+});

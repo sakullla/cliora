@@ -1279,9 +1279,11 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   await kindFilter.getByRole('button', { name: /全部/ }).click();
   await page.locator('[data-session-id="a1"]').first().click();
 
-  // 2. Right-hand Inspector auto-opens for plan + multi-turn outline, and the More menu toggles it (keeping the top bar uncluttered).
+  // 2. Right-hand Inspector auto-opens for plan + multi-turn outline, top bar exposes a direct toggle (with collapsed badge), Mod+Shift+E toggles it, and More never carries data-inspector-dot.
   const stage = page.getByRole('region', { name: '当前会话' });
-  await expect(stage.locator('[data-tool="inspector"]')).toHaveCount(0);
+  const inspectorToggle = stage.locator('[data-tool="inspector"]');
+  await expect(inspectorToggle).toBeVisible();
+  await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'true');
   const moreButton = stage.locator('[data-tool="more"]');
   await expect(moreButton).toBeVisible();
   expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
@@ -1290,6 +1292,14 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   await expect(inspector).toBeVisible();
   await expect(inspector.locator('[data-acp-inspector-section="plan"]')).toContainText('完善三栏控制台');
   await expect(inspector.locator('[data-acp-inspector-section="turns"]')).toContainText('第一轮：检查目录结构');
+  await inspectorToggle.click();
+  await expect(inspector).toHaveCount(0);
+  await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(inspectorToggle.locator('[data-inspector-badge]')).toContainText('1');
+  expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
+  await page.keyboard.press('Control+Shift+E');
+  await expect(inspector).toBeVisible();
+  await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'true');
   await moreButton.click();
   const inspectorMenuItem = page.getByRole('menu').locator('[data-tool="inspector"]');
   await expect(inspectorMenuItem).toBeVisible();
@@ -1397,4 +1407,141 @@ test('rail kind filter shows identically on remote when both chat and terminal e
   await expect(kindFilter).toHaveCount(0);
   await expect(page.locator('[data-session-id="lt1"]')).toBeVisible();
   await expect(page.locator('[data-session-id="lt2"]')).toBeVisible();
+});
+
+test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only Peek, Ctrl+Tab kind filter, and close cleanup (R4-R7, R9)', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    sessions: [
+      { id: 't1', toolId: 'codex', projectId: null, directory: 'C:/work/term', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 60_000 },
+    ],
+    conversations: [
+      snapshot({
+        id: 'a1',
+        title: '主审查对话',
+        state: 'ready',
+        directory: 'C:/work/app',
+        timeline: [
+          { kind: 'message', id: 'u1', role: 'user', text: '检查改动文件', truncated: false, turnId: 'turn-1', subagent: null },
+          {
+            kind: 'tool',
+            id: 'tool-diff-1',
+            toolCallId: 'tc-diff-1',
+            title: '编辑 src/demo.ts',
+            toolKind: 'edit',
+            status: 'completed',
+            locations: ['src/demo.ts'],
+            content: [{ type: 'diff', path: 'src/demo.ts', oldText: 'const a = 1;\n', newText: 'const a = 2;\n' }],
+            rawInput: null,
+            rawOutput: null,
+            turnId: 'turn-1',
+            subagent: null,
+          },
+          {
+            kind: 'subagent',
+            id: 'sub-1',
+            subagentId: 'sub-1',
+            title: '安全检查子代理',
+            state: 'requires_action',
+            summary: null,
+            turnId: 'turn-1',
+            subagent: null,
+          },
+          agentMessage('m1', '已完成第一轮检查。'),
+        ] as any,
+      }),
+      snapshot({
+        id: 'a2',
+        title: '后台分析对话',
+        state: 'ready',
+        directory: 'C:/work/other',
+        timeline: [
+          agentMessage('m2', '这是只读临时查看的 ACP 对话内容'),
+        ] as any,
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  const panelA1 = page.locator('[data-acp="true"][data-pane-session="a1"]');
+  const inspector = panelA1.locator('[data-acp-inspector]');
+  await expect(inspector).toBeVisible();
+
+  // R7: Find bar avoids docked Inspector header actions in both overview and Diff modes.
+  await page.keyboard.press('Control+Shift+F');
+  const findPanel = stage.getByRole('search');
+  await expect(findPanel).toBeVisible();
+  await expect.poll(async () => {
+    const findBox = await findPanel.boundingBox();
+    const inspBox = await inspector.boundingBox();
+    return Boolean(findBox && inspBox && findBox.x + findBox.width <= inspBox.x + 1);
+  }).toBe(true);
+
+  // Switch Inspector into Diff mode (wider docked panel) and confirm Find bar still stays clear of Inspector top bar.
+  await inspector.locator('[data-acp-inspector-file="src/demo.ts"]').click();
+  const diffDrawer = panelA1.locator('[data-acp-diff-drawer]');
+  await expect(diffDrawer).toBeVisible();
+  await expect.poll(async () => {
+    const findBox = await findPanel.boundingBox();
+    const inspBox = await inspector.boundingBox();
+    return Boolean(findBox && inspBox && findBox.x + findBox.width <= inspBox.x + 1);
+  }).toBe(true);
+  await findPanel.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(findPanel).toHaveCount(0);
+
+  // R6: Top-bar Inspector toggle closes Inspector and shows warning badge/count; More keeps no data-inspector-dot.
+  const inspectorToggle = stage.locator('[data-tool="inspector"]');
+  const moreButton = stage.locator('[data-tool="more"]');
+  await inspectorToggle.click();
+  await expect(inspector).toHaveCount(0);
+  await expect(inspectorToggle).toHaveAttribute('data-inspector-warning', 'true');
+  await expect(inspectorToggle.locator('[data-inspector-badge]')).toHaveAttribute('data-tone', 'warning');
+  expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
+  await page.keyboard.press('Control+Shift+E');
+  await expect(inspector).toBeVisible();
+
+  // R5: Right-click non-selected ACP session -> 临时查看 renders read-only ACP content, Esc closes and restores selection.
+  await page.locator('[role="tab"][data-session-id="a2"]').click({ button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: '临时查看', exact: true }).click();
+  const peekDialog = page.getByRole('dialog', { name: '临时查看' });
+  await expect(peekDialog).toBeVisible();
+  const peekedAcp = page.locator('[data-acp="true"][data-pane-session="a2"][data-peeking="true"]');
+  await expect(peekedAcp).toBeVisible();
+  await expect(peekedAcp).toContainText('这是只读临时查看的 ACP 对话内容');
+  await expect(peekedAcp.locator('[data-acp-composer]')).toBeHidden();
+  await page.keyboard.press('Escape');
+  await expect(peekDialog).toHaveCount(0);
+  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a1');
+
+  // R4: Ctrl+Tab skips sessions hidden by the lifted kindFilter without triggering "selected hidden".
+  const kindFilter = page.locator('[data-rail-kind-filter]');
+  await kindFilter.locator('[data-kind-option="acp"]').click();
+  await expect(page.locator('[role="tab"][data-session-id="t1"]')).toHaveCount(0);
+  await page.keyboard.press('Control+Tab');
+  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a2');
+  await expect(page.locator('[data-rail-filter-notice]')).toHaveCount(0);
+  await page.keyboard.press('Control+Tab');
+  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a1');
+  await expect(page.locator('[data-rail-filter-notice]')).toHaveCount(0);
+
+  // R4 + R9: Closing an ACP session cleans up its custom name and local ACP draft.
+  await page.locator('[role="tab"][data-session-id="a1"]').click({ button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: '重命名会话', exact: true }).click();
+  const renameInput = page.locator('[data-session-rename-input="a1"]');
+  await expect(renameInput).toBeVisible();
+  await renameInput.fill('待清理的自定义标题');
+  await renameInput.press('Enter');
+  await expect(page.locator('[role="tab"][data-session-id="a1"]')).toContainText('待清理的自定义标题');
+  await panelA1.locator('[data-acp-composer] textarea').fill('待清理的本地草稿');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:acp-drafts') || '{}').a1)).toBe('待清理的本地草稿');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-session-names') || '{}').a1)).toBe('待清理的自定义标题');
+
+  await page.locator('[role="tab"][data-session-id="a1"]').click({ button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: '关闭会话', exact: true }).click();
+  await page.getByRole('dialog').getByRole('button', { name: '结束进程', exact: true }).click();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-session-names') || '{}').a1 ?? null)).toBeNull();
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:acp-drafts') || '{}').a1 ?? null)).toBeNull();
 });

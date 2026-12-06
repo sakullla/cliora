@@ -698,10 +698,33 @@
 .sessionMeta[data-tone='error'] .sessionState { color: var(--danger); }
 .sessionMeta[data-tone='warning'] .sessionState { color: var(--warning); }
 .sessionMeta[data-tone='pending'] .sessionState { color: var(--warning); }
-/* The pointer frees the state slot for the row actions. A keyboard user keeps the state word
-   until the actions themselves take the keyboard, so the row still says what it is doing. */
-.row:hover .sessionMeta { visibility: hidden; }
-.row:has(.rowActions:focus-within) .sessionMeta { visibility: hidden; }
+/* Keep state and run time visible on hover and keyboard focus: shift padding instead of hiding
+   the status slot so running progress and attention labels never flicker away (R4). */
+.row[data-running]:not([data-renaming]):hover .session,
+.row[data-running]:not([data-renaming]):has(.rowActions:focus-within) .session { padding-right: var(--space-10); }
+.row:not([data-running]):not([data-renaming]):hover .session,
+.row:not([data-running]):not([data-renaming]):has(.rowActions:focus-within) .session { padding-right: calc(var(--space-12) + var(--space-5)); }
+.sessionRenaming {
+  grid-template-columns: auto minmax(0, 1fr);
+  cursor: default;
+}
+.sessionRenameInput {
+  width: 100%;
+  min-width: 0;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 var(--space-1_5);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  line-height: 1.3;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+  outline: none;
+}
+.sessionRenameInput::placeholder { color: var(--text-3); font-weight: var(--fw-regular); }
 .slimNotice { position: absolute; top: -3px; right: -3px; width: 8px; height: 8px; border: 2px solid var(--wb-rail-bg); border-radius: 50%; background: var(--accent); box-sizing: content-box; }
 .slimNotice[data-attention] { background: var(--warning); }
 .unreadDot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent); }
@@ -711,9 +734,11 @@
 .placeHead { flex: 0 1000 auto; min-width: 1.6em; overflow: hidden; text-overflow: ellipsis; }
 .placeTail { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .exitTag,
-.paneTag { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); padding: 0 var(--space-1); border-radius: var(--radius-xs); font-size: var(--fs-micro); line-height: 17px; white-space: nowrap; }
+.paneTag,
+.yoloTag { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); padding: 0 var(--space-1); border-radius: var(--radius-xs); font-size: var(--fs-micro); line-height: 17px; white-space: nowrap; }
 .exitTag { background: var(--danger-soft); color: var(--danger); font-variant-numeric: tabular-nums; }
 .paneTag { background: var(--accent-soft); color: var(--accent); font-variant-numeric: tabular-nums; }
+.yoloTag { height: 16px; background: var(--warning-soft); color: var(--warning); font-size: 10px; font-weight: var(--fw-semibold); letter-spacing: .04em; line-height: 16px; }
 .kindTag {
   display: inline-grid;
   flex: none;
@@ -1288,6 +1313,14 @@
   background: color-mix(in srgb, var(--term-warning) 20%, transparent);
   color: var(--term-warning);
 }
+.inspectorToggleDot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--term-accent);
+}
+.inspectorToggleDot[data-tone='warning'] { background: var(--term-warning); }
 .runningActions:not([data-running]) { visibility: hidden; pointer-events: none; }
 .runningActions:not([data-running]) + .actionGroup::before { visibility: hidden; }
 /* The hidden group keeps its width so the tools never jump, but the well only frames what is visible. */
@@ -1553,15 +1586,15 @@
   position: absolute;
   z-index: 18;
   top: 12px;
-  right: 28px;
+  right: calc(28px + var(--find-right-inset, 0px));
   left: 28px;
   display: flex;
   justify-content: flex-end;
   pointer-events: none;
 }
 .findLayer[data-split] { top: 44px; }
-.findLayer[data-pane='0'] { right: calc(50% + 20px); left: 26px; }
-.findLayer[data-pane='1'] { left: calc(50% + 20px); }
+.findLayer[data-pane='0'] { right: calc(100% - var(--split-pct, 50%) + 20px); left: 26px; }
+.findLayer[data-pane='1'] { left: calc(var(--split-pct, 50%) + 20px); }
 .findPanel {
   display: flex;
   align-items: center;
@@ -1599,7 +1632,48 @@
   padding: 0;
   background: var(--term-line);
 }
-.canvas[data-split] { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+.canvas[data-split] { grid-template-columns: minmax(0, var(--split-left, 1fr)) minmax(0, var(--split-right, 1fr)); }
+.splitResizer {
+  position: absolute;
+  z-index: 16;
+  top: 0;
+  bottom: 0;
+  left: var(--split-pct, 50%);
+  width: 9px;
+  transform: translateX(-50%);
+  background: transparent;
+  cursor: col-resize;
+  touch-action: none;
+}
+.splitResizer::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 50%;
+  width: 1px;
+  transform: translateX(-50%);
+  background: var(--term-line);
+  transition: background-color var(--fast) var(--ease);
+}
+.splitResizer::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 3px;
+  height: 40px;
+  transform: translate(-50%, -50%);
+  border-radius: var(--radius-pill);
+  background: var(--term-accent);
+  opacity: 0;
+  transition: opacity var(--fast) var(--ease);
+}
+.splitResizer:focus-visible { outline: none; }
+.splitResizer:hover::before,
+.splitResizer:focus-visible::before { background: var(--term-accent); }
+.splitResizer:hover::after,
+.splitResizer:focus-visible::after { opacity: .85; }
 .canvas[data-peek] { z-index: 24; --peek-bar: 40px; }
 .terminalInstance {
   position: relative;
@@ -1730,8 +1804,12 @@
 .paneStatus[data-tone='warning'] { background: color-mix(in srgb, var(--term-warning) 16%, transparent); color: var(--term-warning); }
 .paneStatus[data-tone='error'] { background: color-mix(in srgb, var(--term-danger) 16%, transparent); color: var(--term-danger); }
 .paneMode { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--term-warning) 16%, transparent); color: var(--term-warning); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 18px; white-space: nowrap; }
+.paneAction,
 .paneClose { display: grid; flex: none; place-items: center; width: 24px; height: 24px; min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--term-text-3); box-shadow: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+.paneAction:hover:not(:disabled),
 .paneClose:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
+.paneAction:focus-visible,
+.paneClose:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 
 .endedBar {
   display: flex;
@@ -2442,7 +2520,9 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
   .terminalBody,
   .canvas[data-split] .terminalInstance [data-acp-body],
   .switchTrack,
-  .switchTrack i { transition: none; }
+  .switchTrack i,
+  .splitResizer::before,
+  .splitResizer::after { transition: none; }
 }
 
 /* Narrow windows: the rail turns into a tab strip above the terminal. */
@@ -2466,6 +2546,9 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .rail[data-strip] .sessionMeta { display: none; }
 .rail[data-strip] .session[aria-selected='true']::before { top: auto; right: 12px; bottom: -1px; left: 12px; width: auto; height: 2px; border-radius: var(--radius-pill); }
 .rail[data-strip] .rowActions { display: none; }
+.rail[data-strip] .row[data-selected] { flex: 0 0 220px; max-width: 220px; }
+.rail[data-strip] .row[data-selected]:not([data-renaming]) .session { padding-right: calc(var(--space-12) + var(--space-4)) !important; }
+.rail[data-strip] .row[data-selected] .rowActions { display: flex; opacity: 1; pointer-events: auto; }
 .root[data-narrow] .toolButton[data-tool='split'] { display: none; }
 .root[data-narrow] .composerTrigger[data-size] { width: 28px; padding: 0; }
 .root[data-narrow] .composerTrigger .toolLabel { display: none; }
@@ -2501,6 +2584,7 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-tight] .statusChip:not([data-salient]) .statusLabel { display: none; }
 .root[data-tight] .statusChip[data-salient] .statusLabel > span[aria-hidden='true'] { display: none; }
 .root[data-tight] .terminalActions .toolButton[data-size] { width: 28px; }
+.root[data-tight] .terminalActions .inspectorToggle[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
 .root[data-tight] .sessionElapsed { padding-left: var(--space-2); }
 .root[data-tight] .statusBar { gap: var(--space-1_5); padding: 0 var(--space-1_5) 0 var(--space-2); }
 .root[data-tight] .statusBar .statusButton[data-size] { width: 24px; padding: 0; justify-content: center; }
@@ -2531,6 +2615,7 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-compact] .actionGroup + .actionGroup { --group-space: var(--space-1); }
 .root[data-compact] .stageTail .endBtn[data-variant] { margin-left: var(--space-1_5); }
 .root[data-compact] .terminalActions .toolButton[data-size] { width: 26px; }
+.root[data-compact] .terminalActions .inspectorToggle[data-size] { width: auto; min-width: 26px; padding: 0 var(--space-1); }
 .root[data-compact] .composerTrigger[data-size] { width: 26px; padding: 0; }
 .root[data-compact] .composerTrigger .toolLabel { display: none; }
 .root[data-compact] .interruptBtn[data-size] { width: 26px; padding: 0; }
@@ -2540,7 +2625,7 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-compact] .endBtn > .statusLabel { display: none; }
 .root[data-compact] .terminalBody { padding: var(--space-2_5) var(--space-1_5) var(--space-1) var(--space-2_5); }
 .root[data-compact] .terminalScrollTrack { top: var(--space-2_5); bottom: var(--space-1); }
-.root[data-compact] .findLayer { top: 8px; right: 14px; left: 14px; }
+.root[data-compact] .findLayer { top: 8px; right: calc(14px + var(--find-right-inset, 0px)); left: 14px; }
 .root[data-compact] .endedBar { flex-wrap: wrap; gap: var(--space-1_5) var(--space-2); margin: 0 var(--space-2) var(--space-2); padding: var(--space-1_5) var(--space-2); }
 .root[data-compact] .endedGlyph { display: none; }
 .root[data-compact] .endedRestart[data-size] { width: auto; padding: 0 var(--space-2); }

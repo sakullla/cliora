@@ -39,7 +39,7 @@ import { SessionActivityIcon, sessionBadgeTone } from './SessionActivityIcon';
 import { splitActivityGlyph } from './railTitle';
 import type { TerminalTheme } from './terminalTheme';
 import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT, getTerminalPreferences, setTerminalCursorBlink, setTerminalDensity, setTerminalFontSize, setTerminalScrollSpeed, setTerminalSoundEnabled, setTerminalThemePreference, useTerminalPreferences, type TerminalDensity, type TerminalScrollSpeed, type TerminalThemePreference } from '../../lib/terminalPreferences';
-import { commandActivityTone, commandReplacesTask, PlaceLabel, SessionRail, type RailSession, type SessionCommand, type SessionTone } from './SessionRail';
+import { commandActivityTone, commandReplacesTask, groupRailSessions, PlaceLabel, SessionRail, type RailSession, type SessionCommand, type SessionKindFilter, type SessionTone } from './SessionRail';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { reviewEvidenceVerified, taskBucketFor, taskStateFor, taskStateHintKey, taskStateLabelKey, type TaskEvidence, type TaskState } from './sessionTaskState';
 import { commandHint, type TerminalCommandState } from './terminalCommandState';
@@ -53,6 +53,7 @@ import { NewSessionDialog } from './NewSessionDialog';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
+import { clearAcpDraft, remapAcpDraft } from './acp/acpDraftStorage';
 import { acpHeaderLabelKey } from './acp/acpView';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import type {
@@ -257,8 +258,50 @@ type RailArrangement = {
   reviewMarks: string[];
 };
 const RAIL_ARRANGE_KEY = 'cliora:workbench-rail-arrange';
+/** Pure-frontend custom session display names, keyed by session id (R4, ADR-1). */
+const SESSION_NAMES_KEY = 'cliora:workbench-session-names';
+const SESSION_NAME_MAX_CHARS = 120;
+/** Minimum readable pane width in split mode (R5, ADR-5). */
+const SPLIT_MIN_PANE_WIDTH = 320;
 /** Ranks kept for sessions that are not on screen (waiting for a restore) are capped here. */
 const RAIL_ORDER_LIMIT = 200;
+
+function readStoredSessionNames(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SESSION_NAMES_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const clean: Record<string, string> = {};
+    for (const [key, value] of Object.entries(parsed)) {
+      if (typeof key === 'string' && key && typeof value === 'string' && value.trim()) {
+        clean[key] = value.trim().slice(0, SESSION_NAME_MAX_CHARS);
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+function writeStoredSessionNames(names: Record<string, string>) {
+  try {
+    if (Object.keys(names).length === 0) localStorage.removeItem(SESSION_NAMES_KEY);
+    else localStorage.setItem(SESSION_NAMES_KEY, JSON.stringify(names));
+  } catch { /* Storage is optional; degrade to in-memory silently. */ }
+}
+
+function splitRatioBounds(width: number): { min: number; max: number } {
+  if (!Number.isFinite(width) || width <= 0) return { min: 0.25, max: 0.75 };
+  if (width <= SPLIT_MIN_PANE_WIDTH * 2) return { min: 0.5, max: 0.5 };
+  const min = Math.min(0.5, Math.max(0.2, SPLIT_MIN_PANE_WIDTH / width));
+  return { min, max: 1 - min };
+}
+
+function clampSplitRatio(ratio: number, width: number): number {
+  const { min, max } = splitRatioBounds(width);
+  return Math.max(min, Math.min(max, Number.isFinite(ratio) ? ratio : 0.5));
+}
 
 /** Carry ranks across a restore: each restored session takes its old id's place. A new id
  *  that was already ranked (listed before the report arrived) gives up that later slot only
@@ -481,6 +524,9 @@ type RailHandlers = {
   onToggleSlim: () => void;
   onToggleCollapsedOpen: () => void;
   onReorder: (group: string, ids: string[]) => void;
+  onKindFilterChange: (filter: SessionKindFilter) => void;
+  onCommitRename: (id: string, name: string) => void;
+  onCancelRename: () => void;
 };
 
 
@@ -701,12 +747,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [focusMode, setFocusMode] = useState(false);
   const [endedCollapsed, setEndedCollapsed] = useState<boolean>(readStoredEndedCollapsed);
   const [railSearch, setRailSearch] = useState('');
+  const [kindFilterState, setKindFilterState] = useState<{ scope: string; filter: SessionKindFilter }>({ scope: activeTargetId, filter: 'all' });
+  const [customSessionNames, setCustomSessionNames] = useState<Record<string, string>>(readStoredSessionNames);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
   const [arrangement, setArrangement] = useState<RailArrangement>(readRailArrangement);
   const terminalPrefs = useTerminalPreferences();
   const { fontSize, soundEnabled, cursorBlink, density, scrollSpeed } = terminalPrefs;
   const themePreference = terminalPrefs.theme;
   const [appTheme, setAppTheme] = useState<TerminalTheme>(currentAppTheme);
   const [split, setSplit] = useState<[string, string] | null>(null);
+  const [splitRatio, setSplitRatio] = useState(0.5);
+  const [canvasWidth, setCanvasWidth] = useState(0);
+  const switchableSessionIdsRef = useRef<string[]>([]);
   const [unreadIds, setUnreadIds] = useState<Set<string>>(() => new Set());
   const [gitContexts, setGitContexts] = useState<Map<string, WorkbenchGitContext | null>>(() => new Map());
   // Keep only the current menu's list, rather than every repository ever visited.
@@ -1031,6 +1083,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setArrangement((current) => (current.collapsed.includes(savedId) || current.reviewMarks.includes(savedId))
         ? { ...current, collapsed: current.collapsed.filter((item) => item !== savedId), reviewMarks: current.reviewMarks.filter((item) => item !== savedId) }
         : current);
+      updateCustomSessionNames((current) => {
+        if (!Object.hasOwn(current, savedId)) return current;
+        const next = { ...current };
+        delete next[savedId];
+        return next;
+      });
+      clearAcpDraft(savedId);
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
     }
@@ -1053,6 +1112,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (retiredSessionIds.current.has(snapshot.id)) return;
     remapLocalSelection({ [savedId]: snapshot.id });
     setArrangement((current) => remapArrangement(current, { [savedId]: snapshot.id }));
+    remapSessionMetadata({ [savedId]: snapshot.id });
     if (savedId !== snapshot.id) { forgetSession(savedId, { preserveArrangement: true }); rebindFeedback({ [savedId]: snapshot.id }); }
     if (!firstSeenAt.current.has(snapshot.id)) firstSeenAt.current.set(snapshot.id, snapshot.startedAt ?? Date.now());
     pendingRestored.current.set(snapshot.id, snapshot);
@@ -1084,6 +1144,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!Object.keys(report.restored).length) return;
     remapLocalSelection(report.restored);
     setArrangement((current) => remapArrangement(current, report.restored));
+    remapSessionMetadata(report.restored);
     // 恢复后的会话是新 id：这批意见跟着新会话继续显示，是否再发仍要用户确认。
     rebindFeedback(report.restored);
     // Reports also replace old tabs when the progress event was not delivered.
@@ -1317,6 +1378,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           registerConversation(payload.acpSession);
           remapLocalSelection({ [payload.savedSessionId]: restoredAcpId });
           setArrangement((current) => remapArrangement(current, { [payload.savedSessionId]: restoredAcpId }));
+          remapSessionMetadata({ [payload.savedSessionId]: restoredAcpId });
           if (payload.savedSessionId !== restoredAcpId) {
             setSelectedId((current) => current === payload.savedSessionId ? restoredAcpId : current);
             forgetSession(payload.savedSessionId, { preserveArrangement: true });
@@ -1458,6 +1520,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // after subtracting desktop caption buttons, not the outer window width.
       setTightFrame((current) => current === barWidth <= 760 ? current : barWidth <= 760);
       setSplitRoom((current) => current === width >= 860 ? current : width >= 860);
+      const nextCanvasWidth = canvasRef.current?.clientWidth || stageWidth;
+      setCanvasWidth((current) => current === nextCanvasWidth ? current : nextCanvasWidth);
     };
     update();
     const observer = new ResizeObserver(update);
@@ -1954,7 +2018,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       else if (action === 'newSession') { if (terminalTools.length) openNewSessionDialog(); }
       else stepSession(action === 'nextSession' ? 1 : -1);
     },
-    canSwitch: () => filteredSessions.length > 1,
+    canSwitch: () => {
+      const ids = switchableSessionIdsRef.current;
+      return ids.length > 1 || (!!selectedIdRef.current && ids.length > 0 && !ids.includes(selectedIdRef.current));
+    },
     scrolled: (id, away) => setScrolledIds((current) => {
       if (current.has(id) === away) return current;
       const next = new Set(current);
@@ -2018,7 +2085,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     inspectorState: (id, next) => {
       setInspectorStates((current) => {
         const prev = current[id];
-        if (prev && prev.open === next.open && prev.hasContent === next.hasContent && prev.badgeCount === next.badgeCount && prev.badgeWarning === next.badgeWarning) {
+        if (
+          prev
+          && prev.open === next.open
+          && prev.hasContent === next.hasContent
+          && prev.badgeCount === next.badgeCount
+          && prev.badgeWarning === next.badgeWarning
+          && prev.dockedWidth === next.dockedWidth
+        ) {
           return current;
         }
         return { ...current, [id]: next };
@@ -2312,6 +2386,109 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [findOpen, findQuery, findCase, selectedId, findRevision]);
 
   useEffect(() => { if (!splitRoom) setSplit(null); }, [splitRoom]);
+  useEffect(() => { if (!split) setSplitRatio(0.5); }, [split]);
+
+  function updateCustomSessionNames(updater: (current: Record<string, string>) => Record<string, string>) {
+    setCustomSessionNames((current) => {
+      const next = updater(current);
+      if (next !== current) writeStoredSessionNames(next);
+      return next;
+    });
+  }
+
+  function startRenameSession(id: string) {
+    setPeekSessionId(null);
+    if (railHost && railSlim) onToggleRailSlim?.();
+    setRenamingSessionId(id);
+  }
+
+  function commitRenameSession(id: string, rawName: string) {
+    const trimmed = rawName.trim().slice(0, SESSION_NAME_MAX_CHARS);
+    updateCustomSessionNames((current) => {
+      if (!trimmed) {
+        if (!Object.hasOwn(current, id)) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      }
+      if (current[id] === trimmed) return current;
+      return { ...current, [id]: trimmed };
+    });
+    setRenamingSessionId((current) => (current === id ? null : current));
+  }
+
+  function remapSessionMetadata(restored: Record<string, string>) {
+    const entries = Object.entries(restored).filter(([oldId, newId]) => oldId && newId && oldId !== newId);
+    if (!entries.length) return;
+    updateCustomSessionNames((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [oldId, newId] of entries) {
+        if (!Object.hasOwn(next, oldId)) continue;
+        const name = next[oldId];
+        delete next[oldId];
+        if (!Object.hasOwn(next, newId) && name.trim()) next[newId] = name;
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+    for (const [oldId, newId] of entries) {
+      remapAcpDraft(oldId, newId);
+    }
+    setInspectorPrefs((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [oldId, newId] of entries) {
+        if (!Object.hasOwn(next, oldId)) continue;
+        const pref = next[oldId];
+        delete next[oldId];
+        if (!Object.hasOwn(next, newId)) next[newId] = pref;
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+    setInspectorStates((current) => {
+      let changed = false;
+      const next = { ...current };
+      for (const [oldId, newId] of entries) {
+        if (!Object.hasOwn(next, oldId)) continue;
+        const state = next[oldId];
+        delete next[oldId];
+        if (!Object.hasOwn(next, newId)) next[newId] = state;
+        changed = true;
+      }
+      return changed ? next : current;
+    });
+  }
+
+  function startSplitResize(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!split) return;
+    event.preventDefault();
+    const box = canvasRef.current?.getBoundingClientRect();
+    if (!box || box.width <= 0) return;
+    const width = box.width;
+    document.body.dataset.resizing = 'col';
+    const onMove = (moveEvent: PointerEvent) => {
+      setSplitRatio(clampSplitRatio((moveEvent.clientX - box.left) / width, width));
+    };
+    const onUp = () => {
+      delete document.body.dataset.resizing;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }
+
+  function swapSplitPanes() {
+    setSplit((current) => (current ? [current[1], current[0]] : current));
+    requestAnimationFrame(() => {
+      const id = selectedIdRef.current;
+      if (id && !popupOwnsFocus()) focusSession(id);
+    });
+  }
 
   function toggleSplit() {
     if (split) {
@@ -2418,6 +2595,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function cliTitle(session: WorkbenchSession): string {
+    const custom = customSessionNames[session.id]?.trim();
+    if (custom) return custom;
     const project = session.projectId ? projects.find((item) => item.id === session.projectId) : undefined;
     // A CLI in a linked worktree may append the repository's name instead of the checkout folder.
     const git = gitContexts.get(session.id);
@@ -2628,7 +2807,27 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           reviewMarks: dropReview ? current.reviewMarks.filter((item) => item !== id) : current.reviewMarks,
         };
       });
+      updateCustomSessionNames((current) => {
+        if (!Object.hasOwn(current, id)) return current;
+        const next = { ...current };
+        delete next[id];
+        return next;
+      });
+      clearAcpDraft(id);
     }
+    setRenamingSessionId((current) => (current === id ? null : current));
+    setInspectorPrefs((current) => {
+      if (!Object.hasOwn(current, id)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
+    setInspectorStates((current) => {
+      if (!Object.hasOwn(current, id)) return current;
+      const next = { ...current };
+      delete next[id];
+      return next;
+    });
     setUnreadIds((current) => toggleInSet(current, id, false));
     setGitContexts((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     setReviewStates((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
@@ -2663,6 +2862,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (replacement.connectionState !== 'connected' || !replacement.running) continue;
       void native.closeWorkbenchSession(oldId).then(() => {
         setArrangement((current) => remapArrangement(current, { [oldId]: replacementId }));
+        remapSessionMetadata({ [oldId]: replacementId });
         forgetSession(oldId, { preserveArrangement: true });
         setSessions((current) => current.filter((session) => session.id !== oldId));
       }).catch(() => {});
@@ -3405,6 +3605,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         && opened !== session.id) {
         await acp.close(session.id);
         setArrangement((current) => remapArrangement(current, { [session.id]: opened }));
+        remapSessionMetadata({ [session.id]: opened });
         rebindFeedback({ [session.id]: opened });
         forgetSession(session.id, { preserveArrangement: true });
       }
@@ -3894,10 +4095,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!query) return true;
       return toolName(session).toLowerCase().includes(query)
         || (titles.get(session.id) ?? '').toLowerCase().includes(query)
+        || (conversationOf(session.id)?.title ?? '').toLowerCase().includes(query)
+        || (customSessionNames[session.id] ?? '').toLowerCase().includes(query)
+        || taskTitle(session).toLowerCase().includes(query)
         || placeOf(session).toLowerCase().includes(query)
         || (session.directory ?? '').toLowerCase().includes(query);
     });
-  }, [scopedSessions, railSearch, projects, tools, titles]);
+  }, [scopedSessions, railSearch, projects, remoteProjects, gitContexts, tools, titles, conversations, customSessionNames]);
 
   const arrangedSessions = useMemo(() => {
     const present = new Set(filteredSessions.map((session) => session.id));
@@ -3961,11 +4165,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function stepSession(step: 1 | -1) {
-    if (arrangedSessions.length < 2) return;
+    const ids = switchableSessionIdsRef.current;
+    if (!ids.length) return;
     const current = selectedIdRef.current;
-    const index = arrangedSessions.findIndex((item) => item.id === current);
-    if (index < 0) return;
-    const next = arrangedSessions[(index + step + arrangedSessions.length) % arrangedSessions.length].id;
+    const index = current ? ids.indexOf(current) : -1;
+    let next: string;
+    if (index >= 0) {
+      if (ids.length < 2) return;
+      next = ids[(index + step + ids.length) % ids.length];
+    } else {
+      next = step > 0 ? ids[0] : ids[ids.length - 1];
+    }
     setSelectedId(next);
     // The keyboard follows the selection: a terminal takes it back on its own, a conversation
     // has no terminal to do it, so the switch hands the keyboard over here.
@@ -4574,6 +4784,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           return;
         }
       }
+      if (mod && event.shiftKey && !event.altKey && (event.key.toLowerCase() === 'e' || event.code === 'KeyE') && !peekSessionIdRef.current && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+        event.preventDefault();
+        toggleInspectorFor(selectedIdRef.current);
+        return;
+      }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'd' && selectedIdRef.current) {
         event.preventDefault();
         toggleSplit();
@@ -4584,7 +4799,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         toggleRail();
         return;
       }
-      if (event.ctrlKey && !event.altKey && !event.metaKey && event.key === 'Tab' && filteredSessions.length > 1) {
+      if (event.ctrlKey && !event.altKey && !event.metaKey && event.key === 'Tab' && switchableSessionIdsRef.current.length > 0) {
         event.preventDefault();
         stepSession(event.shiftKey ? -1 : 1);
         return;
@@ -4769,8 +4984,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       marked: arrangement.reviewMarks.includes(session.id),
       pane: split ? (split.indexOf(session.id) >= 0 ? split.indexOf(session.id) : null) : null,
       kind: conversationOf(session.id) ? 'acp' : 'terminal',
+      customName: customSessionNames[session.id],
     };
-  }), [arrangedSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, gitContexts, projects, remoteProjects, reviewStates, semanticsById, sessions, split, t, titles, tools, unreadIds]);
+  }), [arrangedSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, projects, remoteProjects, reviewStates, semanticsById, sessions, split, t, titles, tools, unreadIds]);
   // A collapsed row hidden by the search filter still counts: the section never claims to be empty.
   const collapsedCount = scopedSessions.filter((session) => isSessionCollapsed(session)).length;
 
@@ -4807,6 +5023,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       {session.mode === 'yolo' && <span className={styles.paneMode} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(session.mode)}</span>}
                       <span className={styles.panePlace}>{placeOf(session)}</span>
                       {focused && <span className={styles.paneFocus}>{t('sessions.paneFocused')}</span>}
+                      <button type="button" className={styles.paneAction} data-pane-swap="" aria-label={t('sessions.splitSwap')} title={t('sessions.splitSwap')} onClick={(event) => { event.stopPropagation(); swapSplitPanes(); }}><Icon name="migration" size={12} /></button>
                       <button type="button" className={styles.paneClose} aria-label={t('sessions.closePane', { name: toolName(session) })} title={t('sessions.closePane', { name: toolName(session) })} onClick={(event) => { event.stopPropagation(); closePane(session.id); }}><Icon name="close" size={12} /></button>
                     </div>;
   }
@@ -4882,6 +5099,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onToggleSlim: () => {},
     onToggleCollapsedOpen: () => {},
     onReorder: () => {},
+    onKindFilterChange: () => {},
+    onCommitRename: () => {},
+    onCancelRename: () => {},
   });
   railHandlers.current = {
     onSelect: selectSession,
@@ -4892,6 +5112,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onToggleSlim: toggleRail,
     onToggleCollapsedOpen: () => setCollapsedOpen((value) => !value),
     onReorder: reorderSessions,
+    onKindFilterChange: (filter) => setKindFilterState({ scope: activeTargetId, filter }),
+    onCommitRename: commitRenameSession,
+    onCancelRename: () => setRenamingSessionId(null),
   };
   const railSelect = useCallback((id: string, focusTerminal?: boolean) => railHandlers.current.onSelect(id, focusTerminal), []);
   const railNewSession = useCallback(() => railHandlers.current.onNewSession(), []);
@@ -4901,9 +5124,30 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const railToggleSlim = useCallback(() => railHandlers.current.onToggleSlim(), []);
   const railToggleCollapsedOpen = useCallback(() => railHandlers.current.onToggleCollapsedOpen(), []);
   const railReorder = useCallback((group: string, ids: string[]) => railHandlers.current.onReorder(group, ids), []);
+  const railKindFilterChange = useCallback((filter: SessionKindFilter) => railHandlers.current.onKindFilterChange(filter), []);
+  const railCommitRename = useCallback((id: string, name: string) => railHandlers.current.onCommitRename(id, name), []);
+  const railCancelRename = useCallback(() => railHandlers.current.onCancelRename(), []);
   const scopedAcpCount = useMemo(() => scopedSessions.filter((session) => conversations.has(session.id)).length, [scopedSessions, conversations]);
   const scopedHasMixedKinds = scopedAcpCount > 0 && scopedAcpCount < scopedSessions.length;
-  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={!railDocked} slim={railDocked && railSlim} docked={railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const railKindFilter: SessionKindFilter = kindFilterState.scope === activeTargetId ? kindFilterState.filter : 'all';
+  useEffect(() => {
+    if (!scopedHasMixedKinds && railKindFilter !== 'all') {
+      setKindFilterState({ scope: activeTargetId, filter: 'all' });
+    }
+  }, [scopedHasMixedKinds, railKindFilter, activeTargetId]);
+  const effectiveKindFilter: SessionKindFilter = (!railSlim && railDocked && scopedSessions.length > 0 && scopedHasMixedKinds)
+    ? railKindFilter
+    : 'all';
+  const switchableSessionIds = useMemo(() => groupRailSessions(railSessions, {
+    kindFilter: effectiveKindFilter,
+    endedCollapsed,
+    collapsedOpen,
+    narrow: !railDocked,
+    search: railSearch,
+    selectedId,
+  }).renderedIds, [railSessions, effectiveKindFilter, endedCollapsed, collapsedOpen, railDocked, railSearch, selectedId]);
+  switchableSessionIdsRef.current = switchableSessionIds;
+  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} kindFilter={railKindFilter} onKindFilterChange={railKindFilterChange} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={!railDocked} slim={railDocked && railSlim} docked={railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} collapsedOpen={collapsedOpen} collapsedCount={collapsedCount} onToggleCollapsedOpen={railToggleCollapsedOpen}
     onToggleEnded={toggleEndedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
@@ -5084,6 +5328,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const currentProgress = currentCommandState?.progress ?? null;
           const statusSalient = !!shownCommand || currentTask === 'needsYou' || currentTask === 'error';
           const hasComposerDraft = !!current && !currentIsAcp && current.running && !composerOpen && !!(composerDrafts[current.id]?.trim());
+          const currentInspector = current && currentIsAcp ? inspectorStates[current.id] : undefined;
+          const currentInspectorOpen = currentInspector?.open ?? false;
+          const currentInspectorBadgeCount = currentInspector?.badgeCount ?? 0;
+          const currentInspectorBadgeWarning = currentInspector?.badgeWarning ?? false;
+          const currentInspectorHasContent = currentInspector?.hasContent ?? false;
+          const currentInspectorDockedWidth = current && currentIsAcp && !split
+            ? Math.max(0, Math.round(currentInspector?.dockedWidth ?? 0))
+            : 0;
+          const splitMeasuredWidth = canvasRef.current?.clientWidth || canvasWidth;
+          const splitBounds = splitRatioBounds(splitMeasuredWidth);
+          const effectiveSplitRatio = clampSplitRatio(splitRatio, splitMeasuredWidth);
+          const splitStyle = split ? {
+            '--split-left': `${(effectiveSplitRatio * 100).toFixed(4)}fr`,
+            '--split-right': `${((1 - effectiveSplitRatio) * 100).toFixed(4)}fr`,
+            '--split-pct': `${(effectiveSplitRatio * 100).toFixed(4)}%`,
+          } as CSSProperties : undefined;
           return <div className={styles.window} hidden={!current && !feedbackPanelHere} data-split={split ? 'true' : undefined} data-tone={tone}>
             {current && <header className={styles.stageBar} data-window-titlebar={windowChrome ?? undefined} data-tauri-drag-region={windowChrome ? 'deep' : undefined} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop
@@ -5134,6 +5394,27 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   <span className={styles.actionGroup}>
                     <IconButton size="sm" className={styles.toolButton} aria-label={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput')} aria-pressed={findOpen} title={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput') + ` (${modLabel}+Shift+F)`} onClick={openFind} icon={<Icon name="search" size={15} />} />
                     {currentIsAcp && currentConversation && (acpIsLive(currentConversation) || !!acpStore.get(current.id)?.snapshot.agent?.sessionCapabilities?.list) && <IconButton size="sm" className={styles.toolButton} data-tool="history" aria-label={t('sessions.acpHistoryOpen')} title={t('sessions.acpHistoryOpen')} onClick={() => acpHandles.current.get(current.id)?.openHistory()} icon={<Icon name="clock" size={15} />} />}
+                    {currentIsAcp && <Button
+                      variant="ghost"
+                      size="sm"
+                      className={`${styles.toolButton} ${styles.inspectorToggle}`}
+                      data-tool="inspector"
+                      data-active={currentInspectorOpen || undefined}
+                      data-inspector-warning={(!currentInspectorOpen && currentInspectorBadgeWarning) || undefined}
+                      aria-label={t(currentInspectorOpen ? 'sessions.acpInspectorClose' : 'sessions.acpInspectorOpen')}
+                      aria-pressed={currentInspectorOpen}
+                      aria-expanded={currentInspectorOpen}
+                      title={`${t(currentInspectorOpen ? 'sessions.acpInspectorClose' : 'sessions.acpInspectorOpen')} (${modLabel}+Shift+E)`}
+                      onClick={() => toggleInspectorFor(current.id)}
+                      icon={<Icon name={currentInspectorOpen ? 'sidebarClose' : 'sidebarOpen'} size={15} />}
+                    >
+                      <span className={styles.toolLabel}>{t('sessions.acpInspectorTitle')}</span>
+                      {!currentInspectorOpen && (currentInspectorBadgeCount > 0 || currentInspectorBadgeWarning || currentInspectorHasContent) && (
+                        currentInspectorBadgeCount > 0
+                          ? <span className={styles.inspectorToggleBadge} data-tone={currentInspectorBadgeWarning ? 'warning' : 'accent'} data-inspector-badge="">{currentInspectorBadgeCount}</span>
+                          : <span className={styles.inspectorToggleDot} data-tone={currentInspectorBadgeWarning ? 'warning' : 'accent'} data-inspector-badge="" aria-hidden="true" />
+                      )}
+                    </Button>}
                     {splitRoom && <IconButton size="sm" className={styles.toolButton} data-tool="split" aria-label={t('sessions.splitView')} aria-pressed={!!split} disabled={!split && !canSplit} title={splitLabel + ` (${modLabel}+Shift+D)`} onClick={toggleSplit} icon={<Icon name="columns" size={15} />} />}
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.moreActionBtn}`} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
@@ -5144,7 +5425,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               {captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={windowChrome ?? undefined} />}
             </header>}
 
-            <div className={styles.screen} data-has-progress={currentProgress?.kind}>
+            <div className={styles.screen} data-has-progress={currentProgress?.kind} style={splitStyle}>
               {currentProgress && <div className={styles.termProgressBar} data-terminal-progress={currentProgress.kind} data-progress-percent={currentProgress.percent ?? undefined} aria-hidden="true" style={currentProgress.percent != null ? { '--term-progress': `${currentProgress.percent}%` } as CSSProperties : undefined}><span className={styles.termProgressFill} /></div>}
               {/* 收到的一批审阅意见先只读展示；写入终端必须由用户在目标会话里再次确认。
                   面板绑定批次所属的会话：恢复换了会话 id 后面板跟着新会话；原会话已经不在工作台时
@@ -5201,7 +5482,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   </ol>
                 </section>;
               })()}
-              {current && findOpen && <div className={styles.findLayer} data-split={split ? 'true' : undefined} data-pane={split ? split.indexOf(current.id) : undefined}>
+              {current && findOpen && <div className={styles.findLayer} data-split={split ? 'true' : undefined} data-pane={split ? split.indexOf(current.id) : undefined} style={currentInspectorDockedWidth > 0 ? { '--find-right-inset': `${currentInspectorDockedWidth}px` } as CSSProperties : undefined}>
                 <div className={styles.findPanel} role="search">
                   <div className={styles.findField} data-field-frame=""><Icon name="search" size={14} /><input ref={findInputRef} type="search" value={findQuery} placeholder={t(currentIsAcp ? 'sessions.acpFindPlaceholder' : 'sessions.findPlaceholder')} aria-label={t(currentIsAcp ? 'sessions.acpFindPlaceholder' : 'sessions.findPlaceholder')} onChange={(event) => setFindQuery(event.target.value)} onKeyDown={(event) => {
                     if (event.key === 'Enter') { event.preventDefault(); stepFindMatch(event.shiftKey ? -1 : 1); }
@@ -5237,7 +5518,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   const target = scopedSessions.find((item) => item.id === id) ?? current;
                   // A conversation's text fields (the composer, its forms) keep the system edit
                   // menu: cut, copy and paste belong to the field, not to the session.
-                  if (target && conversationOf(target.id) && isEditableTarget(event.target)) return;
+                  // Read-only ACP peek also stays free of mutating session menus.
+                  if (target && conversationOf(target.id) && (isEditableTarget(event.target) || target.id === peekSessionId)) return;
                   event.preventDefault();
                   if (target) openTerminalMenu(target, event.clientX, event.clientY, null, true);
                 }}>
@@ -5254,7 +5536,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   // A conversation renders its own panel: its content never reaches an xterm,
                   // and a terminal never receives conversation text.
                   if (conversations.has(session.id)) return <AcpConversation key={session.id}
-                    store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
+                    store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} peeking={peeking} suspendInput={!!peekSession && session.id === selectedId} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
                     inspectorOpen={inspectorPrefs[session.id] ?? null}
                     promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
                     reattaching={restoringIds.has(session.id)}
@@ -5283,6 +5565,28 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       {writeRecoveryNeeded && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy} title={t('common.remoteWrite.unknown')} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={13} />}><span className={styles.endedRestartLabel}>{t('common.remoteWrite.open')}</span></Button>}
                     </div> : null} />;
                 })}
+                {split && <div
+                  className={styles.splitResizer}
+                  role="separator"
+                  data-split-resizer=""
+                  aria-orientation="vertical"
+                  aria-label={t('sessions.splitResize')}
+                  aria-valuemin={Math.round(splitBounds.min * 100)}
+                  aria-valuemax={Math.round(splitBounds.max * 100)}
+                  aria-valuenow={Math.round(effectiveSplitRatio * 100)}
+                  title={t('sessions.splitResize')}
+                  tabIndex={0}
+                  onPointerDown={startSplitResize}
+                  onDoubleClick={() => setSplitRatio(0.5)}
+                  onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+                    const width = canvasRef.current?.clientWidth || canvasWidth;
+                    const bounds = splitRatioBounds(width);
+                    if (event.key === 'ArrowLeft') { event.preventDefault(); setSplitRatio(clampSplitRatio(effectiveSplitRatio - 0.02, width)); }
+                    else if (event.key === 'ArrowRight') { event.preventDefault(); setSplitRatio(clampSplitRatio(effectiveSplitRatio + 0.02, width)); }
+                    else if (event.key === 'Home') { event.preventDefault(); setSplitRatio(bounds.min); }
+                    else if (event.key === 'End') { event.preventDefault(); setSplitRatio(bounds.max); }
+                  }}
+                />}
                 {copiedState && <div className={styles.toastPill} role="status"><Icon name={copiedState === 'empty' ? 'info' : 'check'} size={14} /><span>{copiedMessage}</span></div>}
                 {peekSession && <div className={styles.peekOverlay} role="dialog" aria-label={t('sessions.peekSession')}>
                   <div className={styles.peekBar}>
@@ -5520,6 +5824,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           <button role="menuitem" aria-pressed={pinnedIds.has(session.id)} onClick={() => togglePinSession(session.id)}><Icon name="pin" size={14} /><span>{pinnedIds.has(session.id) ? t('sessions.unpinSession') : t('sessions.pinSession')}</span>{pinnedIds.has(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
           <button role="menuitem" aria-pressed={arrangement.reviewMarks.includes(session.id)} title={arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint')} onClick={() => toggleReviewMark(session.id)}><Icon name="eye" size={14} /><span>{arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReview') : t('sessions.taskMarkReview')}</span>{arrangement.reviewMarks.includes(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
           <button role="menuitem" title={isSessionCollapsed(session) ? undefined : t('sessions.taskCollapseHint')} onClick={() => toggleCollapseSession(session.id)}><Icon name="archive" size={14} /><span>{isSessionCollapsed(session) ? t('sessions.taskRestore') : t('sessions.taskCollapse')}</span></button>
+          <button role="menuitem" data-session-menu-rename="" onClick={() => startRenameSession(session.id)}><Icon name="pencil" size={14} /><span>{t('sessions.renameSession')}</span></button>
           {peekOffered && session.id !== selectedId && <button role="menuitem" onClick={() => openPeek(session.id)}><Icon name="eye" size={14} /><span>{t('sessions.peekSession')}</span></button>}
           {splitRoom && menu.besideId && scopedSessions.some((item) => item.id === menu.besideId) && <button role="menuitem" onClick={() => { setPeekSessionId(null); setSelectedId(session.id); setSplit([menu.besideId!, session.id]); }}><Icon name="columns" size={14} /><span>{t('sessions.openBeside', { name: toolName(scopedSessions.find((item) => item.id === menu.besideId)!) })}</span></button>}
           <span className={styles.menuDivider} role="separator" />
