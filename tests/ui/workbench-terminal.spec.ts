@@ -1030,9 +1030,23 @@ for (const width of [1280, 720]) {
       // not the old 1.5 second output timeout, before measuring its geometry.
       await expect(title).toContainText('A deliberately long session title');
     };
-    const expectStableState = async (tone: string, layout: unknown) => {
+    const expectStableState = async (tone: string, layout: { chip: { x: number; y: number; width: number; height: number }; title: { x: number; y: number; width: number; height: number } }) => {
       await expect(statusIcon).toHaveAttribute('data-activity-icon', tone);
-      await expect.poll(readLayout).toEqual(layout);
+      const salientNarrow = width <= 760 && (tone === 'bell' || tone === 'error');
+      if (salientNarrow) {
+        // At <=760px, salient states (needsYou/error) deliberately retain their short status label
+        // instead of collapsing to a textless icon, while keeping the title row height & truncation intact.
+        await expect(statusIcon.locator('..').locator(':scope > span > span:first-child')).toBeVisible();
+        await expect.poll(async () => {
+          const next = await readLayout();
+          return next.chip.width > layout.chip.width
+            && Math.abs(next.chip.y - layout.chip.y) <= 1
+            && Math.abs(next.title.y - layout.title.y) <= 1
+            && next.title.x + next.title.width <= next.chip.x + 1;
+        }).toBe(true);
+      } else {
+        await expect.poll(readLayout).toEqual(layout);
+      }
       const reserves = statusIcon.locator('..').locator(':scope > span > span[aria-hidden="true"]');
       await expect(reserves).toHaveCount(4);
       for (let index = 0; index < 4; index += 1) {
@@ -5813,6 +5827,17 @@ test('OSC progress bar, narrow/split status retention, auto-dismissing floating 
   await expect(statusChip.locator('[class*="statusLabel"] > span:first-child')).toBeVisible();
   await expect(statusChip).toContainText('进度 64%');
 
+  // When BEL triggers needsYou while OSC 9;4 progress is active, commandReplacesTask clears data-command,
+  // yet the salient needsYou status label stays visible at <=760px instead of collapsing to an icon.
+  await page.evaluate(() => {
+    document.hasFocus = () => false;
+    (window as unknown as { __output: (t: string, id?: string) => void }).__output('\u0007', 's1');
+  });
+  await expect(statusChip).toHaveAttribute('data-task', 'needsYou');
+  await expect(statusChip).toHaveAttribute('data-salient', 'true');
+  await expect(statusChip.locator('[class*="statusLabel"] > span:first-child')).toBeVisible();
+  await page.evaluate(() => { document.hasFocus = () => true; });
+
   // Wait for narrow-layout refit to settle before measuring terminal height.
   const screenEl = page.locator('[data-pane-session="s1"] .xterm-screen');
   let settledHeight = -1;
@@ -5832,11 +5857,15 @@ test('OSC progress bar, narrow/split status retention, auto-dismissing floating 
   // Auto-dismisses without manual click.
   await expect(notice).toHaveCount(0, { timeout: 7500 });
 
-  // Compact width (<=620px) ended bar clearly distinguishes Resume and Restart labels alongside exit code.
+  // Compact width (<=620px) ended bar clearly distinguishes Resume and Restart labels alongside exit code,
+  // and the non-zero exit error status chip keeps its visible label.
   await page.setViewportSize({ width: 580, height: 760 });
   await page.evaluate(() => {
     (window as unknown as { __exit: (code: number, id?: string) => void }).__exit(3, 's1');
   });
+  await expect(statusChip).toHaveAttribute('data-task', 'error');
+  await expect(statusChip).toHaveAttribute('data-salient', 'true');
+  await expect(statusChip.locator('[class*="statusLabel"] > span:first-child')).toBeVisible();
   const endedBar = page.locator('[data-pane-session="s1"] [class*="endedBar"]');
   await expect(endedBar).toBeVisible();
   await expect(endedBar).toContainText('退出码 3');

@@ -2497,10 +2497,9 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-tight] .reattachBtn[data-size] { width: 28px; padding: 0; }
 .root[data-tight] .reattachBtn .toolLabel { display: none; }
 .root[data-tight] .inspectorToggle .toolLabel { display: none; }
-.root[data-tight] .statusChip:not([data-command]):not([data-attention]) { padding: 0 var(--space-1_5); }
-.root[data-tight] .statusChip:not([data-command]):not([data-attention]) .statusLabel { display: none; }
-.root[data-tight] .statusChip[data-command] .statusLabel > span[aria-hidden='true'],
-.root[data-tight] .statusChip[data-attention] .statusLabel > span[aria-hidden='true'] { display: none; }
+.root[data-tight] .statusChip:not([data-salient]) { padding: 0 var(--space-1_5); }
+.root[data-tight] .statusChip:not([data-salient]) .statusLabel { display: none; }
+.root[data-tight] .statusChip[data-salient] .statusLabel > span[aria-hidden='true'] { display: none; }
 .root[data-tight] .terminalActions .toolButton[data-size] { width: 28px; }
 .root[data-tight] .sessionElapsed { padding-left: var(--space-2); }
 .root[data-tight] .statusBar { gap: var(--space-1_5); padding: 0 var(--space-1_5) 0 var(--space-2); }
@@ -2513,9 +2512,8 @@ button.gitChip:disabled { opacity: .55; cursor: default; }
 .root[data-compact] .identityTitleRow > h2 { font-size: var(--fs-control); }
 .root[data-compact] .identitySub { gap: var(--space-2); }
 .root[data-compact] .sessionElapsed,
-.root[data-compact] .statusChip:not([data-command]):not([data-attention]) .statusLabel,
-.root[data-compact] .statusChip[data-command] .statusLabel > span[aria-hidden='true'],
-.root[data-compact] .statusChip[data-attention] .statusLabel > span[aria-hidden='true'],
+.root[data-compact] .statusChip:not([data-salient]) .statusLabel,
+.root[data-compact] .statusChip[data-salient] .statusLabel > span[aria-hidden='true'],
 .root[data-compact] .endedDetail,
 .root[data-compact] .composerPlace,
 .root[data-compact] .composerPromptLabel,
