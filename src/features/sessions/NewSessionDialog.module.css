@@ -819,6 +819,7 @@
 
 .presetBar {
   display: grid;
+  flex: none;
   gap: var(--space-2);
   padding: var(--space-3) var(--space-4);
   border-bottom: 1px solid var(--line);
@@ -940,6 +941,7 @@
 
 .advTabs {
   display: flex;
+  flex: none;
   align-items: stretch;
   gap: var(--space-1);
   padding: 0 var(--space-4);
@@ -2090,11 +2092,14 @@
 
 @media (max-width: 920px) {
   .shell[data-expanded] .columns {
-    grid-template-columns: minmax(0, 1fr);
+    display: flex;
+    flex-direction: column;
     overflow-y: auto;
   }
 
   .shell[data-expanded] .mainColumn {
+    flex: none;
+    min-height: auto;
     overflow: visible;
   }
 
@@ -2106,20 +2111,28 @@
   }
 
   .shell[data-expanded] .mainPane {
+    flex: none;
+    min-height: auto;
     overflow: visible;
   }
 
   .shell[data-expanded] .advancedColumn {
+    flex: none;
+    min-height: auto;
     border-left: 0;
     border-top: 1px solid var(--line);
     overflow: visible;
   }
 
   .shell[data-expanded] .advancedWorkbench {
+    flex: none;
+    min-height: auto;
     overflow: visible;
   }
 
   .shell[data-expanded] .advBody {
+    flex: none;
+    min-height: auto;
     overflow: visible;
   }
 

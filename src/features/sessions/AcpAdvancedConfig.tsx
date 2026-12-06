@@ -272,8 +272,16 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
     }
   }, [availableTabs, tab]);
 
+  const lastRequestedSeqRef = useRef<number | null>(null);
+
   useEffect(() => {
-    if (requestedTab && availableTabs.includes(requestedTab.tab)) {
+    if (!requestedTab) {
+      lastRequestedSeqRef.current = null;
+      return;
+    }
+    if (requestedTab.seq === lastRequestedSeqRef.current) return;
+    if (availableTabs.includes(requestedTab.tab)) {
+      lastRequestedSeqRef.current = requestedTab.seq;
       setTab(requestedTab.tab);
     }
   }, [requestedTab, availableTabs]);

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
@@ -260,6 +260,10 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
 
   const { t } = useTranslation();
   const [requestedTab, setRequestedTab] = useState<{ tab: AcpAdvancedTab; seq: number } | null>(null);
+
+  useEffect(() => {
+    if (!open) setRequestedTab(null);
+  }, [open]);
 
   const openAdvancedLaunchTab = useCallback(() => {
     setRequestedTab((prev) => ({ tab: 'launch', seq: (prev?.seq ?? 0) + 1 }));

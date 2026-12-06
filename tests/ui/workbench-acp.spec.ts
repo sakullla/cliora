@@ -1686,9 +1686,43 @@ test('new session dialog stays minimal while collapsed, clears canceled prompt, 
   expect(errorTop.scrollTop).not.toBeNull();
   expect(errorTop.scrollTop!).toBeGreaterThanOrEqual(errorTop.bannerBottom - 1);
 
-  // 6. Narrow 720px viewport keeps collapsed dialog compact with Launch button visible and no horizontal overflow.
-  await advancedBtn.click();
+  // 6. Narrow 720px viewport keeps expanded dialog non-overlapping with full-height tab bar,
+  //    and keeps collapsed dialog compact with Launch button visible and no horizontal overflow.
   await page.setViewportSize({ width: 720, height: 720 });
+  await expect(dialog.locator('#new-session-advanced')).toBeVisible();
+  const narrowExpandedGeometry = await dialog.evaluate((root) => {
+    const advancedAside = root.querySelector('aside[aria-label="高级设置"]') as HTMLElement | null;
+    const mainColumn = advancedAside?.previousElementSibling as HTMLElement | null;
+    const toggleBtn = root.querySelector('button[aria-controls="new-session-advanced"]') as HTMLElement | null;
+    const presetBar = root.querySelector('[data-acp-preset-bar]') as HTMLElement | null;
+    const tabList = root.querySelector('[role="tablist"][aria-label="高级设置"]') as HTMLElement | null;
+    const firstTab = tabList?.querySelector('[role="tab"]') as HTMLElement | null;
+    const accessGroup = root.querySelector('[data-launch-access]') as HTMLElement | null;
+    return {
+      mainBottom: mainColumn?.getBoundingClientRect().bottom ?? null,
+      toggleBottom: toggleBtn?.getBoundingClientRect().bottom ?? null,
+      asideTop: advancedAside?.getBoundingClientRect().top ?? null,
+      presetBottom: presetBar?.getBoundingClientRect().bottom ?? null,
+      tabListTop: tabList?.getBoundingClientRect().top ?? null,
+      tabListHeight: tabList?.getBoundingClientRect().height ?? 0,
+      firstTabHeight: firstTab?.getBoundingClientRect().height ?? 0,
+      firstTabScrollHeight: firstTab?.scrollHeight ?? 0,
+      accessTop: accessGroup?.getBoundingClientRect().top ?? null,
+    };
+  });
+  expect(narrowExpandedGeometry.mainBottom).not.toBeNull();
+  expect(narrowExpandedGeometry.asideTop).not.toBeNull();
+  expect(narrowExpandedGeometry.asideTop!).toBeGreaterThanOrEqual(narrowExpandedGeometry.mainBottom! - 1);
+  expect(narrowExpandedGeometry.asideTop!).toBeGreaterThanOrEqual(narrowExpandedGeometry.toggleBottom! - 1);
+  expect(narrowExpandedGeometry.accessTop!).toBeGreaterThanOrEqual(narrowExpandedGeometry.toggleBottom! - 1);
+  expect(narrowExpandedGeometry.tabListTop!).toBeGreaterThanOrEqual(narrowExpandedGeometry.presetBottom! - 1);
+  expect(narrowExpandedGeometry.tabListHeight).toBeGreaterThanOrEqual(36);
+  expect(narrowExpandedGeometry.firstTabHeight).toBeGreaterThanOrEqual(36);
+  expect(narrowExpandedGeometry.firstTabScrollHeight).toBeLessThanOrEqual(narrowExpandedGeometry.firstTabHeight + 1);
+  await noHorizontalOverflow(page);
+
+  // Collapsing at 720px keeps the Launch button in viewport with no horizontal overflow.
+  await advancedBtn.click();
   await expect(dialog.locator('[data-dialog-save]')).toBeInViewport();
   await noHorizontalOverflow(page);
 });

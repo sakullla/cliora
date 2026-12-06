@@ -1425,5 +1425,4 @@ export default {
   launchSettingsCardDesc: 'Configure access mode, permission mode, launch location, and session resume.',
   worktreeDisabledByResume: 'Resume latest is enabled; the session resumes in the current folder instead of creating a worktree.',
   worktreeAlertOpenAdvanced: 'Configure worktree',
-  acpLaunchStatusTitle: 'ACP conversation entry',
 };

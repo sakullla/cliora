@@ -1425,5 +1425,4 @@ export default {
   launchSettingsCardDesc: '配置访问方式、权限模式、启动位置与最近会话恢复。',
   worktreeDisabledByResume: '已启用“继续最近会话”，将在当前目录中恢复而不会新建工作树。',
   worktreeAlertOpenAdvanced: '配置工作树',
-  acpLaunchStatusTitle: 'ACP 对话入口',
 };
