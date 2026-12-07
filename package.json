@@ -29,7 +29,7 @@
     "@tanstack/react-virtual": "3.14.28",
     "@tauri-apps/api": "2.13.0",
     "@tauri-apps/plugin-deep-link": "^2.6.3",
-    "@tauri-apps/plugin-dialog": "^2.8.0",
+    "@tauri-apps/plugin-dialog": "2.9.0",
     "@tauri-apps/plugin-process": "^2.4.0",
     "@tauri-apps/plugin-updater": "^2.13.1",
     "@xterm/addon-fit": "0.11.0",
