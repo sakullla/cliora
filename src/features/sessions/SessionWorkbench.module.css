@@ -1321,6 +1321,11 @@
   background: var(--term-accent);
 }
 .inspectorToggleDot[data-tone='warning'] { background: var(--term-warning); }
+/* The console is secondary: an icon-only toggle whose count or dot sits in the corner. */
+.inspectorToggle .inspectorToggleBadge,
+.inspectorToggle .inspectorToggleDot { position: absolute; top: 2px; right: 2px; }
+.inspectorToggle .inspectorToggleBadge { min-width: 12px; height: 12px; padding: 0 var(--space-0_5); font-size: 9px; }
+.inspectorToggle .inspectorToggleDot { top: 4px; right: 4px; width: 5px; height: 5px; }
 .runningActions:not([data-running]) { visibility: hidden; pointer-events: none; }
 .runningActions:not([data-running]) + .actionGroup::before { visibility: hidden; }
 /* The hidden group keeps its width so the tools never jump, but the well only frames what is visible. */

@@ -63,7 +63,6 @@ export type AcpAdvancedConfigProps = {
 
   // Launch tab state
   toolLabel: string;
-  workspaceLabel: string;
   accessOption: boolean;
   dialogInteraction: 'terminal' | 'acp';
   savedInteraction: 'terminal' | 'acp';
@@ -177,7 +176,6 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
     endpointOption,
     defaultProtocol,
     toolLabel,
-    workspaceLabel,
     accessOption,
     dialogInteraction,
     savedInteraction,
@@ -908,31 +906,13 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                         {dialogInteraction === savedInteraction ? t('sessions.launchAccessDefault') : t('sessions.launchAccessOnce')}
                       </p>
 
-                      {conversation && launchAcp.usable && (
+                      {conversation && launchAcp.usable && launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer && (
                         <div
                           className={styles.launchStatusBox}
                           role="status"
                           data-acp-launch=""
                           data-acp-state={launchAcp.state}
                         >
-                          <div className={styles.launchStatusHead}>
-                            <Icon name="command" size={13} />
-                            <strong>{t('sessions.launchInteractionAcp', { tool: toolLabel })}</strong>
-                            {launchAcp.state === 'unverified' && (
-                              <span className={styles.launchStatusBadge} data-tone="warning">
-                                {t('sessions.acpUnverifiedBadge')}
-                              </span>
-                            )}
-                          </div>
-                          <p className={styles.launchStatusText} data-acp-reason="">
-                            {t('sessions.launchInteractionAcpPlace', { place: workspaceLabel })}
-                          </p>
-                          {launchAcp.state === 'unverified' && (
-                            <p className={styles.launchStatusNote} data-acp-unverified="">
-                              <Icon name="info" size={12} />
-                              <span>{t('sessions.launchInteractionAcpUnverified')}</span>
-                            </p>
-                          )}
                           {launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer && (
                             <p className={styles.launchStatusNote} data-tone="warning" data-acp-dependency="">
                               <Icon name="alert" size={12} />

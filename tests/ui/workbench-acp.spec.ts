@@ -53,8 +53,9 @@ test('a launch opens a conversation, streams one reply, merges its tool call and
   await expect(dialog.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
   await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
   await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await expect(dialog.locator('[data-acp-launch]')).toContainText('ACP 对话 · Codex');
-  await expect(dialog.locator('[data-acp-launch]')).toContainText('工作目录');
+  // A usable entry needs no extra explanation in Advanced settings.
+  await expect(dialog.getByRole('radiogroup', { name: '访问方式', exact: true }).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
+  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
   await dialog.locator('[data-dialog-save]').click();
 
   const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
@@ -175,7 +176,7 @@ test('a tool that declares no ACP entry is not offered as a conversation and kee
   await expect(page.locator('[data-acp="true"]')).toHaveCount(0);
 });
 
-test('a declared but unverified ACP entry may be tried and is never described as verified', async ({ page }) => {
+test('a declared but unverified ACP entry may be tried without an unverified label', async ({ page }) => {
   await installAcpMock(page, {
     interaction: 'acp',
     acp: { state: 'unverified', evidence: 'handshake', reason: '入口已声明，尚未完成真实会话验证', entry: { executable: 'codex-acp', args: [], origin: 'bridge', dependency: { name: 'acp-bridge', installHint: '安装 acp-bridge 后重试' } } },
@@ -185,15 +186,14 @@ test('a declared but unverified ACP entry may be tried and is never described as
   const dialog = page.getByRole('dialog');
   // Collapsed view summarizes ACP + unverified + missing dependency without a standalone right-hand chip.
   await expect(dialog.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
-  await expect(dialog.locator('[data-advanced-summary-badge="acp_unverified"]')).toHaveText('未验证');
+  await expect(dialog.locator('[data-advanced-summary-badge="acp_unverified"]')).toHaveCount(0);
   await expect(dialog.locator('[data-advanced-summary-badge="acp_dependency"]')).toHaveText('acp-bridge');
   await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
   await dialog.getByRole('button', { name: /^高级设置/ }).click();
   const summary = dialog.locator('[data-acp-launch]');
   await expect(summary).toHaveAttribute('data-acp-state', 'unverified');
-  // The stored mode still applies: the launch is a conversation, and the dialog says so.
-  await expect(summary).toContainText('ACP 对话 · Codex');
-  await expect(summary.locator('[data-acp-unverified]')).toContainText('尚未完成真实会话验证');
+  await expect(summary).not.toContainText('未验证');
+  await expect(summary.locator('[data-acp-unverified]')).toHaveCount(0);
   // The entry's own missing dependency is named instead of hidden.
   await expect(summary.locator('[data-acp-dependency]')).toContainText('acp-bridge');
   await expect(dialog.locator('[data-dialog-save]')).toBeEnabled();
@@ -262,7 +262,7 @@ test('a terminal start mode can switch one launch to a conversation', async ({ p
   const access = dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
   await expect(access.getByRole('radio', { name: '终端' })).toHaveAttribute('aria-checked', 'true');
   await access.getByRole('radio', { name: 'ACP 对话' }).click();
-  await expect(dialog.locator('[data-acp-launch]')).toContainText('ACP 对话 · Codex');
+  await expect(access.getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
   await dialog.locator('[data-dialog-save]').click();
   expect((await page.evaluate(() => (window as any).__acpTest.launches)).at(-1)).toMatchObject({ interaction: 'acp' });
   await expect(page.locator('[data-acp="true"][data-pane-session="a1"]')).toBeVisible();
@@ -329,7 +329,7 @@ test('the settings row states that ACP availability depends on the chosen tool',
   const note = region.locator('[data-acp-capability]');
   await expect(note).toContainText('可用性取决于所选工具');
   await expect(note).toContainText('1 款工具可用 ACP 入口');
-  await expect(note).toContainText('尚未完成真实会话验证');
+  await expect(note).not.toContainText('验证');
 });
 
 test('two conversations keep their own messages when the workbench switches between them', async ({ page }) => {
@@ -1605,7 +1605,7 @@ test('new session dialog stays minimal while collapsed, clears canceled prompt, 
   const advancedBtn = dialog.getByRole('button', { name: /^高级设置/ });
   await expect(advancedBtn).toBeVisible();
   await expect(advancedBtn.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
-  await expect(advancedBtn.locator('[data-advanced-summary-badge="acp_unverified"]')).toHaveText('未验证');
+  await expect(advancedBtn.locator('[data-advanced-summary-badge="acp_unverified"]')).toHaveCount(0);
 
   // 2. Canceling the dialog clears uncommitted initialPrompt on reopen.
   const promptField = dialog.getByLabel('初始提示词（可选）', { exact: true });

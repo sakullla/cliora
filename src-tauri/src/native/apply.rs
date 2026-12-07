@@ -571,6 +571,18 @@ fn probed_native_form(
         .ok_or_else(|| "此 CLI 的安装版本尚未核验（未验证）；已拒绝写入原生配置".into())
 }
 
+/// Field-level writes an application would make. Planning reads native files and
+/// credentials but commits nothing, so comparison previews show the real outcome.
+struct ApplyPlan {
+    profile: RegisteredProfile,
+    new_managed: Managed,
+    patches: Vec<FilePatch>,
+    matching_baselines: Vec<(std::path::PathBuf, String)>,
+    context_key: String,
+    previous_credentials: BTreeSet<String>,
+    secret_pointers: BTreeMap<String, BTreeSet<String>>,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn apply_registered_validated_inner(
     registry: &crate::adapters::Registry, db: &Database, credentials: &dyn CredentialStore,
@@ -578,6 +590,22 @@ fn apply_registered_validated_inner(
     key: &str, scope: Scope, allow_takeover: bool, comparison: Option<&BTreeMap<String,String>>,
     binding_expectation: Option<&AppliedBinding>, native_form: Option<&str>,
 ) -> Result<ApplyOutcome,String> {
+    let snapshot_profile = profile;
+    let ApplyPlan { profile, new_managed, patches, matching_baselines, context_key, previous_credentials, .. } =
+        plan_registered_application(registry, db, credentials, profile, common, native_files, key, scope, allow_takeover, comparison, native_form, false)?;
+    let profile = &profile;
+    commit_registered_plan(registry, db, credentials, snapshot_profile, profile, common, native_files, key, scope, binding_expectation, new_managed, patches, matching_baselines, context_key, previous_credentials)
+}
+
+/// `preview` plans for display only: it never rejects a previously managed field
+/// that changed outside Cliora, because the user is about to decide explicitly.
+#[allow(clippy::too_many_arguments)]
+fn plan_registered_application(
+    registry: &crate::adapters::Registry, db: &Database, credentials: &dyn CredentialStore,
+    profile: &RegisteredProfile, common: Option<&RegisteredCommon>, native_files: &[NativeFile],
+    key: &str, scope: Scope, allow_takeover: bool, comparison: Option<&BTreeMap<String,String>>,
+    native_form: Option<&str>, preview: bool,
+) -> Result<ApplyPlan,String> {
     let snapshot_profile = profile;
     let adapter = registry
         .get(&profile.tool)
@@ -766,7 +794,7 @@ fn apply_registered_validated_inner(
                 native_new.as_ref().or(new_value)
             };
             if let Some(old_value) = old_value {
-                if comparison.is_none() && !managed_value(current, Some(old_value), &integrity) && current != expected_new {
+                if comparison.is_none() && !preview && !managed_value(current, Some(old_value), &integrity) && current != expected_new {
                     return Err(format!("上次管理的字段已被外部修改：{role}{pointer}"));
                 }
             } else if current.is_some() && current != expected_new && !allow_takeover {
@@ -889,6 +917,18 @@ fn apply_registered_validated_inner(
             });
         }
     }
+    let secret_pointers = secrets.values.iter().map(|(role, fields)| (role.clone(), fields.keys().cloned().collect())).collect();
+    Ok(ApplyPlan { profile: profile.clone(), new_managed, patches, matching_baselines, context_key, previous_credentials, secret_pointers })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_registered_plan(
+    registry: &crate::adapters::Registry, db: &Database, credentials: &dyn CredentialStore,
+    snapshot_profile: &RegisteredProfile, profile: &RegisteredProfile, common: Option<&RegisteredCommon>,
+    native_files: &[NativeFile], key: &str, scope: Scope, binding_expectation: Option<&AppliedBinding>,
+    new_managed: Managed, patches: Vec<FilePatch>, matching_baselines: Vec<(std::path::PathBuf, String)>,
+    context_key: String, previous_credentials: BTreeSet<String>,
+) -> Result<ApplyOutcome,String> {
     let mut runtime_profile=profile.clone();
     runtime_profile.files=configuration_runtime_files(registry,profile,common,scope)?;
     runtime_profile.inherit_common=false;runtime_profile.suppressed.clear();
@@ -979,7 +1019,32 @@ pub struct ApplyComparisonFile { pub role:String, pub format:String, pub current
 #[serde(rename_all="camelCase")]
 pub struct ApplyComparison { #[serde(default)] pub context_id: Option<String>, pub profile:RegisteredProfile, pub common:Option<RegisteredCommon>, pub files:Vec<ApplyComparisonFile> }
 
+/// Credential values never enter a comparison; a planned credential write shows this.
+const PREVIEW_SECRET: &str = "••••••";
+
+/// The text each native file would hold after applying the plan. Unmanaged native
+/// fields stay as they are, matching the field-level write the application makes.
+fn planned_texts(plan:&ApplyPlan,native:&[NativeFile])->Result<BTreeMap<String,String>,String> {
+    let mut texts=BTreeMap::new();
+    for patch in &plan.patches {
+        let Some(file)=native.iter().find(|file|Path::new(&file.path)==patch.path) else {continue};
+        let secrets=plan.secret_pointers.get(file.role);
+        let text=patch.changes.iter().try_fold(patch.baseline.clone(),|text,change|{
+            let masked=change.value.is_some() && secrets.is_some_and(|pointers|pointers.contains(&pointer(&change.path)));
+            let value=if masked {Some(Value::String(PREVIEW_SECRET.into()))} else {change.value.clone()};
+            format::set_path(patch.kind,&text,&change.path,value.as_ref())
+        })?;
+        texts.insert(file.role.to_owned(),text);
+    }
+    Ok(texts)
+}
+
+#[cfg(test)]
 fn comparison_files(native:&[NativeFile],documents:&BTreeMap<String,Value>,required:&BTreeSet<String>)->Result<Vec<ApplyComparisonFile>,String> {
+    comparison_files_planned(native,documents,required,None)
+}
+
+fn comparison_files_planned(native:&[NativeFile],documents:&BTreeMap<String,Value>,required:&BTreeSet<String>,planned:Option<&BTreeMap<String,String>>)->Result<Vec<ApplyComparisonFile>,String> {
     // Writable files stay in the snapshot so apply can detect a later edit.
     // A file this profile does not own keeps its current text. An empty stand-in
     // would look like a request to delete unmanaged content such as mcpServers.
@@ -995,7 +1060,10 @@ fn comparison_files(native:&[NativeFile],documents:&BTreeMap<String,Value>,requi
             _ => format::FileKind::Json,
         };
         let current = transaction::read_native(Path::new(&file.path))?;
-        let (proposed, proposed_text) = if let Some(value) = documents.get(&role) {
+        let (proposed, proposed_text) = if let Some(planned) = planned {
+            let text = planned.get(&role).cloned().unwrap_or_else(|| current.clone());
+            (format::parse(kind, &text).unwrap_or_else(|_| json!({})), text)
+        } else if let Some(value) = documents.get(&role) {
             (value.clone(), format::render(kind, value)?)
         } else {
             (format::parse(kind, &current).unwrap_or_else(|_| json!({})), current.clone())
@@ -1005,7 +1073,7 @@ fn comparison_files(native:&[NativeFile],documents:&BTreeMap<String,Value>,requi
     Ok(files)
 }
 
-pub fn compare_registered_application(registry:&crate::adapters::Registry,db:&Database,home:&Path,scope:Scope,project:Option<&Path>,profile_id:&str)->Result<ApplyComparison,String> {
+pub fn compare_registered_application(registry:&crate::adapters::Registry,db:&Database,credentials:&dyn CredentialStore,home:&Path,scope:Scope,project:Option<&Path>,profile_id:&str)->Result<ApplyComparison,String> {
     let profile=profile::get_registered_profile(db,profile_id)?;
     let _context = crate::accounts::selection::enter(crate::accounts::selection::for_profile(db, home, &profile)?);
     let common=profile::get_registered_common(db,&profile.tool)?;
@@ -1014,7 +1082,11 @@ pub fn compare_registered_application(registry:&crate::adapters::Registry,db:&Da
     let previous=get_registered_binding(db,&profile.tool,&crate::accounts::selection::key(&scope_key(scope,project)?))?;
     let roles:BTreeSet<_>=documents.keys().chain(previous.iter().flat_map(|binding|binding.managed.keys())).cloned().collect();
     let native=adapter.native_files(scope,home,project,true);
-    let files=comparison_files(&native,&documents,&roles)?;
+    // Show what the application would really write. Without a plan (for example a
+    // credential that cannot be read yet) fall back to the rendered documents.
+    let planned=plan_registered_application(registry,db,credentials,&profile,common.as_ref(),&native,&scope_key(scope,project)?,scope,true,None,None,true)
+        .and_then(|plan|planned_texts(&plan,&native)).ok();
+    let files=comparison_files_planned(&native,&documents,&roles,planned.as_ref())?;
     Ok(ApplyComparison{context_id:crate::accounts::selection::current(&profile.tool).map(|ctx|ctx.id),profile,common,files})
 }
 
@@ -1626,7 +1698,11 @@ mod tests {
         let key=scope_key(Scope::Project,Some(&project)).unwrap();
         for has_local in [false,true] {
             if has_local {fs::write(&local,json!({"env":{"ANTHROPIC_API_KEY":"test-only-old-key"},"permissions":{"defaultMode":"default"}}).to_string()).unwrap();}
-            let comparison=compare_registered_application(&registry,&db,temp.path(),Scope::Project,Some(&project),&named.id).unwrap();
+            let comparison=compare_registered_application(&registry,&db,&store,temp.path(),Scope::Project,Some(&project),&named.id).unwrap();
+            // The comparison shows the field-level result: unmanaged native fields stay.
+            let planned=comparison.files.iter().find(|file|file.role=="settings").unwrap();
+            assert_eq!(planned.proposed["unrelated"],7);assert_eq!(planned.proposed["env"]["ANTHROPIC_MODEL"],"request-model");
+            if has_local {let planned=comparison.files.iter().find(|file|file.role=="local_settings").unwrap();assert_eq!(planned.proposed["permissions"]["defaultMode"],"default");}
             let registered=RegisteredProfile::from(named.clone());
             let baselines:BTreeMap<_,_>=comparison.files.iter().map(|file|(file.role.clone(),file.current.clone())).collect();
             assert_eq!(baselines.get("local_settings").unwrap(),&transaction::read_native(&local).unwrap());

@@ -238,7 +238,6 @@ test('summarizeLaunchOverview projects collapsed trigger badges and override cou
   assert.equal(unverifiedAcp.activeCount, 0);
   assert.deepEqual(unverifiedAcp.badges, [
     { kind: 'access_acp', tone: 'accent' },
-    { kind: 'acp_unverified', tone: 'warning' },
     { kind: 'acp_dependency', tone: 'warning', label: 'acp-bridge' },
   ]);
 

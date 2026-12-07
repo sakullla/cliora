@@ -1352,6 +1352,7 @@ mod tests {
         std::fs::write(data.join("config.yaml"), "permissionMode: default\n").unwrap();
         let db = crate::database::Database::open(&dir.path().join("cliora.db")).unwrap();
         let registry = crate::adapters::Registry::builtins();
+        let store = MemoryStore::default();
         let profile = crate::native::profile::save_registered_profile(
             &db,
             &registry,
@@ -1378,6 +1379,7 @@ mod tests {
         let comparison = crate::native::apply::compare_registered_application(
             &registry,
             &db,
+            &store,
             &home,
             Scope::Global,
             None,
@@ -1392,7 +1394,7 @@ mod tests {
         crate::native::apply::apply_registered_validated(
             &registry,
             &db,
-            &MemoryStore::default(),
+            &store,
             &profile,
             None,
             &native,

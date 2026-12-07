@@ -282,10 +282,11 @@ type Round = {
  *   nor fragment the parent turn's process.
  * - process: within a round (a prompt and what follows it in the same turn), the
  *   thoughts, interim agent text, tool calls and quiet notices from the prompt up to
- *   the turn's last tool call. A card that waits for an answer (approval, form, a
- *   tool's authorization), a subagent, an error notice or anything from another turn
- *   splits it, staying in its own place. A round without tool calls has no process;
- *   what follows its last tool call is the reply.
+ *   the turn's last tool call. A card (approval, form, a tool's authorization), a
+ *   subagent, an error notice or anything from another turn that arrives inside that
+ *   span does not split it: the work reads as one process, and those entries follow
+ *   it, in their own order, before the reply. A round without tool calls has no
+ *   process; what follows its last tool call is the reply.
  * - toolGroup: outside a process (orphan subagent items, items without a round),
  *   consecutive completed lightweight tool calls still fold as before.
  */
@@ -332,6 +333,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
 
   // Which round's process each index belongs to (-1: none).
   const processOf = new Array<number>(count).fill(-1);
+  const processEndOf: number[] = [];
   const rounds: Round[] = [];
   for (let round = 0; round < starts.length; round += 1) {
     const start = starts[round];
@@ -401,6 +403,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       else activity = { kind: 'working' };
     }
     rounds.push({ turnId, ended, interrupted, reason, activity });
+    processEndOf.push(processEnd);
   }
 
   const segments: TimelineSegment[] = [];
@@ -409,6 +412,8 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
   let chunk: ProcessItem[] = [];
   let chunkRound = -1;
   let opening: AcpMessageItem[] = [];
+  // Entries that arrived inside an open process; they follow it once it closes.
+  let held: AcpTimelineItem[] = [];
 
   const flushRun = () => {
     if (!run.length) return;
@@ -445,12 +450,32 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     });
     chunk = [];
     chunkRound = -1;
+    const after = held;
+    held = [];
+    for (const item of after) place(item);
+    flushRun();
   };
   const flushOpening = () => {
     if (!opening.length) return;
     segments.push({ kind: 'startup', id: `startup:${opening[0].id}`, items: opening });
     opening = [];
   };
+
+  function place(item: AcpTimelineItem) {
+    if (item.kind === 'subagent') {
+      flushRun();
+      const children = childrenBySession.get(item.sessionId) ?? [];
+      childrenBySession.delete(item.sessionId);
+      segments.push({ kind: 'subagent', id: item.id, item, children });
+    } else if (item.kind === 'tool' && isGroupableTool(item)) {
+      const prev = run[run.length - 1];
+      if (prev && (prev.turnId !== item.turnId || (prev.subagent ?? null) !== (item.subagent ?? null))) flushRun();
+      run.push(item);
+    } else {
+      flushRun();
+      segments.push({ kind: 'item', item });
+    }
+  }
 
   for (let index = 0; index < count; index += 1) {
     // Nested child-session items live inside their subagent segment and never break
@@ -472,20 +497,12 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       chunkRound = round;
       continue;
     }
-    flushChunk();
-    if (item.kind === 'subagent') {
-      flushRun();
-      const children = childrenBySession.get(item.sessionId) ?? [];
-      childrenBySession.delete(item.sessionId);
-      segments.push({ kind: 'subagent', id: item.id, item, children });
-    } else if (item.kind === 'tool' && isGroupableTool(item)) {
-      const prev = run[run.length - 1];
-      if (prev && (prev.turnId !== item.turnId || (prev.subagent ?? null) !== (item.subagent ?? null))) flushRun();
-      run.push(item);
-    } else {
-      flushRun();
-      segments.push({ kind: 'item', item });
+    if (chunkRound >= 0 && index < processEndOf[chunkRound]) {
+      held.push(item);
+      continue;
     }
+    flushChunk();
+    place(item);
   }
   flushOpening();
   flushChunk();

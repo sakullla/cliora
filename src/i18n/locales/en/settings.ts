@@ -268,7 +268,7 @@ export default {
     interactionUnknown: 'The saved start mode cannot be recognized, so it is read as a terminal; choose again to fix it.',
     interactionSaveFailed: 'The start mode was not saved',
     interactionRetry: 'Retry',
-    interactionAcpTools: 'Availability depends on the chosen tool: {{usable}} tools publish an ACP entry ({{unverified}} declared but not yet verified by a real conversation) and {{unsupported}} do not, which can still start a terminal.',
+    interactionAcpTools: 'Availability depends on the chosen tool: {{usable}} tools publish an ACP entry and {{unsupported}} do not, which can still start a terminal.',
     modeNormal: 'Normal mode',
     modeYolo: 'YOLO mode',
     tray: 'Close & tray',

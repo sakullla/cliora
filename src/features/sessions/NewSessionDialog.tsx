@@ -392,8 +392,6 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
         return t('sessions.launchAccessAcp');
       case 'access_terminal':
         return t('sessions.launchAccessTerminal');
-      case 'acp_unverified':
-        return t('sessions.acpUnverifiedBadge');
       case 'acp_dependency':
         return badge.label ?? '';
       case 'mode_yolo':
@@ -755,7 +753,6 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
                 endpointOption={endpointOption}
                 defaultProtocol={toolDefaultProtocol}
                 toolLabel={toolLabel}
-                workspaceLabel={workspaceValueLabel(workspaceValue)}
                 accessOption={accessOption}
                 dialogInteraction={dialogInteraction}
                 savedInteraction={savedInteraction}

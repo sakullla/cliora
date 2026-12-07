@@ -96,7 +96,6 @@ export type LaunchSummaryBadgeKind =
   | 'endpoint'
   | 'access_acp'
   | 'access_terminal'
-  | 'acp_unverified'
   | 'acp_dependency'
   | 'mode_yolo'
   | 'place_worktree'
@@ -464,9 +463,6 @@ export function summarizeLaunchOverview(input: LaunchOverviewInput): LaunchOverv
       kind: 'access_acp',
       tone: input.acpUsable ? 'accent' : 'warning',
     });
-    if (input.acpUsable && input.acpState === 'unverified') {
-      badges.push({ kind: 'acp_unverified', tone: 'warning' });
-    }
     const depName = input.acpManualDependency?.trim();
     if (input.acpUsable && depName) {
       badges.push({ kind: 'acp_dependency', tone: 'warning', label: depName });

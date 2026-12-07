@@ -3385,6 +3385,7 @@ pub async fn compare_registered_application(
         apply::compare_registered_application(
             &adapters::Registry::builtins(),
             &db,
+            &AppCredentialStore,
             &home,
             scope,
             project.as_deref(),

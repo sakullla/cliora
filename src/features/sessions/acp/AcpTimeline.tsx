@@ -2130,7 +2130,14 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       data-has-unread={(unread > 0 || unreadChars > 0) || undefined}
       data-unread-chars={unreadChars > 0 ? unreadChars : undefined}
       onMouseDown={(event) => event.preventDefault()}
-      onClick={jumpToLatest}
+      // Jump on press: streaming output keeps resizing the label (count, size, "streaming"),
+      // and a target that moves before release would swallow the click.
+      onPointerDown={(event) => {
+        if (event.button !== 0 || event.pointerType === 'touch') return;
+        event.preventDefault();
+        jumpToLatest();
+      }}
+      onClick={(event) => { if (event.detail === 0 || (event.nativeEvent as PointerEvent).pointerType === 'touch') jumpToLatest(); }}
     >
       <Icon name="arrowDown" size={13} />
       <span>{t('sessions.acpJumpLatest')}</span>

@@ -525,7 +525,7 @@ test('buildSegments makes the work up to the last tool call (and the thoughts ri
   assert.deepEqual(shape(buildSegments(other)), ['u1', 'tool:a', 'toolGroup[tool:b,tool:c]']);
 });
 
-test('buildSegments splits a process at cards, subagents and errors, keeping every item in order', () => {
+test('buildSegments keeps one process through cards, subagents and errors, which follow it in order', () => {
   const permission = { requestId: 'perm-1', turnId: 'turn-1', options: [] };
   const timeline = [
     user('u1'),
@@ -545,14 +545,14 @@ test('buildSegments splits a process at cards, subagents and errors, keeping eve
   ];
   const segments = buildSegments(timeline, { pending: ['perm-1'] });
   assert.deepEqual(shape(segments), [
-    'u1', 'process[tool:t1]', 'acc', 'process[tool:t2]', 'n-err', 'process[tool:t3]', 'sub',
-    'process[tool:t4]', 'elic', 'process[tool:t5,n-info]', 'tool:ask', 'process[tool:t6]', 'reply',
+    'u1', 'process[tool:t1,tool:t2,tool:t3,tool:t4,tool:t5,n-info,tool:t6]',
+    'acc', 'n-err', 'sub', 'elic', 'tool:ask', 'reply',
   ]);
-  assert.deepEqual(flatten(segments), timeline.map((item) => item.id));
-  // Only the last process of the turn carries its tail.
-  assert.deepEqual(segments.filter((s) => s.kind === 'process').map((s) => s.tail), [false, false, false, false, false, true]);
+  // Nothing is dropped; the entries that arrived during the work keep their own order.
+  assert.deepEqual([...flatten(segments)].sort(), timeline.map((item) => item.id).sort());
+  assert.deepEqual(segments.filter((s) => s.kind === 'process').map((s) => s.tail), [true]);
   // Once nothing waits, the answered call rejoins its process.
-  assert.deepEqual(shape(buildSegments(timeline)).slice(-2), ['process[tool:t5,n-info,tool:ask,tool:t6]', 'reply']);
+  assert.deepEqual(shape(buildSegments(timeline)).slice(1), ['process[tool:t1,tool:t2,tool:t3,tool:t4,tool:t5,n-info,tool:ask,tool:t6]', 'acc', 'n-err', 'sub', 'elic', 'reply']);
 });
 
 test('buildSegments counts steps, failures and changed files', () => {

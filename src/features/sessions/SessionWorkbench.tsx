@@ -5333,7 +5333,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const currentInspectorOpen = currentInspector?.open ?? false;
           const currentInspectorBadgeCount = currentInspector?.badgeCount ?? 0;
           const currentInspectorBadgeWarning = currentInspector?.badgeWarning ?? false;
-          const currentInspectorHasContent = currentInspector?.hasContent ?? false;
           const currentInspectorDockedWidth = current && currentIsAcp && !split
             ? Math.max(0, Math.round(currentInspector?.dockedWidth ?? 0))
             : 0;
@@ -5364,7 +5363,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     {/* A first flex item never wraps; this empty one takes that place so every real chip can. */}
                     <span className={styles.identitySubAnchor} aria-hidden="true" />
                     <button type="button" className={styles.pathChip} title={current.directory ? displayPath(current.directory) + ' · ' + t('sessions.copyPath') : placeOf(current)} onClick={() => void copySessionPath(current)}><Icon name={copiedState === 'path' ? 'check' : 'folder'} size={12} /><span>{copiedState === 'path' ? t('sessions.pathCopied') : <PathLabel text={stagePlace} />}</span></button>
-                    {gitLabel && <span className={styles.stageBranch} title={gitTitle}><Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={11} /><span>{gitLabel}</span></span>}
                     {current.mode === 'yolo' && <span className={styles.modeChip} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(current.mode)}</span>}
                     {/* A remote session that may still run reports the SSH transport's code, not the CLI's: the
                         connection banner explains it, so the title bar does not show it as a failure. */}
@@ -5409,8 +5407,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       onClick={() => toggleInspectorFor(current.id)}
                       icon={<Icon name={currentInspectorOpen ? 'sidebarClose' : 'sidebarOpen'} size={15} />}
                     >
-                      <span className={styles.toolLabel}>{t('sessions.acpInspectorTitle')}</span>
-                      {!currentInspectorOpen && (currentInspectorBadgeCount > 0 || currentInspectorBadgeWarning || currentInspectorHasContent) && (
+                      {!currentInspectorOpen && (currentInspectorBadgeCount > 0 || currentInspectorBadgeWarning) && (
                         currentInspectorBadgeCount > 0
                           ? <span className={styles.inspectorToggleBadge} data-tone={currentInspectorBadgeWarning ? 'warning' : 'accent'} data-inspector-badge="">{currentInspectorBadgeCount}</span>
                           : <span className={styles.inspectorToggleDot} data-tone={currentInspectorBadgeWarning ? 'warning' : 'accent'} data-inspector-badge="" aria-hidden="true" />

@@ -59,7 +59,8 @@ async function install(page: Page, remote = false) {
             if (args.enabled) direct.add(args.secretId); else direct.delete(args.secretId);
             return null;
           }
-          if (command === 'list_prompt_secret_page') return { items: secrets.map(describe), total: secrets.length, matched: secrets.length, grantCounts: {}, directReadIds: [...direct], offset: 0 };
+          // Like the native page: referenced secrets first, then by name.
+          if (command === 'list_prompt_secret_page') return { items: [...secrets].sort((x, y) => Number(references(args.references ?? '').includes(y.id)) - Number(references(args.references ?? '').includes(x.id)) || x.alias.localeCompare(y.alias)).map(describe), total: secrets.length, matched: secrets.length, grantCounts: {}, directReadIds: [...direct], offset: 0 };
           if (command === 'list_prompt_secrets') return secrets.map(describe);
           if (command === 'create_prompt_secret') {
             if (state.failCreate) throw { message: 'fixture: 秘密原值写入失败' };
@@ -604,4 +605,24 @@ test('${NAME} text matching a local secret is offered as a reference and each ro
   await row.locator('button[aria-haspopup="menu"]').click();
   await dialog.locator('[data-secret-row-remove-reference]').click();
   await expect(row.locator('[data-secret-in-body]')).toHaveCount(0);
+});
+
+test('letting AI use a secret keeps its row where it was clicked', async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 560 });
+  await install(page);
+  await library(page);
+  const editor = await newPrompt(page);
+  await titleOf(editor).fill('row stays');
+  for (const name of ['A_ONE', 'B_TWO', 'C_THREE', 'D_FOUR']) await createSecret(editor, name, CANARY);
+  await bodyOf(editor).fill(Array.from({ length: 60 }, (_, index) => 'line ' + index).join('\n'));
+  const row = editor.locator('[data-secret-id]').filter({ hasText: 'D_FOUR' });
+  const button = row.getByRole('button', { name: '让 AI 使用', exact: true });
+  await button.scrollIntoViewIfNeeded();
+  const before = (await row.boundingBox())!.y;
+  await button.click();
+  await expect(row).toContainText('可申请使用');
+  await expect(row.locator('[data-secret-in-body]')).toBeVisible();
+  // The page lists referenced rows first; the clicked row still stays under the pointer.
+  expect(Math.abs((await row.boundingBox())!.y - before)).toBeLessThanOrEqual(2);
+  await expect(editor.locator('[data-secret-id]').last()).toContainText('D_FOUR');
 });

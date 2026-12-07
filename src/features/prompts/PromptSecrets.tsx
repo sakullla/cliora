@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { InputHTMLAttributes, KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { native } from '../../lib/native';
@@ -141,6 +141,26 @@ export function bodyPlaceholders(body: string): string[] {
   return [...new Set([...body.matchAll(/\$\{([^${}\n]{1,80})\}/g)].map(match => match[1].trim()).filter(Boolean))].slice(0, 20);
 }
 
+/**
+ * Keeps rows where the reader last saw them. The page lists referenced secrets first,
+ * so inserting or removing a reference would otherwise move the row under the pointer.
+ * Rows the previous page did not show follow in the server's order.
+ */
+export function keepRowOrder<T extends { id: string }>(previous: readonly string[], items: readonly T[]): T[] {
+  const rank = new Map(previous.map((id, index) => [id, index]));
+  const known = items.filter(item => rank.has(item.id)).sort((a, b) => rank.get(a.id)! - rank.get(b.id)!);
+  return [...known, ...items.filter(item => !rank.has(item.id))];
+}
+
+/** The scrolling ancestor that would move when content above a row changes height. */
+function scrollParent(node: HTMLElement): HTMLElement | null {
+  for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+    const overflow = getComputedStyle(parent).overflowY;
+    if ((overflow === 'auto' || overflow === 'scroll') && parent.scrollHeight > parent.clientHeight) return parent;
+  }
+  return null;
+}
+
 export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReference, onLocateReference, onReplacePlaceholders }: {
   local: boolean; body: string; disabled?: boolean;
   /** Turn `${NAME}` text into the reference of the local secret with that name. */
@@ -170,6 +190,10 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
   const flashTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const pendingLocate = useRef('');
+  // The page that is on screen, and the row the reader just acted on with its viewport top.
+  const pageKey = useRef('');
+  const rowOrder = useRef<string[]>([]);
+  const anchor = useRef<{ id: string; top: number; until: number } | null>(null);
   // Broker metadata. None of it is a value; it is what a controlled use is defined by.
   const [addingIdentity, setAddingIdentity] = useState(false);
   const [brokerLoading, setBrokerLoading] = useState(false);
@@ -270,7 +294,10 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
       const page = await native.listPromptSecretPage(search, offset, referenceText);
       if (!mounted.current || pageRequest.current !== request) return;
       if (!Array.isArray(page?.items)) throw new Error(t('library.secrets.readFailed'));
-      setSecrets(page.items); setPageInfo({ total: page.total, matched: page.matched, offset: page.offset });
+      const key = `${search}\n${offset}`;
+      const items = key === pageKey.current ? keepRowOrder(rowOrder.current, page.items) : page.items;
+      pageKey.current = key; rowOrder.current = items.map(item => item.id);
+      setSecrets(items); setPageInfo({ total: page.total, matched: page.matched, offset: page.offset });
       setGrantCounts(page.grantCounts); setDirectIds(page.directReadIds ?? []); setPageError('');
     } catch (failure) {
       if (mounted.current && pageRequest.current === request) setPageError(formatFailure(failure, t('library.secrets.readFailed'), t('library.secrets.retry')));
@@ -339,8 +366,31 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
     if (copied) announce(t('library.secrets.referenceCopied', { name: secret.alias }));
     else setError(t('library.secrets.copyFailed'));
   }
+  /** Holds a row at its place on screen while the action's results arrive (references, list, notice). */
+  function holdRow(id: string) {
+    const row = sectionRef.current?.querySelector<HTMLElement>(`[data-secret-id="${CSS.escape(id)}"]`);
+    anchor.current = row ? { id, top: row.getBoundingClientRect().top, until: performance.now() + 1500 } : null;
+  }
+  useEffect(() => {
+    // The reader's own scrolling always wins over the hold.
+    const release = () => { anchor.current = null; };
+    window.addEventListener('wheel', release, { passive: true });
+    window.addEventListener('touchmove', release, { passive: true });
+    return () => { window.removeEventListener('wheel', release); window.removeEventListener('touchmove', release); };
+  }, []);
+  useLayoutEffect(() => {
+    const held = anchor.current;
+    if (!held) return;
+    if (performance.now() > held.until) { anchor.current = null; return; }
+    const row = sectionRef.current?.querySelector<HTMLElement>(`[data-secret-id="${CSS.escape(held.id)}"]`);
+    const container = row && scrollParent(row);
+    if (!row || !container) return;
+    const delta = row.getBoundingClientRect().top - held.top;
+    if (Math.abs(delta) > 1) container.scrollTop += delta;
+  });
   async function setDirectUse(secret: PromptSecret, enabled: boolean) {
     if (busy || disabled) return;
+    holdRow(secret.id);
     setBusy(true); setError('');
     try {
       await native.setSecretDirectRead(secret.id, enabled);
@@ -354,6 +404,7 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
     } finally { if (mounted.current) setBusy(false); }
   }
   function insert(secret: PromptSecret) {
+    holdRow(secret.id);
     setError(''); onInsert(secret.reference, true); announce(t('library.secrets.inserted', { name: secret.alias }));
   }
   function openCreate(referenceId?: string) { setError(''); setAlias(''); setValue(''); setValueShown(false); setGrantSecretId(''); setTab('secrets'); setForm({ kind: 'create', referenceId }); }
@@ -678,7 +729,7 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
                   </>}
                 <RowMenu label={t('library.secrets.manage', { name: secret.alias })}>
                   {!direct && !referenced && secret.status === 'available' && <button role="menuitem" data-secret-insert title={t('library.secrets.insertTitle', { name: secret.alias })} disabled={disabled || busy} onClick={() => insert(secret)}>{t('library.secrets.insertOnly')}</button>}
-                  {referenced && onRemoveReference && <button role="menuitem" data-secret-row-remove-reference disabled={disabled || busy} onClick={() => { onRemoveReference(secret.id); announce(t('library.secrets.referenceRemoved')); }}>{t('library.secrets.removeFromBody')}</button>}
+                  {referenced && onRemoveReference && <button role="menuitem" data-secret-row-remove-reference disabled={disabled || busy} onClick={() => { holdRow(secret.id); onRemoveReference(secret.id); announce(t('library.secrets.referenceRemoved')); }}>{t('library.secrets.removeFromBody')}</button>}
                   {!grantCount && <button role="menuitem" data-secret-grant disabled={disabled || busy} onClick={() => setGrantSecretId(secret.id)}>{t('library.secrets.broker.grant')}</button>}
                   {direct && <button role="menuitem" data-secret-direct-revoke disabled={disabled || busy} onClick={() => void setDirectUse(secret, false)}>{t('library.secrets.revokeDirect')}</button>}
                   <button role="menuitem" data-secret-copy-reference onClick={() => void copyReference(secret)}>{t('library.secrets.copyReference')}</button>

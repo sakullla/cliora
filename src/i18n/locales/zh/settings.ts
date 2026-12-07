@@ -268,7 +268,7 @@ export default {
     interactionUnknown: '保存的启动方式无法识别，当前按终端处理；可以重新选择。',
     interactionSaveFailed: '启动方式没有保存',
     interactionRetry: '重试',
-    interactionAcpTools: '可用性取决于所选工具：{{usable}} 款工具可用 ACP 入口（其中 {{unverified}} 款入口已声明、尚未完成真实会话验证），{{unsupported}} 款不支持，仍可用终端启动。',
+    interactionAcpTools: '可用性取决于所选工具：{{usable}} 款工具可用 ACP 入口，{{unsupported}} 款不支持，仍可用终端启动。',
     modeNormal: '普通模式',
     modeYolo: 'YOLO 模式',
     tray: '关闭与托盘',

@@ -523,17 +523,13 @@ test('"back to latest" reaches the real bottom with a long diff open in the runn
   await expect(jump).toContainText('4');
   await expect.poll(() => log.evaluate((node) => node.scrollTop)).toBe(0);
 
-  // Press the arrow side and hold through a paint, as a desktop mouse does.
-  // The pressed button must stay under the pointer until release.
+  // The jump runs on press: streaming keeps resizing the button, and a target that
+  // moved before release would swallow a click. Holding the button still lands.
   const box = (await jump.boundingBox())!;
-  const point = { x: box.x + 14, y: box.y + box.height / 2 };
-  await page.mouse.move(point.x, point.y);
+  await page.mouse.move(box.x + 14, box.y + box.height / 2);
   await page.mouse.down();
-  const stillOverButton = await page.evaluate(({ x, y }) =>
-    document.elementFromPoint(x, y)?.closest('[data-acp-jump]') != null, point);
-  await page.mouse.up();
-  expect(stillOverButton).toBe(true);
   await expect.poll(distance, { timeout: 5000 }).toBeLessThanOrEqual(2);
+  await page.mouse.up();
   await expect(panel.locator('[data-item-id="tool:n3"]')).toBeInViewport();
   await expect(panel.locator('[data-acp-activity]')).toBeInViewport();
   await expect(jump).toHaveCount(0);
