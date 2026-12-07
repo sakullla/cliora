@@ -7,7 +7,7 @@
 
 use std::collections::HashSet;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
 use chrono::{Local, Timelike};
@@ -88,7 +88,8 @@ pub struct AttentionState {
     snapshot: Mutex<Vec<AttentionSession>>,
     seen: Mutex<HashSet<String>>,
     primed: AtomicBool,
-    cursor: AtomicUsize,
+    last_opened: Mutex<Option<String>>,
+    completed: Mutex<HashSet<String>>,
     shortcut_registered: AtomicBool,
     shortcut_error: Mutex<Option<String>>,
     last_error: Mutex<Option<String>>,
@@ -100,7 +101,8 @@ impl Default for AttentionState {
             snapshot: Mutex::new(Vec::new()),
             seen: Mutex::new(HashSet::new()),
             primed: AtomicBool::new(false),
-            cursor: AtomicUsize::new(0),
+            last_opened: Mutex::new(None),
+            completed: Mutex::new(HashSet::new()),
             shortcut_registered: AtomicBool::new(false),
             shortcut_error: Mutex::new(None),
             last_error: Mutex::new(None),
@@ -287,7 +289,7 @@ fn completion_title(session: &AttentionSession, language: &str) -> String {
 fn notification_id(key: &str) -> i32 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hasher);
-    (hasher.finish() as i32).abs().max(1)
+    (hasher.finish() % i32::MAX as u64) as i32 + 1
 }
 
 fn show_notification(
@@ -417,8 +419,20 @@ pub fn sync(app: &AppHandle, snapshot: AttentionSnapshot) {
             }
         }
         drop(seen);
+        let last_known = state
+            .last_opened
+            .lock()
+            .map(|last| {
+                last.as_ref()
+                    .is_none_or(|id| sessions.iter().any(|session| &session.session_id == id))
+            })
+            .unwrap_or(true);
         state.replace(sessions);
-        state.cursor.store(0, Ordering::SeqCst);
+        if !last_known {
+            if let Ok(mut last) = state.last_opened.lock() {
+                *last = None;
+            }
+        }
         update_badge(app, attention.len());
     }
 
@@ -443,20 +457,23 @@ pub fn notify_completed(
     let key = format!("complete:{session_id}:{completed_at_ms}");
     if let Some(state) = app.try_state::<AttentionState>() {
         let mut seen = state
-            .seen
+            .completed
             .lock()
             .map_err(|_| "注意力状态暂不可用".to_owned())?;
         if !seen.insert(key.clone()) {
             return Ok(());
+        }
+        if seen.len() > 512 {
+            seen.clear();
         }
     }
     let session = AttentionSession {
         session_id: session_id.to_owned(),
         target_id: target_id.map(str::to_owned),
         tool_id: String::new(),
-        tool_name: tool_name.to_owned(),
+        tool_name: clean(tool_name, MAX_TOOL),
         title: String::new(),
-        place: place.to_owned(),
+        place: clean(place, MAX_PLACE),
         running: true,
         reason: None,
         since_ms: completed_at_ms,
@@ -509,6 +526,11 @@ pub fn open_session(app: &AppHandle, session_id: &str, target_id: Option<String>
         );
         return;
     }
+    if let Some(state) = app.try_state::<AttentionState>() {
+        if let Ok(mut last) = state.last_opened.lock() {
+            *last = Some(session_id.to_owned());
+        }
+    }
     let _ = app.emit(
         "cliora:attention-open",
         AttentionOpenPayload {
@@ -524,14 +546,18 @@ pub fn open_next(app: &AppHandle) {
         crate::tray::show_main(app);
         return;
     }
-    let index = app
+    let last = app
         .try_state::<AttentionState>()
-        .map(|state| state.cursor.fetch_add(1, Ordering::SeqCst) % list.len())
-        .unwrap_or(0);
-    let Some(session) = list.get(index) else {
-        crate::tray::show_main(app);
-        return;
+        .and_then(|state| state.last_opened.lock().ok().and_then(|value| value.clone()));
+    let position = last.as_deref().and_then(|id| {
+        list.iter()
+            .position(|session| session.session_id == id)
+    });
+    let index = match position {
+        Some(position) => (position + 1) % list.len(),
+        None => 0,
     };
+    let session = &list[index];
     open_session(app, &session.session_id, session.target_id.clone());
 }
 
@@ -722,16 +748,29 @@ pub fn menu_label(session: &AttentionSession) -> String {
     } else {
         &session.title
     };
-    let reason = session
-        .reason
-        .map(|value| reason_title(value, "zh"))
-        .unwrap_or_default();
-    let mut label = format!("{tool} · {title}");
-    if !reason.is_empty() {
-        label.push_str(" · ");
-        label.push_str(reason);
+    let mut suffix = String::new();
+    match session.reason {
+        Some(reason) => {
+            suffix.push_str(" · ");
+            suffix.push_str(reason_title(reason, "zh"));
+            if session.since_ms > 0 {
+                let now = Local::now().timestamp_millis().max(0) as u64;
+                let minutes = now.saturating_sub(session.since_ms) / 60_000;
+                if minutes >= 1 {
+                    suffix.push_str(&format!(" · 等待 {minutes} 分"));
+                }
+            }
+        }
+        None => suffix.push_str(" · 运行中"),
     }
-    label.chars().take(MAX_LABEL).collect()
+    let prefix = format!("{tool} · ");
+    let budget = MAX_LABEL.saturating_sub(prefix.chars().count() + suffix.chars().count() + 1);
+    let head: String = title.chars().take(budget).collect();
+    let ellipsis = if title.chars().count() > budget { "…" } else { "" };
+    format!("{prefix}{head}{ellipsis}{suffix}")
+        .chars()
+        .take(MAX_LABEL)
+        .collect()
 }
 
 pub fn attention_count(app: &AppHandle) -> usize {
@@ -803,6 +842,26 @@ mod tests {
         let second = session("a", Some(AttentionReason::Failure), 2);
         assert_ne!(dedup_key(&first), dedup_key(&second));
         assert_eq!(dedup_key(&first), dedup_key(&first));
+    }
+
+    #[test]
+    fn default_accelerator_parses() {
+        assert!(
+            "CmdOrCtrl+Shift+U"
+                .parse::<tauri_plugin_global_shortcut::Shortcut>()
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn menu_label_names_the_reason_and_never_exceeds_its_bound() {
+        let mut waiting = session("a", Some(AttentionReason::Failure), 0);
+        waiting.title = "x".repeat(300);
+        let label = menu_label(&waiting);
+        assert!(label.contains("运行失败"));
+        assert!(label.chars().count() <= MAX_LABEL);
+        let running = session("b", None, 0);
+        assert!(menu_label(&running).ends_with("运行中"));
     }
 
     #[test]
