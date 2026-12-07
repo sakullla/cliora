@@ -129,6 +129,64 @@ impl AttentionState {
             *current = message;
         }
     }
+
+    /// Applies a sanitized, ordered session snapshot to in-memory state,
+    /// returning newly seen attention sessions plus `(attention_count, running_count)`.
+    /// Never nests locks and performs no DB or notification I/O.
+    pub(crate) fn apply_snapshot(
+        &self,
+        sessions: Vec<AttentionSession>,
+    ) -> (Vec<AttentionSession>, usize, usize) {
+        let attention: Vec<AttentionSession> = sessions
+            .iter()
+            .filter(|session| session.reason.is_some())
+            .cloned()
+            .collect();
+        let attention_count = attention.len();
+        let running_count = sessions
+            .iter()
+            .filter(|session| session.running && session.reason.is_none())
+            .count();
+
+        let current_keys: HashSet<String> = attention.iter().map(dedup_key).collect();
+        let mut to_notify = Vec::new();
+        if let Ok(mut seen) = self.seen.lock() {
+            let first = !self.primed.swap(true, Ordering::SeqCst);
+            seen.retain(|key| current_keys.contains(key));
+            for session in &attention {
+                let key = dedup_key(session);
+                if seen.insert(key) && !first {
+                    to_notify.push(session.clone());
+                }
+            }
+        }
+
+        if let Ok(mut last) = self.last_opened.lock() {
+            let keep = last
+                .as_ref()
+                .is_none_or(|id| sessions.iter().any(|session| &session.session_id == id));
+            if !keep {
+                *last = None;
+            }
+        }
+
+        self.replace(sessions);
+        (to_notify, attention_count, running_count)
+    }
+
+    pub(crate) fn record_completed(&self, key: &str) -> Result<bool, String> {
+        let mut seen = self
+            .completed
+            .lock()
+            .map_err(|_| "注意力状态暂不可用".to_owned())?;
+        if !seen.insert(key.to_owned()) {
+            return Ok(false);
+        }
+        if seen.len() > 512 {
+            seen.clear();
+        }
+        Ok(true)
+    }
 }
 
 fn clean(text: &str, limit: usize) -> String {
@@ -189,11 +247,14 @@ fn focused(app: &AppHandle) -> bool {
         .unwrap_or(false)
 }
 
-fn language(app: &AppHandle) -> String {
+fn notification_settings_and_language(app: &AppHandle) -> (NotificationPreferences, String) {
     commands::app_database(app)
         .and_then(|database| database.preferences().ok())
-        .and_then(|preferences| preferences.language)
-        .unwrap_or_else(|| "zh".to_owned())
+        .map(|saved| {
+            let language = saved.language.unwrap_or_else(|| "zh".to_owned());
+            (saved.notifications, language)
+        })
+        .unwrap_or_else(|| (NotificationPreferences::default(), "zh".to_owned()))
 }
 
 fn preferences(app: &AppHandle) -> NotificationPreferences {
@@ -331,6 +392,7 @@ fn show_notification(
 fn notify_if_needed(
     app: &AppHandle,
     preferences: &NotificationPreferences,
+    language: &str,
     session: &AttentionSession,
     is_focused: bool,
 ) {
@@ -343,13 +405,12 @@ fn notify_if_needed(
     if is_focused || within_dnd(preferences, Local::now().time()) {
         return;
     }
-    let language = language(app);
     let key = dedup_key(session);
     show_notification(
         app,
         notification_id(&key),
-        &notification_title(session, &language),
-        &notification_body(session, &language),
+        &notification_title(session, language),
+        &notification_body(session, language),
         &session.session_id,
         session.target_id.as_deref(),
         preferences.sound,
@@ -384,7 +445,6 @@ pub fn install(app: &AppHandle) {
             state.set_error(Some(error.to_string()));
         }
     }
-    crate::tray::update_tooltip(app, "栖点 · Cliora");
 }
 
 pub fn sync(app: &AppHandle, snapshot: AttentionSnapshot) {
@@ -396,47 +456,23 @@ pub fn sync(app: &AppHandle, snapshot: AttentionSnapshot) {
         .collect();
     sessions = ordered(sessions);
 
-    let attention: Vec<AttentionSession> = sessions
-        .iter()
-        .filter(|session| session.reason.is_some())
-        .cloned()
-        .collect();
-    let saved = preferences(app);
-    let is_focused = focused(app);
-
     if let Some(state) = app.try_state::<AttentionState>() {
-        let current_keys: HashSet<String> = attention.iter().map(dedup_key).collect();
-        let mut seen = match state.seen.lock() {
-            Ok(seen) => seen,
-            Err(_) => return,
-        };
-        let first = !state.primed.swap(true, Ordering::SeqCst);
-        seen.retain(|key| current_keys.contains(key));
-        for session in &attention {
-            let key = dedup_key(session);
-            if seen.insert(key) && !first {
-                notify_if_needed(app, &saved, session, is_focused);
+        let (to_notify, attention_count, running_count) = state.apply_snapshot(sessions);
+
+        // Perform DB reads, system notifications, badge updates, and tray refresh
+        // strictly outside all AttentionState locks.
+        if !to_notify.is_empty() {
+            let (saved, lang) = notification_settings_and_language(app);
+            let is_focused = focused(app);
+            for session in &to_notify {
+                notify_if_needed(app, &saved, &lang, session, is_focused);
             }
         }
-        drop(seen);
-        let last_known = state
-            .last_opened
-            .lock()
-            .map(|last| {
-                last.as_ref()
-                    .is_none_or(|id| sessions.iter().any(|session| &session.session_id == id))
-            })
-            .unwrap_or(true);
-        state.replace(sessions);
-        if !last_known {
-            if let Ok(mut last) = state.last_opened.lock() {
-                *last = None;
-            }
-        }
-        update_badge(app, attention.len());
+
+        update_badge_with_counts(app, attention_count, running_count);
     }
 
-    let _ = crate::tray::refresh(app);
+    crate::tray::schedule_refresh(app);
 }
 
 pub fn notify_completed(
@@ -447,7 +483,7 @@ pub fn notify_completed(
     place: &str,
     completed_at_ms: u64,
 ) -> Result<(), String> {
-    let saved = preferences(app);
+    let (saved, lang) = notification_settings_and_language(app);
     if !saved.enabled || !saved.completed {
         return Ok(());
     }
@@ -456,15 +492,8 @@ pub fn notify_completed(
     }
     let key = format!("complete:{session_id}:{completed_at_ms}");
     if let Some(state) = app.try_state::<AttentionState>() {
-        let mut seen = state
-            .completed
-            .lock()
-            .map_err(|_| "注意力状态暂不可用".to_owned())?;
-        if !seen.insert(key.clone()) {
+        if !state.record_completed(&key)? {
             return Ok(());
-        }
-        if seen.len() > 512 {
-            seen.clear();
         }
     }
     let session = AttentionSession {
@@ -478,16 +507,15 @@ pub fn notify_completed(
         reason: None,
         since_ms: completed_at_ms,
     };
-    let language = language(app);
     let body = if place.trim().is_empty() {
-        if language == "en" { "Turn completed".to_owned() } else { "一轮已完成".to_owned() }
+        if lang == "en" { "Turn completed".to_owned() } else { "一轮已完成".to_owned() }
     } else {
-        format!("{place} · {}", if language == "en" { "Turn completed" } else { "一轮已完成" })
+        format!("{place} · {}", if lang == "en" { "Turn completed" } else { "一轮已完成" })
     };
     show_notification(
         app,
         notification_id(&key),
-        &completion_title(&session, &language),
+        &completion_title(&session, &lang),
         &body,
         session_id,
         target_id,
@@ -590,8 +618,9 @@ pub fn apply_settings(app: &AppHandle) {
             }
         }
     }
-    update_badge(app, attention_sessions(app).len());
-    let _ = crate::tray::refresh(app);
+    let (attention, running) = tray_rows(app);
+    update_badge_with_counts(app, attention.len(), running.len());
+    crate::tray::schedule_refresh(app);
 }
 
 fn register_shortcut(app: &AppHandle, accelerator: &str) -> Result<(), String> {
@@ -643,7 +672,7 @@ pub fn status(app: &AppHandle) -> NotificationStatus {
         shortcut_error,
         tray_available: app
             .try_state::<crate::tray::TrayState>()
-            .map(|state| state.status().available)
+            .map(|state| state.is_available())
             .unwrap_or(false),
         last_error,
     }
@@ -670,32 +699,18 @@ const fn badge_kind() -> &'static str {
     }
 }
 
-fn update_badge(app: &AppHandle, count: usize) {
-    let Some(window) = app.get_webview_window("main") else {
-        return;
-    };
-    let value = if count == 0 { None } else { Some(count as i64) };
-    let _ = window.set_badge_count(value);
-    #[cfg(target_os = "windows")]
-    {
-        let icon = (count > 0).then(overlay_icon);
-        let _ = window.set_overlay_icon(icon);
+fn update_badge_with_counts(app: &AppHandle, count: usize, running: usize) {
+    if let Some(window) = app.get_webview_window("main") {
+        let value = if count == 0 { None } else { Some(count as i64) };
+        let _ = window.set_badge_count(value);
+        #[cfg(target_os = "windows")]
+        {
+            let icon = (count > 0).then(overlay_icon);
+            let _ = window.set_overlay_icon(icon);
+        }
     }
-    if let Some(state) = app.try_state::<AttentionState>() {
-        let running = state
-            .sessions()
-            .into_iter()
-            .filter(|session| session.running && session.reason.is_none())
-            .count();
-        let tooltip = if count > 0 {
-            format!("{count} 个会话需要你 · {running} 个在运行")
-        } else if running > 0 {
-            format!("{running} 个会话在运行")
-        } else {
-            "栖点 · Cliora".to_owned()
-        };
-        crate::tray::update_tooltip(app, &tooltip);
-    }
+    let tooltip = crate::tray::tooltip_text(count, running);
+    crate::tray::update_tooltip(app, &tooltip);
 }
 
 #[cfg(target_os = "windows")]
@@ -868,5 +883,164 @@ mod tests {
     fn notification_id_is_stable_and_non_zero() {
         assert_eq!(notification_id("a:1"), notification_id("a:1"));
         assert_ne!(notification_id("a:1"), 0);
+    }
+
+    #[test]
+    fn apply_snapshot_primes_dedups_and_prunes_last_opened() {
+        let state = AttentionState::default();
+
+        // First snapshot primes seen keys without notifying.
+        let (first_notify, attention_count, running_count) = state.apply_snapshot(vec![
+            session("s1", Some(AttentionReason::Approval), 10),
+            session("s2", None, 20),
+        ]);
+        assert!(first_notify.is_empty());
+        assert_eq!((attention_count, running_count), (1, 1));
+
+        *state.last_opened.lock().unwrap() = Some("s1".into());
+
+        // Same key does not notify again; new attention key notifies once.
+        let (second_notify, attention_count, running_count) = state.apply_snapshot(vec![
+            session("s1", Some(AttentionReason::Approval), 10),
+            session("s3", Some(AttentionReason::Failure), 30),
+        ]);
+        assert_eq!(second_notify.len(), 1);
+        assert_eq!(second_notify[0].session_id, "s3");
+        assert_eq!((attention_count, running_count), (2, 0));
+        assert_eq!(state.last_opened.lock().unwrap().as_deref(), Some("s1"));
+
+        // Repeating the same snapshot produces no notifications.
+        let (third_notify, _, _) = state.apply_snapshot(vec![
+            session("s1", Some(AttentionReason::Approval), 10),
+            session("s3", Some(AttentionReason::Failure), 30),
+        ]);
+        assert!(third_notify.is_empty());
+
+        // Dropping s1 clears last_opened and evicts s1 from seen so a later
+        // occurrence notifies again.
+        let (fourth_notify, _, _) = state.apply_snapshot(vec![session("s2", None, 40)]);
+        assert!(fourth_notify.is_empty());
+        assert_eq!(*state.last_opened.lock().unwrap(), None);
+
+        let (fifth_notify, _, _) =
+            state.apply_snapshot(vec![session("s1", Some(AttentionReason::Approval), 10)]);
+        assert_eq!(fifth_notify.len(), 1);
+        assert_eq!(fifth_notify[0].session_id, "s1");
+    }
+
+    #[test]
+    fn apply_snapshot_releases_all_locks_before_external_notification_work() {
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let state = Arc::new(AttentionState::default());
+        let _ = state.apply_snapshot(vec![session("prime", Some(AttentionReason::Answer), 1)]);
+
+        let (to_notify, _, _) = state.apply_snapshot(vec![
+            session("prime", Some(AttentionReason::Answer), 1),
+            session("fresh", Some(AttentionReason::Approval), 2),
+        ]);
+        assert_eq!(to_notify.len(), 1);
+
+        // Simulate external notification/error callback running on another thread
+        // immediately after apply_snapshot returns: all AttentionState locks must
+        // already be released.
+        let (tx, rx) = mpsc::channel();
+        let probe = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let _seen = probe.seen.lock().unwrap();
+            drop(_seen);
+            probe.set_error(Some("notification unavailable".into()));
+            let _sessions = probe.sessions();
+            let _ = probe.apply_snapshot(vec![session("next", None, 3)]);
+            let _ = tx.send(());
+        });
+
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("AttentionState locks remained held after apply_snapshot");
+        assert_eq!(
+            state.last_error.lock().unwrap().as_deref(),
+            Some("notification unavailable")
+        );
+    }
+
+    #[test]
+    fn concurrent_attention_sync_completed_and_tray_status_never_deadlock() {
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let attention = Arc::new(AttentionState::default());
+        let tray = Arc::new(crate::tray::TrayState::default());
+        let (tx, rx) = mpsc::channel();
+        let iterations = 200;
+        let worker_count = 8;
+
+        for worker in 0..3 {
+            let attention = Arc::clone(&attention);
+            let tray = Arc::clone(&tray);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for step in 0..iterations {
+                    let mut rows = vec![session(
+                        &format!("s-{worker}-{}", step % 5),
+                        (step % 2 == 0).then_some(AttentionReason::Approval),
+                        step as u64,
+                    )];
+                    if step % 3 == 0 {
+                        rows.push(session(&format!("run-{worker}"), None, step as u64));
+                    }
+                    let (to_notify, _, _) = attention.apply_snapshot(rows);
+                    if !to_notify.is_empty() {
+                        attention.set_error(None);
+                    }
+                    let _ = tray.status();
+                }
+                let _ = tx.send(());
+            });
+        }
+
+        for worker in 0..2 {
+            let attention = Arc::clone(&attention);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for step in 0..iterations {
+                    let key = format!("complete:w{worker}:{step}");
+                    assert!(attention.record_completed(&key).unwrap());
+                    // Duplicate within the same bucket is rejected (unless the
+                    // >512 cap just cleared the set).
+                    let _ = attention.sessions();
+                }
+                let _ = tx.send(());
+            });
+        }
+
+        for _ in 0..3 {
+            let attention = Arc::clone(&attention);
+            let tray = Arc::clone(&tray);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for step in 0..iterations {
+                    let current = attention.sessions();
+                    if let Some(first) = current.first() {
+                        if let Ok(mut last) = attention.last_opened.lock() {
+                            *last = Some(first.session_id.clone());
+                        }
+                    }
+                    attention.set_error((step % 7 == 0).then(|| "err".into()));
+                    let _ = tray.is_available();
+                    let _ = attention.last_error.lock().unwrap().clone();
+                }
+                let _ = tx.send(());
+            });
+        }
+
+        drop(tx);
+        for completed in 0..worker_count {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| {
+                panic!(
+                    "concurrent attention stress test deadlocked ({completed}/{worker_count} completed)"
+                )
+            });
+        }
     }
 }

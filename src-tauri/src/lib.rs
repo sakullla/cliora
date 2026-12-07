@@ -175,8 +175,8 @@ pub fn run() {
                 #[cfg(target_os = "windows")]
                 let _ = window.set_shadow(true);
             }
-            tray::setup(app);
             app.manage(attention::AttentionState::default());
+            tray::setup(app);
             attention::install(app.handle());
             let attention_handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || attention::apply_settings(&attention_handle));
@@ -201,17 +201,11 @@ pub fn run() {
             });
             let handle = app.handle().clone();
             app.listen("cliora:bindings-changed", move |_| {
-                let handle = handle.clone();
-                std::thread::spawn(move || {
-                    let _ = tray::refresh(&handle);
-                });
+                tray::schedule_refresh(&handle);
             });
             let handle = app.handle().clone();
             app.listen("cliora:projects-changed", move |_| {
-                let handle = handle.clone();
-                std::thread::spawn(move || {
-                    let _ = tray::refresh(&handle);
-                });
+                tray::schedule_refresh(&handle);
             });
             Ok(())
         })

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use serde::Serialize;
@@ -135,6 +135,9 @@ pub struct TrayState {
     actions: Mutex<HashMap<String, Action>>,
     error: Mutex<Option<String>>,
     generation: AtomicU64,
+    available: AtomicBool,
+    refresh_queued: AtomicBool,
+    refresh_running: AtomicBool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -145,9 +148,13 @@ pub struct TrayStatus {
 }
 
 impl TrayState {
+    pub fn is_available(&self) -> bool {
+        self.available.load(Ordering::Acquire)
+    }
+
     pub fn status(&self) -> TrayStatus {
         TrayStatus {
-            available: self.icon.lock().is_ok_and(|icon| icon.is_some()),
+            available: self.is_available(),
             error: self.error.lock().ok().and_then(|error| error.clone()),
         }
     }
@@ -157,15 +164,129 @@ impl TrayState {
             *error = Some(message);
         }
     }
+
+    fn clear_error(&self) {
+        if let Ok(mut error) = self.error.lock() {
+            *error = None;
+        }
+    }
+
+    /// Marks a refresh as needed and returns `true` only for the caller that
+    /// acquires ownership of spawning the background refresh loop.
+    fn request_refresh(&self) -> bool {
+        self.refresh_queued.store(true, Ordering::SeqCst);
+        !self.refresh_running.swap(true, Ordering::SeqCst)
+    }
+
+    /// Runs coalesced refresh passes until no trailing refresh remains queued.
+    fn drain_scheduled_refreshes<F>(&self, mut run: F)
+    where
+        F: FnMut(),
+    {
+        struct RunningGuard<'a>(&'a AtomicBool);
+        impl Drop for RunningGuard<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+
+        let mut guard = Some(RunningGuard(&self.refresh_running));
+        loop {
+            self.refresh_queued.store(false, Ordering::SeqCst);
+            run();
+            if !self.refresh_queued.load(Ordering::SeqCst) {
+                if let Some(active) = guard.take() {
+                    std::mem::forget(active);
+                }
+                self.refresh_running.store(false, Ordering::SeqCst);
+                if !self.refresh_queued.load(Ordering::SeqCst)
+                    || self.refresh_running.swap(true, Ordering::SeqCst)
+                {
+                    break;
+                }
+                guard = Some(RunningGuard(&self.refresh_running));
+            }
+        }
+    }
+
+    /// Stage 2 (short icon lock, no nested locks or callbacks) followed by
+    /// Stage 3 (actions and error update outside the icon lock).
+    fn commit_refresh<F>(
+        &self,
+        actions: HashMap<String, Action>,
+        apply_icon: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&Option<TrayIcon>) -> Result<(), String>,
+    {
+        {
+            let icon = self
+                .icon
+                .lock()
+                .map_err(|_| "托盘状态暂不可用".to_owned())?;
+            apply_icon(&icon)?;
+        }
+        *self
+            .actions
+            .lock()
+            .map_err(|_| "托盘操作暂不可用".to_owned())? = actions;
+        self.clear_error();
+        Ok(())
+    }
+
+    fn with_icon<F>(&self, apply: F)
+    where
+        F: FnOnce(&Option<TrayIcon>),
+    {
+        if !self.is_available() {
+            return;
+        }
+        if let Ok(icon) = self.icon.lock() {
+            apply(&icon);
+        }
+    }
+}
+
+pub(crate) fn tooltip_text(needs: usize, running: usize) -> String {
+    if needs > 0 {
+        format!("{needs} 个会话需要你 · {running} 个在运行")
+    } else if running > 0 {
+        format!("{running} 个会话在运行")
+    } else {
+        "栖点 · Cliora".to_owned()
+    }
 }
 
 /// Updates the tray tooltip without rebuilding the menu.
 pub fn update_tooltip(app: &AppHandle, text: &str) {
-    if let Ok(icon) = app.state::<TrayState>().icon.lock() {
+    app.state::<TrayState>().with_icon(|icon| {
         if let Some(icon) = icon.as_ref() {
             let _ = icon.set_tooltip(Some(text));
         }
+    });
+}
+
+/// Coalesces tray menu refreshes onto a single background worker so rapid
+/// attention/binding/project updates neither block the UI thread nor spawn
+/// unbounded threads.
+pub fn schedule_refresh(app: &AppHandle) {
+    let state = app.state::<TrayState>();
+    if !state.is_available() {
+        return;
     }
+    if !state.request_refresh() {
+        return;
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handle.state::<TrayState>().drain_scheduled_refreshes(|| {
+            if let Err(error) = refresh(&handle) {
+                handle
+                    .state::<TrayState>()
+                    .set_error(format!("托盘列表暂不可用：{error}"));
+            }
+        });
+    });
 }
 
 pub fn show_main(app: &AppHandle) {
@@ -312,14 +433,12 @@ pub fn setup(app: &mut tauri::App) {
             if let Ok(mut current) = app.state::<TrayState>().icon.lock() {
                 *current = Some(icon);
             }
+            app.state::<TrayState>()
+                .available
+                .store(true, Ordering::Release);
             // The basic menu is ready. Database migrations, project checks and
             // profile reads must not hold the event loop before its first paint.
-            tauri::async_runtime::spawn_blocking(move || {
-                if let Err(error) = refresh(&handle) {
-                    handle.state::<TrayState>()
-                        .set_error(format!("托盘列表暂不可用：{error}"));
-                }
-            });
+            schedule_refresh(&handle);
         }
         Err(error) => app
             .state::<TrayState>()
@@ -392,13 +511,71 @@ fn section_label(app: &AppHandle, text: &str) -> Result<MenuItem<tauri::Wry>, St
 /// ```
 pub fn refresh(app: &AppHandle) -> Result<(), String> {
     let state = app.state::<TrayState>();
+    if !state.is_available() {
+        return Ok(());
+    }
     let _refresh_guard = state
         .refresh_lock
         .lock()
         .map_err(|_| "托盘刷新暂不可用".to_owned())?;
-    if !state.status().available {
+    if !state.is_available() {
         return Ok(());
     }
+
+    // Stage 1 (no icon lock): read all required DB state in a single access and
+    // snapshot attention rows & tooltip text before constructing the menu.
+    let registry = Registry::builtins();
+    let (tools, shown, project_mode, project_bindings) = app
+        .state::<AppState>()
+        .with_database(app, |db| {
+            let preferences = db.preferences().map_err(commands::native_error)?;
+            let mut managed: Vec<String> = preferences
+                .managed_tools
+                .iter()
+                .map(|id| id.stable_id().to_owned())
+                .collect();
+            managed.extend(
+                preferences
+                    .unknown_managed_tools()
+                    .iter()
+                    .filter(|id| registry.get(id).is_some())
+                    .cloned(),
+            );
+            let recent = projects::list(db).map_err(commands::native_error)?;
+            let (_, project_mode) = launch::saved_launch_modes(db).map_err(commands::native_error)?;
+            let mut tools = Vec::new();
+            for id in managed {
+                let Some(adapter) = registry.get(&id) else {
+                    continue;
+                };
+                let profiles =
+                    profile::list_registered_profiles(db, &id).map_err(commands::native_error)?;
+                let global = apply::get_registered_binding(db, &id, "global")
+                    .map_err(commands::native_error)?;
+                tools.push((id, adapter.name().to_owned(), profiles, global));
+            }
+            let shown: Vec<_> = recent.into_iter().take(RECENT_PROJECT_LIMIT).collect();
+            let mut project_bindings = Vec::with_capacity(shown.len());
+            for project in &shown {
+                let mut row = Vec::new();
+                if project.available {
+                    let key = format!("project:{}", project.path.as_deref().unwrap_or_default());
+                    row.reserve(tools.len());
+                    for (tool, _, _, _) in &tools {
+                        let binding = apply::get_registered_binding(db, tool, &key)
+                            .map_err(commands::native_error)?;
+                        row.push(binding);
+                    }
+                }
+                project_bindings.push(row);
+            }
+            Ok((tools, shown, project_mode, project_bindings))
+        })
+        .map_err(|error| error.message)?;
+
+    let (attention, running) = crate::attention::tray_rows(app);
+    let tooltip = tooltip_text(attention.len(), running.len());
+
     let menu = Menu::new(app).map_err(|error| error.to_string())?;
     let mut actions = HashMap::new();
     let mut counter = 0;
@@ -414,7 +591,6 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
     )?)
     .map_err(|error| error.to_string())?;
 
-    let (attention, running) = crate::attention::tray_rows(app);
     if !attention.is_empty() {
         menu.append(&separator(app)?).map_err(|error| error.to_string())?;
         menu.append(&section_label(app, &format!("需要你 · {}", attention.len()))?)
@@ -480,41 +656,6 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    let registry = Registry::builtins();
-    let data = app
-        .state::<AppState>()
-        .with_database(app, |db| {
-            let preferences = db.preferences().map_err(commands::native_error)?;
-            let mut managed: Vec<String> = preferences
-                .managed_tools
-                .iter()
-                .map(|id| id.stable_id().to_owned())
-                .collect();
-            managed.extend(
-                preferences
-                    .unknown_managed_tools()
-                    .iter()
-                    .filter(|id| registry.get(id).is_some())
-                    .cloned(),
-            );
-            let recent = projects::list(db).map_err(commands::native_error)?;
-            let (_, project_mode) = launch::saved_launch_modes(db).map_err(commands::native_error)?;
-            let mut tools = Vec::new();
-            for id in managed {
-                let Some(adapter) = registry.get(&id) else {
-                    continue;
-                };
-                let profiles =
-                    profile::list_registered_profiles(db, &id).map_err(commands::native_error)?;
-                let global = apply::get_registered_binding(db, &id, "global")
-                    .map_err(commands::native_error)?;
-                tools.push((id, adapter.name().to_owned(), profiles, global));
-            }
-            Ok((tools, recent, project_mode))
-        })
-        .map_err(|error| error.message)?;
-    let (tools, recent, project_mode) = data;
-
     if !tools.is_empty() {
         menu.append(&separator(app)?).map_err(|error| error.to_string())?;
         menu.append(&section_label(app, "全局配置")?)
@@ -531,13 +672,12 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
         }
     }
 
-    let shown: Vec<_> = recent.iter().take(RECENT_PROJECT_LIMIT).collect();
     if !shown.is_empty() {
         menu.append(&separator(app)?).map_err(|error| error.to_string())?;
         menu.append(&section_label(app, recent_section_title(project_mode))?)
             .map_err(|error| error.to_string())?;
     }
-    for project in shown {
+    for (project, bindings) in shown.iter().zip(project_bindings.iter()) {
         let tool = project
             .preferred_tool
             .as_ref()
@@ -579,14 +719,7 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
                 .append(&section_label(app, "项目配置")?)
                 .map_err(|error| error.to_string())?;
         }
-        let key = format!("project:{}", project.path.as_deref().unwrap_or_default());
-        for (tool, name, profiles, _) in &tools {
-            let binding = app
-                .state::<AppState>()
-                .with_database(app, |db| {
-                    apply::get_registered_binding(db, tool, &key).map_err(commands::native_error)
-                })
-                .map_err(|error| error.message)?;
+        for ((tool, name, profiles, _), binding) in tools.iter().zip(bindings.iter()) {
             let pending = project.selected_profiles.get(tool).map(String::as_str);
             let nested = profile_submenu(
                 app,
@@ -617,38 +750,16 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
         true,
     )?)
     .map_err(|error| error.to_string())?;
-    let icon = state
-        .icon
-        .lock()
-        .map_err(|_| "托盘状态暂不可用".to_owned())?;
-    icon.as_ref()
-        .ok_or("托盘图标暂不可用")?
-        .set_menu(Some(menu))
-        .map_err(|error| error.to_string())?;
-    *state
-        .actions
-        .lock()
-        .map_err(|_| "托盘操作暂不可用".to_owned())? = actions;
-    if let Ok(mut error) = state.error.lock() {
-        *error = None;
-    }
-    if let Some(attention) = app.try_state::<crate::attention::AttentionState>() {
-        let sessions = attention.sessions();
-        let needs = sessions.iter().filter(|session| session.reason.is_some()).count();
-        let running = sessions
-            .iter()
-            .filter(|session| session.running && session.reason.is_none())
-            .count();
-        let tooltip = if needs > 0 {
-            format!("{needs} 个会话需要你 · {running} 个在运行")
-        } else if running > 0 {
-            format!("{running} 个会话在运行")
-        } else {
-            "栖点 · Cliora".to_owned()
-        };
-        update_tooltip(app, &tooltip);
-    }
-    Ok(())
+
+    // Stage 2 & Stage 3: hold icon lock briefly for set_menu + set_tooltip only,
+    // immediately release it (no re-entrant update_tooltip), then update actions/error.
+    state.commit_refresh(actions, |icon| {
+        let icon = icon.as_ref().ok_or("托盘图标暂不可用")?;
+        icon.set_menu(Some(menu))
+            .map_err(|error| error.to_string())?;
+        let _ = icon.set_tooltip(Some(tooltip.as_str()));
+        Ok(())
+    })
 }
 
 const RECENT_PROJECT_LIMIT: usize = 5;
@@ -983,5 +1094,285 @@ mod tests {
         .unwrap();
         assert_eq!(tool["page"], "connections");
         assert_eq!(tool["profileId"], serde_json::Value::Null);
+    }
+
+    #[test]
+    fn tooltip_text_matches_attention_and_running_counts() {
+        assert_eq!(tooltip_text(0, 0), "栖点 · Cliora");
+        assert_eq!(tooltip_text(0, 2), "2 个会话在运行");
+        assert_eq!(tooltip_text(1, 3), "1 个会话需要你 · 3 个在运行");
+        assert_eq!(tooltip_text(1, 0), "1 个会话需要你 · 0 个在运行");
+    }
+
+    #[test]
+    fn status_does_not_block_while_icon_lock_is_held() {
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let state = Arc::new(TrayState::default());
+        state.available.store(true, Ordering::Release);
+
+        // Hold the icon lock on this thread; status() must never contend on it.
+        let _icon_guard = state.icon.lock().unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        let reader = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let first = reader.status();
+            reader.set_error("transient".into());
+            let second = reader.status();
+            let _ = tx.send((first, second));
+        });
+
+        let (first, second) = rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("TrayState::status() deadlocked while icon lock was held");
+        assert!(first.available);
+        assert_eq!(first.error, None);
+        assert!(second.available);
+        assert_eq!(second.error.as_deref(), Some("transient"));
+    }
+
+    #[test]
+    fn commit_refresh_releases_icon_lock_before_actions_and_tooltip_reentry() {
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let state = Arc::new(TrayState::default());
+        state.available.store(true, Ordering::Release);
+        state.set_error("old error".into());
+
+        let (tx, rx) = mpsc::channel();
+        let worker = Arc::clone(&state);
+        std::thread::spawn(move || {
+            let _refresh_guard = worker.refresh_lock.lock().unwrap();
+            let mut actions = HashMap::new();
+            actions.insert("g1-action-1".into(), Action::Show);
+
+            // Stage 2 + Stage 3 must release icon lock before touching actions/error.
+            worker
+                .commit_refresh(actions, |_icon| Ok(()))
+                .expect("commit_refresh should succeed");
+
+            // Re-acquiring icon lock right after commit_refresh (even while
+            // holding refresh_lock) must never self-deadlock.
+            let mut visited = false;
+            worker.with_icon(|_icon| {
+                visited = true;
+            });
+            assert!(visited);
+
+            // Failed icon update must keep previous actions intact and release icon lock.
+            let mut failed_actions = HashMap::new();
+            failed_actions.insert("g2-action-1".into(), Action::Quit);
+            let err = worker
+                .commit_refresh(failed_actions, |_icon| Err("icon error".into()))
+                .unwrap_err();
+            assert_eq!(err, "icon error");
+            assert!(worker.actions.lock().unwrap().contains_key("g1-action-1"));
+            assert!(!worker.actions.lock().unwrap().contains_key("g2-action-1"));
+            assert_eq!(worker.status().error, None);
+            let _ = tx.send(());
+        });
+
+        rx.recv_timeout(Duration::from_secs(2))
+            .expect("commit_refresh or subsequent tooltip update deadlocked");
+    }
+
+    #[test]
+    fn schedule_refresh_coalesces_bursts_and_never_misses_trailing_request() {
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{mpsc, Arc, Barrier};
+        use std::time::Duration;
+
+        let state = Arc::new(TrayState::default());
+        state.available.store(true, Ordering::Release);
+        let version = Arc::new(AtomicU64::new(1));
+        let observed = Arc::new(AtomicU64::new(0));
+        let passes = Arc::new(AtomicUsize::new(0));
+
+        let burst_threads = 6;
+        let enter_first_pass = Arc::new(Barrier::new(2));
+        let burst_done = Arc::new(Barrier::new(2));
+
+        assert!(state.request_refresh());
+
+        let (done_tx, done_rx) = mpsc::channel();
+        let worker_state = Arc::clone(&state);
+        let worker_version = Arc::clone(&version);
+        let worker_observed = Arc::clone(&observed);
+        let worker_passes = Arc::clone(&passes);
+        let worker_enter = Arc::clone(&enter_first_pass);
+        let worker_resume = Arc::clone(&burst_done);
+
+        std::thread::spawn(move || {
+            worker_state.drain_scheduled_refreshes(|| {
+                let pass = worker_passes.fetch_add(1, Ordering::SeqCst) + 1;
+                let snap = worker_version.load(Ordering::SeqCst);
+                worker_observed.store(snap, Ordering::SeqCst);
+                if pass == 1 {
+                    worker_enter.wait();
+                    worker_resume.wait();
+                }
+            });
+            let _ = done_tx.send(());
+        });
+
+        enter_first_pass.wait();
+
+        let (burst_tx, burst_rx) = mpsc::channel();
+        for _ in 0..burst_threads {
+            let s = Arc::clone(&state);
+            let v = Arc::clone(&version);
+            let tx = burst_tx.clone();
+            std::thread::spawn(move || {
+                v.fetch_add(1, Ordering::SeqCst);
+                let spawned = s.request_refresh();
+                let _ = tx.send(spawned);
+            });
+        }
+        drop(burst_tx);
+
+        for _ in 0..burst_threads {
+            let spawned = burst_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("burst producer timed out");
+            assert!(
+                !spawned,
+                "burst request while worker is running must coalesce instead of spawning"
+            );
+        }
+        assert!(state.refresh_queued.load(Ordering::SeqCst));
+
+        burst_done.wait();
+        done_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("coalesced refresh worker timed out");
+
+        assert_eq!(
+            observed.load(Ordering::SeqCst),
+            version.load(Ordering::SeqCst),
+            "trailing refresh must observe the final version"
+        );
+        assert_eq!(
+            passes.load(Ordering::SeqCst),
+            2,
+            "burst of concurrent refreshes should coalesce into one trailing pass"
+        );
+        assert!(!state.refresh_running.load(Ordering::SeqCst));
+        assert!(!state.refresh_queued.load(Ordering::SeqCst));
+
+        // Panic safety: a panicking pass must release refresh_running so future
+        // refreshes are not permanently wedged.
+        assert!(state.request_refresh());
+        let panic_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            state.drain_scheduled_refreshes(|| panic!("simulated refresh panic"));
+        }));
+        assert!(panic_result.is_err());
+        assert!(!state.refresh_running.load(Ordering::SeqCst));
+        assert!(state.request_refresh());
+        state.drain_scheduled_refreshes(|| {});
+    }
+
+    #[test]
+    fn concurrent_refresh_tooltip_status_and_attention_never_deadlock() {
+        use crate::attention::{AttentionReason, AttentionSession, AttentionState};
+        use std::sync::{mpsc, Arc};
+        use std::time::Duration;
+
+        let tray = Arc::new(TrayState::default());
+        tray.available.store(true, Ordering::Release);
+        let attention = Arc::new(AttentionState::default());
+
+        let (tx, rx) = mpsc::channel();
+        let iterations = 200;
+        let worker_count = 8;
+
+        for id in 0..2 {
+            let tray = Arc::clone(&tray);
+            let attention = Arc::clone(&attention);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for step in 0..iterations {
+                    let _guard = tray.refresh_lock.lock().unwrap();
+                    let sessions = attention.sessions();
+                    let needs = sessions.iter().filter(|s| s.reason.is_some()).count();
+                    let running = sessions
+                        .iter()
+                        .filter(|s| s.running && s.reason.is_none())
+                        .count();
+                    let _tooltip = tooltip_text(needs, running);
+                    let mut actions = HashMap::new();
+                    actions.insert(format!("g{id}-{step}"), Action::Show);
+                    tray.commit_refresh(actions, |_icon| Ok(())).unwrap();
+                }
+                let _ = tx.send(());
+            });
+        }
+
+        for _ in 0..2 {
+            let tray = Arc::clone(&tray);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for step in 0..iterations {
+                    tray.with_icon(|_icon| {
+                        let _ = tooltip_text(step % 3, step % 5);
+                    });
+                }
+                let _ = tx.send(());
+            });
+        }
+
+        for _ in 0..2 {
+            let tray = Arc::clone(&tray);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for _ in 0..iterations {
+                    let status = tray.status();
+                    assert!(status.available);
+                    let _ = tray.actions.lock().unwrap().len();
+                }
+                let _ = tx.send(());
+            });
+        }
+
+        for id in 0..2 {
+            let tray = Arc::clone(&tray);
+            let attention = Arc::clone(&attention);
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                for step in 0..iterations {
+                    let sessions = vec![AttentionSession {
+                        session_id: format!("s-{id}-{}", step % 4),
+                        target_id: None,
+                        tool_id: "codex".into(),
+                        tool_name: "Codex".into(),
+                        title: "work".into(),
+                        place: "repo".into(),
+                        running: true,
+                        reason: (step % 2 == 0).then_some(AttentionReason::Approval),
+                        since_ms: step as u64,
+                    }];
+                    let (_to_notify, needs, running) = attention.apply_snapshot(sessions);
+                    let _tooltip = tooltip_text(needs, running);
+                    if tray.request_refresh() {
+                        tray.drain_scheduled_refreshes(|| {
+                            let _guard = tray.refresh_lock.lock().unwrap();
+                            tray.commit_refresh(HashMap::new(), |_icon| Ok(())).unwrap();
+                        });
+                    }
+                }
+                let _ = tx.send(());
+            });
+        }
+
+        drop(tx);
+        for completed in 0..worker_count {
+            rx.recv_timeout(Duration::from_secs(5)).unwrap_or_else(|_| {
+                panic!(
+                    "concurrent tray/attention stress test deadlocked ({completed}/{worker_count} completed)"
+                )
+            });
+        }
     }
 }
