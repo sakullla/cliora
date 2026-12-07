@@ -1483,7 +1483,11 @@ fn apply_import_selecting(
                 }
                 PortablePayload::Account(value) => {
                     let json = account_rows.get(&entity.id).cloned().ok_or("账号资料未准备好")?;
-                    tx.execute("INSERT INTO auth_accounts (id,tool,version,data) VALUES (?1,?2,1,?3) ON CONFLICT(id) DO UPDATE SET tool=excluded.tool, version=auth_accounts.version+1, data=excluded.data",
+                    // The revision is this device's: keep the column and the stored account equal so
+                    // a later rename, status or login write finds the revision it read.
+                    tx.execute("INSERT INTO auth_accounts (id,tool,version,data) VALUES (?1,?2,1,json_set(?3,'$.version',1)) ON CONFLICT(id) DO UPDATE SET tool=excluded.tool,
+                        version=MAX(auth_accounts.version,COALESCE(json_extract(auth_accounts.data,'$.version'),0))+1,
+                        data=json_set(excluded.data,'$.version',MAX(auth_accounts.version,COALESCE(json_extract(auth_accounts.data,'$.version'),0))+1)",
                         params![value.account.id, value.account.tool_id, json]).map_err(|error| error.to_string())?;
                     remember_outbox(&tx, &entity.key())?;
                 }
@@ -1535,7 +1539,8 @@ fn apply_import_selecting(
             match serde_json::to_string(&stored) {
                 Ok(saved) => {
                     if let Err(error) = db.with_connection(|conn| {
-                        conn.execute("UPDATE auth_accounts SET version=version+1, data=?1 WHERE id=?2", params![saved, stored.id])
+                        conn.execute("UPDATE auth_accounts SET version=MAX(version,COALESCE(json_extract(data,'$.version'),0))+1,
+                            data=json_set(?1,'$.version',MAX(version,COALESCE(json_extract(data,'$.version'),0))+1) WHERE id=?2", params![saved, stored.id])
                             .map(|_| ()).map_err(|error| error.to_string())
                     }) {
                         issues.push(RestoreBlocker { key, label, action: "retry".into(), detail: error });

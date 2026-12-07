@@ -17,6 +17,20 @@ fn deletion_checks_version_and_preserves_native_files_and_other_accounts() {
 }
 
 #[test]
+fn an_account_whose_revision_column_drifted_can_still_be_written_and_deleted() {
+    // Older restores bumped the column without the stored account, which turned every
+    // later write into "账号已发生变化" with no way out.
+    let (_temp, db) = fixture();
+    let a = create(&db, "codex", "Drifted").unwrap();
+    db.with_connection(|conn| conn.execute("UPDATE auth_accounts SET version=version+5 WHERE id=?1", [&a.id]).map_err(|e| e.to_string())).unwrap();
+    let renamed = rename(&db, &a.id, a.version, "Renamed").unwrap();
+    assert_eq!(get(&db, &a.id).unwrap().label, "Renamed");
+    assert!(rename(&db, &a.id, a.version, "stale").is_err());
+    delete(&db, &a.id, renamed.version).unwrap();
+    assert!(get(&db, &a.id).is_err());
+}
+
+#[test]
 fn pending_account_requires_cancellation_before_deletion() {
     let (temp, db) = fixture();
     let a = create(&db, "codex", "Delete").unwrap();

@@ -110,7 +110,7 @@ pub fn delete(db: &Database, id: &str, expected_version: u32) -> Result<(), Stri
                 .map_err(|_| "无法检查额度查询引用")?;
             if queried { return Err("额度查询仍引用此账号目录，请先修改或删除查询".into()); }
         }
-        let changed = tx.execute("DELETE FROM auth_accounts WHERE id=?1 AND version=?2", params![id, expected_version]).map_err(|_| "无法删除账号")?;
+        let changed = tx.execute("DELETE FROM auth_accounts WHERE id=?1 AND json_extract(data,'$.version')=?2", params![id, expected_version]).map_err(|_| "无法删除账号")?;
         if changed != 1 { return Err("账号已发生变化，请重新读取".into()); }
         tx.commit().map_err(|_| "无法删除账号".into())
     })
@@ -130,6 +130,8 @@ fn canonical_root(context: &NativeContext) -> String {
 }
 
 /// CAS applies to all status, logout and login completion writes. Late results never win.
+/// The revision a caller read is the one inside `data`; the column only mirrors it, and
+/// rows restored by older versions could leave the two apart, so the CAS reads `data`.
 pub fn replace(db: &Database, account: &mut AuthAccount) -> Result<(), String> {
     let old = account.version;
     account.version = old.checked_add(1).ok_or("账号修订耗尽")?;
@@ -137,7 +139,7 @@ pub fn replace(db: &Database, account: &mut AuthAccount) -> Result<(), String> {
     let changed = db
         .with_connection(|conn| {
             conn.execute(
-                "UPDATE auth_accounts SET version=?1,data=?2 WHERE id=?3 AND version=?4",
+                "UPDATE auth_accounts SET version=?1,data=?2 WHERE id=?3 AND json_extract(data,'$.version')=?4",
                 params![account.version, data, account.id, old],
             )
             .map_err(|_| "无法保存账号".to_owned())

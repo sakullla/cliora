@@ -552,13 +552,33 @@ fn read_config(db: &Database) -> Result<Option<SyncConfig>, String> {
         })).optional().map_err(|error| error.to_string()))
 }
 
-// Project paths and project-scoped native bindings belong to this device.
-// A long binding id is hashed; only the explicit global scope is portable.
-// Keep legacy remote heads intact, including tombstones, without applying them
-// or publishing local deletions. Configuration bundles retain their own scope.
+// Project paths, CLI login accounts and the active configuration of each scope
+// belong to this device: an account is a native login directory here, and an
+// active binding records what this device's native files hold and which login
+// context they use. Keep legacy remote heads intact, including tombstones,
+// without applying them or publishing local deletions. Configuration bundles
+// retain their own scope.
 fn webdav_key(key: &str) -> bool {
     !key.starts_with("project:") && !key.starts_with("workspace:") && !key.starts_with("repository:")
-        && (!key.starts_with("binding:") || key.ends_with("\u{1f}global"))
+        && !key.starts_with("account:") && !key.starts_with("binding:")
+}
+
+/// Earlier versions synchronized accounts and active bindings. Their unfinished
+/// native writes and blockers would retry forever against this device's own login
+/// state; WebDAV no longer owns them, so drop that bookkeeping. Native files stay.
+fn forget_device_bound(db: &Database) -> Result<(), String> {
+    let device_bound = |key: &str| key.starts_with("account:") || key.starts_with("binding:");
+    let blockers = super::load_blockers(db)?;
+    if blockers.iter().any(|item| device_bound(&item.key)) {
+        let kept: Vec<_> = blockers.into_iter().filter(|item| !device_bound(&item.key)).collect();
+        super::write_blockers(db, &kept)?;
+    }
+    db.with_connection(|conn| {
+        let pending = super::pending_native_on(conn)?;
+        if !pending.iter().any(|key| device_bound(key)) { return Ok(()) }
+        let kept = pending.into_iter().filter(|key| !device_bound(key)).collect();
+        super::write_pending_native_on(conn, &kept)
+    })
 }
 
 fn webdav_entity(entity: &PortableEntity) -> bool {
@@ -1729,6 +1749,7 @@ fn run_once(
     config: &SyncConfig,
     progress: &dyn Fn(&SyncProgress),
 ) -> Result<SyncStatus, String> {
+    forget_device_bound(db)?;
     report_progress(progress, "connect", "", 0, 0);
     let dav = Dav::new(
         endpoint(&config.endpoint)?,
