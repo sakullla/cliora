@@ -184,6 +184,11 @@
   color: var(--term-accent);
 }
 
+.headerPill[data-tone='accent'] {
+  background: color-mix(in srgb, var(--term-accent) 14%, transparent);
+  color: var(--term-accent);
+}
+
 .headerActions {
   display: inline-flex;
   flex: none;
@@ -1582,6 +1587,517 @@
   border-color: color-mix(in srgb, var(--term-line) 68%, transparent);
   background: color-mix(in srgb, var(--term-raise) 82%, var(--term-bg));
   border-radius: var(--radius-sm);
+}
+
+/* ---------- Worktree Changes & Scope Switcher (R3) ---------- */
+
+.worktreeMetaRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+
+.worktreeBranchChip {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: var(--space-1);
+  max-width: 100%;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-accent) 12%, transparent);
+  color: var(--term-accent);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  line-height: 1.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktreeTruncatedHint {
+  color: var(--term-warning);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+.worktreeNotice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1_5);
+  padding: var(--space-2);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--term-well) 72%, var(--term-bg));
+  color: var(--term-text-2);
+  font-size: var(--fs-micro);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.worktreeNoticeIcon {
+  flex: none;
+  margin-top: 1px;
+  color: var(--term-text-3);
+}
+
+.drawerScopeGroup {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 1px;
+  padding: 1px;
+  border: 1px solid var(--term-line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--term-well) 76%, transparent);
+}
+
+.drawerScopeBtn {
+  appearance: none;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 var(--space-1_5);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--term-text-3);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.drawerScopeBtn:hover:not(:disabled) {
+  color: var(--term-fg);
+  background: var(--term-hover);
+  box-shadow: none;
+}
+
+.drawerScopeBtn[data-active] {
+  background: var(--term-raise);
+  color: var(--term-fg);
+}
+
+.drawerScopeBtn:focus-visible {
+  outline: 2px solid var(--term-accent);
+  outline-offset: 1px;
+}
+
+/* ---------- Accumulated Cross-File Diff Review Comments Bar (R4) ---------- */
+
+.commentsBar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-3);
+  border-bottom: 1px solid color-mix(in srgb, var(--term-accent) 28%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 7%, var(--term-bg));
+}
+
+.commentsCard {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  min-width: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-accent) 34%, var(--term-line));
+  border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--term-accent) 7%, var(--term-raise));
+}
+
+.commentsBarMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+
+.commentsBarToggle {
+  appearance: none;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--term-accent);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+
+.commentsBarToggle:hover {
+  background: color-mix(in srgb, var(--term-accent) 12%, transparent);
+  box-shadow: none;
+}
+
+.commentsBarToggle:focus-visible {
+  outline: 2px solid var(--term-accent);
+  outline-offset: 1px;
+}
+
+.commentsBarChevron {
+  flex: none;
+  transition: transform var(--fast) var(--ease);
+}
+
+.commentsBarToggle[aria-expanded='true'] .commentsBarChevron {
+  transform: rotate(90deg);
+}
+
+.commentsBarCount {
+  font-variant-numeric: tabular-nums;
+}
+
+.commentsBarActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.commentsBarBtn {
+  appearance: none;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--term-frame);
+  border-radius: var(--radius-xs);
+  background: var(--term-raise);
+  color: var(--term-fg);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.commentsBarBtn:hover:not(:disabled) {
+  background: var(--term-hover);
+  box-shadow: none;
+}
+
+.commentsBarBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.commentsBarBtn[data-tone='primary'] {
+  border-color: var(--term-accent);
+  background: var(--term-accent);
+  color: var(--term-on-accent);
+}
+
+.commentsBarBtn[data-tone='primary']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--term-accent) 88%, var(--term-fg));
+}
+
+.commentsBarBtn[data-tone='danger'] {
+  border-color: color-mix(in srgb, var(--term-danger) 40%, var(--term-line));
+  color: var(--term-danger);
+}
+
+.commentsBarBtn[data-tone='danger']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--term-danger) 12%, transparent);
+}
+
+.commentsBarBtn[data-copy-result='copied'] {
+  border-color: color-mix(in srgb, var(--term-success) 50%, var(--term-line));
+  color: var(--term-success);
+}
+
+.commentsBarBtn:focus-visible {
+  outline: 2px solid var(--term-accent);
+  outline-offset: 1px;
+}
+
+.commentsPreviewList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 180px;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-1_5) 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--term-line) 70%, transparent);
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--term-thumb) transparent;
+}
+
+.commentsPreviewItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  padding: var(--space-1) var(--space-1_5);
+  border-radius: var(--radius-xs);
+  background: var(--term-raise);
+}
+
+.commentsPreviewMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.commentsPreviewPathBtn {
+  appearance: none;
+  box-shadow: none;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--term-accent);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.commentsPreviewPathBtn:hover {
+  text-decoration: underline;
+  box-shadow: none;
+}
+
+.commentsPreviewPathBtn:focus-visible {
+  outline: 2px solid var(--term-accent);
+  outline-offset: 1px;
+}
+
+.commentsPreviewPath {
+  min-width: 0;
+  color: var(--term-text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commentsPreviewBody {
+  margin: 0;
+  color: var(--term-fg);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.fileCommentPill {
+  flex: none;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-accent) 16%, transparent);
+  color: var(--term-accent);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+/* ---------- Turn Outline Checkpoint Revert & Preview Dialog (R5) ---------- */
+
+.turnRow {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  min-width: 0;
+}
+
+.turnRevertBtn {
+  flex: none;
+  opacity: 0.65;
+  transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.turnRow:hover .turnRevertBtn,
+.turnRow:focus-within .turnRevertBtn {
+  opacity: 1;
+}
+
+.checkpointUnavailableHint {
+  margin: var(--space-1) 0 0;
+  padding: 0 var(--space-1);
+  color: var(--term-text-3);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+}
+
+.revertDialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.revertTargetLine {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  margin: 0;
+  color: var(--term-text-2, var(--text-2));
+  font-size: var(--fs-caption);
+}
+
+.revertTargetLabel {
+  flex: none;
+  color: var(--term-text-3, var(--text-3));
+}
+
+.revertTargetCode {
+  padding: 1px var(--space-1_5);
+  border-radius: var(--radius-xs);
+  background: var(--term-well, var(--surface-2));
+  color: var(--term-fg, var(--text));
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  overflow-wrap: anywhere;
+}
+
+.revertLoadingNote,
+.revertEmptyNote {
+  margin: 0;
+  padding: var(--space-2_5);
+  border-radius: var(--radius-sm);
+  background: var(--term-well, var(--surface-2));
+  color: var(--term-text-2, var(--text-2));
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+.revertConflictBanner {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-warning, var(--warning)) 45%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--term-warning, var(--warning)) 12%, transparent);
+  color: var(--term-warning, var(--warning));
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+  line-height: 1.5;
+}
+
+.revertConflictIcon {
+  flex: none;
+  margin-top: 1px;
+}
+
+.revertPlanWrap {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+
+.revertPlanSummary {
+  margin: 0;
+  color: var(--term-text-2, var(--text-2));
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+}
+
+.revertFileList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-1_5);
+  border: 1px solid var(--term-line, var(--line));
+  border-radius: var(--radius-sm);
+  background: var(--term-well, var(--surface-2));
+  list-style: none;
+}
+
+.revertFileItem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  padding: var(--space-1) var(--space-1_5);
+  border-radius: var(--radius-xs);
+  background: var(--term-bg, var(--surface));
+}
+
+.revertActionTag {
+  flex: none;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  line-height: 1.55;
+}
+
+.revertActionTag[data-action='restore'] {
+  background: color-mix(in srgb, var(--term-accent, var(--accent)) 14%, transparent);
+  color: var(--term-accent, var(--accent));
+}
+
+.revertActionTag[data-action='delete'] {
+  background: color-mix(in srgb, var(--term-danger, var(--danger)) 14%, transparent);
+  color: var(--term-danger, var(--danger));
+}
+
+.revertFilePath {
+  flex: 1 1 12em;
+  min-width: 0;
+  color: var(--term-fg, var(--text));
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  overflow-wrap: anywhere;
+}
+
+.revertConflictTag {
+  flex: none;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-warning, var(--warning)) 16%, transparent);
+  color: var(--term-warning, var(--warning));
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  line-height: 1.55;
+}
+
+.revertDialogActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--term-line, var(--line));
 }
 
 @keyframes inspectorPulse {

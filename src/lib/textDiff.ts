@@ -23,6 +23,31 @@ export type NumberedDiffLineRow = {
   newLine: number | null;
 };
 export type NumberedDiffRow = NumberedDiffSkipRow | NumberedDiffLineRow;
+export type SplitDiffCell = {
+  kind: DiffOp;
+  text: string;
+  pieces?: DiffPiece[];
+  line: number | null;
+  oldLine: number | null;
+  newLine: number | null;
+};
+export type SplitDiffSkipRow<S extends NumberedDiffSkipRow = NumberedDiffSkipRow> = {
+  kind: 'skip';
+  skip: S;
+  count: number;
+  oldStart: number;
+  oldEnd: number;
+  newStart: number;
+  newEnd: number;
+};
+export type SplitDiffPairRow = {
+  kind: 'pair';
+  left: SplitDiffCell | null;
+  right: SplitDiffCell | null;
+};
+export type SplitDiffRow<S extends NumberedDiffSkipRow = NumberedDiffSkipRow> =
+  | SplitDiffSkipRow<S>
+  | SplitDiffPairRow;
 export type FieldChange = { path: string; kind: 'change' | 'add' | 'remove'; before?: string; after?: string };
 
 const CONTEXT = 2;
@@ -320,6 +345,108 @@ export function expandNumberedSkipRow(
   if (bottomCount > 0) {
     out.push(...makeEqual(row.count - bottomCount, bottomCount));
   }
+  return out;
+}
+
+/**
+ * Converts unified numbered diff rows into side-by-side (Split) paired rows (R3).
+ * - `skip` rows span full width and preserve their original skip metadata.
+ * - `equal` rows align identically on both sides with oldLine/newLine preserved.
+ * - Contiguous runs of `delete` and `insert` rows (whether grouped `delete* insert*`
+ *   or interleaved by word-diff pairing) are paired by index into left/right cells,
+ *   filling missing slots on either side with `null` while keeping word `pieces` intact.
+ */
+export function buildSplitDiffRows<S extends NumberedDiffSkipRow = NumberedDiffSkipRow>(
+  rows: readonly (S | NumberedDiffLineRow)[],
+): SplitDiffRow<S>[] {
+  const out: SplitDiffRow<S>[] = [];
+  let index = 0;
+
+  while (index < rows.length) {
+    const row = rows[index];
+    if (row.kind === 'skip') {
+      out.push({
+        kind: 'skip',
+        skip: row,
+        count: row.count,
+        oldStart: row.oldStart,
+        oldEnd: row.oldEnd,
+        newStart: row.newStart,
+        newEnd: row.newEnd,
+      });
+      index += 1;
+      continue;
+    }
+
+    if (row.kind === 'equal') {
+      out.push({
+        kind: 'pair',
+        left: {
+          kind: 'equal',
+          text: row.text,
+          pieces: row.pieces,
+          line: row.oldLine,
+          oldLine: row.oldLine,
+          newLine: row.newLine,
+        },
+        right: {
+          kind: 'equal',
+          text: row.text,
+          pieces: row.pieces,
+          line: row.newLine,
+          oldLine: row.oldLine,
+          newLine: row.newLine,
+        },
+      });
+      index += 1;
+      continue;
+    }
+
+    const deletes: NumberedDiffLineRow[] = [];
+    const inserts: NumberedDiffLineRow[] = [];
+    while (index < rows.length) {
+      const current = rows[index];
+      if (current.kind === 'delete') {
+        deletes.push(current);
+        index += 1;
+      } else if (current.kind === 'insert') {
+        inserts.push(current);
+        index += 1;
+      } else {
+        break;
+      }
+    }
+
+    const count = Math.max(deletes.length, inserts.length);
+    for (let pair = 0; pair < count; pair += 1) {
+      const del = deletes[pair];
+      const ins = inserts[pair];
+      out.push({
+        kind: 'pair',
+        left: del
+          ? {
+              kind: 'delete',
+              text: del.text,
+              pieces: del.pieces,
+              line: del.oldLine,
+              oldLine: del.oldLine,
+              newLine: null,
+            }
+          : null,
+        right: ins
+          ? {
+              kind: 'insert',
+              text: ins.text,
+              pieces: ins.pieces,
+              line: ins.newLine,
+              oldLine: null,
+              newLine: ins.newLine,
+            }
+          : null,
+      });
+    }
+  }
+
   return out;
 }
 

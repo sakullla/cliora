@@ -1,0 +1,386 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  buildNumberedDiffRows,
+  buildSplitDiffRows,
+} from '../../src/lib/textDiff.ts';
+import {
+  ACP_DIFF_COMMENTS_MAX,
+  ACP_DIFF_COMMENT_BODY_MAX,
+  ACP_DIFF_COMMENT_EXCERPT_MAX,
+  ACP_DIFF_SPLIT_MIN_WIDTH,
+  ACP_DIFF_VIEW_MODE_STORAGE_KEY,
+  addDiffComment,
+  clearDiffComments,
+  commentsForPath,
+  countCommentsByPath,
+  findCheckpointForFile,
+  formatDiffReviewComments,
+  readDiffComments,
+  readDiffViewMode,
+  remapDiffComments,
+  removeDiffComment,
+  resolveEffectiveDiffViewMode,
+  sanitizeCommentExcerpt,
+  updateDiffComment,
+  worktreeChangesToEntries,
+  writeDiffViewMode,
+} from '../../src/features/sessions/acp/diffCommentsModel.ts';
+
+test('buildSplitDiffRows aligns skips/equals, pairs interleaved and grouped edits with word pieces, and pads unbalanced hunks', () => {
+  const before = [
+    'line 1',
+    'line 2',
+    'line 3',
+    'line 4',
+    'const value = 1;',
+    'const extraOld = true;',
+    'const kept = 42;',
+    'tail 1',
+    'tail 2',
+    'tail 3',
+    'tail 4',
+  ].join('\n');
+  const after = [
+    'line 1',
+    'line 2',
+    'line 3',
+    'line 4',
+    'const value = 2;',
+    'const kept = 42;',
+    'tail 1',
+    'tail 2',
+    'tail 3',
+    'tail 4',
+  ].join('\n');
+
+  const numbered = buildNumberedDiffRows(before, after, { context: 1 });
+  const split = buildSplitDiffRows(numbered.rows);
+
+  // Leading skip preserved
+  assert.equal(split[0].kind, 'skip');
+  assert.equal(split[0].count, 3);
+  assert.equal(split[0].oldStart, 1);
+  assert.equal(split[0].newStart, 1);
+
+  // Equal context row aligned on both sides
+  assert.equal(split[1].kind, 'pair');
+  assert.equal(split[1].left?.kind, 'equal');
+  assert.equal(split[1].right?.kind, 'equal');
+  assert.equal(split[1].left?.oldLine, 4);
+  assert.equal(split[1].right?.newLine, 4);
+
+  // First modified line paired left/right with word-level pieces intact
+  assert.equal(split[2].kind, 'pair');
+  assert.equal(split[2].left?.kind, 'delete');
+  assert.equal(split[2].left?.oldLine, 5);
+  assert.equal(split[2].left?.text, 'const value = 1;');
+  assert.ok(Array.isArray(split[2].left?.pieces) && split[2].left.pieces.length > 0);
+  assert.equal(split[2].right?.kind, 'insert');
+  assert.equal(split[2].right?.newLine, 5);
+  assert.equal(split[2].right?.text, 'const value = 2;');
+  assert.ok(Array.isArray(split[2].right?.pieces) && split[2].right.pieces.length > 0);
+
+  // Extra deleted line padded with empty right cell
+  assert.equal(split[3].kind, 'pair');
+  assert.equal(split[3].left?.kind, 'delete');
+  assert.equal(split[3].left?.oldLine, 6);
+  assert.equal(split[3].right, null);
+
+  // Following equal row realigned
+  assert.equal(split[4].kind, 'pair');
+  assert.equal(split[4].left?.oldLine, 7);
+  assert.equal(split[4].right?.newLine, 6);
+
+  // Grouped deletes followed by more inserts than deletes -> pads left with null
+  const grouped = buildSplitDiffRows([
+    { kind: 'delete', text: 'old-1', oldLine: 1, newLine: null },
+    { kind: 'insert', text: 'new-1', oldLine: null, newLine: 1 },
+    { kind: 'insert', text: 'new-2', oldLine: null, newLine: 2 },
+  ]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].kind, 'pair');
+  assert.equal(grouped[0].left?.text, 'old-1');
+  assert.equal(grouped[0].right?.text, 'new-1');
+  assert.equal(grouped[1].kind, 'pair');
+  assert.equal(grouped[1].left, null);
+  assert.equal(grouped[1].right?.text, 'new-2');
+
+  // New file (pure inserts) -> left is null on every row
+  const addedOnly = buildSplitDiffRows(buildNumberedDiffRows(null, 'a\nb\n').rows);
+  assert.equal(addedOnly.length, 2);
+  assert.equal(addedOnly[0].kind, 'pair');
+  assert.equal(addedOnly[0].left, null);
+  assert.equal(addedOnly[0].right?.newLine, 1);
+  assert.equal(addedOnly[1].left, null);
+  assert.equal(addedOnly[1].right?.newLine, 2);
+});
+
+test('diff view mode persists to localStorage and falls back from Split to Unified below 560px', () => {
+  const store = new Map();
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (key) => (store.has(key) ? store.get(key) : null),
+      setItem: (key, value) => { store.set(key, String(value)); },
+      removeItem: (key) => { store.delete(key); },
+    },
+  };
+  try {
+    writeDiffViewMode('split');
+    assert.equal(store.get(ACP_DIFF_VIEW_MODE_STORAGE_KEY), 'split');
+    assert.equal(readDiffViewMode(), 'split');
+
+    assert.deepEqual(resolveEffectiveDiffViewMode('split', ACP_DIFF_SPLIT_MIN_WIDTH - 1), {
+      mode: 'unified',
+      autoFallback: true,
+    });
+    assert.deepEqual(resolveEffectiveDiffViewMode('split', ACP_DIFF_SPLIT_MIN_WIDTH), {
+      mode: 'split',
+      autoFallback: false,
+    });
+    assert.deepEqual(resolveEffectiveDiffViewMode('unified', 320), {
+      mode: 'unified',
+      autoFallback: false,
+    });
+
+    writeDiffViewMode('unified');
+    assert.equal(readDiffViewMode(), 'unified');
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test('diff comments store isolates sessions, enforces bounds, supports CRUD/remap, and matches normalized paths', () => {
+  const sA = 'test-diff-comments-a';
+  const sB = 'test-diff-comments-b';
+  const sC = 'test-diff-comments-c';
+  clearDiffComments(sA);
+  clearDiffComments(sB);
+  clearDiffComments(sC);
+
+  try {
+    // Reject invalid inputs
+    assert.equal(addDiffComment(sA, {
+      path: 'src/a.ts',
+      side: 'new',
+      line: 0,
+      lineKind: 'add',
+      codeExcerpt: 'x',
+      body: 'valid',
+    }), null);
+    assert.equal(addDiffComment(sA, {
+      path: 'src/a.ts',
+      side: 'new',
+      line: 5,
+      lineKind: 'add',
+      codeExcerpt: 'x',
+      body: '   \n  ',
+    }), null);
+
+    // Add comment with control chars and oversized excerpt/body
+    const created = addDiffComment(sA, {
+      path: '/repo/src/a.ts',
+      side: 'new',
+      line: 12,
+      lineKind: 'add',
+      codeExcerpt: `const s = "\u001b[31mhi\nnext"; ${'a'.repeat(300)}`,
+      body: `Fix this\r\n${'b'.repeat(ACP_DIFF_COMMENT_BODY_MAX + 100)}`,
+    });
+    assert.ok(created);
+    assert.equal(created.codeExcerpt.length, ACP_DIFF_COMMENT_EXCERPT_MAX);
+    assert.equal(created.codeExcerpt.includes('\u001b'), false);
+    assert.equal(created.codeExcerpt.includes('\n'), false);
+    assert.equal(created.body.length, ACP_DIFF_COMMENT_BODY_MAX);
+
+    // Session isolation
+    assert.equal(commentsForPath([created], 'src/a.ts', '/repo').length, 1);
+    assert.equal(countCommentsByPath([created], '/repo').get('src/a.ts'), 1);
+
+    // Update and reject empty update
+    assert.equal(updateDiffComment(sA, created.id, '   '), null);
+    const updated = updateDiffComment(sA, created.id, 'Updated review note');
+    assert.equal(updated?.body, 'Updated review note');
+
+    // Enforce per-session 64-comment cap
+    for (let i = 1; i < ACP_DIFF_COMMENTS_MAX; i += 1) {
+      const item = addDiffComment(sA, {
+        path: 'src/b.ts',
+        side: 'old',
+        line: i,
+        lineKind: 'delete',
+        codeExcerpt: `old ${i}`,
+        body: `note ${i}`,
+      });
+      assert.ok(item, `comment ${i} should succeed`);
+    }
+    const overflow = addDiffComment(sA, {
+      path: 'src/b.ts',
+      side: 'new',
+      line: 999,
+      lineKind: 'add',
+      codeExcerpt: 'overflow',
+      body: 'should be blocked',
+    });
+    assert.equal(overflow, null);
+
+    // Remove one frees capacity
+    assert.equal(removeDiffComment(sA, created.id), true);
+    assert.equal(removeDiffComment(sA, 'missing-id'), false);
+    assert.ok(addDiffComment(sA, {
+      path: 'src/c.ts',
+      side: 'new',
+      line: 1,
+      lineKind: 'context',
+      codeExcerpt: 'ok',
+      body: 'fits now',
+    }));
+
+    // Remap moves comments to new session id
+    assert.ok(addDiffComment(sB, {
+      path: 'src/x.ts',
+      side: 'new',
+      line: 3,
+      lineKind: 'add',
+      codeExcerpt: 'hello',
+      body: 'migrate me',
+    }));
+    remapDiffComments(sB, sC);
+    assert.equal(readDiffComments(sB).length, 0);
+    assert.equal(readDiffComments(sC).length, 1);
+    assert.equal(readDiffComments(sC)[0].body, 'migrate me');
+  } finally {
+    clearDiffComments(sA);
+    clearDiffComments(sB);
+    clearDiffComments(sC);
+  }
+});
+
+test('formatDiffReviewComments produces structured Markdown and strictly preserves {{cliora-secret:<uuid>}} verbatim', () => {
+  const secretToken = '{{cliora-secret:550e8400-e29b-41d4-a716-446655440000}}';
+  const markdown = formatDiffReviewComments([
+    {
+      id: 'c1',
+      path: '/workspace/project/src/auth.ts',
+      side: 'new',
+      line: 18,
+      lineKind: 'add',
+      codeExcerpt: `const header = \`Bearer ${secretToken}\`;`,
+      body: `Please rotate ${secretToken} via the secret store instead of logging it.\nKeep retry logic intact.`,
+      createdAt: 1,
+    },
+    {
+      id: 'c2',
+      path: '/workspace/project/src/legacy.ts',
+      side: 'old',
+      line: 42,
+      lineKind: 'delete',
+      codeExcerpt: 'export const fallback = true;',
+      body: 'Confirm no callers depend on this export.',
+      createdAt: 2,
+    },
+  ], '/workspace/project');
+
+  assert.match(markdown, /^## Diff Review \(2 comments\)/);
+  assert.ok(markdown.includes('1. `src/auth.ts` (L18, added)'));
+  assert.ok(markdown.includes('2. `src/legacy.ts` (L42, deleted)'));
+  // Backticks in codeExcerpt are safely double-fenced and secret placeholder is verbatim
+  assert.ok(markdown.includes(`> \`\`+ const header = \`Bearer ${secretToken}\`;\`\``));
+  assert.ok(markdown.includes(`   Please rotate ${secretToken} via the secret store instead of logging it.`));
+  assert.ok(markdown.includes('   Keep retry logic intact.'));
+  assert.ok(markdown.includes('> `- export const fallback = true;`'));
+
+  // Excerpt ending with backtick gets CommonMark pad spaces inside double-backtick fence
+  const trailingTick = formatDiffReviewComments([
+    {
+      id: 'c3',
+      path: 'src/t.ts',
+      side: 'new',
+      line: 3,
+      lineKind: 'add',
+      codeExcerpt: 'return `ok`',
+      body: 'Check template literal.',
+      createdAt: 3,
+    },
+  ]);
+  assert.ok(trailingTick.includes('> `` + return `ok` ``'));
+
+  // Empty comment list returns empty string
+  assert.equal(formatDiffReviewComments([]), '');
+
+  // Excerpt sanitizer keeps secret placeholder intact while stripping control chars
+  assert.equal(
+    sanitizeCommentExcerpt(`token=${secretToken}\u0007`),
+    `token=${secretToken}\u2407`,
+  );
+});
+
+test('worktreeChangesToEntries and findCheckpointForFile map worktree changes and match file checkpoints', () => {
+  const entries = worktreeChangesToEntries(
+    [
+      {
+        path: 'src/new.ts',
+        oldPath: null,
+        status: 'untracked',
+        staged: false,
+        unstaged: true,
+        additions: null,
+        deletions: null,
+      },
+      {
+        path: 'assets/logo.png',
+        oldPath: null,
+        status: 'modify',
+        staged: true,
+        unstaged: false,
+        additions: null,
+        deletions: null,
+      },
+    ],
+    {
+      'src/new.ts': {
+        path: 'src/new.ts',
+        oldPath: null,
+        change: 'add',
+        oldText: null,
+        newText: 'export const a = 1;\nexport const b = 2;\n',
+        isBinary: false,
+        truncated: false,
+      },
+      'assets/logo.png': {
+        path: 'assets/logo.png',
+        oldPath: null,
+        change: 'binary',
+        oldText: null,
+        newText: '',
+        isBinary: true,
+        truncated: false,
+      },
+    },
+  );
+
+  assert.equal(entries.length, 2);
+  assert.equal(entries[0].change, 'add');
+  assert.equal(entries[0].hasDiff, true);
+  assert.equal(entries[0].added, 2);
+  assert.equal(entries[0].removed, 0);
+  assert.equal(entries[0].stepId, 'worktree');
+  assert.equal(entries[1].change, 'binary');
+  assert.equal(entries[1].isBinary, true);
+
+  const checkpoints = {
+    available: true,
+    reason: null,
+    items: [
+      { turnId: 'turn-1', promptPreview: 'first', createdAtMs: 100, changedFiles: 1, paths: ['src/a.ts'] },
+      { turnId: 'turn-2', promptPreview: 'second', createdAtMs: 200, changedFiles: 1, paths: ['packages/app/src/b.ts'] },
+    ],
+  };
+
+  assert.equal(findCheckpointForFile(checkpoints, '/repo/src/a.ts', '/repo')?.turnId, 'turn-1');
+  assert.equal(findCheckpointForFile(checkpoints, 'src/b.ts', '/repo/packages/app')?.turnId, 'turn-2');
+  // Unlisted path falls back to latest checkpoint so previewRevert can compute accurately
+  assert.equal(findCheckpointForFile(checkpoints, 'src/other.ts', '/repo')?.turnId, 'turn-2');
+  // Unavailable checkpoints always return null
+  assert.equal(findCheckpointForFile({ available: false, reason: 'not_git_repo', items: [] }, 'src/a.ts', '/repo'), null);
+});
