@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { MarkdownFileLinks } from '../../../components/MarkdownView';
@@ -12,7 +12,7 @@ import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { AcpSessionContext, AcpToolContext, imageFileName } from './acpImageCache';
-import { mediaFailure, readAcpMedia } from './acpMediaCache';
+import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { classifyAcpMessage, inlineRuns, previewText, visibleControls, visibleMessageText } from './acpView';
@@ -123,6 +123,44 @@ function containsQuery(text: string, query: string, caseSensitive: boolean): boo
 function safeDecodeUri(value: string): string {
   try { return decodeURI(value); } catch { return value; }
 }
+
+function extractReferencedMediaIds(text: string, media: readonly AcpMediaRecord[]): string[] {
+  if (!text || !media.length || (!text.includes('cliora-media:') && !text.includes('media:'))) return [];
+  const validIds = new Set<string>();
+  for (const record of media) {
+    if (record.kind === 'image' && !mediaFailure(record)) validIds.add(record.id);
+  }
+  if (!validIds.size) return [];
+  const found: string[] = [];
+  const seen = new Set<string>();
+  for (const match of text.matchAll(/(?:cliora-media|media):([A-Za-z0-9._-]+)/g)) {
+    const id = match[1];
+    if (validIds.has(id) && !seen.has(id)) {
+      seen.add(id);
+      found.push(id);
+    }
+  }
+  return found;
+}
+
+/** Subscribes one Markdown-referenced media record to `acpMediaStore` and requests it on demand. */
+const AcpMarkdownMediaBridge = memo(function AcpMarkdownMediaBridge({
+  sessionId,
+  mediaId,
+  onUrl,
+}: {
+  sessionId: string;
+  mediaId: string;
+  onUrl: (mediaId: string, url: string | null) => void;
+}) {
+  const view = useAcpMedia(sessionId, mediaId, true);
+  const url = view?.status === 'ready' ? view.url : null;
+  useEffect(() => {
+    onUrl(mediaId, url);
+    return () => onUrl(mediaId, null);
+  }, [mediaId, url, onUrl]);
+  return null;
+});
 
 /**
  * Resolves a Markdown link target or inline-code path from an ACP reply into the
@@ -304,6 +342,26 @@ export const AcpMessage = memo(function AcpMessage({
     [onOpenExternal],
   );
   const hasSessionImageMedia = media.some((record) => record.kind === 'image');
+  const [resolvedMediaUrls, setResolvedMediaUrls] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const handleMediaUrl = useCallback((mediaId: string, url: string | null) => {
+    setResolvedMediaUrls((current) => {
+      const existing = current.get(mediaId);
+      if (url === null) {
+        if (existing === undefined) return current;
+        const next = new Map(current);
+        next.delete(mediaId);
+        return next;
+      }
+      if (existing === url) return current;
+      const next = new Map(current);
+      next.set(mediaId, url);
+      return next;
+    });
+  }, []);
+  const referencedMediaIds = useMemo(
+    () => (renderMarkdown && sessionId ? extractReferencedMediaIds(markdownText, media) : []),
+    [renderMarkdown, sessionId, markdownText, media],
+  );
   const markdownResolveImage = useMemo(
     () => (resolveImage || hasSessionImageMedia
       ? (src: string): string | null => {
@@ -312,16 +370,18 @@ export const AcpMessage = memo(function AcpMessage({
         if (mediaMatch && sessionId) {
           const mediaId = mediaMatch[1];
           const record = media.find((entry) => entry.kind === 'image' && entry.id === mediaId);
-          if (record && !mediaFailure(record)) {
+          if (record) {
+            if (mediaFailure(record)) return null;
+            const readyUrl = resolvedMediaUrls.get(mediaId);
+            if (readyUrl) return readyUrl;
             const view = readAcpMedia(sessionId, mediaId);
-            if (view?.status === 'ready') return view.url;
+            return view?.status === 'ready' ? view.url : null;
           }
-          return null;
         }
         return resolveImage ? resolveImage(trimmed) : null;
       }
       : undefined),
-    [resolveImage, hasSessionImageMedia, media, sessionId],
+    [resolveImage, hasSessionImageMedia, media, sessionId, resolvedMediaUrls],
   );
 
   const role = message.role;
@@ -455,7 +515,10 @@ export const AcpMessage = memo(function AcpMessage({
           ? <p className={styles.plainText}>{renderRuns(message.text, searchQuery, searchCase)}{truncated}</p>
           : <div className={styles.agentBody}>
               {renderMarkdown && message.text
-                ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+                ? <>
+                    {referencedMediaIds.map((mediaId) => <AcpMarkdownMediaBridge key={`${sessionId}:${mediaId}`} sessionId={sessionId} mediaId={mediaId} onUrl={handleMediaUrl} />)}
+                    <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+                  </>
                 : plain}
               {truncated}
               <AcpInboundImages messageId={message.id} media={media} />
@@ -586,7 +649,10 @@ export const AcpMessage = memo(function AcpMessage({
       {replyTools && <span className={styles.messageHeadTools}>{replyTools}</span>}
     </div>}
     <div className={styles.agentBody} data-typing={(!!cursor && renderMarkdown && !!markdownText) || undefined}>
-      {renderMarkdown && markdownText ? <Suspense fallback={plain}><MarkdownView text={markdownText} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
+      {renderMarkdown && markdownText ? <>
+        {referencedMediaIds.map((mediaId) => <AcpMarkdownMediaBridge key={`${sessionId}:${mediaId}`} sessionId={sessionId} mediaId={mediaId} onUrl={handleMediaUrl} />)}
+        <Suspense fallback={plain}><MarkdownView text={markdownText} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+      </> : null}
       {truncated}
       {cursor}
       <AcpInboundImages messageId={message.id} media={media} />

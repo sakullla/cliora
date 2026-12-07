@@ -56,8 +56,8 @@ export function isLikelyInlineMath(inner: string): boolean {
   if (CURRENCY_LEAD_RE.test(inner) && !hasLatexCmd && !hasMathOp) {
     return false;
   }
-  // CJK prose without any LaTeX command (e.g. \text{...}) or math operator.
-  if (CJK_RE.test(inner) && !hasLatexCmd && !hasMathOp) {
+  // CJK characters inside inline LaTeX require an explicit LaTeX command (e.g. \text{...}).
+  if (CJK_RE.test(inner) && !hasLatexCmd) {
     return false;
   }
   return true;
@@ -442,11 +442,13 @@ export type SanitizeNodeLike = {
 };
 
 /**
- * Sanitizes `<style>` content inside a Mermaid SVG, removing any directive or URL
- * capable of external network fetches or script execution.
+ * Sanitizes `<style>` content inside a Mermaid SVG, removing `<` (preventing
+ * `</style>` breakout in HTML5 serialization while keeping `>` child combinators)
+ * and any directive or URL capable of external network fetches or script execution.
  */
 export function sanitizeSvgStyleText(css: string): string {
   return css
+    .replace(/</g, '')
     .replace(/@import[^;]*;?/gi, '')
     .replace(/expression\s*\([^)]*\)/gi, '')
     .replace(/-moz-binding\s*:[^;]*;?/gi, '')
@@ -459,8 +461,8 @@ function isUnsafeAttributeValue(name: string, value: string): boolean {
   const trimmed = value.trim();
   if (lowerName.startsWith('on') || FORBIDDEN_ATTR_NAMES.has(lowerName)) return true;
 
-  // `href` / `xlink:href` may ONLY point to a local fragment (`#id`) within the same SVG.
-  if (lowerName === 'href' || lowerName === 'xlink:href') {
+  // `href` and any namespaced `*:href` (e.g. `xlink:href`) may ONLY point to a local `#id`.
+  if (lowerName === 'href' || lowerName.endsWith(':href')) {
     return !trimmed.startsWith('#');
   }
 
@@ -541,21 +543,28 @@ export type SvgDomRuntime = {
 };
 
 function defaultSvgRuntime(): SvgDomRuntime | null {
-  if (typeof DOMParser === 'undefined' || typeof XMLSerializer === 'undefined') return null;
+  if (typeof DOMParser === 'undefined') return null;
   return {
     parseSvg: (rawSvg) => {
-      const doc = new DOMParser().parseFromString(rawSvg, 'image/svg+xml');
-      if (doc.getElementsByTagName('parsererror').length > 0) return null;
-      return doc.documentElement as unknown as SanitizeNodeLike | null;
+      // Parse as HTML5 so valid Mermaid v12 `<foreignObject>` HTML labels (including
+      // void `<br>` elements) parse without XML `parsererror`, while requiring a single
+      // `<svg>` root element and an empty `<head>`.
+      const doc = new DOMParser().parseFromString(rawSvg, 'text/html');
+      if (doc.head && doc.head.children.length > 0) return null;
+      if (!doc.body || doc.body.children.length !== 1) return null;
+      const root = doc.body.children[0];
+      if (!root || root.tagName.toLowerCase() !== 'svg') return null;
+      return root as unknown as SanitizeNodeLike;
     },
-    serializeSvg: (root) => new XMLSerializer().serializeToString(root as unknown as Node),
+    serializeSvg: (root) => (root as unknown as Element).outerHTML,
   };
 }
 
 /**
- * Parses a Mermaid SVG string via `DOMParser`, applies strict DOM whitelist
- * sanitization, and serializes back to an SVG string. Fails closed (returns null)
- * when parsing fails, root is not `<svg>`, or no DOM runtime is available.
+ * Parses a Mermaid SVG string via HTML5 `DOMParser`, requires a single `<svg>`
+ * root, applies strict DOM whitelist sanitization, and serializes back via
+ * `outerHTML`. Fails closed (returns null) when root is not a single `<svg>`
+ * or no DOM runtime is available.
  */
 export function sanitizeMermaidSvg(rawSvg: string, runtime?: SvgDomRuntime): string | null {
   if (!rawSvg || !rawSvg.trim()) return null;
@@ -565,5 +574,5 @@ export function sanitizeMermaidSvg(rawSvg: string, runtime?: SvgDomRuntime): str
   if (!root) return null;
   if (!sanitizeSvgTree(root)) return null;
   const serialized = active.serializeSvg(root);
-  return serialized && serialized.includes('<svg') ? serialized : null;
+  return serialized && serialized.toLowerCase().includes('<svg') ? serialized : null;
 }

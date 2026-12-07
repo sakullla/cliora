@@ -1,4 +1,4 @@
-import { memo, useEffect, useId, useState } from 'react';
+import { memo, useEffect, useId, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import { sanitizeMermaidSvg } from '../../../lib/mathGuard';
 import { AcpCopyButton } from './AcpCopyButton';
@@ -69,21 +69,31 @@ function enqueueMermaidRender(code: string, isDark: boolean): Promise<string | n
   return result;
 }
 
-function readDocumentDarkTheme(): boolean {
+function readDarkTheme(node: HTMLElement | null): boolean {
   if (typeof document === 'undefined') return false;
+  const termHost = node?.closest<HTMLElement>('[data-term-theme]');
+  const termTheme = termHost?.getAttribute('data-term-theme');
+  if (termTheme === 'dark') return true;
+  if (termTheme === 'light') return false;
   return document.documentElement.getAttribute('data-theme') === 'dark';
 }
 
-function useDocumentDarkTheme(): boolean {
-  const [dark, setDark] = useState(readDocumentDarkTheme);
+function useMermaidDarkTheme(rootRef: RefObject<HTMLDivElement | null>): boolean {
+  const [dark, setDark] = useState(() => readDarkTheme(null));
   useEffect(() => {
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return undefined;
-    const sync = () => setDark(readDocumentDarkTheme());
+    if (typeof document === 'undefined') return undefined;
+    const node = rootRef.current;
+    const termHost = node?.closest<HTMLElement>('[data-term-theme]') ?? null;
+    const sync = () => setDark(readDarkTheme(rootRef.current));
     sync();
+    if (typeof MutationObserver === 'undefined') return undefined;
     const observer = new MutationObserver(sync);
+    if (termHost) {
+      observer.observe(termHost, { attributes: true, attributeFilter: ['data-term-theme'] });
+    }
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     return () => observer.disconnect();
-  }, []);
+  }, [rootRef]);
   return dark;
 }
 
@@ -117,7 +127,8 @@ export const AcpMermaidBlock = memo(function AcpMermaidBlock({
 }) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
-  const isDark = useDocumentDarkTheme();
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const isDark = useMermaidDarkTheme(rootRef);
   const trimmed = code.trim();
   const cacheKey = `${isDark ? 'dark' : 'light'}\0${trimmed}`;
   const cachedSvg = trimmed && trimmed.length <= MAX_MERMAID_SOURCE_LENGTH ? readCache(cacheKey) : null;
@@ -190,6 +201,7 @@ export const AcpMermaidBlock = memo(function AcpMermaidBlock({
 
   return (
     <div
+      ref={rootRef}
       className={styles.mermaidBlock}
       data-acp-code=""
       data-acp-mermaid=""

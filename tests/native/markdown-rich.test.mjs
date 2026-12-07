@@ -79,6 +79,17 @@ test('guardCurrencyMath preserves legitimate inline and display LaTeX alongside 
   assert.deepEqual(mixedZh.nodes, [{ type: 'inlineMath', value: 'x+1' }]);
   assert.ok(mixedZh.text.includes('$100'));
 
+  const mixedZhSlash = parseMathNodes('价格是$100/月，公式是$x+1$。');
+  assert.deepEqual(mixedZhSlash.nodes, [{ type: 'inlineMath', value: 'x+1' }]);
+  assert.ok(mixedZhSlash.text.includes('$100/月'));
+
+  const mixedZhParen = parseMathNodes('价格$100(含税)，公式是$x+1$。');
+  assert.deepEqual(mixedZhParen.nodes, [{ type: 'inlineMath', value: 'x+1' }]);
+  assert.ok(mixedZhParen.text.includes('$100(含税)'));
+
+  const cjkLatexCmd = parseMathNodes('公式 $\\text{面积} = a \\times b$。');
+  assert.deepEqual(cjkLatexCmd.nodes, [{ type: 'inlineMath', value: '\\text{面积} = a \\times b' }]);
+
   const multiInline = parseMathNodes('Given $E = mc^2$, $\\alpha + \\beta$ and $O(n \\log n)$.');
   assert.deepEqual(multiInline.nodes, [
     { type: 'inlineMath', value: 'E = mc^2' },
@@ -94,6 +105,8 @@ test('guardCurrencyMath preserves legitimate inline and display LaTeX alongside 
   assert.deepEqual(multiDisplay.nodes, [{ type: 'math', value: '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}' }]);
 
   assert.equal(isLikelyInlineMath('100，公式是'), false);
+  assert.equal(isLikelyInlineMath('100/月，公式是'), false);
+  assert.equal(isLikelyInlineMath('100(含税)，公式是'), false);
   assert.equal(isLikelyInlineMath('\\text{面积} = a \\times b'), true);
 });
 
@@ -213,11 +226,15 @@ test('sanitizeSvgTree and sanitizeMermaidSvg enforce strict SVG DOM whitelist', 
     'style',
     {},
     [],
-    '@import url("https://evil.test/x.css"); .node { fill: url(#grad); background: url(https://evil.test/p.png); }',
+    '@import url("https://evil.test/x.css"); .node > rect { fill: url(#grad); background: url(https://evil.test/p.png); } </style><script>alert(1)</script>',
   );
   const foreignObj = makeEl('foreignObject', { width: '100', height: '40' }, [
     makeEl('div', { class: 'nodeLabel', onclick: 'alert(1)' }, [
-      makeEl('span', {}, [], 'Safe Label'),
+      makeEl('p', {}, [
+        makeEl('span', {}, [], 'Line 1'),
+        makeEl('br'),
+        makeEl('span', {}, [], 'Line 2'),
+      ]),
       makeEl('script', {}, [], 'window.__pwned = 1'),
       makeEl('iframe', { src: 'https://evil.test' }),
       makeEl('a', { href: 'javascript:alert(1)' }, [], 'bad link'),
@@ -234,6 +251,8 @@ test('sanitizeSvgTree and sanitizeMermaidSvg enforce strict SVG DOM whitelist', 
       makeEl('path', { d: 'M0 0 L10 10', 'marker-end': 'url(#arrow)', onmouseover: 'alert(2)' }),
       makeEl('use', { href: '#arrow' }),
       makeEl('use', { 'xlink:href': 'javascript:alert(3)' }),
+      makeEl('use', { 'xl:href': 'javascript:alert(4)' }),
+      makeEl('use', { 'foo:href': 'https://evil.test/x.svg#b' }),
       makeEl('use', { href: 'https://evil.test/x.svg#a' }),
       foreignObj,
     ]),
@@ -248,7 +267,10 @@ test('sanitizeSvgTree and sanitizeMermaidSvg enforce strict SVG DOM whitelist', 
   assert.equal(/<script|<iframe|<object|<embed|<img|<a\b/i.test(sanitized), false, sanitized);
   assert.equal(/\son(?:load|click|error|mouseover)=/i.test(sanitized), false, sanitized);
   assert.equal(/javascript:|data:text\/html|@import|https:\/\/evil\.test/i.test(sanitized), false, sanitized);
-  assert.ok(sanitized.includes('Safe Label'), 'safe foreignObject label preserved');
+  assert.equal(/xl:href=|foo:href=/i.test(sanitized), false, 'arbitrary *:href unsafe prefixes stripped');
+  assert.ok(sanitized.includes('Line 1') && sanitized.includes('<br>') && sanitized.includes('Line 2'), 'foreignObject <br> preserved');
+  assert.ok(sanitized.includes('.node > rect'), 'CSS child combinator > preserved');
+  assert.equal(styleEl.textContent.includes('<'), false, '< stripped inside <style> preventing </style> breakout');
   assert.ok(sanitized.includes('href="#arrow"'), 'local fragment href preserved');
   assert.ok(sanitized.includes('url(#grad)'), 'local gradient url preserved');
   assert.ok(sanitized.includes('marker-end="url(#arrow)"'), 'local marker-end preserved');
@@ -256,7 +278,10 @@ test('sanitizeSvgTree and sanitizeMermaidSvg enforce strict SVG DOM whitelist', 
   // Non-SVG root and missing runtime fail closed.
   assert.equal(sanitizeSvgTree(makeEl('div')), false);
   assert.equal(sanitizeMermaidSvg('<svg></svg>'), null);
-  assert.equal(sanitizeSvgStyleText('@import "x"; a { background: url(https://a/b); mask: url(#m); }').includes('https://'), false);
+  const cleanedCss = sanitizeSvgStyleText('@import "x"; .a > .b { background: url(https://a/b); mask: url(#m); } </style><img src=x>');
+  assert.equal(cleanedCss.includes('https://'), false);
+  assert.equal(cleanedCss.includes('<'), false);
+  assert.ok(cleanedCss.includes('.a > .b'));
 });
 
 test('acpHighlight supports extended language suite, preserves text and enforces HIGHLIGHT_LIMIT', async () => {
