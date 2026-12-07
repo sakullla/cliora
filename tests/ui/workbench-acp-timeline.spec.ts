@@ -139,7 +139,7 @@ test('long user messages collapse without losing copy, refill, attachments or fi
 
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await page.keyboard.press('Control+Shift+F');
+  await page.keyboard.press('ControlOrMeta+Shift+F');
   const search = page.getByRole('search').getByRole('searchbox');
   await search.fill('最后一行定位锚点');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -183,7 +183,7 @@ test('streaming with find open keeps a folded match folded and the reader at the
   const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
   await expect(panel.locator('[data-item-id="r59"]')).toBeVisible();
 
-  await page.keyboard.press('Control+Shift+F');
+  await page.keyboard.press('ControlOrMeta+Shift+F');
   const search = page.getByRole('search').getByRole('searchbox');
   await search.fill('流式查找尾行锚点');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -236,7 +236,7 @@ test('a folded find match stays folded when virtualization unmounts and remounts
   const toggle = message.locator('[data-acp-user-expand]');
   await expect(panel.locator('[data-item-id="r119"]')).toBeVisible();
 
-  await page.keyboard.press('Control+Shift+F');
+  await page.keyboard.press('ControlOrMeta+Shift+F');
   const search = page.getByRole('search').getByRole('searchbox');
   await search.fill('虚拟化查找尾行锚点');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -3045,7 +3045,7 @@ test('multi-match find marks only the current occurrence with data-find-current 
 
   // Search "alpha" inside a single message with 3 occurrences.
   await log.focus();
-  await page.keyboard.press('Control+Shift+F');
+  await page.keyboard.press('ControlOrMeta+Shift+F');
   const search = page.getByRole('search').getByRole('searchbox');
   await expect(search).toBeVisible();
   await search.fill('alpha');

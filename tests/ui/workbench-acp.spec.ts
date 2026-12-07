@@ -1319,7 +1319,7 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'false');
   await expect(inspectorToggle.locator('[data-inspector-badge]')).toContainText('1');
   expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
-  await page.keyboard.press('Control+Shift+E');
+  await page.keyboard.press('ControlOrMeta+Shift+E');
   await expect(inspector).toBeVisible();
   await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'true');
   await moreButton.click();
@@ -1493,7 +1493,7 @@ test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only P
   await expect(inspector).toBeVisible();
 
   // R7: Find bar avoids docked Inspector header actions in both overview and Diff modes.
-  await page.keyboard.press('Control+Shift+F');
+  await page.keyboard.press('ControlOrMeta+Shift+F');
   const findPanel = stage.getByRole('search');
   await expect(findPanel).toBeVisible();
   await expect.poll(async () => {
@@ -1522,7 +1522,7 @@ test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only P
   await expect(inspectorToggle).toHaveAttribute('data-inspector-warning', 'true');
   await expect(inspectorToggle.locator('[data-inspector-badge]')).toHaveAttribute('data-tone', 'warning');
   expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
-  await page.keyboard.press('Control+Shift+E');
+  await page.keyboard.press('ControlOrMeta+Shift+E');
   await expect(inspector).toBeVisible();
 
   // R5: Right-click non-selected ACP session -> 临时查看 renders read-only ACP content, Esc closes and restores selection.
