@@ -54,6 +54,92 @@ pub enum Theme {
     Dark,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_dnd_start() -> String {
+    "22:00".to_owned()
+}
+
+fn default_dnd_end() -> String {
+    "08:00".to_owned()
+}
+
+fn default_shortcut() -> String {
+    "CmdOrCtrl+Shift+U".to_owned()
+}
+
+/// Saved notification policy. Every field has a default so an older preferences
+/// record opens without a migration; the wire type keeps unknown fields out.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationPreferences {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_true")]
+    pub needs_you: bool,
+    #[serde(default = "default_true")]
+    pub failure: bool,
+    #[serde(default)]
+    pub completed: bool,
+    #[serde(default = "default_true")]
+    pub sound: bool,
+    #[serde(default)]
+    pub dnd_enabled: bool,
+    #[serde(default = "default_dnd_start")]
+    pub dnd_start: String,
+    #[serde(default = "default_dnd_end")]
+    pub dnd_end: String,
+    #[serde(default = "default_true")]
+    pub shortcut_enabled: bool,
+    #[serde(default = "default_shortcut")]
+    pub shortcut: String,
+}
+
+impl Default for NotificationPreferences {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            needs_you: true,
+            failure: true,
+            completed: false,
+            sound: true,
+            dnd_enabled: false,
+            dnd_start: default_dnd_start(),
+            dnd_end: default_dnd_end(),
+            shortcut_enabled: true,
+            shortcut: default_shortcut(),
+        }
+    }
+}
+
+impl NotificationPreferences {
+    /// Validates the fields that are read as time windows or registered as a
+    /// global shortcut. The shortcut grammar itself is checked by the caller,
+    /// which owns the plugin type.
+    pub fn validate(&self) -> Result<(), String> {
+        valid_hhmm(&self.dnd_start).then_some(()).ok_or_else(|| "免打扰开始时间格式应为 HH:MM".to_owned())?;
+        valid_hhmm(&self.dnd_end).then_some(()).ok_or_else(|| "免打扰结束时间格式应为 HH:MM".to_owned())?;
+        if self.shortcut.trim().is_empty() {
+            return Err("全局快捷键不能为空；不需要时可以关闭".to_owned());
+        }
+        if self.shortcut.len() > 80 {
+            return Err("全局快捷键过长".to_owned());
+        }
+        Ok(())
+    }
+}
+
+fn valid_hhmm(value: &str) -> bool {
+    let Some((hour, minute)) = value.split_once(':') else {
+        return false;
+    };
+    hour.len() == 2 && minute.len() == 2
+        && hour.parse::<u32>().is_ok_and(|hour| hour < 24)
+        && minute.parse::<u32>().is_ok_and(|minute| minute < 60)
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(from = "PreferencesWire", into = "PreferencesWire")]
 pub struct Preferences {
@@ -66,6 +152,9 @@ pub struct Preferences {
     /// Remote SSH management is opt-in. Existing databases and browser mode
     /// must remain local-only until the user enables this preference.
     pub remote_ssh_enabled: bool,
+    /// Out-of-window notifications, badge and tray policy. Defaults keep the
+    /// feature on for waiting turns and failures.
+    pub notifications: NotificationPreferences,
     /// Future/absent adapters remain in the saved setting without entering
     /// the current five-tool UI or being silently dropped by another update.
     unknown_managed_tools: Vec<String>,
@@ -82,6 +171,8 @@ struct PreferencesWire {
     language: Option<String>,
     #[serde(default)]
     remote_ssh_enabled: bool,
+    #[serde(default)]
+    notifications: NotificationPreferences,
 }
 
 impl From<PreferencesWire> for Preferences {
@@ -106,6 +197,7 @@ impl From<PreferencesWire> for Preferences {
                 .language
                 .filter(|value| matches!(value.as_str(), "zh" | "en")),
             remote_ssh_enabled: wire.remote_ssh_enabled,
+            notifications: wire.notifications,
             unknown_managed_tools,
         }
     }
@@ -126,6 +218,7 @@ impl From<Preferences> for PreferencesWire {
             tool_icons: preferences.tool_icons,
             language: preferences.language,
             remote_ssh_enabled: preferences.remote_ssh_enabled,
+            notifications: preferences.notifications,
         }
     }
 }
@@ -139,6 +232,7 @@ impl Default for Preferences {
             tool_icons: BTreeMap::new(),
             language: None,
             remote_ssh_enabled: false,
+            notifications: NotificationPreferences::default(),
             unknown_managed_tools: Vec::new(),
         }
     }
@@ -319,6 +413,31 @@ mod tests {
             .is_err());
         let stored = serde_json::to_string(&preferences).unwrap();
         assert!(stored.contains("future_cli") && stored.contains("missing_cli"));
+    }
+
+    #[test]
+    fn older_preferences_get_the_default_notification_policy() {
+        let old: Preferences = serde_json::from_str(
+            r#"{"schema_version":1,"managed_tools":["codex"],"theme":"system"}"#,
+        )
+        .unwrap();
+        assert!(old.notifications.enabled);
+        assert!(old.notifications.needs_you);
+        assert!(old.notifications.failure);
+        assert!(!old.notifications.completed);
+        assert_eq!(old.notifications.shortcut, "CmdOrCtrl+Shift+U");
+        assert_eq!(old.notifications.dnd_start, "22:00");
+    }
+
+    #[test]
+    fn notification_policy_rejects_bad_times_and_empty_shortcuts() {
+        let mut policy = NotificationPreferences::default();
+        assert!(policy.validate().is_ok());
+        policy.dnd_start = "24:00".into();
+        assert!(policy.validate().is_err());
+        policy.dnd_start = "22:00".into();
+        policy.shortcut = "  ".into();
+        assert!(policy.validate().is_err());
     }
 
     #[test]

@@ -31,7 +31,14 @@ enum Action {
     RepairProject {
         project: String,
     },
+    OpenSession {
+        session_id: String,
+        target_id: Option<String>,
+    },
+    ShowAttention,
 }
+
+const ATTENTION_ROWS: usize = 8;
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,6 +159,15 @@ impl TrayState {
     }
 }
 
+/// Updates the tray tooltip without rebuilding the menu.
+pub fn update_tooltip(app: &AppHandle, text: &str) {
+    if let Ok(icon) = app.state::<TrayState>().icon.lock() {
+        if let Some(icon) = icon.as_ref() {
+            let _ = icon.set_tooltip(Some(text));
+        }
+    }
+}
+
 pub fn show_main(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
@@ -266,11 +282,14 @@ pub fn setup(app: &mut tauri::App) {
             return;
         }
     };
-    match TrayIconBuilder::with_id("cliora-main")
+    // The macOS menu-bar icon must be a template image; newer Tauri versions
+    // fold the flag into icon_templated.
+    #[cfg(target_os = "macos")]
+    let template_icon = icon.clone();
+    let builder = TrayIconBuilder::with_id("cliora-main")
         .icon(icon)
         .tooltip("栖点 · Cliora")
         .menu(&menu)
-        .icon_as_template(MENU_BAR_STYLE)
         .show_menu_on_left_click(MENU_BAR_STYLE)
         .on_menu_event(|app, event| on_menu(app, event.id.as_ref()))
         .on_tray_icon_event(|tray, event| {
@@ -284,8 +303,10 @@ pub fn setup(app: &mut tauri::App) {
             ) {
                 show_main(tray.app_handle());
             }
-        })
-        .build(app)
+        });
+    #[cfg(target_os = "macos")]
+    let builder = builder.icon_templated(template_icon);
+    match builder.build(app)
     {
         Ok(icon) => {
             if let Ok(mut current) = app.state::<TrayState>().icon.lock() {
@@ -392,6 +413,72 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
         true,
     )?)
     .map_err(|error| error.to_string())?;
+
+    let (attention, running) = crate::attention::tray_rows(app);
+    if !attention.is_empty() {
+        menu.append(&separator(app)?).map_err(|error| error.to_string())?;
+        menu.append(&section_label(app, &format!("需要你 · {}", attention.len()))?)
+            .map_err(|error| error.to_string())?;
+        for session in attention.iter().take(ATTENTION_ROWS) {
+            menu.append(&register_action(
+                app,
+                &mut actions,
+                &mut counter,
+                generation,
+                Action::OpenSession {
+                    session_id: session.session_id.clone(),
+                    target_id: session.target_id.clone(),
+                },
+                &crate::attention::menu_label(session),
+                true,
+            )?)
+            .map_err(|error| error.to_string())?;
+        }
+        if attention.len() > ATTENTION_ROWS {
+            menu.append(&register_action(
+                app,
+                &mut actions,
+                &mut counter,
+                generation,
+                Action::ShowAttention,
+                &format!("还有 {} 个，去工作台查看…", attention.len() - ATTENTION_ROWS),
+                true,
+            )?)
+            .map_err(|error| error.to_string())?;
+        }
+    }
+    if !running.is_empty() {
+        menu.append(&separator(app)?).map_err(|error| error.to_string())?;
+        menu.append(&section_label(app, &format!("正在运行 · {}", running.len()))?)
+            .map_err(|error| error.to_string())?;
+        for session in running.iter().take(ATTENTION_ROWS) {
+            menu.append(&register_action(
+                app,
+                &mut actions,
+                &mut counter,
+                generation,
+                Action::OpenSession {
+                    session_id: session.session_id.clone(),
+                    target_id: session.target_id.clone(),
+                },
+                &crate::attention::menu_label(session),
+                true,
+            )?)
+            .map_err(|error| error.to_string())?;
+        }
+        if running.len() > ATTENTION_ROWS {
+            menu.append(&register_action(
+                app,
+                &mut actions,
+                &mut counter,
+                generation,
+                Action::ShowAttention,
+                &format!("还有 {} 个，去工作台查看…", running.len() - ATTENTION_ROWS),
+                true,
+            )?)
+            .map_err(|error| error.to_string())?;
+        }
+    }
 
     let registry = Registry::builtins();
     let data = app
@@ -545,6 +632,22 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
     if let Ok(mut error) = state.error.lock() {
         *error = None;
     }
+    if let Some(attention) = app.try_state::<crate::attention::AttentionState>() {
+        let sessions = attention.sessions();
+        let needs = sessions.iter().filter(|session| session.reason.is_some()).count();
+        let running = sessions
+            .iter()
+            .filter(|session| session.running && session.reason.is_none())
+            .count();
+        let tooltip = if needs > 0 {
+            format!("{needs} 个会话需要你 · {running} 个在运行")
+        } else if running > 0 {
+            format!("{running} 个会话在运行")
+        } else {
+            "栖点 · Cliora".to_owned()
+        };
+        update_tooltip(app, &tooltip);
+    }
     Ok(())
 }
 
@@ -637,6 +740,11 @@ fn on_menu(app: &AppHandle, id: &str) {
     match action {
         Action::Show => show_main(app),
         Action::Quit => app.exit(0),
+        Action::OpenSession {
+            session_id,
+            target_id,
+        } => crate::attention::open_session(app, &session_id, target_id),
+        Action::ShowAttention => crate::attention::show_all(app),
         Action::RepairProject { project } => {
             show_main(app);
             let _ = app.emit("cliora:tray-repair", RepairTarget::project(project));

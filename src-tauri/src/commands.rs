@@ -6102,6 +6102,70 @@ pub async fn get_bootstrap(app: AppHandle) -> Result<Bootstrap, ApiError> {
 }
 
 #[tauri::command]
+pub fn sync_attention_snapshot(
+    app: AppHandle,
+    snapshot: crate::attention::AttentionSnapshot,
+) -> Result<crate::attention::NotificationStatus, ApiError> {
+    crate::attention::sync(&app, snapshot);
+    Ok(crate::attention::status(&app))
+}
+
+#[tauri::command]
+pub fn notify_turn_completed(
+    app: AppHandle,
+    session_id: String,
+    target_id: Option<String>,
+    tool_name: String,
+    place: String,
+    completed_at_ms: u64,
+) -> Result<(), ApiError> {
+    crate::attention::notify_completed(
+        &app,
+        &session_id,
+        target_id.as_deref(),
+        &tool_name,
+        &place,
+        completed_at_ms,
+    )
+    .map_err(native_error)
+}
+
+#[tauri::command]
+pub fn set_notification_settings(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    settings: crate::domain::NotificationPreferences,
+) -> Result<Bootstrap, ApiError> {
+    settings.validate().map_err(native_error)?;
+    if settings.shortcut_enabled {
+        settings
+            .shortcut
+            .parse::<tauri_plugin_global_shortcut::Shortcut>()
+            .map_err(|_| native_error("全局快捷键格式无法识别".into()))?;
+    }
+    let bootstrap = state.with_database(&app, |database| {
+        database
+            .update_preferences(|preferences| preferences.notifications = settings)
+            .map(Bootstrap::new)
+            .map_err(storage_error)
+    })?;
+    crate::attention::apply_settings(&app);
+    Ok(bootstrap)
+}
+
+#[tauri::command]
+pub fn notification_status(app: AppHandle) -> crate::attention::NotificationStatus {
+    crate::attention::status(&app)
+}
+
+#[tauri::command]
+pub fn request_notification_permission(app: AppHandle) -> Result<String, ApiError> {
+    crate::attention::request_permission(&app)
+        .map(str::to_owned)
+        .map_err(native_error)
+}
+
+#[tauri::command]
 pub async fn list_cli_adapters(app: AppHandle) -> Result<AdapterCatalog, ApiError> {
     blocking(move || app.state::<AppState>().with_database(&app, adapter_catalog)).await
 }

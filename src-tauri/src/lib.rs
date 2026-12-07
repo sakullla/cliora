@@ -75,6 +75,7 @@ mod path_policy {
     }
 }
 pub mod accounts;
+pub mod attention;
 mod background_process;
 pub mod acp;
 pub mod acp_presets;
@@ -137,6 +138,16 @@ pub fn run() {
                 .build(),
         )
         .plugin(tauri_plugin_process::init())
+        .plugin(tauri_plugin_notification::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state == tauri_plugin_global_shortcut::ShortcutState::Pressed {
+                        attention::open_next(app);
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             use tauri::{Listener, Manager};
@@ -165,6 +176,10 @@ pub fn run() {
                 let _ = window.set_shadow(true);
             }
             tray::setup(app);
+            app.manage(attention::AttentionState::default());
+            attention::install(app.handle());
+            let attention_handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || attention::apply_settings(&attention_handle));
             // The secret broker serves the CLI (and later MCP) helper for this user
             // session; every request is authorized and audited here.
             commands::start_secret_broker(app.handle());
@@ -389,6 +404,11 @@ pub fn run() {
             commands::remove_skill,
             commands::delete_skill_package,
             commands::get_bootstrap,
+            commands::sync_attention_snapshot,
+            commands::notify_turn_completed,
+            commands::set_notification_settings,
+            commands::notification_status,
+            commands::request_notification_permission,
             commands::list_cli_adapters,
             commands::open_external_url,
             commands::open_workbench_path,
