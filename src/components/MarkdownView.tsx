@@ -1,9 +1,13 @@
-import { Children, cloneElement, isValidElement, useRef, type ReactElement, type ReactNode } from 'react';
+import { Children, cloneElement, isValidElement, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import remarkMath from 'remark-math';
 import { useTranslation } from 'react-i18next';
+import katex from 'katex';
+import 'katex/dist/katex.min.css';
 import { writeClipboard } from '../lib/clipboard';
 import { headingSlug, isFileLinkHref, isRelativeHref, looksLikeFilePath, scrollToAnchor, splitAnchor } from '../lib/markdownLinks';
+import { guardCurrencyMath, isAllowedMarkdownImageSrc, isSafeResolvedImageUrl, remarkMathGuard, renderLatexToHtml } from '../lib/mathGuard';
 import { TextLink } from './TextLink';
 import styles from './MarkdownView.module.css';
 
@@ -78,13 +82,47 @@ function textOf(node: HastNode | undefined): string {
   return (node.children ?? []).map(textOf).join('');
 }
 
-/** The fenced language of a `<pre><code class="language-x">` block. */
-function fenceLanguage(node: HastNode | undefined): string | null {
+function codeClasses(node: HastNode | undefined): string[] {
   const code = node?.children?.find((child) => child.tagName === 'code');
   const classes = code?.properties?.className;
-  const list = Array.isArray(classes) ? classes.map(String) : typeof classes === 'string' ? classes.split(/\s+/) : [];
-  const found = list.find((name) => name.startsWith('language-'));
+  return Array.isArray(classes) ? classes.map(String) : typeof classes === 'string' ? classes.split(/\s+/) : [];
+}
+
+/** The fenced language of a `<pre><code class="language-x">` block. */
+function fenceLanguage(node: HastNode | undefined): string | null {
+  const found = codeClasses(node).find((name) => name.startsWith('language-'));
   return found ? found.slice('language-'.length) || null : null;
+}
+
+function isDisplayMathPre(node: HastNode | undefined): boolean {
+  return codeClasses(node).includes('math-display');
+}
+
+function ControlledMarkdownImage({ src, alt, resolveImage }: {
+  src?: string;
+  alt?: string;
+  resolveImage?: (src: string) => string | null;
+}) {
+  const { t } = useTranslation();
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const resolved = resolveImage && src && isAllowedMarkdownImageSrc(src) ? resolveImage(src) : null;
+  const safeUrl = resolved && isSafeResolvedImageUrl(resolved) ? resolved : null;
+
+  if (!safeUrl || failedUrl === safeUrl) {
+    return <span className={styles.imageNote}>{t('records.markdown.image', { alt: alt || t('records.markdown.noAlt') })}</span>;
+  }
+
+  return <span className={styles.controlledImageWrap} data-markdown-image="controlled">
+    <img
+      className={styles.controlledImage}
+      src={safeUrl}
+      alt={alt || ''}
+      loading="lazy"
+      decoding="async"
+      referrerPolicy="no-referrer"
+      onError={() => setFailedUrl(safeUrl)}
+    />
+  </span>;
 }
 
 type MdNode = { type: string; value?: string; children?: MdNode[] };
@@ -116,22 +154,27 @@ function decoded(value: string) {
 }
 
 /**
- * Local Markdown reading: no HTML, no images, no navigation away from the app.
- * Links copy their target; wiki links open another document through `onOpen`;
- * with `files`, relative links and path-like inline code open local files, and
- * `#anchor` links scroll to their heading.
+ * Local Markdown reading: no HTML, no external tracking images, no navigation away
+ * from the app. Links copy their target; wiki links open another document through
+ * `onOpen`; with `files`, relative links and path-like inline code open local files,
+ * and `#anchor` links scroll to their heading. Inline (`$...$`) and display (`$$...$$`)
+ * LaTeX render through KaTeX (`trust: false`) with currency guards. Optional
+ * `resolveImage` permits controlled previews only for allowlisted session media or
+ * safe local relative image paths.
  *
  * `tone="terminal"` reads inside a session pane: the colors come from the pane's
  * `--term-*` tokens, raw HTML is shown as literal text, and `codeBlock` may render
- * fenced blocks (language label, copy) instead of the plain `<pre>`.
+ * fenced blocks (language label, copy, Mermaid diagrams) instead of the plain `<pre>`.
  */
-export default function MarkdownView({ text, resolve, onOpen, files, onOpenExternal, tone, codeBlock, highlight }: {
+export default function MarkdownView({ text, resolve, onOpen, files, onOpenExternal, resolveImage, tone, codeBlock, highlight }: {
   text: string;
   resolve?: (target: string) => boolean;
   onOpen?: (target: string) => void;
   files?: MarkdownFileLinks;
   /** Open `http://` / `https://` links externally instead of copying them. */
   onOpenExternal?: (url: string) => void;
+  /** Controlled image resolver for allowlisted media/local paths (external URLs stay blocked). */
+  resolveImage?: (src: string) => string | null;
   tone?: 'terminal';
   /** Renders one fenced block from its source text and fence language. */
   codeBlock?: (code: string, language: string | null) => ReactNode;
@@ -152,8 +195,16 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
   const heading = (Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6') => ({ children, node }: { children?: ReactNode } & ExtraProps) =>
     <Tag data-anchor={headingSlug(textOf(node as HastNode))}>{hl(children)}</Tag>;
   const terminal = tone === 'terminal';
-  return <div ref={root} className={styles.prose} data-tone={tone}><Markdown remarkPlugins={terminal ? [remarkGfm, remarkLiteralText] : [remarkGfm]} urlTransform={files?.acceptAbsolute ? (url) => (isFileLinkHref(url) ? url : defaultUrlTransform(url)) : undefined} skipHtml components={{
-    img: ({ alt }) => <span className={styles.imageNote}>{t('records.markdown.image', { alt: alt || t('records.markdown.noAlt') })}</span>,
+  const preparedText = guardCurrencyMath(wiki ? withWikiLinks(text) : text);
+  const urlTransform = (files?.acceptAbsolute || resolveImage)
+    ? (url: string) => {
+      if (files?.acceptAbsolute && isFileLinkHref(url)) return url;
+      if (resolveImage && /^(?:cliora-media|media):/i.test(url)) return url;
+      return defaultUrlTransform(url);
+    }
+    : undefined;
+  return <div ref={root} className={styles.prose} data-tone={tone}><Markdown remarkPlugins={terminal ? [remarkGfm, remarkMath, remarkMathGuard, remarkLiteralText] : [remarkGfm, remarkMath, remarkMathGuard]} urlTransform={urlTransform} skipHtml components={{
+    img: ({ src, alt }) => <ControlledMarkdownImage src={src} alt={alt} resolveImage={resolveImage} />,
     a: ({ href, children }) => {
       const content = hl(children);
       if (href?.startsWith(wikiPrefix)) {
@@ -179,6 +230,14 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
     },
     code: ({ className, children }) => {
       const value = typeof children === 'string' ? children : null;
+      const classes = className ? className.split(/\s+/) : [];
+      if (classes.includes('math-inline') && value !== null) {
+        const html = renderLatexToHtml(value, false, katex.renderToString);
+        if (html) {
+          return <span className={styles.mathInline} data-markdown-math="inline" dangerouslySetInnerHTML={{ __html: html }} />;
+        }
+        return <code className={className}>{value}</code>;
+      }
       const content = !className ? hl(children) : children;
       if (!files || className || value === null || value.includes('\n') || !looksLikeFilePath(value)) return <code className={className}>{content}</code>;
       const path = lookup(value.trim(), 'code');
@@ -192,10 +251,19 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
     blockquote: ({ children }) => <blockquote>{hl(children)}</blockquote>,
     h1: heading('h1'), h2: heading('h2'), h3: heading('h3'), h4: heading('h4'), h5: heading('h5'), h6: heading('h6'),
     pre: ({ children, node }) => {
+      const hastNode = node as HastNode;
+      if (isDisplayMathPre(hastNode)) {
+        const source = textOf(hastNode);
+        const html = renderLatexToHtml(source, true, katex.renderToString);
+        if (html) {
+          return <div className={styles.mathDisplay} data-markdown-math="display" dangerouslySetInnerHTML={{ __html: html }} />;
+        }
+        return <pre className={styles.codeBlock}>{children}</pre>;
+      }
       if (!codeBlock) return <pre className={styles.codeBlock}>{children}</pre>;
-      const source = textOf(node as HastNode);
-      return <>{codeBlock(source.endsWith('\n') ? source.slice(0, -1) : source, fenceLanguage(node as HastNode))}</>;
+      const source = textOf(hastNode);
+      return <>{codeBlock(source.endsWith('\n') ? source.slice(0, -1) : source, fenceLanguage(hastNode))}</>;
     },
     table: ({ children }) => <div className={styles.tableScroll}><table>{children}</table></div>,
-  }}>{wiki ? withWikiLinks(text) : text}</Markdown></div>;
+  }}>{preparedText}</Markdown></div>;
 }

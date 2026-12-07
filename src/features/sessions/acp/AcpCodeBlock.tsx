@@ -1,4 +1,4 @@
-import { memo, useContext, useEffect, useId, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useContext, useEffect, useId, useMemo, useState } from 'react';
 import { Icon } from '../../../components/Icon';
 import { useTranslation } from 'react-i18next';
 import type { HighlightRun } from './acpHighlight';
@@ -8,6 +8,8 @@ import { readHighlight, useViewMemory, writeHighlight } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { codeFold, visibleControls } from './acpView';
 import styles from './acp.module.css';
+
+const LazyAcpMermaidBlock = lazy(() => import('./AcpMermaidBlock').then((module) => ({ default: module.AcpMermaidBlock })));
 
 /** A short stable key for one block's text, so its fold survives a remount. */
 function codeKey(code: string): string {
@@ -32,6 +34,9 @@ function renderCodeText(text: string, query: string, caseSensitive: boolean) {
  * reply that scrolls back into the rendered range shows its colors at once, without
  * highlighting again.
  *
+ * `mermaid` blocks lazily load `AcpMermaidBlock` once closed (streaming/unclosed
+ * blocks stay in source view until closed).
+ *
  * A long block folds from its header. A YAML/JSON report an agent or a subtask
  * returns starts folded and tells its leading fields (`status · decision`); a find
  * that matches inside a folded block opens it.
@@ -41,13 +46,49 @@ export const AcpCodeBlock = memo(function AcpCodeBlock({
   language,
   searchQuery = '',
   searchCase = false,
+  streaming = false,
 }: {
   code: string;
   language: string | null;
   searchQuery?: string;
   searchCase?: boolean;
+  /** True while this fenced block is still streaming / unclosed. */
+  streaming?: boolean;
 }) {
-  const { t } = useTranslation();
+  const isMermaid = language?.trim().toLowerCase() === 'mermaid';
+  if (isMermaid && !streaming) {
+    return (
+      <Suspense fallback={<AcpSourceCodeBlock code={code} language={language} searchQuery={searchQuery} searchCase={searchCase} />}>
+        <LazyAcpMermaidBlock code={code} searchQuery={searchQuery} searchCase={searchCase} />
+      </Suspense>
+    );
+  }
+  return (
+    <AcpSourceCodeBlock
+      code={code}
+      language={language}
+      searchQuery={searchQuery}
+      searchCase={searchCase}
+      mermaidStreaming={isMermaid && streaming}
+    />
+  );
+});
+
+const AcpSourceCodeBlock = memo(function AcpSourceCodeBlock({
+  code,
+  language,
+  searchQuery = '',
+  searchCase = false,
+  mermaidStreaming = false,
+}: {
+  code: string;
+  language: string | null;
+  searchQuery?: string;
+  searchCase?: boolean;
+  mermaidStreaming?: boolean;
+}) {
+  const { t, i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
   const sessionId = useContext(AcpSessionContext);
   const [wrap, setWrap] = useState(false);
   const [runs, setRuns] = useState<{ code: string; language: string | null; runs: HighlightRun[] } | null>(null);
@@ -84,8 +125,9 @@ export const AcpCodeBlock = memo(function AcpCodeBlock({
   const head = <>
     <span className={styles.codeLanguage}>{language || t('sessions.acpCodePlain')}</span>
     {lineCount > 1 && <span className={styles.codeLines}>{t('sessions.acpCodeLines', { count: lineCount })}</span>}
+    {mermaidStreaming && <span className={styles.codeLines} data-mermaid-streaming="true">{isZh ? '流式输出中…' : 'Streaming…'}</span>}
   </>;
-  return <div className={styles.codeBlock} data-acp-code="" data-language={language ?? undefined} data-wrap={wrap || undefined} data-folded={folded || undefined} data-report={fold.report || undefined}>
+  return <div className={styles.codeBlock} data-acp-code="" data-language={language ?? undefined} data-wrap={wrap || undefined} data-folded={folded || undefined} data-report={fold.report || undefined} data-mermaid-streaming={mermaidStreaming ? 'true' : undefined}>
     <div className={styles.codeHead}>
       {fold.foldable
         ? <button

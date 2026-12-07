@@ -4,13 +4,15 @@ import { Icon } from '../../../components/Icon';
 import type { MarkdownFileLinks } from '../../../components/MarkdownView';
 import { ToolIcon } from '../../../components/ToolIcon';
 import { isFileLinkHref, splitAnchor } from '../../../lib/markdownLinks';
+import { isUnclosedMermaidFence } from '../../../lib/mathGuard';
 import type { AcpMediaRecord, AcpMessage as Message } from '../../../types/acp';
 import { findTerminalLinks, oscTerminalLink } from '../terminalLinkDetection';
 import { AcpCodeBlock } from './AcpCodeBlock';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
-import { AcpToolContext, imageFileName } from './acpImageCache';
+import { AcpSessionContext, AcpToolContext, imageFileName } from './acpImageCache';
+import { mediaFailure, readAcpMedia } from './acpMediaCache';
 import { useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { classifyAcpMessage, inlineRuns, previewText, visibleControls, visibleMessageText } from './acpView';
@@ -168,6 +170,7 @@ export const AcpMessage = memo(function AcpMessage({
   onQuote,
   onOpenPath,
   onOpenExternal,
+  resolveImage,
   forceOpen = false,
   forceOpenRevision,
   searchQuery = '',
@@ -191,6 +194,8 @@ export const AcpMessage = memo(function AcpMessage({
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   /** Open an external http(s) URL from the reply in the default browser. */
   onOpenExternal?: (url: string) => Promise<void>;
+  /** Optional controlled image resolver for safe local/session Markdown image references (R7). */
+  resolveImage?: (src: string) => string | null;
   /** Automatically opens folded thought or structured cards when targeted by find or locate. */
   forceOpen?: boolean;
   /** Identifies one deliberate reveal; it is applied once per session, not once per mount. */
@@ -250,15 +255,31 @@ export const AcpMessage = memo(function AcpMessage({
 
   // Called on every render, before the per-role returns below, so the hook order
   // never depends on the message's role.
+  const sessionId = useContext(AcpSessionContext);
+  const classification = useMemo(() => classifyAcpMessage(message), [message]);
+  const markdownText = useStreamingMarkdownText(message.text, streaming && renderMarkdown && message.role === 'agent');
+  const quiet = useQuietStream(message.text.length, streaming);
   const markdownHighlight = useMemo(
     () => (searchQuery.trim() ? { query: searchQuery, caseSensitive: searchCase } : undefined),
     [searchQuery, searchCase],
   );
+  const streamingMarkdown = streaming ? markdownText : '';
   const renderCode = useMemo(
-    () => (code: string, language: string | null) => (
-      <AcpCodeBlock code={code} language={language} searchQuery={searchQuery} searchCase={searchCase} />
-    ),
-    [searchQuery, searchCase],
+    () => (code: string, language: string | null) => {
+      const mermaidPending = streaming
+        && language?.trim().toLowerCase() === 'mermaid'
+        && isUnclosedMermaidFence(streamingMarkdown, code);
+      return (
+        <AcpCodeBlock
+          code={code}
+          language={language}
+          searchQuery={searchQuery}
+          searchCase={searchCase}
+          streaming={mermaidPending}
+        />
+      );
+    },
+    [searchQuery, searchCase, streaming, streamingMarkdown],
   );
   const markdownFiles = useMemo<MarkdownFileLinks | undefined>(
     () => (onOpenPath ? {
@@ -282,9 +303,26 @@ export const AcpMessage = memo(function AcpMessage({
     } : undefined),
     [onOpenExternal],
   );
-  const classification = useMemo(() => classifyAcpMessage(message), [message]);
-  const markdownText = useStreamingMarkdownText(message.text, streaming && renderMarkdown && message.role === 'agent');
-  const quiet = useQuietStream(message.text.length, streaming);
+  const hasSessionImageMedia = media.some((record) => record.kind === 'image');
+  const markdownResolveImage = useMemo(
+    () => (resolveImage || hasSessionImageMedia
+      ? (src: string): string | null => {
+        const trimmed = src.trim();
+        const mediaMatch = /^(?:cliora-media|media):([A-Za-z0-9._-]+)$/.exec(trimmed);
+        if (mediaMatch && sessionId) {
+          const mediaId = mediaMatch[1];
+          const record = media.find((entry) => entry.kind === 'image' && entry.id === mediaId);
+          if (record && !mediaFailure(record)) {
+            const view = readAcpMedia(sessionId, mediaId);
+            if (view?.status === 'ready') return view.url;
+          }
+          return null;
+        }
+        return resolveImage ? resolveImage(trimmed) : null;
+      }
+      : undefined),
+    [resolveImage, hasSessionImageMedia, media, sessionId],
+  );
 
   const role = message.role;
   const roleLabel = role === 'user' ? t('sessions.acpRoleUser')
@@ -417,7 +455,7 @@ export const AcpMessage = memo(function AcpMessage({
           ? <p className={styles.plainText}>{renderRuns(message.text, searchQuery, searchCase)}{truncated}</p>
           : <div className={styles.agentBody}>
               {renderMarkdown && message.text
-                ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+                ? <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
                 : plain}
               {truncated}
               <AcpInboundImages messageId={message.id} media={media} />
@@ -548,7 +586,7 @@ export const AcpMessage = memo(function AcpMessage({
       {replyTools && <span className={styles.messageHeadTools}>{replyTools}</span>}
     </div>}
     <div className={styles.agentBody} data-typing={(!!cursor && renderMarkdown && !!markdownText) || undefined}>
-      {renderMarkdown && markdownText ? <Suspense fallback={plain}><MarkdownView text={markdownText} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
+      {renderMarkdown && markdownText ? <Suspense fallback={plain}><MarkdownView text={markdownText} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense> : null}
       {truncated}
       {cursor}
       <AcpInboundImages messageId={message.id} media={media} />

@@ -93,3 +93,31 @@
 .findMark { padding: 0 1px; border-radius: var(--radius-2xs); background: color-mix(in srgb, var(--warning) 30%, transparent); color: inherit; }
 .prose[data-tone='terminal'] .findMark { background: color-mix(in srgb, var(--term-warning) 32%, transparent); }
 .prose[data-tone='terminal'] .findMark[data-find-current='true'] { background: color-mix(in srgb, var(--term-accent) 40%, transparent); box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--term-accent) 72%, transparent); }
+
+/* KaTeX math rendering: inherit theme text color and keep wide equations scrollable. */
+.mathInline { display: inline-block; max-width: 100%; overflow-x: auto; overflow-y: hidden; vertical-align: middle; color: inherit; }
+.mathDisplay {
+  max-width: 100%; margin: var(--space-3) 0; padding: var(--space-2) var(--space-3);
+  overflow-x: auto; overflow-y: hidden; border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--surface-2) 64%, transparent);
+  color: inherit; text-align: center;
+}
+.mathInline :global(.katex), .mathDisplay :global(.katex) { color: inherit; font-size: 1.04em; }
+.mathDisplay :global(.katex-display) { margin: 0; }
+.prose[data-tone='terminal'] .mathInline { color: var(--term-fg); }
+.prose[data-tone='terminal'] .mathDisplay {
+  margin: var(--space-3_5) 0; padding: var(--space-2_5) var(--space-3_5);
+  border: 1px solid color-mix(in srgb, var(--term-line) 70%, transparent);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--term-well) 44%, transparent);
+  color: var(--term-fg);
+  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+}
+
+/* Controlled local/session image preview inside Markdown. */
+.controlledImageWrap { display: inline-block; max-width: 100%; margin: var(--space-2) 0; vertical-align: middle; }
+.controlledImage {
+  display: block; max-width: 100%; max-height: 360px; width: auto; height: auto;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); object-fit: contain;
+}
+.prose[data-tone='terminal'] .controlledImage { border-color: var(--term-line); }
