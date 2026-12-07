@@ -1,3 +1,5 @@
+import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences } from './attention';
+
 export const CLI_IDS = ['codex', 'claude_code', 'grok', 'pi', 'open_code'] as const;
 export type CliId = (typeof CLI_IDS)[number];
 export type Theme = 'system' | 'light' | 'dark';
@@ -9,6 +11,8 @@ export type Preferences = {
   tool_icons?: Record<string, string>;
   language?: 'zh' | 'en';
   remote_ssh_enabled: boolean;
+  /** Absent in older stubs and browser defaults; read through notificationPreferences(). */
+  notifications?: NotificationPreferences;
 };
 
 export type ToolSummary = {
@@ -41,7 +45,7 @@ export const CLI_NAMES: Record<CliId, string> = {
 
 export function browserBootstrap(): Bootstrap {
   return {
-    preferences: { schema_version: 1, managed_tools: [...CLI_IDS], theme: 'system', tool_icons: {}, remote_ssh_enabled: false },
+    preferences: { schema_version: 1, managed_tools: [...CLI_IDS], theme: 'system', tool_icons: {}, remote_ssh_enabled: false, notifications: DEFAULT_NOTIFICATION_PREFERENCES },
     tools: CLI_IDS.map((id) => ({
       id,
       name: CLI_NAMES[id],

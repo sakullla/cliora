@@ -11,6 +11,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { AccountCapability, AccountImpact, AccountReapplyRequest, AuthAccount, NativeLoginSnapshot } from '../types/accounts';
 import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequest, PluginSnapshot, PluginResult, PluginContents, PluginFile } from '../types/resources';
 import type { Bootstrap, CliId, Theme } from '../types/domain';
+import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
 import type { AcpAccessKind, AcpAttachment, AcpQueueChange, AcpQueueOp, AcpEndpointSettings, AcpEndpointSummary, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
@@ -591,6 +592,11 @@ export const native = {
   saveRemoteLibraryItem: (targetId: string, draft: LibraryDraft, options?: RemoteOperationOptions) => remoteCommand<LibraryItem>('save_remote_library_item', { targetId, draft }, 'write', options),
   deleteRemoteLibraryItem: (targetId: string, id: string, expectedVersion: number, options?: RemoteOperationOptions) => remoteCommand<void>('delete_remote_library_item', { targetId, id, expectedVersion }, 'write', options),
   getBootstrap: () => command<Bootstrap>('get_bootstrap'),
+  syncAttentionSnapshot: (snapshot: AttentionSnapshot) => command<NotificationStatus>('sync_attention_snapshot', { snapshot }),
+  notifyTurnCompleted: (transition: { sessionId: string; targetId?: string | null; toolName: string; place: string; completedAtMs: number }) => command<void>('notify_turn_completed', transition),
+  setNotificationSettings: (settings: NotificationPreferences) => command<Bootstrap>('set_notification_settings', { settings }),
+  notificationStatus: () => command<NotificationStatus>('notification_status'),
+  requestNotificationPermission: () => command<string>('request_notification_permission'),
   setRemoteSshEnabled: (enabled: boolean) => command<Bootstrap>('set_remote_ssh_enabled', { enabled }),
   listRemoteTargets: async () => {
     const observation = ++remoteTargetObservation;
