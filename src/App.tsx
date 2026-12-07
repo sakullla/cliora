@@ -57,6 +57,7 @@ import { usePageScroll } from './lib/uiNavigation';
 import { useToasts } from './lib/toast';
 import { browserBootstrap } from './types/domain';
 import type { ApiError, Bootstrap, Theme } from './types/domain';
+import type { NotificationPreferences } from './types/attention';
 import type { HistorySession } from './types/history';
 import type { Project, TrayRepairTarget, TwiglaneFeedbackPreview, TwiglaneReviewSignal, WorkbenchSession } from './types/launch';
 import { preferredLaunchMode } from './types/launch';
@@ -270,7 +271,7 @@ export default function App() {
   const mcpIntentToken = useRef(0);
   const pendingCatalog = useRef<AdapterCatalog | null>(null);
   const refreshSequence = useRef(0);
-  const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, tool_icons: 0, language: 0 });
+  const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, tool_icons: 0, language: 0, notifications: 0 });
   const onWorkspaceDirtyChange = useCallback((dirty: boolean) => {
     workspaceDirty.current = dirty;
     if (!dirty && pendingCatalog.current) { setCatalog(pendingCatalog.current); pendingCatalog.current = null; }
@@ -613,6 +614,7 @@ export default function App() {
         remote_ssh_enabled: edits.remote_ssh_enabled === preferenceEdits.current.remote_ssh_enabled ? nextBootstrap.preferences.remote_ssh_enabled : current.preferences.remote_ssh_enabled,
         tool_icons: edits.tool_icons === preferenceEdits.current.tool_icons ? nextBootstrap.preferences.tool_icons : current.preferences.tool_icons,
         language: edits.language === preferenceEdits.current.language ? nextBootstrap.preferences.language : current.preferences.language,
+        notifications: edits.notifications === preferenceEdits.current.notifications ? nextBootstrap.preferences.notifications : current.preferences.notifications,
       } }));
       if (workspaceDirty.current) {
         pendingCatalog.current = nextCatalog;
@@ -1193,6 +1195,19 @@ export default function App() {
     finally { ++preferenceEdits.current.remote_ssh_enabled; setBusy(false); }
   }
 
+  async function updateNotifications(next: NotificationPreferences) {
+    if (!nativeAvailable) { setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, notifications: next } })); return; }
+    if (busy) return;
+    ++preferenceEdits.current.notifications;
+    setBusy(true); setError(null);
+    try {
+      const result = await native.setNotificationSettings(next);
+      setBootstrap((current) => ({ ...current, preferences: { ...current.preferences, notifications: result.preferences.notifications } }));
+    }
+    catch (value) { setError(value as ApiError); throw value; }
+    finally { ++preferenceEdits.current.notifications; setBusy(false); }
+  }
+
   async function updateIcon(toolId: string, dataUrl: string | null) {
     if (!nativeAvailable || busy) return;
     ++preferenceEdits.current.tool_icons;
@@ -1328,6 +1343,8 @@ export default function App() {
         onIconError={(message) => setError({ code: 'icon_error', message, action: t('settings.icons.repick') })}
         onOpenShortcutHelp={() => setHelpOpen(true)}
         onReopenOnboarding={reopenOnboardingGuide}
+        notifications={bootstrap.preferences.notifications}
+        onNotificationsChange={updateNotifications}
       /></Suspense>}
       {settingsTab === 'launch' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <TerminalSettings /> : <EmptyState icon="terminal" title={t('settings.categories.nativeOnly')} />}<TerminalDisplaySettings /></Suspense>}
       {settingsTab === 'worktrees' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <WorktreeSettings /> : <EmptyState icon="gitWorktree" title={t('settings.categories.nativeOnly')} />}</Suspense>}

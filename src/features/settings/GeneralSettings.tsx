@@ -18,6 +18,7 @@ import { setUpdateOffer, useUpdateOffer, type UpdateOffer } from '../../lib/appU
 import brandIcon from '../../../src-tauri/icons/128x128@2x.png';
 import { setLanguage, supportedLanguages, type AppLanguage } from '../../i18n';
 import type { Theme } from '../../types/domain';
+import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences, type NotificationStatus } from '../../types/attention';
 import { RemoteHosts } from './RemoteHosts';
 import { AcpEndpoints } from './AcpEndpoints';
 import styles from './GeneralSettings.module.css';
@@ -227,8 +228,151 @@ export function RemoteSshSettings({ enabled, busy, onChange, showHosts = true, s
   return showHosts ? <div className={styles.stack}>{toggle}{enabled && <RemoteHosts />}<AcpEndpoints /></div> : toggle;
 }
 
+const HOUR_MINUTE = /^([01]\d|2[0-3]):[0-5]\d$/;
+
+/**
+ * Notification policy, permission state and the global jump shortcut. The
+ * desktop notification plugin reports whether the OS accepted notifications;
+ * the badge line states what this platform can draw instead of implying a
+ * number everywhere.
+ */
+function NotificationSettings({ value, disabled, onChange }: {
+  value: NotificationPreferences;
+  disabled: boolean;
+  onChange: (next: NotificationPreferences) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<NotificationStatus | null>(null);
+  const [dndStart, setDndStart] = useState(value.dndStart);
+  const [dndEnd, setDndEnd] = useState(value.dndEnd);
+  const [shortcut, setShortcut] = useState(value.shortcut);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    setDndStart(value.dndStart);
+    setDndEnd(value.dndEnd);
+    setShortcut(value.shortcut);
+  }, [value.dndStart, value.dndEnd, value.shortcut]);
+
+  useEffect(() => {
+    if (!nativeAvailable) return;
+    let live = true;
+    void native.notificationStatus().then((next) => { if (live) setStatus(next); }).catch(() => {});
+    return () => { live = false; };
+  }, []);
+
+  async function save(next: NotificationPreferences) {
+    setError('');
+    setSaving(true);
+    try {
+      await onChange(next);
+      if (nativeAvailable) setStatus(await native.notificationStatus());
+    } catch {
+      setError(t('settings.notifications.saveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function applyTimes() {
+    if (!HOUR_MINUTE.test(dndStart) || !HOUR_MINUTE.test(dndEnd)) {
+      setError(t('settings.notifications.dndInvalid'));
+      return;
+    }
+    void save({ ...value, dndStart, dndEnd });
+  }
+
+  function applyShortcut() {
+    if (!shortcut.trim()) {
+      setError(t('settings.notifications.shortcutEmpty'));
+      return;
+    }
+    void save({ ...value, shortcut });
+  }
+
+  const busy = disabled || saving;
+  const permission = status?.permission ?? 'unknown';
+  const badge = status?.badge ?? 'menu';
+  const permissionText = permission === 'granted'
+    ? t('settings.notifications.permissionGranted')
+    : permission === 'denied'
+      ? t('settings.notifications.permissionDenied')
+      : t('settings.notifications.permissionUnknown');
+  const badgeText = badge === 'number'
+    ? t('settings.notifications.badgeNumber')
+    : badge === 'dot'
+      ? t('settings.notifications.badgeDot')
+      : t('settings.notifications.badgeMenu');
+
+  return <section className="settings-group" id="settings-notifications">
+    <div className="setting-intro">
+      <h2>{t('settings.notifications.title')}</h2>
+      <p>{t('settings.notifications.description')}</p>
+      {error && <p className={styles.iconAlert} role="alert"><Icon name="alert" size={14} /><span>{error}</span></p>}
+    </div>
+    <div className="setting-row">
+      <span><strong>{t('settings.notifications.enabled')}</strong><small>{t('settings.notifications.enabledHint')}</small></span>
+      <Switch aria-label={t('settings.notifications.enabled')} checked={value.enabled} disabled={busy} onChange={(checked) => void save({ ...value, enabled: checked })} />
+    </div>
+    <div className="setting-row">
+      <span><strong>{t('settings.notifications.needsYou')}</strong><small>{t('settings.notifications.needsYouHint')}</small></span>
+      <Switch aria-label={t('settings.notifications.needsYou')} checked={value.needsYou} disabled={busy || !value.enabled} onChange={(checked) => void save({ ...value, needsYou: checked })} />
+    </div>
+    <div className="setting-row">
+      <span><strong>{t('settings.notifications.failure')}</strong><small>{t('settings.notifications.failureHint')}</small></span>
+      <Switch aria-label={t('settings.notifications.failure')} checked={value.failure} disabled={busy || !value.enabled} onChange={(checked) => void save({ ...value, failure: checked })} />
+    </div>
+    <div className="setting-row">
+      <span><strong>{t('settings.notifications.completed')}</strong><small>{t('settings.notifications.completedHint')}</small></span>
+      <Switch aria-label={t('settings.notifications.completed')} checked={value.completed} disabled={busy || !value.enabled} onChange={(checked) => void save({ ...value, completed: checked })} />
+    </div>
+    <div className="setting-row">
+      <span><strong>{t('settings.notifications.sound')}</strong><small>{t('settings.notifications.soundHint')}</small></span>
+      <Switch aria-label={t('settings.notifications.sound')} checked={value.sound} disabled={busy || !value.enabled} onChange={(checked) => void save({ ...value, sound: checked })} />
+    </div>
+    <div className="setting-row">
+      <span><strong>{t('settings.notifications.dnd')}</strong><small>{t('settings.notifications.dndHint')}</small></span>
+      <Switch aria-label={t('settings.notifications.dnd')} checked={value.dndEnabled} disabled={busy || !value.enabled} onChange={(checked) => void save({ ...value, dndEnabled: checked })} />
+    </div>
+    {value.dndEnabled && value.enabled && <div className={`setting-row ${styles.notifyTimes}`}>
+      <span><strong>{t('settings.notifications.dndWindow')}</strong><small>{t('settings.notifications.dndWindowHint')}</small></span>
+      <span className={styles.notifyTimeFields}>
+        <input type="time" aria-label={t('settings.notifications.dndStart')} value={dndStart} disabled={busy} onChange={(event) => setDndStart(event.target.value)} onBlur={applyTimes} />
+        <span aria-hidden="true">–</span>
+        <input type="time" aria-label={t('settings.notifications.dndEnd')} value={dndEnd} disabled={busy} onChange={(event) => setDndEnd(event.target.value)} onBlur={applyTimes} />
+      </span>
+    </div>}
+    <div className="setting-row">
+      <span><strong>{t('settings.notifications.shortcut')}</strong><small>{t('settings.notifications.shortcutHint')}</small></span>
+      <Switch aria-label={t('settings.notifications.shortcutEnabled')} checked={value.shortcutEnabled} disabled={busy || !value.enabled} onChange={(checked) => void save({ ...value, shortcutEnabled: checked })} />
+    </div>
+    {value.shortcutEnabled && value.enabled && <div className={`setting-row ${styles.notifyShortcut}`}>
+      <span><strong>{t('settings.notifications.shortcutValue')}</strong><small>{status?.shortcutError ?? t('settings.notifications.shortcutOk')}</small></span>
+      <input
+        type="text"
+        aria-label={t('settings.notifications.shortcutValue')}
+        value={shortcut}
+        disabled={busy}
+        spellCheck={false}
+        onChange={(event) => setShortcut(event.target.value)}
+        onBlur={applyShortcut}
+        onKeyDown={(event) => { if (event.key === 'Enter') applyShortcut(); }}
+      />
+    </div>}
+    <div className={styles.notifyStatus} role="status">
+      <span>{t('settings.notifications.statusPermission', { state: permissionText })}</span>
+      <span>{t('settings.notifications.statusBadge', { state: badgeText })}</span>
+      <span>{status?.shortcutRegistered ? t('settings.notifications.shortcutRegistered') : t('settings.notifications.shortcutNotRegistered')}</span>
+      {status && !status.trayAvailable && <span>{t('settings.notifications.trayUnavailable')}</span>}
+      {status?.lastError && <span className={styles.notifyFailure}>{t('settings.notifications.lastError', { message: status.lastError })}</span>}
+      {permission === 'denied' && <Button size="sm" disabled={busy} onClick={() => void native.requestNotificationPermission().then(() => native.notificationStatus()).then(setStatus).catch(() => setError(t('settings.notifications.requestFailed')))}>{t('settings.notifications.requestPermission')}</Button>}
+    </div>
+  </section>;
+}
+
 /** Settings → General (appearance, updates, tray, help) or Settings → CLI tools, by `pane`. */
-export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons, busy, theme, externalToolQuery, onThemeChange, onManagedChange, onIconChange, onIconError, onOpenShortcutHelp, onReopenOnboarding }: {
+export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons, busy, theme, externalToolQuery, onThemeChange, onManagedChange, onIconChange, onIconError, onOpenShortcutHelp, onReopenOnboarding, notifications, onNotificationsChange }: {
   pane: 'general' | 'tools';
   tools: ToolItem[];
   managed: string[];
@@ -243,6 +387,8 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
   onIconError: (message: string) => void;
   onOpenShortcutHelp: () => void;
   onReopenOnboarding: () => void;
+  notifications?: NotificationPreferences;
+  onNotificationsChange?: (next: NotificationPreferences) => Promise<void>;
 }) {
   const { t, i18n } = useTranslation();
   const toasts = useToastContext();
@@ -399,6 +545,7 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
     </section>
     {nativeAvailable && <UpdateSettings busy={busy} />}
     {nativeAvailable && <TraySettings />}
+    {nativeAvailable && <NotificationSettings value={notifications ?? DEFAULT_NOTIFICATION_PREFERENCES} disabled={busy} onChange={onNotificationsChange ?? (async () => {})} />}
     <section className="settings-group" id="settings-other">
       <div className="setting-intro"><h2>{t('settings.sections.other')}</h2></div>
       <div className="setting-row">

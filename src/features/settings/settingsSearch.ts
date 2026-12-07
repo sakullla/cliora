@@ -87,6 +87,14 @@ export function buildSettingsSearchEntries(
       ),
     ] : []),
     item(
+      'general-notifications',
+      'general',
+      t('settings.notifications.title'),
+      t('settings.notifications.description'),
+      'settings-notifications',
+      'notification notify alert badge dnd quiet hours shortcut 通知 提醒 角标 免打扰 安静 快捷键 系统通知',
+    ),
+    item(
       'general-shortcuts',
       'general',
       t('settings.shortcuts.label'),
