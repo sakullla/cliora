@@ -145,7 +145,22 @@ fn run_git_bytes(cwd: &Path, args: &[&str], max_bytes: usize) -> Result<(bool, V
     Ok((status.success(), out, false))
 }
 
-/// Resolve the Git worktree root for a local directory.
+/// Strip any Windows `\\?\` verbatim prefix that `canonicalize` may add so the
+/// resulting path always passes `safe_fs::check_syntax`.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = safe_fs::display(&path);
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    PathBuf::from(text)
+}
+
+/// Resolve the Git worktree root for a local directory without a Windows
+/// `\\?\` verbatim prefix so downstream `safe_fs::resolve_target` /
+/// `safe_fs::check_syntax` checks succeed cross-platform.
 pub(crate) fn local_git_root(directory: &Path) -> Result<PathBuf, &'static str> {
     let (ok, output) = git_status::run_git(directory, &["rev-parse", "--show-toplevel"])?;
     if !ok {
@@ -156,7 +171,8 @@ pub(crate) fn local_git_root(directory: &Path) -> Result<PathBuf, &'static str> 
         return Err("not_git_repo");
     }
     let path = PathBuf::from(text);
-    Ok(std::fs::canonicalize(&path).unwrap_or(path))
+    let canonical = std::fs::canonicalize(&path).unwrap_or(path);
+    Ok(strip_verbatim_prefix(git_status::git_directory(&canonical)))
 }
 
 /// Parse `git diff --numstat -z` bytes into `path -> (additions, deletions)`.
@@ -698,5 +714,27 @@ mod tests {
         let diff = local_worktree_file_diff(repo.path(), "big.txt").unwrap();
         assert!(diff.truncated);
         assert_eq!(diff.new_text.len(), MAX_DIFF_FILE_BYTES);
+    }
+
+    #[test]
+    fn local_git_root_strips_verbatim_prefix_and_passes_safe_fs_check_syntax() {
+        let repo = init_repo();
+        let root = local_git_root(repo.path()).unwrap();
+        assert!(
+            !root.to_string_lossy().starts_with(r"\\?\"),
+            "git root must not carry verbatim prefix: {}",
+            root.display()
+        );
+        safe_fs::check_syntax(&root).expect("local_git_root must pass safe_fs::check_syntax");
+        safe_fs::check_syntax(&root.join("keep.txt"))
+            .expect("root.join(rel) must pass safe_fs::check_syntax");
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\C:\work\repo")),
+            PathBuf::from(r"C:\work\repo")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\repo")),
+            PathBuf::from(r"\\server\share\repo")
+        );
     }
 }

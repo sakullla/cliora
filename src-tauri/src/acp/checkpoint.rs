@@ -484,16 +484,39 @@ impl CheckpointStore {
 
         let filter_path = match single_path.map(str::trim).filter(|p| !p.is_empty()) {
             Some(raw) => {
-                let normalized = raw.replace('\\', "/");
-                if !within_session_prefix(&normalized, &prefix) {
-                    return Err("目标文件超出当前会话目录或路径非法，已拒绝".into());
-                }
-                // Also verify against safe_fs right away.
-                let abs = root.join(&normalized);
-                match safe_fs::resolve_target(&canonical_dir, &abs, Expect::FileOrNew)? {
-                    Resolved::Inside(_) => {}
-                    Resolved::Outside(_) => return Err("目标文件超出当前会话目录，已拒绝".into()),
-                }
+                let candidate = Path::new(raw);
+                let normalized = if candidate.is_absolute() {
+                    if let Ok(meta) = std::fs::symlink_metadata(candidate) {
+                        if meta.file_type().is_symlink() {
+                            return Err("目标文件为符号链接，已拒绝".into());
+                        }
+                    }
+                    let resolved_abs = match safe_fs::resolve_target(&canonical_dir, candidate, Expect::FileOrNew)? {
+                        Resolved::Inside(resolved_abs) => resolved_abs,
+                        Resolved::Outside(_) => return Err("目标文件超出当前会话目录，已拒绝".into()),
+                    };
+                    let canonical_root = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+                    let rel = resolved_abs
+                        .strip_prefix(&canonical_root)
+                        .map_err(|_| "目标文件不在 Git 仓库范围内，已拒绝".to_string())?;
+                    let normalized = rel.to_string_lossy().replace('\\', "/");
+                    if !within_session_prefix(&normalized, &prefix) {
+                        return Err("目标文件超出当前会话目录或路径非法，已拒绝".into());
+                    }
+                    normalized
+                } else {
+                    let normalized = raw.replace('\\', "/");
+                    if !within_session_prefix(&normalized, &prefix) {
+                        return Err("目标文件超出当前会话目录或路径非法，已拒绝".into());
+                    }
+                    // Also verify against safe_fs right away.
+                    let abs = root.join(&normalized);
+                    match safe_fs::resolve_target(&canonical_dir, &abs, Expect::FileOrNew)? {
+                        Resolved::Inside(_) => {}
+                        Resolved::Outside(_) => return Err("目标文件超出当前会话目录，已拒绝".into()),
+                    }
+                    normalized
+                };
                 Some(normalized)
             }
             None => None,
@@ -617,11 +640,16 @@ impl CheckpointStore {
             }
         }
 
-        // Refresh post-action baseline so a subsequent preview does not misreport
-        // our own revert as an external conflict.
-        if let Some(prefix) = session_prefix(&root, &canonical_dir) {
-            if let Ok(updated) = current_worktree_blobs(&root, &prefix) {
-                self.known_after = Some(updated);
+        // Selectively update only the paths actually restored or deleted so
+        // manual/external edits on other files keep their conflict warnings.
+        if let Some(known) = self.known_after.as_mut() {
+            for path in &restored {
+                if let Some(oid) = restore_oids.get(path) {
+                    known.insert(path.clone(), oid.clone());
+                }
+            }
+            for path in &deleted {
+                known.remove(path);
             }
         }
 
@@ -805,6 +833,31 @@ mod tests {
     }
 
     #[test]
+    fn single_file_revert_preserves_external_conflict_warning_for_other_manually_edited_files() {
+        let repo = init_repo();
+        let mut store = CheckpointStore::default();
+        store.capture_before_turn(repo.path(), "turn-1", "edit a and b");
+        std::fs::write(repo.path().join("a.txt"), "agent-a\n").unwrap();
+        std::fs::write(repo.path().join("b.txt"), "agent-b\n").unwrap();
+        store.record_after_turn(repo.path(), "turn-1");
+
+        // User manually edits b.txt after Turn 1 finishes.
+        std::fs::write(repo.path().join("b.txt"), "manual-b\n").unwrap();
+
+        // Revert only a.txt back to before Turn 1.
+        let reverted = store.revert_local(repo.path(), "turn-1", Some("a.txt")).unwrap();
+        assert_eq!(reverted.restored, vec!["a.txt"]);
+        assert_eq!(std::fs::read_to_string(repo.path().join("a.txt")).unwrap(), "v0\n");
+
+        // Previewing b.txt against Turn 1 must STILL flag external_modified == true.
+        let preview_b = store.preview_local(repo.path(), "turn-1", Some("b.txt")).unwrap();
+        assert!(preview_b.has_external_conflicts, "b.txt 外部冲突告警不得被单文件回退 a.txt 吞掉");
+        assert_eq!(preview_b.files.len(), 1);
+        assert_eq!(preview_b.files[0].path, "b.txt");
+        assert!(preview_b.files[0].external_modified);
+    }
+
+    #[test]
     fn non_git_directory_and_escape_paths_are_rejected() {
         let plain = tempfile::tempdir().unwrap();
         let store = CheckpointStore::default();
@@ -815,18 +868,35 @@ mod tests {
 
         // Subdirectory isolation: session rooted in `sub/` must not touch `a.txt` outside `sub/`.
         let repo = init_repo();
-        std::fs::create_dir_all(repo.path().join("sub")).unwrap();
-        std::fs::write(repo.path().join("sub/inside.txt"), "in0\n").unwrap();
+        let sub_dir = repo.path().join("sub");
+        std::fs::create_dir_all(&sub_dir).unwrap();
+        std::fs::write(sub_dir.join("inside.txt"), "in0\n").unwrap();
         let mut sub_store = CheckpointStore::default();
-        sub_store.capture_before_turn(&repo.path().join("sub"), "turn-1", "sub turn");
+        sub_store.capture_before_turn(&sub_dir, "turn-1", "sub turn");
         std::fs::write(repo.path().join("a.txt"), "outside-changed\n").unwrap();
-        std::fs::write(repo.path().join("sub/inside.txt"), "in1\n").unwrap();
-        sub_store.record_after_turn(&repo.path().join("sub"), "turn-1");
+        std::fs::write(sub_dir.join("inside.txt"), "in1\n").unwrap();
+        sub_store.record_after_turn(&sub_dir, "turn-1");
 
-        let preview = sub_store.preview_local(&repo.path().join("sub"), "turn-1", None).unwrap();
+        let preview = sub_store.preview_local(&sub_dir, "turn-1", None).unwrap();
         assert_eq!(preview.files.len(), 1);
         assert_eq!(preview.files[0].path, "sub/inside.txt");
-        assert!(sub_store.preview_local(&repo.path().join("sub"), "turn-1", Some("a.txt")).is_err());
-        assert!(sub_store.preview_local(&repo.path().join("sub"), "turn-1", Some("../a.txt")).is_err());
+        assert!(sub_store.preview_local(&sub_dir, "turn-1", Some("a.txt")).is_err());
+        assert!(sub_store.preview_local(&sub_dir, "turn-1", Some("../a.txt")).is_err());
+
+        // Absolute path inside `sub/` is normalized to repo-relative `sub/inside.txt` and accepted.
+        let inside_abs = sub_dir.join("inside.txt").display().to_string();
+        let abs_preview = sub_store.preview_local(&sub_dir, "turn-1", Some(&inside_abs)).unwrap();
+        assert_eq!(abs_preview.path.as_deref(), Some("sub/inside.txt"));
+        assert_eq!(abs_preview.files.len(), 1);
+        assert_eq!(abs_preview.files[0].path, "sub/inside.txt");
+        let abs_revert = sub_store.revert_local(&sub_dir, "turn-1", Some(&inside_abs)).unwrap();
+        assert_eq!(abs_revert.restored, vec!["sub/inside.txt"]);
+        assert_eq!(std::fs::read_to_string(sub_dir.join("inside.txt")).unwrap(), "in0\n");
+
+        // Absolute path outside `sub/` (even inside the same Git repo) is rejected.
+        let outside_in_repo_abs = repo.path().join("a.txt").display().to_string();
+        assert!(sub_store.preview_local(&sub_dir, "turn-1", Some(&outside_in_repo_abs)).is_err());
+        let outside_repo_abs = plain.path().join("other.txt").display().to_string();
+        assert!(sub_store.preview_local(&sub_dir, "turn-1", Some(&outside_repo_abs)).is_err());
     }
 }

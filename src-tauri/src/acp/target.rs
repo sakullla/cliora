@@ -172,7 +172,8 @@ impl TargetChannel {
 
     /// Read-only `HEAD` blob and current worktree bytes for one relative path on
     /// the verified SSH target (each capped at `max_bytes + 1` bytes). Symbolic
-    /// links on disk are refused.
+    /// links — both leaf links and intermediate directory symlinks escaping the
+    /// canonical repository root — are refused.
     pub(crate) fn git_file_diff(
         &self,
         rel_path: &str,
@@ -181,7 +182,7 @@ impl TargetChannel {
     ) -> Result<RemoteGitFileDiff, String> {
         let cap = max_bytes + 1;
         let line = format!(
-            "sh -c 'root=$1; rel=$2; hpath=$3; cap=$4; cd \"$root\" >/dev/null 2>&1 || exit 3; top=$(GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 git rev-parse --show-toplevel 2>/dev/null) || exit 5; cd \"$top\" || exit 3; if [ -L \"$rel\" ]; then printf \"SYMLINK\\n\"; exit 0; fi; printf \"OK\\n\"; if GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 git cat-file -e \"HEAD:$hpath\" 2>/dev/null; then printf \"1\\n\"; GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 git show \"HEAD:$hpath\" 2>/dev/null | head -c \"$cap\" | base64 | tr -d \"\\r\\n\"; printf \"\\n\"; else printf \"0\\n\\n\"; fi; if [ -f \"$rel\" ] && [ ! -L \"$rel\" ]; then printf \"1\\n\"; head -c \"$cap\" \"$rel\" | base64 | tr -d \"\\r\\n\"; printf \"\\n\"; else printf \"0\\n\\n\"; fi' cliora {} {} {} {}",
+            "sh -c 'root=$1; rel=$2; hpath=$3; cap=$4; cd \"$root\" >/dev/null 2>&1 || exit 3; top=$(GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 git rev-parse --show-toplevel 2>/dev/null) || exit 5; cd \"$top\" || exit 3; top_real=$(pwd -P); cur=\"$rel\"; while [ \"$cur\" != \".\" ] && [ \"$cur\" != \"/\" ] && [ -n \"$cur\" ]; do if [ -L \"$cur\" ]; then printf \"SYMLINK\\n\"; exit 0; fi; next=$(dirname \"$cur\"); [ \"$next\" = \"$cur\" ] && break; cur=\"$next\"; done; if [ -e \"$rel\" ]; then real=$(readlink -f \"$rel\" 2>/dev/null || true); case \"$real\" in \"$top_real\"/*) ;; *) printf \"SYMLINK\\n\"; exit 0;; esac; fi; printf \"OK\\n\"; if GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 git cat-file -e \"HEAD:$hpath\" 2>/dev/null; then printf \"1\\n\"; GIT_OPTIONAL_LOCKS=0 GIT_TERMINAL_PROMPT=0 git show \"HEAD:$hpath\" 2>/dev/null | head -c \"$cap\" | base64 | tr -d \"\\r\\n\"; printf \"\\n\"; else printf \"0\\n\\n\"; fi; if [ -f \"$rel\" ] && [ ! -L \"$rel\" ]; then printf \"1\\n\"; head -c \"$cap\" \"$rel\" | base64 | tr -d \"\\r\\n\"; printf \"\\n\"; else printf \"0\\n\\n\"; fi' cliora {} {} {} {}",
             remote::shell_quote(&self.root),
             remote::shell_quote(rel_path),
             remote::shell_quote(head_path),
@@ -190,7 +191,7 @@ impl TargetChannel {
         let output = remote::run_command(&self.target, &line).map_err(|error| error.to_string())?;
         let mut lines = output.stdout.lines();
         match lines.next().map(str::trim) {
-            Some("SYMLINK") => return Err("目标文件为符号链接，已拒绝读取".into()),
+            Some("SYMLINK") => return Err("目标文件或上级目录为符号链接，已拒绝读取".into()),
             Some("OK") => {}
             _ => return Err("无法读取远端 Git 文件差异".into()),
         }
@@ -237,3 +238,75 @@ fn decode_base64(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 #[path = "../../../tests/launch/acp_ssh_services.rs"]
 mod tests;
+
+#[cfg(test)]
+mod git_diff_security_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn git_file_diff_refuses_intermediate_directory_symlink_escaping_repo() {
+        let fixture = RemoteTarget {
+            id: "ssh-dir-symlink".into(),
+            name: "fixture-ssh-dir-symlink".into(),
+            host: "fixture-ssh-dir-symlink.invalid".into(),
+            port: 22,
+            user: "fixture".into(),
+            auth_method: "key".into(),
+            identity_file: None,
+            ssh_config: None,
+            default_path: None,
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        remote::with_fixture_target(&fixture, |home| {
+            let repo = std::path::Path::new(home).join("repo");
+            let outside = std::path::Path::new(home).join("outside");
+            std::fs::create_dir_all(&repo).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("secret.txt"), "top-secret\n").unwrap();
+
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["init", "-b", "main"])
+                .status()
+                .unwrap()
+                .success());
+            std::fs::write(repo.join("normal.txt"), "ok\n").unwrap();
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["add", "."])
+                .status()
+                .unwrap()
+                .success());
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["commit", "-m", "init"])
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()
+                .unwrap()
+                .success());
+
+            // Create an intermediate directory symlink pointing outside the repo.
+            std::os::unix::fs::symlink(&outside, repo.join("linkdir")).unwrap();
+            let channel = TargetChannel::open(fixture.clone(), &repo.display().to_string(), &[]).unwrap();
+
+            // Regular file inside the repo still succeeds.
+            let ok_diff = channel.git_file_diff("normal.txt", "normal.txt", 4096).unwrap();
+            assert_eq!(ok_diff.new_bytes.as_deref(), Some(b"ok\n".as_slice()));
+
+            // File reached through an intermediate directory symlink must be rejected.
+            let err = channel
+                .git_file_diff("linkdir/secret.txt", "linkdir/secret.txt", 4096)
+                .unwrap_err();
+            assert!(err.contains("符号链接"), "目录符号链接穿越必须被拒绝：{err}");
+        });
+    }
+}
