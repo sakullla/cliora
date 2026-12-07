@@ -20,6 +20,7 @@ import {
   readDiffViewMode,
   remapDiffComments,
   removeDiffComment,
+  resolveCheckpointForFile,
   resolveEffectiveDiffViewMode,
   sanitizeCommentExcerpt,
   updateDiffComment,
@@ -373,7 +374,13 @@ test('worktreeChangesToEntries and findCheckpointForFile map worktree changes an
     reason: null,
     items: [
       { turnId: 'turn-1', promptPreview: 'first', createdAtMs: 100, changedFiles: 1, paths: ['src/a.ts'] },
-      { turnId: 'turn-2', promptPreview: 'second', createdAtMs: 200, changedFiles: 1, paths: ['packages/app/src/b.ts'] },
+      {
+        turnId: 'turn-2',
+        promptPreview: 'second',
+        createdAtMs: 200,
+        changedFiles: 2,
+        paths: ['packages/other/src/b.ts', 'packages/app/src/b.ts'],
+      },
     ],
   };
 
@@ -383,4 +390,26 @@ test('worktreeChangesToEntries and findCheckpointForFile map worktree changes an
   assert.equal(findCheckpointForFile(checkpoints, 'src/other.ts', '/repo')?.turnId, 'turn-2');
   // Unavailable checkpoints always return null
   assert.equal(findCheckpointForFile({ available: false, reason: 'not_git_repo', items: [] }, 'src/a.ts', '/repo'), null);
+
+  // resolveCheckpointForFile preserves matched repo-relative paths and strips leading ./
+  const monorepoMatch = resolveCheckpointForFile(checkpoints, 'src/b.ts', '/repo/packages/app');
+  assert.equal(monorepoMatch?.checkpoint.turnId, 'turn-2');
+  assert.equal(monorepoMatch?.revertPath, 'packages/app/src/b.ts');
+
+  const dotSlashMonorepoMatch = resolveCheckpointForFile(checkpoints, './src/b.ts', '/repo/packages/app');
+  assert.equal(dotSlashMonorepoMatch?.checkpoint.turnId, 'turn-2');
+  assert.equal(dotSlashMonorepoMatch?.revertPath, 'packages/app/src/b.ts');
+
+  const otherSubdirMatch = resolveCheckpointForFile(checkpoints, 'src/b.ts', '/repo/packages/other');
+  assert.equal(otherSubdirMatch?.revertPath, 'packages/other/src/b.ts');
+
+  const dotSlashExactMatch = resolveCheckpointForFile(checkpoints, '././src/a.ts', '/repo');
+  assert.equal(dotSlashExactMatch?.checkpoint.turnId, 'turn-1');
+  assert.equal(dotSlashExactMatch?.revertPath, 'src/a.ts');
+
+  const fallbackStripped = resolveCheckpointForFile(checkpoints, './src/unlisted.ts', '/repo');
+  assert.equal(fallbackStripped?.checkpoint.turnId, 'turn-2');
+  assert.equal(fallbackStripped?.revertPath, 'src/unlisted.ts');
+
+  assert.equal(resolveCheckpointForFile({ available: false, reason: 'not_git_repo', items: [] }, './src/a.ts', '/repo'), null);
 });

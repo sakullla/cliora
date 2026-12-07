@@ -283,7 +283,7 @@ export function useSessionDiffComments(sessionId: string): readonly AcpDiffComme
 
 export function normalizeReviewPath(path: string, directory?: string | null): string {
   const shown = displayPath(directory, path);
-  return shown.replace(/\\/g, '/').replace(/^\.\//, '');
+  return shown.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
 }
 
 export function commentsForPath(
@@ -448,6 +448,77 @@ export function worktreeChangesToEntries(
   });
 }
 
+export type ResolvedFileCheckpoint = {
+  checkpoint: AcpCheckpointSummary;
+  /** Exact repo-relative path matched in `checkpoint.paths`, or normalized relative path without leading `./`. */
+  revertPath: string;
+};
+
+function directorySuffixSegments(directory: string | null | undefined): string[] {
+  if (!directory) return [];
+  return directory.replace(/\\/g, '/').split('/').filter(Boolean);
+}
+
+function matchCandidateScore(
+  candidateNorm: string,
+  targetNorm: string,
+  dirParts: readonly string[],
+): number {
+  if (candidateNorm === targetNorm) return 1000;
+  const suffix = `/${targetNorm}`;
+  if (!candidateNorm.endsWith(suffix)) return 0;
+  // Prefer the candidate whose parent segments match the session directory's trailing segments
+  // (e.g. directory `/repo/packages/app` + `src/b.ts` prefers `packages/app/src/b.ts` over `packages/other/src/b.ts`).
+  const prefix = candidateNorm.slice(0, candidateNorm.length - suffix.length);
+  const prefixParts = prefix.split('/').filter(Boolean);
+  let matchedDirSegments = 0;
+  let p = prefixParts.length - 1;
+  let d = dirParts.length - 1;
+  while (p >= 0 && d >= 0 && prefixParts[p] === dirParts[d]) {
+    matchedDirSegments += 1;
+    p -= 1;
+    d -= 1;
+  }
+  return 1 + matchedDirSegments;
+}
+
+/**
+ * Resolves the most recent checkpoint relevant to a single file path along with
+ * the exact repo-relative path expected by `acp_preview_revert` / `acp_revert_checkpoint`.
+ * Strips leading `./` prefixes and preserves monorepo subdirectory prefixes matched
+ * against `checkpoint.paths` (ADR-5).
+ */
+export function resolveCheckpointForFile(
+  checkpoints: AcpCheckpointList | null | undefined,
+  path: string,
+  directory?: string | null,
+): ResolvedFileCheckpoint | null {
+  if (!checkpoints?.available || !checkpoints.items.length || !path) return null;
+  const targetNorm = normalizeReviewPath(path, directory);
+  if (!targetNorm) return null;
+  const dirParts = directorySuffixSegments(directory);
+
+  for (let index = checkpoints.items.length - 1; index >= 0; index -= 1) {
+    const item = checkpoints.items[index];
+    let bestPath: string | null = null;
+    let bestScore = 0;
+    for (const candidate of item.paths) {
+      const candidateNorm = candidate.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+      const score = matchCandidateScore(candidateNorm, targetNorm, dirParts);
+      if (score > bestScore) {
+        bestScore = score;
+        bestPath = candidateNorm;
+      }
+    }
+    if (bestPath) {
+      return { checkpoint: item, revertPath: bestPath };
+    }
+  }
+
+  const latest = checkpoints.items[checkpoints.items.length - 1];
+  return latest ? { checkpoint: latest, revertPath: targetNorm } : null;
+}
+
 /**
  * Finds the most recent checkpoint relevant to a single file path so Changed Files
  * rows and the Diff Drawer can offer a one-click single-file revert preview (ADR-5).
@@ -457,17 +528,5 @@ export function findCheckpointForFile(
   path: string,
   directory?: string | null,
 ): AcpCheckpointSummary | null {
-  if (!checkpoints?.available || !checkpoints.items.length || !path) return null;
-  const targetNorm = normalizeReviewPath(path, directory);
-
-  for (let index = checkpoints.items.length - 1; index >= 0; index -= 1) {
-    const item = checkpoints.items[index];
-    const matched = item.paths.some((candidate) => {
-      const candidateNorm = candidate.replace(/\\/g, '/').replace(/^\.\//, '');
-      return candidateNorm === targetNorm || candidateNorm.endsWith(`/${targetNorm}`);
-    });
-    if (matched) return item;
-  }
-
-  return checkpoints.items[checkpoints.items.length - 1] ?? null;
+  return resolveCheckpointForFile(checkpoints, path, directory)?.checkpoint ?? null;
 }

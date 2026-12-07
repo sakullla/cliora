@@ -48,6 +48,7 @@ import {
   formatDiffReviewComments,
   normalizeReviewPath,
   removeDiffComment,
+  resolveCheckpointForFile,
   useSessionDiffComments,
   worktreeChangesToEntries,
   type AcpFilesScope,
@@ -434,7 +435,18 @@ export const AcpInspector = memo(function AcpInspector({
   const allTabId = `${scopeTablistId}-all`;
   const worktreeTabId = `${scopeTablistId}-worktree`;
 
-  const lastAutoLoadedWorktreePathRef = useRef<string>('');
+  const lastAutoLoadedWorktreePathRef = useRef<string | null>(null);
+
+  const closeRevertModal = useCallback(() => {
+    revertRequestSeqRef.current += 1;
+    setRevertModal({ phase: 'closed' });
+  }, []);
+
+  const triggerRefreshWorktree = useCallback(() => {
+    if (!onRefreshWorktree) return;
+    lastAutoLoadedWorktreePathRef.current = null;
+    void onRefreshWorktree();
+  }, [onRefreshWorktree]);
 
   useEffect(() => {
     setDismissedBgIds(new Set());
@@ -444,10 +456,14 @@ export const AcpInspector = memo(function AcpInspector({
     setFilesLimit(CHANGED_FILES_PAGE);
     setActionError('');
     setCommentsPreviewOpen(false);
-    setRevertModal({ phase: 'closed' });
-    lastAutoLoadedWorktreePathRef.current = '';
+    closeRevertModal();
+    lastAutoLoadedWorktreePathRef.current = null;
     if (!controlledDiff) setInternalDiff(null);
-  }, [snapshot.id, controlledDiff]);
+  }, [snapshot.id, controlledDiff, closeRevertModal]);
+
+  useEffect(() => {
+    lastAutoLoadedWorktreePathRef.current = null;
+  }, [worktreeChanges]);
 
   useEffect(() => {
     if (!comments.length) setCommentsPreviewOpen(false);
@@ -470,9 +486,9 @@ export const AcpInspector = memo(function AcpInspector({
     const wasBusy = wasTurnBusyRef.current;
     wasTurnBusyRef.current = turnBusy;
     if (wasBusy && !turnBusy && live && onRefreshWorktree) {
-      void onRefreshWorktree();
+      triggerRefreshWorktree();
     }
-  }, [turnBusy, live, onRefreshWorktree]);
+  }, [turnBusy, live, onRefreshWorktree, triggerRefreshWorktree]);
 
   // Measure the enclosing pane width so Overview <-> Diff width transitions clamp cleanly.
   useEffect(() => {
@@ -641,10 +657,18 @@ export const AcpInspector = memo(function AcpInspector({
   const inDiffMode = Boolean(activeDiff && diffFiles.length > 0);
   const mode: 'overview' | 'diff' = inDiffMode ? 'diff' : 'overview';
 
+  const resolvedDiffActivePath = useMemo(() => {
+    if (!activeDiff || !diffFiles.length) return null;
+    if (activeDiff.activePath && diffFiles.some((entry) => entry.path === activeDiff.activePath)) {
+      return activeDiff.activePath;
+    }
+    return diffFiles[0]?.path ?? null;
+  }, [activeDiff, diffFiles]);
+
   // Lazily load the active worktree file diff whenever the user opens or steps to a worktree file.
   useEffect(() => {
     if (!inDiffMode || !activeDiff || activeDiff.scope !== 'worktree' || !onLoadWorktreeFileDiff) return;
-    const path = activeDiff.activePath;
+    const path = resolvedDiffActivePath;
     if (!path) return;
     if (worktreeFileDiffs && Object.prototype.hasOwnProperty.call(worktreeFileDiffs, path)) return;
     if (worktreeDiffLoadingPath === path) return;
@@ -652,7 +676,7 @@ export const AcpInspector = memo(function AcpInspector({
     if (lastAutoLoadedWorktreePathRef.current === requestKey) return;
     lastAutoLoadedWorktreePathRef.current = requestKey;
     void onLoadWorktreeFileDiff(path);
-  }, [inDiffMode, activeDiff, onLoadWorktreeFileDiff, worktreeFileDiffs, worktreeDiffLoadingPath, snapshot.id]);
+  }, [inDiffMode, activeDiff, resolvedDiffActivePath, onLoadWorktreeFileDiff, worktreeFileDiffs, worktreeDiffLoadingPath, snapshot.id]);
 
   // Leaving the Diff view gives the keyboard back to the row that opened it.
   useEffect(() => {
@@ -746,9 +770,9 @@ export const AcpInspector = memo(function AcpInspector({
     setFilesScope(scope);
     setFilesLimit(CHANGED_FILES_PAGE);
     if (scope === 'worktree' && !worktreeChanges && !worktreeLoading && onRefreshWorktree) {
-      void onRefreshWorktree();
+      triggerRefreshWorktree();
     }
-  }, [worktreeChanges, worktreeLoading, onRefreshWorktree]);
+  }, [worktreeChanges, worktreeLoading, onRefreshWorktree, triggerRefreshWorktree]);
 
   const setFilesFilterAndReset = useCallback((value: string) => {
     setFilesFilter(value);
@@ -849,25 +873,28 @@ export const AcpInspector = memo(function AcpInspector({
   }, [onPreviewRevert, onRevertCheckpoint]);
 
   const handleRevertFileTrigger = useCallback((filePath: string) => {
-    const checkpoint = findCheckpointForFile(checkpoints, filePath, snapshot.directory);
-    if (!checkpoint) return;
+    const resolved = resolveCheckpointForFile(checkpoints, filePath, snapshot.directory);
+    if (!resolved) return;
     const shown = displayPath(snapshot.directory, filePath);
-    openRevertPreview(checkpoint.turnId, filePath, shown);
+    openRevertPreview(resolved.checkpoint.turnId, resolved.revertPath, shown);
   }, [checkpoints, snapshot.directory, openRevertPreview]);
 
   const handleConfirmRevert = useCallback(async () => {
     if (revertModal.phase !== 'ready' || !onRevertCheckpoint) return;
     const { turnId, path, label, preview } = revertModal;
+    const seq = ++revertRequestSeqRef.current;
     setRevertModal({ phase: 'executing', turnId, path, label, preview });
     try {
       await onRevertCheckpoint(turnId, path);
+      if (revertRequestSeqRef.current !== seq) return;
       setRevertModal({ phase: 'closed' });
-      void onRefreshWorktree?.();
+      triggerRefreshWorktree();
     } catch (value) {
+      if (revertRequestSeqRef.current !== seq) return;
       const error = String((value as { message?: string })?.message ?? value ?? '');
       setRevertModal({ phase: 'ready', turnId, path, label, preview, error });
     }
-  }, [revertModal, onRevertCheckpoint, onRefreshWorktree]);
+  }, [revertModal, onRevertCheckpoint, triggerRefreshWorktree]);
 
   const handleCopyComments = useCallback(() => {
     const markdown = formatDiffReviewComments(comments, snapshot.directory);
@@ -884,7 +911,9 @@ export const AcpInspector = memo(function AcpInspector({
     const markdown = formatDiffReviewComments(comments, snapshot.directory);
     if (!markdown) return;
     insertCommentsHandler(markdown);
-  }, [insertCommentsHandler, comments, snapshot.directory]);
+    clearCommentsHandler();
+    setCommentsPreviewOpen(false);
+  }, [insertCommentsHandler, comments, snapshot.directory, clearCommentsHandler]);
 
   const handleSendComments = useCallback(async () => {
     if (!sendCommentsHandler || !effectiveCanSend || sendingComments) return;
@@ -971,8 +1000,8 @@ export const AcpInspector = memo(function AcpInspector({
     ? worktreeEntries.length
     : (model.counts.files || worktreeEntries.length);
 
-  const activeDiffCheckpoint = inDiffMode && activeDiff && canRevert
-    ? findCheckpointForFile(checkpoints, activeDiff.activePath, snapshot.directory)
+  const activeDiffCheckpoint = inDiffMode && resolvedDiffActivePath && canRevert
+    ? findCheckpointForFile(checkpoints, resolvedDiffActivePath, snapshot.directory)
     : null;
 
   const copyCommentsLabel = copyCommentsResult === 'copied'
@@ -993,7 +1022,7 @@ export const AcpInspector = memo(function AcpInspector({
           : 'Restores local workspace files only; conversation history is not rewritten.'}
         closeDisabled={revertModal.phase === 'executing'}
         onClose={() => {
-          if (revertModal.phase !== 'executing') setRevertModal({ phase: 'closed' });
+          if (revertModal.phase !== 'executing') closeRevertModal();
         }}
       >
         <div className={styles.revertDialogBody} data-acp-checkpoint-dialog="">
@@ -1072,7 +1101,7 @@ export const AcpInspector = memo(function AcpInspector({
               variant="secondary"
               data-acp-checkpoint-cancel=""
               disabled={revertModal.phase === 'executing'}
-              onClick={() => setRevertModal({ phase: 'closed' })}
+              onClick={closeRevertModal}
             >
               {isZh ? '取消' : 'Cancel'}
             </Button>
@@ -1131,7 +1160,7 @@ export const AcpInspector = memo(function AcpInspector({
         open
         embedded
         files={diffFiles}
-        activePath={activeDiff.activePath}
+        activePath={resolvedDiffActivePath}
         directory={snapshot.directory}
         scope={diffAvailableScopes.length > 1 || canToggleDiffScope || activeDiff.scope === 'worktree' ? activeDiff.scope : undefined}
         availableScopes={diffAvailableScopes.length > 1 ? diffAvailableScopes : undefined}
@@ -1139,9 +1168,9 @@ export const AcpInspector = memo(function AcpInspector({
         worktreeFilesCount={worktreeEntries.length}
         worktreeBranch={worktreeChanges?.branch ?? null}
         worktreeLoading={worktreeLoading}
-        worktreeDiffLoading={activeDiff.scope === 'worktree' && worktreeDiffLoadingPath === activeDiff.activePath}
+        worktreeDiffLoading={activeDiff.scope === 'worktree' && resolvedDiffActivePath != null && worktreeDiffLoadingPath === resolvedDiffActivePath}
         worktreeDiffError={activeDiff.scope === 'worktree' ? worktreeDiffError : null}
-        onRefreshWorktree={onRefreshWorktree ? () => { void onRefreshWorktree(); } : undefined}
+        onRefreshWorktree={onRefreshWorktree ? triggerRefreshWorktree : undefined}
         onRetryWorktreeDiff={onLoadWorktreeFileDiff ? (path) => {
           lastAutoLoadedWorktreePathRef.current = `${snapshot.id}:${path}`;
           void onLoadWorktreeFileDiff(path);
@@ -1469,7 +1498,7 @@ export const AcpInspector = memo(function AcpInspector({
                   disabled={worktreeLoading}
                   aria-label={isZh ? '刷新工作树变更' : 'Refresh worktree changes'}
                   title={isZh ? '刷新工作树变更' : 'Refresh worktree changes'}
-                  onClick={() => { void onRefreshWorktree(); }}
+                  onClick={triggerRefreshWorktree}
                 >
                   <Icon name="refresh" size={11} />
                 </button>}
@@ -1569,21 +1598,36 @@ export const AcpInspector = memo(function AcpInspector({
                       {onRefreshWorktree && <button
                         type="button"
                         className={styles.sectionActionBtn}
-                        onClick={() => { void onRefreshWorktree(); }}
+                        onClick={triggerRefreshWorktree}
                       >
                         <Icon name="refresh" size={11} />
                         <span>{isZh ? '重试' : 'Retry'}</span>
                       </button>}
                     </div>
-                    : effectiveFilesScope === 'worktree' && worktreeChanges && !worktreeChanges.available
-                      ? <div
-                        className={styles.worktreeNotice}
-                        data-acp-worktree-unavailable={worktreeChanges.reason ?? 'unknown'}
-                      >
+                    : effectiveFilesScope === 'worktree' && !worktreeChanges
+                      ? <div className={styles.worktreeNotice} data-acp-worktree-unloaded="">
                         <Icon name="info" size={12} className={styles.worktreeNoticeIcon} />
-                        <span>{worktreeUnavailableMessage(worktreeChanges.reason, isZh)}</span>
+                        <span>{isZh ? '尚未加载 Git 工作树变更。' : 'Git worktree changes have not been loaded yet.'}</span>
+                        {onRefreshWorktree && <button
+                          type="button"
+                          className={styles.sectionActionBtn}
+                          data-tone="accent"
+                          data-acp-worktree-load=""
+                          onClick={triggerRefreshWorktree}
+                        >
+                          <Icon name="refresh" size={11} />
+                          <span>{isZh ? '加载工作树变更' : 'Load worktree changes'}</span>
+                        </button>}
                       </div>
-                      : <>
+                      : effectiveFilesScope === 'worktree' && worktreeChanges && !worktreeChanges.available
+                        ? <div
+                          className={styles.worktreeNotice}
+                          data-acp-worktree-unavailable={worktreeChanges.reason ?? 'unknown'}
+                        >
+                          <Icon name="info" size={12} className={styles.worktreeNoticeIcon} />
+                          <span>{worktreeUnavailableMessage(worktreeChanges.reason, isZh)}</span>
+                        </div>
+                        : <>
                         {scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD && <div className={styles.searchBox}>
                           <Icon name="search" size={11} />
                           <input
@@ -1641,7 +1685,7 @@ export const AcpInspector = memo(function AcpInspector({
                               })}
                             </button>}
                           </>
-                          : effectiveFilesScope === 'worktree' && !filesFilter
+                          : effectiveFilesScope === 'worktree' && Boolean(worktreeChanges?.available) && !filesFilter
                             ? <p className={styles.emptyFilterNote} data-acp-worktree-clean="">
                               {isZh ? '工作树干净，当前无未提交变更。' : 'Working tree is clean — no uncommitted changes.'}
                             </p>

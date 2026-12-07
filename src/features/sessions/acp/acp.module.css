@@ -1603,6 +1603,11 @@ details[open] > summary > .disclosure,
 .diffSplitCell {
   display: flex; align-items: stretch; min-width: 0; overflow: hidden;
 }
+.diffRowsSplit[data-nowrap] .diffText {
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--term-thumb) transparent;
+}
 .diffSplitCell[data-side='old'] { border-right: 1px solid var(--term-line); }
 .diffSplitCell:hover { background: color-mix(in srgb, var(--term-hover) 72%, transparent); }
 .diffSplitCell[data-op='insert'] {

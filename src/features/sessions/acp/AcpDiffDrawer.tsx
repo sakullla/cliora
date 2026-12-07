@@ -357,6 +357,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     const markdown = formatDiffReviewComments(comments, directory);
     if (!markdown) return;
     insertHandler(markdown);
+    clearHandler?.();
+    setCommentsPreviewOpen(false);
   }
 
   async function handleSendComments() {
