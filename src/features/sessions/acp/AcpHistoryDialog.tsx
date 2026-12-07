@@ -4,7 +4,9 @@ import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../../components/GuideDialog';
 import { Icon } from '../../../components/Icon';
 import { Button } from '../../../components/ui';
+import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpNativeSession, AcpNativeSessionPage, AcpSessionSnapshot } from '../../../types/acp';
+import { ACP_SUMMARY_MAX_CHARS, buildAcpConversationSummary } from './acpSummary';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
 
@@ -33,7 +35,18 @@ function when(value: string | null, locale: string): string | null {
  * why and can be retried. Closing the dialog while it reads cancels the read too, so
  * the conversation behind it stays usable (R21).
  */
-export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, onDelete, onResume, onNewConversation }: {
+export function AcpHistoryDialog({
+  open,
+  snapshot,
+  toolName,
+  onClose,
+  onList,
+  onDelete,
+  onResume,
+  onNewConversation,
+  onFork,
+  onNewWithSummary,
+}: {
   open: boolean;
   snapshot: AcpSessionSnapshot;
   toolName: string;
@@ -43,11 +56,17 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
   onResume: (nativeId: string) => Promise<void>;
   /** Starts a new conversation in the same directory. */
   onNewConversation?: () => Promise<void>;
+  /** Native protocol `session/fork` (invoked ONLY when `sessionCapabilities.fork === true`). */
+  onFork?: (sourceNativeId: string) => Promise<void>;
+  /** Explicit fallback when `session/fork` is unsupported: opens a new conversation pre-filled with editable summary text. */
+  onNewWithSummary?: (summaryPrompt: string) => Promise<void> | void;
 }) {
   const { t, i18n } = useTranslation();
+  const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
   const capabilities = snapshot.agent?.sessionCapabilities;
   const listable = !!capabilities?.list;
   const deletable = !!capabilities?.delete;
+  const supportsFork = !!capabilities?.fork;
   const [sessions, setSessions] = useState<AcpNativeSession[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -58,13 +77,19 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
   const [rowError, setRowError] = useState('');
   const [filter, setFilter] = useState('');
   const [activeIdx, setActiveIdx] = useState(-1);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryDraft, setSummaryDraft] = useState('');
+  const [summaryCopied, setSummaryCopied] = useState(false);
   const filterRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const generation = useRef(0);
+  const copyTimer = useRef<number | undefined>(undefined);
   const transport = snapshot.transport;
   const host = transport && transport.target !== 'local'
     ? transport.host ?? transport.name ?? t('sessions.acpHistoryHostLocal')
     : t('sessions.acpHistoryHostLocal');
+
+  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
 
   async function load(from: string | null) {
     const id = generation.current;
@@ -106,6 +131,9 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
     setLoadError('');
     setCancelled(false);
     setFilter('');
+    setSummaryOpen(false);
+    setSummaryDraft('');
+    setSummaryCopied(false);
     if (open && listable) void load(null);
     // A fresh list each time the dialog opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -154,6 +182,42 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
     } finally { setBusy(''); }
   }
 
+  async function fork(item: AcpNativeSession) {
+    if (busy || !supportsFork || !onFork) return;
+    setBusy(`fork:${item.nativeId}`);
+    setRowError('');
+    try {
+      await onFork(item.nativeId);
+      onClose();
+    } catch (value) {
+      setRowError(errorText(value));
+    } finally { setBusy(''); }
+  }
+
+  function openSummaryFallback() {
+    const generated = buildAcpConversationSummary(snapshot, {
+      toolName,
+      locale: isZh ? 'zh' : 'en',
+    });
+    setSummaryDraft(generated);
+    setSummaryOpen(true);
+    setRowError('');
+  }
+
+  async function submitSummaryNew() {
+    if (busy || !onNewWithSummary) return;
+    const text = summaryDraft.trim();
+    if (!text) return;
+    setBusy('summary');
+    setRowError('');
+    try {
+      await onNewWithSummary(text);
+      onClose();
+    } catch (value) {
+      setRowError(errorText(value));
+    } finally { setBusy(''); }
+  }
+
   const skeleton = loading && !sessions.length;
   const filterable = sessions.length >= HISTORY_FILTER_FROM;
   const trimmedFilter = filter.trim().toLowerCase();
@@ -176,6 +240,7 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
   }, [open, trimmedFilter]);
 
   function handleHistoryKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (summaryOpen || event.target instanceof HTMLTextAreaElement) return;
     if (!visibleSessions.length || busy || confirm) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
@@ -196,13 +261,108 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
     }
   }
 
-  return <GuideDialog open={open} title={t('sessions.acpHistoryTitle', { tool: toolName })} hint={listable ? t('sessions.acpHistoryHint') : undefined} closeDisabled={busy.startsWith('resume:') || busy === 'new'} onClose={close}>
+  const forkFallbackSection = !supportsFork && onNewWithSummary ? (
+    <div className={styles.historyFallback} data-acp-fork-unsupported="">
+      <div className={styles.historyFallbackHead}>
+        <span className={styles.historyFallbackNote}>
+          <Icon name="info" size={13} />
+          <span>
+            {isZh
+              ? `${toolName} 未声明协议分叉（session/fork）能力；可通过带可编辑摘要的方式新建独立对话。`
+              : `${toolName} did not declare protocol fork (session/fork) capability. You can start a new conversation with an editable summary instead.`}
+          </span>
+        </span>
+        {!summaryOpen && <Button
+          size="sm"
+          variant="secondary"
+          disabled={!!busy}
+          data-acp-history-summary-new=""
+          icon={<Icon name="plus" size={12} />}
+          onClick={openSummaryFallback}
+        >
+          {isZh ? '带摘要新建会话' : 'New conversation with editable summary'}
+        </Button>}
+      </div>
+      {summaryOpen && <div className={styles.historySummaryBox} data-acp-summary-panel="">
+        <div className={styles.historySummaryLabel}>
+          <strong>{isZh ? '新建独立对话 · 可编辑上下文摘要（非协议分叉）' : 'New conversation · Editable summary (not native fork)'}</strong>
+          <span className={styles.historySummaryCount}>
+            {summaryDraft.length} / {ACP_SUMMARY_MAX_CHARS}
+          </span>
+        </div>
+        <textarea
+          className={styles.historySummaryEditor}
+          data-acp-summary-editor=""
+          rows={7}
+          maxLength={ACP_SUMMARY_MAX_CHARS}
+          value={summaryDraft}
+          disabled={busy === 'summary'}
+          aria-label={isZh ? '可编辑会话摘要' : 'Editable conversation summary'}
+          onChange={(event) => setSummaryDraft(event.currentTarget.value)}
+        />
+        <div className={styles.historySummaryFoot}>
+          <div className={styles.historySummaryActions}>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!!busy}
+              icon={<Icon name="refresh" size={12} />}
+              onClick={openSummaryFallback}
+            >
+              {isZh ? '重新生成' : 'Regenerate'}
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              disabled={!summaryDraft.trim()}
+              icon={<Icon name={summaryCopied ? 'check' : 'copy'} size={12} />}
+              onClick={() => {
+                void writeClipboard(summaryDraft).then((ok) => {
+                  if (!ok) return;
+                  setSummaryCopied(true);
+                  window.clearTimeout(copyTimer.current);
+                  copyTimer.current = window.setTimeout(() => setSummaryCopied(false), 1600);
+                });
+              }}
+            >
+              {summaryCopied ? t('sessions.acpCopied') : (isZh ? '复制摘要' : 'Copy summary')}
+            </Button>
+          </div>
+          <div className={styles.historySummaryActions}>
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={busy === 'summary'}
+              onClick={() => setSummaryOpen(false)}
+            >
+              {t('sessions.acpHistoryDeleteCancel')}
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              disabled={!!busy || !summaryDraft.trim()}
+              data-acp-summary-confirm=""
+              icon={<Icon name="plus" size={12} />}
+              onClick={() => void submitSummaryNew()}
+            >
+              {busy === 'summary'
+                ? (isZh ? '正在创建…' : 'Starting…')
+                : (isZh ? '用摘要新建会话' : 'Start new conversation')}
+            </Button>
+          </div>
+        </div>
+      </div>}
+    </div>
+  ) : null;
+
+  return <GuideDialog open={open} title={t('sessions.acpHistoryTitle', { tool: toolName })} hint={listable ? t('sessions.acpHistoryHint') : undefined} closeDisabled={busy.startsWith('resume:') || busy.startsWith('fork:') || busy === 'new' || busy === 'summary'} onClose={close}>
     <div className={styles.history} data-acp-history="" onKeyDown={handleHistoryKeyDown}>
       {!listable ? <>
         <div className={styles.historyNote} role="status" data-acp-history-unsupported="">
           <span>{t('sessions.acpHistoryUnsupported', { tool: toolName })}</span>
           {onNewConversation && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void startNew()} icon={<Icon name="plus" size={12} />}>{t('sessions.acpNewConversation')}</Button>}
         </div>
+        {forkFallbackSection}
         {rowError && <p className={styles.historyError} role="alert">{rowError}</p>}
       </> : <>
         {loadError && <div className={styles.historyNote} role="alert">
@@ -308,6 +468,7 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
                       badge says so, and no disabled primary button competes with the rows
                       that can really be resumed. */}
                   {!item.current && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void resume(item)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryResume')}</Button>}
+                  {supportsFork && onFork && <Button size="sm" variant="secondary" disabled={!!busy} data-acp-history-fork="" onClick={() => void fork(item)} icon={<Icon name="branch" size={12} />}>{busy === `fork:${item.nativeId}` ? (isZh ? '分叉中…' : 'Forking…') : (isZh ? '分叉为新会话' : 'Fork')}</Button>}
                   {deletable && !item.current && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirm(item.nativeId)} icon={<Icon name="trash" size={12} />}>{t('sessions.acpHistoryDelete')}</Button>}
                 </>}
               </div>
@@ -325,6 +486,7 @@ export function AcpHistoryDialog({ open, snapshot, toolName, onClose, onList, on
             {sessions.length > 0 && <Button size="sm" variant="ghost" data-acp-history-retry="" disabled={!!busy} onClick={() => void load(null)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryRefresh')}</Button>}
           </div>
         </div>}
+        {forkFallbackSection}
       </>}
     </div>
   </GuideDialog>;

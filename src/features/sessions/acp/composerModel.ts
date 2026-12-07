@@ -1,4 +1,10 @@
 import type { AcpAttachment, AcpAvailableCommand, AcpConfigOption, AcpElicitationField, AcpElicitationSchema, AcpSessionConfig } from '../../../types/acp';
+import { terminalText, visibleControls } from './acpView.ts';
+import { safeTruncatePreservingSecrets } from './acpSummary.ts';
+
+/** Bounded context attachment sizes for `@` Git Diff and Terminal mentions (ADR-8). */
+export const ACP_CONTEXT_GIT_DIFF_MAX_BYTES = 32 * 1024;
+export const ACP_CONTEXT_TERMINAL_MAX_BYTES = 16 * 1024;
 
 /** The host's own image limits (ADR-7); checked here first so the person learns
  *  why before anything is sent, and checked again by the host. */
@@ -15,12 +21,149 @@ export type ComposerAttachment =
    *  `dataUrl`: the picture's data URL, built once when it was attached, so a render
    *  never rebuilds megabytes of base64 on every keystroke. */
   | { id: string; type: 'image'; name: string; mimeType: string; dataBase64: string; size: number; source?: string; index?: number; dataUrl?: string }
-  | { id: string; type: 'file'; name: string; path: string; fromMention?: boolean };
+  | { id: string; type: 'file'; name: string; path: string; fromMention?: boolean }
+  /** Bounded text context block attached via `@` (Git Diff or Terminal output, ADR-8).
+   *  Serialized ahead of the prompt text on send; never passed as a binary/file `AcpAttachment`. */
+  | { id: string; type: 'context'; kind: 'git_diff' | 'terminal'; name: string; label: string; content: string; truncated: boolean; sourceId?: string };
 
 export function attachmentPayload(items: ComposerAttachment[]): AcpAttachment[] {
-  return items.map((item) => item.type === 'image'
-    ? { type: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 }
-    : { type: 'file', path: item.path });
+  return items.flatMap<AcpAttachment>((item) => {
+    if (item.type === 'image') return [{ type: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 }];
+    if (item.type === 'file') return [{ type: 'file', path: item.path }];
+    return [];
+  });
+}
+
+const utf8Encoder = new TextEncoder();
+
+/**
+ * Truncates text so its UTF-8 byte length stays within `maxBytes`, never splitting
+ * UTF-16 surrogate pairs or `{{cliora-secret:<uuid>}}` placeholders.
+ */
+export function truncateUtf8Text(text: string, maxBytes: number): { content: string; truncated: boolean; byteLength: number } {
+  const limit = Math.max(0, Math.floor(maxBytes));
+  const fullBytes = utf8Encoder.encode(text).length;
+  if (fullBytes <= limit) {
+    return { content: text, truncated: false, byteLength: fullBytes };
+  }
+  if (limit === 0) return { content: '', truncated: true, byteLength: 0 };
+
+  let low = 0;
+  let high = text.length;
+  while (low < high) {
+    const mid = Math.ceil((low + high) / 2);
+    if (utf8Encoder.encode(text.slice(0, mid)).length <= limit) low = mid;
+    else high = mid - 1;
+  }
+  let cut = low;
+  // Never split a UTF-16 surrogate pair at the boundary.
+  if (cut > 0) {
+    const code = text.charCodeAt(cut - 1);
+    if (code >= 0xd800 && code <= 0xdbff) cut -= 1;
+  }
+  const safe = safeTruncatePreservingSecrets(text, cut, '');
+  return { content: safe, truncated: true, byteLength: utf8Encoder.encode(safe).length };
+}
+
+/** Formats terminal output for an `@` terminal context chip: strips ANSI CSI codes and bounds to 16 KiB. */
+export function formatTerminalContextContent(
+  terminal: {
+    command: string;
+    cwd?: string;
+    output: string;
+    truncated?: boolean;
+    exitStatus?: { exitCode: number | null; signal: string | null } | null;
+  },
+  maxBytes = ACP_CONTEXT_TERMINAL_MAX_BYTES,
+): { content: string; truncated: boolean } {
+  const headerParts = [`$ ${visibleControls(terminal.command || 'terminal')}`];
+  if (terminal.exitStatus) {
+    if (terminal.exitStatus.exitCode != null) headerParts.push(`[exit ${terminal.exitStatus.exitCode}]`);
+    else if (terminal.exitStatus.signal) headerParts.push(`[signal ${terminal.exitStatus.signal}]`);
+  }
+  const cleaned = terminalText(terminal.output || '').trimEnd();
+  const combined = cleaned ? `${headerParts.join(' ')}\n${cleaned}` : headerParts.join(' ');
+  const bounded = truncateUtf8Text(combined, maxBytes);
+  return {
+    content: bounded.content,
+    truncated: bounded.truncated || Boolean(terminal.truncated),
+  };
+}
+
+/** Formats Git worktree summary or single-file diff text for an `@` Git context chip (bounded to 32 KiB). */
+export function formatGitDiffContextContent(
+  input: {
+    branch?: string | null;
+    files?: readonly { path: string; status: string; staged?: boolean; unstaged?: boolean; additions?: number | null; deletions?: number | null }[];
+    path?: string;
+    change?: string;
+    oldText?: string | null;
+    newText?: string;
+    isBinary?: boolean;
+    diffText?: string;
+    truncated?: boolean;
+  },
+  maxBytes = ACP_CONTEXT_GIT_DIFF_MAX_BYTES,
+): { content: string; truncated: boolean } {
+  const lines: string[] = [];
+  if (input.diffText != null) {
+    lines.push(visibleControls(input.diffText));
+  } else if (input.path) {
+    lines.push(`File: ${visibleControls(input.path)} (${input.change ?? 'modify'})`);
+    if (input.isBinary) {
+      lines.push('[binary file omitted]');
+    } else {
+      if (input.oldText != null) {
+        lines.push('--- HEAD', visibleControls(input.oldText));
+      }
+      if (input.newText != null) {
+        lines.push('+++ WORKTREE', visibleControls(input.newText));
+      }
+    }
+  } else {
+    if (input.branch) lines.push(`Branch: ${visibleControls(input.branch)}`);
+    for (const file of input.files ?? []) {
+      const counts = file.additions != null || file.deletions != null
+        ? ` (+${file.additions ?? 0}/-${file.deletions ?? 0})`
+        : '';
+      const flags = [file.staged ? 'staged' : '', file.unstaged ? 'unstaged' : ''].filter(Boolean).join(',');
+      lines.push(`- [${file.status}${flags ? `:${flags}` : ''}] ${visibleControls(file.path)}${counts}`);
+    }
+  }
+  const combined = lines.join('\n').trim();
+  const bounded = truncateUtf8Text(combined, maxBytes);
+  return {
+    content: bounded.content,
+    truncated: bounded.truncated || Boolean(input.truncated),
+  };
+}
+
+/**
+ * Prepends any attached `context` chips (Git Diff / Terminal output) as clearly
+ * delimited blocks ahead of the user prompt text. Returns `text` unchanged when
+ * no context attachments are present.
+ */
+export function composePromptWithContexts(
+  text: string,
+  attachments: readonly ComposerAttachment[],
+  options: { zh?: boolean } = {},
+): string {
+  const contexts = attachments.filter(
+    (item): item is Extract<ComposerAttachment, { type: 'context' }> => item.type === 'context',
+  );
+  if (!contexts.length) return text;
+  const zh = Boolean(options.zh);
+  const blocks = contexts.map((item) => {
+    const kindLabel = item.kind === 'git_diff'
+      ? (zh ? 'Git 变更' : 'Git Diff')
+      : (zh ? '终端输出' : 'Terminal Output');
+    const note = item.truncated
+      ? (zh ? '\n[注：上下文内容超出长度上限，已截断]' : '\n[Note: context truncated to size limit]')
+      : '';
+    return `[Context: ${kindLabel} — ${item.label}]\n\`\`\`text\n${item.content}\n\`\`\`${note}`;
+  });
+  const body = text.trim();
+  return body ? `${blocks.join('\n\n')}\n\n${body}` : blocks.join('\n\n');
 }
 
 /** The picture's data URL: the one built when it was attached, or one built now. */
@@ -86,6 +229,16 @@ export function insertMention(draft: string, start: number, caret: number, path:
   const after = draft.slice(caret).replace(/^\S*/, '');
   const inserted = `@${quoted} `;
   return { text: before + inserted + after.replace(/^ /, ''), caret: before.length + inserted.length };
+}
+
+/** Removes the active `@query` token at `start..caret` (used when attaching a context chip or inserting a prompt). */
+export function removeMentionToken(draft: string, start: number, caret: number): { text: string; caret: number } {
+  const before = draft.slice(0, start);
+  const after = draft.slice(caret).replace(/^\S*/, '');
+  if (before.endsWith(' ') && after.startsWith(' ')) {
+    return { text: `${before}${after.slice(1)}`, caret: before.length };
+  }
+  return { text: `${before}${after}`, caret: before.length };
 }
 
 /** Earlier prompts for the up and down keys, oldest first, without repeats in a row. */
@@ -623,14 +776,23 @@ export function partitionAcpSettings(
   return { inline, overflow, overflowActiveCount: countActiveOverflowSettings(overflow, valueOf) };
 }
 
-/* ---------- `@` file references (R20) ---------- */
+/* ---------- `@` multi-category context references (R20, R8) ---------- */
 
-export type MentionKind = 'file' | 'directory';
+export type MentionKind = 'file' | 'directory' | 'git_diff' | 'terminal' | 'prompt';
+export type MentionCategory = 'all' | 'files' | 'git' | 'terminal' | 'prompts';
 
-/** One row of the `@` list: a file to reference, or a directory to open. */
+/** One row of the `@` list: a file/directory, Git diff, terminal output, or prompt template. */
 export type MentionOption = {
   path: string;
   kind: MentionKind;
+  /** Display title for non-file context entries (files/directories use `path`). */
+  label?: string;
+  /** Optional secondary metadata (git stats, terminal exit/preview, prompt preview). */
+  detail?: string;
+  /** Source identifier (terminalId, promptId, 'worktree:summary', or file path). */
+  sourceId?: string;
+  /** Prompt version for `kind === 'prompt'`. */
+  promptVersion?: number;
   /** The label's runs, with the typed characters marked. */
   runs: MatchRun[];
   /** How the list scores it; higher first. */
@@ -638,6 +800,196 @@ export type MentionOption = {
   /** Chosen earlier in this session, so it comes before equally good names. */
   recent: boolean;
 };
+
+export type MentionGitSource = {
+  available: boolean;
+  reason?: string | null;
+  branch?: string | null;
+  files: readonly {
+    path: string;
+    status: string;
+    staged?: boolean;
+    unstaged?: boolean;
+    additions?: number | null;
+    deletions?: number | null;
+  }[];
+  truncated?: boolean;
+};
+
+export type MentionTerminalSource = {
+  terminalId: string;
+  command: string;
+  cwd?: string;
+  output: string;
+  truncated?: boolean;
+  exitStatus?: { exitCode: number | null; signal: string | null } | null;
+};
+
+export type MentionPromptSource = {
+  id: string;
+  version: number;
+  title: string;
+  preview?: string;
+  tags?: readonly string[];
+  favorite?: boolean;
+};
+
+/** Returns which `@` mention categories are enabled for the current session target. */
+export function availableMentionCategories(input: {
+  canListFiles: boolean;
+  hasGit: boolean;
+}): Array<{ id: MentionCategory; enabled: boolean }> {
+  return [
+    { id: 'all', enabled: true },
+    { id: 'files', enabled: input.canListFiles },
+    { id: 'git', enabled: input.canListFiles && input.hasGit },
+    { id: 'terminal', enabled: true },
+    { id: 'prompts', enabled: true },
+  ];
+}
+
+/**
+ * Combines file/directory mentions with Git Diff, Terminal output, and Prompt template
+ * options according to the selected category and session capabilities (ADR-8).
+ *
+ * When `canListFiles` is false (Endpoint or unverified SSH), `file`, `directory`, and
+ * `git_diff` options are NEVER emitted — while `terminal` and `prompt` remain available.
+ */
+export function buildMultiCategoryMentions(input: {
+  category: MentionCategory;
+  query: string;
+  canListFiles: boolean;
+  files: readonly string[];
+  recentFiles?: readonly string[];
+  git?: MentionGitSource | null;
+  terminals?: readonly MentionTerminalSource[];
+  prompts?: readonly MentionPromptSource[];
+  zh?: boolean;
+}): MentionOption[] {
+  const { category, query, canListFiles, files, recentFiles = [], git, terminals = [], prompts = [], zh = false } = input;
+  const trimmed = query.trim();
+  const results: MentionOption[] = [];
+
+  if (canListFiles && (category === 'all' || category === 'files')) {
+    results.push(...mentionOptions(files, query, recentFiles));
+  }
+
+  if (canListFiles && (category === 'all' || category === 'git') && git?.available && git.files.length > 0) {
+    const gitRows: MentionOption[] = [];
+    const summaryLabel = zh
+      ? `Git 变更摘要（${git.files.length} 个文件）`
+      : `Git diff summary (${git.files.length} files)`;
+    const summaryDetail = git.branch ? `${git.branch}` : (zh ? '全部工作区变更' : 'All worktree changes');
+    const summaryMatch = !trimmed
+      ? { score: 10, runs: [{ text: summaryLabel, hit: false }] }
+      : fuzzyMatch(summaryLabel, trimmed)
+        ?? (fuzzyMatch('git diff changes 变更', trimmed) ? { score: 8, runs: [{ text: summaryLabel, hit: false }] } : null);
+    if (summaryMatch) {
+      gitRows.push({
+        path: 'git:summary',
+        kind: 'git_diff',
+        label: summaryLabel,
+        detail: summaryDetail,
+        sourceId: 'worktree:summary',
+        runs: summaryMatch.runs,
+        score: summaryMatch.score + 20,
+        recent: false,
+      });
+    }
+    for (const file of git.files.slice(0, 60)) {
+      const match = !trimmed
+        ? { score: 2, runs: [{ text: file.path, hit: false }] }
+        : fuzzyMatch(file.path, trimmed)
+          ?? (fuzzyMatch(`git ${file.path}`, trimmed) ? { score: 1, runs: [{ text: file.path, hit: false }] } : null);
+      if (!match) continue;
+      const stats = file.additions != null || file.deletions != null
+        ? `+${file.additions ?? 0}/-${file.deletions ?? 0}`
+        : file.status;
+      gitRows.push({
+        path: file.path,
+        kind: 'git_diff',
+        label: file.path,
+        detail: `${file.status}${stats !== file.status ? ` · ${stats}` : ''}`,
+        sourceId: file.path,
+        runs: match.runs,
+        score: match.score,
+        recent: false,
+      });
+    }
+    if (category === 'git') {
+      gitRows.sort((a, b) => b.score - a.score || a.path.localeCompare(b.path));
+    }
+    results.push(...gitRows);
+  }
+
+  if (category === 'all' || category === 'terminal') {
+    const termRows: MentionOption[] = [];
+    // Most recent terminal first.
+    for (let index = terminals.length - 1; index >= 0; index -= 1) {
+      const term = terminals[index];
+      const command = visibleControls((term.command || '').trim() || term.terminalId);
+      const outputLine = terminalText(term.output || '').trim().split('\n').pop()?.trim() ?? '';
+      const label = command;
+      const match = !trimmed
+        ? { score: 4, runs: [{ text: label, hit: false }] }
+        : fuzzyMatch(label, trimmed)
+          ?? (fuzzyMatch(`terminal cmd output 终端 ${label}`, trimmed)
+            ? { score: 2, runs: [{ text: label, hit: false }] }
+            : null);
+      if (!match) continue;
+      const exitNote = term.exitStatus
+        ? (term.exitStatus.exitCode != null ? `exit ${term.exitStatus.exitCode}` : term.exitStatus.signal ?? '')
+        : (zh ? '运行中' : 'running');
+      const detail = [exitNote, outputLine.slice(0, 80)].filter(Boolean).join(' · ');
+      termRows.push({
+        path: `terminal:${term.terminalId}`,
+        kind: 'terminal',
+        label,
+        detail,
+        sourceId: term.terminalId,
+        runs: match.runs,
+        score: match.score,
+        recent: false,
+      });
+    }
+    results.push(...termRows);
+  }
+
+  if (category === 'all' || category === 'prompts') {
+    const promptRows: MentionOption[] = [];
+    for (const prompt of prompts.slice(0, 40)) {
+      const title = visibleControls(prompt.title || prompt.id);
+      const tagsText = (prompt.tags ?? []).join(' ');
+      const match = !trimmed
+        ? { score: prompt.favorite ? 6 : 3, runs: [{ text: title, hit: false }] }
+        : fuzzyMatch(title, trimmed)
+          ?? (prompt.preview && fuzzyMatch(prompt.preview, trimmed)
+            ? { score: 1, runs: [{ text: title, hit: false }] }
+            : null)
+          ?? (tagsText && fuzzyMatch(tagsText, trimmed)
+            ? { score: 1, runs: [{ text: title, hit: false }] }
+            : null)
+          ?? (fuzzyMatch(`prompt template 模板 ${title}`, trimmed)
+            ? { score: 1, runs: [{ text: title, hit: false }] }
+            : null);
+      if (!match) continue;
+      promptRows.push({
+        path: `prompt:${prompt.id}`,
+        kind: 'prompt',
+        label: title,
+        detail: prompt.preview ? visibleControls(prompt.preview).slice(0, 100) : tagsText,
+        sourceId: prompt.id,
+        promptVersion: prompt.version,
+        runs: match.runs,
+        score: match.score + (prompt.favorite ? 2 : 0),
+        recent: Boolean(prompt.favorite),
+      });
+    }
+    results.push(...promptRows);
+  }
+
+  return results.slice(0, 200);
+}
 
 /**
  * The `@` list for what is typed: files the host returned that match, and the

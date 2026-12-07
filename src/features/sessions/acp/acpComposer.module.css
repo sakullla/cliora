@@ -318,6 +318,30 @@
 .menuHead > svg { flex: none; color: var(--term-accent); }
 .menuNote { font-weight: var(--fw-medium); color: var(--term-text-3); }
 .menuKeys { margin-left: auto; color: var(--term-text-3); font-weight: var(--fw-regular); white-space: nowrap; }
+.menuTabs {
+  display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-1);
+  padding: var(--space-1_5) var(--space-2_5);
+  border-bottom: 1px solid var(--term-line);
+  background: color-mix(in srgb, var(--term-well) 48%, var(--term-float));
+  overflow-x: auto; scrollbar-width: none;
+}
+.menuTabs::-webkit-scrollbar { display: none; }
+.menuTab {
+  appearance: none; box-shadow: none;
+  display: inline-flex; flex: none; align-items: center; height: 22px; min-height: 0; padding: 0 var(--space-2);
+  border: 1px solid var(--term-line); border-radius: var(--radius-pill);
+  background: transparent; color: var(--term-text-2);
+  font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.menuTab:hover:not(:disabled) { border-color: var(--term-frame); background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
+.menuTab[aria-selected='true'] {
+  border-color: color-mix(in srgb, var(--term-accent) 48%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 13%, transparent);
+  color: var(--term-accent); font-weight: var(--fw-semibold);
+}
+.menuTab:disabled { opacity: .42; cursor: not-allowed; }
+.menuTab:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 .menuList { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-1_5); scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent; }
 .menuOption {
   position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2_5); min-width: 0;
@@ -448,6 +472,55 @@
 .tray:has(.trayItem[data-attachment='image']) { gap: var(--space-2); padding: var(--space-2_5) var(--space-3) var(--space-2); }
 /* A file is a compact chip: icon, name, remove. */
 .trayItem[data-attachment='file'] { padding: var(--space-0_5) var(--space-0_75) var(--space-0_5) var(--space-2); border-radius: var(--radius-pill); }
+.trayItem[data-attachment='context'] {
+  padding: var(--space-0_5) var(--space-0_75) var(--space-0_5) var(--space-2);
+  border-color: color-mix(in srgb, var(--term-accent) 34%, var(--term-line));
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-accent) 7%, var(--term-bg));
+}
+.trayContextTag {
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--term-warning) 14%, transparent);
+  color: var(--term-warning); font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.45; white-space: nowrap;
+}
+
+/* Follow-up prompt suggestions bar above the composer card (R8). */
+.suggestionsBar {
+  display: flex; align-items: center; gap: var(--space-1_5); min-width: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--term-line) 80%, transparent);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--term-well) 60%, var(--term-bg));
+}
+.suggestionsIcon { display: inline-grid; flex: none; place-items: center; color: var(--term-accent); }
+.suggestionsList {
+  display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0;
+}
+.suggestionChip {
+  appearance: none; box-shadow: none;
+  display: inline-flex; flex: 0 1 auto; align-items: center; max-width: 100%; min-width: 0;
+  min-height: 24px; padding: 0 var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-accent) 26%, var(--term-line));
+  border-radius: var(--radius-pill);
+  background: var(--term-raise); color: var(--term-fg);
+  font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.3; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.suggestionChip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestionChip:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--term-accent) 55%, var(--term-line));
+  background: color-mix(in srgb, var(--term-accent) 11%, var(--term-raise));
+  color: var(--term-accent); box-shadow: none;
+}
+.suggestionChip:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+.suggestionsDismiss {
+  appearance: none; box-shadow: none;
+  display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0;
+  border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--term-text-3); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.suggestionsDismiss:hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); box-shadow: none; }
+.suggestionsDismiss:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 
 /* A dropped image the host is still reading: a preview-sized placeholder. */
 .trayItem[data-attachment='reading'] { color: var(--term-text-3); }
@@ -1505,7 +1578,83 @@
   font-size: var(--fs-caption); text-align: center;
 }
 
+/* History dialog fork-unsupported & editable summary fallback (R6). */
+.historyFallback {
+  display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.historyFallbackHead {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0;
+}
+.historyFallbackNote {
+  display: inline-flex; flex: 1 1 18em; align-items: flex-start; gap: var(--space-1_5); min-width: 0;
+  color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere;
+}
+.historyFallbackNote > svg { flex: none; margin-top: var(--space-0_5); color: var(--text-3); }
+.historySummaryBox {
+  display: flex; flex-direction: column; gap: var(--space-2); min-width: 0;
+  padding-top: var(--space-2); border-top: 1px solid var(--line);
+}
+.historySummaryLabel {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1_5);
+  color: var(--text); font-size: var(--fs-caption);
+}
+.historySummaryCount {
+  color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums;
+}
+.historySummaryEditor {
+  display: block; width: 100%; min-width: 0; padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--control-line); border-radius: var(--radius-sm);
+  background: var(--surface); color: var(--text);
+  font: inherit; font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.5;
+  resize: vertical;
+}
+.historySummaryEditor:focus {
+  outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.historySummaryFoot {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2);
+}
+.historySummaryActions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
+
+/* Export Markdown dialog (app dialog tokens, R9). */
+.exportDialog { display: flex; flex-direction: column; gap: var(--space-3); min-width: 0; }
+.exportOptions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); }
+.exportOption {
+  display: inline-flex; align-items: center; gap: var(--space-1_5);
+  color: var(--text); font-size: var(--fs-caption); cursor: pointer;
+}
+.exportOption input { margin: 0; accent-color: var(--accent); }
+.exportNotice {
+  display: flex; align-items: flex-start; gap: var(--space-1_5); margin: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--line); border-radius: var(--radius-sm);
+  background: var(--surface-2); color: var(--text-2); font-size: var(--fs-micro); line-height: 1.45;
+}
+.exportNotice > svg { flex: none; margin-top: 1px; color: var(--accent); }
+.exportMeta {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+}
+.exportSize { color: var(--text-3); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+.exportPreview {
+  max-height: min(360px, 48vh); margin: 0; padding: var(--space-2_5) var(--space-3); overflow: auto;
+  border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2);
+  color: var(--text); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.5;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.exportStatus {
+  display: flex; align-items: center; gap: var(--space-1_5); margin: 0;
+  color: var(--accent); font-size: var(--fs-caption); overflow-wrap: anywhere;
+}
+.exportStatus > svg { flex: none; }
+.exportActions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-2);
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .inputExpandBtn, .button, .toolButton, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .telemetryBarFill, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
+  .composerCard, .inputExpandBtn, .button, .toolButton, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .suggestionChip, .suggestionsDismiss, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .telemetryBarFill, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
   .trayReading::after, .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after { animation: none; }
 }

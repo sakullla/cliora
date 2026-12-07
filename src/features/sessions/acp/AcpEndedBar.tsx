@@ -36,6 +36,9 @@ export function AcpEndedBar({
   onResume,
   onNewConversation,
   onOpenTerminal,
+  onReconnect,
+  onResumeHistory,
+  onExportMarkdown,
 }: {
   snapshot: AcpSessionSnapshot;
   busy?: boolean;
@@ -45,9 +48,16 @@ export function AcpEndedBar({
   onResume?: () => Promise<void>;
   onNewConversation?: () => Promise<void>;
   onOpenTerminal?: () => Promise<void>;
+  /** Direct reconnect action for disconnected endpoint conversations (R2). */
+  onReconnect?: () => Promise<void> | void;
+  /** Direct resume history action for endpoint conversations with a native session id (R2). */
+  onResumeHistory?: () => Promise<void> | void;
+  /** Open Markdown export dialog when the ended timeline has content (R9). */
+  onExportMarkdown?: () => void;
 }) {
-  const { t } = useTranslation();
-  const [action, setAction] = useState<'' | 'resume' | 'new' | 'terminal'>('');
+  const { t, i18n } = useTranslation();
+  const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
+  const [action, setAction] = useState<'' | 'resume' | 'new' | 'terminal' | 'reconnect' | 'resumeHistory'>('');
   const [error, setError] = useState('');
 
   const failed = snapshot.state === 'failed';
@@ -58,6 +68,11 @@ export function AcpEndedBar({
   const disconnected = !failed && (unexpectedEnd || snapshot.lastTurnReason === 'disconnected');
   const failureReason = failed ? latestFailureDetail(snapshot) : '';
   const hostedDisconnect = snapshot.hasSshOwner && snapshot.endReason === 'exited';
+  const isEndpoint = snapshot.transport?.target === 'endpoint';
+  const showEndpointReconnect = isEndpoint && !!onReconnect && snapshot.transport?.phase !== 'ready';
+  const showEndpointResumeHistory = isEndpoint && !!onResumeHistory && !!snapshot.nativeSessionId;
+  const showExport = !!onExportMarkdown && (snapshot.timeline?.length ?? 0) > 0;
+  const hasPrimaryRecovery = Boolean(onResume || showEndpointReconnect || showEndpointResumeHistory);
   const title = t(hostedDisconnect ? 'sessions.sshDisconnectedTitle'
     : failed ? 'sessions.acpFailedTitle' : 'sessions.acpEndedTitle');
   const detail = failureReason
@@ -67,7 +82,7 @@ export function AcpEndedBar({
       : t('sessions.acpEndedHint');
   const disabled = busy || reattaching || !!action;
 
-  async function runAction(kind: 'resume' | 'new' | 'terminal', task: () => Promise<void>) {
+  async function runAction(kind: 'resume' | 'new' | 'terminal' | 'reconnect' | 'resumeHistory', task: () => Promise<void> | void) {
     if (disabled) return;
     setAction(kind);
     setError('');
@@ -96,10 +111,34 @@ export function AcpEndedBar({
         <p className={styles.endedDetail}>{detail}</p>
       </div>
       <div className={styles.endedActions}>
-        {onResume && <button
+        {showEndpointReconnect && onReconnect && <button
           type="button"
           className={styles.button}
           data-variant="primary"
+          data-acp-ended-reconnect=""
+          disabled={disabled}
+          aria-busy={action === 'reconnect' || undefined}
+          onClick={() => void runAction('reconnect', onReconnect)}
+        >
+          <Icon name="refresh" size={13} />
+          {t('sessions.acpReconnect')}
+        </button>}
+        {showEndpointResumeHistory && onResumeHistory && <button
+          type="button"
+          className={styles.button}
+          data-variant={showEndpointReconnect ? 'secondary' : 'primary'}
+          data-acp-ended-resume-history=""
+          disabled={disabled}
+          aria-busy={action === 'resumeHistory' || undefined}
+          onClick={() => void runAction('resumeHistory', onResumeHistory)}
+        >
+          <Icon name="clock" size={13} />
+          {t('sessions.acpResumeHistory')}
+        </button>}
+        {onResume && <button
+          type="button"
+          className={styles.button}
+          data-variant={showEndpointReconnect || showEndpointResumeHistory ? 'secondary' : 'primary'}
           data-acp-ended-resume=""
           disabled={disabled}
           aria-busy={(reattaching || action === 'resume') || undefined}
@@ -111,16 +150,16 @@ export function AcpEndedBar({
         {onNewConversation && <button
           type="button"
           className={styles.button}
-          data-variant={onResume ? 'secondary' : 'primary'}
+          data-variant={hasPrimaryRecovery ? 'secondary' : 'primary'}
           data-acp-ended-new=""
           disabled={disabled}
           aria-busy={action === 'new' || undefined}
           onClick={() => void runAction('new', onNewConversation)}
         >
-          <Icon name={onResume ? 'plus' : 'refresh'} size={13} />
+          <Icon name={hasPrimaryRecovery ? 'plus' : 'refresh'} size={13} />
           {action === 'new'
             ? t('sessions.acpReopening')
-            : t(onResume ? 'sessions.acpEndedNewConversation' : 'sessions.acpRestoreReopen')}
+            : t(hasPrimaryRecovery ? 'sessions.acpEndedNewConversation' : 'sessions.acpRestoreReopen')}
         </button>}
         {onOpenTerminal && <button
           type="button"
@@ -131,6 +170,16 @@ export function AcpEndedBar({
         >
           <Icon name="terminal" size={13} />
           {action === 'terminal' ? t('sessions.acpOpeningTerminal') : t('sessions.acpOpenTerminalShort')}
+        </button>}
+        {showExport && onExportMarkdown && <button
+          type="button"
+          className={styles.button}
+          data-acp-ended-export=""
+          disabled={busy}
+          onClick={onExportMarkdown}
+        >
+          <Icon name="download" size={13} />
+          {isZh ? '导出 Markdown' : 'Export Markdown'}
         </button>}
       </div>
     </div>

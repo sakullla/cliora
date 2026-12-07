@@ -7,8 +7,8 @@ import { highlightRuns } from '../../../components/CommandPalette';
 import { Icon } from '../../../components/Icon';
 import { nativeAvailable } from '../../../lib/native';
 import { modLabel } from '../../../lib/shortcut';
-import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpSessionSnapshot } from '../../../types/acp';
-import type { PromptContext } from '../../../types/prompts';
+import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpSessionSnapshot, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../../types/acp';
+import type { PromptContext, PromptSummary } from '../../../types/prompts';
 import type { BusinessWorkspace } from '../../../types/workspaces';
 import { PromptPicker, type PromptPickerHandle } from '../PromptPicker';
 import { AcpGrantBadges } from './AcpGrantBadges';
@@ -24,7 +24,7 @@ import {
   beginAcpSend, composerAttachments, endAcpSend, queueOf, queuePreview, queuedLabels,
   type QueuedPrompt,
 } from './acpQueue.ts';
-import { acp } from '../../../lib/native';
+import { acp, native } from '../../../lib/native';
 import type { AcpQueueChange, AcpQueueOp } from '../../../types/acp';
 
 /** One change to the queue, answered with the whole queue (and a removed prompt). */
@@ -32,10 +32,10 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
   return acp.queue(sessionId, op);
 }
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, INLINE_PILL_WIDTH, MORE_BUTTON_WIDTH, attachmentPayload, baseName, composerPlaceholder, draftReferences, draftTokens, filesUnavailableKey,
-  submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands, mentionOptions,
-  mentionQuery, nextImageIndex, nextRateFits, promptHistory, readBase64, removeImageReference, removeReference, slashQuery, stripImageReferences, withImageDataUrl,
-  type ComposerAttachment, type MentionOption,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, INLINE_PILL_WIDTH, MORE_BUTTON_WIDTH, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerPlaceholder, draftReferences, draftTokens, filesUnavailableKey,
+  formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands,
+  mentionQuery, nextImageIndex, nextRateFits, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, slashQuery, stripImageReferences, withImageDataUrl,
+  type ComposerAttachment, type MentionCategory, type MentionOption,
 } from './composerModel';
 import { acpRunPhase } from './acpView';
 import styles from './acpComposer.module.css';
@@ -88,6 +88,11 @@ export type AcpComposerHandle = {
    *  While a turn runs it joins the queue instead. Rejects with the host's reason; the
    *  tray stays as it was. */
   submitText: (text: string) => Promise<void>;
+  /** Send or enqueue ONLY the provided plain text with empty attachments, leaving any
+   *  unrelated composer draft text and pending tray attachments untouched (R4, R8).
+   *  Optional on the interface for backwards compatibility with `AcpConversationHandle`
+   *  wrappers; always implemented by `AcpComposer`. */
+  submitPlainText?: (text: string) => Promise<void>;
   /** Replace the draft with a previous message and move focus to the end without sending. */
   fillDraft: (text: string) => void;
   /** Send the prompt of the last turn again (R9). The attachments it carried go along
@@ -218,6 +223,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   dragActive?: boolean;
   /** The login panel stands in for the input; the draft is kept meanwhile. */
   hidden?: boolean;
+  /** Optional Git worktree changes supplied by the parent for `@` Git context mentions (R8). */
+  worktreeChanges?: AcpWorktreeChanges | null;
+  /** Optional loader for a single worktree file diff when chosen via `@` Git mentions (R8). */
+  onLoadWorktreeDiff?: (path: string) => Promise<AcpWorktreeFileDiff>;
+  /** Optional refresh callback for Git worktree changes. */
+  onRefreshWorktreeChanges?: () => Promise<AcpWorktreeChanges | null> | void;
 }>(function AcpComposer({
   snapshot,
   toolName,
@@ -238,8 +249,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   workspaces = [],
   dragActive = false,
   hidden = false,
+  worktreeChanges = null,
+  onLoadWorktreeDiff,
+  onRefreshWorktreeChanges,
 }, ref) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
   const listId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const toolIconsRef = useRef<HTMLDivElement | null>(null);
@@ -287,10 +302,16 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [menuIndex, setMenuIndex] = useState(0);
   /** The token the person dismissed with Escape; its menu stays closed until it changes. */
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const [mentionCategory, setMentionCategory] = useState<MentionCategory>('all');
   const [fileState, setFileState] = useState<FileState>({ query: '', files: [], truncated: false, loading: false, error: '' });
   const fileSeq = useRef(0);
   /** A lookup the person asked to try again: a fresh request for the same query. */
   const [fileRetry, setFileRetry] = useState(0);
+  const [fetchedWorktree, setFetchedWorktree] = useState<AcpWorktreeChanges | null>(null);
+  const worktreeSeq = useRef(0);
+  const [promptMentions, setPromptMentions] = useState<{ query: string; items: PromptSummary[]; loading: boolean }>({ query: '', items: [], loading: false });
+  const promptMentionSeq = useRef(0);
+  const [dismissedSuggestionsKey, setDismissedSuggestionsKey] = useState('');
   /** Files referenced earlier in this session, so the `@` list offers them first. */
   const recentRef = useRef<string[]>([]);
   const [sent, setSent] = useState<string[]>([]);
@@ -523,23 +544,52 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   const slash = commands.length ? slashQuery(draft, caret) : null;
   const slashMatches = useMemo(() => (slash == null ? [] : matchCommands(commands, slash)), [commands, slash]);
-  const mention = canListFiles && slash == null && live ? mentionQuery(draft, caret) : null;
-  // A `@` typed where nothing can be listed says why, instead of opening an empty list.
-  const mentionBlocked = !canListFiles && live && slash == null && mentionQuery(draft, caret) != null;
+  const mention = slash == null && live ? mentionQuery(draft, caret) : null;
+  // A `@` typed where target files cannot be listed still surfaces why files/git are unavailable,
+  // while keeping terminal output and prompt templates available (R8).
+  const mentionBlocked = !canListFiles && live && slash == null && mention != null;
   const slashKey = slash != null ? `slash:${slash}` : null;
   const mentionKey = mention ? `mention:${mention.start}` : null;
-  const slashOpen = slash != null && dismissed !== slashKey;
-  const mentionOpen = !!mention && dismissed !== mentionKey;
-  const mentionRows = useMemo(
-    () => (mention ? mentionOptions(fileState.files, mention.query, recentRef.current) : []),
-    [mention?.query, fileState.files],
+  const effectiveWorktree = canListFiles ? (worktreeChanges ?? fetchedWorktree) : null;
+  const hasGitMentions = Boolean(canListFiles && effectiveWorktree?.available);
+  const mentionCategories = useMemo(
+    () => availableMentionCategories({ canListFiles, hasGit: hasGitMentions }),
+    [canListFiles, hasGitMentions],
   );
-  const mentionReady = mention != null && fileState.query === mention.query;
+  const slashOpen = slash != null && dismissed !== slashKey;
+  const mentionActive = !!mention && dismissed !== mentionKey;
+  const mentionRows = useMemo(
+    () => (mention
+      ? buildMultiCategoryMentions({
+        category: mentionCategory,
+        query: mention.query,
+        canListFiles,
+        files: fileState.files,
+        recentFiles: recentRef.current,
+        git: effectiveWorktree,
+        terminals: snapshot.terminals ?? [],
+        prompts: promptMentions.items,
+        zh: isZh,
+      })
+      : []),
+    [mention?.query, mentionCategory, canListFiles, fileState.files, effectiveWorktree, snapshot.terminals, promptMentions.items, isZh],
+  );
+  const filesExpected = canListFiles && (mentionCategory === 'all' || mentionCategory === 'files');
+  const mentionReady = mention != null && (!filesExpected || fileState.query === mention.query);
+  const hasNonFileContext = (snapshot.terminals?.length ?? 0) > 0 || promptMentions.items.length > 0 || mentionCategory === 'terminal' || mentionCategory === 'prompts';
+  // On non-local/endpoint targets without file access, open the context mention menu whenever
+  // the query is bare `@` or non-file context sources (terminals / prompts) are available.
+  const mentionOpen = mentionActive && (canListFiles || hasNonFileContext || mention!.query === '');
   const menuItems = slashOpen ? slashMatches.length : mentionOpen && mentionReady ? mentionRows.length : 0;
   const menuOpen = slashOpen || mentionOpen;
   const activeIndex = menuItems ? Math.min(menuIndex, menuItems - 1) : 0;
   /** The draft's `@` references, shown as removable chips under the input. */
   const references = useMemo(() => draftReferences(draft), [draft]);
+
+  // Reset category filter whenever a new `@` token starts.
+  useEffect(() => {
+    setMentionCategory('all');
+  }, [mentionKey]);
 
   // Reveal the active option when the list opens, its results change or the
   // selection moves — a wrap from one end to the other lands outside the visible
@@ -549,7 +599,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     if (!menuOpen || !menuItems) return;
     const option = menuListRef.current?.querySelector<HTMLElement>('[aria-selected="true"]');
     option?.scrollIntoView({ block: 'nearest' });
-  }, [menuOpen, menuItems, activeIndex, slashKey, mentionKey, fileState.query]);
+  }, [menuOpen, menuItems, activeIndex, slashKey, mentionKey, mentionCategory, fileState.query]);
 
   /** Take the selection with the pointer, but only when the pointer really moved.
    *  A browser re-dispatches a mouse move after the list scrolls under a resting
@@ -563,10 +613,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setMenuIndex(index);
   }
 
-  // Look up files for the `@` being typed; a stale answer never replaces a newer one.
+  // Look up files for the `@` being typed (strictly only when `canListFiles`); a stale answer never replaces a newer one.
   const mentionText = mentionOpen ? mention!.query : null;
   useEffect(() => {
-    if (mentionText == null) return;
+    if (mentionText == null || !canListFiles || (mentionCategory !== 'all' && mentionCategory !== 'files')) return;
     const id = (fileSeq.current += 1);
     setFileState((current) => ({ ...current, loading: true, error: '' }));
     const timer = window.setTimeout(() => {
@@ -578,9 +628,50 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     // onListFiles is a fresh closure on every render; the query (or a retry) alone
     // decides a lookup.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mentionText, fileRetry]);
+  }, [mentionText, fileRetry, canListFiles, mentionCategory]);
 
-  useEffect(() => { setMenuIndex(0); }, [slashKey, mentionKey, fileState.query]);
+  // Lazily load Git worktree changes when `@` opens on a file-capable target and the parent did not pass them.
+  useEffect(() => {
+    if (!mentionOpen || !canListFiles) return;
+    if (worktreeChanges != null) return;
+    const id = (worktreeSeq.current += 1);
+    const load = onRefreshWorktreeChanges
+      ? Promise.resolve(onRefreshWorktreeChanges())
+      : (nativeAvailable ? acp.worktreeChanges(sessionId) : Promise.resolve(null));
+    void load
+      .then((result) => {
+        if (worktreeSeq.current === id && result) setFetchedWorktree(result);
+      })
+      .catch(() => {
+        if (worktreeSeq.current === id) setFetchedWorktree(null);
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentionOpen, mentionKey, canListFiles, sessionId, worktreeChanges != null]);
+
+  // Lazily query prompt templates for `@` mentions (available on every target, including Endpoint).
+  useEffect(() => {
+    if (!mentionActive || !promptContext || (mentionCategory !== 'all' && mentionCategory !== 'prompts')) return;
+    const query = mention?.query ?? '';
+    const id = (promptMentionSeq.current += 1);
+    setPromptMentions((current) => ({ ...current, loading: true }));
+    const timer = window.setTimeout(() => {
+      void native.queryPrompts(promptContext, { search: query, limit: 20 })
+        .then((page) => {
+          if (promptMentionSeq.current === id) {
+            setPromptMentions({ query, items: page?.items ?? [], loading: false });
+          }
+        })
+        .catch(() => {
+          if (promptMentionSeq.current === id) {
+            setPromptMentions({ query, items: [], loading: false });
+          }
+        });
+    }, 120);
+    return () => window.clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mentionActive, mention?.query, mentionCategory, promptContext?.targetId, promptContext?.workspaceId, promptContext?.repositoryId]);
+
+  useEffect(() => { setMenuIndex(0); }, [slashKey, mentionKey, mentionCategory, fileState.query]);
 
   // Only rebuild user prompt history when user messages actually change (never on streamed agent chunks).
   const userMessagesRef = useRef<{ refs: AcpSessionSnapshot['timeline']; texts: string[] }>({ refs: [], texts: [] });
@@ -875,7 +966,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   function addPaths(paths: string[]) {
     const reasons: string[] = [];
     const known = new Set([
-      ...attachmentsRef.current.flatMap((item) => (item.type === 'file' ? [item.path] : item.source ? [item.source] : [])),
+      ...attachmentsRef.current.flatMap((item) => (item.type === 'file' ? [item.path] : item.type === 'image' && item.source ? [item.source] : [])),
       ...readingRef.current.map((item) => item.path),
     ]);
     const added: ComposerAttachment[] = [];
@@ -975,6 +1066,27 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setAttachments(next);
   }
 
+  function attachContext(context: { kind: 'git_diff' | 'terminal'; label: string; content: string; truncated: boolean; sourceId?: string }) {
+    if (context.sourceId && attachmentsRef.current.some((item) => item.type === 'context' && item.sourceId === context.sourceId)) {
+      return;
+    }
+    const next: ComposerAttachment[] = [
+      ...attachmentsRef.current,
+      {
+        id: nextAttachmentId(),
+        type: 'context',
+        kind: context.kind,
+        name: context.label,
+        label: context.label,
+        content: context.content,
+        truncated: context.truncated,
+        ...(context.sourceId ? { sourceId: context.sourceId } : {}),
+      },
+    ];
+    attachmentsRef.current = next;
+    setAttachments(next);
+  }
+
   /** A file this session already referenced comes first the next time `@` opens. */
   function rememberReference(path: string) {
     recentRef.current = [path, ...recentRef.current.filter((item) => item !== path)].slice(0, 20);
@@ -985,7 +1097,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   async function deliver(text: string, items: ComposerAttachment[]) {
     const before = turnEndIds();
     const users = userMessageIds(snapshotRef.current.timeline);
-    await onSend(submittedImageText(text, items), attachmentPayload(items));
+    const composedText = composePromptWithContexts(submittedImageText(text, items), items, { zh: isZh });
+    await onSend(composedText, attachmentPayload(items));
     const images = items.filter((item) => item.type === 'image').map((item, index) => ({
       name: item.name.replace(/^(图片|Image) \d+(?= · |$)/, (_, prefix: string) => `${prefix} ${index + 1}`),
       mimeType: item.mimeType,
@@ -998,6 +1111,55 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     historyTextRef.current = null;
     awaitingRef.current = { text, items, before };
     restoreFailedPrompt();
+  }
+
+  /**
+   * Sends or enqueues ONLY the passed plain text with empty attachments, without
+   * sweeping unrelated pending image/file/context attachments in the composer tray
+   * and without wiping unrelated composer draft text (R4, R8).
+   */
+  async function submitPlainText(rawText: string) {
+    const text = rawText.trim();
+    if (!text) return;
+    if (!canSend || !live || hidden) {
+      throw new Error(isZh ? '当前会话状态不可发送消息' : 'Cannot send in the current session state');
+    }
+    if (turnBusy) {
+      if (enqueuingRef.current) throw new Error(t('sessions.acpSendBusy'));
+      enqueuingRef.current = true;
+      setError('');
+      setPendingEnqueue({
+        text,
+        immediate: false,
+        imageCount: 0,
+        fileCount: 0,
+        totalBytes: 0,
+      });
+      try {
+        await changeAcpQueue(sessionId, {
+          op: 'add',
+          text,
+          attachments: [],
+          labels: [],
+          immediate: false,
+        });
+      } finally {
+        enqueuingRef.current = false;
+        setPendingEnqueue(null);
+      }
+      setAnnouncement(t('sessions.acpSendAnnounceQueued', { count: queueOf(snapshotRef.current).items.length + 1 }));
+      return;
+    }
+    if (!beginAcpSend(sessionId)) {
+      throw new Error(t('sessions.acpSendBusy'));
+    }
+    setError('');
+    try {
+      await deliver(text, []);
+      setAnnouncement(t('sessions.acpSendAnnounceSent'));
+    } finally {
+      endAcpSend(sessionId);
+    }
   }
 
   /** Send, then clear only what was sent: text typed meanwhile stays. */
@@ -1121,8 +1283,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const items = attachmentsRef.current;
     if (!text && !items.length) return;
     const sentDraft = draftRef.current;
-    const submittedText = submittedImageText(text, items);
+    const submittedText = composePromptWithContexts(submittedImageText(text, items), items, { zh: isZh });
     const imageItems = items.filter((item): item is Extract<ComposerAttachment, { type: 'image' }> => item.type === 'image');
+    const fileItems = items.filter((item) => item.type !== 'context');
     const fileCount = items.length - imageItems.length;
     const totalBytes = imageItems.reduce((sum, item) => sum + (item.size > 0 ? item.size : 0), 0);
     enqueuingRef.current = true;
@@ -1137,7 +1300,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     });
     try {
       await changeAcpQueue(sessionId, {
-        op: 'add', text: submittedText, attachments: attachmentPayload(items), labels: queuedLabels(items), immediate,
+        op: 'add', text: submittedText, attachments: attachmentPayload(items), labels: queuedLabels(fileItems), immediate,
       });
     } catch (value) {
       if (fromDraft) { setError(errorText(value)); return; }
@@ -1309,6 +1472,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (canSend && turnBusy) { await enqueue(text.trim(), false, false); return; }
       await send(text.trim(), false);
     },
+    submitPlainText,
     fillDraft,
     retry,
     quoteIntoDraft,
@@ -1338,10 +1502,87 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         setText(`${text}`, text.length);
         return;
       }
-      const next = insertMention(draft, mention.start, caret, option.path);
-      attachFile(option.path, true);
-      rememberReference(option.path);
-      setText(next.text, next.caret);
+      if (option.kind === 'file') {
+        const next = insertMention(draft, mention.start, caret, option.path);
+        attachFile(option.path, true);
+        rememberReference(option.path);
+        setText(next.text, next.caret);
+        return;
+      }
+      if (option.kind === 'git_diff') {
+        const cleaned = removeMentionToken(draft, mention.start, caret);
+        setText(cleaned.text, cleaned.caret);
+        if (option.sourceId === 'worktree:summary' && effectiveWorktree) {
+          const formatted = formatGitDiffContextContent({
+            branch: effectiveWorktree.branch,
+            files: effectiveWorktree.files,
+            truncated: effectiveWorktree.truncated,
+          });
+          attachContext({
+            kind: 'git_diff',
+            label: option.label ?? (isZh ? 'Git 变更摘要' : 'Git diff summary'),
+            content: formatted.content,
+            truncated: formatted.truncated,
+            sourceId: 'worktree:summary',
+          });
+          return;
+        }
+        const targetPath = option.path;
+        const loader = onLoadWorktreeDiff
+          ? onLoadWorktreeDiff(targetPath)
+          : acp.worktreeFileDiff(sessionId, targetPath);
+        void loader.then((diff) => {
+          const formatted = formatGitDiffContextContent({
+            path: diff.path,
+            change: diff.change,
+            oldText: diff.oldText,
+            newText: diff.newText,
+            isBinary: diff.isBinary,
+            truncated: diff.truncated,
+          });
+          attachContext({
+            kind: 'git_diff',
+            label: `Git: ${diff.path}`,
+            content: formatted.content,
+            truncated: formatted.truncated,
+            sourceId: `git:${diff.path}`,
+          });
+        }).catch((value) => {
+          setNotices((current) => [...new Set([...current, errorText(value)])]);
+        });
+        return;
+      }
+      if (option.kind === 'terminal') {
+        const cleaned = removeMentionToken(draft, mention.start, caret);
+        setText(cleaned.text, cleaned.caret);
+        const term = (snapshot.terminals ?? []).find((entry) => entry.terminalId === option.sourceId);
+        if (!term) return;
+        const formatted = formatTerminalContextContent(term);
+        attachContext({
+          kind: 'terminal',
+          label: option.label ?? term.command ?? term.terminalId,
+          content: formatted.content,
+          truncated: formatted.truncated,
+          sourceId: `terminal:${term.terminalId}`,
+        });
+        return;
+      }
+      if (option.kind === 'prompt' && promptContext && option.sourceId) {
+        const cleaned = removeMentionToken(draft, mention.start, caret);
+        setText(cleaned.text, cleaned.caret);
+        const targetContext = promptContext;
+        const promptId = option.sourceId;
+        const promptVersion = option.promptVersion ?? 1;
+        void native.getPrompt(targetContext, promptId, promptVersion).then((document) => {
+          // Insert raw prompt body preserving `{{cliora-secret:<uuid>}}` verbatim (never resolve secrets).
+          if (document && typeof document.body === 'string' && document.body) {
+            insertPromptBody(document.body);
+            void native.recordPromptUsage(targetContext, document.id, null, true).catch(() => {});
+          }
+        }).catch((value) => {
+          setNotices((current) => [...new Set([...current, errorText(value)])]);
+        });
+      }
     }
   }
 
@@ -1373,7 +1614,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         }
         // The file lookup has not answered yet: Enter waits for it instead of
         // sending the bare `@query` without its file.
-        if (mentionOpen && (fileState.loading || fileState.query !== mention?.query) && !fileState.error) {
+        if (mentionOpen && filesExpected && (fileState.loading || fileState.query !== mention?.query) && !fileState.error) {
           event.preventDefault();
           return;
         }
@@ -1470,18 +1711,57 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   // removable chips under the input, and removing one deletes its text. While the `@`
   // picker is open for the token under the caret, that half-typed fragment is omitted
   // until the person selects a file or closes the picker.
-  const trayPaths = new Set(attachments.flatMap((item) => (item.type === 'file' ? [item.path] : item.source ? [item.source] : [])));
+  const trayPaths = new Set(attachments.flatMap((item) => (item.type === 'file' ? [item.path] : item.type === 'image' && item.source ? [item.source] : [])));
   const activeMentionStart = mentionOpen && mention ? mention.start : -1;
   const looseReferences = references.filter((reference) => !trayPaths.has(reference.path) && reference.start !== activeMentionStart);
+  const suggestions = snapshot.suggestions ?? [];
+  const suggestionsKey = useMemo(
+    () => suggestions.map((item) => `${item.label}\0${item.prompt}`).join('\x01'),
+    [suggestions],
+  );
+  const showSuggestions = live && canSend && !turnBusy && !sending && suggestions.length > 0 && dismissedSuggestionsKey !== suggestionsKey;
+  const mentionCategoryLabel = (id: MentionCategory): string => {
+    switch (id) {
+      case 'all': return isZh ? '全部' : 'All';
+      case 'files': return isZh ? '文件' : 'Files';
+      case 'git': return 'Git';
+      case 'terminal': return isZh ? '终端' : 'Terminal';
+      case 'prompts': return 'Prompt';
+    }
+  };
+  const mentionOptionIcon = (kind: MentionOption['kind']) => {
+    switch (kind) {
+      case 'directory': return 'folder' as const;
+      case 'git_diff': return 'branch' as const;
+      case 'terminal': return 'terminal' as const;
+      case 'prompt': return 'sparkle' as const;
+      default: return 'file' as const;
+    }
+  };
 
   return <div ref={rootRef} className={styles.composer} data-acp-composer="" data-drag={dragActive || undefined} hidden={hidden}>
-    {menuOpen && <div className={styles.menu} data-acp-menu={slashOpen ? 'commands' : 'files'}>
+    {menuOpen && <div className={styles.menu} data-acp-menu={slashOpen ? 'commands' : canListFiles ? 'files' : 'context'}>
       <p className={styles.menuHead}>
         <Icon name={slashOpen ? 'command' : 'file'} size={12} />
-        <span>{slashOpen ? t('sessions.acpCommandsLabel') : t('sessions.acpFilesLabel')}</span>
-        {!slashOpen && fileState.truncated && <span className={styles.menuNote}>{t('sessions.acpFilesTruncated')}</span>}
+        <span>{slashOpen ? t('sessions.acpCommandsLabel') : canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')}</span>
+        {!slashOpen && canListFiles && fileState.truncated && <span className={styles.menuNote}>{t('sessions.acpFilesTruncated')}</span>}
         <span className={styles.menuKeys} aria-hidden="true">{t('sessions.acpMenuKeys')}</span>
       </p>
+      {!slashOpen && <div className={styles.menuTabs} role="tablist" aria-label={isZh ? '引用类别' : 'Mention categories'} data-acp-mention-categories="">
+        {mentionCategories.map((cat) => <button
+          key={cat.id}
+          type="button"
+          role="tab"
+          aria-selected={mentionCategory === cat.id}
+          disabled={!cat.enabled}
+          className={styles.menuTab}
+          data-mention-category={cat.id}
+          onMouseDown={(event) => event.preventDefault()}
+          onClick={() => setMentionCategory(cat.id)}
+        >
+          {mentionCategoryLabel(cat.id)}
+        </button>)}
+      </div>}
       {slashOpen ? <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpCommandsLabel')} className={styles.menuList}>
         {slashMatches.map((command, index) => <div key={`${command.name}:${index}`} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
@@ -1490,25 +1770,32 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           {command.hint && <span className={styles.menuHint}>{command.hint}</span>}
         </div>)}
         {!slashMatches.length && <p className={styles.menuEmpty} role="status" data-acp-commands-empty="">{t('sessions.acpCommandsEmpty')}</p>}
-      </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpFilesLabel')} aria-busy={fileState.loading || undefined} className={styles.menuList}>
-        {mentionReady && mentionRows.map((option, index) => <div key={`${option.kind}:${option.path}`} id={`${listId}-option-${index}`} role="option"
-          aria-selected={index === activeIndex} className={styles.menuOption} data-mention-kind={option.kind} title={option.path}
+      </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
+        {mentionReady && mentionRows.map((option, index) => <div key={`${option.kind}:${option.sourceId ?? option.path}`} id={`${listId}-option-${index}`} role="option"
+          aria-selected={index === activeIndex} className={styles.menuOption} data-mention-kind={option.kind} title={option.label ?? option.path}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
-          <Icon name={option.kind === 'directory' ? 'folder' : 'file'} size={12} className={styles.menuGlyph} />
+          <Icon name={mentionOptionIcon(option.kind)} size={12} className={styles.menuGlyph} />
           <span className={`${styles.menuLabel} ${styles.menuPath}`}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
-          {option.recent && <span className={styles.menuHint}>{t('sessions.acpFilesRecent')}</span>}
+          {option.detail && <span className={styles.menuDetail}>{option.detail}</span>}
+          {option.recent && option.kind !== 'prompt' && <span className={styles.menuHint}>{t('sessions.acpFilesRecent')}</span>}
         </div>)}
-        {fileState.error ? <div className={styles.menuStatus} role="alert">
+        {filesExpected && fileState.error ? <div className={styles.menuStatus} role="alert">
           <span>{t('sessions.acpFilesFailed', { reason: fileState.error })}</span>
           {/* The retry keeps the caret in the input, so pressing it neither closes the
               list nor drops the query it is retrying. */}
           <button type="button" className={styles.menuAction} data-acp-files-retry="" onMouseDown={(event) => event.preventDefault()} onClick={() => setFileRetry((count) => count + 1)}>{t('sessions.acpFilesRetry')}</button>
         </div>
-          : !mentionReady || fileState.loading ? <p className={styles.menuEmpty} role="status">{t('sessions.acpFilesLoading')}</p>
+          : filesExpected && (!mentionReady || fileState.loading) ? <p className={styles.menuEmpty} role="status">{t('sessions.acpFilesLoading')}</p>
             : !mentionRows.length ? <p className={styles.menuEmpty} data-acp-files-empty="">
-              <span>{t('sessions.acpFilesEmpty')}</span>
-              {fileState.truncated && <span>{t('sessions.acpFilesTruncated')}</span>}
-              <span className={styles.menuEmptyHint}>{t('sessions.acpFilesNarrow')}</span>
+              <span>{mentionCategory === 'git'
+                ? (isZh ? '当前工作区暂无可引用的 Git 变更' : 'No Git worktree changes available')
+                : mentionCategory === 'terminal'
+                  ? (isZh ? '当前会话暂无终端输出记录' : 'No terminal outputs recorded yet')
+                  : mentionCategory === 'prompts'
+                    ? (isZh ? '暂无匹配的 Prompt 模板' : 'No matching prompt templates')
+                    : t('sessions.acpFilesEmpty')}</span>
+              {filesExpected && fileState.truncated && <span>{t('sessions.acpFilesTruncated')}</span>}
+              {filesExpected && <span className={styles.menuEmptyHint}>{t('sessions.acpFilesNarrow')}</span>}
             </p> : null}
       </div>}
     </div>}
@@ -1570,6 +1857,37 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <span className={styles.queuePendingBar} aria-hidden="true" />
       </div>;
     })()}
+    {showSuggestions && <div className={styles.suggestionsBar} data-acp-suggestions="" role="region" aria-label={isZh ? '后续建议' : 'Follow-up suggestions'}>
+      <span className={styles.suggestionsIcon} aria-hidden="true"><Icon name="sparkle" size={12} /></span>
+      <div className={styles.suggestionsList}>
+        {suggestions.map((item, idx) => <button
+          key={`${idx}:${item.label}`}
+          type="button"
+          className={styles.suggestionChip}
+          data-acp-suggestion-chip=""
+          title={isZh ? `点击填入草稿 · ${modLabel}+点击直接发送\n${item.prompt}` : `Click to fill draft · ${modLabel}+Click to send\n${item.prompt}`}
+          onClick={(event) => {
+            if (event.ctrlKey || event.metaKey) {
+              void submitPlainText(item.prompt).catch((value) => setError(errorText(value)));
+            } else {
+              fillDraft(item.prompt);
+            }
+          }}
+        >
+          <span>{item.label || item.prompt}</span>
+        </button>)}
+      </div>
+      <button
+        type="button"
+        className={styles.suggestionsDismiss}
+        data-acp-suggestions-dismiss=""
+        aria-label={isZh ? '收起建议' : 'Dismiss suggestions'}
+        title={isZh ? '收起建议' : 'Dismiss suggestions'}
+        onClick={() => setDismissedSuggestionsKey(suggestionsKey)}
+      >
+        <Icon name="close" size={11} />
+      </button>
+    </div>}
     <div className={styles.composerCard} data-acp-composer-card="">
       {(attachments.length > 0 || reading.length > 0 || pendingImages.length > 0) && <ul className={styles.tray} aria-label={t('sessions.acpAttachments')} aria-busy={reading.length > 0 || pendingImages.length > 0 || undefined}>
         {attachments.map((item) => {
@@ -1626,6 +1944,16 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   <Icon name="close" size={10} />
                 </button>
               </div>
+            </li>;
+          }
+          if (item.type === 'context') {
+            return <li key={item.id} className={styles.trayItem} data-attachment="context" data-context-kind={item.kind}>
+              <Icon name={item.kind === 'git_diff' ? 'branch' : 'terminal'} size={12} />
+              <span className={styles.trayName} title={item.label}>{item.label}</span>
+              {item.truncated && <span className={styles.trayContextTag}>{isZh ? '已截断' : 'Truncated'}</span>}
+              <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.label })} title={t('sessions.acpAttachmentRemove', { name: item.label })} onClick={() => removeAttachment(item)}>
+                <Icon name="close" size={10} />
+              </button>
             </li>;
           }
           return <li key={item.id} className={styles.trayItem} data-attachment={item.type}>
@@ -1698,10 +2026,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         ref={inputRef}
         className={styles.input}
         aria-label={t('sessions.acpMessageLabel', { tool: toolName })}
-        role={commands.length || canListFiles ? 'combobox' : undefined}
-        aria-autocomplete={commands.length || canListFiles ? 'list' : undefined}
-        aria-haspopup={commands.length || canListFiles ? 'listbox' : undefined}
-        aria-expanded={commands.length || canListFiles ? menuOpen : undefined}
+        role={commands.length || live ? 'combobox' : undefined}
+        aria-autocomplete={commands.length || live ? 'list' : undefined}
+        aria-haspopup={commands.length || live ? 'listbox' : undefined}
+        aria-expanded={commands.length || live ? menuOpen : undefined}
         aria-controls={menuOpen ? listId : undefined}
         aria-activedescendant={activeId}
         placeholder={!live ? t('sessions.acpEndedPlaceholder') : starting ? t('sessions.acpStartingComposerHint') : placeholder}
@@ -1789,7 +2117,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 <Icon name="command" size={13} />
                 <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
               </button>}
-              {canListFiles && <button
+              <button
                 type="button"
                 className={styles.toolButton}
                 data-acp-attach-mention=""
@@ -1800,7 +2128,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               >
                 <Icon name="atSign" size={13} />
                 <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachMention')}</span>
-              </button>}
+              </button>
               {(isLocalSession || imageAllowed) && <>
                 <input
                   ref={imageInputRef}
