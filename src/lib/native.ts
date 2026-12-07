@@ -14,7 +14,7 @@ import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpQueueChange, AcpQueueOp, AcpEndpointSettings, AcpEndpointSummary, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
@@ -946,17 +946,34 @@ export const acp = {
   /** Open a real conversation over one endpoint, report what it negotiated and
    *  close it again. The failure is stated, and a certificate problem is named. */
   testEndpoint: (endpointId: string) => command<EndpointTest>('acp_test_endpoint', { endpointId }),
-  /** Start a real conversation over one saved endpoint. The first prompt, when
-   *  present, is submitted after the handshake and the returned snapshot is the
-   *  agent's own state; the endpoint is never silently replaced by a local tool. */
-  startEndpoint: (endpointId: string, initialPrompt: string | null = null) =>
-    command<AcpSessionSnapshot>('acp_start_endpoint', { endpointId, initialPrompt }),
+  /** Start a real conversation over one saved endpoint. Protocol preference,
+   *  mode, resume target, session environment and initial prompt are forwarded
+   *  when supplied in `options`. */
+  startEndpoint: (endpointId: string, initialPrompt: string | null = null, options: EndpointLaunchOptions | null = null) =>
+    command<AcpSessionSnapshot>('acp_start_endpoint', { endpointId, initialPrompt, options }),
   /** Open a new connection generation for an endpoint conversation. Nothing the
    *  previous generation did not confirm is replayed. */
   reconnect: (sessionId: string) => command<AcpSessionSnapshot>('acp_reconnect', { sessionId }),
   /** Continue an endpoint conversation on the connection that replaced the one
    *  it started on: the agent resumes the session and replays its history. */
   resumeSession: (sessionId: string) => command<AcpSessionSnapshot>('acp_resume_session', { sessionId }),
+  /** Read-only real Git worktree changes for one ACP session (R3). */
+  worktreeChanges: (sessionId: string) => command<AcpWorktreeChanges>('acp_worktree_changes', { sessionId }),
+  /** Read-only old/new diff for one changed worktree file (bounded to 512 KiB). */
+  worktreeFileDiff: (sessionId: string, path: string) => command<AcpWorktreeFileDiff>('acp_worktree_file_diff', { sessionId, path }),
+  /** Availability and list of local Git turn-level checkpoints (R5). */
+  checkpoints: (sessionId: string) => command<AcpCheckpointList>('acp_checkpoints', { sessionId }),
+  /** Dry-run preview before reverting a single file or whole turn checkpoint. */
+  previewRevert: (sessionId: string, turnId: string, path: string | null = null) =>
+    command<AcpRevertPreview>('acp_preview_revert', { sessionId, turnId, path }),
+  /** Execute a local Git checkpoint revert and append a host timeline notice. */
+  revertCheckpoint: (sessionId: string, turnId: string, path: string | null = null) =>
+    command<AcpRevertResult>('acp_revert_checkpoint', { sessionId, turnId, path }),
+  /** Fork a session via declared `session/fork` capability and open a new independent conversation (R6). */
+  forkSession: (sessionId: string, sourceNativeId: string | null = null, messageId: string | null = null) =>
+    command<AcpSessionSnapshot>('acp_fork_session', { sessionId, sourceNativeId, messageId }),
+  /** Safely write sanitized conversation Markdown to a user-selected file path (R9). */
+  exportMarkdown: (destination: string, content: string) => command<void>('acp_export_markdown', { destination, content }),
   /** Reusable ACP launch presets (credentials are stripped before persistence). */
   listLaunchPresets: () => command<AcpLaunchPreset[]>('list_acp_launch_presets'),
   saveLaunchPreset: (draft: AcpLaunchPresetDraft) => command<AcpLaunchPreset>('save_acp_launch_preset', { draft }),

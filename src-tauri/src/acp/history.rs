@@ -109,4 +109,48 @@ impl Session {
             Err(error) => Err(format!("删除历史会话失败：{}", error.message)),
         }
     }
+
+    /// `session/fork`: branch an existing native session into a new native
+    /// session id, strictly gated by `sessionCapabilities.fork`.
+    pub(super) fn fork_native_session(
+        &self,
+        source_native_id: Option<&str>,
+        message_id: Option<&str>,
+    ) -> Result<String, String> {
+        if !guard(&self.agent).session_capabilities.fork {
+            return Err("该 agent 没有声明会话分叉能力（sessionCapabilities.fork），无法执行协议分叉".into());
+        }
+        let target_native = source_native_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| guard(&self.native_session_id).clone())
+            .ok_or_else(|| "当前会话尚未分配协议会话编号，无法分叉".to_string())?;
+        let cwd = crate::launch::terminal_path(&self.directory)?;
+        let plan = self.environment_plan();
+        if plan.failed() {
+            let message = plan
+                .blocking
+                .iter()
+                .map(protocol::EnvironmentIssue::text)
+                .collect::<Vec<_>>()
+                .join("；");
+            return Err(format!("会话环境无法发送：{message}"));
+        }
+        let params = match self.version() {
+            WireVersion::V1 => protocol::v1::session_fork(&target_native, &cwd, &plan.wire, message_id),
+            WireVersion::V2 => protocol::v2::session_fork(&target_native, &cwd, &plan.wire, message_id),
+        };
+        let result = self
+            .request("session/fork", params)
+            .map_err(|error| format!("分叉会话失败：{error}"))?;
+        result
+            .get("sessionId")
+            .or_else(|| result.get("forkedSessionId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| "agent 未返回分叉后的会话编号".into())
+    }
 }

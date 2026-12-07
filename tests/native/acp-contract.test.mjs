@@ -9,7 +9,7 @@ import { test } from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
-const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media']
+const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media', 'worktree_diff', 'checkpoint']
   .map((name) => read(`src-tauri/src/acp/${name}.rs`)).join('\n');
 const commandsRs = read('src-tauri/src/commands.rs');
 const libRs = read('src-tauri/src/lib.rs');
@@ -195,7 +195,9 @@ test('every ACP command exists in the host, its registration, the IPC wrapper, t
   const captured = sorted([...captureMjs.matchAll(/command === '(\w+)'/g)].map((match) => match[1]).filter(isAcp));
   assert.ok(rustCommands.includes('acp_set_mode') && rustCommands.includes('acp_set_config'), rustCommands.join(', '));
   for (const name of ['acp_respond_access', 'acp_revoke_grants', 'acp_kill_terminal', 'acp_authenticate', 'acp_respond_elicitation',
-    'acp_list_files', 'acp_read_image', 'acp_native_sessions', 'acp_delete_native_session']) assert.ok(rustCommands.includes(name), `missing ${name}`);
+    'acp_list_files', 'acp_read_image', 'acp_native_sessions', 'acp_delete_native_session',
+    'acp_worktree_changes', 'acp_worktree_file_diff', 'acp_checkpoints', 'acp_preview_revert',
+    'acp_revert_checkpoint', 'acp_fork_session', 'acp_export_markdown']) assert.ok(rustCommands.includes(name), `missing ${name}`);
   assert.deepEqual(registered, rustCommands, 'lib.rs registration differs from commands.rs');
   assert.deepEqual(wrapped, rustCommands, 'src/lib/native.ts differs from commands.rs');
   assert.deepEqual(mocked, rustCommands, 'tests/ui/acpMock.ts differs from commands.rs');
@@ -270,6 +272,9 @@ test('every protocol revision is encoded in its own module and never in shared c
   assert.match(v2, /fn session_resume\([^)]*replay: bool/);
   assert.match(v2, /"replayFrom"\] = json!\(\{ "type": "start" \}\)/, '省略即不回放，整段回放发 {type:start}');
   assert.match(v2, /"auth": \{ "terminal": \{\} \}/);
+  assert.match(v2, /"elicitation": \{ "form": \{\}, "url": \{\} \}/);
+  assert.match(v2, /fn session_fork\(/);
+  assert.match(v1, /fn session_fork\(/);
   assert.doesNotMatch(v2, /"subagents"\s*:/);
   // Prompt capabilities come from capabilities.session.prompt.
   assert.match(v2, /let prompt_marks = session\.get\("prompt"\)/);
@@ -299,4 +304,23 @@ test('the mock and the capture fixture build snapshots with exactly the host fie
   assert.deepEqual(topLevelKeys(block(launched, 'const snapshot: Snapshot = {')), fields, 'acpMock launch snapshot differs');
   const fixture = captureMjs.slice(captureMjs.indexOf('const acpFixture = acpMode ? [{'));
   assert.deepEqual(topLevelKeys(block(fixture, '[{')), fields, 'capture-workbench ACP fixture differs');
+});
+
+test('applyAcpEvent folds suggestions updates onto snapshot.suggestions', async () => {
+  const { applyAcpEvent } = await import('../../src/features/sessions/acpSession.ts');
+  const base = applyAcpEvent(undefined, {
+    sessionId: 's1',
+    seq: 1,
+    kind: 'snapshot',
+    snapshot: { id: 's1', seq: 1, state: 'ready', timeline: [], suggestions: [] },
+  });
+  const next = applyAcpEvent(base, {
+    sessionId: 's1',
+    seq: 2,
+    kind: 'suggestions',
+    suggestions: [{ label: 'Run tests', prompt: 'Please run unit tests' }],
+  });
+  assert.deepEqual(next.snapshot.suggestions, [{ label: 'Run tests', prompt: 'Please run unit tests' }]);
+  const cleared = applyAcpEvent(next, { sessionId: 's1', seq: 3, kind: 'suggestions', suggestions: [] });
+  assert.deepEqual(cleared.snapshot.suggestions, []);
 });

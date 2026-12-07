@@ -178,7 +178,7 @@ fn an_auto_launch_speaks_v2_and_sends_only_declared_environment_parts() {
     assert_eq!(initialize["params"]["protocolVersion"], 2);
     assert_eq!(initialize["params"]["info"]["name"], "Cliora");
     let declared = &initialize["params"]["capabilities"];
-    assert_eq!(declared["elicitation"], json!({ "form": {} }));
+    assert_eq!(declared["elicitation"], json!({ "form": {}, "url": {} }));
     assert_eq!(declared["auth"], json!({ "terminal": {} }), "客户端声明可驱动终端登录");
     assert!(declared.get("subagents").is_none(), "v2 没有独立 subagents 能力");
     assert!(declared.get("fs").is_none(), "v2 不发布客户端文件能力：{declared}");

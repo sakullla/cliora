@@ -51,6 +51,16 @@ pub fn session_load(native: &str, cwd: &str, wire: &WireEnvironment) -> Value {
     session_resume(native, cwd, wire)
 }
 
+/// `session/fork`: branch an existing session into a new native session id.
+pub fn session_fork(native: &str, cwd: &str, wire: &WireEnvironment, message_id: Option<&str>) -> Value {
+    let mut params = json!({ "sessionId": native, "cwd": cwd });
+    environment(&mut params, wire);
+    if let Some(message_id) = message_id.map(str::trim).filter(|id| !id.is_empty()) {
+        params["messageId"] = Value::String(message_id.to_owned());
+    }
+    params
+}
+
 pub fn session_close(native: &str) -> Value {
     json!({ "sessionId": native })
 }

@@ -165,12 +165,12 @@ impl Session {
             let record = if resolved.inside {
                 self.record_inside(AccessKind::Write, subagent, &resolved.path, None)
             } else {
-                self.authorize_outside(AccessKind::Write, subagent, &resolved.path, None, rpc_id)?;
+                let record = self.authorize_outside(AccessKind::Write, subagent, &resolved.path, None, rpc_id)?;
                 let again = channel.resolve(&requested)?;
                 if again.path != resolved.path {
                     return Err("审批期间路径指向发生变化，已拒绝".into());
                 }
-                resolved.path.clone()
+                record
             };
             let previous = channel.read_text(&resolved.path).ok().map(|(text, _)| text);
             channel.write_text(&resolved.path, content)?;

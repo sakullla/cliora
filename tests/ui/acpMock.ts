@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import type { AcpEndpointSettings, AcpEndpointSummary, EndpointTest, AcpNativeSession, AcpSessionSnapshot } from '../../src/types/acp';
+import type { AcpCheckpointList, AcpEndpointSettings, AcpEndpointSummary, AcpRevertPreview, AcpRevertResult, AcpWorktreeChanges, AcpWorktreeFileDiff, EndpointLaunchOptions, EndpointTest, AcpNativeSession, AcpSessionSnapshot } from '../../src/types/acp';
 
 /**
  * Synthetic native IPC for the ACP conversation surface. Nothing here spawns a CLI,
@@ -64,6 +64,20 @@ type Config = {
   /** Saved sessions whose startup restore fails with a detail message. */
   restoreFailures?: Array<{ session: Record<string, unknown>; detail: string; candidates?: unknown[] }>;
   holdRestoreReport?: boolean;
+  /** acp_worktree_changes answers per session id (or default). */
+  worktreeChanges?: Record<string, AcpWorktreeChanges> | AcpWorktreeChanges;
+  /** acp_worktree_file_diff answers keyed by path. */
+  worktreeDiffs?: Record<string, AcpWorktreeFileDiff>;
+  /** acp_checkpoints answers per session id (or default). */
+  checkpoints?: Record<string, AcpCheckpointList> | AcpCheckpointList;
+  /** acp_preview_revert answers keyed by `turnId` or `turnId:path`. */
+  revertPreviews?: Record<string, AcpRevertPreview>;
+  /** acp_revert_checkpoint rejects with this reason while set. */
+  failRevert?: string | null;
+  /** acp_fork_session rejects with this reason while set. */
+  failFork?: string | null;
+  /** acp_export_markdown rejects with this reason while set. */
+  failExport?: string | null;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -154,13 +168,23 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       endpointSaves: [] as AcpEndpointSettings[],
       endpointDeletes: [] as string[],
       endpointTests: [] as string[],
-      endpointStarts: [] as Array<[string, string | null]>,
+      endpointStarts: [] as Array<[string, string | null, EndpointLaunchOptions | null]>,
       failEndpointSave: config.failEndpointSave ?? null,
       endpointTest: (config.endpointTest ?? null) as EndpointTest | null,
       /** acp_reconnect: the sessions a new connection generation was opened for. */
       reconnects: [] as string[],
       /** acp_resume_session: the endpoint sessions asked to replay their history. */
       resumes: [] as string[],
+      worktreeQueries: [] as string[],
+      worktreeDiffQueries: [] as Array<[string, string]>,
+      checkpointQueries: [] as string[],
+      revertPreviews: [] as Array<[string, string, string | null]>,
+      reverts: [] as Array<[string, string, string | null]>,
+      forks: [] as Array<[string, string | null, string | null]>,
+      exports: [] as Array<[string, string]>,
+      failRevert: config.failRevert ?? null,
+      failFork: config.failFork ?? null,
+      failExport: config.failExport ?? null,
     };
     // What the host publishes before the workbench has subscribed waits for the
     // subscription, in order: a test that pushes an event right after the first render
@@ -590,7 +614,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             };
           }
           if (command === 'acp_start_endpoint') {
-            state.endpointStarts.push([args.endpointId, args.initialPrompt ?? null]);
+            state.endpointStarts.push([args.endpointId, args.initialPrompt ?? null, (args.options as EndpointLaunchOptions | null) ?? null]);
             const base = conversations[0];
             if (!base) throw { message: 'mock: an endpoint session needs one conversation fixture' };
             const started = { ...base, id: `endpoint-${conversations.length + 1}`, toolId: 'endpoint', projectId: null, directory: '', state: 'ready' as const };
@@ -609,6 +633,84 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             if (!found) throw { message: 'ACP 会话不存在或已结束' };
             return found;
           }
+          if (command === 'acp_worktree_changes') {
+            state.worktreeQueries.push(args.sessionId);
+            const configured = config.worktreeChanges;
+            if (configured) {
+              if ('available' in configured) return configured;
+              if (configured[args.sessionId]) return configured[args.sessionId];
+            }
+            const found = find(args.sessionId);
+            if (found?.transport?.target === 'endpoint') {
+              return { available: false, reason: 'endpoint_unsupported', branch: null, files: [], truncated: false };
+            }
+            return { available: true, reason: null, branch: 'main', files: [], truncated: false };
+          }
+          if (command === 'acp_worktree_file_diff') {
+            state.worktreeDiffQueries.push([args.sessionId, args.path]);
+            const found = config.worktreeDiffs?.[args.path];
+            if (!found) throw { message: '目标文件不存在于 HEAD 或工作区' };
+            return found;
+          }
+          if (command === 'acp_checkpoints') {
+            state.checkpointQueries.push(args.sessionId);
+            const configured = config.checkpoints;
+            if (configured) {
+              if ('available' in configured) return configured;
+              if (configured[args.sessionId]) return configured[args.sessionId];
+            }
+            const found = find(args.sessionId);
+            if (found?.transport?.target === 'endpoint') {
+              return { available: false, reason: 'endpoint_unsupported', items: [] };
+            }
+            if (found?.transport?.target === 'remote') {
+              return { available: false, reason: 'ssh_unsupported', items: [] };
+            }
+            return { available: true, reason: null, items: [] };
+          }
+          if (command === 'acp_preview_revert') {
+            state.revertPreviews.push([args.sessionId, args.turnId, args.path ?? null]);
+            const key = args.path ? `${args.turnId}:${args.path}` : String(args.turnId);
+            return config.revertPreviews?.[key] ?? config.revertPreviews?.[String(args.turnId)] ?? {
+              turnId: args.turnId,
+              path: args.path ?? null,
+              files: args.path ? [{ path: args.path, action: 'restore', externalModified: false }] : [],
+              hasExternalConflicts: false,
+            };
+          }
+          if (command === 'acp_revert_checkpoint') {
+            state.reverts.push([args.sessionId, args.turnId, args.path ?? null]);
+            if (state.failRevert) throw { message: state.failRevert };
+            const result: AcpRevertResult = {
+              turnId: args.turnId,
+              restored: args.path ? [args.path] : [],
+              deleted: [],
+            };
+            return result;
+          }
+          if (command === 'acp_fork_session') {
+            state.forks.push([args.sessionId, args.sourceNativeId ?? null, args.messageId ?? null]);
+            if (state.failFork) throw { message: state.failFork };
+            const source = find(args.sessionId);
+            if (!source) throw { message: 'ACP 会话不存在或已结束' };
+            if (!source.agent?.sessionCapabilities?.fork) {
+              throw { message: '该 agent 没有声明会话分叉能力（sessionCapabilities.fork），无法执行协议分叉' };
+            }
+            const forked: Snapshot = {
+              ...JSON.parse(JSON.stringify(source)),
+              id: `fork-${conversations.length + 1}`,
+              nativeSessionId: `forked-native-${conversations.length + 1}`,
+              state: 'ready',
+              seq: 1,
+            };
+            conversations.unshift(forked);
+            return forked;
+          }
+          if (command === 'acp_export_markdown') {
+            state.exports.push([args.destination, args.content]);
+            if (state.failExport) throw { message: state.failExport };
+            return null;
+          }
           if (command === 'launch_cli') {
             const request = args.request as Record<string, unknown>;
             state.launches.push(request);
@@ -626,7 +728,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: 'first prompt', truncated: false, turnId: 'turn-0', subagent: null }],
               pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [], config: { modes: null, options: [], models: null },
               info: { title: null, updatedAt: null, usage: null },
-              agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false }, logout: false },
+              agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false, fork: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false }, logout: false },
               connection: { preference: (request.protocol as 'v1' | 'auto' | null) ?? 'v1', requested: request.protocol === 'auto' ? 2 : 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: request.protocol === 'auto' ? { code: -32022, requested: 2, supported: [1], message: 'unsupported protocol version' } : null, limits: [] },
               foreground: { state: 'unknown', stopReason: null, insertion: { state: 'sent', messageId: 'turn-0-user', idempotencyKey: null } },
               background: { known: false, items: [] },
@@ -639,6 +741,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
                 ? { kind: 'sshStdio', target: 'remote', name: null, host: 'ssh-fixture', scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null }
                 : { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
               queue: { items: [], paused: false, error: '' },
+              suggestions: [],
             };
             if (!find(id)) conversations.push(snapshot);
             return { toolId: request.toolId, projectId: request.projectId ?? null, mode: snapshot.mode, terminal: 'workbench', interaction: 'acp', status: 'acp_started', sessionId: id };
@@ -667,7 +770,7 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', interaction: 'acp', state: 'ready',
     nativeSessionId: 'native-1', resume: 'none', authError: null, timeline: [], pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [],
     config: { modes: null, options: [], models: null }, info: { title: null, updatedAt: null, usage: null },
-    agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false } },
+    agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false, fork: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false }, logout: false },
     connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
     foreground: { state: 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } },
     background: { known: false, items: [] },
@@ -676,6 +779,7 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
     transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     queue: { items: [], paused: false, error: '' },
+    suggestions: [],
     ...overrides,
   };
 }

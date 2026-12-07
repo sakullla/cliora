@@ -488,7 +488,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       agent: {
         protocolVersion: 1, agentInfo: { name: 'codex-acp', title: 'Codex', version: '0.1.0' },
         promptCapabilities: { image: acpMode === 'composer' || acpMode === 'images', audio: false, embeddedContext: acpMode === 'composer' },
-        sessionCapabilities: { list: acpMode === 'composer' || acpMode === 'history', resume: acpMode === 'composer' || acpMode === 'history', delete: acpMode === 'composer' || acpMode === 'history', close: false }, loadSession: acpMode === 'phases',
+        sessionCapabilities: { list: acpMode === 'composer' || acpMode === 'history', resume: acpMode === 'composer' || acpMode === 'history', delete: acpMode === 'composer' || acpMode === 'history', close: false, fork: false }, loadSession: acpMode === 'phases',
         authMethods: acpMode === 'login' ? [
           { id: 'chatgpt', name: 'ChatGPT 账号', description: '在浏览器里完成登录', type: 'agent' },
           { id: 'api-key', name: 'API 密钥', description: '设置 OPENAI_API_KEY 后重试', type: 'env_var' },
@@ -509,6 +509,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
       queue: { items: [], paused: false, error: '' },
+      suggestions: [],
     }, ...(acpMode === 'split' ? [{
       id: 'acp2', toolId: 'claude_code', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'yolo', interaction: 'acp',
       state: 'ready', nativeSessionId: 'native-acp-2', resume: 'none', authError: null,
@@ -518,7 +519,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       agent: {
         protocolVersion: 1, agentInfo: { name: 'claude-acp', title: 'Claude Code', version: '0.2.0' },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
-        sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [],
+        sessionCapabilities: { list: false, resume: false, delete: false, close: false, fork: false }, loadSession: false, authMethods: [],
         systemPrompt: { append: false, override: false },
       },
       connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
@@ -529,6 +530,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
       queue: { items: [], paused: false, error: '' },
+      suggestions: [],
     }] : []), ...(acpPerf ? ['acp2', 'acp3'].map((id, index) => ({
       id, toolId: index ? 'claude_code' : 'pi', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'normal', interaction: 'acp',
       state: 'running', nativeSessionId: 'native-' + id, resume: 'none', authError: null,
@@ -539,7 +541,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       agent: {
         protocolVersion: 1, agentInfo: { name: 'bridge-acp', title: 'Bridge', version: '0.2.0' },
         promptCapabilities: { image: false, audio: false, embeddedContext: false },
-        sessionCapabilities: { list: false, resume: false, delete: false, close: false }, loadSession: false, authMethods: [],
+        sessionCapabilities: { list: false, resume: false, delete: false, close: false, fork: false }, loadSession: false, authMethods: [],
         systemPrompt: { append: false, override: false },
       },
       connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
@@ -550,6 +552,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
       queue: { items: [], paused: false, error: '' },
+      suggestions: [],
     })) : [])] : null;
     if (acpMode) {
       localStorage.setItem('cliora:workbench-selected', acpPerf ? 'acp2' : 'acp1');
@@ -785,6 +788,13 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           }
           if (command === 'acp_reconnect') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_resume_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
+          if (command === 'acp_worktree_changes') return { available: true, reason: null, branch: 'main', files: [], truncated: false };
+          if (command === 'acp_worktree_file_diff') return { path: String(args.path ?? ''), oldPath: null, change: 'modify', oldText: '', newText: '', isBinary: false, truncated: false };
+          if (command === 'acp_checkpoints') return { available: true, reason: null, items: [] };
+          if (command === 'acp_preview_revert') return { turnId: String(args.turnId ?? ''), path: args.path ?? null, files: [], hasExternalConflicts: false };
+          if (command === 'acp_revert_checkpoint') return { turnId: String(args.turnId ?? ''), restored: [], deleted: [] };
+          if (command === 'acp_fork_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
+          if (command === 'acp_export_markdown') return null;
           // A history read that can be held, failed and answered later: the dialog's own
           // reading, cancelled and failed states (R21) come from this one answer.
           if (command === 'acp_native_sessions') {

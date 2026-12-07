@@ -86,6 +86,7 @@ pub struct AcpSessionCapabilities {
     pub resume: bool,
     pub delete: bool,
     pub close: bool,
+    pub fork: bool,
 }
 
 /// The system prompt modes the agent declared. v2 publishes them under
@@ -155,6 +156,7 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
             resume: present(session.get("resume")),
             delete: present(session.get("delete")),
             close: present(session.get("close")),
+            fork: present(session.get("fork")),
         },
         load_session: flag(&capabilities, "loadSession"),
         // v1 has no standard system prompt channel: never advertise one.
@@ -475,4 +477,118 @@ pub fn parse_usage(update: &Value) -> Option<AcpUsage> {
             })
         }),
     })
+}
+
+const MAX_SUGGESTIONS: usize = 8;
+const MAX_SUGGESTION_CHARS: usize = 500;
+
+/// One follow-up prompt suggestion reported by `prompt_suggestions_update`.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpPromptSuggestion {
+    pub label: String,
+    pub prompt: String,
+}
+
+/// Tolerant, bounded parser for `prompt_suggestions_update`. Accepts either a
+/// string list (`["Run tests"]`) or object items (`[{ "label", "prompt" }]`).
+pub fn parse_prompt_suggestions(update: &Value) -> Vec<AcpPromptSuggestion> {
+    let list = update
+        .get("suggestions")
+        .or_else(|| update.get("prompts"))
+        .or_else(|| update.get("items"))
+        .and_then(Value::as_array);
+    let Some(items) = list else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter_map(|item| match item {
+            Value::String(text) => {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    return None;
+                }
+                Some(AcpPromptSuggestion {
+                    label: bounded(trimmed, MAX_LABEL_CHARS),
+                    prompt: bounded(trimmed, MAX_SUGGESTION_CHARS),
+                })
+            }
+            Value::Object(_) => {
+                let prompt_raw = item
+                    .get("prompt")
+                    .or_else(|| item.get("text"))
+                    .or_else(|| item.get("message"))
+                    .or_else(|| item.get("label"))
+                    .or_else(|| item.get("title"))
+                    .and_then(Value::as_str)?
+                    .trim();
+                if prompt_raw.is_empty() {
+                    return None;
+                }
+                let label_raw = item
+                    .get("label")
+                    .or_else(|| item.get("title"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|text| !text.is_empty())
+                    .unwrap_or(prompt_raw);
+                Some(AcpPromptSuggestion {
+                    label: bounded(label_raw, MAX_LABEL_CHARS),
+                    prompt: bounded(prompt_raw, MAX_SUGGESTION_CHARS),
+                })
+            }
+            _ => None,
+        })
+        .take(MAX_SUGGESTIONS)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_prompt_suggestions_accepts_strings_objects_and_bounds_count_and_length() {
+        let long_prompt = "x".repeat(600);
+        let parsed = parse_prompt_suggestions(&json!({
+            "suggestions": [
+                "  Run tests  ",
+                { "label": "Fix lint", "prompt": "Run clippy and fix warnings" },
+                { "prompt": long_prompt },
+                "",
+                { "label": "   " },
+                42,
+                "s4", "s5", "s6", "s7", "s8", "s9", "s10"
+            ]
+        }));
+        assert_eq!(parsed.len(), MAX_SUGGESTIONS);
+        assert_eq!(parsed[0], AcpPromptSuggestion { label: "Run tests".into(), prompt: "Run tests".into() });
+        assert_eq!(
+            parsed[1],
+            AcpPromptSuggestion { label: "Fix lint".into(), prompt: "Run clippy and fix warnings".into() }
+        );
+        assert_eq!(parsed[2].prompt.chars().count(), MAX_SUGGESTION_CHARS + 1);
+        assert!(parsed[2].prompt.ends_with('…'));
+    }
+
+    #[test]
+    fn agent_descriptor_parses_v1_session_fork_capability() {
+        let with_fork = agent_descriptor(&json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "sessionCapabilities": { "list": {}, "fork": {} }
+            }
+        }));
+        assert!(with_fork.session_capabilities.list);
+        assert!(with_fork.session_capabilities.fork);
+
+        let without_fork = agent_descriptor(&json!({
+            "protocolVersion": 1,
+            "agentCapabilities": {
+                "sessionCapabilities": { "list": {}, "fork": null }
+            }
+        }));
+        assert!(!without_fork.session_capabilities.fork);
+    }
 }

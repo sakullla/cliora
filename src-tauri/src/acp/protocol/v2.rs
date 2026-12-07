@@ -55,9 +55,10 @@ pub fn initialize() -> Value {
         "info": capabilities::client_info(),
         // v2 has no client file-system or terminal service and no subagents
         // capability of its own, so neither is published here — for a local or a
-        // remote target. The client can drive the agent's terminal login.
+        // remote target. The client can drive the agent's terminal login and
+        // serve both form and validated url elicitations.
         "capabilities": {
-            "elicitation": { "form": {} },
+            "elicitation": { "form": {}, "url": {} },
             "auth": { "terminal": {} },
         },
     })
@@ -94,6 +95,16 @@ pub fn session_resume(native: &str, cwd: &str, wire: &WireEnvironment, replay: b
 
 pub fn session_close(native: &str) -> Value {
     json!({ "sessionId": native })
+}
+
+/// `session/fork`: branch an existing session into a new native session id.
+pub fn session_fork(native: &str, cwd: &str, wire: &WireEnvironment, message_id: Option<&str>) -> Value {
+    let mut params = json!({ "sessionId": native, "cwd": cwd });
+    environment(&mut params, wire);
+    if let Some(message_id) = message_id.map(str::trim).filter(|id| !id.is_empty()) {
+        params["messageId"] = Value::String(message_id.to_owned());
+    }
+    params
 }
 
 pub fn session_delete(native: &str) -> Value {
@@ -184,11 +195,12 @@ pub fn agent_descriptor(result: &Value) -> (AcpAgentDescriptor, EnvironmentSuppo
         },
         session_capabilities: AcpSessionCapabilities {
             // `capabilities.session` publishes the whole session baseline:
-            // new/list/resume/close/prompt/cancel/update. Delete stays optional.
+            // new/list/resume/close/prompt/cancel/update. Delete and fork stay optional.
             list: marker(&session, &[]) || marker(&session, &["list"]),
             resume: marker(&session, &[]) || marker(&session, &["resume"]),
             close: marker(&session, &[]) || marker(&session, &["close"]),
             delete: marker(&session, &["delete"]),
+            fork: marker(&session, &["fork"]),
         },
         // v2 removed session/load: a restore is always resume + replayFrom.
         load_session: false,
@@ -302,7 +314,7 @@ mod tests {
         assert_eq!(frame["protocolVersion"], 2);
         assert_eq!(frame["info"]["name"], "Cliora");
         let capabilities = &frame["capabilities"];
-        assert_eq!(capabilities["elicitation"], json!({ "form": {} }));
+        assert_eq!(capabilities["elicitation"], json!({ "form": {}, "url": {} }));
         assert_eq!(capabilities["auth"], json!({ "terminal": {} }));
         assert!(capabilities.get("subagents").is_none(), "v2 没有独立 subagents 能力");
         // v2 removed the client file-system and terminal services.
@@ -319,6 +331,7 @@ mod tests {
                 "session": {
                     "prompt": { "image": {}, "audio": null, "embeddedContext": {} },
                     "delete": {},
+                    "fork": {},
                     "additionalDirectories": {},
                     "mcp": { "stdio": {}, "http": {} },
                     "systemPrompt": { "mode": { "override": {} } },
@@ -333,6 +346,7 @@ mod tests {
         assert!(agent.prompt_capabilities.embedded_context);
         assert!(agent.session_capabilities.list && agent.session_capabilities.resume && agent.session_capabilities.close);
         assert!(agent.session_capabilities.delete);
+        assert!(agent.session_capabilities.fork);
         assert!(!agent.load_session);
         assert!(agent.system_prompt.append && agent.system_prompt.override_mode);
         assert_eq!(agent.auth_methods.len(), 1);

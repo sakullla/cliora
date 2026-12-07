@@ -387,6 +387,82 @@ pub fn write_text_atomic(path: &Path, text: &str) -> Result<WriteOutcome, String
     Ok(WriteOutcome { old, existed: existing.is_some(), old_omitted })
 }
 
+/// Replace a file atomically with arbitrary `bytes`: written to a temporary
+/// file in the same directory, synced and renamed over the target. Refuses a
+/// symbolic link or non-regular target so a revert or binary write can never
+/// follow a link out of the validated directory.
+pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    check_syntax(path)?;
+    let protected = protected_roots();
+    if is_protected(path, &protected) {
+        return Err(PROTECTED_MESSAGE.into());
+    }
+    let parent = path.parent().ok_or("目标没有上级目录")?;
+    let existing = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() {
+                return Err("目标为符号链接，已拒绝".into());
+            }
+            if !metadata.is_file() {
+                return Err("目标不是普通文件".into());
+            }
+            Some(metadata)
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("无法读取文件信息：{error}")),
+    };
+    let canonical = canonical_target(path)?;
+    check_target(&canonical)?;
+    if is_protected(&canonical, &protected) {
+        return Err(PROTECTED_MESSAGE.into());
+    }
+    std::fs::create_dir_all(parent).map_err(|error| format!("无法创建上级目录：{error}"))?;
+    let mut temporary =
+        tempfile::NamedTempFile::new_in(parent).map_err(|error| format!("无法在目标目录创建临时文件：{error}"))?;
+    temporary
+        .write_all(bytes)
+        .and_then(|()| temporary.flush())
+        .and_then(|()| temporary.as_file().sync_all())
+        .map_err(|error| format!("无法写入临时文件：{error}"))?;
+    if let Some(metadata) = &existing {
+        std::fs::set_permissions(temporary.path(), metadata.permissions())
+            .map_err(|error| format!("无法保留原文件权限：{error}"))?;
+    }
+    temporary
+        .persist(path)
+        .map_err(|error| format!("无法替换目标文件：{}", error.error))?;
+    Ok(())
+}
+
+/// Remove a regular file safely: refuses symbolic links, directories, special
+/// files and Cliora's own protected directories. A missing path is a no-op.
+pub fn remove_file_safe(path: &Path) -> Result<(), String> {
+    check_syntax(path)?;
+    let protected = protected_roots();
+    if is_protected(path, &protected) {
+        return Err(PROTECTED_MESSAGE.into());
+    }
+    if let Some(parent) = path.parent() {
+        if let Ok(canonical_parent) = std::fs::canonicalize(parent) {
+            if is_protected(&canonical_parent, &protected) {
+                return Err(PROTECTED_MESSAGE.into());
+            }
+        }
+    }
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("无法读取文件信息：{error}")),
+    };
+    if metadata.file_type().is_symlink() {
+        return Err("目标为符号链接，拒绝删除".into());
+    }
+    if !metadata.file_type().is_file() {
+        return Err("目标不是普通文件，拒绝删除".into());
+    }
+    std::fs::remove_file(path).map_err(|error| format!("无法删除文件：{error}"))
+}
+
 /// A path for display: the verbatim prefix Windows canonicalization adds is
 /// dropped so the user reads the path they know.
 pub fn display(path: &Path) -> String {
@@ -406,3 +482,58 @@ pub fn display(path: &Path) -> String {
 #[cfg(test)]
 #[path = "../../tests/launch/safe_fs.rs"]
 mod tests;
+
+#[cfg(test)]
+mod atomic_bytes_tests {
+    use super::*;
+
+    #[test]
+    fn write_bytes_atomic_creates_replaces_and_refuses_directory_or_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("nested").join("blob.bin");
+        let payload = b"\x00\x01binary-payload\xff";
+        write_bytes_atomic(&file, payload).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), payload);
+
+        let updated = b"replaced-bytes";
+        write_bytes_atomic(&file, updated).unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), updated);
+
+        let subdir = dir.path().join("folder");
+        std::fs::create_dir(&subdir).unwrap();
+        assert!(write_bytes_atomic(&subdir, b"x").is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.bin");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(write_bytes_atomic(&link, b"hijack").is_err());
+            assert_eq!(std::fs::read(&file).unwrap(), updated);
+        }
+    }
+
+    #[test]
+    fn remove_file_safe_deletes_regular_file_and_refuses_symlink_or_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("file.txt");
+        std::fs::write(&target, "hello").unwrap();
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("sym.txt");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(remove_file_safe(&link).is_err());
+            assert!(link.symlink_metadata().is_ok());
+            assert!(target.exists());
+        }
+
+        let subdir = dir.path().join("sub");
+        std::fs::create_dir(&subdir).unwrap();
+        assert!(remove_file_safe(&subdir).is_err());
+
+        remove_file_safe(&target).unwrap();
+        assert!(!target.exists());
+        // Missing file is idempotent.
+        remove_file_safe(&target).unwrap();
+    }
+}

@@ -302,6 +302,10 @@ function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | nu
       const timeline = rekeyItem(snapshot.timeline, event.from, event.to, draft);
       return timeline === snapshot.timeline ? base : { ...base, timeline };
     }
+    case 'suggestions': {
+      if (!Array.isArray(event.suggestions)) return snapshot;
+      return { ...base, suggestions: event.suggestions };
+    }
     default:
       return snapshot;
   }

@@ -59,6 +59,7 @@
 
 pub mod access;
 pub mod capabilities;
+pub mod checkpoint;
 pub mod client_fs;
 pub mod elicitation;
 pub mod endpoints;
@@ -73,6 +74,7 @@ pub mod target;
 pub mod terminal;
 pub mod timeline;
 pub mod transport;
+pub mod worktree_diff;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -83,7 +85,7 @@ use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use tauri::{AppHandle, Emitter};
 
@@ -93,8 +95,13 @@ use crate::launch::LaunchPlan;
 pub use capabilities::{
     AcpAgentDescriptor, AcpAuthMethod, AcpAvailableCommand, AcpConfigChoice, AcpConfigOption, AcpCost,
     AcpImplementation, AcpMode, AcpModel, AcpModels, AcpModes, AcpPlanEntry, AcpPromptCapabilities,
-    AcpSessionCapabilities, AcpSessionConfig, AcpSessionInfo, AcpSystemPromptSupport, AcpUsage, LEGACY_MODEL_CONFIG_ID,
+    AcpPromptSuggestion, AcpSessionCapabilities, AcpSessionConfig, AcpSessionInfo, AcpSystemPromptSupport, AcpUsage,
+    LEGACY_MODEL_CONFIG_ID,
 };
+pub use checkpoint::{
+    AcpCheckpointList, AcpCheckpointSummary, AcpRevertFilePlan, AcpRevertPreview, AcpRevertResult,
+};
+pub use worktree_diff::{AcpWorktreeChange, AcpWorktreeChanges, AcpWorktreeFileDiff};
 pub use access::{AccessAnswer, AccessKind};
 pub use files::AcpFileList;
 pub use history::{AcpNativeSession, AcpNativeSessionPage};
@@ -514,6 +521,8 @@ pub struct AcpSessionSnapshot {    pub id: String,
     pub transport: TransportStatus,
     /// Prompts waiting for the running turn to end, without attachment bytes.
     pub queue: queue::AcpQueue,
+    /// Follow-up prompt suggestions published by `prompt_suggestions_update`.
+    pub suggestions: Vec<AcpPromptSuggestion>,
 }
 
 /// What a `status` event replaces: the fields of the snapshot that a
@@ -578,6 +587,8 @@ pub enum AcpUpdate {
     /// One timeline item was renamed in place (e.g. a v2 user prompt confirmed
     /// with the agent's own messageId) without resending the whole history.
     Rekey { from: String, to: String },
+    /// Follow-up prompt suggestions from `prompt_suggestions_update` (empty clears).
+    Suggestions { suggestions: Vec<AcpPromptSuggestion> },
 }
 
 /// The streams a session talks to. A subprocess supplies its pipes; a test
@@ -984,6 +995,10 @@ pub(crate) struct Session {
     /// The verified channel to the SSH target, when this conversation runs on
     /// one. Every target-side file and terminal operation goes through it.
     channel: Option<Arc<target::TargetChannel>>,
+    /// Follow-up prompt suggestions from the latest `prompt_suggestions_update`.
+    suggestions: Mutex<Vec<AcpPromptSuggestion>>,
+    /// Local Git turn-level read-only checkpoints (empty for non-local/non-Git).
+    checkpoints: Mutex<checkpoint::CheckpointStore>,
 }
 
 /// How one connection attempt starts: the version it asks for, its generation
@@ -1152,6 +1167,8 @@ impl Session {
             endpoint: session_transport.endpoint,
             generation: transport::Generation::new(generation),
             bind: Mutex::new(session_transport.bind),
+            suggestions: Mutex::new(Vec::new()),
+            checkpoints: Mutex::new(checkpoint::CheckpointStore::default()),
         }
     }
 
@@ -1282,6 +1299,7 @@ impl Session {
             services: self.services(),
             transport: guard(&self.transport_status).clone(),
             queue: self.queue_view(),
+            suggestions: guard(&self.suggestions).clone(),
         }
     }
 
@@ -2050,11 +2068,11 @@ impl Session {
             "notice" => self.apply_agent_notice(&update, child),
             // v2 display terminals: shown, never executed here.
             "terminal_update" | "terminal_output_chunk" => self.apply_display_terminal(kind, &update, child),
-            // A child's own plan, commands, settings, title and usage describe
-            // the child, not this conversation; its commands must never be
-            // offered as input.
+            // A child's own plan, commands, settings, title, usage and prompt
+            // suggestions describe the child, not this conversation; its
+            // commands and suggestions must never be offered as input.
             "plan" | "available_commands_update" | "current_mode_update" | "config_option_update"
-            | "session_info_update" | "usage_update"
+            | "session_info_update" | "usage_update" | "prompt_suggestions_update"
                 if child.is_some() => self.apply_child_update(kind, &update, child),
             "plan" => {
                 // A v1 plan has no id: it replaces the one plan of its session,
@@ -2154,10 +2172,14 @@ impl Session {
                     self.emit_update(AcpUpdate::Config { config });
                 }
             }
-            // Cursors announce fork/rewind points and prompt suggestions offer
-            // optional next inputs; this host offers neither, and neither needs
-            // an answer. `_`-prefixed kinds are reserved implementation extensions.
-            "vcs_state_changed" | "heartbeat" | "ping" | "cursor_update" | "prompt_suggestions_update" => {}
+            "prompt_suggestions_update" => {
+                let suggestions = capabilities::parse_prompt_suggestions(&update);
+                *guard(&self.suggestions) = suggestions.clone();
+                self.emit_update(AcpUpdate::Suggestions { suggestions });
+            }
+            // Cursors announce fork/rewind points; `_`-prefixed kinds are
+            // reserved implementation extensions.
+            "vcs_state_changed" | "heartbeat" | "ping" | "cursor_update" => {}
             other if other.starts_with('_') => {}
             other => self.diagnostic_once(&format!("未处理的会话更新：{other}")),
         }
@@ -3318,6 +3340,9 @@ impl Session {
                 // must never offer them.
                 self.diagnostic("子会话的命令与标题更新不进入父会话");
             }
+            "prompt_suggestions_update" => {
+                // Child prompt suggestions stay isolated from the main composer.
+            }
             _ => {}
         }
     }
@@ -3413,6 +3438,18 @@ impl Session {
             .collect();
         {
             let _order = self.order();
+            let cleared_suggestions = {
+                let mut current = guard(&self.suggestions);
+                if current.is_empty() {
+                    false
+                } else {
+                    current.clear();
+                    true
+                }
+            };
+            if cleared_suggestions {
+                self.emit_update(AcpUpdate::Suggestions { suggestions: Vec::new() });
+            }
             let item = user_message(provisional.clone());
             guard(&self.timeline).upsert(item.clone());
             self.emit_update(AcpUpdate::Item { item });
@@ -3495,6 +3532,8 @@ impl Session {
             foreground.insertion.idempotency_key = idempotency.clone();
         }
         *guard(&self.prompt_echo) = Some(LocalPromptEcho::new(turn_id.clone(), message_id.clone(), &capped, attachments));
+        // Capture a read-only local Git checkpoint before the prompt runs.
+        self.capture_checkpoint_before_turn(&turn_id, text);
         // The prompt must be written before this returns: a stop or a second
         // turn issued right after must never overtake it on the wire.
         let (_, receiver) = match self.send_request("session/prompt", params) {
@@ -3713,6 +3752,7 @@ impl Session {
             self.emit_update(AcpUpdate::Item { item });
         }
         self.settle_status();
+        self.record_checkpoint_after_turn(turn_id);
         // The queue acts on the end once the session has settled, on its own
         // thread: the caller may hold this session's order while another
         // thread holds the session list.
@@ -4693,6 +4733,116 @@ pub fn delete_native_session(id: &str, native_id: &str) -> Result<(), String> {
     lookup(id)?.delete_native_session(native_id)
 }
 
+/// Read-only real Git worktree changes for one ACP session.
+pub fn worktree_changes(id: &str) -> Result<AcpWorktreeChanges, String> {
+    Ok(lookup(id)?.worktree_changes())
+}
+
+/// Read-only real Git diff of one changed worktree file.
+pub fn worktree_file_diff(id: &str, path: &str) -> Result<AcpWorktreeFileDiff, String> {
+    lookup(id)?.worktree_file_diff(path)
+}
+
+/// Availability and summary list of local Git turn checkpoints for one session.
+pub fn checkpoints(id: &str) -> Result<AcpCheckpointList, String> {
+    Ok(lookup(id)?.checkpoints())
+}
+
+/// Dry-run preview of reverting a single file or whole turn checkpoint.
+pub fn preview_revert(id: &str, turn_id: &str, path: Option<&str>) -> Result<AcpRevertPreview, String> {
+    lookup(id)?.preview_revert(turn_id, path)
+}
+
+/// Execute a local Git checkpoint revert and append a host timeline notice.
+pub fn revert_checkpoint(id: &str, turn_id: &str, path: Option<&str>) -> Result<AcpRevertResult, String> {
+    lookup(id)?.revert_checkpoint(turn_id, path)
+}
+
+/// Result of preparing a `session/fork` launch: an endpoint session opens
+/// directly on a fresh connection, while a local/SSH session hands a
+/// `LaunchEnvelope` to the unified workbench launcher.
+pub(crate) enum ForkTarget {
+    Endpoint(Box<AcpSessionSnapshot>),
+    Launch(Box<crate::launch::LaunchEnvelope>),
+}
+
+/// Call `session/fork` (strictly gated on `sessionCapabilities.fork`) and
+/// prepare the independent child conversation launch targeting the forked
+/// native session id.
+pub(crate) fn fork_session_prepare(
+    id: &str,
+    source_native_id: Option<&str>,
+    message_id: Option<&str>,
+) -> Result<ForkTarget, String> {
+    let session = lookup(id)?;
+    let forked_native_id = session.fork_native_session(source_native_id, message_id)?;
+    let preference = guard(&session.connection).preference;
+    if let Some(link) = session.endpoint.clone() {
+        let mut spec = endpoint_spec();
+        spec.protocol = preference;
+        spec.mode = session.mode;
+        spec.resume_native_id = Some(forked_native_id);
+        spec.session_environment = session.environment.clone();
+        let snapshot = start_endpoint(spec, link, None)?;
+        return Ok(ForkTarget::Endpoint(Box::new(snapshot)));
+    }
+    let directory = if session.directory.as_os_str().is_empty() {
+        None
+    } else {
+        Some(session.directory.display().to_string())
+    };
+    let envelope = crate::launch::LaunchEnvelope {
+        request: crate::launch::LaunchRequest {
+            tool_id: session.tool_id.clone(),
+            project_id: session.project_id.clone(),
+            session_id: None,
+            directory,
+            initial_prompt: None,
+            mode: session.mode,
+            resume_latest: false,
+            agent: None,
+            session_options: None,
+            remote_intent: None,
+            interaction: Some(crate::launch::InteractionMode::Acp),
+        },
+        worktree_intent: crate::launch::WorktreeIntent::Given,
+        task_text: None,
+        worktree: crate::launch::WorktreeLaunchOptions::default(),
+        acp_terminal_login: false,
+        resume_native_id: Some(forked_native_id),
+        protocol: Some(preference),
+        additional_directories: session.environment.additional_directories.clone(),
+        system_prompt: session.environment.system_prompt.clone(),
+        mcp_servers: session.environment.mcp_servers.clone(),
+    };
+    Ok(ForkTarget::Launch(Box::new(envelope)))
+}
+
+/// Maximum bytes accepted by `acp_export_markdown` (16 MiB).
+const MAX_EXPORT_MARKDOWN_BYTES: usize = 16 * 1024 * 1024;
+
+/// Safely write sanitized conversation Markdown to a user-chosen absolute path.
+/// Refuses relative paths, symlinks, non-regular targets and Cliora's own
+/// protected data directories.
+pub fn export_markdown(destination: &str, content: &str) -> Result<(), String> {
+    let trimmed = destination.trim();
+    if trimmed.is_empty() {
+        return Err("导出文件路径不能为空".into());
+    }
+    if content.len() > MAX_EXPORT_MARKDOWN_BYTES {
+        return Err("导出内容超过 16 MiB 上限".into());
+    }
+    let path = std::path::Path::new(trimmed);
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() {
+            return Err("导出目标为符号链接，已拒绝写入".into());
+        }
+    }
+    let resolved = crate::safe_fs::resolve_local_target(path, crate::safe_fs::Expect::FileOrNew)?;
+    crate::safe_fs::write_text_atomic(&resolved, content)?;
+    Ok(())
+}
+
 pub fn cancel(id: &str) -> Result<(), String> {
     lookup(id)?.cancel_turn()
 }
@@ -4844,16 +4994,62 @@ fn endpoint_spec() -> AcpStart {
     }
 }
 
+/// Optional launch parameters forwarded when starting a stored endpoint
+/// conversation (`acp_start_endpoint`).
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct EndpointLaunchOptions {
+    pub protocol: Option<ProtocolPreference>,
+    pub mode: Option<LaunchMode>,
+    pub resume_native_id: Option<String>,
+    pub session_environment: Option<SessionEnvironment>,
+    pub initial_prompt: Option<String>,
+}
+
+fn apply_endpoint_options(spec: &mut AcpStart, options: EndpointLaunchOptions) {
+    if let Some(protocol) = options.protocol {
+        spec.protocol = protocol;
+    }
+    if let Some(mode) = options.mode {
+        spec.mode = mode;
+    }
+    if let Some(resume_native_id) = options
+        .resume_native_id
+        .map(|id| id.trim().to_owned())
+        .filter(|id| !id.is_empty())
+    {
+        spec.resume_native_id = Some(resume_native_id);
+    }
+    if let Some(session_environment) = options.session_environment {
+        spec.session_environment = session_environment;
+    }
+    if let Some(initial_prompt) = options
+        .initial_prompt
+        .map(|text| text.trim().to_owned())
+        .filter(|text| !text.is_empty())
+    {
+        spec.initial_prompt = Some(initial_prompt);
+    }
+}
+
 /// Start a real conversation over one stored endpoint. The transport is the same
 /// one a connection test uses; nothing here re-implements it. The credential is
 /// read from the shared store and travels with this connection only.
-pub fn start_stored_endpoint(settings: &transport::AcpEndpointSettings, credential: Option<String>) -> Result<AcpSessionSnapshot, String> {
+pub fn start_stored_endpoint(
+    settings: &transport::AcpEndpointSettings,
+    credential: Option<String>,
+    options: Option<EndpointLaunchOptions>,
+) -> Result<AcpSessionSnapshot, String> {
     let plan = transport::plan_endpoint(settings)?;
     if plan.auth == EndpointAuthMode::Bearer && credential.is_none() {
         return Err("端点需要凭据认证，但共享凭据库没有提供该引用".into());
     }
     let link = transport::EndpointLink::new(plan, credential.map(transport::EndpointCredential));
-    start_endpoint(endpoint_spec(), link, None)
+    let mut spec = endpoint_spec();
+    if let Some(options) = options {
+        apply_endpoint_options(&mut spec, options);
+    }
+    start_endpoint(spec, link, None)
 }
 
 pub fn test_endpoint(settings: &transport::AcpEndpointSettings, credential: Option<String>) -> EndpointTest {
@@ -7196,6 +7392,7 @@ mod refinement_tests {
                     services: AcpClientServices::for_target(services::TargetKind::Local),
                     transport: TransportStatus::stdio(false, 1),
                     queue: queue::AcpQueue::default(),
+                    suggestions: Vec::new(),
                 }),
             },
         });
@@ -7204,5 +7401,397 @@ mod refinement_tests {
         assert_eq!(snapped[0].session_id, "s2");
         assert_eq!(snapped[1].session_id, "s1");
         assert!(matches!(snapped[1].update, AcpUpdate::Snapshot { .. }));
+    }
+
+    #[test]
+    fn endpoint_launch_options_apply_all_fields_to_endpoint_spec() {
+        let mut spec = endpoint_spec();
+        apply_endpoint_options(
+            &mut spec,
+            EndpointLaunchOptions {
+                protocol: Some(ProtocolPreference::V1Only),
+                mode: Some(LaunchMode::Yolo),
+                resume_native_id: Some("  native-99 ".into()),
+                session_environment: SessionEnvironment {
+                    additional_directories: vec!["/extra".into()],
+                    system_prompt: Some(SystemPromptSpec {
+                        text: "stay concise".into(),
+                        mode: SystemPromptMode::Append,
+                    }),
+                    mcp_servers: Vec::new(),
+                }
+                .into(),
+                initial_prompt: Some("  hello endpoint  ".into()),
+            },
+        );
+        assert_eq!(spec.protocol, ProtocolPreference::V1Only);
+        assert_eq!(spec.mode, LaunchMode::Yolo);
+        assert_eq!(spec.resume_native_id.as_deref(), Some("native-99"));
+        assert_eq!(spec.session_environment.additional_directories, vec!["/extra"]);
+        assert_eq!(spec.initial_prompt.as_deref(), Some("hello endpoint"));
+    }
+
+    #[test]
+    fn export_markdown_writes_safely_and_enforces_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("chat.md");
+        export_markdown(&target.display().to_string(), "# Chat\n{{cliora-secret:abc}}\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "# Chat\n{{cliora-secret:abc}}\n");
+
+        // Relative path rejected.
+        assert!(export_markdown("relative.md", "nope").is_err());
+        // Empty path rejected.
+        assert!(export_markdown("   ", "nope").is_err());
+        // Oversize rejected.
+        let huge = "a".repeat(MAX_EXPORT_MARKDOWN_BYTES + 1);
+        assert!(export_markdown(&target.display().to_string(), &huge).is_err());
+
+        // Protected directory rejected.
+        let protected_dir = tempfile::tempdir().unwrap();
+        crate::safe_fs::protect(protected_dir.path());
+        let protected_file = protected_dir.path().join("leak.md");
+        assert!(export_markdown(&protected_file.display().to_string(), "nope").is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.md");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(export_markdown(&link.display().to_string(), "overwrite").is_err());
+            assert_eq!(std::fs::read_to_string(&target).unwrap(), "# Chat\n{{cliora-secret:abc}}\n");
+        }
+    }
+
+    #[test]
+    fn prompt_suggestions_update_publishes_isolates_subagent_and_clears_on_begin_turn() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "v2-1");
+            // Main session publishes prompt suggestions.
+            update(
+                &agent,
+                "v2-1",
+                json!({
+                    "sessionUpdate": "prompt_suggestions_update",
+                    "suggestions": [
+                        "Run tests",
+                        { "label": "Inspect diff", "prompt": "Show me the git diff" }
+                    ]
+                }),
+            );
+            // Register a child session and send suggestions for the child; must be isolated.
+            update(
+                &agent,
+                "v2-1",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "child-1",
+                    "title": "Helper",
+                }),
+            );
+            update(
+                &agent,
+                "child-1",
+                json!({
+                    "sessionUpdate": "prompt_suggestions_update",
+                    "suggestions": ["Child suggestion must not leak"]
+                }),
+            );
+            let p1 = agent.next_line();
+            reply(&agent, &p1, json!({ "messageId": "u-1" }));
+            update(&agent, "v2-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        wait_for(
+            || {
+                let s = snapshot_of(&snapshot.id);
+                (s.suggestions.len() == 2 && s.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Subagent(_))))
+                    .then_some(())
+            },
+            "收到主会话建议与子会话注册",
+        );
+        let current = snapshot_of(&snapshot.id);
+        assert_eq!(current.suggestions[0].label, "Run tests");
+        assert_eq!(current.suggestions[1].prompt, "Show me the git diff");
+        assert!(
+            !current.suggestions.iter().any(|s| s.prompt.contains("Child suggestion")),
+            "子会话建议不得覆盖主会话：{:?}",
+            current.suggestions
+        );
+        assert!(
+            events_of(&snapshot.id).iter().any(|ev| matches!(&ev.update, AcpUpdate::Suggestions { suggestions } if suggestions.len() == 2)),
+            "应当发出 AcpUpdate::Suggestions 增量事件"
+        );
+
+        // Starting a new turn clears suggestions immediately.
+        prompt(&snapshot.id, "继续").unwrap();
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        assert!(snapshot_of(&snapshot.id).suggestions.is_empty(), "begin_turn 必须清空建议");
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn session_fork_is_capability_gated_and_sends_rpc_when_declared() {
+        // Case 1: agent does NOT declare fork -> refused without RPC.
+        let dir1 = temp_dir();
+        let (io1, mut agent1) = pair();
+        let worker1 = std::thread::spawn(move || {
+            v2_open(&mut agent1, "v2-no-fork");
+            agent1.stay_connected();
+        });
+        let snap1 = open(v2_spec(dir1.path()), io1).unwrap();
+        assert!(!snap1.agent.session_capabilities.fork);
+        let err = match fork_session_prepare(&snap1.id, None, None) {
+            Ok(_) => panic!("未声明 fork 时必须拒绝"),
+            Err(err) => err,
+        };
+        assert!(err.contains("sessionCapabilities.fork"), "{err}");
+        close(&snap1.id).unwrap();
+        worker1.join().unwrap();
+
+        // Case 2: agent declares fork -> sends session/fork and prepares LaunchEnvelope with forked id.
+        let dir2 = temp_dir();
+        let (io2, mut agent2) = pair();
+        let worker2 = std::thread::spawn(move || {
+            let init = agent2.next_line();
+            reply(
+                &agent2,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "forker", "version": "1.0" },
+                    "capabilities": { "session": { "fork": {} } },
+                }),
+            );
+            let created = agent2.next_line();
+            reply(&agent2, &created, json!({ "sessionId": "v2-parent" }));
+            let fork_req = agent2.next_line();
+            assert_eq!(fork_req["method"], "session/fork");
+            assert_eq!(fork_req["params"]["sessionId"], "v2-parent");
+            assert_eq!(fork_req["params"]["messageId"], "msg-42");
+            reply(&agent2, &fork_req, json!({ "sessionId": "v2-forked-1" }));
+            agent2.stay_connected();
+        });
+        let snap2 = open(v2_spec(dir2.path()), io2).unwrap();
+        assert!(snap2.agent.session_capabilities.fork);
+        match fork_session_prepare(&snap2.id, None, Some("msg-42")).unwrap() {
+            ForkTarget::Launch(envelope) => {
+                assert_eq!(envelope.resume_native_id.as_deref(), Some("v2-forked-1"));
+                assert_eq!(envelope.request.interaction, Some(crate::launch::InteractionMode::Acp));
+            }
+            ForkTarget::Endpoint(_) => panic!("本地会话应返回 LaunchEnvelope"),
+        }
+        close(&snap2.id).unwrap();
+        worker2.join().unwrap();
+    }
+
+    #[test]
+    fn v2_url_elicitation_works_end_to_end_with_declared_url_capability() {
+        struct OpenerReset;
+        impl Drop for OpenerReset {
+            fn drop(&mut self) {
+                super::elicitation::set_test_opener(None);
+            }
+        }
+        super::elicitation::set_test_opener(Some(true));
+        let _reset = OpenerReset;
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            assert_eq!(init["params"]["capabilities"]["elicitation"], json!({ "form": {}, "url": {} }));
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "v2-url", "version": "1.0" },
+                    "capabilities": { "session": {} },
+                }),
+            );
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "v2-url-1" }));
+            let p1 = agent.next_line();
+            reply(&agent, &p1, json!({ "messageId": "u-url" }));
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "id": 91,
+                "method": "elicitation/create",
+                "params": {
+                    "sessionId": "v2-url-1",
+                    "mode": "url",
+                    "elicitationId": "oauth-1",
+                    "url": "https://auth.example.com/authorize?code=secret",
+                    "message": "请打开浏览器完成授权"
+                }
+            }));
+            let answer = agent.next_line();
+            assert_eq!(answer["id"], 91);
+            assert_eq!(answer["result"]["action"], "accept");
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "elicitation/complete",
+                "params": { "sessionId": "v2-url-1", "elicitationId": "oauth-1" }
+            }));
+            update(&agent, "v2-url-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let snapshot = open(v2_spec(directory.path()), io).unwrap();
+        prompt(&snapshot.id, "登录").unwrap();
+        let request_id = wait_for(
+            || {
+                snapshot_of(&snapshot.id).timeline.into_iter().find_map(|item| match item {
+                    AcpTimelineItem::Elicitation(card) if card.mode == "url" => card.request_id,
+                    _ => None,
+                })
+            },
+            "收到 v2 URL elicitation 卡片",
+        );
+        respond_url_elicitation(&snapshot.id, &request_id, "accept").unwrap();
+        wait_for(
+            || {
+                snapshot_of(&snapshot.id).timeline.into_iter().find_map(|item| match item {
+                    AcpTimelineItem::Elicitation(card)
+                        if card.elicitation_id.as_deref() == Some("oauth-1") && card.decision == "completed" =>
+                    {
+                        Some(())
+                    }
+                    _ => None,
+                })
+            },
+            "v2 URL elicitation 完成闭环",
+        );
+        wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+        close(&snapshot.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn ssh_outside_write_attaches_diff_to_access_card_and_reads_remote_git_changes() {
+        use std::process::Command;
+        let fixture = crate::remote::RemoteTarget {
+            id: "ssh-diff-bind".into(),
+            name: "fixture-ssh-diff-bind".into(),
+            host: "fixture-ssh-diff-bind.invalid".into(),
+            port: 22,
+            user: "fixture".into(),
+            auth_method: "key".into(),
+            identity_file: None,
+            ssh_config: None,
+            default_path: None,
+            enabled: true,
+            created_at: 1,
+            updated_at: 1,
+        };
+        crate::remote::with_fixture_target(&fixture, |home| {
+            let root = std::path::Path::new(home).join("repo");
+            let outside = std::path::Path::new(home).join("outside");
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::create_dir_all(&outside).unwrap();
+            std::fs::write(outside.join("ext.txt"), "before\n").unwrap();
+            // Initialize a Git repo on the remote target too so we test SSH worktree_changes!
+            let init = Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["init", "-b", "main"])
+                .status()
+                .unwrap();
+            assert!(init.success());
+            std::fs::write(root.join("tracked.txt"), "one\n").unwrap();
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["add", "."])
+                .status()
+                .unwrap()
+                .success());
+            assert!(Command::new("git")
+                .arg("-C")
+                .arg(&root)
+                .args(["commit", "-m", "init"])
+                .env("GIT_AUTHOR_NAME", "Test")
+                .env("GIT_AUTHOR_EMAIL", "t@t")
+                .env("GIT_COMMITTER_NAME", "Test")
+                .env("GIT_COMMITTER_EMAIL", "t@t")
+                .status()
+                .unwrap()
+                .success());
+            std::fs::write(root.join("tracked.txt"), "one\ntwo\n").unwrap();
+
+            let mut start = tests::spec(&root);
+            start.project_id = Some("remote:ssh-diff-bind".into());
+            start.remote_target = Some(fixture.clone());
+            let outside_target = outside.join("ext.txt").display().to_string();
+
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                let init = agent.next_line();
+                reply(&agent, &init, json!({ "protocolVersion": 1, "agentCapabilities": {} }));
+                let created = agent.next_line();
+                reply(&agent, &created, json!({ "sessionId": "ssh-s1" }));
+                let prompt_req = agent.next_line();
+                agent.send(json!({
+                    "jsonrpc": "2.0",
+                    "id": 77,
+                    "method": "fs/write_text_file",
+                    "params": {
+                        "sessionId": "ssh-s1",
+                        "path": outside_target,
+                        "content": "after\n"
+                    }
+                }));
+                let write_reply = agent.next_line();
+                assert_eq!(write_reply["id"], 77);
+                assert!(write_reply.get("result").is_some(), "审批通过后写入应成功：{write_reply}");
+                reply(&agent, &prompt_req, json!({ "stopReason": "end_turn" }));
+                agent.stay_connected();
+            });
+
+            let snap = open(start, io).unwrap();
+            // Verify SSH worktree_changes & worktree_file_diff work on the verified target!
+            let wt = worktree_changes(&snap.id).unwrap();
+            assert!(wt.available, "{wt:?}");
+            assert!(wt.files.iter().any(|f| f.path == "tracked.txt" && f.status == "modify"));
+            let diff = worktree_file_diff(&snap.id, "tracked.txt").unwrap();
+            assert_eq!(diff.old_text.as_deref(), Some("one\n"));
+            assert_eq!(diff.new_text, "one\ntwo\n");
+            // SSH checkpoints must explicitly report ssh_unsupported.
+            let cp = checkpoints(&snap.id).unwrap();
+            assert!(!cp.available);
+            assert_eq!(cp.reason, Some("ssh_unsupported"));
+
+            prompt(&snap.id, "修改目录外文件").unwrap();
+            let access_id = wait_for(
+                || {
+                    snapshot_of(&snap.id).timeline.into_iter().find_map(|item| match item {
+                        AcpTimelineItem::Access(card) if card.decision == "pending" => card.request_id,
+                        _ => None,
+                    })
+                },
+                "收到 SSH 目录外写入审批卡片",
+            );
+            respond_access(&snap.id, &access_id, "once").unwrap();
+            wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+
+            let final_snap = snapshot_of(&snap.id);
+            let access = final_snap
+                .timeline
+                .iter()
+                .find_map(|item| match item {
+                    AcpTimelineItem::Access(card) if card.access_kind == "write" => Some(card),
+                    _ => None,
+                })
+                .expect("时间线应包含目录外写入访问记录");
+            let attached = access.diff.as_ref().expect("SSH 目录外写入的 Diff 必须绑定在对应 Access 卡片上");
+            assert_eq!(attached.old_text.as_deref(), Some("before\n"));
+            assert_eq!(attached.new_text, "after\n");
+
+            close(&snap.id).unwrap();
+            worker.join().unwrap();
+        });
     }
 }

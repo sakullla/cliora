@@ -4181,25 +4181,32 @@ pub async fn acp_test_endpoint(app: AppHandle, endpoint_id: String) -> Result<cr
 }
 
 /// Start a real conversation over one stored endpoint. The credential is read
-/// from the shared store for this connection only; the prompt, when present, is
-/// submitted after the handshake so the returned snapshot is the agent's own.
+/// from the shared store for this connection only; protocol preference, mode,
+/// resume target, session environment and initial prompt are forwarded through
+/// `EndpointLaunchOptions`.
 #[tauri::command]
 pub async fn acp_start_endpoint(
     app: AppHandle,
     endpoint_id: String,
     initial_prompt: Option<String>,
+    options: Option<crate::acp::EndpointLaunchOptions>,
 ) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
     blocking(move || {
         let settings = app
             .state::<AppState>()
             .with_database(&app, |db| crate::acp::endpoints::load(db, &endpoint_id).map_err(native_error))?;
         let credential = endpoint_credential(&settings)?;
-        let snapshot = crate::acp::start_stored_endpoint(&settings, credential).map_err(native_error)?;
-        if let Some(prompt) = initial_prompt.filter(|text| !text.trim().is_empty()) {
-            crate::acp::prompt(&snapshot.id, prompt.trim()).map_err(native_error)?;
-            return crate::acp::snapshot(&snapshot.id).map_err(native_error);
+        let mut launch_options = options.unwrap_or_default();
+        if launch_options
+            .initial_prompt
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or_default()
+            .is_empty()
+        {
+            launch_options.initial_prompt = initial_prompt;
         }
-        Ok(snapshot)
+        crate::acp::start_stored_endpoint(&settings, credential, Some(launch_options)).map_err(native_error)
     })
     .await
 }
@@ -4232,6 +4239,79 @@ pub async fn acp_reconnect(session_id: String) -> Result<crate::acp::AcpSessionS
 #[tauri::command]
 pub async fn acp_resume_session(session_id: String) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
     blocking(move || crate::acp::resume_after_reconnect(&session_id).map_err(native_error)).await
+}
+
+/// Read-only real Git worktree changes for one ACP session (local Git or verified SSH).
+#[tauri::command]
+pub async fn acp_worktree_changes(session_id: String) -> Result<crate::acp::AcpWorktreeChanges, ApiError> {
+    blocking(move || crate::acp::worktree_changes(&session_id).map_err(native_error)).await
+}
+
+/// Read-only old/new diff for one changed worktree path (bounded to 512 KiB).
+#[tauri::command]
+pub async fn acp_worktree_file_diff(
+    session_id: String,
+    path: String,
+) -> Result<crate::acp::AcpWorktreeFileDiff, ApiError> {
+    blocking(move || crate::acp::worktree_file_diff(&session_id, &path).map_err(native_error)).await
+}
+
+/// Availability and summary list of local Git turn-level checkpoints.
+#[tauri::command]
+pub async fn acp_checkpoints(session_id: String) -> Result<crate::acp::AcpCheckpointList, ApiError> {
+    blocking(move || crate::acp::checkpoints(&session_id).map_err(native_error)).await
+}
+
+/// Dry-run preview before reverting a single file or whole turn checkpoint.
+#[tauri::command]
+pub async fn acp_preview_revert(
+    session_id: String,
+    turn_id: String,
+    path: Option<String>,
+) -> Result<crate::acp::AcpRevertPreview, ApiError> {
+    blocking(move || crate::acp::preview_revert(&session_id, &turn_id, path.as_deref()).map_err(native_error)).await
+}
+
+/// Revert a single file or whole turn to its pre-turn local Git checkpoint.
+#[tauri::command]
+pub async fn acp_revert_checkpoint(
+    session_id: String,
+    turn_id: String,
+    path: Option<String>,
+) -> Result<crate::acp::AcpRevertResult, ApiError> {
+    blocking(move || crate::acp::revert_checkpoint(&session_id, &turn_id, path.as_deref()).map_err(native_error)).await
+}
+
+/// Fork an ACP session using declared `session/fork` capability and open the
+/// resulting independent conversation.
+#[tauri::command]
+pub async fn acp_fork_session(
+    app: AppHandle,
+    session_id: String,
+    source_native_id: Option<String>,
+    message_id: Option<String>,
+) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || {
+        match crate::acp::fork_session_prepare(&session_id, source_native_id.as_deref(), message_id.as_deref())
+            .map_err(native_error)?
+        {
+            crate::acp::ForkTarget::Endpoint(snapshot) => Ok(*snapshot),
+            crate::acp::ForkTarget::Launch(envelope) => {
+                let launched = launch_now(&app, *envelope)?;
+                let new_id = launched
+                    .session_id
+                    .ok_or_else(|| native_error("分叉会话已创建但未返回会话编号".into()))?;
+                crate::acp::snapshot(&new_id).map_err(native_error)
+            }
+        }
+    })
+    .await
+}
+
+/// Safely write sanitized conversation Markdown to a user-selected file path.
+#[tauri::command]
+pub async fn acp_export_markdown(destination: String, content: String) -> Result<(), ApiError> {
+    blocking(move || crate::acp::export_markdown(&destination, &content).map_err(native_error)).await
 }
 
 #[tauri::command]

@@ -462,6 +462,13 @@ export type AcpSessionCapabilities = {
   resume: boolean;
   delete: boolean;
   close: boolean;
+  fork: boolean;
+};
+
+/** One follow-up prompt suggestion published by `prompt_suggestions_update`. */
+export type AcpPromptSuggestion = {
+  label: string;
+  prompt: string;
 };
 
 /** The system prompt modes the agent declared. Both false means none. */
@@ -719,6 +726,8 @@ export type AcpSessionSnapshot = {
   /** Prompts waiting for the running turn to end. The host (or, over SSH, the
    *  remote session kernel) owns and sends them; the view only shows and edits. */
   queue: AcpQueue;
+  /** Follow-up prompt suggestions from `prompt_suggestions_update`. */
+  suggestions: AcpPromptSuggestion[];
 };
 
 /** One waiting prompt's attachment, as the queue shows it. */
@@ -764,6 +773,7 @@ export type AcpUpdate =
   | { kind: 'media'; records: AcpMediaRecord[] }
   | { kind: 'queue'; queue: AcpQueue }
   | { kind: 'rekey'; from: string; to: string }
+  | { kind: 'suggestions'; suggestions: AcpPromptSuggestion[] }
   | { kind: 'terminalOutput'; terminalId: string; text: string; dropped: number; truncated: boolean; exitStatus: AcpTerminalExit | null; released: boolean };
 
 export type AcpEvent = { sessionId: string; seq: number } & AcpUpdate;
@@ -833,4 +843,89 @@ export type AcpMcpServer = {
   url?: string;
   /** http/sse: this attempt's headers only; they are never stored or returned. */
   headers?: Record<string, string>;
+};
+
+/** Session environment forwarded on launch or endpoint start. */
+export type AcpSessionEnvironment = {
+  additionalDirectories?: string[];
+  systemPrompt?: AcpSystemPrompt | null;
+  mcpServers?: AcpMcpServer[];
+};
+
+/** Optional parameters forwarded to `acp_start_endpoint`. */
+export type EndpointLaunchOptions = {
+  protocol?: AcpProtocolPreference | null;
+  mode?: 'normal' | 'yolo' | null;
+  resumeNativeId?: string | null;
+  sessionEnvironment?: AcpSessionEnvironment | null;
+  initialPrompt?: string | null;
+};
+
+/** One changed file in a Git worktree (R3). */
+export type AcpWorktreeChange = {
+  path: string;
+  oldPath: string | null;
+  status: 'add' | 'modify' | 'delete' | 'rename' | 'copy' | 'untracked';
+  staged: boolean;
+  unstaged: boolean;
+  additions: number | null;
+  deletions: number | null;
+};
+
+/** Read-only summary of real Git worktree changes for one ACP session. */
+export type AcpWorktreeChanges = {
+  available: boolean;
+  reason: 'not_git_repo' | 'ssh_unverified' | 'endpoint_unsupported' | 'git_missing' | 'read_failed' | null;
+  branch: string | null;
+  files: AcpWorktreeChange[];
+  truncated: boolean;
+};
+
+/** Old/new content for one changed worktree file, compatible with `AcpDiff`. */
+export type AcpWorktreeFileDiff = {
+  path: string;
+  oldPath: string | null;
+  change: 'add' | 'modify' | 'delete' | 'rename' | 'copy' | 'binary';
+  oldText: string | null;
+  newText: string;
+  isBinary: boolean;
+  truncated: boolean;
+};
+
+/** Summary of one local Git pre-turn checkpoint (R5). */
+export type AcpCheckpointSummary = {
+  turnId: string;
+  promptPreview: string;
+  createdAtMs: number;
+  changedFiles: number;
+  paths: string[];
+};
+
+/** Availability and list of local Git checkpoints for one ACP session. */
+export type AcpCheckpointList = {
+  available: boolean;
+  reason: 'not_git_repo' | 'ssh_unsupported' | 'endpoint_unsupported' | 'git_missing' | null;
+  items: AcpCheckpointSummary[];
+};
+
+/** One file action planned by reverting to a checkpoint. */
+export type AcpRevertFilePlan = {
+  path: string;
+  action: 'restore' | 'delete';
+  externalModified: boolean;
+};
+
+/** Dry-run preview before reverting a single file or whole turn checkpoint. */
+export type AcpRevertPreview = {
+  turnId: string;
+  path: string | null;
+  files: AcpRevertFilePlan[];
+  hasExternalConflicts: boolean;
+};
+
+/** Outcome of executing a checkpoint revert. */
+export type AcpRevertResult = {
+  turnId: string;
+  restored: string[];
+  deleted: string[];
 };

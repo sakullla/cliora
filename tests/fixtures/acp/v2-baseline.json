@@ -4,7 +4,7 @@
     "protocolVersion": 2,
     "info": { "name": "Cliora", "title": "Cliora", "version": "<package>" },
     "capabilities": {
-      "elicitation": { "form": {} },
+      "elicitation": { "form": {}, "url": {} },
       "auth": { "terminal": {} }
     }
   },
