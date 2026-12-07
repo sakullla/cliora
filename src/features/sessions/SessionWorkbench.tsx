@@ -41,6 +41,8 @@ import type { TerminalTheme } from './terminalTheme';
 import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT, getTerminalPreferences, setTerminalCursorBlink, setTerminalDensity, setTerminalFontSize, setTerminalScrollSpeed, setTerminalSoundEnabled, setTerminalThemePreference, useTerminalPreferences, type TerminalDensity, type TerminalScrollSpeed, type TerminalThemePreference } from '../../lib/terminalPreferences';
 import { commandActivityTone, commandReplacesTask, groupRailSessions, PlaceLabel, SessionRail, type RailSession, type SessionCommand, type SessionKindFilter, type SessionTone } from './SessionRail';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
+import { buildAttentionSnapshot, completedTurns } from '../../lib/attention';
+import { notificationPreferences, type NotificationPreferences } from '../../types/attention';
 import { reviewEvidenceVerified, taskBucketFor, taskStateFor, taskStateHintKey, taskStateLabelKey, type TaskEvidence, type TaskState } from './sessionTaskState';
 import { commandHint, type TerminalCommandState } from './terminalCommandState';
 import { placeParts, railPlace, railTaskTitle } from './railTitle';
@@ -562,12 +564,14 @@ function SessionUploadNotice({ task, progressLabel, progressText, failedTitle, r
   </div>;
 }
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, remoteIntent, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, remoteIntent, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** The native window frame; set, the session title bar is also the window's title bar. */
   windowChrome?: WindowChrome | null;
   /** Receives the title-bar slot where the app places the window's caption buttons. */
   captionSlotRef?: (node: HTMLElement | null) => void;
+  /** Saved notification policy; undefined reads as the defaults. */
+  notifications?: NotificationPreferences;
   /** The app sidebar slot that shows the session list. Null keeps the list as a strip above the terminal. */
   railHost?: HTMLElement | null;
   /** The shared sidebar collapse state: a collapsed sidebar shows session icons only. */
@@ -798,6 +802,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const terminalMode: TerminalTheme = themePreference === 'auto' ? appTheme : themePreference;
 
   const [attentionIds, setAttentionIds] = useState<Set<string>>(() => new Set());
+  /** When each session entered the attention list; only the frontend owns this clock. */
+  const attentionSince = useRef<Record<string, number>>({});
+  /** One sample of task states, used to detect a working turn that just finished. */
+  const previousTaskStates = useRef<Record<string, TaskState>>({});
   // 每个会话当前屏幕的适配器证据；shared 工作台从不按 CLI ID 解析屏幕。
   const [semanticsById, setSemanticsById] = useState<Map<string, TerminalSemantics | null>>(() => new Map());
   // 终端自己上报的命令阶段与程序进度（OSC 133 / 9;4）。它们描述命令，不参与 AI 任务状态。
@@ -4988,6 +4996,77 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       customName: customSessionNames[session.id],
     };
   }), [arrangedSessions, arrangement, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, projects, remoteProjects, reviewStates, semanticsById, sessions, split, t, titles, tools, unreadIds]);
+
+  /**
+   * The display-only projection the native attention hub consumes. It carries no
+   * prompt, transcript or path body; the native side only uses it for tray rows,
+   * badges, notifications and the next-attention jump.
+   */
+  const attentionRows = useMemo(() => railSessions.map((item) => {
+    const conversation = conversationOf(item.session.id);
+    const evidence = taskEvidenceOf(item.session);
+    const host = libraryHostId(item.session.projectId, remoteProjects);
+    return {
+      id: item.session.id,
+      targetId: host === 'local' ? null : host,
+      toolId: item.session.toolId,
+      toolName: item.name,
+      title: item.title,
+      place: item.place,
+      running: conversation ? acpIsLive(conversation) : item.session.running,
+      task: item.task,
+      attentionKind: evidence.attention ?? null,
+      unread: item.unread,
+    };
+  }), [railSessions, remoteProjects, conversations, semanticsById]);
+  const attentionProjection = useMemo(
+    () => buildAttentionSnapshot(attentionRows, attentionSince.current, Date.now()),
+    [attentionRows],
+  );
+  const attentionKey = useMemo(() => JSON.stringify(attentionProjection.snapshot), [attentionProjection]);
+  useEffect(() => {
+    attentionSince.current = attentionProjection.since;
+    if (!nativeAvailable) return;
+    void native.syncAttentionSnapshot(attentionProjection.snapshot).catch(() => {});
+    // The key changes only when a display field or an attention boundary changes.
+  }, [attentionKey]);
+  const notificationSettings = useMemo(() => notificationPreferences(notifications), [notifications]);
+  const inputReadyById = useMemo(() => {
+    const ready: Record<string, boolean> = {};
+    for (const item of railSessions) {
+      const conversation = conversationOf(item.session.id);
+      ready[item.session.id] = conversation
+        ? conversation.state === 'ready'
+        : semanticsById.get(item.session.id)?.inputReady === true;
+    }
+    return ready;
+  }, [railSessions, conversations, semanticsById]);
+  useEffect(() => {
+    const rows = railSessions.map((item) => {
+      const conversation = conversationOf(item.session.id);
+      const host = libraryHostId(item.session.projectId, remoteProjects);
+      return {
+        id: item.session.id,
+        targetId: host === 'local' ? null : host,
+        toolName: item.name,
+        place: item.place,
+        task: item.task,
+        running: conversation ? acpIsLive(conversation) : item.session.running,
+      };
+    });
+    const { events, tasks } = completedTurns(rows, previousTaskStates.current, inputReadyById, Date.now());
+    previousTaskStates.current = tasks;
+    if (!nativeAvailable || !notificationSettings.completed) return;
+    for (const event of events) {
+      void native.notifyTurnCompleted({
+        sessionId: event.id,
+        targetId: event.targetId ?? null,
+        toolName: event.toolName,
+        place: event.place,
+        completedAtMs: event.completedAtMs,
+      }).catch(() => {});
+    }
+  }, [railSessions, remoteProjects, conversations, inputReadyById, notificationSettings.completed]);
   // A collapsed row hidden by the search filter still counts: the section never claims to be empty.
   const collapsedCount = scopedSessions.filter((session) => isSessionCollapsed(session)).length;
 
