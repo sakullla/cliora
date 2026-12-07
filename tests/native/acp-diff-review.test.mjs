@@ -411,5 +411,51 @@ test('worktreeChangesToEntries and findCheckpointForFile map worktree changes an
   assert.equal(fallbackStripped?.checkpoint.turnId, 'turn-2');
   assert.equal(fallbackStripped?.revertPath, 'src/unlisted.ts');
 
+  // Strict prefix matching: never falsely match deeper/sibling paths sharing a basename
+  const strictCheckpoints = {
+    available: true,
+    reason: null,
+    items: [
+      {
+        turnId: 'turn-1',
+        promptPreview: 'earlier',
+        createdAtMs: 100,
+        changedFiles: 3,
+        paths: ['src/index.ts', 'packages/app/sub/index.ts', 'packages/other/src/b.ts'],
+      },
+      {
+        turnId: 'turn-2',
+        promptPreview: 'latest',
+        createdAtMs: 200,
+        changedFiles: 1,
+        paths: ['README.md'],
+      },
+    ],
+  };
+
+  // Root /repo/index.ts in /repo must NOT match src/index.ts in turn-1 (falls back to latest turn-2 with absolute path)
+  const rootIndex = resolveCheckpointForFile(strictCheckpoints, '/repo/index.ts', '/repo');
+  assert.equal(rootIndex?.checkpoint.turnId, 'turn-2');
+  assert.equal(rootIndex?.revertPath, '/repo/index.ts');
+
+  // Monorepo /repo/packages/app/index.ts must NOT match packages/app/sub/index.ts in turn-1
+  const monorepoIndex = resolveCheckpointForFile(strictCheckpoints, '/repo/packages/app/index.ts', '/repo/packages/app');
+  assert.equal(monorepoIndex?.checkpoint.turnId, 'turn-2');
+  assert.equal(monorepoIndex?.revertPath, '/repo/packages/app/index.ts');
+
+  // Monorepo sibling src/b.ts in /repo/packages/app must NOT match packages/other/src/b.ts
+  const siblingReject = resolveCheckpointForFile(strictCheckpoints, 'src/b.ts', '/repo/packages/app');
+  assert.equal(siblingReject?.checkpoint.turnId, 'turn-2');
+  assert.equal(siblingReject?.revertPath, 'src/b.ts');
+
+  // Unmatched absolute path and file:// URL in subdirectory session preserve decoded absolute path
+  const absUnlisted = resolveCheckpointForFile(checkpoints, '/repo/packages/app/src/unlisted.ts', '/repo/packages/app');
+  assert.equal(absUnlisted?.checkpoint.turnId, 'turn-2');
+  assert.equal(absUnlisted?.revertPath, '/repo/packages/app/src/unlisted.ts');
+
+  const fileUrlUnlisted = resolveCheckpointForFile(checkpoints, 'file:///repo/packages/app/src/unlisted.ts', '/repo/packages/app');
+  assert.equal(fileUrlUnlisted?.checkpoint.turnId, 'turn-2');
+  assert.equal(fileUrlUnlisted?.revertPath, '/repo/packages/app/src/unlisted.ts');
+
   assert.equal(resolveCheckpointForFile({ available: false, reason: 'not_git_repo', items: [] }, './src/a.ts', '/repo'), null);
 });

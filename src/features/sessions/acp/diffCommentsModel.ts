@@ -459,6 +459,26 @@ function directorySuffixSegments(directory: string | null | undefined): string[]
   return directory.replace(/\\/g, '/').split('/').filter(Boolean);
 }
 
+function decodeAbsolutePath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('file://')) {
+    try {
+      const url = new URL(trimmed);
+      if (url.host) return null;
+      let decoded = decodeURIComponent(url.pathname);
+      if (/^\/[A-Za-z]:\//.test(decoded)) decoded = decoded.slice(1);
+      return decoded;
+    } catch {
+      return null;
+    }
+  }
+  if (trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\')) {
+    return trimmed;
+  }
+  return null;
+}
+
 function matchCandidateScore(
   candidateNorm: string,
   targetNorm: string,
@@ -467,26 +487,26 @@ function matchCandidateScore(
   if (candidateNorm === targetNorm) return 1000;
   const suffix = `/${targetNorm}`;
   if (!candidateNorm.endsWith(suffix)) return 0;
-  // Prefer the candidate whose parent segments match the session directory's trailing segments
-  // (e.g. directory `/repo/packages/app` + `src/b.ts` prefers `packages/app/src/b.ts` over `packages/other/src/b.ts`).
+  // Suffix matching is ONLY valid when the entire repo-relative prefix ahead of `targetNorm`
+  // equals the trailing segments of the session directory in exact order
+  // (e.g. directory `/repo/packages/app` + `src/b.ts` -> `packages/app/src/b.ts`).
   const prefix = candidateNorm.slice(0, candidateNorm.length - suffix.length);
   const prefixParts = prefix.split('/').filter(Boolean);
-  let matchedDirSegments = 0;
-  let p = prefixParts.length - 1;
-  let d = dirParts.length - 1;
-  while (p >= 0 && d >= 0 && prefixParts[p] === dirParts[d]) {
-    matchedDirSegments += 1;
-    p -= 1;
-    d -= 1;
+  if (!prefixParts.length || dirParts.length < prefixParts.length) return 0;
+  const offset = dirParts.length - prefixParts.length;
+  for (let i = 0; i < prefixParts.length; i += 1) {
+    if (dirParts[offset + i] !== prefixParts[i]) return 0;
   }
-  return 1 + matchedDirSegments;
+  return 1 + prefixParts.length;
 }
 
 /**
  * Resolves the most recent checkpoint relevant to a single file path along with
- * the exact repo-relative path expected by `acp_preview_revert` / `acp_revert_checkpoint`.
- * Strips leading `./` prefixes and preserves monorepo subdirectory prefixes matched
- * against `checkpoint.paths` (ADR-5).
+ * the exact path expected by `acp_preview_revert` / `acp_revert_checkpoint`.
+ * Matches exact or verified repo-root-to-session-dir prefixed entries in
+ * `checkpoint.paths`; when unmatched, preserves decoded absolute paths (so
+ * backend `plan_revert` can canonicalize subdirectory paths) and strips leading
+ * `./` from relative inputs (ADR-5).
  */
 export function resolveCheckpointForFile(
   checkpoints: AcpCheckpointList | null | undefined,
@@ -516,7 +536,9 @@ export function resolveCheckpointForFile(
   }
 
   const latest = checkpoints.items[checkpoints.items.length - 1];
-  return latest ? { checkpoint: latest, revertPath: targetNorm } : null;
+  if (!latest) return null;
+  const absoluteFallback = decodeAbsolutePath(path);
+  return { checkpoint: latest, revertPath: absoluteFallback ?? targetNorm };
 }
 
 /**
