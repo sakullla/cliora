@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
 import type { WindowChrome } from '../../components/WindowControls';
@@ -10,9 +11,11 @@ import styles from './SessionWorkbench.module.css';
 type ShortcutItem = { keys: string[][]; label: string; hint?: string };
 
 /** Keyboard reference for the workbench. Groups follow the active session kind so irrelevant keys stay out of sight. */
-export function WorkbenchShortcuts({ open, onToggle, onClose, sessionKind = null, splitAvailable = true, railFoldable = false, windowChrome = null }: {
+export function WorkbenchShortcuts({ open, hideTrigger = false, onToggle, onClose, sessionKind = null, splitAvailable = true, railFoldable = false, windowChrome = null }: {
   open: boolean;
-  onToggle: () => void;
+  /** Controlled dialog mode opened from the unified top-bar menu. */
+  hideTrigger?: boolean;
+  onToggle?: () => void;
   onClose: () => void;
   /** Focus the reference on the active session mode; null shows only global & session keys. */
   sessionKind?: 'terminal' | 'acp' | null;
@@ -30,7 +33,7 @@ export function WorkbenchShortcuts({ open, onToggle, onClose, sessionKind = null
   const returnFocus = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || hideTrigger) return;
     const dismiss = (event: PointerEvent) => {
       if (event.target instanceof Node && !root.current?.contains(event.target)) onClose();
     };
@@ -44,11 +47,10 @@ export function WorkbenchShortcuts({ open, onToggle, onClose, sessionKind = null
     document.addEventListener('pointerdown', dismiss);
     document.addEventListener('keydown', keydown, true);
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', keydown, true); };
-  }, [open, onClose]);
+  }, [open, hideTrigger, onClose]);
 
-  // A dialog owns the keyboard while it is open: the focus parks on the panel itself and goes
-  // back to the control that opened it once the panel closes.
   useEffect(() => {
+    if (hideTrigger) return;
     if (open) {
       returnFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : trigger.current;
       panel.current?.focus({ preventScroll: true });
@@ -57,11 +59,10 @@ export function WorkbenchShortcuts({ open, onToggle, onClose, sessionKind = null
     const target = returnFocus.current;
     returnFocus.current = null;
     if (!target?.isConnected) return;
-    // A click somewhere else keeps the focus it moved there; only a lost focus is handed back.
     const active = document.activeElement;
     if (active && active !== document.body && active !== target) return;
     target.focus({ preventScroll: true });
-  }, [open]);
+  }, [open, hideTrigger]);
 
   const groups: { title: string; items: ShortcutItem[] }[] = [
     { title: t('sessions.kbGroupSessions'), items: [
@@ -115,19 +116,29 @@ export function WorkbenchShortcuts({ open, onToggle, onClose, sessionKind = null
     ] : []),
   ];
 
+  const body = <div className={styles.shortcutsBody}>
+    {groups.map((group) => <section key={group.title} className={styles.shortcutsGroup}>
+      <h3>{group.title}</h3>
+      <dl>{group.items.map((item) => <div key={group.title + item.label} className={styles.shortcutRow}>
+        <dt>{item.label}{item.hint && <small className={styles.shortcutHint}>{item.hint}</small>}</dt>
+        <dd>{item.keys.map((combo, index) => <span key={index} className={styles.keyCombo}>{index > 0 && <span className={styles.keyOr}>/</span>}{combo.map((key) => <kbd key={key}>{key}</kbd>)}</span>)}</dd>
+      </div>)}</dl>
+    </section>)}
+  </div>;
+
+  if (hideTrigger) {
+    return <GuideDialog open={open} title={t('sessions.shortcutsTitle')} onClose={onClose}>
+      <div id="workbench-shortcuts-panel" className={styles.shortcutsDialogBody} data-workbench-popover={open ? 'open' : undefined}>
+        {body}
+      </div>
+    </GuideDialog>;
+  }
+
   return <div className={styles.shortcuts} ref={root}>
     <Button ref={trigger} variant="ghost" size="sm" className={styles.statusButton} aria-expanded={open} aria-controls="workbench-shortcuts-panel" aria-label={t('sessions.shortcutsTitle')} title={t('sessions.shortcutsTitle')} onClick={onToggle} icon={<Icon name="keyboard" size={14} />}><span className={styles.statusButtonLabel}>{t('sessions.shortcutsShort')}</span></Button>
-    {open && <div className={styles.shortcutsPanel} id="workbench-shortcuts-panel" role="dialog" aria-label={t('sessions.shortcutsTitle')} ref={panel} tabIndex={-1}>
+    {open && <div className={styles.shortcutsPanel} id="workbench-shortcuts-panel" role="dialog" aria-label={t('sessions.shortcutsTitle')} data-workbench-popover="open" ref={panel} tabIndex={-1}>
       <div className={styles.appearanceHead}><span><Icon name="keyboard" size={14} />{t('sessions.shortcutsTitle')}</span><IconButton size="sm" className={styles.iconBtn} aria-label={t('common.dialog.close')} onClick={onClose} icon={<Icon name="close" size={14} />} /></div>
-      <div className={styles.shortcutsBody}>
-        {groups.map((group) => <section key={group.title} className={styles.shortcutsGroup}>
-          <h3>{group.title}</h3>
-          <dl>{group.items.map((item) => <div key={group.title + item.label} className={styles.shortcutRow}>
-            <dt>{item.label}{item.hint && <small className={styles.shortcutHint}>{item.hint}</small>}</dt>
-            <dd>{item.keys.map((combo, index) => <span key={index} className={styles.keyCombo}>{index > 0 && <span className={styles.keyOr}>/</span>}{combo.map((key) => <kbd key={key}>{key}</kbd>)}</span>)}</dd>
-          </div>)}</dl>
-        </section>)}
-      </div>
+      {body}
     </div>}
   </div>;
 }

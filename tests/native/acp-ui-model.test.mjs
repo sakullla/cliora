@@ -1967,3 +1967,56 @@ test('parseCommandOutput extracts exit code, duration, and body from structured 
     assert.equal(result.lineCount, 32_001);
   }
 });
+
+test('T4 component contracts: theme sinking, slim top bar, project-threaded rail, direct-chat launcher, and 28px split head', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
+
+  const wbTsx = read('src/features/sessions/SessionWorkbench.tsx');
+  const wbCss = read('src/features/sessions/SessionWorkbench.module.css');
+  const termTsx = read('src/features/sessions/SessionTerminal.tsx');
+  const railTsx = read('src/features/sessions/SessionRail.tsx');
+  const launcherTsx = read('src/features/sessions/WorkbenchLauncher.tsx');
+  const appearanceTsx = read('src/features/sessions/TerminalAppearance.tsx');
+  const shortcutsTsx = read('src/features/sessions/WorkbenchShortcuts.tsx');
+
+  // 1. data-term-theme sunk to terminal subtrees; zero --acp-* overrides inside [data-term-theme]; no bottom statusBar.
+  assert.doesNotMatch(wbTsx, /className=\{styles\.root\}[^>]*data-term-theme=/);
+  assert.match(termTsx, /className=\{styles\.terminalInstance\}\s+data-term-theme=\{theme\}/);
+  assert.match(wbTsx, /className=\{styles\.terminalThemeScope\}\s+data-term-theme=\{terminalMode\}/);
+  assert.doesNotMatch(wbCss, /\.root\[data-term-theme=/);
+  assert.match(wbCss, /\.root \[data-term-theme='dark'\]/);
+  assert.match(wbCss, /\.root \[data-term-theme='light'\]/);
+  assert.doesNotMatch(wbCss, /--acp-(?:waiting|failed|running|done|card-radius|waiting-line)\s*:/);
+  assert.doesNotMatch(wbTsx, /styles\.statusBar/);
+  assert.doesNotMatch(wbCss, /\.statusBar\b/);
+
+  // 2. Portaled top-bar Git/Worktree panel, unified stage menu with display/shortcuts, controlled dialogs, popupOwnsFocus.
+  assert.match(wbTsx, /data-stage-git-chip=""/);
+  assert.match(wbTsx, /createPortal\(<div ref=\{worktreeMenuRef\} className=\{styles\.worktreeMenu\} data-workbench-popover="open"/);
+  assert.match(wbTsx, /data-workbench-menu-appearance=""/);
+  assert.match(wbTsx, /data-workbench-menu-shortcuts=""/);
+  assert.match(wbTsx, /!launcherOpen && captionSlotRef/);
+  assert.match(wbTsx, /captionSlotRef=\{launcherOpen \? captionSlotRef : undefined\}/);
+  assert.match(termTsx, /\[data-workbench-popover="open"\]/);
+  assert.match(appearanceTsx, /const showTerminalColors = kind === 'terminal'/);
+  assert.match(appearanceTsx, /hideTrigger/);
+  assert.match(shortcutsTsx, /hideTrigger/);
+
+  // 3. Project-threaded SessionRail with CSS.escape drag safety, persistent folding, per-project +, and zero-jitter hover.
+  assert.match(railTsx, /CSS\.escape\(current\.group\)/);
+  assert.match(railTsx, /data-group-new=\{group\.key\}/);
+  assert.match(railTsx, /collapsedProjects/);
+  assert.doesNotMatch(railTsx, /data-rail-kind-filter/);
+  assert.match(wbTsx, /cliora:workbench-project-collapsed/);
+  assert.doesNotMatch(wbCss, /\.row\[data-running\][^{]*:hover\s+\.session\s*\{[^}]*padding-right/);
+  assert.match(wbCss, /\.rowActions\s*\{[\s\S]*linear-gradient/);
+
+  // 4. Unified launcherOpen direct-chat launcher & 28px split paneHead with 36px findLayer offset.
+  assert.match(wbTsx, /const launcherOpen = \(showEmpty && !listError\) \|\| newDialogOpen;/);
+  assert.match(launcherTsx, /data-workbench-launcher=""/);
+  assert.match(launcherTsx, /data-launcher-advanced-drawer=""/);
+  assert.match(launcherTsx, /<AcpAdvancedConfig/);
+  assert.match(wbCss, /\.paneHead\s*\{[^}]*height:\s*28px;/);
+  assert.match(wbCss, /\.findLayer\[data-split\]\s*\{\s*top:\s*36px;\s*\}/);
+});

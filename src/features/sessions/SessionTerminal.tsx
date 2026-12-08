@@ -389,7 +389,7 @@ function writeTerminalBytes(term: Terminal, bytes: Uint8Array, done?: () => void
  *  before the delayed activation frame, so an unconditional `term.focus()` lands inside a
  *  menu the user is already navigating and the next keypress goes to the running CLI. */
 export function popupOwnsFocus(): boolean {
-  return !!document.querySelector('[role="menu"], dialog[open]');
+  return !!document.querySelector('[role="menu"], dialog[open], [data-workbench-popover="open"]');
 }
 
 export type TerminalBridge = {
@@ -1599,7 +1599,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
         term.buffer.active.baseY + term.rows,
       )
       : undefined;
-  return <div className={styles.terminalInstance} hidden={!active && !peeking} style={placement} data-pane-session={sessionId} data-focused={(active && focused) || undefined} data-running={running || undefined} data-peeking={peeking || undefined}>
+  return <div className={styles.terminalInstance} data-term-theme={theme} hidden={!active && !peeking} style={placement} data-pane-session={sessionId} data-focused={(active && focused) || undefined} data-running={running || undefined} data-peeking={peeking || undefined}>
     {header}
     <div className={styles.terminalBody}>
       <div ref={host} className={styles.terminalHost} aria-label={label} data-blink={(cursorBlink && active && focused && running) || undefined} />

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { isShellWindowTitle, placeParts, railPlace, railTaskTitle, splitActivityGlyph, stripPlaceSuffix } from '../../src/features/sessions/railTitle.ts';
+import { disambiguateDirectoryLabels, isShellWindowTitle, normalizeRailDirectoryKey, placeParts, railPlace, railTaskTitle, splitActivityGlyph, stripPlaceSuffix } from '../../src/features/sessions/railTitle.ts';
 
 test('shell window titles and paths are not task titles', () => {
   for (const title of ['Windows PowerShell', '管理员: Windows PowerShell', 'pwsh', 'PowerShell 7.5', 'cmd.exe', '命令提示符', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', '~/project', '/usr/bin/bash']) {
@@ -82,4 +82,28 @@ test('a long lone folder name folds its head and keeps a readable end', () => {
   assert.deepEqual(placeParts(['ab-cd', 'ab-ef']).get('ab-cd'), { head: '', tail: 'ab-cd' });
   assert.deepEqual(placeParts(['栖点 · 桌面工具']).get('栖点 · 桌面工具'), { head: '', tail: '栖点 · 桌面工具' });
   assert.deepEqual(placeParts(['averyveryverylongfoldername']).get('averyveryverylongfoldername'), { head: '', tail: 'averyveryverylongfoldername' });
+});
+
+test('normalizeRailDirectoryKey normalizes separators, trailing slashes and Windows drive casing', () => {
+  assert.equal(normalizeRailDirectoryKey('C:\\Users\\Me\\Cliora\\'), 'c:/users/me/cliora');
+  assert.equal(normalizeRailDirectoryKey('c:/users/me/cliora///'), 'c:/users/me/cliora');
+  assert.equal(normalizeRailDirectoryKey('/srv/project/cliora/'), '/srv/project/cliora');
+  assert.equal(normalizeRailDirectoryKey('/'), '/');
+  assert.equal(normalizeRailDirectoryKey('   '), '');
+  assert.equal(normalizeRailDirectoryKey(null), '');
+});
+
+test('disambiguateDirectoryLabels keeps unique basenames short and includes parent for collisions', () => {
+  const labels = disambiguateDirectoryLabels([
+    '/srv/project/cliora',
+    '/work/team-a/web',
+    '/work/team-b/web/',
+    'C:\\Users\\me\\alpha\\web',
+    '/srv/notes',
+  ]);
+  assert.equal(labels.get('/srv/project/cliora'), 'cliora');
+  assert.equal(labels.get('/srv/notes'), 'notes');
+  assert.equal(labels.get('/work/team-a/web'), 'team-a/web');
+  assert.equal(labels.get('/work/team-b/web'), 'team-b/web');
+  assert.equal(labels.get('c:/users/me/alpha/web'), 'alpha/web');
 });

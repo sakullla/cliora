@@ -119,3 +119,40 @@ export function railPlace(projectName: string | undefined, directory: string | n
   if (projectName) return projectName;
   return directory ? baseName(directory) : '';
 }
+
+/** Normalize a directory path into a stable grouping key across slash styles and Windows casing. */
+export function normalizeRailDirectoryKey(directory: string | null | undefined): string {
+  const raw = (directory ?? '').trim();
+  if (!raw) return '';
+  const clean = raw.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!clean) return '/';
+  return /^[a-zA-Z]:/.test(clean) ? clean.toLowerCase() : clean;
+}
+
+/**
+ * Label standalone directory groups by basename; when two distinct directories share the
+ * same basename (e.g. `/work/a/app` and `/work/b/app`), include the immediate parent folder.
+ */
+export function disambiguateDirectoryLabels(directories: string[]): Map<string, string> {
+  const byKey = new Map<string, string>();
+  for (const dir of directories) {
+    const key = normalizeRailDirectoryKey(dir);
+    if (key && !byKey.has(key)) byKey.set(key, dir.replace(/\\/g, '/').replace(/\/+$/, ''));
+  }
+  const baseCounts = new Map<string, number>();
+  for (const clean of byKey.values()) {
+    const name = baseName(clean).toLowerCase();
+    baseCounts.set(name, (baseCounts.get(name) ?? 0) + 1);
+  }
+  const labels = new Map<string, string>();
+  for (const [key, clean] of byKey.entries()) {
+    const parts = clean.split('/').filter(Boolean);
+    const tail = parts[parts.length - 1] ?? clean;
+    if ((baseCounts.get(tail.toLowerCase()) ?? 0) > 1 && parts.length >= 2) {
+      labels.set(key, `${parts[parts.length - 2]}/${tail}`);
+    } else {
+      labels.set(key, tail);
+    }
+  }
+  return labels;
+}
