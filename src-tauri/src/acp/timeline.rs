@@ -49,6 +49,14 @@ pub const MAX_MESSAGE_CHARS: usize = 200_000;
 pub const MAX_DIFF_CHARS: usize = 256_000;
 /// Retained characters of the tool input summary.
 pub const MAX_RAW_INPUT_CHARS: usize = 4_000;
+/// Retained characters of the readable tool result taken from `rawOutput`.
+/// Results such as a page snapshot can run to megabytes and a turn may make
+/// dozens of calls: every call's result is held in the session's history
+/// budget and sent with each snapshot, so only the head a reader needs is kept.
+pub const MAX_RAW_OUTPUT_CHARS: usize = 16_000;
+/// Text read from a `rawOutput` before it is cut: bounds the work of joining
+/// or pretty-printing a huge result whose tail would be dropped anyway.
+const MAX_RAW_OUTPUT_SCAN: usize = MAX_RAW_OUTPUT_CHARS * 4;
 /// Retained characters of a subagent summary.
 const MAX_SUMMARY_CHARS: usize = 400;
 /// Retained content entries and locations per tool call.
@@ -231,6 +239,10 @@ pub struct AcpToolCall {
     pub locations: Vec<AcpToolLocation>,
     /// A bounded JSON summary of the tool input.
     pub raw_input: Option<String>,
+    /// The result the agent reported in `rawOutput`, as readable text. Some
+    /// agents report a tool's result only there (an MCP call's result), with no
+    /// `content` at all; without it the call would show nothing it returned.
+    pub output: Option<AcpToolOutput>,
     /// The operations the object itself published (most recently reported
     /// list). `cancel` is what makes stopping this one call available; a later
     /// update that drops it takes the action away at once.
@@ -238,6 +250,16 @@ pub struct AcpToolCall {
     pub turn_id: String,
     pub subagent: Option<String>,
     pub permission: Option<AcpPermissionRequest>,
+}
+
+/// A tool result read from `rawOutput`. `error` marks a result the tool itself
+/// reported as failed (an MCP `error`, or a result with `isError`).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpToolOutput {
+    pub text: String,
+    pub error: bool,
+    pub truncated: bool,
 }
 
 /// A notice in the conversation: something the user should know that is not
@@ -441,6 +463,7 @@ impl AcpTimelineItem {
             Self::Tool(item) => {
                 chars(&item.title)
                     + item.raw_input.as_deref().map(chars).unwrap_or(0)
+                    + item.output.as_ref().map(|output| chars(&output.text)).unwrap_or(0)
                     + item
                         .content
                         .iter()
@@ -812,6 +835,133 @@ fn raw_input(value: &Value) -> Option<String> {
     Some(text)
 }
 
+/// One MCP content block as text: text as written, a resource by its text or
+/// address, anything else (an image, audio) by its type.
+fn output_block_text(block: &Value) -> Option<String> {
+    match block.get("type").and_then(Value::as_str) {
+        Some("text") => block.get("text").and_then(Value::as_str).map(ToOwned::to_owned),
+        Some("resource") => {
+            let resource = block.get("resource")?;
+            resource
+                .get("text")
+                .and_then(Value::as_str)
+                .or_else(|| resource.get("uri").and_then(Value::as_str))
+                .map(ToOwned::to_owned)
+        }
+        Some("resource_link") => block.get("uri").and_then(Value::as_str).map(ToOwned::to_owned),
+        Some(kind) => {
+            let mime = block.get("mimeType").and_then(Value::as_str).unwrap_or("");
+            Some(if mime.is_empty() { format!("[{kind}]") } else { format!("[{kind} {mime}]") })
+        }
+        None => None,
+    }
+}
+
+/// A JSON value as a person reads it: a string as written, anything else
+/// pretty-printed. Printing stops past the scan bound, so a huge structured
+/// result costs no more than the part that is kept.
+fn readable_json(value: &Value) -> String {
+    struct Bounded(Vec<u8>);
+    impl std::io::Write for Bounded {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if self.0.len() > MAX_RAW_OUTPUT_SCAN {
+                return Err(std::io::Error::other("bounded"));
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    match value {
+        Value::String(text) => cap(text, MAX_RAW_OUTPUT_SCAN).0,
+        other => {
+            let mut out = Bounded(Vec::new());
+            let _ = serde_json::to_writer_pretty(&mut out, other);
+            String::from_utf8_lossy(&out.0).into_owned()
+        }
+    }
+}
+
+/// The text of an MCP `CallToolResult`: its content blocks, or its structured
+/// content when it has no text. `None` when it holds neither.
+fn call_tool_result_text(result: &Value) -> Option<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut length = 0;
+    for text in result
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .take(MAX_TOOL_ENTRIES)
+        .filter_map(output_block_text)
+        .filter(|text| !text.is_empty())
+    {
+        length += text.len();
+        blocks.push(text);
+        if length > MAX_RAW_OUTPUT_SCAN {
+            break;
+        }
+    }
+    if !blocks.is_empty() {
+        return Some(blocks.join("\n\n"));
+    }
+    result
+        .get("structuredContent")
+        .filter(|value| !value.is_null())
+        .map(readable_json)
+}
+
+/// The readable result of a tool from its `rawOutput`. An MCP result
+/// (`{ result, error }` or a bare `CallToolResult`) reads as its content;
+/// any other value reads as JSON.
+fn tool_output(value: &Value) -> Option<AcpToolOutput> {
+    if value.is_null() {
+        return None;
+    }
+    let (text, error) = if let Some(map) = value.as_object().filter(|map| map.contains_key("result") || map.contains_key("error")) {
+        match map.get("error").filter(|error| !error.is_null()) {
+            Some(error) => {
+                let message = error.get("message").and_then(Value::as_str).map(ToOwned::to_owned);
+                (message.unwrap_or_else(|| readable_json(error)), true)
+            }
+            None => {
+                let result = map.get("result").unwrap_or(&Value::Null);
+                if result.is_null() {
+                    return None;
+                }
+                let failed = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                (call_tool_result_text(result).unwrap_or_else(|| readable_json(result)), failed)
+            }
+        }
+    } else if value.get("content").and_then(Value::as_array).is_some() {
+        let failed = value.get("isError").and_then(Value::as_bool).unwrap_or(false);
+        (call_tool_result_text(value).unwrap_or_else(|| readable_json(value)), failed)
+    } else {
+        (readable_json(value), false)
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    let (text, truncated) = cap(&text, MAX_RAW_OUTPUT_CHARS);
+    Some(AcpToolOutput { text, error, truncated })
+}
+
+/// A call whose own content already carries its text or terminal output keeps
+/// no second copy from `rawOutput`: the view shows the content, and the copy
+/// would only spend the history budget (a command's rawOutput repeats its output).
+fn drop_duplicate_output(call: &mut AcpToolCall) {
+    if call.output.is_some()
+        && call
+            .content
+            .iter()
+            .any(|content| matches!(content, AcpToolContent::Text { .. } | AcpToolContent::Terminal { .. }))
+    {
+        call.output = None;
+    }
+}
+
 /// Merge one protocol tool update into a call: a field the update carries
 /// replaces the stored value as a whole, a field it omits (or sends as null)
 /// stays as it was.
@@ -834,6 +984,10 @@ fn merge_tool(call: &mut AcpToolCall, update: &Value) {
     if let Some(input) = update.get("rawInput").filter(|value| !value.is_null()) {
         call.raw_input = raw_input(input);
     }
+    if let Some(output) = update.get("rawOutput").filter(|value| !value.is_null()) {
+        call.output = tool_output(output);
+    }
+    drop_duplicate_output(call);
     if let Some(names) = capabilities_of(update) {
         call.capabilities = names;
     }
@@ -936,6 +1090,12 @@ fn merge_tool_v2(call: &mut AcpToolCall, update: &Value, media: &mut dyn FnMut(&
         Patch::Clear => call.raw_input = None,
         Patch::Value(value) => call.raw_input = raw_input(value),
     }
+    match patch(update, "rawOutput") {
+        Patch::Missing => {}
+        Patch::Clear => call.output = None,
+        Patch::Value(value) => call.output = tool_output(value),
+    }
+    drop_duplicate_output(call);
     match patch(update, "capabilities") {
         Patch::Missing => {}
         Patch::Clear => call.capabilities.clear(),
@@ -1451,6 +1611,7 @@ impl Timeline {
                 content: Vec::new(),
                 locations: Vec::new(),
                 raw_input: None,
+                output: None,
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
                 capabilities: Vec::new(),
@@ -1487,6 +1648,7 @@ impl Timeline {
                 content: Vec::new(),
                 locations: Vec::new(),
                 raw_input: None,
+                output: None,
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
                 capabilities: Vec::new(),
@@ -1521,6 +1683,7 @@ impl Timeline {
                 content: Vec::new(),
                 locations: Vec::new(),
                 raw_input: None,
+                output: None,
                 turn_id: turn_id.to_owned(),
                 subagent: subagent.map(ToOwned::to_owned),
                 capabilities: Vec::new(),
@@ -2010,6 +2173,78 @@ mod tests {
         // When settled to idle, summary prefers the latest agent reply over an unclosed tool.
         let settled = timeline.patch_subagent("child-1", None, "t1", &json!({ "state": "idle", "stopReason": "end_turn" }));
         assert_eq!(settled.summary, "已找到 2 处告警");
+    }
+
+    #[test]
+    fn mcp_result_reported_only_in_raw_output_reads_as_the_call_output() {
+        let mut timeline = Timeline::default();
+        // Codex reports an MCP call's result only in `rawOutput`, with no `content`.
+        timeline.upsert_tool(
+            None,
+            "t1",
+            &json!({ "toolCallId": "m1", "title": "mcp.db.execute_sql", "kind": "execute", "status": "in_progress",
+                "rawInput": { "server": "db", "tool": "execute_sql", "arguments": { "sql": "SELECT 1" } } }),
+            "工具调用",
+        );
+        let call = timeline.upsert_tool(
+            None,
+            "t1",
+            &json!({ "toolCallId": "m1", "status": "completed", "rawOutput": { "result": {
+                "content": [{ "type": "text", "text": "id\n1" }, { "type": "image", "mimeType": "image/png", "data": "AAAA" }] }, "error": null } }),
+            "工具调用",
+        ).unwrap();
+        assert!(call.content.is_empty());
+        assert_eq!(call.output, Some(AcpToolOutput { text: "id\n1\n\n[image image/png]".into(), error: false, truncated: false }));
+
+        // A failed MCP call reads as its error message; a tool-reported failure is marked too.
+        let failed = timeline.upsert_tool_v2(
+            None,
+            "t1",
+            &json!({ "toolCallId": "m2", "status": "failed", "rawOutput": { "result": null, "error": { "message": "unable to execute query" } } }),
+            "工具调用",
+            &mut |_, _| None,
+        ).unwrap();
+        assert_eq!(failed.output, Some(AcpToolOutput { text: "unable to execute query".into(), error: true, truncated: false }));
+        let refused = timeline.upsert_tool(
+            None,
+            "t1",
+            &json!({ "toolCallId": "m3", "rawOutput": { "content": [{ "type": "text", "text": "denied" }], "isError": true } }),
+            "工具调用",
+        ).unwrap();
+        assert_eq!(refused.output.map(|output| (output.text, output.error)), Some(("denied".into(), true)));
+
+        // Structured content without text, and any other value, read as JSON; v2 `null` clears.
+        let structured = timeline.upsert_tool(
+            None,
+            "t1",
+            &json!({ "toolCallId": "m4", "rawOutput": { "result": { "content": [], "structuredContent": { "rows": 2 } }, "error": null } }),
+            "工具调用",
+        ).unwrap();
+        assert_eq!(structured.output.unwrap().text, "{\n  \"rows\": 2\n}");
+        let cleared = timeline.upsert_tool_v2(None, "t1", &json!({ "toolCallId": "m4", "rawOutput": null }), "工具调用", &mut |_, _| None).unwrap();
+        assert_eq!(cleared.output, None);
+        let plain = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "m5", "rawOutput": "exit 0" }), "工具调用").unwrap();
+        assert_eq!(plain.output.unwrap().text, "exit 0");
+    }
+
+    #[test]
+    fn raw_output_is_bounded_and_not_kept_beside_the_calls_own_output() {
+        let mut timeline = Timeline::default();
+        // A page snapshot of megabytes keeps only its head, and says it was cut.
+        let huge = "x".repeat(MAX_RAW_OUTPUT_CHARS * 50);
+        let snapshot = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "s1", "rawOutput": { "result": { "content": [{ "type": "text", "text": huge }] }, "error": null } }), "工具调用").unwrap();
+        let output = snapshot.output.unwrap();
+        assert_eq!(output.text.chars().count(), MAX_RAW_OUTPUT_CHARS);
+        assert!(output.truncated);
+        let structured = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "s2", "rawOutput": { "rows": vec![json!({ "id": 1, "name": "row" }); 20_000] } }), "工具调用").unwrap();
+        assert!(structured.output.unwrap().truncated);
+
+        // A command whose content already holds its output keeps no second copy.
+        let command = timeline.upsert_tool(None, "t1", &json!({ "toolCallId": "c1", "content": [{ "type": "content", "content": { "type": "text", "text": "built" } }], "rawOutput": { "stdout": "built", "exit_code": 0 } }), "工具调用").unwrap();
+        assert!(!command.content.is_empty());
+        assert_eq!(command.output, None);
+        let terminal = timeline.upsert_tool_v2(None, "t1", &json!({ "toolCallId": "c2", "content": [{ "type": "terminal", "terminalId": "term-1" }], "rawOutput": { "exit_code": 0 } }), "工具调用", &mut |_, _| None).unwrap();
+        assert_eq!(terminal.output, None);
     }
 
     #[test]

@@ -64,6 +64,7 @@ function toolSearchTexts(
   const title = call.title || call.callId;
   if (title) parts.push(visibleControls(title));
   if (call.rawInput) parts.push(visibleControls(call.rawInput));
+  if (call.output) parts.push(visibleControls(call.output.text));
   for (const piece of call.content ?? []) {
     switch (piece.type) {
       case 'text':

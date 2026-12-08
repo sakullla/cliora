@@ -766,7 +766,14 @@ details[open] > summary > .disclosure,
 .structuredMessage[data-role='user'] .structuredMessageBar { padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-2_5); }
 .structuredMessage[data-role='user'] .structuredToken { background: color-mix(in srgb, var(--term-accent) 10%, var(--term-bg)); }
 .structuredMessage[data-role='user'] .structuredSummary { color: var(--term-text-2); }
-.structuredMessage[data-message-category='session'] {
+/* A dispatch to a sub-agent is bookkeeping beside the sub-agent's own row: a quiet line
+   like a step, framed only once it is opened. */
+.structuredMessage[data-message-category='session']:not([data-open]) {
+  border-color: transparent;
+  background: transparent;
+}
+.structuredMessage[data-message-category='session']:not([data-open]) .structuredMessageBar { padding-inline: var(--space-1); }
+.structuredMessage[data-message-category='session'][data-open] {
   border-color: color-mix(in srgb, var(--term-accent-2) 26%, var(--term-line));
 }
 .structuredMessageBar {
@@ -1445,6 +1452,22 @@ details[open] > summary > .disclosure,
 .cmdFoldToggle:hover:not(:disabled) { background: color-mix(in srgb, var(--term-accent) 10%, transparent); color: var(--term-accent); box-shadow: none; }
 .cmdFoldToggle:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
 .toolPre[data-folded] { max-height: calc(var(--acp-line-height, 1.55) * 6em); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 65%, transparent); mask-image: linear-gradient(to bottom, #000 65%, transparent); }
+/* Raw input as fields: the key in a quiet label column, each value in its own mono block. */
+.rawFields {
+  display: grid; gap: 0; margin: 0; padding: var(--space-1_5) var(--space-8) var(--space-1_5) 0;
+  border: 1px solid var(--term-line); border-radius: var(--radius);
+  background: var(--term-code-bg, var(--term-bg));
+  max-height: max(320px, 40vh); overflow: auto; scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+}
+.rawField { display: grid; grid-template-columns: minmax(64px, max-content) minmax(0, 1fr); gap: var(--space-3); padding: var(--space-1) var(--space-3); }
+.rawField + .rawField { border-top: 1px dashed color-mix(in srgb, var(--term-line) 70%, transparent); }
+.rawField dt { color: var(--term-text-3); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); white-space: nowrap; }
+.rawField dd { min-width: 0; margin: 0; }
+.rawValue {
+  margin: 0; padding: 0; border: 0; background: none; color: var(--term-fg);
+  font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55); font-variant-ligatures: none;
+  white-space: pre-wrap; overflow-wrap: anywhere; user-select: text;
+}
 .toolPreCopy { position: absolute; top: var(--space-1_5); right: var(--space-1_5); opacity: 0; background: var(--term-float); border: 1px solid var(--term-line); transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .toolPreWrap:hover .toolPreCopy, .toolPreWrap:focus-within .toolPreCopy, .toolPreCopy[data-copy-result] { opacity: 1; }
 .contentNote { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--term-text-2); font-family: var(--font-mono); font-size: var(--fs-micro); overflow-wrap: anywhere; }
@@ -2461,3 +2484,17 @@ button.autoApproveRow:hover .autoApproveSubject,
 }
 /* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
 .thoughtBody strong, .stepThought strong { color: var(--term-fg); font-weight: var(--fw-semibold); }
+
+/* An answered question folds to one line: what was asked, then how it ended. */
+.elicitationRecord { display: flex; flex-direction: row; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--term-text-3); font-size: var(--fs-micro); }
+.elicitationRecord > .note { flex: none; margin-left: auto; }
+.elicitationRecordIcon { flex: none; color: var(--term-text-3); }
+.elicitationRecord[data-decision='accepted'] .elicitationRecordIcon { color: var(--term-success, var(--term-accent)); }
+.elicitationRecordTitle { flex: none; color: var(--term-text-2); font-weight: var(--fw-medium); }
+.elicitationRecordMessage { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* The result an agent reported only in rawOutput: a labelled block like any tool output;
+   a failure says so in its label. */
+.toolOutput { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.toolOutput[data-error] .fieldLabel { color: var(--term-danger); }
+.toolOutput[data-error] .toolPre { border-color: color-mix(in srgb, var(--term-danger) 35%, var(--term-line)); }

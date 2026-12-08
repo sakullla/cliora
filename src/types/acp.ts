@@ -160,6 +160,12 @@ export type AcpToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'exec
 
 /** One tool call, merged in place by its call id within its session. A paused or
  *  cancelled call is settled: only its own status ends it, never the turn's. */
+export type AcpToolOutput = {
+  text: string;
+  error: boolean;
+  truncated: boolean;
+};
+
 export type AcpToolCall = {
   id: string;
   callId: string;
@@ -171,6 +177,9 @@ export type AcpToolCall = {
   locations: AcpToolLocation[];
   /** A bounded JSON summary of the tool input. */
   rawInput: string | null;
+  /** The result the agent reported only in `rawOutput` (an MCP call's result), as
+   *  readable text; `error` when the tool itself reported a failure. */
+  output?: AcpToolOutput | null;
   /** Operations the object itself published; 'cancel' means this one call can be
    *  stopped on its own. A withdrawal removes it from the list. */
   capabilities: string[];

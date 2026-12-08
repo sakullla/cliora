@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpToolCall, AcpToolContent } from '../../../types/acp';
@@ -32,6 +32,22 @@ function isLong(text: string) {
  * payload can be a large write parameter, and rendering it for every step would cost the
  * conversation time and space it does not need.
  */
+/** The agent's input as fields a person can read: a JSON object becomes one row per key,
+ *  a string value keeps its own line breaks (a SQL query, a shell command), and an MCP
+ *  call's `{ server, tool, arguments }` envelope shows only its arguments, since the step
+ *  line already names the server and the tool. Anything else stays as written. */
+export function rawInputFields(text: string): Array<{ key: string; value: string }> | null {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return null; }
+  const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+  let body = parsed;
+  if (isRecord(body) && isRecord(body.arguments) && ('tool' in body || 'server' in body)) body = body.arguments;
+  if (!isRecord(body)) return null;
+  const entries = Object.entries(body);
+  if (!entries.length || entries.length > 24) return null;
+  return entries.map(([key, value]) => ({ key, value: typeof value === 'string' ? value : JSON.stringify(value, null, 2) ?? String(value) }));
+}
+
 function RawInput({ text, searchQuery = '', searchCase = false, forceExpand = false }: {
   text: string;
   searchQuery?: string;
@@ -47,15 +63,23 @@ function RawInput({ text, searchQuery = '', searchCase = false, forceExpand = fa
     const hay = visibleControls(text);
     if (searchCase ? hay.includes(trimmed) : hay.toLowerCase().includes(trimmed.toLowerCase())) setAll(true);
   }, [forceExpand, searchQuery, searchCase, text]);
+  const fields = useMemo(() => (all ? rawInputFields(text) : null), [all, text]);
   return <div className={styles.toolText} data-acp-raw-input="">
     <button type="button" className={styles.linkAction} aria-expanded={all} aria-controls={bodyId} onClick={() => setAll((value) => !value)}>
       <Icon name="chevronRight" size={11} className={styles.disclosure} />
       {t('sessions.acpToolInput')}
     </button>
-    {all && <div className={styles.inlineActions}>
-      <AcpCopyButton text={text} label={t('sessions.acpToolInputCopy')} />
+    {all && <div id={bodyId} className={styles.toolPreWrap}>
+      {fields
+        ? <dl className={styles.rawFields}>
+          {fields.map((field) => <div key={field.key} className={styles.rawField}>
+            <dt>{renderRuns(field.key, searchQuery, searchCase)}</dt>
+            <dd><pre className={styles.rawValue}>{renderRuns(field.value, searchQuery, searchCase)}</pre></dd>
+          </div>)}
+        </dl>
+        : <pre className={styles.toolPre}>{renderRuns(text, searchQuery, searchCase)}</pre>}
+      <AcpCopyButton text={text} label={t('sessions.acpToolInputCopy')} className={styles.toolPreCopy} />
     </div>}
-    {all && <pre id={bodyId} className={styles.toolPre}>{renderRuns(text, searchQuery, searchCase)}</pre>}
   </div>;
 }
 
@@ -375,6 +399,12 @@ export function AcpToolBody({
         </button>
       </li>}
     </ul>}
+    {/* A result reported only in rawOutput (an MCP call's result) shows when the call has no
+        text or terminal of its own: otherwise the content already says what it returned. */}
+    {call.output && !call.content.some((content) => content.type === 'text' || content.type === 'terminal') && <div className={styles.toolOutput} data-acp-tool-output="" data-error={call.output.error || undefined}>
+      <FoldedText text={call.output.text} truncated={false} label={t(call.output.error ? 'sessions.acpToolOutputError' : 'sessions.acpToolOutput')} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
+      {call.output.truncated && <span className={styles.truncated}>{t('sessions.acpToolOutputTruncated')}</span>}
+    </div>}
     {call.rawInput && <RawInput text={call.rawInput} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />}
     {openError && <p className={styles.error} role="alert">{openError}</p>}
   </div>;

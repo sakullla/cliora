@@ -212,6 +212,17 @@ function formatToolBlock(
     lines.push(`  - ${isZh ? '参数' : 'Input'}:`, '', `${fence}json`, sanitizedInput, fence);
   }
 
+  // A result reported only in rawOutput (an MCP call's result) exports like any output.
+  if (entry.output?.text.trim() && !(entry.content ?? []).some((piece) => piece.type === 'text' || piece.type === 'terminal')) {
+    const body = safeTruncatePreservingSecrets(
+      visibleControls(entry.output.text.trim()),
+      ACP_EXPORT_TOOL_OUTPUT_MAX_CHARS,
+      isZh ? '\n…（输出已截断）' : '\n... (output truncated)',
+    );
+    const fence = fenceFor(body);
+    lines.push(`  - ${entry.output.error ? (isZh ? '错误' : 'Error') : (isZh ? '输出' : 'Output')}:`, '', `${fence}text`, body, fence);
+  }
+
   for (const piece of entry.content ?? []) {
     if (piece.type === 'text' && piece.text.trim()) {
       const body = safeTruncatePreservingSecrets(

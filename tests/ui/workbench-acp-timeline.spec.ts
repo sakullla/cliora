@@ -635,6 +635,31 @@ test('"back to latest" floats as an overlay inside the timeline without shifting
   expect(inside).toEqual({ below: true, above: true });
 });
 
+test('an MCP call whose result came only in rawOutput shows that result, and a failed one says why on its line', async ({ page }) => {
+  const input = JSON.stringify({ server: 'toolbox', tool: 'execute_sql', arguments: { sql: 'SELECT id FROM plan' } });
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'ready', directory: 'C:/work', timeline: [
+    userMessage('u1', '查一下'),
+    toolItem('q1', { title: 'mcp.toolbox.execute_sql', toolKind: 'execute', status: 'completed', rawInput: input, output: { text: 'id\n193729', error: false, truncated: false } }),
+    toolItem('q2', { title: 'mcp.toolbox.execute_sql', toolKind: 'execute', status: 'failed', rawInput: input, output: { text: 'unable to execute query: Error 1146', error: true, truncated: false } }),
+    turnItem('turn-1', 'end_turn'),
+  ] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const work = panel.locator('[data-acp-process]');
+  await work.locator(':scope > button[aria-expanded]').click();
+  const done = work.locator('[data-item-id="tool:q1"]');
+  await done.locator('> button[aria-expanded]').click();
+  const result = done.locator('[data-acp-tool-output]');
+  await expect(result).toContainText('结果');
+  await expect(result.locator('pre')).toHaveText('id\n193729');
+  // The failed call names the error on its folded line and labels its result as a failure.
+  const failed = work.locator('[data-item-id="tool:q2"]');
+  await expect(failed.locator('> button[aria-expanded]')).toContainText('unable to execute query: Error 1146');
+  await failed.locator('> button[aria-expanded]').click();
+  await expect(failed.locator('[data-acp-tool-output]')).toHaveAttribute('data-error', 'true');
+  await expect(failed.locator('[data-acp-tool-output]')).toContainText('调用失败');
+});
+
 test('a step shows its structured result first, names a path once and keeps the raw input folded', async ({ page }) => {
   await page.addInitScript(() => {
     const copied: string[] = [];
@@ -683,7 +708,11 @@ test('a step shows its structured result first, names a path once and keeps the 
   await expect(rawInput.locator('pre')).toHaveCount(0);
   await rawToggle.click();
   await expect(rawToggle).toHaveAttribute('aria-expanded', 'true');
-  await expect(rawInput.locator('pre')).toHaveText(raw);
+  // Read as fields: one row per key, a string value as written, a nested value as JSON.
+  await expect(rawInput.locator('dt')).toHaveText(['command', 'cwd', 'env']);
+  await expect(rawInput.locator('dd pre').first()).toHaveText('npm run build');
+  await expect(rawInput.locator('dd pre').last()).toHaveText(JSON.stringify({ CI: '1' }, null, 2));
+  // The copy keeps the input exactly as the agent sent it.
   await rawInput.getByRole('button', { name: '复制原始输入', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe(raw);
 });
@@ -2163,9 +2192,8 @@ test('thought and think tools merge without duplicate labels, left rail collapse
   expect(toggleText.match(/思考/g)?.length ?? 0).toBe(1);
 
   await toggle.click();
-  await expect(work.locator('[data-acp-process-jump="thought"]')).toContainText('思考');
-  await expect(work.locator('[data-acp-process-jump="thought"]')).toContainText('2');
-  await expect(work.locator('[data-acp-process-jump="think"]')).toHaveCount(0);
+  // Seven steps: the summary line already counts each kind, so no jump chips repeat it.
+  await expect(work.locator('[data-acp-process-jump]')).toHaveCount(0);
 
   // Expanding the execute step strips outer ```console ... ``` fence from its plain text output (R4).
   const execStep = work.locator('[data-item-id="tool:ex1"]');

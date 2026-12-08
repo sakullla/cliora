@@ -69,6 +69,12 @@ export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState,
       }
     }
   }
+  // A result reported only in rawOutput (an MCP error) still names why the step failed.
+  const reported = call.output?.error ? /^\S[^\n]*/.exec(call.output.text.trimStart())?.[0] : undefined;
+  if (reported) {
+    const compact = previewText(reported);
+    return compact.length > 80 ? `${compact.slice(0, 79)}…` : compact;
+  }
   return '';
 }
 
