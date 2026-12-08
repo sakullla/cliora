@@ -426,8 +426,13 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const checkpointsLoadedForRef = useRef<string | null>(null);
 
   // R7: Controlled local relative Markdown image cache (bounded to 24 entries per session).
+  const LOCAL_IMAGE_CACHE_CAP = 24;
   const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({});
+  const localImageUrlsRef = useRef<Record<string, string>>({});
   const localImageRequestedRef = useRef<Set<string>>(new Set());
+  const localImageSeenEpochRef = useRef<Map<string, number>>(new Map());
+  const localImageEpochRef = useRef(0);
+  const localImageCommittedEpochRef = useRef(0);
   const localImageSessionRef = useRef(snapshot.id);
   const [searchState, setSearchState] = useState<{
     query: string;
@@ -597,7 +602,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     checkpointsLoadedForRef.current = null;
     setCheckpoints(null);
     localImageSessionRef.current = snapshot.id;
+    localImageUrlsRef.current = {};
     localImageRequestedRef.current = new Set();
+    localImageSeenEpochRef.current = new Map();
+    localImageEpochRef.current += 1;
+    localImageCommittedEpochRef.current = localImageEpochRef.current;
     setLocalImageUrls({});
   }, [snapshot.id]);
 
@@ -753,44 +762,68 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     && snapshot.directory
     && snapshot.transport?.target === 'local',
   );
-  const resolveMarkdownImage = useCallback((src: string): string | null => {
-    const trimmed = src.trim();
-    if (!isAllowedMarkdownImageSrc(trimmed)) return null;
-    // `cliora-media:` / `media:` references are handled inside AcpMessage via AcpMarkdownMediaBridge.
-    if (/^(?:cliora-media|media):/i.test(trimmed)) return null;
-    if (!canReadLocalImages) return null;
-    const cleanPath = (trimmed.split(/[?#]/, 1)[0] ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
-    if (!cleanPath) return null;
-    if (Object.prototype.hasOwnProperty.call(localImageUrls, cleanPath)) {
-      return localImageUrls[cleanPath] || null;
-    }
-    if (!localImageRequestedRef.current.has(cleanPath)) {
-      localImageRequestedRef.current.add(cleanPath);
-      const capturedSession = sessionId;
-      const readWorkspaceImage = bridge.current.readWorkspaceImage ?? acp.readWorkspaceImage;
-      void readWorkspaceImage(capturedSession, cleanPath)
-        .then((file) => {
-          if (localImageSessionRef.current !== capturedSession) return;
-          const dataUrl = `data:${file.mimeType};base64,${file.dataBase64}`;
-          if (!isSafeResolvedImageUrl(dataUrl)) return;
-          setLocalImageUrls((current) => {
-            if (current[cleanPath] === dataUrl) return current;
-            const entries = Object.entries(current);
-            while (entries.length >= 24) {
-              const evicted = entries.shift();
-              if (evicted && evicted[0] !== cleanPath) {
-                localImageRequestedRef.current.delete(evicted[0]);
-              }
+  const { resolveMarkdownImage, localImageRenderEpoch } = useMemo(() => {
+    const epoch = localImageEpochRef.current + 1;
+    localImageEpochRef.current = epoch;
+    const resolve = (src: string): string | null => {
+      const trimmed = src.trim();
+      if (!isAllowedMarkdownImageSrc(trimmed)) return null;
+      // `cliora-media:` / `media:` references are handled inside AcpMessage via AcpMarkdownMediaBridge.
+      if (/^(?:cliora-media|media):/i.test(trimmed)) return null;
+      if (!canReadLocalImages) return null;
+      const cleanPath = (trimmed.split(/[?#]/, 1)[0] ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+      if (!cleanPath) return null;
+      localImageSeenEpochRef.current.set(cleanPath, epoch);
+      if (Object.prototype.hasOwnProperty.call(localImageUrls, cleanPath)) {
+        return localImageUrls[cleanPath] || null;
+      }
+      if (!localImageRequestedRef.current.has(cleanPath)) {
+        const current = localImageUrlsRef.current;
+        const cachedKeys = Object.keys(current);
+        if (cachedKeys.length >= LOCAL_IMAGE_CACHE_CAP) {
+          const hasUnmountedSlot = cachedKeys.some(
+            (key) => (localImageSeenEpochRef.current.get(key) ?? -1) < localImageCommittedEpochRef.current,
+          );
+          if (!hasUnmountedSlot) return null;
+        }
+        localImageRequestedRef.current.add(cleanPath);
+        const capturedSession = sessionId;
+        const readWorkspaceImage = bridge.current.readWorkspaceImage ?? acp.readWorkspaceImage;
+        void readWorkspaceImage(capturedSession, cleanPath)
+          .then((file) => {
+            if (localImageSessionRef.current !== capturedSession) return;
+            const dataUrl = `data:${file.mimeType};base64,${file.dataBase64}`;
+            if (!isSafeResolvedImageUrl(dataUrl)) return;
+            const latest = localImageUrlsRef.current;
+            if (latest[cleanPath] === dataUrl) return;
+            const entries = Object.entries(latest);
+            if (entries.length >= LOCAL_IMAGE_CACHE_CAP && !Object.prototype.hasOwnProperty.call(latest, cleanPath)) {
+              const committedEpoch = localImageCommittedEpochRef.current;
+              const evictIndex = entries.findIndex(
+                ([key]) => key !== cleanPath && (localImageSeenEpochRef.current.get(key) ?? -1) < committedEpoch,
+              );
+              // Never evict a currently mounted image: prevents infinite eviction/re-fetch thrashing when >=25 images are mounted.
+              if (evictIndex < 0) return;
+              const [evictedKey] = entries.splice(evictIndex, 1)[0];
+              localImageRequestedRef.current.delete(evictedKey);
+              localImageSeenEpochRef.current.delete(evictedKey);
             }
-            return { ...Object.fromEntries(entries), [cleanPath]: dataUrl };
+            const next = { ...Object.fromEntries(entries), [cleanPath]: dataUrl };
+            localImageUrlsRef.current = next;
+            setLocalImageUrls(next);
+          })
+          .catch(() => {
+            // Leave in localImageRequestedRef so missing/denied files are not re-fetched in a loop.
           });
-        })
-        .catch(() => {
-          // Leave in localImageRequestedRef so missing/denied files are not re-fetched in a loop.
-        });
-    }
-    return null;
+      }
+      return null;
+    };
+    return { resolveMarkdownImage: resolve, localImageRenderEpoch: epoch };
   }, [canReadLocalImages, localImageUrls, sessionId, bridge]);
+
+  useEffect(() => {
+    localImageCommittedEpochRef.current = localImageRenderEpoch;
+  }, [localImageRenderEpoch]);
 
   // R2: Detect an Endpoint session that reconnected on a new generation but has not yet resumed history.
   const endpointGeneration = snapshot.connection?.generation ?? snapshot.transport?.generation ?? 1;

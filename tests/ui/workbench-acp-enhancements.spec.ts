@@ -535,6 +535,44 @@ test('R7: SSH session keeps relative Markdown images blocked without calling loc
   expect((await testState(page)).imageReads).toEqual([]);
 });
 
+test('R7: 28 simultaneously mounted local relative Markdown images cap at 24 without eviction/re-fetch thrashing', async ({ page }) => {
+  const count = 28;
+  const images: Record<string, { name: string; mimeType: string; dataBase64: string }> = {};
+  const lines: string[] = [];
+  for (let i = 1; i <= count; i += 1) {
+    images[`docs/img${i}.png`] = { name: `img${i}.png`, mimeType: 'image/png', dataBase64: PNG };
+    lines.push(`![img${i}](./docs/img${i}.png)`);
+  }
+  await installAcpMock(page, {
+    interaction: 'acp',
+    images,
+    conversations: [
+      snapshot({
+        id: 'a-many',
+        directory: 'C:/work/repo',
+        timeline: [userMessage('u-many', '展示 28 张本地截图'), agentMessage('m-many', lines.join('\n'))],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  const msg = panelOf(page, 'a-many').locator('[data-item-id="m-many"]');
+  await expect(msg).toBeVisible();
+
+  // Exactly 24 images fill the bounded per-session cache and render stably.
+  await expect(msg.locator('[data-markdown-image="controlled"] img')).toHaveCount(24);
+  const readsAfterSettle = (await testState(page)).workspaceImageReads.length;
+  expect(readsAfterSettle).toBeGreaterThanOrEqual(24);
+  expect(readsAfterSettle).toBeLessThanOrEqual(count);
+
+  // Deliberate 400ms quiet window: verifies no ongoing eviction/re-fetch IPC thrashing loop occurs.
+  await page.waitForTimeout(400);
+  const readsAfterQuiet = (await testState(page)).workspaceImageReads.length;
+  expect(readsAfterQuiet).toBe(readsAfterSettle);
+  expect(readsAfterQuiet).toBeLessThanOrEqual(count);
+  await expect(msg.locator('[data-markdown-image="controlled"] img')).toHaveCount(24);
+  expect((await testState(page)).imageReads).toEqual([]);
+});
+
 test('R8: multi-category @ mentions (Git/Terminal/Prompt + Endpoint isolation) and prompt_suggestions_update chips', async ({ page }) => {
   await installAcpMock(page, {
     interaction: 'acp',
