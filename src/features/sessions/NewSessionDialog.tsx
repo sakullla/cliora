@@ -288,7 +288,7 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
   const showPlace = !endpointId && !activeRemoteTarget && !resumeLatest;
   const worktreeOptions = showPlace && dialogPlace === 'worktree' && !!prepareDirectory;
   const resumeOption = !endpointId && !!selectedTool?.resumeLatestAvailable && !activeRemoteTarget && dialogInteraction === 'terminal';
-  const acpOptions = conversation && launchAcp.usable;
+  const acpOptions = Boolean(endpointId) || (conversation && launchAcp.usable);
   const accessOption = !endpointId && (launchAcp.usable || dialogInteraction === 'acp');
   const endpointOption = endpointRows.length > 0 || !!endpointId;
   const acpUnavailable = !endpointId && dialogInteraction === 'acp' && !launchAcp.usable;
@@ -306,13 +306,13 @@ export function NewSessionDialog(props: NewSessionDialogProps) {
 
   const advancedSections = useMemo(
     () => [
-      !endpointId ? t('sessions.advancedSectionLaunch') : null,
+      t('sessions.advancedSectionLaunch'),
       acpOptions ? t('sessions.advancedSectionAcp') : null,
       worktreeOptions ? t('sessions.advancedSectionWorktree') : null,
       resumeOption ? t('sessions.advancedSectionResume') : null,
       endpointOption ? t('sessions.advancedSectionEndpoint') : null,
     ].filter((item): item is string => !!item),
-    [endpointId, acpOptions, worktreeOptions, resumeOption, endpointOption, t],
+    [acpOptions, worktreeOptions, resumeOption, endpointOption, t],
   );
 
   const showAdvancedPane = advancedOpen && advancedSections.length > 0;

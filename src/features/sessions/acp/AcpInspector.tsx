@@ -195,7 +195,7 @@ export type AcpInspectorProps = {
   onLoadWorktreeFileDiff?: (path: string) => Promise<void> | void;
   /** Optional review comment delivery overrides (also read from AcpDiffCommentsContext) (R4). */
   canSendReview?: boolean;
-  onInsertDiffComments?: (markdown: string) => void;
+  onInsertDiffComments?: (markdown: string) => boolean;
   onSendDiffComments?: (markdown: string) => Promise<void> | void;
   /** Local Git pre-turn checkpoints and safe revert handlers (R5). */
   checkpoints?: AcpCheckpointList | null;
@@ -915,7 +915,7 @@ export const AcpInspector = memo(function AcpInspector({
     if (!insertCommentsHandler) return;
     const markdown = formatDiffReviewComments(comments, snapshot.directory);
     if (!markdown) return;
-    insertCommentsHandler(markdown);
+    if (insertCommentsHandler(markdown) !== true) return;
     clearCommentsHandler();
     setCommentsPreviewOpen(false);
   }, [insertCommentsHandler, comments, snapshot.directory, clearCommentsHandler]);

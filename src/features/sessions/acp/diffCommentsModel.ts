@@ -55,7 +55,7 @@ export type AcpDiffCommentsContextValue = {
   updateComment: (commentId: string, body: string) => AcpDiffComment | null;
   removeComment: (commentId: string) => boolean;
   clearComments: () => void;
-  onInsertDraft?: (markdown: string) => void;
+  onInsertDraft?: (markdown: string) => boolean;
   onSendReview?: (markdown: string) => Promise<void> | void;
 };
 

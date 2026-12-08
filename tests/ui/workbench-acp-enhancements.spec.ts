@@ -662,3 +662,245 @@ test('R9: sanitized Markdown export via toolbar & EndedBar handles save, silent 
   await expect.poll(() => page.evaluate(() => (window as any).__copied.length)).toBe(1);
   expect(await page.evaluate(() => (window as any).__copied[0])).toBe(content);
 });
+
+test('R2: New Session dialog keeps Endpoint protocol, permission mode, directories, system prompt, and MCP options reachable and forwards EndpointLaunchOptions', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'terminal',
+    conversations: [snapshot({ id: 'a1' })],
+    endpoints: [{
+      id: 'endpoint-1',
+      name: '团队网关',
+      kind: 'http',
+      url: 'https://agent.example.com/acp',
+      host: 'agent.example.com',
+      scheme: 'wss',
+      secure: true,
+      loopback: false,
+      auth: 'bearer',
+      credentialReference: 'connection-00000000-0000-4000-8000-000000000000',
+      http2PriorKnowledge: false,
+    }],
+  });
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+
+  // Select the saved Endpoint first (even when default interaction was terminal): ACP config tabs must stay available!
+  await dialog.locator('#adv-tab-protocol').click();
+  await dialog.locator('[data-endpoint-option="endpoint-1"]').click();
+  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
+  // Local CLI access/worktree fields stay hidden for Endpoint launches.
+  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
+
+  const options = dialog.locator('[data-acp-session-options]');
+  await expect(options).toBeVisible();
+  await expect(options.locator('#adv-tab-launch')).toBeVisible();
+  await expect(options.locator('#adv-tab-workspace')).toBeVisible();
+  await expect(options.locator('#adv-tab-prompt')).toBeVisible();
+  await expect(options.locator('#adv-tab-mcp')).toBeVisible();
+  await expect(options.locator('#adv-tab-protocol')).toBeVisible();
+
+  // Configure protocol preference -> auto (v2 Preview).
+  await options.locator('[data-acp-protocol="auto"]').click();
+  await expect(options.locator('[data-acp-protocol="auto"]')).toHaveAttribute('aria-checked', 'true');
+
+  // Configure permission mode -> yolo (while local access & worktree fields stay absent).
+  await options.locator('#adv-tab-launch').click();
+  await expect(options.locator('[data-launch-access]')).toHaveCount(0);
+  await expect(options.locator('[data-place-field]')).toHaveCount(0);
+  await options.locator('[data-mode="yolo"]').click();
+  await expect(options.locator('[data-mode="yolo"]')).toHaveAttribute('aria-checked', 'true');
+
+  // Configure additional directory.
+  await options.locator('#adv-tab-workspace').click();
+  await options.locator('#acp-additional-directory').fill('/srv/shared-docs');
+  await options.getByRole('button', { name: '添加', exact: true }).click();
+  await expect(options.getByRole('button', { name: '移除 /srv/shared-docs', exact: true })).toBeVisible();
+
+  // Configure system prompt (override).
+  await options.locator('#adv-tab-prompt').click();
+  await options.locator('#acp-system-prompt').fill('优先关注端点安全边界');
+  await options.locator('[data-acp-prompt-mode-option="override"]').click();
+
+  // Configure MCP server (HTTP).
+  await options.locator('#adv-tab-mcp').click();
+  await options.getByRole('button', { name: '添加服务', exact: true }).click();
+  const server = options.locator('[data-acp-server="0"]');
+  await server.getByLabel('名称', { exact: true }).fill('docs-mcp');
+  await server.getByRole('radio', { name: /http/i }).click();
+  await server.getByLabel('https:// 地址', { exact: true }).fill('https://mcp.example.com/rpc');
+
+  // Collapse advanced settings to confirm summary badges preserve endpoint + YOLO + protocol/dirs/prompt/mcp.
+  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const trigger = dialog.getByRole('button', { name: /^高级设置/ });
+  await expect(trigger).toContainText('团队网关');
+  await expect(trigger).toContainText('Auto v2');
+
+  await dialog.getByLabel('初始提示词（可选）', { exact: true }).fill('检查网关全量参数');
+  await dialog.locator('[data-dialog-save]').click();
+  await expect(dialog).toHaveCount(0);
+
+  expect(await page.evaluate(() => (window as any).__acpTest.endpointStarts)).toEqual([
+    [
+      'endpoint-1',
+      '检查网关全量参数',
+      {
+        protocol: 'auto',
+        mode: 'yolo',
+        sessionEnvironment: {
+          additionalDirectories: ['/srv/shared-docs'],
+          systemPrompt: { text: '优先关注端点安全边界', mode: 'override' },
+          mcpServers: [{ name: 'docs-mcp', transport: 'http', url: 'https://mcp.example.com/rpc' }],
+        },
+      },
+    ],
+  ]);
+});
+
+test('R4: ended session diff comments insert into persisted EndedBar draft without silent drop, and read-only Peek cannot mutate live comments', async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 860 });
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.assign(window, { __copied: copied });
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => { copied.push(value); } },
+    });
+  });
+
+  const endedToolDiff = {
+    kind: 'tool' as const,
+    id: 'tool:ended-edit',
+    callId: 'ended-edit',
+    title: '编辑 src/ended.ts',
+    toolKind: 'edit' as const,
+    status: 'completed' as const,
+    content: [{
+      type: 'diff' as const,
+      path: 'src/ended.ts',
+      oldText: 'export const status = "old";\n',
+      newText: 'export const status = "new";\n',
+      truncated: false,
+      change: 'modify' as const,
+      oldPath: null,
+      isBinary: false,
+      partial: false,
+    }],
+    locations: [],
+    rawInput: null,
+    capabilities: [],
+    turnId: 'turn-1',
+    subagent: null,
+    permission: null,
+  };
+  const liveToolDiff = {
+    ...endedToolDiff,
+    id: 'tool:live-edit',
+    callId: 'live-edit',
+    title: '编辑 src/live.ts',
+    content: [{
+      ...endedToolDiff.content[0],
+      path: 'src/live.ts',
+    }],
+  };
+
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [
+      snapshot({
+        id: 'e-ended',
+        toolId: 'endpoint',
+        directory: '',
+        state: 'closed',
+        endReason: 'exited',
+        nativeSessionId: 'ep-native-ended',
+        services: { kind: 'endpoint', fs: false, terminal: false, files: false, reason: 'endpointTransportNoTargetAccess' },
+        transport: {
+          kind: 'websocket',
+          target: 'endpoint',
+          name: '团队网关',
+          host: 'agent.example.com',
+          scheme: 'wss',
+          secure: true,
+          auth: 'bearer',
+          generation: 1,
+          phase: 'closed',
+          error: null,
+        },
+        timeline: [userMessage('u-end', '改一下 ended.ts'), endedToolDiff, agentMessage('m-end', '已修改。')],
+      }),
+      snapshot({
+        id: 'a-live',
+        directory: 'C:/work/repo',
+        state: 'ready',
+        timeline: [userMessage('u-live', '改一下 live.ts'), liveToolDiff, agentMessage('m-live', '等待审阅。')],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  // 1. Ended session: add diff review comment -> Direct Send is disabled, Copy works, Insert Draft populates EndedBar & persists across reconnect.
+  await page.locator('[role="tab"][data-session-id="e-ended"]').click();
+  const endedPanel = panelOf(page, 'e-ended');
+  await expect(endedPanel.locator('[data-acp-ended]')).toBeVisible();
+  const endedInspector = endedPanel.locator('[data-acp-inspector]');
+  await expect(endedInspector).toBeVisible();
+  await endedInspector.locator('[data-acp-inspector-file="src/ended.ts"]').click();
+  const endedDrawer = endedInspector.locator('[data-acp-diff-drawer]');
+  await expect(endedDrawer).toBeVisible();
+
+  await endedDrawer.locator('[data-diff-comment-add]').first().click();
+  await endedDrawer.locator('[data-diff-comment-input]').fill('结束态保留批注意见');
+  await endedDrawer.locator('[data-diff-comment-save]').click();
+  await expect(endedDrawer.locator('[data-acp-diff-comments-count="1"]')).toBeVisible();
+
+  // Direct send must be disabled while session is ended.
+  await expect(endedDrawer.locator('[data-acp-diff-comments-send]')).toBeDisabled();
+
+  // Copy works while ended.
+  await endedDrawer.locator('[data-acp-diff-comments-copy]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toContain('结束态保留批注意见');
+
+  // Insert draft persists into the hidden composer & immediately appears on AcpEndedBar without dropping content.
+  await endedDrawer.locator('[data-acp-diff-comments-insert]').click();
+  await expect(endedDrawer.locator('[data-acp-diff-comments-bar]')).toHaveCount(0);
+  await expect(endedPanel.locator('[data-acp-ended-draft]')).toContainText('## Diff Review (1 comment)');
+  await expect(endedPanel.locator('[data-acp-ended-draft]')).toContainText('结束态保留批注意见');
+  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:acp-drafts') || '{}')['e-ended'] ?? '')).toContain('结束态保留批注意见');
+
+  // Reconnecting the ended endpoint restores the composer with the inserted review draft intact.
+  await endedPanel.locator('[data-acp-ended-reconnect]').click();
+  await expect(endedPanel.locator('[data-acp-ended]')).toHaveCount(0);
+  await expect(inputOf(endedPanel, 'endpoint')).toHaveValue(/## Diff Review \(1 comment\)[\s\S]*结束态保留批注意见/);
+
+  // 2. Read-only Peek must not expose Insert/Send or mutate/clear the live session's comments.
+  await page.locator('[role="tab"][data-session-id="a-live"]').click();
+  const livePanel = panelOf(page, 'a-live');
+  const liveInspector = livePanel.locator('[data-acp-inspector]');
+  await expect(liveInspector).toBeVisible();
+  await liveInspector.locator('[data-acp-inspector-file="src/live.ts"]').click();
+  const liveDrawer = liveInspector.locator('[data-acp-diff-drawer]');
+  await liveDrawer.locator('[data-diff-comment-add]').first().click();
+  await liveDrawer.locator('[data-diff-comment-input]').fill('不要被 Peek 清空');
+  await liveDrawer.locator('[data-diff-comment-save]').click();
+  await expect(liveDrawer.locator('[data-acp-diff-comments-count="1"]')).toBeVisible();
+
+  // Switch away to e-ended and open read-only Peek on a-live.
+  await page.locator('[role="tab"][data-session-id="e-ended"]').click();
+  await page.locator('[role="tab"][data-session-id="a-live"]').click({ button: 'right' });
+  await page.getByRole('menu').getByRole('menuitem', { name: '临时查看', exact: true }).click();
+  const peeked = page.locator('[data-acp="true"][data-pane-session="a-live"][data-peeking="true"]');
+  await expect(peeked).toBeVisible();
+  await expect(peeked.locator('[data-acp-diff-comments-count="1"]')).toBeVisible();
+  await expect(peeked.locator('[data-acp-diff-comments-insert]')).toHaveCount(0);
+  await expect(peeked.locator('[data-acp-diff-comments-send]')).toHaveCount(0);
+  // Attempting to click clear inside read-only Peek must be a strict no-op.
+  await peeked.locator('[data-acp-diff-comments-clear]').click();
+  await expect(peeked.locator('[data-acp-diff-comments-count="1"]')).toBeVisible();
+
+  // Close Peek and return to a-live: its live comment is still completely intact.
+  await page.keyboard.press('Escape');
+  await page.locator('[role="tab"][data-session-id="a-live"]').click();
+  await expect(liveDrawer.locator('[data-acp-diff-comments-count="1"]')).toBeVisible();
+});

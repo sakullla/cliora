@@ -93,8 +93,11 @@ export type AcpComposerHandle = {
    *  Optional on the interface for backwards compatibility with `AcpConversationHandle`
    *  wrappers; always implemented by `AcpComposer`. */
   submitPlainText?: (text: string) => Promise<void>;
-  /** Replace the draft with a previous message and move focus to the end without sending. */
-  fillDraft: (text: string) => void;
+  /** Replace the draft with a previous message or review text and move focus to the end
+   *  without sending. Returns true when updated. When `allowHidden` is true, updates and
+   *  persists the draft even while hidden for ended (`!live`) or login-pending sessions
+   *  without attempting to focus the hidden textarea. */
+  fillDraft: (text: string, options?: { allowHidden?: boolean }) => boolean;
   /** Send the prompt of the last turn again (R9). The attachments it carried go along
    *  while this input still holds them from that send; otherwise only the text goes and
    *  a notice says the attachments were not sent again. */
@@ -1393,12 +1396,24 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { bindAcpImages(sessionId, snapshot.timeline); }, [sessionId, userMessageCount, snapshot.media]);
 
-  function fillDraft(text: string) {
-    if (!live || hidden) return;
+  function fillDraft(text: string, options?: { allowHidden?: boolean }): boolean {
+    const allowHidden = Boolean(options?.allowHidden);
+    if (!allowHidden && (!live || hidden)) return false;
     setDismissed(null);
     setError('');
     setBlocked(null);
+    if (!live || hidden) {
+      draftRef.current = text;
+      caretRef.current = text.length;
+      setDraft(text);
+      setCaret(text.length);
+      draftDirtyRef.current = false;
+      if (text.trim()) writeAcpDraft(sessionIdRef.current, text);
+      else clearAcpDraft(sessionIdRef.current);
+      return true;
+    }
     setText(text, text.length);
+    return true;
   }
 
   function quoteIntoDraft(text: string) {

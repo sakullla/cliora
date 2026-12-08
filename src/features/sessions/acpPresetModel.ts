@@ -443,16 +443,25 @@ export function summarizeLaunchOverview(input: LaunchOverviewInput): LaunchOverv
   });
 
   if (input.endpointId) {
-    return {
-      activeCount: Math.max(1, inner.activeCount),
-      badges: [
-        {
-          kind: 'endpoint',
-          tone: 'accent',
-          label: input.endpointName?.trim() || undefined,
-        },
-      ],
-    };
+    const badges: LaunchSummaryBadge[] = [
+      {
+        kind: 'endpoint',
+        tone: 'accent',
+        label: input.endpointName?.trim() || undefined,
+      },
+    ];
+    let activeCount = Math.max(1, inner.activeCount);
+    if (input.acpOptions) {
+      if (input.launchMode === 'yolo') {
+        badges.push({ kind: 'mode_yolo', tone: 'warning' });
+        activeCount += 1;
+      }
+      for (const badge of inner.badges) {
+        if (badge.kind === 'endpoint' || badge.kind === 'worktree' || badge.kind === 'resume') continue;
+        badges.push({ kind: badge.kind, tone: 'accent', count: badge.count });
+      }
+    }
+    return { activeCount, badges };
   }
 
   const badges: LaunchSummaryBadge[] = [];

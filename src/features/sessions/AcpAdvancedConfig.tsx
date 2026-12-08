@@ -252,13 +252,13 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
   // Compute visible tabs intelligently based on active launch capabilities.
   const availableTabs = useMemo<AcpAdvancedTab[]>(() => {
     const tabs: AcpAdvancedTab[] = [];
-    if (!endpointId) tabs.push('launch');
+    tabs.push('launch');
     if (acpOptions) tabs.push('workspace');
     if (acpOptions) tabs.push('prompt');
     if (acpOptions) tabs.push('mcp');
     if (acpOptions || endpointOption) tabs.push('protocol');
     return tabs;
-  }, [endpointId, acpOptions, endpointOption]);
+  }, [acpOptions, endpointOption]);
 
   const [tab, setTab] = useState<AcpAdvancedTab>(() =>
     initialTab && availableTabs.includes(initialTab) ? initialTab : (availableTabs[0] ?? 'launch'),
@@ -598,12 +598,12 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
   const conversation = !endpointId && dialogInteraction === 'acp';
 
   // Tab badge counts
-  const launchTabActive = !endpointId && (
-    launchMode === 'yolo'
-    || (!isRemote && !resumeLatest && dialogPlace === 'worktree')
-    || (resumeOption && resumeLatest)
-    || (accessOption && dialogInteraction !== savedInteraction)
-  );
+  const launchTabActive = launchMode === 'yolo'
+    || (!endpointId && (
+      (!isRemote && !resumeLatest && dialogPlace === 'worktree')
+      || (resumeOption && resumeLatest)
+      || (accessOption && dialogInteraction !== savedInteraction)
+    ));
   const workspaceTabCount = acpOptions ? acpDirectories.length : 0;
   const promptTabActive = acpOptions && !!acpPrompt.trim();
   const mcpTabCount = acpOptions ? acpServers.filter((item) => item.name.trim()).length : 0;
@@ -841,7 +841,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
       {/* Scrollable Tab Body */}
       <div className={styles.advBody}>
         {/* TAB 0: Launch (Access / Permission Mode / Place & Worktree / Resume Latest) */}
-        {tab === 'launch' && !endpointId && (
+        {tab === 'launch' && (
           <div
             id="adv-panel-launch"
             role="tabpanel"
@@ -931,15 +931,17 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                 })()}
 
                 {(() => {
+                  const isAcpLaunch = Boolean(endpointId) || conversation;
+                  const yoloAvailable = endpointId ? true : dialogYolo.available;
                   const unavailable = dialogYolo.reason === 'acp' ? t('sessions.yoloUnsupportedAcp') : t('sessions.yoloUnsupported');
-                  const yoloDescription = !dialogYolo.available ? unavailable : conversation ? t('sessions.modeYoloAcpDesc') : t('sessions.modeYoloDesc');
-                  const activeModeHint = !dialogYolo.available
+                  const yoloDescription = !yoloAvailable ? unavailable : isAcpLaunch ? t('sessions.modeYoloAcpDesc') : t('sessions.modeYoloDesc');
+                  const activeModeHint = !yoloAvailable
                     ? unavailable
                     : launchMode === 'yolo'
                       ? yoloDescription
                       : t('sessions.modeNormalDesc');
-                  const normalTabIndex = launchMode === 'normal' || !dialogYolo.available ? 0 : -1;
-                  const yoloTabIndex = launchMode === 'yolo' && dialogYolo.available ? 0 : -1;
+                  const normalTabIndex = launchMode === 'normal' || !yoloAvailable ? 0 : -1;
+                  const yoloTabIndex = launchMode === 'yolo' && yoloAvailable ? 0 : -1;
                   return (
                     <div className={styles.launchField}>
                       <div className={styles.launchFieldRow}>
@@ -969,10 +971,10 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                             role="radio"
                             aria-checked={launchMode === 'yolo'}
                             tabIndex={yoloTabIndex}
-                            disabled={!dialogYolo.available}
+                            disabled={!yoloAvailable}
                             title={yoloDescription}
                             data-mode="yolo"
-                            data-yolo-route={conversation ? 'acp' : 'terminal'}
+                            data-yolo-route={isAcpLaunch ? 'acp' : 'terminal'}
                             className={styles.segmentOption}
                             onClick={() => onChooseMode('yolo')}
                           >
@@ -987,7 +989,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
                   );
                 })()}
 
-                {!isRemote && (
+                {!isRemote && !endpointId && (
                   <div className={styles.launchField} data-place-field="">
                     <div className={styles.launchFieldRow}>
                       <span className={styles.controlLabel} aria-hidden="true">{t('sessions.worktreePlace')}</span>

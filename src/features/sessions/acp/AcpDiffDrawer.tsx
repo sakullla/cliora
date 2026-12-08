@@ -81,7 +81,7 @@ export type AcpDiffDrawerProps = {
   /** Optional cross-file review comments override; falls back to AcpDiffCommentsContext or session store. */
   diffComments?: readonly AcpDiffComment[];
   canSendReview?: boolean;
-  onInsertDiffComments?: (markdown: string) => void;
+  onInsertDiffComments?: (markdown: string) => boolean;
   onSendDiffComments?: (markdown: string) => Promise<void> | void;
   onClearDiffComments?: () => void;
   onRemoveDiffComment?: (commentId: string) => void;
@@ -356,7 +356,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     if (!insertHandler) return;
     const markdown = formatDiffReviewComments(comments, directory);
     if (!markdown) return;
-    insertHandler(markdown);
+    if (insertHandler(markdown) !== true) return;
     clearHandler?.();
     setCommentsPreviewOpen(false);
   }

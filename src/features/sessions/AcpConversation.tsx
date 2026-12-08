@@ -43,6 +43,7 @@ import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
+import { readAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
 import { buildAcpConversationSummary } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
@@ -697,14 +698,26 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, [turnBusy, live, inspectorEffectiveOpen, sessionId, refreshCheckpoints]);
 
   // R4: Session-isolated Diff review comments context & plain-text submission.
+  const [draftSyncNonce, setDraftSyncNonce] = useState(0);
   const diffComments = useSessionDiffComments(snapshot.id);
-  const insertDiffComments = useCallback((markdown: string) => {
-    if (!markdown.trim() || readOnly) return;
-    const existing = composerRef.current?.draftText() ?? '';
+  const insertDiffComments = useCallback((markdown: string): boolean => {
+    if (!markdown.trim() || readOnly) return false;
+    const composer = composerRef.current;
+    if (composer) {
+      const existing = composer.draftText();
+      const next = existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown;
+      const inserted = composer.fillDraft(next, { allowHidden: true });
+      if (!inserted) return false;
+      if (live && !login) composer.focus();
+      setDraftSyncNonce((value) => value + 1);
+      return true;
+    }
+    const existing = readAcpDraft(snapshotRef.current.id);
     const next = existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown;
-    composerRef.current?.fillDraft(next);
-    composerRef.current?.focus();
-  }, [readOnly]);
+    writeAcpDraft(snapshotRef.current.id, next);
+    setDraftSyncNonce((value) => value + 1);
+    return true;
+  }, [readOnly, live, login]);
 
   const sendDiffComments = useCallback(async (markdown: string) => {
     const trimmed = markdown.trim();
@@ -723,14 +736,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     sessionId: snapshot.id,
     comments: diffComments,
     directory: snapshot.directory,
-    canSend,
-    addComment: (input: AcpDiffCommentInput) => addDiffComment(snapshot.id, input),
-    updateComment: (commentId: string, body: string) => updateDiffComment(snapshot.id, commentId, body),
-    removeComment: (commentId: string) => removeDiffComment(snapshot.id, commentId),
-    clearComments: () => clearDiffComments(snapshot.id),
-    onInsertDraft: insertDiffComments,
-    onSendReview: sendDiffComments,
-  }), [snapshot.id, snapshot.directory, diffComments, canSend, insertDiffComments, sendDiffComments]);
+    canSend: readOnly ? false : canSend,
+    addComment: readOnly ? () => null : (input: AcpDiffCommentInput) => addDiffComment(snapshot.id, input),
+    updateComment: readOnly ? () => null : (commentId: string, body: string) => updateDiffComment(snapshot.id, commentId, body),
+    removeComment: readOnly ? () => false : (commentId: string) => removeDiffComment(snapshot.id, commentId),
+    clearComments: readOnly ? () => {} : () => clearDiffComments(snapshot.id),
+    onInsertDraft: readOnly ? undefined : insertDiffComments,
+    onSendReview: readOnly ? undefined : sendDiffComments,
+  }), [snapshot.id, snapshot.directory, diffComments, readOnly, canSend, insertDiffComments, sendDiffComments]);
 
   // R7: Controlled Markdown image preview resolver (safe local relative paths only; external URLs stay blocked).
   const canReadLocalImages = Boolean(
@@ -868,7 +881,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     addPaths: (paths) => composerRef.current?.addPaths(paths),
     submitText: (text) => composerRef.current ? composerRef.current.submitText(text) : onSend(text, []),
     submitPlainText: (text) => composerRef.current?.submitPlainText ? composerRef.current.submitPlainText(text) : onSend(text, []),
-    fillDraft: (text) => composerRef.current?.fillDraft(text),
+    fillDraft: (text, options) => composerRef.current?.fillDraft(text, options) ?? false,
     retry: async (target) => { await composerRef.current?.retry(target); },
     quoteIntoDraft: (text) => composerRef.current?.quoteIntoDraft(text),
     triggerPrefix: (prefix) => composerRef.current?.triggerPrefix(prefix),
@@ -1053,6 +1066,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     timelineRef.current?.scrollToItem(itemId);
   }, [inspectorLayout, setInspectorPreference]);
 
+  const endedDraft = !live ? (composerRef.current?.draftText() || readAcpDraft(snapshot.id)) : '';
+  void draftSyncNonce;
   const diagnosticsText = useMemo(() => live ? '' : snapshot.diagnostics.join('\n'), [live, snapshot.diagnostics]);
   // A running conversation keeps them in the pane menu; once it ends they help explain why.
   const showDiagnostics = !live && snapshot.diagnostics.length > 0;
@@ -1275,7 +1290,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             snapshot={snapshot}
             reattaching={reattaching}
             busy={!!pending}
-            draft={composerRef.current?.draftText() ?? ''}
+            draft={endedDraft}
             onResume={snapshot.hasSshOwner && snapshot.nativeSessionId
               ? onReattachRemote
               : resumableId ? () => onResumeNative(resumableId) : undefined}
