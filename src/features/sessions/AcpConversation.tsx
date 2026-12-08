@@ -548,13 +548,16 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     [snapshot.timeline],
   );
   const explicitInspectorPref = inspectorOpen !== undefined ? inspectorOpen : localInspectorOpen;
-  const inspectorEffectiveOpen = resolveInspectorOpen(explicitInspectorPref, diffState != null);
   const inspectorShowingDiff = Boolean(
     diffState && (
-      (diffState.files && diffState.files.length > 0)
-      || (diffState.scope === 'worktree' ? (worktreeChanges?.files.length ?? 0) > 0 : allChangedFiles.length > 0)
+      diffState.scope === 'worktree'
+        ? Boolean(worktreeChanges?.available && worktreeChanges.files.length > 0)
+        : diffState.scope === 'all'
+          ? allChangedFiles.length > 0
+          : Boolean((diffState.files && diffState.files.length > 0) || allChangedFiles.length > 0)
     ),
   );
+  const inspectorEffectiveOpen = resolveInspectorOpen(explicitInspectorPref, inspectorShowingDiff);
   // Hide the pinned top v1 Plan when the docked Inspector overview is already rendering it (R6).
   const hidePinnedV1Plan = inspectorEffectiveOpen && inspectorLayout === 'docked' && !inspectorShowingDiff;
   const reportedDockedWidth = inspectorEffectiveOpen && !inspectorShowingDiff && inspectorLayout === 'docked'
@@ -1135,7 +1138,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       data-acp-body={snapshot.id}
       data-peeking={peeking || undefined}
       data-inspector-open={inspectorEffectiveOpen ? '' : undefined}
-      data-diff-open={diffState ? '' : undefined}
+      data-diff-open={inspectorShowingDiff ? '' : undefined}
       data-drop-active={showDropOverlay || undefined}
       onKeyDown={(event) => {
         if (event.defaultPrevented || suspendInput) return;

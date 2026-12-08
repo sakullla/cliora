@@ -17,6 +17,7 @@ import {
   inspectorSectionToTab,
   resolveInspectorDiffFiles,
   resolveInspectorOpen,
+  shouldClearStaleDiff,
 } from '../../src/features/sessions/acp/inspectorModel.ts';
 import {
   extractTurnOutline,
@@ -629,7 +630,67 @@ test('width helpers smoothly widen from overview to diff and clamp within contai
   assert.equal(clampInspectorWidth(2000, 'diff', 1200), Math.round(1200 * 0.68));
 });
 
-test('T3 component contracts: default-collapsed inspector, 2-Tab drawer, focused Diff overlay, and synced ask-dock cap', () => {
+test('shouldClearStaleDiff purges zombie diffState when files empty while preserving initial worktree load', () => {
+  assert.equal(shouldClearStaleDiff({
+    hasDiff: false,
+    scope: 'worktree',
+    resolvedFilesCount: 0,
+    worktreeLoading: false,
+    worktreeLoaded: true,
+  }), false);
+
+  // Active diff with remaining files stays open
+  assert.equal(shouldClearStaleDiff({
+    hasDiff: true,
+    scope: 'worktree',
+    resolvedFilesCount: 1,
+    worktreeLoading: false,
+    worktreeLoaded: true,
+  }), false);
+
+  // Initial worktree fetch still in flight should not prematurely close diff
+  assert.equal(shouldClearStaleDiff({
+    hasDiff: true,
+    scope: 'worktree',
+    resolvedFilesCount: 0,
+    worktreeLoading: true,
+    worktreeLoaded: false,
+  }), false);
+
+  // After reverting last file or refreshing a clean/unavailable worktree, stale diffState must clear
+  assert.equal(shouldClearStaleDiff({
+    hasDiff: true,
+    scope: 'worktree',
+    resolvedFilesCount: 0,
+    worktreeLoading: false,
+    worktreeLoaded: true,
+  }), true);
+  assert.equal(shouldClearStaleDiff({
+    hasDiff: true,
+    scope: 'worktree',
+    resolvedFilesCount: 0,
+    worktreeLoading: true,
+    worktreeLoaded: true,
+  }), true);
+
+  // Empty all/turn diff scopes always clear
+  assert.equal(shouldClearStaleDiff({
+    hasDiff: true,
+    scope: 'all',
+    resolvedFilesCount: 0,
+    worktreeLoading: false,
+    worktreeLoaded: false,
+  }), true);
+  assert.equal(shouldClearStaleDiff({
+    hasDiff: true,
+    scope: 'turn',
+    resolvedFilesCount: 0,
+    worktreeLoading: false,
+    worktreeLoaded: false,
+  }), true);
+});
+
+test('T3 component contracts: default-collapsed inspector, 2-Tab drawer, focused Diff overlay, zombie diff cleanup, focus restore, and synced ask-dock cap', () => {
   const root = new URL('../../', import.meta.url);
   const convTsx = readFileSync(new URL('src/features/sessions/AcpConversation.tsx', root), 'utf8');
   const convCss = readFileSync(new URL('src/features/sessions/AcpConversation.module.css', root), 'utf8');
@@ -637,18 +698,22 @@ test('T3 component contracts: default-collapsed inspector, 2-Tab drawer, focused
   const inspectorCss = readFileSync(new URL('src/features/sessions/acp/AcpInspector.module.css', root), 'utf8');
   const diffDrawerTsx = readFileSync(new URL('src/features/sessions/acp/AcpDiffDrawer.tsx', root), 'utf8');
 
-  // Default-collapsed right-hand drawer (no auto-pop on multi-turn Q&A or hasInspectorContent)
-  assert.match(convTsx, /resolveInspectorOpen\(explicitInspectorPref,\s*diffState\s*!=\s*null\)/);
+  // Default-collapsed right-hand drawer aligned strictly with inspectorShowingDiff (never auto-pops or leaks zombie diffState)
+  assert.match(convTsx, /worktreeChanges\?\.available\s*&&\s*worktreeChanges\.files\.length\s*>\s*0/);
+  assert.match(convTsx, /resolveInspectorOpen\(explicitInspectorPref,\s*inspectorShowingDiff\)/);
+  assert.match(convTsx, /data-diff-open=\{inspectorShowingDiff\s*\?\s*''\s*:\s*undefined\}/);
   assert.doesNotMatch(convTsx, /!inSplit\s*&&\s*!narrowBody\s*&&\s*hasInspectorContent/);
 
   // Cross-task alignment with T2: expanded Action Dock max-height synced to min(40%, 340px)
   assert.match(convCss, /\.acpMain\s*>\s*\[data-acp-ask-dock='expanded'\][\s\S]*?max-height:\s*min\(40%,\s*340px\);/);
 
-  // 2-Tab segmented Inspector drawer & focused Diff overlay frame
+  // 2-Tab segmented Inspector drawer, focused Diff overlay, stale diff cleanup, and pre-drawer opener focus capture
   assert.match(inspectorTsx, /data-acp-inspector-tab="changes"/);
   assert.match(inspectorTsx, /data-acp-inspector-tab="activity"/);
   assert.match(inspectorTsx, /data-acp-diff-overlay-frame=/);
   assert.match(inspectorTsx, /data-diff-overlay=\{inDiffMode\s*\|\|\s*undefined\}/);
+  assert.match(inspectorTsx, /shouldClearStaleDiff\([\s\S]*?updateDiff\(null\)/);
+  assert.match(inspectorTsx, /useLayoutEffect\(\(\)\s*=>\s*\{[\s\S]*?diffOpenerRef\.current\s*=\s*active;/);
   assert.match(inspectorCss, /\.inspector\[data-mode='diff'\][\s\S]*?position:\s*absolute;/);
   assert.match(inspectorCss, /@container\s+acp-inspector\s*\(max-width:\s*680px\)/);
 

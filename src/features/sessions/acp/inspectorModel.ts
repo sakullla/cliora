@@ -41,6 +41,23 @@ export function resolveInspectorOpen(
   return diffOpen || explicitPref === true;
 }
 
+/**
+ * Returns true when an active Diff review state has no remaining files to display and
+ * is not waiting on an initial Git worktree fetch, so stale `diffState` is cleared
+ * instead of lingering as a zombie trigger for later turns.
+ */
+export function shouldClearStaleDiff(options: {
+  hasDiff: boolean;
+  scope: 'turn' | 'all' | 'worktree' | null | undefined;
+  resolvedFilesCount: number;
+  worktreeLoading: boolean;
+  worktreeLoaded: boolean;
+}): boolean {
+  if (!options.hasDiff || options.resolvedFilesCount > 0) return false;
+  if (options.scope === 'worktree' && options.worktreeLoading && !options.worktreeLoaded) return false;
+  return true;
+}
+
 export type InspectorPlanGroup = {
   id: string;
   planId: string;

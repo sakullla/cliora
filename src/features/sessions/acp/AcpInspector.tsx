@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { GuideDialog } from '../../../components/GuideDialog';
@@ -64,6 +64,7 @@ import {
   INSPECTOR_OVERVIEW_MIN_WIDTH,
   inspectorSectionToTab,
   resolveInspectorDiffFiles,
+  shouldClearStaleDiff,
   type InspectorBackgroundTask,
   type InspectorSectionId,
   type InspectorSubagentSummary,
@@ -724,12 +725,28 @@ export const AcpInspector = memo(function AcpInspector({
     void onLoadWorktreeFileDiff(path);
   }, [inDiffMode, activeDiff, resolvedDiffActivePath, onLoadWorktreeFileDiff, worktreeFileDiffs, worktreeDiffLoadingPath, snapshot.id]);
 
-  // Leaving the Diff overlay gives the keyboard back to the element that opened it.
+  // Clear stale diffState once its resolved file list becomes empty (e.g. after reverting
+  // the last uncommitted file or refreshing a now-clean Git worktree) so the prior layout
+  // restores cleanly and subsequent turns never auto-pop a stale Diff overlay.
   useEffect(() => {
+    if (shouldClearStaleDiff({
+      hasDiff: activeDiff != null,
+      scope: activeDiff?.scope,
+      resolvedFilesCount: diffFiles.length,
+      worktreeLoading,
+      worktreeLoaded: worktreeChanges != null,
+    })) {
+      updateDiff(null);
+    }
+  }, [activeDiff, diffFiles.length, worktreeLoading, worktreeChanges, updateDiff]);
+
+  // Capture the external trigger before AcpDiffDrawer's passive mount effect moves focus
+  // into the drawer, and restore focus to the opener as soon as the Diff overlay closes.
+  useLayoutEffect(() => {
     if (inDiffMode) {
       if (!wasDiffModeRef.current && !diffOpenerRef.current && typeof document !== 'undefined') {
         const active = document.activeElement;
-        if (active instanceof HTMLElement && !rootRef.current?.contains(active)) {
+        if (active instanceof HTMLElement && active !== document.body && !rootRef.current?.contains(active)) {
           diffOpenerRef.current = active;
         }
       }
