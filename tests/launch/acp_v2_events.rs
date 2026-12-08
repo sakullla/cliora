@@ -443,7 +443,14 @@ fn a_disconnect_before_the_confirmation_leaves_the_result_unknown() {
     let snapshot = open(v2_spec(directory.path()), io).unwrap();
     prompt_with(&snapshot.id, "看一下", &[], None).unwrap();
     wait_until_idle(&snapshot.id, Duration::from_secs(10)).unwrap();
-    let current = snapshot_of(&snapshot.id);
+    let current = wait_for(
+        || {
+            let s = snapshot_of(&snapshot.id);
+            let has_turn = s.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Turn(_)));
+            (has_turn && s.foreground.insertion.state != "sent").then_some(s)
+        },
+        "断线后的轮次与插入状态收敛",
+    );
     assert_eq!(current.foreground.insertion.state, "unknown", "断线不能标成已插入");
     assert_eq!(current.last_turn_reason, "disconnected");
     assert_ne!(current.foreground.state, "idle", "断线不是空闲");

@@ -4053,6 +4053,12 @@ impl Session {
         for id in waiting {
             self.resolve_response(id, Err(RpcError::local("agent 已退出")));
         }
+        {
+            let mut foreground = guard(&self.foreground);
+            if foreground.insertion.state == "sent" {
+                foreground.insertion.state = "unknown";
+            }
+        }
         if *guard(&self.state) != "failed" {
             *guard(&self.state) = "closed";
         }

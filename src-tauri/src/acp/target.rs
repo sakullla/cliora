@@ -239,11 +239,10 @@ fn decode_base64(bytes: &[u8]) -> Vec<u8> {
 #[path = "../../../tests/launch/acp_ssh_services.rs"]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod git_diff_security_tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn git_file_diff_refuses_intermediate_directory_symlink_escaping_repo() {
         let fixture = RemoteTarget {
