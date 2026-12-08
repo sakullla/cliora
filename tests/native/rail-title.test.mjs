@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { disambiguateDirectoryLabels, isShellWindowTitle, normalizeRailDirectoryKey, placeParts, railPlace, railTaskTitle, splitActivityGlyph, stripPlaceSuffix } from '../../src/features/sessions/railTitle.ts';
+import { disambiguateDirectoryLabels, isShellWindowTitle, normalizeRailDirectoryKey, placeParts, railPlace, railTaskTitle, reorderSubsetInPlace, splitActivityGlyph, stripPlaceSuffix } from '../../src/features/sessions/railTitle.ts';
 
 test('shell window titles and paths are not task titles', () => {
   for (const title of ['Windows PowerShell', '管理员: Windows PowerShell', 'pwsh', 'PowerShell 7.5', 'cmd.exe', '命令提示符', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', '~/project', '/usr/bin/bash']) {
@@ -106,4 +106,21 @@ test('disambiguateDirectoryLabels keeps unique basenames short and includes pare
   assert.equal(labels.get('/work/team-a/web'), 'team-a/web');
   assert.equal(labels.get('/work/team-b/web'), 'team-b/web');
   assert.equal(labels.get('c:/users/me/alpha/web'), 'alpha/web');
+});
+
+test('reorderSubsetInPlace backfills reordered group ids into their original slots without hoisting the group', () => {
+  assert.deepEqual(
+    reorderSubsetInPlace(['a1', 'a2', 'b1', 'b2', 'c1'], ['b2', 'b1']),
+    ['a1', 'a2', 'b2', 'b1', 'c1'],
+  );
+  // Interleaved group sessions still preserve every other session's exact index.
+  assert.deepEqual(
+    reorderSubsetInPlace(['a1', 'b1', 'a2', 'b2'], ['b2', 'b1']),
+    ['a1', 'b2', 'a2', 'b1'],
+  );
+  // Any id missing from base is appended cleanly while deduplicating base entries.
+  assert.deepEqual(
+    reorderSubsetInPlace(['a1', 'a1', 'b1'], ['b2', 'b1']),
+    ['a1', 'b2', 'b1'],
+  );
 });

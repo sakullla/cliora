@@ -156,3 +156,25 @@ export function disambiguateDirectoryLabels(directories: string[]): Map<string, 
   }
   return labels;
 }
+
+/**
+ * Reorder a subset of session IDs in place within their existing slots in `base`,
+ * keeping every other ID's position untouched so dragging inside one project group
+ * never hoists that group ahead of earlier groups.
+ */
+export function reorderSubsetInPlace(base: readonly string[], orderedSubset: readonly string[]): string[] {
+  if (!orderedSubset.length) return [...base];
+  const subset = [...new Set(orderedSubset)];
+  const subsetSet = new Set(subset);
+  const seen = new Set<string>();
+  const uniqueBase: string[] = [];
+  for (const id of base) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    uniqueBase.push(id);
+  }
+  let cursor = 0;
+  const next = uniqueBase.map((id) => (subsetSet.has(id) ? subset[cursor++] : id));
+  while (cursor < subset.length) next.push(subset[cursor++]);
+  return next;
+}

@@ -247,7 +247,7 @@
   min-height: 0;
   min-width: 0;
   overflow: clip;
-  background: var(--term-chrome);
+  background: var(--sidebar);
 }
 .layout[data-strip] { grid-template-rows: auto minmax(0, 1fr); }
 .root[data-empty] .layout { background: transparent; }

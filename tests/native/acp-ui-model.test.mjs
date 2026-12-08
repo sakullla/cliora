@@ -1988,12 +1988,17 @@ test('T4 component contracts: theme sinking, slim top bar, project-threaded rail
   assert.match(wbCss, /\.root \[data-term-theme='dark'\]/);
   assert.match(wbCss, /\.root \[data-term-theme='light'\]/);
   assert.doesNotMatch(wbCss, /--acp-(?:waiting|failed|running|done|card-radius|waiting-line)\s*:/);
+  assert.match(wbCss, /\.layout\s*\{[^}]*background:\s*var\(--sidebar\);/);
+  assert.doesNotMatch(wbCss, /\.layout\s*\{[^}]*background:\s*var\(--term-chrome\);/);
   assert.doesNotMatch(wbTsx, /styles\.statusBar/);
   assert.doesNotMatch(wbCss, /\.statusBar\b/);
 
   // 2. Portaled top-bar Git/Worktree panel, unified stage menu with display/shortcuts, controlled dialogs, popupOwnsFocus.
   assert.match(wbTsx, /data-stage-git-chip=""/);
-  assert.match(wbTsx, /createPortal\(<div ref=\{worktreeMenuRef\} className=\{styles\.worktreeMenu\} data-workbench-popover="open"/);
+  assert.match(wbTsx, /worktreeMenuOpen && active && !launcherOpen && createPortal\(<div ref=\{worktreeMenuRef\} className=\{styles\.worktreeMenu\} data-workbench-popover="open"/);
+  assert.match(wbTsx, /if \(!active \|\| launcherOpen\) setWorktreeMenuOpen\(false\);/);
+  assert.match(wbTsx, /function startRenameSession\([\s\S]*?if \(focusMode\) setFocusMode\(false\);/);
+  assert.match(wbTsx, /reorderSubsetInPlace\(/);
   assert.match(wbTsx, /data-workbench-menu-appearance=""/);
   assert.match(wbTsx, /data-workbench-menu-shortcuts=""/);
   assert.match(wbTsx, /!launcherOpen && captionSlotRef/);

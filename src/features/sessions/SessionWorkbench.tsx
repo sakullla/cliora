@@ -45,7 +45,7 @@ import { buildAttentionSnapshot, completedTurns } from '../../lib/attention';
 import { notificationPreferences, type NotificationPreferences } from '../../types/attention';
 import { reviewEvidenceVerified, taskBucketFor, taskStateFor, taskStateHintKey, taskStateLabelKey, type TaskEvidence, type TaskState } from './sessionTaskState';
 import { commandHint, type TerminalCommandState } from './terminalCommandState';
-import { disambiguateDirectoryLabels, normalizeRailDirectoryKey, placeParts, railPlace, railTaskTitle } from './railTitle';
+import { disambiguateDirectoryLabels, normalizeRailDirectoryKey, placeParts, railPlace, railTaskTitle, reorderSubsetInPlace } from './railTitle';
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
 import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch, type AcpInspectorSummary } from './AcpConversation';
@@ -2487,6 +2487,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   function startRenameSession(id: string) {
     setPeekSessionId(null);
+    if (focusMode) setFocusMode(false);
     if (railHost && railSlim) onToggleRailSlim?.();
     setRenamingSessionId(id);
   }
@@ -3132,6 +3133,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [launcherOpen, launchSettings, effectiveLaunchToolId]);
 
   function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree'; initialPrompt?: string; interaction?: 'terminal' | 'acp' }, targetOverride?: string) {
+    setWorktreeMenuOpen(false);
     setDialogError('');
     setEndpointId('');
     setInitialPrompt(prefill?.initialPrompt ?? '');
@@ -4285,19 +4287,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   /** A rail group was rearranged by dragging: `ids` is that group's new visible order.
-   *  Pinned sessions keep their own list; every other group shares one rank list, and ids
-   *  outside the group keep their relative order behind it. */
-  function reorderSessions(group: string, ids: string[]) {
-    const moved = new Set(ids);
+   *  Backfill `ids` in place into the slots they already hold so dragging inside a lower
+   *  project group keeps every other group's position intact. */
+  function reorderSessions(_group: string, ids: string[]) {
+    if (!ids.length) return;
     setArrangement((current) => {
       const pinnedSet = new Set(current.pinned);
       const reorderedPinned = ids.filter((id) => pinnedSet.has(id));
+      const reorderedNormal = ids.filter((id) => !pinnedSet.has(id));
+      const ranked = new Set([...current.order, ...current.pinned]);
+      const missing = sessions.filter((session) => !ranked.has(session.id)).map((session) => session.id);
+      const baseOrder = missing.length ? [...current.order, ...missing] : current.order;
       return {
         ...current,
-        pinned: group === 'pinned' || reorderedPinned.length > 0
-          ? [...reorderedPinned, ...current.pinned.filter((id) => !moved.has(id))]
-          : current.pinned,
-        order: [...ids, ...current.order.filter((id) => !moved.has(id))],
+        pinned: reorderedPinned.length > 0 ? reorderSubsetInPlace(current.pinned, reorderedPinned) : current.pinned,
+        order: reorderedNormal.length > 0 ? reorderSubsetInPlace(baseOrder, reorderedNormal) : current.order,
       };
     });
   }
@@ -4387,6 +4391,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // The row stays unselected. Selecting it would fit its PTY and drop its unread mark.
     setAppearanceOpen(false);
     setShortcutsOpen(false);
+    setWorktreeMenuOpen(false);
     // Worktree setup opens in its own dialog; the ledger is read so its entry stays current.
     refreshLedger();
     setMenu({ kind: 'session', sessionId: session.id, x, y, trigger, besideId: previous && previous !== session.id ? previous : null });
@@ -4463,9 +4468,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     target.scrollIntoView({ block: 'nearest' });
   }
 
+  const worktreeMenuVisible = worktreeMenuOpen && active && !launcherOpen;
+
+  useEffect(() => {
+    if (!active || launcherOpen) setWorktreeMenuOpen(false);
+  }, [active, launcherOpen]);
+
+  useEffect(() => {
+    setWorktreeMenuOpen(false);
+  }, [selectedId]);
+
   // Position the portaled Git/Worktree popover below the top-bar chip without clipping.
   useLayoutEffect(() => {
-    if (!worktreeMenuOpen) { setWorktreeMenuBox(null); return; }
+    if (!worktreeMenuVisible) { setWorktreeMenuBox(null); return; }
     const place = () => {
       const chip = gitChipRef.current;
       if (!chip) return;
@@ -4478,12 +4493,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     place();
     window.addEventListener('resize', place);
     return () => window.removeEventListener('resize', place);
-  }, [worktreeMenuOpen]);
+  }, [worktreeMenuVisible]);
 
   // The portaled worktree menu stays open while the pointer travels across it and closes on a
   // press elsewhere, a lost window focus or Escape.
   useEffect(() => {
-    if (!worktreeMenuOpen) return;
+    if (!worktreeMenuVisible) return;
     const inside = (node: Node | null) => !!node && (worktreeSwitchRef.current?.contains(node) || worktreeMenuRef.current?.contains(node));
     const dismiss = (event: Event) => {
       if (event.target instanceof Node && inside(event.target)) return;
@@ -4509,7 +4524,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       document.removeEventListener('keydown', onKey, true);
       window.removeEventListener('blur', close);
     };
-  }, [worktreeMenuOpen]);
+  }, [worktreeMenuVisible]);
 
   /** The worktree menu is keyboard reachable like the other menus: arrows, Home,
    *  End, Enter/Space on the focused item, Escape closes and returns to the chip.
@@ -5368,6 +5383,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
   function selectSession(id: string, focusTerminal = true) {
     setPeekSessionId(null);
+    setWorktreeMenuOpen(false);
     setNewDialogOpen(false);
     setSelectedId(id);
     if (focusTerminal) requestAnimationFrame(() => {
@@ -5628,7 +5644,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         data-stage-git-chip=""
                         data-switch=""
                         aria-haspopup="menu"
-                        aria-expanded={worktreeMenuOpen}
+                        aria-expanded={worktreeMenuVisible}
                         aria-label={[stagePlace, gitTitle, remote ? t('sessions.reviewGroup') : t('sessions.worktreeMenu')].filter(Boolean).join(' · ')}
                         title={remote ? [gitChipTitle, t('sessions.reviewGroup')].filter(Boolean).join('\n') : [gitChipTitle, t('sessions.worktreeMenu'), t('sessions.reviewGroup')].filter(Boolean).join('\n')}
                         disabled={!!busy}
@@ -5643,7 +5659,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         </>}
                         <Icon name="chevronDown" size={11} className={styles.contextPillCaret} />
                       </button>
-                      {worktreeMenuOpen && createPortal(<div ref={worktreeMenuRef} className={styles.worktreeMenu} data-workbench-popover="open" role="menu" aria-label={remote ? t('sessions.reviewGroup') : t('sessions.worktreeMenu')} style={worktreeMenuBox ?? { top: 0, left: -10000 }} onKeyDown={worktreeMenuKeys}>
+                      {worktreeMenuOpen && active && !launcherOpen && createPortal(<div ref={worktreeMenuRef} className={styles.worktreeMenu} data-workbench-popover="open" role="menu" aria-label={remote ? t('sessions.reviewGroup') : t('sessions.worktreeMenu')} style={worktreeMenuBox ?? { top: 0, left: -10000 }} onKeyDown={worktreeMenuKeys}>
                         {(!remote || !!git) && <div className={styles.gitMenuHead} role="presentation">
                           <span className={styles.gitMenuGlyph}><Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={14} /></span>
                           <span className={styles.gitMenuIdentity}>

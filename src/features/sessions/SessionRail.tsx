@@ -387,10 +387,8 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
   // A collapsed row leaves this list but keeps its state, process and restore record.
   const allCollapsedIds = new Set(sessions.filter((item) => item.collapsed).map((item) => item.session.id));
   const { active: allActiveSessions } = partitionCollapsed(sessions, (item) => item.session.id, allCollapsedIds);
-  // Tasks that need a person (approval/question/bell/error) and are not on screen: top bar jumps straight to them.
-  const waiting = allActiveSessions.filter(
-    (item) => (item.bucket === 'attention' || item.task === 'needsYou' || item.task === 'error') && item.session.id !== selectedId,
-  );
+  // Tasks that need a person (approval/question/bell/unread error) and are not on screen: top bar jumps straight to them.
+  const waiting = allActiveSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId);
   const reorderGroups: { key: string; items: RailSession[] }[] = [
     ...projectGroups.map((group) => ({ key: group.key, items: group.visibleItems })),
     ...(endedVisible.length > 0 ? [{ key: 'ended', items: endedVisible }] : []),

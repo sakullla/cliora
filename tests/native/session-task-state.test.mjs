@@ -91,3 +91,31 @@ test('collapsing moves a row out of the active list without changing its state',
   // An id that is not present in the list never appears in either side.
   assert.deepEqual(partitionCollapsed(rows, (row) => row.id, new Set(['zzz'])).collapsed, []);
 });
+
+test('a viewed failed ended session settles in ended and does not stay in the attention waiting bar', async () => {
+  const { readFileSync } = await import('node:fs');
+  const failedEnded = { running: false, exitCode: 1 };
+  const readFailedTask = taskStateFor(failedEnded);
+  assert.equal(readFailedTask, 'error');
+  const readFailedBucket = taskBucketFor(readFailedTask, { unread: false });
+  const unreadFailedBucket = taskBucketFor(readFailedTask, { unread: true });
+  const approvalBucket = taskBucketFor(taskStateFor({ running: true, attention: 'approval' }), { unread: false });
+
+  assert.equal(readFailedBucket, 'ended');
+  assert.equal(unreadFailedBucket, 'attention');
+  assert.equal(approvalBucket, 'attention');
+
+  const rows = [
+    { id: 'current', task: 'working', bucket: 'working' },
+    { id: 'read-failed', task: readFailedTask, bucket: readFailedBucket },
+    { id: 'unread-failed', task: readFailedTask, bucket: unreadFailedBucket },
+    { id: 'approval', task: 'needsYou', bucket: approvalBucket },
+  ];
+  const waiting = rows.filter((item) => item.bucket === 'attention' && item.id !== 'current');
+  assert.deepEqual(waiting.map((item) => item.id), ['unread-failed', 'approval']);
+
+  // Ensure SessionRail.tsx gates the top attention banner strictly on bucket === 'attention'.
+  const railSource = readFileSync(new URL('../../src/features/sessions/SessionRail.tsx', import.meta.url), 'utf8');
+  assert.match(railSource, /const waiting = allActiveSessions\.filter\(\(item\) => item\.bucket === 'attention' && item\.session\.id !== selectedId\);/);
+  assert.doesNotMatch(railSource, /const waiting = allActiveSessions\.filter\([^;]*item\.task === 'error'/);
+});
