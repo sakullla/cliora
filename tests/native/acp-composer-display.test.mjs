@@ -180,8 +180,12 @@ test('1360px desktop composer width keeps mode, model and thought_level directly
 test('T2 component contracts: lightweight process link, unified context chips, single + menu, 3-action queue, and labeled send-now', () => {
   const processSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpProcess.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(processSrc, /<AcpChangedFilesStrip\b/);
+  assert.doesNotMatch(processSrc, /processPulse|processLiveNow/);
   assert.match(processSrc, /data-acp-process-files-link=/);
   assert.match(processSrc, /data-acp-changed-files=\{segment\.id\}/);
+
+  const toolCardSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpToolCard.tsx', import.meta.url), 'utf8');
+  assert.match(toolCardSrc, /!receiptDocked && \(answerable \|\| call\.status === 'in_progress' \|\| call\.status === 'pending'\)/);
 
   const composerSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpComposer.tsx', import.meta.url), 'utf8');
   assert.match(composerSrc, /data-acp-context-bar=/);
@@ -191,6 +195,8 @@ test('T2 component contracts: lightweight process link, unified context chips, s
   assert.match(composerSrc, /data-acp-context-boundary=/);
   assert.doesNotMatch(composerSrc, /data-acp-attach-command=/);
   assert.doesNotMatch(composerSrc, /data-acp-attach-mention=/);
+  assert.doesNotMatch(composerSrc, /data-acp-prompt-trigger=/);
+  assert.match(composerSrc, /addMenuBtnRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*setAddMenuOpen\(false\);\s*promptPickerRef\.current\?\.open\(\);/);
   assert.match(composerSrc, /acpSendNowInterruptHint/);
   assert.doesNotMatch(composerSrc, /buttonIcon[^>\n]*data-acp-send-now=/);
 

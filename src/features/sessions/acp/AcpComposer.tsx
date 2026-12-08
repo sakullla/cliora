@@ -2324,6 +2324,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 aria-label={t('sessions.acpAddContext')}
                 title={t('sessions.acpAddContextHint')}
                 onClick={() => setAddMenuOpen((value) => !value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape' && addMenuOpen) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    setAddMenuOpen(false);
+                  }
+                }}
               >
                 <Icon name="plus" size={14} />
               </button>
@@ -2414,9 +2421,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   type="button"
                   role="menuitem"
                   className={styles.contextMenuItem}
-                  data-acp-prompt-trigger=""
                   data-acp-context-item="prompts"
                   onClick={() => {
+                    // Move focus to the persistent `+` trigger before unmounting the menu item so
+                    // GuideDialog restores focus cleanly when the user cancels with Esc.
+                    addMenuBtnRef.current?.focus({ preventScroll: true });
                     setAddMenuOpen(false);
                     promptPickerRef.current?.open();
                   }}

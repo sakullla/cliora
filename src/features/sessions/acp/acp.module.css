@@ -970,15 +970,8 @@ details[open] > summary > .disclosure,
 }
 .processFilesLink:hover:not(:disabled) > svg:last-child { color: var(--accent); opacity: 1; }
 .processLine { flex: 1 1 auto; min-width: 0; line-height: var(--acp-line-height, 1.55); overflow-wrap: anywhere; }
-.processPulse {
-  flex: none; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-  animation: acpPulse 1.4s ease-in-out infinite;
-}
 .processTitle { color: var(--text-2); font-weight: var(--fw-medium); }
 .process[data-state='running'] .processTitle { color: var(--text); font-weight: var(--fw-semibold); }
-.processLiveNow { color: var(--accent); font-weight: var(--fw-medium); }
 .processKinds { color: var(--text-3); }
 .processFailed { color: var(--danger); font-weight: var(--fw-medium); }
 .processFiles {
@@ -2495,7 +2488,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .processPulse, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner > svg, [data-located], .runStatusPulse, .subagentPulse, .dockReceiptDot { animation: none; }
+  .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .stepPulse, .stepStatus[data-active] > svg, .emptySpinner > svg, [data-located], .runStatusPulse, .subagentPulse, .dockReceiptDot { animation: none; }
   .cursor > span { opacity: .65; }
   .agentBody[data-typing] > [data-tone='chat'] > p:last-child::after { animation: none; opacity: .65; }
   .emptyAction:hover:not(:disabled) { transform: none; }

@@ -79,8 +79,9 @@ export const AcpToolCard = memo(function AcpToolCard({
   const request = call.permission;
   const answerable = !!request && acpCardAnswerable(snapshot, request.requestId);
   const receiptDocked = answerable && dockedApproval && !request.userQuestion;
-  // Failed calls stay compact and folded by default unless they carry an inline approval/question (R4).
-  const open = override ?? ((answerable && !receiptDocked) || call.status === 'in_progress' || call.status === 'pending');
+  // Failed calls and approvals docked to the bottom Action Dock stay compact and folded by default
+  // (manual expand still works, and approved calls expand normally once running, R4).
+  const open = override ?? (!receiptDocked && (answerable || call.status === 'in_progress' || call.status === 'pending'));
   const title = call.title || call.callId;
   const summary = toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory);
   const fullSummary = toolSummaryOf(call);
