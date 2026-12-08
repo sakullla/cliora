@@ -131,6 +131,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       /** acp_native_sessions waits for window.__acpReleaseHistory() while set. */
       holdHistory: false,
       imageReads: [] as Array<[string, string]>,
+      workspaceImageReads: [] as Array<[string, string]>,
       /** acp_media answers from here: a media id maps to its base64 payload. */
       mediaReads: [] as Array<[string, string]>,
       mediaData: (config.mediaData ?? {}) as Record<string, string>,
@@ -500,6 +501,25 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               });
             }
             return answer();
+          }
+          if (command === 'acp_read_workspace_image') {
+            state.workspaceImageReads.push([args.sessionId, args.path]);
+            const snap = find(args.sessionId);
+            if (!snap) throw { message: 'ACP 会话不存在或已结束' };
+            if (snap.transport?.target !== 'local') throw { message: '远程 ACP 与端点会话不支持预览工作区图片' };
+            const raw = String(args.path ?? '').trim();
+            if (!raw) throw { message: '图片路径为空' };
+            if (raw.startsWith('/') || raw.startsWith('\\') || /^[a-zA-Z]:/.test(raw) || raw.includes('://') || /^file:/i.test(raw)) {
+              throw { message: '只支持工作区内的相对路径' };
+            }
+            const parts = raw.split(/[\\/]/);
+            if (parts.some((part) => part === '..')) throw { message: '不允许通过上级目录路径访问工作区外图片' };
+            const normalized = parts.filter((part) => part && part !== '.').join('/');
+            const known = (config.images ?? {})[raw] ?? (config.images ?? {})[normalized];
+            if (known === undefined) throw { message: '文件不存在' };
+            if (typeof known === 'string') throw { message: known };
+            const name = known.name ?? normalized.split('/').pop() ?? raw;
+            return { name, mimeType: known.mimeType, dataBase64: known.dataBase64, size: known.size ?? Math.floor(known.dataBase64.length * 3 / 4) };
           }
           if (command === 'acp_media') {
             state.mediaReads.push([args.sessionId, args.mediaId]);

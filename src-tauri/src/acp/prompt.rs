@@ -342,6 +342,135 @@ impl Session {
         })
     }
 
+    /// Read a relative image file strictly inside a local session's workspace
+    /// directory for Markdown preview.
+    ///
+    /// Security & confinement contract:
+    /// - Local sessions only: SSH and Endpoint sessions are refused immediately
+    ///   without touching the local filesystem.
+    /// - Relative paths only: empty paths, absolute paths (Unix, Windows drive
+    ///   or UNC), URI schemes (`file://`, etc.) and any `..` traversal component
+    ///   are refused before any filesystem lookup.
+    /// - No symlinks: every path component inside the canonical session root
+    ///   (intermediate directories and the target file itself) is checked with
+    ///   `symlink_metadata` and rejected if it is a symlink; the resolved path
+    ///   must also classify strictly as `safe_fs::Resolved::Inside`.
+    /// - Never calls `approve_user_path`, never opens approval cards and never
+    ///   auto-approves under YOLO or session read grants.
+    /// - Does NOT gate on `prompt_capabilities.image` or `writer.is_some()`, so
+    ///   Markdown previews work for text-only agents and ended sessions alike.
+    pub(super) fn read_workspace_image(&self, requested: &str) -> Result<AcpImageFile, String> {
+        if !self.is_local() {
+            return Err("远程 ACP 与端点会话不支持预览工作区图片".into());
+        }
+        let trimmed = requested.trim();
+        if trimmed.is_empty() {
+            return Err("图片路径为空".into());
+        }
+        if trimmed.len() > 32 * 1024 || trimmed.chars().any(char::is_control) {
+            return Err("图片路径包含无效字符或过长".into());
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("file:") || trimmed.contains("://") {
+            return Err("只支持工作区内的相对路径".into());
+        }
+        let raw_bytes = trimmed.as_bytes();
+        let has_windows_drive = raw_bytes.len() >= 2 && raw_bytes[0].is_ascii_alphabetic() && raw_bytes[1] == b':';
+        if trimmed.starts_with('/') || trimmed.starts_with('\\') || has_windows_drive {
+            return Err("只支持工作区内的相对路径".into());
+        }
+        for component in Path::new(trimmed).components() {
+            match component {
+                std::path::Component::Prefix(_) | std::path::Component::RootDir => {
+                    return Err("只支持工作区内的相对路径".into());
+                }
+                std::path::Component::ParentDir => {
+                    return Err("不允许通过上级目录路径访问工作区外图片".into());
+                }
+                std::path::Component::CurDir | std::path::Component::Normal(_) => {}
+            }
+        }
+        let mut rel_components: Vec<&str> = Vec::new();
+        for segment in trimmed.split(['/', '\\']) {
+            match segment {
+                "" | "." => continue,
+                ".." => return Err("不允许通过上级目录路径访问工作区外图片".into()),
+                name => rel_components.push(name),
+            }
+        }
+        if rel_components.is_empty() {
+            return Err("图片路径为空".into());
+        }
+        let mut rel_path = PathBuf::new();
+        for name in &rel_components {
+            rel_path.push(name);
+        }
+        let mime = image_type_of(&rel_path).ok_or("只支持 PNG、JPEG、GIF 或 WebP 图片")?;
+        let failed = |error: String| format!("无法预览图片 {requested}：{error}");
+
+        let canonical_root = safe_fs::canonical_root(&self.directory).map_err(failed)?;
+        let mut walk = canonical_root.clone();
+        for (idx, name) in rel_components.iter().enumerate() {
+            walk.push(name);
+            let metadata = std::fs::symlink_metadata(&walk).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    failed("文件不存在".into())
+                } else {
+                    failed(error.to_string())
+                }
+            })?;
+            if metadata.file_type().is_symlink() {
+                return Err(failed("不支持读取符号链接".into()));
+            }
+            let is_last = idx + 1 == rel_components.len();
+            if is_last {
+                if !metadata.file_type().is_file() {
+                    return Err(failed("目标不是普通文件".into()));
+                }
+            } else if !metadata.file_type().is_dir() {
+                return Err(failed("上级路径不是目录".into()));
+            }
+        }
+
+        let display_base = PathBuf::from(safe_fs::display(&canonical_root));
+        let candidate = display_base.join(&rel_path);
+        let path = match safe_fs::resolve_target(&self.directory, &candidate, Expect::File).map_err(failed)? {
+            safe_fs::Resolved::Inside(path) => path,
+            safe_fs::Resolved::Outside(_) => {
+                return Err(failed("路径位于工作区目录外，已拒绝预览".into()));
+            }
+        };
+        let size = std::fs::metadata(&path).map_err(|error| failed(error.to_string()))?.len();
+        if size > MAX_IMAGE_BYTES as u64 {
+            return Err(too_large());
+        }
+        let file = std::fs::File::open(&path).map_err(|error| failed(error.to_string()))?;
+        let file_meta = file.metadata().map_err(|error| failed(error.to_string()))?;
+        if !file_meta.is_file() {
+            return Err(failed("目标不是普通文件".into()));
+        }
+        let mut bytes = Vec::new();
+        file.take(MAX_IMAGE_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| failed(error.to_string()))?;
+        if bytes.len() > MAX_IMAGE_BYTES {
+            return Err(too_large());
+        }
+        if bytes.is_empty() {
+            return Err("图片文件为空".into());
+        }
+        if !image_header_matches(mime, &bytes) {
+            return Err("文件内容与扩展名不符，不是有效的图片".into());
+        }
+        let name = path.file_name().and_then(|name| name.to_str()).unwrap_or(trimmed).to_owned();
+        Ok(AcpImageFile {
+            name,
+            mime_type: mime.to_owned(),
+            size: bytes.len() as u64,
+            data_base64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        })
+    }
+
     /// One file as a content block: embedded text or a link.
     fn file_block(&self, requested: &str, embed: bool) -> Result<(Value, AcpAttachmentLabel), String> {
         let requested_path = self.requested_path(requested);

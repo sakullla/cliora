@@ -744,6 +744,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           // in the host's hands so the tray's reading state can be captured.
           if (command === 'acp_read_image' && String(args.path).includes('reading')) return new Promise(() => {});
           if (command === 'acp_read_image') return { name: String(args.path).split(/[\\/]/).pop(), mimeType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', size: 70 };
+          if (command === 'acp_read_workspace_image') return { name: String(args.path).split(/[\\/]/).pop(), mimeType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', size: 70 };
           if (command === 'acp_media') return { mimeType: 'image/png', size: 70, dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==' };
           // The file list answers the whole directory; the input narrows it as it is typed.
           // A read can be held, failed or cut short, so the list's own states are visible.

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { isAllowedMarkdownImageSrc, isSafeResolvedImageUrl } from '../../lib/mathGuard';
-import { native, nativeAvailable } from '../../lib/native';
+import { acp, native, nativeAvailable } from '../../lib/native';
 import { isEditableTarget } from '../../lib/shortcut';
 import { getTerminalPreferences, subscribeTerminalPreferences } from '../../lib/terminalPreferences';
 import type {
@@ -178,6 +178,7 @@ export type AcpConversationBridge = {
   openUrlElicitation: (sessionId: string, elicitationId: string) => Promise<void>;
   listFiles: (sessionId: string, query: string) => Promise<AcpFileList>;
   readImage: (sessionId: string, path: string) => Promise<AcpImageFile>;
+  readWorkspaceImage?: (sessionId: string, path: string) => Promise<AcpImageFile>;
   nativeSessions: (sessionId: string, cursor: string | null) => Promise<AcpNativeSessionPage>;
   deleteNativeSession: (sessionId: string, nativeId: string) => Promise<void>;
   resumeNative: (sessionId: string, nativeId: string) => Promise<void>;
@@ -750,7 +751,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     nativeAvailable
     && snapshot.services?.files
     && snapshot.directory
-    && snapshot.transport?.target !== 'endpoint',
+    && snapshot.transport?.target === 'local',
   );
   const resolveMarkdownImage = useCallback((src: string): string | null => {
     const trimmed = src.trim();
@@ -766,7 +767,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (!localImageRequestedRef.current.has(cleanPath)) {
       localImageRequestedRef.current.add(cleanPath);
       const capturedSession = sessionId;
-      void bridge.current.readImage(capturedSession, cleanPath)
+      const readWorkspaceImage = bridge.current.readWorkspaceImage ?? acp.readWorkspaceImage;
+      void readWorkspaceImage(capturedSession, cleanPath)
         .then((file) => {
           if (localImageSessionRef.current !== capturedSession) return;
           const dataUrl = `data:${file.mimeType};base64,${file.dataBase64}`;
@@ -774,7 +776,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           setLocalImageUrls((current) => {
             if (current[cleanPath] === dataUrl) return current;
             const entries = Object.entries(current);
-            if (entries.length >= 24) entries.shift();
+            while (entries.length >= 24) {
+              const evicted = entries.shift();
+              if (evicted && evicted[0] !== cleanPath) {
+                localImageRequestedRef.current.delete(evicted[0]);
+              }
+            }
             return { ...Object.fromEntries(entries), [cleanPath]: dataUrl };
           });
         })

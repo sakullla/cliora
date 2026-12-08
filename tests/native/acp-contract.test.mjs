@@ -195,7 +195,7 @@ test('every ACP command exists in the host, its registration, the IPC wrapper, t
   const captured = sorted([...captureMjs.matchAll(/command === '(\w+)'/g)].map((match) => match[1]).filter(isAcp));
   assert.ok(rustCommands.includes('acp_set_mode') && rustCommands.includes('acp_set_config'), rustCommands.join(', '));
   for (const name of ['acp_respond_access', 'acp_revoke_grants', 'acp_kill_terminal', 'acp_authenticate', 'acp_respond_elicitation',
-    'acp_list_files', 'acp_read_image', 'acp_native_sessions', 'acp_delete_native_session',
+    'acp_list_files', 'acp_read_image', 'acp_read_workspace_image', 'acp_native_sessions', 'acp_delete_native_session',
     'acp_worktree_changes', 'acp_worktree_file_diff', 'acp_checkpoints', 'acp_preview_revert',
     'acp_revert_checkpoint', 'acp_fork_session', 'acp_export_markdown']) assert.ok(rustCommands.includes(name), `missing ${name}`);
   assert.deepEqual(registered, rustCommands, 'lib.rs registration differs from commands.rs');

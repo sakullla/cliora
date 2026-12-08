@@ -432,6 +432,21 @@ test('R7: Mermaid strict rendering, LaTeX with currency guard, extended highligh
         ],
         timeline: [userMessage('u1', '展示图表、公式和截图'), agentMessage('m1', reply)],
       }),
+      snapshot({
+        id: 'a-ended',
+        directory: 'C:/work/repo',
+        state: 'closed',
+        endReason: 'exited',
+        timeline: [userMessage('u-end', '查看历史截图'), agentMessage('m-end', '![历史截图](./docs/shot.png)')],
+      }),
+      snapshot({
+        id: 'e-ep',
+        toolId: 'endpoint',
+        directory: '',
+        services: { kind: 'endpoint', fs: false, terminal: false, files: false, reason: 'endpointTransportNoTargetAccess' },
+        transport: { kind: 'websocket', target: 'endpoint', name: '团队网关', host: 'agent.example.com', scheme: 'wss', secure: true, auth: 'bearer', generation: 1, phase: 'ready', error: null },
+        timeline: [userMessage('u-ep', '端点图'), agentMessage('m-ep', '![端点相对图](./docs/shot.png)')],
+      }),
     ],
   });
   await openWorkbench(page);
@@ -457,13 +472,67 @@ test('R7: Mermaid strict rendering, LaTeX with currency guard, extended highligh
   await expect(dockerBlock).toBeVisible();
   await expect(dockerBlock.locator('.tok-keyword').first()).toBeVisible();
 
-  // Controlled session media & safe local relative image render; external & traversal images stay blocked.
+  // Controlled session media & safe local relative image render via acp_read_workspace_image
+  // (NOT acp_read_image), even when promptCapabilities.image is false; external & traversal stay blocked.
   const controlledImgs = message.locator('[data-markdown-image="controlled"] img');
   await expect(controlledImgs).toHaveCount(2);
   await expect(message.locator('img[src*="evil.example"]')).toHaveCount(0);
   await expect(message.locator('img[src*="passwd"]')).toHaveCount(0);
   await expect(message).toContainText('外部追踪图');
   await expect(message).toContainText('越界图片');
+  await expect.poll(async () => (await testState(page)).workspaceImageReads).toEqual([['a1', 'docs/shot.png']]);
+  expect((await testState(page)).imageReads).toEqual([]);
+
+  // Ended local text-only session still previews relative workspace image via acp_read_workspace_image.
+  await page.locator('[role="tab"][data-session-id="a-ended"]').click();
+  const endedMsg = panelOf(page, 'a-ended').locator('[data-item-id="m-end"]');
+  await expect(endedMsg.locator('[data-markdown-image="controlled"] img')).toHaveCount(1);
+  await expect.poll(async () => (await testState(page)).workspaceImageReads).toEqual([
+    ['a1', 'docs/shot.png'],
+    ['a-ended', 'docs/shot.png'],
+  ]);
+
+  // Endpoint session stays strictly blocked without issuing local workspace image IPC calls.
+  await page.locator('[role="tab"][data-session-id="e-ep"]').click();
+  const epMsg = panelOf(page, 'e-ep').locator('[data-item-id="m-ep"]');
+  await expect(epMsg).toBeVisible();
+  await expect(epMsg.locator('[data-markdown-image="controlled"] img')).toHaveCount(0);
+  await expect(epMsg.locator('p img')).toHaveCount(0);
+  await expect(epMsg).toContainText('端点相对图');
+
+  expect((await testState(page)).workspaceImageReads).toEqual([
+    ['a1', 'docs/shot.png'],
+    ['a-ended', 'docs/shot.png'],
+  ]);
+  expect((await testState(page)).imageReads).toEqual([]);
+});
+
+test('R7: SSH session keeps relative Markdown images blocked without calling local workspace image IPC', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    remoteHost: true,
+    images: {
+      'docs/shot.png': { name: 'shot.png', mimeType: 'image/png', dataBase64: PNG },
+    },
+    conversations: [
+      snapshot({
+        id: 's-ssh',
+        projectId: 'remote:folder',
+        directory: '/srv/repo',
+        services: { kind: 'remote', fs: true, terminal: true, files: true, reason: null },
+        transport: { kind: 'sshStdio', target: 'remote', name: null, host: 'ssh-fixture', scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+        timeline: [userMessage('u-ssh', '远端图'), agentMessage('m-ssh', '![SSH 相对图](./docs/shot.png)')],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  const sshMsg = panelOf(page, 's-ssh').locator('[data-item-id="m-ssh"]');
+  await expect(sshMsg).toBeVisible();
+  await expect(sshMsg.locator('[data-markdown-image="controlled"] img')).toHaveCount(0);
+  await expect(sshMsg.locator('p img')).toHaveCount(0);
+  await expect(sshMsg).toContainText('SSH 相对图');
+  expect((await testState(page)).workspaceImageReads).toEqual([]);
+  expect((await testState(page)).imageReads).toEqual([]);
 });
 
 test('R8: multi-category @ mentions (Git/Terminal/Prompt + Endpoint isolation) and prompt_suggestions_update chips', async ({ page }) => {

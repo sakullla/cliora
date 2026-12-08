@@ -4699,6 +4699,14 @@ pub fn read_image(id: &str, path: &str) -> Result<AcpImageFile, String> {
     lookup(id)?.read_image(path)
 }
 
+/// Read a relative image file strictly inside a local session's workspace
+/// directory for Markdown preview. Refuses non-local sessions, absolute paths,
+/// parent traversal and symlinks without opening approval cards or gating on
+/// agent image capability or session liveness.
+pub fn read_workspace_image(id: &str, path: &str) -> Result<AcpImageFile, String> {
+    lookup(id)?.read_workspace_image(path)
+}
+
 /// The bytes of one media record of a conversation, for a preview that shows
 /// the real picture (R25). The record is addressed by its own id; its bytes are
 /// never part of a snapshot, an event or a log.

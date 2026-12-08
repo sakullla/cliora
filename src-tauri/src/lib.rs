@@ -452,6 +452,7 @@ pub fn run() {
             commands::preview_launch,
             commands::acp_list_files,
             commands::acp_read_image,
+            commands::acp_read_workspace_image,
             commands::acp_media,
             commands::acp_native_sessions,
             commands::acp_delete_native_session,

@@ -1002,6 +1002,174 @@ fn a_dropped_image_outside_is_read_at_once_when_the_agent_already_holds_a_read_g
     worker.join().unwrap();
 }
 
+#[test]
+fn workspace_image_preview_works_for_text_only_and_ended_local_sessions_and_refuses_escape_and_symlinks() {
+    let temp = temp_dir();
+    let directory = temp.path().join("project");
+    std::fs::create_dir_all(directory.join("docs")).unwrap();
+    let inside_image = directory.join("docs").join("shot.png");
+    std::fs::write(&inside_image, PNG_BYTES).unwrap();
+    std::fs::write(directory.join("fake.png"), b"not a png").unwrap();
+    std::fs::write(directory.join("empty.gif"), b"").unwrap();
+    std::fs::write(directory.join("notes.txt"), b"hello").unwrap();
+    let mut big = PNG_BYTES.to_vec();
+    big.resize(prompt::MAX_IMAGE_BYTES + 1, 0);
+    std::fs::write(directory.join("big.png"), &big).unwrap();
+    let outside = temp.path().join("outside.png");
+    std::fs::write(&outside, PNG_BYTES).unwrap();
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, directory.join("escape-file.png")).unwrap();
+        std::os::unix::fs::symlink(temp.path(), directory.join("escape-dir")).unwrap();
+        std::os::unix::fs::symlink(&inside_image, directory.join("inner-link.png")).unwrap();
+    }
+    let canonical_dir = std::fs::canonicalize(&directory).unwrap();
+
+    // Text-only agent (promptCapabilities.image = false) in YOLO mode:
+    // inside relative preview must succeed, while escapes/symlinks must NEVER auto-approve under YOLO.
+    let (io, mut agent) = pair();
+    let (exit_tx, exit_rx) = channel::<()>();
+    let worker = std::thread::spawn(move || {
+        initialize(&mut agent, json!({ "protocolVersion": 1, "agentCapabilities": { "promptCapabilities": { "image": false } } }));
+        create(&mut agent, "session-1");
+        let _ = exit_rx.recv();
+        // Dropping `agent` simulates natural agent process exit so the session stays
+        // mounted in `SESSIONS` with `state == "closed"` and `writer == None`.
+    });
+    let mut start = spec(&canonical_dir);
+    start.mode = LaunchMode::Yolo;
+    let id = open(start, io).unwrap().id;
+
+    let preview = read_workspace_image(&id, "./docs/shot.png").unwrap();
+    assert_eq!(preview.name, "shot.png");
+    assert_eq!(preview.mime_type, "image/png");
+    assert_eq!(preview.size, PNG_BYTES.len() as u64);
+    assert_eq!(preview.data_base64, png());
+    let plain_rel = read_workspace_image(&id, "docs/shot.png").unwrap();
+    assert_eq!(plain_rel.data_base64, png());
+
+    // Refuse empty, absolute, UNC, drive, URI, traversal, bad format/header/size.
+    assert!(read_workspace_image(&id, "").is_err());
+    assert!(read_workspace_image(&id, "   ").is_err());
+    assert!(read_workspace_image(&id, "../outside.png").is_err());
+    assert!(read_workspace_image(&id, "docs/../../outside.png").is_err());
+    assert!(read_workspace_image(&id, r"docs\..\..\outside.png").is_err());
+    assert!(read_workspace_image(&id, "/etc/passwd.png").is_err());
+    assert!(read_workspace_image(&id, r"C:\secret.png").is_err());
+    assert!(read_workspace_image(&id, r"\\server\share\shot.png").is_err());
+    assert!(read_workspace_image(&id, "file:///tmp/shot.png").is_err());
+    assert!(read_workspace_image(&id, &outside.display().to_string()).is_err());
+    assert!(read_workspace_image(&id, &inside_image.display().to_string()).is_err());
+    assert!(read_workspace_image(&id, "fake.png").unwrap_err().contains("扩展名"));
+    assert!(read_workspace_image(&id, "empty.gif").unwrap_err().contains("为空"));
+    assert!(read_workspace_image(&id, "notes.txt").unwrap_err().contains("PNG"));
+    assert!(read_workspace_image(&id, "big.png").unwrap_err().contains("MiB"));
+    assert!(read_workspace_image(&id, "missing.png").unwrap_err().contains("不存在"));
+
+    #[cfg(unix)]
+    {
+        assert!(read_workspace_image(&id, "escape-file.png").unwrap_err().contains("符号链接"));
+        assert!(read_workspace_image(&id, "escape-dir/outside.png").unwrap_err().contains("符号链接"));
+        assert!(read_workspace_image(&id, "inner-link.png").unwrap_err().contains("符号链接"));
+    }
+
+    let snap = snapshot_of(&id);
+    assert!(snap.pending.is_empty(), "工作区图片预览绝不发出审批卡");
+    assert!(access_records(&snap).is_empty(), "YOLO 下也绝不自动批准或记录目录外读取");
+
+    // Ended session (agent exited, writer.is_none()): read_image refuses, while
+    // read_workspace_image must STILL succeed for local relative paths.
+    let _ = exit_tx.send(());
+    worker.join().unwrap();
+    wait_for(|| (snapshot_of(&id).state == "closed").then_some(()), "会话自然结束");
+    assert!(read_image(&id, "docs/shot.png").unwrap_err().contains("已结束"));
+    let after_end = read_workspace_image(&id, "docs/shot.png").unwrap();
+    assert_eq!(after_end.data_base64, png());
+    assert!(read_workspace_image(&id, "../outside.png").is_err());
+    close(&id).unwrap();
+
+    // Normal session holding an active read grant: symlinks and outside paths still strictly refused.
+    let outside_str = outside.display().to_string();
+    let (io2, mut agent2) = pair();
+    let worker2 = std::thread::spawn(move || {
+        initialize(&mut agent2, json!({ "protocolVersion": 1, "agentCapabilities": { "promptCapabilities": { "image": false } } }));
+        create(&mut agent2, "session-2");
+        let p = agent2.next_line();
+        agent2.send(json!({ "jsonrpc": "2.0", "id": 71, "method": "fs/read_text_file", "params": { "sessionId": "session-2", "path": outside_str } }));
+        let _ = agent2.next_line();
+        reply(&agent2, &p, json!({ "stopReason": "end_turn" }));
+        agent2.stay_connected();
+    });
+    let id2 = open(spec(&canonical_dir), io2).unwrap().id;
+    prompt(&id2, "grant read").unwrap();
+    let card = wait_for(|| snapshot_of(&id2).pending.first().cloned(), "读取授权审批卡");
+    respond_access(&id2, &card, "session").unwrap();
+    wait_until_idle(&id2, Duration::from_secs(8)).unwrap();
+    assert_eq!(snapshot_of(&id2).grants, vec!["read"]);
+    let access_count_before = access_records(&snapshot_of(&id2)).len();
+    assert!(read_workspace_image(&id2, "../outside.png").is_err());
+    assert!(read_workspace_image(&id2, &outside.display().to_string()).is_err());
+    #[cfg(unix)]
+    assert!(read_workspace_image(&id2, "escape-file.png").is_err());
+    assert!(snapshot_of(&id2).pending.is_empty());
+    assert_eq!(access_records(&snapshot_of(&id2)).len(), access_count_before);
+    close(&id2).unwrap();
+    worker2.join().unwrap();
+}
+
+#[test]
+fn workspace_image_preview_refuses_ssh_and_endpoint_sessions_without_reading_local_disk() {
+    let temp = temp_dir();
+    let local_dir = std::fs::canonicalize(temp.path()).unwrap();
+    std::fs::write(local_dir.join("shot.png"), PNG_BYTES).unwrap();
+
+    // SSH session pointing at a directory that happens to exist locally with shot.png: must still refuse!
+    let (ssh_io, mut ssh_agent) = pair();
+    let ssh_worker = std::thread::spawn(move || {
+        initialize(&mut ssh_agent, json!({ "protocolVersion": 1, "agentCapabilities": { "promptCapabilities": { "image": true } } }));
+        create(&mut ssh_agent, "ssh-session");
+        ssh_agent.stay_connected();
+    });
+    let mut ssh_start = spec(&local_dir);
+    ssh_start.project_id = Some("remote:fixture".into());
+    ssh_start.mode = LaunchMode::Yolo;
+    let ssh_id = open(ssh_start, ssh_io).unwrap().id;
+    assert!(read_workspace_image(&ssh_id, "shot.png").unwrap_err().contains("不支持预览"));
+    assert!(snapshot_of(&ssh_id).pending.is_empty());
+    assert!(access_records(&snapshot_of(&ssh_id)).is_empty());
+    close(&ssh_id).unwrap();
+    ssh_worker.join().unwrap();
+
+    // Endpoint session: must also refuse without reading local disk!
+    let (ep_io, mut ep_agent) = pair();
+    let ep_worker = std::thread::spawn(move || {
+        initialize(&mut ep_agent, json!({ "protocolVersion": 1, "agentCapabilities": { "promptCapabilities": { "image": true } } }));
+        create(&mut ep_agent, "ep-session");
+        ep_agent.stay_connected();
+    });
+    let mut ep_start = spec(&local_dir);
+    ep_start.mode = LaunchMode::Yolo;
+    ep_start.endpoint = Some(transport::EndpointPlan {
+        id: "ep-1".into(),
+        name: "Test Endpoint".into(),
+        kind: EndpointKind::Http,
+        url: "https://agent.example.com/acp".into(),
+        host: "agent.example.com".into(),
+        scheme: "https",
+        secure: true,
+        loopback: false,
+        auth: EndpointAuthMode::None,
+        credential_reference: None,
+        http2_prior_knowledge: false,
+    });
+    let ep_id = open(ep_start, ep_io).unwrap().id;
+    assert!(read_workspace_image(&ep_id, "shot.png").unwrap_err().contains("不支持预览"));
+    assert!(snapshot_of(&ep_id).pending.is_empty());
+    assert!(access_records(&snapshot_of(&ep_id)).is_empty());
+    close(&ep_id).unwrap();
+    ep_worker.join().unwrap();
+}
+
 // ---------------------------------------------------------------- files
 
 #[cfg(windows)]

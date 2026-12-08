@@ -4001,6 +4001,15 @@ pub async fn acp_read_image(session_id: String, path: String) -> Result<crate::a
     blocking(move || crate::acp::read_image(&session_id, &path).map_err(native_error)).await
 }
 
+/// Read a relative image file strictly inside a local session's workspace
+/// directory for Markdown preview. Refuses non-local sessions, absolute paths,
+/// parent traversal and symlinks without opening approval cards or gating on
+/// agent image capability or session liveness.
+#[tauri::command]
+pub async fn acp_read_workspace_image(session_id: String, path: String) -> Result<crate::acp::AcpImageFile, ApiError> {
+    blocking(move || crate::acp::read_workspace_image(&session_id, &path).map_err(native_error)).await
+}
+
 /// The bytes of one media record of a conversation, for a preview that shows
 /// the real picture. Refused with the reason the record could not be kept.
 #[tauri::command]

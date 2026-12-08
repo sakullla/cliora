@@ -911,6 +911,11 @@ export const acp = {
    *  image limit. A file outside the session directory waits for its approval card.
    *  Rejects with the reason. */
   readImage: (sessionId: string, path: string) => command<AcpImageFile>('acp_read_image', { sessionId, path }),
+  /** Read a relative image file strictly inside a local session's workspace
+   *  directory for Markdown preview. Refuses non-local sessions, absolute paths,
+   *  parent traversal and symlinks without opening approval cards or requiring
+   *  agent image prompt capability. */
+  readWorkspaceImage: (sessionId: string, path: string) => command<AcpImageFile>('acp_read_workspace_image', { sessionId, path }),
   /** The bytes of one media record, for a preview that shows the real picture.
    *  Rejects with the reason the record could not be kept. */
   media: (sessionId: string, mediaId: string) => command<AcpMediaBlob>('acp_media', { sessionId, mediaId }),
