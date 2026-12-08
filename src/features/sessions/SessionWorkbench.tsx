@@ -55,7 +55,8 @@ import { NewSessionDialog } from './NewSessionDialog';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
-import { clearAcpDraft, remapAcpDraft } from './acp/acpDraftStorage';
+import { clearAcpDraft, remapAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
+import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
 import { acpHeaderLabelKey } from './acp/acpView';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import type {
@@ -66,6 +67,7 @@ import type {
   AcpProtocolPreference,
   AcpSessionSnapshot,
   AcpSystemPromptMode,
+  EndpointLaunchOptions,
 } from '../../types/acp';
 import { WorkbenchComposer } from './WorkbenchComposer';
 import { TerminalAppearance } from './TerminalAppearance';
@@ -2087,8 +2089,51 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     resumeNative: async (id, nativeId) => { const row = acpSessionRow(id); if (row) await resumeNativeConversation(row, nativeId); },
     reattachRemote: (id) => reconnectHostedConversation(id),
     newConversation: async (id) => { const row = acpSessionRow(id); if (row) await launchInDirectory(row, 'acp'); },
-    reconnect: (id) => acp.reconnect(id).then(() => undefined),
-    resumeHistory: (id) => acp.resumeSession(id).then(() => undefined),
+    reconnect: async (id) => {
+      const reconnected = await acp.reconnect(id);
+      if (reconnected) registerConversation(reconnected);
+    },
+    resumeHistory: async (id) => {
+      const current = acpStore.get(id)?.snapshot;
+      // An endpoint session whose transport is already closed/failed must open a live
+      // transport generation first before invoking session/resume on the remote peer (R2).
+      if (current?.transport?.target === 'endpoint' && current.transport.phase !== 'ready') {
+        const reconnected = await acp.reconnect(id);
+        if (reconnected) registerConversation(reconnected);
+      }
+      const resumed = await acp.resumeSession(id);
+      if (resumed) registerConversation(resumed);
+    },
+    worktreeChanges: (id) => acp.worktreeChanges(id),
+    worktreeFileDiff: (id, path) => acp.worktreeFileDiff(id, path),
+    checkpoints: (id) => acp.checkpoints(id),
+    previewRevert: (id, turnId, path) => acp.previewRevert(id, turnId, path),
+    revertCheckpoint: (id, turnId, path) => acp.revertCheckpoint(id, turnId, path),
+    forkSession: async (id, sourceNativeId, messageId) => {
+      const forked = await acp.forkSession(id, sourceNativeId, messageId);
+      if (forked) {
+        registerConversation(forked);
+        onFailure(null);
+        selectPendingSession(forked.id, forked.projectId);
+      }
+    },
+    newConversationWithSummary: async (id, summaryPrompt, options) => {
+      const row = acpSessionRow(id);
+      const snap = acpStore.get(id)?.snapshot;
+      if (options?.openDialog || !row || snap?.transport?.target === 'endpoint' || row.toolId === 'endpoint') {
+        const remoteId = row?.projectId?.startsWith('remote:') ? row.projectId.slice('remote:'.length) : undefined;
+        const remoteProject = remoteId ? remoteProjects.find((item) => item.id === remoteId) : undefined;
+        openNewSessionDialog({
+          ...(row && row.toolId !== 'endpoint' ? { toolId: row.toolId } : {}),
+          ...(remoteId ? { remoteProjectId: remoteId } : row?.projectId ? { projectId: row.projectId } : row?.directory ? { directory: row.directory } : {}),
+          initialPrompt: summaryPrompt,
+          interaction: 'acp',
+        }, remoteProject?.targetId);
+        return;
+      }
+      await launchInDirectory(row, 'acp', false, summaryPrompt);
+    },
+    exportMarkdown: (destination, content) => acp.exportMarkdown(destination, content),
     searchRevision: scheduleFindRefresh,
     inspectorState: (id, next) => {
       setInspectorStates((current) => {
@@ -2442,6 +2487,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
     for (const [oldId, newId] of entries) {
       remapAcpDraft(oldId, newId);
+      remapDiffComments(oldId, newId);
     }
     setInspectorPrefs((current) => {
       let changed = false;
@@ -2780,6 +2826,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (acpStore.known(id)) {
       acpStore.retire(id);
       releaseAcpMedia(id);
+      clearDiffComments(id);
     }
     const forgotten = allSessionsRef.current.find((item) => item.id === id);
     const remoteKey = forgotten?.remoteSessionId
@@ -3031,10 +3078,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return () => { live = false; };
   }, [newDialogOpen]);
 
-  function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree' }, targetOverride?: string) {
+  function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree'; initialPrompt?: string; interaction?: 'terminal' | 'acp' }, targetOverride?: string) {
     setDialogError('');
     setEndpointId('');
-    setInitialPrompt('');
+    setInitialPrompt(prefill?.initialPrompt ?? '');
     const dialogTarget = targetOverride || activeTargetId;
     const inheritedValue = adoptWorkspaceTarget(dialogTarget);
     // A repository chosen last time keeps its project scope (prompts, worktree base).
@@ -3099,7 +3146,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpPrompt('');
     setAcpPromptMode('append');
     setAcpServers([]);
-    setInteractionChoice(null);
+    setInteractionChoice(prefill?.interaction ?? null);
     setNewDialogOpen(true);
   }
 
@@ -3276,7 +3323,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setActionError('');
       setNotice('');
       try {
-        const snapshot = await acp.startEndpoint(endpointId, initialPrompt.trim() || null);
+        const servers = acpServerSpecs();
+        const hasEnv = acpDirectories.length > 0 || !!acpPrompt.trim() || servers.length > 0;
+        const endpointOptions: EndpointLaunchOptions = {
+          protocol: acpProtocol,
+          mode: launchMode,
+          ...(hasEnv ? {
+            sessionEnvironment: {
+              ...(acpDirectories.length ? { additionalDirectories: acpDirectories } : {}),
+              ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
+              ...(servers.length ? { mcpServers: servers } : {}),
+            },
+          } : {}),
+        };
+        const snapshot = await acp.startEndpoint(endpointId, initialPrompt.trim() || null, endpointOptions);
         registerConversation(snapshot);
         onFailure(null);
         setNewDialogOpen(false);
@@ -3675,7 +3735,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    * (a fresh native session, nothing replayed) or an explicit terminal start that reuses
    * the directory and project configuration an earlier attempt created.
    */
-  async function launchInDirectory(session: WorkbenchSession, interaction: 'acp' | 'terminal', login = false) {
+  async function launchInDirectory(session: WorkbenchSession, interaction: 'acp' | 'terminal', login = false, prefillDraft?: string) {
     if (busy) return;
     setBusy(session.id);
     setActionError('');
@@ -3716,6 +3776,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (isAcpLaunch(result)) {
           const snapshot = await acp.session(opened);
           if (!snapshot) throw new Error(t('sessions.startedSessionMissing'));
+          if (prefillDraft?.trim()) writeAcpDraft(opened, prefillDraft);
           registerConversation(snapshot);
         } else {
           const listed = await native.listWorkbenchSessions();
@@ -3724,6 +3785,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         }
         onFailure(null);
         selectPendingSession(opened, result.projectId);
+        if (prefillDraft?.trim()) {
+          requestAnimationFrame(() => {
+            const handle = acpHandles.current.get(opened);
+            handle?.fillDraft(prefillDraft);
+            handle?.focus();
+          });
+        }
         return;
       }
       setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
@@ -5472,6 +5540,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   <span className={styles.actionGroup}>
                     <IconButton size="sm" className={styles.toolButton} aria-label={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput')} aria-pressed={findOpen} title={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput') + ` (${modLabel}+Shift+F)`} onClick={openFind} icon={<Icon name="search" size={15} />} />
                     {currentIsAcp && currentConversation && (acpIsLive(currentConversation) || !!acpStore.get(current.id)?.snapshot.agent?.sessionCapabilities?.list) && <IconButton size="sm" className={styles.toolButton} data-tool="history" aria-label={t('sessions.acpHistoryOpen')} title={t('sessions.acpHistoryOpen')} onClick={() => acpHandles.current.get(current.id)?.openHistory()} icon={<Icon name="clock" size={15} />} />}
+                    {currentIsAcp && currentConversation && <IconButton size="sm" className={styles.toolButton} data-tool="export" aria-label={t('sessions.acpExportMarkdown')} title={t('sessions.acpExportMarkdownHint')} onClick={() => acpHandles.current.get(current.id)?.openExport()} icon={<Icon name="download" size={15} />} />}
                     {currentIsAcp && <Button
                       variant="ghost"
                       size="sm"
@@ -5849,6 +5918,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           {inspectorOpen && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}
         </button>
         {(acpIsLive(conversation) || !!declared?.list) && <button role="menuitem" data-acp-menu-history="" onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="clock" size={14} /><span>{t('sessions.acpHistoryOpen')}</span></button>}
+        {acpIsLive(conversation) && !!declared?.fork
+          ? <button role="menuitem" data-acp-menu-fork="" disabled={!!busy} title={t('sessions.acpForkConversationHint')} onClick={() => openConversationDialog((handle) => { void handle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint')))); })}><Icon name="branch" size={14} /><span>{t('sessions.acpForkConversation')}</span></button>
+          : <button role="menuitem" data-acp-menu-summary="" disabled={!!busy} title={t('sessions.acpNewWithSummaryHint')} onClick={() => openConversationDialog((handle) => handle.openNewWithSummary())}><Icon name="branch" size={14} /><span>{t('sessions.acpNewWithSummary')}</span></button>}
+        <button role="menuitem" data-acp-menu-export="" onClick={() => openConversationDialog((handle) => handle.openExport())}><Icon name="download" size={14} /><span>{t('sessions.acpExportMarkdown')}</span></button>
         <button role="menuitem" data-acp-menu-diagnostics="" onClick={() => openConversationDialog((handle) => handle.openDiagnostics())}><Icon name="info" size={14} /><span>{diagnosticsCount > 0 ? t('sessions.acpDiagnostics', { count: diagnosticsCount }) : t('sessions.acpDiagnosticsMenuTitle')}</span></button>
       </>;
       return createPortal(<div ref={menuRef} className={`${rowMenuStyles.rowMenuList} ${styles.contextMenu}`} role="menu" aria-label={menu.kind === 'session' ? t('sessions.sessionMenu', { name }) : menu.kind === 'conversation' ? t('sessions.acpTextMenu') : t('sessions.terminalMenu')} style={menuBox ?? { top: 0, left: -10000 }} onKeyDown={menuNavigate} onContextMenu={(event) => event.preventDefault()} onClick={() => setMenu(null)}>

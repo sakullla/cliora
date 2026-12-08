@@ -126,6 +126,35 @@
   color: var(--term-danger); font-size: var(--fs-caption); overflow-wrap: anywhere;
 }
 
+.acpEndpointResumeBanner {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: var(--space-2); width: 100%; max-width: var(--acp-column, 860px); margin: 0 auto;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--term-accent) 32%, var(--term-line));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--term-accent) 7%, var(--term-well));
+  color: var(--term-text-2); font-size: var(--fs-caption);
+}
+.acpEndpointResumeCopy {
+  display: flex; align-items: center; gap: var(--space-2); flex: 1 1 220px; min-width: 0;
+  overflow-wrap: anywhere;
+}
+.acpEndpointResumeActions {
+  display: flex; align-items: center; gap: var(--space-1_5); flex: none;
+}
+.acpEndpointResumeBtn {
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  min-height: 28px; padding: 0 var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--term-accent) 55%, var(--term-line));
+  border-radius: var(--radius-sm);
+  background: var(--term-accent); color: var(--term-on-accent);
+  font-size: var(--fs-micro); font-weight: var(--fw-semibold); cursor: pointer;
+  transition: opacity var(--fast) var(--ease);
+}
+.acpEndpointResumeBtn:hover:not(:disabled) { opacity: 0.92; }
+.acpEndpointResumeBtn:disabled { opacity: 0.55; cursor: not-allowed; }
+.acpEndpointResumeBtn:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 2px; }
+
 /* Full-panel drag-and-drop overlay (R5). */
 .dropOverlay {
   position: absolute; z-index: 8; inset: 10px;
@@ -155,7 +184,7 @@
 .dropCard > span:last-child { color: var(--term-text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 
 @container acp-body (max-width: 900px) {
-  .acpFooter, .acpError { max-width: none; }
+  .acpFooter, .acpError, .acpEndpointResumeBanner { max-width: none; }
 }
 
 @container acp-body (max-width: 560px) {

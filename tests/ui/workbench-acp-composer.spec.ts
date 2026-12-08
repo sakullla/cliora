@@ -2957,3 +2957,44 @@ test('SessionRail inline rename preserves external click focus on blur while res
   await expect(page.locator('[data-session-id="a1"]').first()).toContainText('回车确认标题');
   await expect(page.locator('[data-session-id="a1"]').first()).toBeFocused();
 });
+
+test('prompt_suggestions_update chips render only while idle and Ctrl/Cmd+Click sends plain text without sweeping tray attachments (R8)', async ({ page }) => {
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'ready', agent: imageAgent, timeline: [agentMessage('m1', '已完成。')] })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(panel.locator('[data-acp-suggestions]')).toHaveCount(0);
+
+  // Push a live suggestions update event from the host.
+  await page.evaluate(() => (window as any).__acpEvent({
+    sessionId: 'a1',
+    seq: 2,
+    kind: 'suggestions',
+    suggestions: [
+      { label: '运行单测', prompt: '请运行全部单元测试并汇报结果' },
+      { label: '生成变更摘要', prompt: '总结本轮改动要点' },
+    ],
+  }));
+  const bar = panel.locator('[data-acp-suggestions]');
+  await expect(bar).toBeVisible();
+  await expect(bar.locator('[data-acp-suggestion-chip]')).toHaveCount(2);
+
+  // Keep a draft + pasted image in the composer tray, then Ctrl/Cmd+Click a suggestion chip:
+  // it sends ONLY the suggestion plain text without sweeping the pasted image or clearing the draft.
+  await input.fill('未发送草稿');
+  await pasteImages(input, ['tray.png']);
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · tray.png' })).toBeVisible();
+  await bar.locator('[data-acp-suggestion-chip]').first().click({ modifiers: [mod] });
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '请运行全部单元测试并汇报结果']]);
+  expect((await testState(page)).attachments).toEqual([['a1', []]]);
+  await expect(input).toHaveValue('未发送草稿 [图片 1] ');
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · tray.png' })).toBeVisible();
+
+  // While a turn is running, suggestions hide automatically.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'running', seq: 3 }));
+  await expect(bar).toHaveCount(0);
+});

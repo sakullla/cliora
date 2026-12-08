@@ -340,6 +340,7 @@ type SegmentRowProps = {
   handlers: RowHandlers;
   canOpenPath: boolean;
   canOpenExternal: boolean;
+  resolveImage?: (src: string) => string | null;
   canReuse: boolean;
   dockedAskUser: boolean;
   dockedApprovals: boolean;
@@ -369,7 +370,9 @@ const showsImages = (item: AcpTimelineItem, media: readonly AcpMediaRecord[]) =>
   && (item.role === 'user'
     ? !!item.attachments?.some((attachment) => attachment.type === 'image')
       || media.some((record) => record.kind === 'image' && record.messageId === item.id)
-    : carriesInboundImage(media, item.id));
+    : carriesInboundImage(media, item.id)
+      || (media.some((record) => record.kind === 'image')
+        && (item.text.includes('cliora-media:') || item.text.includes('media:'))));
 
 /**
  * One segment of the timeline, with the agent's name above it when it opens a round
@@ -387,6 +390,7 @@ const SegmentRow = memo(function SegmentRow({
   handlers,
   canOpenPath,
   canOpenExternal,
+  resolveImage,
   canReuse,
   dockedAskUser,
   dockedApprovals,
@@ -424,6 +428,7 @@ const SegmentRow = memo(function SegmentRow({
           onQuote={canReuse ? handlers.onQuoteMessage : undefined}
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
+          resolveImage={resolveImage}
           forceOpen={isFindActive || isLocated}
           forceOpenRevision={`${revealRevision}:locate:${isLocated ? locateNonce : 0}`}
           searchQuery={searchQuery}
@@ -815,6 +820,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   /** Opens an external http(s) URL clicked inside a reply. */
   onOpenExternal?: (url: string) => Promise<void>;
+  /** Controlled Markdown image resolver for allowlisted session media / safe relative workspace images (R7). */
+  resolveImage?: (src: string) => string | null;
   /** Opens the conversation-level Diff preview drawer (R5). Falls back to an overlay drawer when omitted. */
   onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   /** Answers one elicitation form; rejects with the host's reason. */
@@ -869,6 +876,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onCancelWorkItem,
   onOpenPath,
   onOpenExternal,
+  resolveImage,
   onOpenDiff,
   onRespondElicitation,
   onRespondUrlElicitation,
@@ -2057,6 +2065,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
               handlers={handlers}
               canOpenPath={!!onOpenPath}
               canOpenExternal={!!onOpenExternal}
+              resolveImage={resolveImage}
               canReuse={canReuse}
               dockedAskUser={dockedAskUser}
               dockedApprovals={dockedApprovals}

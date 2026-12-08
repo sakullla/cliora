@@ -2,10 +2,23 @@ import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo,
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
+import { isAllowedMarkdownImageSrc, isSafeResolvedImageUrl } from '../../lib/mathGuard';
 import { native, nativeAvailable } from '../../lib/native';
 import { isEditableTarget } from '../../lib/shortcut';
 import { getTerminalPreferences, subscribeTerminalPreferences } from '../../lib/terminalPreferences';
-import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpNativeSessionPage, AcpSessionSnapshot } from '../../types/acp';
+import type {
+  AcpAccessKind,
+  AcpAttachment,
+  AcpCheckpointList,
+  AcpFileList,
+  AcpImageFile,
+  AcpNativeSessionPage,
+  AcpRevertPreview,
+  AcpRevertResult,
+  AcpSessionSnapshot,
+  AcpWorktreeChanges,
+  AcpWorktreeFileDiff,
+} from '../../types/acp';
 import type { PromptContext } from '../../types/prompts';
 import type { LaunchPreview } from '../../types/launch';
 import type { BusinessWorkspace } from '../../types/workspaces';
@@ -21,6 +34,7 @@ import { AcpCopyButton } from './acp/AcpCopyButton';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
+import { AcpExportDialog } from './acp/AcpExportDialog';
 import { AcpHistoryDialog } from './acp/AcpHistoryDialog';
 import { AcpInspector, type AcpInspectorDiffState } from './acp/AcpInspector';
 import { AcpPendingBar } from './acp/AcpPendingBar';
@@ -29,10 +43,21 @@ import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
+import { buildAcpConversationSummary } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { acpRunPhase, pendingApprovalItems, pendingRequest } from './acp/acpView';
 import { createChangedFilesExtractor, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
+import {
+  AcpDiffCommentsContext,
+  addDiffComment,
+  clearDiffComments,
+  removeDiffComment,
+  updateDiffComment,
+  useSessionDiffComments,
+  type AcpDiffCommentInput,
+  type AcpDiffCommentsContextValue,
+} from './acp/diffCommentsModel';
 import { extractInspectorBackgroundTasks, inspectorHasContent, type InspectorSectionId } from './acp/inspectorModel';
 import type { ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
@@ -98,6 +123,9 @@ export type AcpInspectorSummary = {
 export type AcpConversationHandle = AcpComposerHandle & {
   openHistory: () => void;
   openDiagnostics: () => void;
+  openExport: () => void;
+  forkCurrent: (messageId?: string | null) => Promise<void>;
+  openNewWithSummary: (upToTurnId?: string | null) => void;
   openInspector: (section?: InspectorSectionId) => void;
   toggleInspector: () => void;
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
@@ -156,6 +184,14 @@ export type AcpConversationBridge = {
   newConversation: (sessionId: string) => Promise<void>;
   reconnect: (sessionId: string) => Promise<void>;
   resumeHistory: (sessionId: string) => Promise<void>;
+  worktreeChanges: (sessionId: string) => Promise<AcpWorktreeChanges>;
+  worktreeFileDiff: (sessionId: string, path: string) => Promise<AcpWorktreeFileDiff>;
+  checkpoints: (sessionId: string) => Promise<AcpCheckpointList>;
+  previewRevert: (sessionId: string, turnId: string, path: string | null) => Promise<AcpRevertPreview>;
+  revertCheckpoint: (sessionId: string, turnId: string, path: string | null) => Promise<AcpRevertResult>;
+  forkSession: (sessionId: string, sourceNativeId: string | null, messageId: string | null) => Promise<void>;
+  newConversationWithSummary: (sessionId: string, summaryPrompt: string, options?: { openDialog?: boolean }) => Promise<void>;
+  exportMarkdown: (destination: string, content: string) => Promise<void>;
   searchRevision: (sessionId: string) => void;
   inspectorState?: (sessionId: string, state: AcpInspectorSummary) => void;
   setInspectorOpen?: (sessionId: string, open: boolean) => void;
@@ -316,7 +352,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   bridge,
   handles,
 }, ref) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const snapshot = conversation.snapshot;
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
@@ -351,11 +387,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const onNewConversation = useCallback(() => bridge.current.newConversation(sessionId), [bridge, sessionId]);
   const onReconnect = useCallback(() => bridge.current.reconnect(sessionId), [bridge, sessionId]);
   const onResumeHistory = useCallback(() => bridge.current.resumeHistory(sessionId), [bridge, sessionId]);
+  const onExportMarkdownFile = useCallback((destination: string, content: string) => bridge.current.exportMarkdown(destination, content), [bridge]);
 
   const [pending, setPending] = useState('');
   const [error, setError] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [dismissedResumeGen, setDismissedResumeGen] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [localInspectorOpen, setLocalInspectorOpen] = useState<boolean | null>(null);
   const [inspectorSection, setInspectorSection] = useState<InspectorSectionId | undefined>(undefined);
@@ -365,6 +404,29 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [activeTurnItemId, setActiveTurnItemId] = useState<string | null>(null);
   const [inspectorDockedWidth, setInspectorDockedWidth] = useState(0);
   const [actionDockExpanded, setActionDockExpanded] = useState(false);
+
+  // R3: Real Git worktree changes & lazy per-file diffs (isolated per session).
+  const [worktreeChanges, setWorktreeChanges] = useState<AcpWorktreeChanges | null>(null);
+  const [worktreeLoading, setWorktreeLoading] = useState(false);
+  const [worktreeError, setWorktreeError] = useState<string | null>(null);
+  const [worktreeFileDiffs, setWorktreeFileDiffs] = useState<Record<string, AcpWorktreeFileDiff>>({});
+  const [worktreeDiffLoadingPath, setWorktreeDiffLoadingPath] = useState<string | null>(null);
+  const [worktreeDiffError, setWorktreeDiffError] = useState<string | null>(null);
+  const worktreeSeqRef = useRef(0);
+  const worktreeDiffSeqRef = useRef(0);
+  const worktreeLoadedForRef = useRef<string | null>(null);
+  const worktreeBranchRef = useRef<string | null>(null);
+  worktreeBranchRef.current = worktreeChanges?.branch ?? null;
+
+  // R5: Local Git pre-turn checkpoints (isolated per session).
+  const [checkpoints, setCheckpoints] = useState<AcpCheckpointList | null>(null);
+  const checkpointsSeqRef = useRef(0);
+  const checkpointsLoadedForRef = useRef<string | null>(null);
+
+  // R7: Controlled local relative Markdown image cache (bounded to 24 entries per session).
+  const [localImageUrls, setLocalImageUrls] = useState<Record<string, string>>({});
+  const localImageRequestedRef = useRef<Set<string>>(new Set());
+  const localImageSessionRef = useRef(snapshot.id);
   const [searchState, setSearchState] = useState<{
     query: string;
     caseSensitive: boolean;
@@ -476,7 +538,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       ? explicitInspectorPref
       : (!inSplit && !narrowBody && hasInspectorContent);
   const inspectorShowingDiff = Boolean(
-    diffState && ((diffState.files && diffState.files.length > 0) || allChangedFiles.length > 0),
+    diffState && (
+      (diffState.files && diffState.files.length > 0)
+      || (diffState.scope === 'worktree' ? (worktreeChanges?.files.length ?? 0) > 0 : allChangedFiles.length > 0)
+    ),
   );
   // Hide the pinned top v1 Plan when the docked Inspector overview is already rendering it (R6).
   const hidePinnedV1Plan = inspectorEffectiveOpen && inspectorLayout === 'docked' && !inspectorShowingDiff;
@@ -515,7 +580,252 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     setInspectorSection(undefined);
     setActiveTurnItemId(null);
     setActionDockExpanded(false);
+    setExportOpen(false);
+    setDismissedResumeGen(null);
+    worktreeSeqRef.current += 1;
+    worktreeDiffSeqRef.current += 1;
+    worktreeLoadedForRef.current = null;
+    setWorktreeChanges(null);
+    setWorktreeLoading(false);
+    setWorktreeError(null);
+    setWorktreeFileDiffs({});
+    setWorktreeDiffLoadingPath(null);
+    setWorktreeDiffError(null);
+    checkpointsSeqRef.current += 1;
+    checkpointsLoadedForRef.current = null;
+    setCheckpoints(null);
+    localImageSessionRef.current = snapshot.id;
+    localImageRequestedRef.current = new Set();
+    setLocalImageUrls({});
   }, [snapshot.id]);
+
+  // R3: Worktree changes and per-file diff loaders (shared by Inspector, DiffDrawer, and Composer @ Git mentions).
+  const refreshWorktreeChanges = useCallback(async (): Promise<AcpWorktreeChanges | null> => {
+    if (!nativeAvailable) return null;
+    const seq = (worktreeSeqRef.current += 1);
+    worktreeLoadedForRef.current = sessionId;
+    setWorktreeLoading(true);
+    setWorktreeError(null);
+    try {
+      const result = await bridge.current.worktreeChanges(sessionId);
+      if (worktreeSeqRef.current !== seq) return null;
+      setWorktreeChanges(result);
+      setWorktreeFileDiffs({});
+      setWorktreeDiffError(null);
+      return result;
+    } catch (value) {
+      if (worktreeSeqRef.current !== seq) return null;
+      setWorktreeError(String((value as { message?: string })?.message ?? value ?? ''));
+      return null;
+    } finally {
+      if (worktreeSeqRef.current === seq) setWorktreeLoading(false);
+    }
+  }, [bridge, sessionId]);
+
+  const handleInspectorRefreshWorktree = useCallback(() => {
+    void refreshWorktreeChanges();
+  }, [refreshWorktreeChanges]);
+
+  const loadWorktreeFileDiff = useCallback(async (path: string): Promise<AcpWorktreeFileDiff> => {
+    const seq = (worktreeDiffSeqRef.current += 1);
+    setWorktreeDiffLoadingPath(path);
+    setWorktreeDiffError(null);
+    try {
+      const diff = await bridge.current.worktreeFileDiff(sessionId, path);
+      if (worktreeDiffSeqRef.current === seq) {
+        setWorktreeFileDiffs((current) => ({ ...current, [path]: diff }));
+      }
+      return diff;
+    } catch (value) {
+      if (worktreeDiffSeqRef.current === seq) {
+        setWorktreeDiffError(String((value as { message?: string })?.message ?? value ?? ''));
+      }
+      throw value;
+    } finally {
+      if (worktreeDiffSeqRef.current === seq) {
+        setWorktreeDiffLoadingPath((current) => (current === path ? null : current));
+      }
+    }
+  }, [bridge, sessionId]);
+
+  // R5: Local Git pre-turn checkpoints loader & revert handlers.
+  const refreshCheckpoints = useCallback(async (): Promise<AcpCheckpointList | null> => {
+    if (!nativeAvailable) return null;
+    const seq = (checkpointsSeqRef.current += 1);
+    checkpointsLoadedForRef.current = sessionId;
+    try {
+      const result = await bridge.current.checkpoints(sessionId);
+      if (checkpointsSeqRef.current !== seq) return null;
+      setCheckpoints(result);
+      return result;
+    } catch {
+      return null;
+    }
+  }, [bridge, sessionId]);
+
+  const handlePreviewRevert = useCallback(
+    (turnId: string, path: string | null) => bridge.current.previewRevert(sessionId, turnId, path),
+    [bridge, sessionId],
+  );
+
+  const handleRevertCheckpoint = useCallback(async (turnId: string, path: string | null) => {
+    const result = await bridge.current.revertCheckpoint(sessionId, turnId, path);
+    void refreshCheckpoints();
+    void refreshWorktreeChanges();
+    return result;
+  }, [bridge, sessionId, refreshCheckpoints, refreshWorktreeChanges]);
+
+  // Auto-load worktree changes & checkpoints when Inspector opens for this session.
+  useEffect(() => {
+    if (!viewActive || !inspectorEffectiveOpen || !nativeAvailable) return;
+    if (worktreeLoadedForRef.current !== sessionId) {
+      void refreshWorktreeChanges();
+    }
+    if (checkpointsLoadedForRef.current !== sessionId) {
+      void refreshCheckpoints();
+    }
+  }, [viewActive, inspectorEffectiveOpen, sessionId, refreshWorktreeChanges, refreshCheckpoints]);
+
+  // Auto-refresh checkpoints whenever a turn settles so newly recorded turn snapshots appear immediately.
+  const wasTurnBusyForCheckpointRef = useRef(turnBusy);
+  useEffect(() => {
+    const wasBusy = wasTurnBusyForCheckpointRef.current;
+    wasTurnBusyForCheckpointRef.current = turnBusy;
+    if (wasBusy && !turnBusy && live && nativeAvailable && (inspectorEffectiveOpen || checkpointsLoadedForRef.current === sessionId)) {
+      void refreshCheckpoints();
+    }
+  }, [turnBusy, live, inspectorEffectiveOpen, sessionId, refreshCheckpoints]);
+
+  // R4: Session-isolated Diff review comments context & plain-text submission.
+  const diffComments = useSessionDiffComments(snapshot.id);
+  const insertDiffComments = useCallback((markdown: string) => {
+    if (!markdown.trim() || readOnly) return;
+    const existing = composerRef.current?.draftText() ?? '';
+    const next = existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown;
+    composerRef.current?.fillDraft(next);
+    composerRef.current?.focus();
+  }, [readOnly]);
+
+  const sendDiffComments = useCallback(async (markdown: string) => {
+    const trimmed = markdown.trim();
+    if (!trimmed) return;
+    if (!canSend) throw new Error(t('sessions.acpDiffCommentsSendFailed'));
+    if (composerRef.current?.submitPlainText) {
+      timelineRef.current?.jumpToLatest();
+      await composerRef.current.submitPlainText(trimmed);
+      return;
+    }
+    timelineRef.current?.jumpToLatest();
+    await onSend(trimmed, []);
+  }, [canSend, onSend, t]);
+
+  const diffCommentsContextValue = useMemo<AcpDiffCommentsContextValue>(() => ({
+    sessionId: snapshot.id,
+    comments: diffComments,
+    directory: snapshot.directory,
+    canSend,
+    addComment: (input: AcpDiffCommentInput) => addDiffComment(snapshot.id, input),
+    updateComment: (commentId: string, body: string) => updateDiffComment(snapshot.id, commentId, body),
+    removeComment: (commentId: string) => removeDiffComment(snapshot.id, commentId),
+    clearComments: () => clearDiffComments(snapshot.id),
+    onInsertDraft: insertDiffComments,
+    onSendReview: sendDiffComments,
+  }), [snapshot.id, snapshot.directory, diffComments, canSend, insertDiffComments, sendDiffComments]);
+
+  // R7: Controlled Markdown image preview resolver (safe local relative paths only; external URLs stay blocked).
+  const canReadLocalImages = Boolean(
+    nativeAvailable
+    && snapshot.services?.files
+    && snapshot.directory
+    && snapshot.transport?.target !== 'endpoint',
+  );
+  const resolveMarkdownImage = useCallback((src: string): string | null => {
+    const trimmed = src.trim();
+    if (!isAllowedMarkdownImageSrc(trimmed)) return null;
+    // `cliora-media:` / `media:` references are handled inside AcpMessage via AcpMarkdownMediaBridge.
+    if (/^(?:cliora-media|media):/i.test(trimmed)) return null;
+    if (!canReadLocalImages) return null;
+    const cleanPath = (trimmed.split(/[?#]/, 1)[0] ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+    if (!cleanPath) return null;
+    if (Object.prototype.hasOwnProperty.call(localImageUrls, cleanPath)) {
+      return localImageUrls[cleanPath] || null;
+    }
+    if (!localImageRequestedRef.current.has(cleanPath)) {
+      localImageRequestedRef.current.add(cleanPath);
+      const capturedSession = sessionId;
+      void bridge.current.readImage(capturedSession, cleanPath)
+        .then((file) => {
+          if (localImageSessionRef.current !== capturedSession) return;
+          const dataUrl = `data:${file.mimeType};base64,${file.dataBase64}`;
+          if (!isSafeResolvedImageUrl(dataUrl)) return;
+          setLocalImageUrls((current) => {
+            if (current[cleanPath] === dataUrl) return current;
+            const entries = Object.entries(current);
+            if (entries.length >= 24) entries.shift();
+            return { ...Object.fromEntries(entries), [cleanPath]: dataUrl };
+          });
+        })
+        .catch(() => {
+          // Leave in localImageRequestedRef so missing/denied files are not re-fetched in a loop.
+        });
+    }
+    return null;
+  }, [canReadLocalImages, localImageUrls, sessionId, bridge]);
+
+  // R2: Detect an Endpoint session that reconnected on a new generation but has not yet resumed history.
+  const endpointGeneration = snapshot.connection?.generation ?? snapshot.transport?.generation ?? 1;
+  const needsEndpointResume = useMemo(() => {
+    if (
+      !live
+      || readOnly
+      || snapshot.transport?.target !== 'endpoint'
+      || snapshot.transport.phase !== 'ready'
+      || !snapshot.nativeSessionId
+      || dismissedResumeGen === endpointGeneration
+    ) {
+      return false;
+    }
+    let lastReconnected = -1;
+    let lastResumed = -1;
+    for (let index = 0; index < snapshot.timeline.length; index += 1) {
+      const item = snapshot.timeline[index];
+      if (item.kind !== 'notice') continue;
+      if (item.code === 'transportReconnected') lastReconnected = index;
+      else if (item.code === 'transportResumed') lastResumed = index;
+    }
+    return lastReconnected > lastResumed;
+  }, [
+    live,
+    readOnly,
+    snapshot.transport?.target,
+    snapshot.transport?.phase,
+    snapshot.nativeSessionId,
+    snapshot.timeline,
+    dismissedResumeGen,
+    endpointGeneration,
+  ]);
+
+  // R6: Protocol-gated fork & editable-summary continuation handlers.
+  const supportsFork = !!snapshot.agent?.sessionCapabilities?.fork;
+  const handleForkSession = useCallback(
+    (sourceNativeId: string | null = snapshotRef.current.nativeSessionId, messageId: string | null = null) =>
+      bridge.current.forkSession(sessionId, sourceNativeId, messageId),
+    [bridge, sessionId],
+  );
+  const handleNewWithSummary = useCallback(
+    (summaryPrompt: string, options?: { openDialog?: boolean }) =>
+      bridge.current.newConversationWithSummary(sessionId, summaryPrompt, options),
+    [bridge, sessionId],
+  );
+  const openSummaryNewForTurn = useCallback((upToTurnId: string | null = null) => {
+    const summary = buildAcpConversationSummary(snapshotRef.current, {
+      upToTurnId,
+      toolName,
+      branch: worktreeBranchRef.current,
+      locale: i18n.language,
+    });
+    void handleNewWithSummary(summary, { openDialog: true });
+  }, [toolName, i18n.language, handleNewWithSummary]);
 
   useEffect(() => {
     if (!live || login || !viewActive || readOnly || suspendInput) setDragOver(false);
@@ -557,6 +867,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     addFiles: (files) => composerRef.current?.addFiles(files),
     addPaths: (paths) => composerRef.current?.addPaths(paths),
     submitText: (text) => composerRef.current ? composerRef.current.submitText(text) : onSend(text, []),
+    submitPlainText: (text) => composerRef.current?.submitPlainText ? composerRef.current.submitPlainText(text) : onSend(text, []),
     fillDraft: (text) => composerRef.current?.fillDraft(text),
     retry: async (target) => { await composerRef.current?.retry(target); },
     quoteIntoDraft: (text) => composerRef.current?.quoteIntoDraft(text),
@@ -578,6 +889,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     },
     openHistory: () => setHistoryOpen(true),
     openDiagnostics: () => setDiagnosticsOpen(true),
+    openExport: () => setExportOpen(true),
+    forkCurrent: (messageId = null) => handleForkSession(snapshotRef.current.nativeSessionId, messageId),
+    openNewWithSummary: (upToTurnId = null) => openSummaryNewForTurn(upToTurnId),
     openInspector: (section) => {
       if (section) setInspectorSection(section);
       setInspectorPreference(true);
@@ -626,7 +940,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
-  }), [onSend, setInspectorPreference, readOnly, suspendInput]);
+  }), [onSend, setInspectorPreference, readOnly, suspendInput, handleForkSession, openSummaryNewForTurn]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);
   useEffect(() => {
@@ -743,7 +1057,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // A running conversation keeps them in the pane menu; once it ends they help explain why.
   const showDiagnostics = !live && snapshot.diagnostics.length > 0;
 
-  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-peeking={peeking || undefined} data-acp-peeking={peeking || undefined} data-focused={(active && focused && !suspendInput) || undefined} data-running={live || undefined}>
+  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><AcpDiffCommentsContext.Provider value={diffCommentsContextValue}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-peeking={peeking || undefined} data-acp-peeking={peeking || undefined} data-focused={(active && focused && !suspendInput) || undefined} data-running={live || undefined}>
     {!peeking && header}
     <div
       ref={bodyRef}
@@ -808,6 +1122,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onCancelWorkItem={readOnly ? undefined : onCancelWorkItem}
           onOpenPath={onOpenPath}
           onOpenExternal={openExternal}
+          resolveImage={resolveMarkdownImage}
           onOpenDiff={openDiff}
           onRespondElicitation={readOnly ? async () => {} : onRespondElicitation}
           onRespondUrlElicitation={readOnly ? undefined : onRespondUrlElicitation}
@@ -879,6 +1194,33 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           <AcpPendingBar count={dockedApprovals || readOnly ? 0 : waitingApprovals.length} offscreen={dockedApprovals || readOnly ? 0 : offscreenApprovals.length} onLocate={locatePending} />
         </div>
         {error && <p className={styles.acpError} role="alert">{error}</p>}
+        {needsEndpointResume && <div className={styles.acpEndpointResumeBanner} data-acp-endpoint-resume-banner="" role="status">
+          <span className={styles.acpEndpointResumeCopy}>
+            <Icon name="clock" size={13} />
+            <span>{t('sessions.acpEndpointReconnectedBanner')}</span>
+          </span>
+          <div className={styles.acpEndpointResumeActions}>
+            <button
+              type="button"
+              className={styles.acpEndpointResumeBtn}
+              data-acp-banner-resume-history=""
+              disabled={!!pending || turnBusy}
+              onClick={() => void run('resumeHistory', onResumeHistory)}
+            >
+              <Icon name="clock" size={12} />
+              <span>{pending === 'resumeHistory' ? t('sessions.acpEndpointResuming') : t('sessions.acpResumeHistory')}</span>
+            </button>
+            <button
+              type="button"
+              className={styles.acpResumeDismiss}
+              aria-label={t('sessions.acpResumeDismiss')}
+              title={t('sessions.acpResumeDismiss')}
+              onClick={() => setDismissedResumeGen(endpointGeneration)}
+            >
+              <Icon name="close" size={11} />
+            </button>
+          </div>
+        </div>}
         {live && login && !readOnly && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
           onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
         {live && !login && !readOnly && <AcpActionDock
@@ -923,6 +1265,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onSetMode={onSetMode}
           onSetConfig={onSetConfig}
           onRevokeGrants={onRevokeGrants}
+          worktreeChanges={worktreeChanges}
+          onLoadWorktreeDiff={loadWorktreeFileDiff}
+          onRefreshWorktreeChanges={refreshWorktreeChanges}
         />
         {!live && <>
           <AcpUnsentQueue queue={queueOf(snapshot)} />
@@ -936,6 +1281,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               : resumableId ? () => onResumeNative(resumableId) : undefined}
             onNewConversation={onNewConversation}
             onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
+            onReconnect={snapshot.transport?.target === 'endpoint' ? onReconnect : undefined}
+            onResumeHistory={snapshot.transport?.target === 'endpoint' ? onResumeHistory : undefined}
+            onExportMarkdown={(snapshot.timeline?.length ?? 0) > 0 ? () => setExportOpen(true) : undefined}
           />}
         </>}
       </div>
@@ -955,6 +1303,22 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onOpenTwiglane={onOpenTwiglane}
         initialSection={inspectorSection}
         onDockedWidthChange={setInspectorDockedWidth}
+        worktreeChanges={worktreeChanges}
+        worktreeLoading={worktreeLoading}
+        worktreeError={worktreeError}
+        onRefreshWorktree={nativeAvailable ? handleInspectorRefreshWorktree : undefined}
+        worktreeFileDiffs={worktreeFileDiffs}
+        worktreeDiffLoadingPath={worktreeDiffLoadingPath}
+        worktreeDiffError={worktreeDiffError}
+        onLoadWorktreeFileDiff={nativeAvailable ? (path) => { void loadWorktreeFileDiff(path).catch(() => {}); } : undefined}
+        canSendReview={canSend}
+        onInsertDiffComments={readOnly ? undefined : insertDiffComments}
+        onSendDiffComments={readOnly ? undefined : sendDiffComments}
+        checkpoints={checkpoints}
+        onPreviewRevert={readOnly ? undefined : handlePreviewRevert}
+        onRevertCheckpoint={readOnly ? undefined : handleRevertCheckpoint}
+        onForkTurn={supportsFork && live && !readOnly ? (_turnId, anchorMessageId) => handleForkSession(snapshotRef.current.nativeSessionId, anchorMessageId) : undefined}
+        onSummaryFromTurn={!supportsFork && !readOnly ? (turnId) => openSummaryNewForTurn(turnId) : undefined}
       />
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>
@@ -965,6 +1329,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       </div>}
     </div>
     {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
-    {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} />, document.body)}
-  </div></AcpToolContext.Provider></AcpSessionContext.Provider>;
+    {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} onFork={supportsFork ? (sourceNativeId) => handleForkSession(sourceNativeId, null) : undefined} onNewWithSummary={(summaryPrompt) => handleNewWithSummary(summaryPrompt)} />, document.body)}
+    {exportOpen && createPortal(<AcpExportDialog open={exportOpen} snapshot={snapshot} toolName={toolName} branch={worktreeChanges?.branch ?? null} onClose={() => setExportOpen(false)} onExportFile={onExportMarkdownFile} />, document.body)}
+  </div></AcpDiffCommentsContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
 });

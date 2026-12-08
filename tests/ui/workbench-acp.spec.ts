@@ -950,7 +950,9 @@ test('a saved endpoint is a launch source and starts a conversation without a lo
   await dialog.getByLabel('初始提示词（可选）', { exact: true }).fill('检查网关');
   await dialog.locator('[data-dialog-save]').click();
   await expect(dialog).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).__acpTest.endpointStarts)).toEqual([['endpoint-1', '检查网关']]);
+  expect(await page.evaluate(() => (window as any).__acpTest.endpointStarts)).toEqual([
+    ['endpoint-1', '检查网关', { protocol: 'v1', mode: 'normal' }],
+  ]);
 });
 
 test('the endpoint source stays usable at 720px in dark', async ({ page }) => {
@@ -1536,17 +1538,17 @@ test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only P
   await expect(peekedAcp.locator('[data-acp-composer]')).toBeHidden();
   await page.keyboard.press('Escape');
   await expect(peekDialog).toHaveCount(0);
-  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a1');
+  await expect(page.locator('[role="tab"][data-session-id][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a1');
 
   // R4: Ctrl+Tab skips sessions hidden by the lifted kindFilter without triggering "selected hidden".
   const kindFilter = page.locator('[data-rail-kind-filter]');
   await kindFilter.locator('[data-kind-option="acp"]').click();
   await expect(page.locator('[role="tab"][data-session-id="t1"]')).toHaveCount(0);
   await page.keyboard.press('Control+Tab');
-  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a2');
+  await expect(page.locator('[role="tab"][data-session-id][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a2');
   await expect(page.locator('[data-rail-filter-notice]')).toHaveCount(0);
   await page.keyboard.press('Control+Tab');
-  await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a1');
+  await expect(page.locator('[role="tab"][data-session-id][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a1');
   await expect(page.locator('[data-rail-filter-notice]')).toHaveCount(0);
 
   // R4 + R9: Closing an ACP session cleans up its custom name and local ACP draft.

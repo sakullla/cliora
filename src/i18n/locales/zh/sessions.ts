@@ -1423,4 +1423,18 @@ export default {
   worktreeAlertOpenAdvanced: '配置工作树',
   attentionStale: '这个会话已结束或已关闭，没有可打开的对话。',
   attentionStaleAction: '继续当前会话',
+  // R2–R9 ACP 对话增强功能
+  acpExportMarkdown: '导出 Markdown',
+  acpExportMarkdownHint: '导出当前对话为脱敏 Markdown 文档',
+  acpForkConversation: '分叉为新会话',
+  acpForkConversationHint: '通过协议 session/fork 基于当前会话创建独立新对话',
+  acpForkTurn: '从此轮分叉为新会话',
+  acpNewWithSummary: '带摘要新建会话',
+  acpNewWithSummaryHint: '该 agent 未声明协议分叉能力，可携带脱敏上下文摘要开启新对话',
+  acpNewWithSummaryTurn: '从此轮生成摘要新建会话',
+  acpForkFailed: '未能分叉会话',
+  acpEndpointReconnectedBanner: '已建立新连接，尚未恢复原协议会话。点击“恢复历史”以继续原对话。',
+  acpEndpointResuming: '正在恢复历史…',
+  acpDiffCommentsSendFailed: '未能发送审阅批注',
+  acpCheckpointReverted: '工作区文件已回退至所选快照',
 };

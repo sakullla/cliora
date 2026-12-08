@@ -1423,4 +1423,18 @@ export default {
   worktreeAlertOpenAdvanced: 'Configure worktree',
   attentionStale: 'That session has ended or was closed, so there is no conversation to open.',
   attentionStaleAction: 'Stay in the current session',
+  // R2–R9 ACP conversation enhancements
+  acpExportMarkdown: 'Export Markdown',
+  acpExportMarkdownHint: 'Export this conversation as sanitized Markdown',
+  acpForkConversation: 'Fork conversation',
+  acpForkConversationHint: 'Create an independent conversation via protocol session/fork',
+  acpForkTurn: 'Fork from this turn',
+  acpNewWithSummary: 'New with summary',
+  acpNewWithSummaryHint: 'Protocol fork is not declared; start a new conversation with an editable sanitized summary',
+  acpNewWithSummaryTurn: 'New conversation with summary up to this turn',
+  acpForkFailed: 'Failed to fork conversation',
+  acpEndpointReconnectedBanner: 'Reconnected on a new transport generation; resume history to continue the previous protocol session.',
+  acpEndpointResuming: 'Resuming history…',
+  acpDiffCommentsSendFailed: 'Failed to send diff review comments',
+  acpCheckpointReverted: 'Workspace files reverted to checkpoint',
 };

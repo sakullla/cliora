@@ -3264,3 +3264,53 @@ test('inline standalone timeline Diff cards disable skip expansion for partial p
   expect(patch).toContain('-export const legacy = 1;');
   expect(patch).toContain('+export const legacy = 2;');
 });
+
+test('inline timeline diff comments synchronize with Inspector and invalid Mermaid falls back safely to source (R4, R7)', async ({ page }) => {
+  const diffTool = toolItem('t-edit', {
+    title: '编辑 src/demo.ts',
+    toolKind: 'edit',
+    status: 'completed',
+    content: [{
+      type: 'diff',
+      path: 'src/demo.ts',
+      oldText: 'export const x = 1;\n',
+      newText: 'export const x = 2;\n',
+      truncated: false,
+      change: 'modify',
+      oldPath: null,
+      isBinary: false,
+      partial: false,
+    }],
+  });
+  const badMermaid = agentMessage('m-bad-mermaid', [
+    '下面是一个无效图表：',
+    '',
+    '```mermaid',
+    'flowchart TD',
+    '  A --> --> --> {{{invalid',
+    '```',
+  ].join('\n'));
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', directory: 'C:/work', timeline: [diffTool, badMermaid] as any })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+
+  // Invalid Mermaid degrades gracefully to source mode without crashing or rendering unsafe nodes.
+  const mermaid = panel.locator('[data-item-id="m-bad-mermaid"] [data-acp-mermaid]');
+  await expect(mermaid).toBeVisible();
+  await expect(mermaid).toHaveAttribute('data-mermaid-mode', 'source');
+  await expect(mermaid).toContainText('A --> --> --> {{{invalid');
+  await expect(mermaid.locator('script')).toHaveCount(0);
+
+  // Adding a comment inside the inline timeline diff card syncs immediately to the Inspector comments bar.
+  const card = panel.locator('[data-item-id="tool:t-edit"]');
+  await card.getByRole('button', { name: /编辑 src\/demo\.ts/ }).click();
+  await expect(card.locator('[data-content="diff"]')).toBeVisible();
+  await card.locator('[data-diff-comment-add]').first().click();
+  await card.locator('[data-diff-comment-input]').fill('内联批注同步验证');
+  await card.locator('[data-diff-comment-save]').click();
+  await expect(card.locator('[data-diff-comment-count="1"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-inspector-comments-count="1"]')).toBeVisible();
+});

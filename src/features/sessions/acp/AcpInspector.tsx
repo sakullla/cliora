@@ -201,6 +201,9 @@ export type AcpInspectorProps = {
   checkpoints?: AcpCheckpointList | null;
   onPreviewRevert?: (turnId: string, path: string | null) => Promise<AcpRevertPreview>;
   onRevertCheckpoint?: (turnId: string, path: string | null) => Promise<AcpRevertResult>;
+  /** Protocol-gated turn fork (`sessionCapabilities.fork === true`) and editable-summary fallback (R6). */
+  onForkTurn?: (turnId: string, anchorMessageId: string | null) => Promise<void> | void;
+  onSummaryFromTurn?: (turnId: string) => void;
 };
 
 function backgroundKindIcon(kind: AcpBackgroundItem['kind']) {
@@ -376,6 +379,8 @@ export const AcpInspector = memo(function AcpInspector({
   checkpoints = null,
   onPreviewRevert,
   onRevertCheckpoint,
+  onForkTurn,
+  onSummaryFromTurn,
 }: AcpInspectorProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
@@ -1940,6 +1945,7 @@ export const AcpInspector = memo(function AcpInspector({
                   const isActive = activeTurnItemId === turn.itemId;
                   const promptText = turn.prompt || t('sessions.acpInspectorTurnEmpty', '（含附件消息）');
                   const checkpoint = canRevert ? checkpointsByTurnId.get(turn.turnId) : undefined;
+                  const supportsFork = !!snapshot.agent?.sessionCapabilities?.fork;
                   return <li key={turn.itemId} className={styles.turnRow}>
                     <button
                       type="button"
@@ -1973,6 +1979,33 @@ export const AcpInspector = memo(function AcpInspector({
                         <span className={styles.statusDot} data-status={turn.status} aria-hidden="true" />
                       </span>
                     </button>
+                    {supportsFork && onForkTurn && live && <button
+                      type="button"
+                      className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}
+                      data-acp-inspector-turn-fork={turn.turnId}
+                      disabled={turnBusy || stoppingId === `fork:${turn.turnId}`}
+                      aria-label={t('sessions.acpForkTurn')}
+                      title={t('sessions.acpForkTurn')}
+                      onClick={() => {
+                        setStoppingId(`fork:${turn.turnId}`);
+                        setActionError('');
+                        void Promise.resolve(onForkTurn(turn.turnId, turn.itemId))
+                          .catch((value) => setActionError(String((value as { message?: string })?.message ?? value ?? '')))
+                          .finally(() => setStoppingId(''));
+                      }}
+                    >
+                      <Icon name="branch" size={11} />
+                    </button>}
+                    {!supportsFork && onSummaryFromTurn && <button
+                      type="button"
+                      className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}
+                      data-acp-inspector-turn-summary={turn.turnId}
+                      aria-label={t('sessions.acpNewWithSummaryTurn')}
+                      title={t('sessions.acpNewWithSummaryTurn')}
+                      onClick={() => onSummaryFromTurn(turn.turnId)}
+                    >
+                      <Icon name="branch" size={11} />
+                    </button>}
                     {checkpoint && <button
                       type="button"
                       className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}

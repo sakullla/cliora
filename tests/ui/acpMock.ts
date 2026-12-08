@@ -78,6 +78,10 @@ type Config = {
   failFork?: string | null;
   /** acp_export_markdown rejects with this reason while set. */
   failExport?: string | null;
+  /** Destination path returned by `plugin:dialog|save` for Markdown export (null simulates cancel). */
+  exportDestination?: string | null;
+  /** Optional saved prompt fixtures for `query_prompts` / `get_prompt` (R8 `@` Prompt mentions). */
+  promptFixtures?: Array<{ id: string; title: string; body: string; version?: number; preview?: string; tags?: string[]; favorite?: boolean }>;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -185,6 +189,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       failRevert: config.failRevert ?? null,
       failFork: config.failFork ?? null,
       failExport: config.failExport ?? null,
+      exportDestination: config.exportDestination ?? null as string | null,
+      saveDialogs: [] as Array<Record<string, unknown>>,
     };
     // What the host publishes before the workbench has subscribed waits for the
     // subscription, in order: a test that pushes an event right after the first render
@@ -625,13 +631,58 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             state.reconnects.push(args.sessionId);
             const found = find(args.sessionId);
             if (!found) throw { message: 'ACP 会话不存在或已结束' };
-            return found;
+            const nextGen = (found.transport?.generation ?? found.connection?.generation ?? 1) + 1;
+            if (found.transport) {
+              found.transport = { ...found.transport, phase: 'ready', error: null, generation: nextGen };
+            }
+            if (found.connection) {
+              found.connection = { ...found.connection, generation: nextGen };
+            }
+            found.state = 'ready';
+            found.endReason = '';
+            found.seq = Number(found.seq ?? 1) + 1;
+            found.timeline = [
+              ...found.timeline,
+              {
+                kind: 'notice',
+                id: `reconnect-${found.seq}`,
+                level: 'info',
+                code: 'transportReconnected',
+                text: `已建立第 ${nextGen} 代连接；上一个连接未确认的写入没有重放，继续历史请在对话中显式恢复`,
+                turnId: '',
+                subagent: null,
+              },
+            ];
+            const published = { ...found, queue: view(queueOf(found.id)) };
+            emit('cliora:acp-event', { sessionId: found.id, seq: found.seq, kind: 'snapshot', snapshot: published });
+            return published;
           }
           if (command === 'acp_resume_session') {
             state.resumes.push(args.sessionId);
             const found = find(args.sessionId);
             if (!found) throw { message: 'ACP 会话不存在或已结束' };
-            return found;
+            if (found.transport?.target === 'endpoint' && found.transport.phase !== 'ready') {
+              throw { message: '端点传输已断开，无法在已关闭的连接上恢复历史' };
+            }
+            found.state = 'ready';
+            found.resume = 'resumed';
+            found.endReason = '';
+            found.seq = Number(found.seq ?? 1) + 1;
+            found.timeline = [
+              ...found.timeline,
+              {
+                kind: 'notice',
+                id: `resumed-${found.seq}`,
+                level: 'info',
+                code: 'transportResumed',
+                text: '已在新连接上恢复原协议会话并重放历史',
+                turnId: '',
+                subagent: null,
+              },
+            ];
+            const published = { ...found, queue: view(queueOf(found.id)) };
+            emit('cliora:acp-event', { sessionId: found.id, seq: found.seq, kind: 'snapshot', snapshot: published });
+            return published;
           }
           if (command === 'acp_worktree_changes') {
             state.worktreeQueries.push(args.sessionId);
@@ -686,6 +737,23 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               restored: args.path ? [args.path] : [],
               deleted: [],
             };
+            const found = find(args.sessionId);
+            if (found) {
+              found.seq = Number(found.seq ?? 1) + 1;
+              found.timeline = [
+                ...found.timeline,
+                {
+                  kind: 'notice',
+                  id: `checkpoint-revert-${found.seq}`,
+                  level: 'info',
+                  code: 'checkpoint_reverted',
+                  text: `已恢复工作区文件（${args.path ?? args.turnId}），仅回退本地代码文件、未改写远端对话上下文。`,
+                  turnId: '',
+                  subagent: null,
+                },
+              ];
+              emit('cliora:acp-event', { sessionId: found.id, seq: found.seq, kind: 'snapshot', snapshot: { ...found, queue: view(queueOf(found.id)) } });
+            }
             return result;
           }
           if (command === 'acp_fork_session') {
@@ -711,6 +779,57 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             if (state.failExport) throw { message: state.failExport };
             return null;
           }
+          if (command === 'plugin:dialog|save') {
+            state.saveDialogs.push(args);
+            return state.exportDestination;
+          }
+          if (command === 'secret_access_options') {
+            return {
+              referenceAliases: {},
+              cli: { executable: 'cliora', entry: '--cliora-internal-secret-cli-v1' },
+              installations: [],
+              directReads: [],
+              grants: [],
+              executors: [],
+              availablePrograms: [],
+            };
+          }
+          if (command === 'query_prompts') {
+            const fixtures = config.promptFixtures ?? [];
+            const search = String(args.query?.search ?? '').trim().toLowerCase();
+            const matched = fixtures.filter((item) => !search
+              || item.title.toLowerCase().includes(search)
+              || item.body.toLowerCase().includes(search)
+              || (item.tags ?? []).some((tag) => tag.toLowerCase().includes(search)));
+            return {
+              items: matched.map((item) => ({
+                id: item.id,
+                title: item.title,
+                preview: item.preview ?? item.body.slice(0, 120),
+                tags: item.tags ?? [],
+                favorite: Boolean(item.favorite),
+                version: item.version ?? 1,
+                scope: 'global',
+                updatedAt: 1,
+              })),
+              total: matched.length,
+            };
+          }
+          if (command === 'get_prompt') {
+            const fixtures = config.promptFixtures ?? [];
+            const item = fixtures.find((entry) => entry.id === args.id);
+            if (!item) throw { message: '提示词模板不存在' };
+            return {
+              id: item.id,
+              title: item.title,
+              body: item.body,
+              tags: item.tags ?? [],
+              favorite: Boolean(item.favorite),
+              version: item.version ?? 1,
+              scope: 'global',
+              updatedAt: 1,
+            };
+          }
           if (command === 'launch_cli') {
             const request = args.request as Record<string, unknown>;
             state.launches.push(request);
@@ -720,7 +839,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               state.sessions.unshift({ id, toolId: request.toolId, projectId: request.projectId ?? null, directory: 'C:/work', mode: request.mode ?? 'normal', running: true, exitCode: null, startedAt: Date.now() });
               return { toolId: request.toolId, projectId: request.projectId ?? null, mode: request.mode ?? 'normal', terminal: 'workbench', interaction: 'terminal', status: 'session_started', sessionId: id };
             }
-            const id = 'a1';
+            const id = find('a1') ? `a-${conversations.length + 1}` : 'a1';
             const snapshot: Snapshot = {
               hasSshOwner: String(request.projectId ?? '').startsWith('remote:'),
               id, toolId: String(request.toolId), projectId: (request.projectId as string | null) ?? null, directory: 'C:/work',
