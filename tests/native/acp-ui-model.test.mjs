@@ -1730,9 +1730,10 @@ test('composerModel tiers ACP settings by capability priority and prefixes gener
   assert.equal(isPrimarySettingCategory('model'), true);
   assert.equal(isPrimarySettingCategory(null), false);
   assert.equal(inlineSettingBudget(900), 3);
-  assert.equal(inlineSettingBudget(700), 2);
+  assert.equal(inlineSettingBudget(640), 3);
+  assert.equal(inlineSettingBudget(600), 2);
   assert.equal(inlineSettingBudget(500), 1);
-  assert.equal(inlineSettingBudget(400), 0);
+  assert.equal(inlineSettingBudget(390), 0);
   assert.equal(inlineSettingBudget(900, true), 0);
 
   const wide = partitionAcpSettings(negotiated, 3);

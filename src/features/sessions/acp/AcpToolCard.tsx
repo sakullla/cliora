@@ -121,14 +121,16 @@ export const AcpToolCard = memo(function AcpToolCard({
         {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
       </button>
       <AcpDuration sessionId={snapshot.id} id={call.id} running={acpIsLive(snapshot) && stepRunning(call.status)} kind="card" />
-      {quietCompleted
-        ? <span className={styles.toolStatusQuiet} role="img" aria-label={statusLabel} title={statusLabel}>
-            <Icon name="check" size={12} />
-          </span>
-        : <span className={styles.toolStatus} data-status={answerable ? 'waiting' : call.status}>
-            <Icon name={toolStatusIcon(call.status)} size={12} />
-            {statusLabel}
-          </span>}
+      {receiptDocked
+        ? null
+        : quietCompleted
+          ? <span className={styles.toolStatusQuiet} role="img" aria-label={statusLabel} title={statusLabel}>
+              <Icon name="check" size={12} />
+            </span>
+          : <span className={styles.toolStatus} data-status={answerable ? 'waiting' : call.status}>
+              <Icon name={toolStatusIcon(call.status)} size={12} />
+              {statusLabel}
+            </span>}
     </div>
     {open && <div className={styles.toolBodyRail}>
       <AcpCollapseRail label={title} onCollapse={() => setOverride(false)} headerRef={headRef} className={styles.stepCollapseRail} />

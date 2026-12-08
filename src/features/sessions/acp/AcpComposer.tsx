@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
 import { displayPath } from '../../../lib/paths';
 import { createPortal } from 'react-dom';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
@@ -33,7 +33,7 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
 }
 import {
   ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, INLINE_PILL_WIDTH, MORE_BUTTON_WIDTH, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerPlaceholder, draftReferences, draftTokens, filesUnavailableKey,
-  formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertImageReference, insertMention, isImagePath, matchCommands,
+  formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, inlineSettingBudget, insertImageReference, insertMention, isImagePath, matchCommands,
   mentionQuery, nextImageIndex, nextRateFits, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, slashQuery, stripImageReferences, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption,
 } from './composerModel';
@@ -259,8 +259,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
   const listId = useId();
+  const addMenuId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const toolIconsRef = useRef<HTMLDivElement | null>(null);
+  const addMenuBtnRef = useRef<HTMLButtonElement | null>(null);
+  const addMenuRef = useRef<HTMLDivElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
   const rightMetaRef = useRef<HTMLDivElement | null>(null);
   const primaryRef = useRef<HTMLSpanElement | null>(null);
@@ -305,7 +308,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [menuIndex, setMenuIndex] = useState(0);
   /** The token the person dismissed with Escape; its menu stays closed until it changes. */
   const [dismissed, setDismissed] = useState<string | null>(null);
+  const [addMenuOpen, setAddMenuOpen] = useState(false);
+  const [addMenuStyle, setAddMenuStyle] = useState<CSSProperties | null>(null);
   const [mentionCategory, setMentionCategory] = useState<MentionCategory>('all');
+  const pendingMentionCategoryRef = useRef<MentionCategory | null>(null);
   const [fileState, setFileState] = useState<FileState>({ query: '', files: [], truncated: false, loading: false, error: '' });
   const fileSeq = useRef(0);
   /** A lookup the person asked to try again: a fresh request for the same query. */
@@ -593,10 +599,85 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The draft's `@` references, shown as removable chips under the input. */
   const references = useMemo(() => draftReferences(draft), [draft]);
 
-  // Reset category filter whenever a new `@` token starts.
+  // Reset category filter whenever a new `@` token starts, honoring any category
+  // pre-selected from the `+` context menu.
   useEffect(() => {
-    setMentionCategory('all');
+    const pending = pendingMentionCategoryRef.current;
+    pendingMentionCategoryRef.current = null;
+    setMentionCategory(pending ?? 'all');
   }, [mentionKey]);
+
+  useEffect(() => {
+    if (!live || hidden) setAddMenuOpen(false);
+  }, [live, hidden]);
+
+  useEffect(() => {
+    if (!addMenuOpen) return undefined;
+    const close = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (addMenuRef.current?.contains(target) || addMenuBtnRef.current?.contains(target))) return;
+      setAddMenuOpen(false);
+    };
+    document.addEventListener('pointerdown', close, true);
+    return () => document.removeEventListener('pointerdown', close, true);
+  }, [addMenuOpen]);
+
+  useLayoutEffect(() => {
+    if (!addMenuOpen) {
+      setAddMenuStyle(null);
+      return undefined;
+    }
+    const place = () => {
+      const button = addMenuBtnRef.current;
+      if (!button) return;
+      const rect = button.getBoundingClientRect();
+      const margin = 12;
+      const gap = 8;
+      const width = Math.min(272, Math.max(220, window.innerWidth - margin * 2));
+      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
+      const cardRect = button.closest('[data-acp-composer-card]')?.getBoundingClientRect();
+      const cardTop = cardRect && cardRect.height > 0 ? cardRect.top : rect.top;
+      const floorTop = cardTop < rect.top ? cardTop : rect.top;
+      const aboveRoom = floorTop - margin - gap;
+      const belowRoom = window.innerHeight - rect.bottom - margin - gap;
+      const next: CSSProperties = (aboveRoom >= 140 || aboveRoom >= belowRoom)
+        ? {
+          position: 'fixed',
+          left,
+          bottom: Math.max(margin, window.innerHeight - floorTop + gap),
+          top: 'auto',
+          width,
+          maxHeight: Math.min(360, Math.max(120, aboveRoom)),
+        }
+        : {
+          position: 'fixed',
+          left,
+          top: rect.bottom + gap,
+          bottom: 'auto',
+          width,
+          maxHeight: Math.min(360, Math.max(120, belowRoom)),
+        };
+      setAddMenuStyle((current) => (
+        current
+        && current.left === next.left
+        && current.top === next.top
+        && current.bottom === next.bottom
+        && current.width === next.width
+        && current.maxHeight === next.maxHeight
+      ) ? current : next);
+    };
+    place();
+    const frame = requestAnimationFrame(() => {
+      addMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
+    });
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [addMenuOpen]);
 
   // Reveal the active option when the list opens, its results change or the
   // selection moves — a wrap from one end to the other lands outside the visible
@@ -637,9 +718,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mentionText, fileRetry, canListFiles, mentionCategory]);
 
-  // Lazily load Git worktree changes when `@` opens on a file-capable target and the parent did not pass them.
+  // Lazily load Git worktree changes when `@` or `+` context menu opens on a file-capable target.
   useEffect(() => {
-    if (!mentionOpen || !canListFiles) return;
+    if ((!mentionOpen && !addMenuOpen) || !canListFiles) return;
     if (worktreeChanges != null) return;
     const id = (worktreeSeq.current += 1);
     const load = onRefreshWorktreeChanges
@@ -653,7 +734,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         if (worktreeSeq.current === id) setFetchedWorktree(null);
       });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mentionOpen, mentionKey, canListFiles, sessionId, worktreeChanges != null]);
+  }, [mentionOpen, mentionKey, addMenuOpen, canListFiles, sessionId, worktreeChanges != null]);
 
   // Lazily query prompt templates for `@` mentions (available on every target, including Endpoint).
   useEffect(() => {
@@ -1485,6 +1566,58 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setText(`${before}${inserted}${after}`, before.length + inserted.length);
   }
 
+  function triggerMentionCategory(category: MentionCategory) {
+    pendingMentionCategoryRef.current = category;
+    setMentionCategory(category);
+    triggerPrefix('@');
+  }
+
+  function openAttachmentPicker() {
+    if (nativeAvailable && isLocalSession) {
+      void openFileDialog({
+        multiple: true,
+        directory: false,
+        defaultPath: snapshot.directory || undefined,
+        title: t(imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick'),
+      }).then((picked) => {
+        const paths = typeof picked === 'string' ? [picked] : Array.isArray(picked) ? picked : [];
+        if (paths.length) addPaths(paths);
+        inputRef.current?.focus();
+      }).catch(() => {
+        imageInputRef.current?.click();
+      });
+      return;
+    }
+    imageInputRef.current?.click();
+  }
+
+  function handleAddMenuKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      setAddMenuOpen(false);
+      addMenuBtnRef.current?.focus();
+      return;
+    }
+    const items = Array.from(addMenuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []);
+    if (!items.length) return;
+    const currentIndex = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(currentIndex + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(currentIndex - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  }
+
   /** Enter or the main button: sends when idle, queues while a turn runs; `now` (Ctrl/Cmd+Enter)
    *  stops the running turn and sends this prompt next. */
   function submit(now = false) {
@@ -1727,7 +1860,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const availableForSettings = composerWidth != null
     ? Math.max(0, composerWidth - rowMetrics.tools - rowMetrics.rightCore - 40)
     : null;
-  const maxInlineBudget = composerWidth == null ? 0 : composerWidth < 460 ? 0 : composerWidth < 620 ? 1 : composerWidth < 780 ? 2 : 3;
+  const maxInlineBudget = inlineSettingBudget(composerWidth, compact);
   const inlineCount = Math.min(declaredSettingCount, maxInlineBudget);
   const settingsReserve = declaredSettingCount === 0
     ? 0
@@ -1788,6 +1921,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       default: return 'file' as const;
     }
   };
+
+  const hasContextChips = attachments.length > 0 || reading.length > 0 || pendingImages.length > 0 || looseReferences.length > 0;
+  const terminalCount = snapshot.terminals?.length ?? 0;
+  const gitChangeCount = effectiveWorktree?.available ? effectiveWorktree.files.length : 0;
 
   return <div ref={rootRef} className={styles.composer} data-acp-composer="" data-drag={dragActive || undefined} hidden={hidden}>
     {menuOpen && <div className={styles.menu} data-acp-menu={slashOpen ? 'commands' : canListFiles ? 'files' : 'context'}>
@@ -1940,7 +2077,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       </button>
     </div>}
     <div className={styles.composerCard} data-acp-composer-card="">
-      {(attachments.length > 0 || reading.length > 0 || pendingImages.length > 0) && <ul className={styles.tray} aria-label={t('sessions.acpAttachments')} aria-busy={reading.length > 0 || pendingImages.length > 0 || undefined}>
+      {hasContextChips && <ul
+        className={styles.tray}
+        aria-label={t('sessions.acpContextBar')}
+        data-acp-context-bar=""
+        data-acp-references={looseReferences.length > 0 ? '' : undefined}
+        aria-busy={reading.length > 0 || pendingImages.length > 0 || undefined}
+      >
         {attachments.map((item) => {
           if (item.type === 'image') {
             const indexLabel = item.index != null
@@ -2028,11 +2171,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           <span className={styles.trayReading} role="status" aria-label={t('sessions.acpImageReading', { name: item.name })} />
           <span className={styles.trayName}>{item.name}</span>
         </li>)}
-      </ul>}
-      {looseReferences.length > 0 && <ul className={styles.references} aria-label={t('sessions.acpReferences')} data-acp-references="">
-        {looseReferences.map((reference) => <li key={`${reference.start}:${reference.path}`} className={styles.referenceItem} data-reference={reference.path}>
-          <Icon name="file" size={11} />
-          <span className={styles.referencePath} title={displayPath(reference.path)}>{displayPath(reference.path)}</span>
+        {looseReferences.map((reference) => <li key={`${reference.start}:${reference.path}`} className={styles.trayItem} data-attachment="reference" data-reference={reference.path}>
+          <Icon name="file" size={12} />
+          <span className={styles.trayName} title={displayPath(reference.path)}>{displayPath(reference.path)}</span>
           <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpReferenceRemove', { path: reference.path })} title={t('sessions.acpReferenceRemove', { path: reference.path })}
             onClick={() => {
               const next = removeReference(draftRef.current, reference);
@@ -2144,86 +2285,169 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <div className={styles.actionsRow}>
           <div ref={toolsRef} className={styles.tools}>
             <div ref={toolIconsRef} className={styles.toolIcons}>
-              <PromptPicker
-                ref={promptPickerRef}
-                compact
-                active={active && !hidden}
-                context={promptContext}
-                sourceKey={snapshot.id}
-                workspaces={workspaces}
-                disabled={!live}
-                triggerClassName={styles.toolButton}
-                triggerLabelClassName={styles.toolLabel}
-                onPick={(prompt) => insertPromptBody(prompt.body)}
-              />
-              {commands.length > 0 && <button
-                type="button"
-                className={styles.toolButton}
-                data-acp-attach-command=""
-                disabled={!live}
-                aria-label={t('sessions.acpAttachCommand')}
-                title={t('sessions.acpAttachCommandHint')}
-                onClick={() => triggerPrefix('/')}
-              >
-                <Icon name="command" size={13} />
-                <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachCommand')}</span>
-              </button>}
-              <button
-                type="button"
-                className={styles.toolButton}
-                data-acp-attach-mention=""
-                disabled={!live}
-                aria-label={t('sessions.acpAttachMention')}
-                title={t('sessions.acpAttachMention')}
-                onClick={() => triggerPrefix('@')}
-              >
-                <Icon name="atSign" size={13} />
-                <span className={styles.toolLabel} aria-hidden="true">{t('sessions.acpAttachMention')}</span>
-              </button>
-              {(isLocalSession || imageAllowed) && <>
-                <input
-                  ref={imageInputRef}
-                  type="file"
-                  accept={ACP_IMAGE_TYPES.join(',')}
-                  multiple
-                  hidden
-                  onChange={(event) => {
-                    const files = Array.from(event.currentTarget.files ?? []);
-                    event.currentTarget.value = '';
-                    if (files.length) void addFiles(files);
-                    inputRef.current?.focus();
-                  }}
-                />
-                <button
-                  type="button"
-                  className={styles.toolButton}
-                  data-acp-attach-image=""
+              {/* PromptPicker stays mounted in a hidden host so its portaled dialog opens cleanly
+                  from the `+` context menu and external imperative triggers without consuming row width. */}
+              <span hidden>
+                <PromptPicker
+                  ref={promptPickerRef}
+                  compact
+                  active={active && !hidden}
+                  context={promptContext}
+                  sourceKey={snapshot.id}
+                  workspaces={workspaces}
                   disabled={!live}
-                  aria-label={t(isLocalSession ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}
-                  title={t(isLocalSession ? (imageAllowed ? 'sessions.acpAttachFileOrImageHint' : 'sessions.acpAttachFilePickHint') : 'sessions.acpAttachImageHint')}
+                  onPick={(prompt) => insertPromptBody(prompt.body)}
+                />
+              </span>
+              {(isLocalSession || imageAllowed) && <input
+                ref={imageInputRef}
+                type="file"
+                accept={ACP_IMAGE_TYPES.join(',')}
+                multiple
+                hidden
+                onChange={(event) => {
+                  const files = Array.from(event.currentTarget.files ?? []);
+                  event.currentTarget.value = '';
+                  if (files.length) void addFiles(files);
+                  inputRef.current?.focus();
+                }}
+              />}
+              <button
+                ref={addMenuBtnRef}
+                type="button"
+                className={styles.toolButton}
+                data-acp-add-context=""
+                disabled={!live}
+                aria-haspopup="menu"
+                aria-expanded={addMenuOpen}
+                aria-controls={addMenuOpen ? addMenuId : undefined}
+                aria-label={t('sessions.acpAddContext')}
+                title={t('sessions.acpAddContextHint')}
+                onClick={() => setAddMenuOpen((value) => !value)}
+              >
+                <Icon name="plus" size={14} />
+              </button>
+              {addMenuOpen && <div
+                ref={addMenuRef}
+                id={addMenuId}
+                role="menu"
+                aria-label={t('sessions.acpAddContext')}
+                className={styles.contextMenu}
+                style={addMenuStyle ?? undefined}
+                data-acp-context-menu=""
+                onKeyDown={handleAddMenuKeyDown}
+              >
+                {(isLocalSession || imageAllowed) && <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.contextMenuItem}
+                  data-acp-attach-image=""
+                  data-acp-context-item="upload"
                   onClick={() => {
-                    if (nativeAvailable && isLocalSession) {
-                      void openFileDialog({
-                        multiple: true,
-                        directory: false,
-                        defaultPath: snapshot.directory || undefined,
-                        title: t(imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick'),
-                      }).then((picked) => {
-                        const paths = typeof picked === 'string' ? [picked] : Array.isArray(picked) ? picked : [];
-                        if (paths.length) addPaths(paths);
-                        inputRef.current?.focus();
-                      }).catch(() => {
-                        imageInputRef.current?.click();
-                      });
-                      return;
-                    }
-                    imageInputRef.current?.click();
+                    setAddMenuOpen(false);
+                    openAttachmentPicker();
                   }}
                 >
-                  <Icon name="upload" size={13} />
-                  <span className={styles.toolLabel} aria-hidden="true">{t(isLocalSession ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}</span>
+                  <Icon name="upload" size={13} className={styles.contextMenuIcon} />
+                  <span className={styles.contextMenuCopy}>
+                    <span className={styles.contextMenuLabel}>
+                      {t(isLocalSession ? (imageAllowed ? 'sessions.acpAttachFileOrImage' : 'sessions.acpAttachFilePick') : 'sessions.acpAttachImage')}
+                    </span>
+                    <span className={styles.contextMenuHint}>
+                      {t(isLocalSession ? (imageAllowed ? 'sessions.acpContextUploadHint' : 'sessions.acpAttachFilePickHint') : 'sessions.acpAttachImageHint')}
+                    </span>
+                  </span>
+                </button>}
+                {canListFiles && <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.contextMenuItem}
+                  data-acp-context-item="files"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    triggerMentionCategory('files');
+                  }}
+                >
+                  <Icon name="file" size={13} className={styles.contextMenuIcon} />
+                  <span className={styles.contextMenuCopy}>
+                    <span className={styles.contextMenuLabel}>{t('sessions.acpContextFiles')}</span>
+                  </span>
+                  <kbd className={styles.contextMenuKbd}>@</kbd>
+                </button>}
+                {canListFiles && (!effectiveWorktree || effectiveWorktree.available) && <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.contextMenuItem}
+                  data-acp-context-item="git"
+                  disabled={Boolean(effectiveWorktree && !effectiveWorktree.available)}
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    triggerMentionCategory('git');
+                  }}
+                >
+                  <Icon name="branch" size={13} className={styles.contextMenuIcon} />
+                  <span className={styles.contextMenuCopy}>
+                    <span className={styles.contextMenuLabel}>{t('sessions.acpContextGit')}</span>
+                  </span>
+                  {gitChangeCount > 0 && <span className={styles.contextMenuMeta}>{t('sessions.acpContextGitCount', { count: gitChangeCount })}</span>}
+                </button>}
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.contextMenuItem}
+                  data-acp-context-item="terminal"
+                  disabled={terminalCount === 0}
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    triggerMentionCategory('terminal');
+                  }}
+                >
+                  <Icon name="terminal" size={13} className={styles.contextMenuIcon} />
+                  <span className={styles.contextMenuCopy}>
+                    <span className={styles.contextMenuLabel}>{t('sessions.acpContextTerminal')}</span>
+                  </span>
+                  <span className={styles.contextMenuMeta}>
+                    {terminalCount > 0 ? terminalCount : t('sessions.acpContextTerminalEmpty')}
+                  </span>
                 </button>
-              </>}
+                {promptContext && <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.contextMenuItem}
+                  data-acp-prompt-trigger=""
+                  data-acp-context-item="prompts"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    promptPickerRef.current?.open();
+                  }}
+                >
+                  <Icon name="library" size={13} className={styles.contextMenuIcon} />
+                  <span className={styles.contextMenuCopy}>
+                    <span className={styles.contextMenuLabel}>{t('sessions.acpInsertPrompt')}</span>
+                    <span className={styles.contextMenuHint}>{t('sessions.acpInsertPromptHint')}</span>
+                  </span>
+                </button>}
+                {commands.length > 0 && <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.contextMenuItem}
+                  data-acp-context-item="commands"
+                  onClick={() => {
+                    setAddMenuOpen(false);
+                    triggerPrefix('/');
+                  }}
+                >
+                  <Icon name="command" size={13} className={styles.contextMenuIcon} />
+                  <span className={styles.contextMenuCopy}>
+                    <span className={styles.contextMenuLabel}>{t('sessions.acpContextCommands')}</span>
+                  </span>
+                  <kbd className={styles.contextMenuKbd}>/</kbd>
+                </button>}
+                {!canListFiles && <p className={styles.contextMenuBoundary} data-acp-context-boundary="">
+                  <Icon name="info" size={12} />
+                  <span>{t(filesUnavailableKey(fileTargetReason))}</span>
+                </p>}
+              </div>}
             </div>
             <AcpSettings
               config={snapshot.config}
@@ -2259,10 +2483,21 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 ? hasDraft && canSend
                   ? <>
                       <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" disabled={!!pendingEnqueue} aria-busy={(pendingEnqueue && !pendingEnqueue.immediate) || undefined} title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}>{pendingEnqueue && !pendingEnqueue.immediate ? <><span className={styles.buttonSpinner} aria-hidden="true" />{t('sessions.acpQueueAdding')}</> : <><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</>}</button>
-                      {/* Send now is the icon alone at every width: it keeps its name and its
-                          hover text, which names the key that sends now, and the row never
-                          grows three labelled buttons wide over the meter beside it. */}
-                      <button type="button" className={`${styles.button} ${styles.buttonIcon}`} data-variant="quiet" data-acp-send-now="" disabled={!!pendingEnqueue} aria-busy={(pendingEnqueue && pendingEnqueue.immediate) || undefined} aria-label={t('sessions.acpSendNowShort')} title={`${t('sessions.acpKeySendNow')} (${modLabel}+Enter)`} onClick={() => submit(true)}>{pendingEnqueue && pendingEnqueue.immediate ? <span className={styles.buttonSpinner} aria-hidden="true" /> : <Icon name="play" size={11} />}</button>
+                      {/* Clear labelled "Send now" action with explicit interrupt hint (R5: never an unlabeled play icon). */}
+                      <button
+                        type="button"
+                        className={styles.button}
+                        data-variant="secondary"
+                        data-acp-send-now=""
+                        disabled={!!pendingEnqueue}
+                        aria-busy={(pendingEnqueue && pendingEnqueue.immediate) || undefined}
+                        title={t('sessions.acpSendNowInterruptHint', { mod: modLabel })}
+                        onClick={() => submit(true)}
+                      >
+                        {pendingEnqueue && pendingEnqueue.immediate
+                          ? <><span className={styles.buttonSpinner} aria-hidden="true" /><span>{t('sessions.acpQueueSendingNow')}</span></>
+                          : <><Icon name="arrowUp" size={12} /><span>{t('sessions.acpSendNowShort')}</span></>}
+                      </button>
                       <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
                     </>
                   : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>

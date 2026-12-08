@@ -33,7 +33,7 @@ details[open] > summary > .disclosure,
    hover shadow, press offset) never reaches into the pane. */
 .action, .linkAction, .iconAction, .toolToggle, .toolGroupToggle, .diffToggle,
 .locationLink, .jumpLatest, .codeToggle, .pendingLocate, .emptyAction, .emptyDir,
-.stepToggle, .processToggle, .processEarlier, .startupToggle, .collapseRail,
+.stepToggle, .processToggle, .processFilesLink, .processEarlier, .startupToggle, .collapseRail,
 .changedFileChip, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileBtn, .diffTwiglaneBtn,
 .subagentToggle, .structuredMessageToggle, .selectionAction { appearance: none; box-shadow: none; }
 .linkAction, .toolToggle, .toolGroupToggle, .diffToggle, .locationLink,
@@ -47,7 +47,7 @@ details[open] > summary > .disclosure,
 .startupToggle:hover:not(:disabled), .subagentToggle:hover:not(:disabled),
 .structuredMessageToggle:hover:not(:disabled) { border-color: transparent; background: none; box-shadow: none; }
 .action:active:not(:disabled), .linkAction:active:not(:disabled), .iconAction:active:not(:disabled),
-.stepToggle:active:not(:disabled), .processToggle:active:not(:disabled), .processEarlier:active:not(:disabled),
+.stepToggle:active:not(:disabled), .processToggle:active:not(:disabled), .processFilesLink:active:not(:disabled), .processEarlier:active:not(:disabled),
 .startupToggle:active:not(:disabled), .subagentToggle:active:not(:disabled),
 .structuredMessageToggle:active:not(:disabled), .collapseRail:active:not(:disabled),
 .changedFileChip:active:not(:disabled), .changedFilesMoreToggle:active:not(:disabled), .changedFilesReviewBtn:active:not(:disabled),
@@ -59,7 +59,7 @@ details[open] > summary > .disclosure,
 .action:hover:not(:disabled), .iconAction:hover:not(:disabled),
 .jumpLatest:hover:not(:disabled), .codeToggle:hover:not(:disabled), .pendingLocate:hover:not(:disabled),
 .emptyAction:hover:not(:disabled), .emptyDir:hover:not(:disabled),
-.changedFileChip:hover:not(:disabled), .changedFilesMoreToggle:hover:not(:disabled), .changedFilesReviewBtn:hover:not(:disabled),
+.changedFileChip:hover:not(:disabled), .changedFilesMoreToggle:hover:not(:disabled), .changedFilesReviewBtn:hover:not(:disabled), .processFilesLink:hover:not(:disabled),
 .diffDrawerActionBtn:hover:not(:disabled), .diffDrawerFileBtn:hover:not(:disabled), .diffTwiglaneBtn:hover:not(:disabled),
 .selectionAction:hover:not(:disabled) { box-shadow: none; }
 
@@ -116,7 +116,7 @@ details[open] > summary > .disclosure,
 .toolGroupToggle:focus-visible, .diffToggle:focus-visible, .locationLink:focus-visible,
 .jumpLatest:focus-visible, .codeToggle:focus-visible, .pendingLocate:focus-visible,
 .emptyAction:focus-visible, .emptyDir:focus-visible, .timelineFrame summary:focus-visible, .plan > summary:focus-visible,
-.terminalOutput:focus-visible, .stepToggle:focus-visible, .processToggle:focus-visible,
+.terminalOutput:focus-visible, .stepToggle:focus-visible, .processToggle:focus-visible, .processFilesLink:focus-visible,
 .processEarlier:focus-visible, .startupToggle:focus-visible, .collapseRail:focus-visible,
 .changedFileChip:focus-visible, .changedFilesMoreToggle:focus-visible, .changedFilesReviewBtn:focus-visible,
 .diffDrawerActionBtn:focus-visible, .diffDrawerFileBtn:focus-visible, .diffTwiglaneBtn:focus-visible,
@@ -134,9 +134,9 @@ details[open] > summary > .disclosure,
 .commandLine {
   display: flex; align-items: flex-start; gap: var(--space-1_5); min-width: 0;
   padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--line-strong) 72%, var(--line));
+  border: 0;
   border-radius: var(--radius);
-  background: var(--acp-code-head, color-mix(in srgb, var(--acp-surface-subtle) 82%, var(--acp-canvas)));
+  background: var(--acp-code-head);
 }
 .commandPrompt {
   flex: none; color: var(--accent); font-family: var(--font-mono); font-size: var(--fs-micro);
@@ -935,25 +935,40 @@ details[open] > summary > .disclosure,
 /* A turn's work process (R1, R4, R5): frameless single-line trajectory header that
    expands into a slender vertical track with clickable left collapse rail. */
 .process {
-  display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
+  display: flex; flex-direction: column; gap: var(--space-0_5); min-width: 0;
+}
+.processHead {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0;
 }
 .processToggle {
-  display: flex; align-items: center; gap: var(--space-1_5); width: fit-content; max-width: 100%; min-width: 0; min-height: 28px;
+  display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); width: fit-content; max-width: 100%; min-width: 0; min-height: 26px;
   padding: var(--space-0_5) var(--space-2) var(--space-0_5) var(--space-1);
-  border: 1px solid transparent;
+  border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-2); font: inherit; font-size: var(--fs-micro); text-align: left; cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-/* Summary rows stay quiet text in every state, so a run of process and subagent rows reads
-   as one continuous trajectory instead of a stack of outlined boxes. */
-.process > .processToggle { width: 100%; }
 .processToggle:hover:not(:disabled) {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--row-hover) 82%, transparent);
+  background: color-mix(in srgb, var(--row-hover) 72%, transparent);
   color: var(--text);
 }
+.processFilesLink {
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-1_25);
+  min-height: 24px; padding: 0 var(--space-2);
+  border: 0; border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 58%, transparent);
+  color: var(--text-2); font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium);
+  white-space: nowrap; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.processFilesLink > svg:first-child { flex: none; color: var(--accent); }
+.processFilesLink > svg:last-child { flex: none; color: var(--text-3); opacity: .72; transition: transform var(--fast) var(--ease), color var(--fast) var(--ease); }
+.processFilesLink:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 11%, var(--acp-surface-subtle));
+  color: var(--accent);
+}
+.processFilesLink:hover:not(:disabled) > svg:last-child { color: var(--accent); opacity: 1; }
 .processLine { flex: 1 1 auto; min-width: 0; line-height: var(--acp-line-height, 1.55); overflow-wrap: anywhere; }
 .processPulse {
   flex: none; width: 6px; height: 6px; border-radius: 50%;
@@ -1312,28 +1327,30 @@ details[open] > summary > .disclosure,
    no card-in-card borders/shadows and no green "completed" pill noise. */
 .tool {
   display: flex; flex-direction: column; gap: var(--space-1); min-width: 0;
-  padding: var(--space-1) var(--space-2);
+  padding: var(--space-0_5) var(--space-2);
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
-.tool:hover { background: color-mix(in srgb, var(--row-hover) 58%, transparent); }
+.tool:hover { background: color-mix(in srgb, var(--row-hover) 52%, transparent); }
 .tool[data-open] {
-  border-color: color-mix(in srgb, var(--line) 66%, transparent);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 24%, var(--acp-canvas));
+  border-color: transparent;
+  background: color-mix(in srgb, var(--acp-surface-subtle) 34%, var(--acp-canvas));
 }
 .tool[data-dock-waiting] {
-  border-color: color-mix(in srgb, var(--acp-waiting) 24%, var(--line));
+  border-color: color-mix(in srgb, var(--acp-waiting) 20%, transparent);
   background: color-mix(in srgb, var(--acp-waiting) 4%, transparent);
 }
 .tool[data-status='failed'] {
-  border-color: color-mix(in srgb, var(--acp-failed) 28%, var(--line));
+  border-color: transparent;
   background: color-mix(in srgb, var(--acp-failed) 4%, var(--acp-canvas));
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--acp-failed) 68%, transparent);
 }
 .tool[data-status='in_progress'] {
-  border-color: color-mix(in srgb, var(--acp-running) 30%, var(--line));
+  border-color: transparent;
   background: color-mix(in srgb, var(--acp-running) 4%, var(--acp-canvas));
+  box-shadow: inset 2px 0 0 color-mix(in srgb, var(--acp-running) 68%, transparent);
 }
 /* A call that waits for an approval is the approval card itself: card radius, waiting line. */
 .tool[data-waiting] {
@@ -1381,30 +1398,29 @@ details[open] > summary > .disclosure,
 .toolText { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
 .toolPreWrap { position: relative; min-width: 0; }
 .toolPre {
-  max-height: max(320px, 32vh); margin: 0; padding: var(--space-2_5) var(--space-8) var(--space-2_5) var(--space-3);
-  overflow: auto; border: 1px solid var(--line); border-radius: var(--radius);
+  max-height: max(320px, 32vh); margin: 0; padding: var(--space-2) var(--space-8) var(--space-2) var(--space-3);
+  overflow: auto; border: 1px solid color-mix(in srgb, var(--line) 56%, transparent); border-radius: var(--radius);
   background: var(--acp-code-bg); color: var(--text-2);
   font-family: var(--font-mono); font-size: var(--fs-micro); line-height: var(--acp-line-height, 1.55);
   font-variant-ligatures: none;
   white-space: pre-wrap; overflow-wrap: anywhere; scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
-/* Structured command output mini-console card (for execute calls returning text). */
+/* Structured command output surface (quiet hairline, zero stacked box shadows). */
 .cmdCard {
   display: flex; flex-direction: column; min-width: 0; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 75%, var(--line));
-  border-radius: var(--radius-lg);
-  background: var(--acp-code-bg, color-mix(in srgb, var(--acp-surface-subtle) 46%, var(--acp-canvas)));
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 58%, transparent);
+  border-radius: var(--radius);
+  background: var(--acp-code-bg);
 }
 .cmdCard[data-failed] {
-  border-color: color-mix(in srgb, var(--danger) 36%, var(--line));
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--line));
 }
 .cmdHead {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2);
-  min-width: 0; min-height: 32px;
-  padding: var(--space-0_75) var(--space-2) var(--space-0_75) var(--space-2_5);
-  border-bottom: 1px solid var(--line);
-  background: var(--acp-code-head, color-mix(in srgb, var(--acp-surface-subtle) 86%, var(--acp-canvas)));
+  min-width: 0; min-height: 30px;
+  padding: var(--space-0_5) var(--space-2) var(--space-0_5) var(--space-2_5);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 56%, transparent);
+  background: var(--acp-code-head);
   color: var(--text-2); font-size: var(--fs-micro);
 }
 .cmdHeadIcon { flex: none; color: var(--accent); }
@@ -1770,23 +1786,22 @@ details[open] > summary > .disclosure,
 .diffCommentCancelBtn:focus-visible,
 .diffCommentSaveBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 
-/* Embedded terminal output: crisp mini-console card + status pill + scrollable mono well. */
+/* Embedded terminal output: quiet surface console + status pill + scrollable mono well. */
 .terminal {
   display: flex; flex-direction: column; min-width: 0; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 75%, var(--line));
-  border-radius: var(--radius-lg);
-  background: var(--acp-code-bg, color-mix(in srgb, var(--acp-surface-subtle) 48%, var(--acp-canvas)));
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 58%, transparent);
+  border-radius: var(--radius);
+  background: var(--acp-code-bg);
 }
 .terminal > .note { padding: var(--space-2) var(--space-3); }
-.terminal > .truncatedNote { padding: var(--space-1_5) var(--space-3); border-bottom: 1px solid var(--line); background: color-mix(in srgb, var(--warning) 7%, transparent); }
-.terminal > .error { padding: var(--space-1_5) var(--space-3); border-top: 1px solid var(--line); }
+.terminal > .truncatedNote { padding: var(--space-1_5) var(--space-3); border-bottom: 1px solid color-mix(in srgb, var(--line) 56%, transparent); background: color-mix(in srgb, var(--warning) 7%, transparent); }
+.terminal > .error { padding: var(--space-1_5) var(--space-3); border-top: 1px solid color-mix(in srgb, var(--line) 56%, transparent); }
 .terminalHead {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2);
-  min-width: 0; min-height: 34px;
-  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
-  border-bottom: 1px solid var(--line);
-  background: var(--acp-code-head, color-mix(in srgb, var(--acp-surface-subtle) 88%, var(--acp-canvas)));
+  min-width: 0; min-height: 30px;
+  padding: var(--space-0_5) var(--space-2) var(--space-0_5) var(--space-2_5);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 56%, transparent);
+  background: var(--acp-code-head);
   color: var(--text-2); font-size: var(--fs-micro);
 }
 .terminalHead > svg:first-child { flex: none; color: var(--accent); }
@@ -2138,9 +2153,11 @@ button.autoApproveRow:hover .autoApproveSubject,
   color: var(--text-2); font-size: var(--fs-micro); line-height: 1.45;
 }
 .dockReceiptInline {
-  margin-top: var(--space-0_5);
-  padding: var(--space-1) var(--space-2);
+  margin-top: 0;
+  padding: var(--space-0_5) var(--space-1);
+  border: 0;
   border-radius: var(--radius-sm);
+  background: transparent;
 }
 .dockReceiptDot {
   flex: none; width: 6px; height: 6px; border-radius: 50%;
@@ -2432,14 +2449,14 @@ button.autoApproveRow:hover .autoApproveSubject,
   .diffDrawerSidebar { width: 100%; max-height: 150px; border-right: 0; border-bottom: 1px solid var(--line); }
 }
 
-/* The phase line under the timeline (R21): whisper-light status pill with pulse and elapsed time. */
+/* The phase line under the timeline (R4, R21): single calm frameless status line with soft pulse and elapsed time. */
 .runStatus {
   display: inline-flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
-  margin: 0; min-height: 26px; padding: var(--space-0_5) var(--space-2_5);
+  margin: 0; min-height: 24px; padding: var(--space-0_5) var(--space-2);
   min-width: 0; max-width: 100%;
-  border: 1px solid color-mix(in srgb, var(--line) 58%, transparent);
+  border: 0;
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 52%, var(--acp-canvas));
+  background: color-mix(in srgb, var(--acp-surface-subtle) 42%, transparent);
   color: var(--text-2); font-size: var(--fs-micro); line-height: 1.4;
   overflow-wrap: anywhere;
 }
@@ -2482,7 +2499,7 @@ button.autoApproveRow:hover .autoApproveSubject,
   .cursor > span { opacity: .65; }
   .agentBody[data-typing] > [data-tone='chat'] > p:last-child::after { animation: none; opacity: .65; }
   .emptyAction:hover:not(:disabled) { transform: none; }
-  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .userMessageExpand, .userMessageChevron, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction, .dockReceiptAction { transition: none; }
+  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processFilesLink, .processFilesLink > svg:last-child, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .userMessageExpand, .userMessageChevron, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction, .dockReceiptAction { transition: none; }
 }
 /* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
 .thoughtBody strong, .stepThought strong { color: var(--text); font-weight: var(--fw-semibold); }

@@ -89,10 +89,9 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
 /**
  * The prompts waiting for the running turn to end, above the input card: one row each
  * with its preview and attachment count; each can be edited in place (or taken back into
- * the input), deleted, moved earlier or later, or sent now (which stops the running turn
- * first). The head of the list is what the queue sends next, after this turn ends, and
- * the heading says so. A paused queue says why a send failed and waits for "continue
- * sending".
+ * the input), sent now (which stops the running turn first), or deleted. The head of
+ * the list is what the queue sends next, after this turn ends, and the heading says so.
+ * A paused queue says why a send failed and waits for "continue sending".
  */
 export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClearAll }: {
   /** The queue the host holds for this session. */
@@ -168,8 +167,6 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClear
     <ol ref={listRef} className={styles.queueList} data-overflow={overflow}>
       {queue.items.map((entry, index) => {
         const preview = queuePreview(entry.text) || t('sessions.acpQueueNoText');
-        const first = index === 0;
-        const last = index === queue.items.length - 1;
         if (entry.editing) {
           return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-editing="">
             <Icon name="pencil" size={12} className={styles.queueGlyph} />
@@ -189,21 +186,15 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClear
           {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
           {entry.immediate && <span className={styles.queueMeta}>{t('sessions.acpQueueNext')}</span>}
           <span className={styles.queueActions}>
-            <button type="button" className={styles.trayRemove} data-acp-queue-up="" disabled={first} aria-label={t('sessions.acpQueueMoveUp', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => onChange({ op: 'move', id: entry.id, delta: -1 })}>
-              <Icon name="arrowUp" size={11} />
-            </button>
-            <button type="button" className={styles.trayRemove} data-acp-queue-down="" disabled={last} aria-label={t('sessions.acpQueueMoveDown', { text: preview })} title={t('sessions.acpQueueMoveHint')} onClick={() => onChange({ op: 'move', id: entry.id, delta: 1 })}>
-              <Icon name="arrowDown" size={11} />
-            </button>
             <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => onChange({ op: 'edit', id: entry.id })}>
               <Icon name="pencil" size={11} />
             </button>
+            {!entry.immediate && <button type="button" className={styles.trayRemove} data-acp-queue-now="" data-tone="accent" aria-label={t('sessions.acpQueueSendNow', { text: preview })} title={t('sessions.acpQueueSendNowHint')} onClick={() => onSendNow(entry)}>
+              <Icon name="arrowUp" size={11} />
+            </button>}
             <button type="button" className={styles.trayRemove} data-acp-queue-delete="" data-tone="danger" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => onChange({ op: 'remove', id: entry.id })}>
               <Icon name="trash" size={11} />
             </button>
-            {!entry.immediate && <button type="button" className={styles.trayRemove} data-acp-queue-now="" data-tone="accent" aria-label={t('sessions.acpQueueSendNow', { text: preview })} title={t('sessions.acpQueueSendNowHint')} onClick={() => onSendNow(entry)}>
-              <Icon name="play" size={11} />
-            </button>}
           </span>
         </li>;
       })}

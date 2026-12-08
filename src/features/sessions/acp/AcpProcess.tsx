@@ -2,7 +2,6 @@ import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import {
-  AcpChangedFilesStrip,
   CHANGED_FILES_PAGE,
   CHANGED_FILES_PREVIEW,
 } from './AcpChangedFilesStrip';
@@ -11,7 +10,7 @@ import { AcpDuration } from './AcpDuration';
 import { AcpStep } from './AcpStep';
 import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { activityCommandTitle, toolKindView, visibleControls } from './acpView';
-import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
+import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { processItemKind, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
 
@@ -31,12 +30,11 @@ const KIND_JUMP_MIN_STEPS = 12;
 type StepWindow = { start: number; end: number | null };
 
 /**
- * A turn's work process (R1, R4, R5): its thoughts, tool calls and interim text as compact
- * steps. While the turn runs the process is open and shows its most recent steps. Once the
- * turn ends it folds into a single summary line (step counts by kind, failures, changed files),
- * without exposing failed step cards outside the fold. Changed files live in an independent
- * AcpChangedFilesStrip that opens the built-in Diff preview drawer on click. Expanded bodies
- * provide a clickable left border rail for one-click collapse.
+ * A turn's work process (R1, R4, R5): its thoughts, tool calls and interim text as a
+ * lightweight frameless trajectory. While the turn runs the process is open and shows
+ * its most recent steps along a quiet left guide rail. Once the turn ends it folds into
+ * a calm single-line summary (step counts by kind, failures, duration) with a compact
+ * direct link to open this turn's changed files in the right-hand Inspector / Diff view.
  */
 export const AcpProcess = memo(function AcpProcess({
   segment,
@@ -99,6 +97,7 @@ export const AcpProcess = memo(function AcpProcess({
   const latestId = running ? items[items.length - 1]?.id ?? null : null;
 
   const changedFiles = useMemo(() => extractChangedFiles(items), [items]);
+  const changedSummary = useMemo(() => summarizeChangedFiles(changedFiles), [changedFiles]);
 
   const showKindFilters = (summary.kinds.length > 1 && items.length > KIND_JUMP_MIN_STEPS)
     || (summary.failed > 0 && items.length > 2);
@@ -246,35 +245,52 @@ export const AcpProcess = memo(function AcpProcess({
     data-open={open || undefined}
     aria-label={t('sessions.acpProcessTitle')}
   >
-    <button ref={toggleRef} type="button" className={styles.processToggle} aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
-      <Icon name="chevronRight" size={12} className={styles.disclosure} />
-      {running && <span className={styles.processPulse} aria-hidden="true" />}
-      <span className={styles.processLine}>
-        <span className={styles.processTitle}>{t('sessions.acpProcessSummary', { count: summary.steps })}</span>
-        {liveActivityText
-          ? <span className={styles.processLiveNow} title={liveActivityText}>{' · '}{liveActivityText}</span>
-          : kinds.length > 0 && <span className={styles.processKinds}>{t('sessions.acpProcessKinds', { kinds: kinds.join(' · ') })}</span>}
-        {summary.failed > 0 && <>{' · '}<span
-          className={styles.processFailed}
-          data-acp-process-failed=""
-          title={t('sessions.acpProcessFailedHint', { count: summary.failed })}
-        >
-          {t('sessions.acpProcessFailed', { count: summary.failed })}
-        </span></>}
-        {/* The changed-files strip right below already says how many files changed. */}
-        {summary.files > 0 && changedFiles.length === 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
-        <AcpDuration sessionId={snapshot.id} id={`proc:${segment.id}`} running={running} kind="process" />
-      </span>
-    </button>
+    <div className={styles.processHead}>
+      <button ref={toggleRef} type="button" className={styles.processToggle} aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
+        <Icon name="chevronRight" size={12} className={styles.disclosure} />
+        {running && <span className={styles.processPulse} aria-hidden="true" />}
+        <span className={styles.processLine}>
+          <span className={styles.processTitle}>{t('sessions.acpProcessSummary', { count: summary.steps })}</span>
+          {liveActivityText
+            ? <span className={styles.processLiveNow} title={liveActivityText}>{' · '}{liveActivityText}</span>
+            : kinds.length > 0 && <span className={styles.processKinds}>{t('sessions.acpProcessKinds', { kinds: kinds.join(' · ') })}</span>}
+          {summary.failed > 0 && <>{' · '}<span
+            className={styles.processFailed}
+            data-acp-process-failed=""
+            title={t('sessions.acpProcessFailedHint', { count: summary.failed })}
+          >
+            {t('sessions.acpProcessFailed', { count: summary.failed })}
+          </span></>}
+          {/* Fallback count when files were touched without structured diff entries. */}
+          {summary.files > 0 && changedFiles.length === 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
+          <AcpDuration sessionId={snapshot.id} id={`proc:${segment.id}`} running={running} kind="process" />
+        </span>
+      </button>
 
-    {changedFiles.length > 0 && <AcpChangedFilesStrip
-      segmentId={segment.id}
-      files={changedFiles}
-      directory={snapshot.directory}
-      onOpenDiff={onOpenDiff}
-      onLocateStep={onLocateItem}
-      onOpenPath={onOpenPath}
-    />}
+      {changedFiles.length > 0 && <button
+        type="button"
+        className={styles.processFilesLink}
+        data-acp-changed-files={segment.id}
+        data-acp-changed-files-review=""
+        data-acp-process-files-link=""
+        title={t('sessions.acpProcessFilesLinkHint', { count: changedFiles.length })}
+        onClick={() => {
+          if (onOpenDiff) {
+            onOpenDiff(changedFiles, changedFiles[0].path, segment.id);
+          } else if (onLocateItem) {
+            onLocateItem(changedFiles[0].lastStepId || changedFiles[0].stepId);
+          }
+        }}
+      >
+        <Icon name="file" size={11} />
+        <span>{t('sessions.acpProcessFiles', { count: changedSummary.files })}</span>
+        {(changedSummary.added > 0 || changedSummary.removed > 0) && <span className={styles.changedFilesStats}>
+          {changedSummary.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: changedSummary.added })}</span>}
+          {changedSummary.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: changedSummary.removed })}</span>}
+        </span>}
+        <Icon name="chevronRight" size={10} />
+      </button>}
+    </div>
 
     {open && <div id={bodyId} ref={bodyRef} className={styles.processBody}>
       <AcpCollapseRail label={t('sessions.acpProcessTitle')} onCollapse={() => setChoice(false)} headerRef={toggleRef} />

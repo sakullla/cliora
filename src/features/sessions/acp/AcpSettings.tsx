@@ -527,10 +527,8 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
         onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
         onKeyDown={(event) => { if (event.key === 'Escape' && menuOpen) { event.preventDefault(); setMenuOpen(false); } }}
       >
-        <Icon name="sliders" size={12} />
-        <span className={styles.settingsMoreLabel}>{t('sessions.acpSettingsMore')}</span>
-        {/* A bare number read as a count of something unnamed: a dot only says that some
-            folded setting is switched on, and the hover text names how many. */}
+        <Icon name="more" size={14} />
+        {/* A small accent dot says some folded setting is switched on; the hover text names how many. */}
         {overflowActiveCount > 0 && <span className={styles.settingsMoreDot} aria-hidden="true" />}
       </button>}
     </div>}

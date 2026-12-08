@@ -631,20 +631,20 @@ export function settingInlineLabel(setting: AcpSetting, value: string | boolean)
   return { text: label, includesName: false };
 }
 
-/** How many primary settings may render inline for a given composer width (R8). */
+/** How many primary settings may render inline for a given composer width (R5, R8). */
 export function inlineSettingBudget(containerWidth: number | null | undefined, compact = false): number {
   if (compact) return 0;
   if (containerWidth == null || !Number.isFinite(containerWidth)) return 3;
-  if (containerWidth < 460) return 0;
-  if (containerWidth < 620) return 1;
-  if (containerWidth < 780) return 2;
+  if (containerWidth < 400) return 0;
+  if (containerWidth < 520) return 1;
+  if (containerWidth < 640) return 2;
   return 3;
 }
 
-/** Minimum comfortable inline pill width so labels never squash into `✦ H...` or `Bypass permiss...`. */
-export const INLINE_PILL_WIDTH = 128;
-/** Reserved width for the "More settings" trigger + gap when settings overflow. */
-export const MORE_BUTTON_WIDTH = 96;
+/** Minimum comfortable inline pill width so primary mode/model/thought selectors stay directly clickable at desktop widths. */
+export const INLINE_PILL_WIDTH = 96;
+/** Reserved width for the compact `⋯` overflow trigger + gap when extra settings fold. */
+export const MORE_BUTTON_WIDTH = 44;
 /** Hysteresis deadband (px) so tiny width jitter near a boundary never flips inline pill count (R12). */
 export const INLINE_BUDGET_HYSTERESIS = 20;
 

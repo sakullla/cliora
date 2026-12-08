@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { codeFold, splitImageSources } from '../../src/features/sessions/acp/acpView.ts';
 import {
@@ -9,7 +10,9 @@ import {
   RATE_SHOW_ROOM,
   draftTokens,
   fittedInlineBudget,
+  inlineSettingBudget,
   nextRateFits,
+  partitionAcpSettings,
 } from '../../src/features/sessions/acp/composerModel.ts';
 
 const report = [
@@ -84,10 +87,10 @@ test('fittedInlineBudget applies hysteresis deadband to prevent critical-width p
     makeSetting('thought', 'thought_level'),
     makeSetting('fast', null),
   ];
-  const twoCollapse = 2 * INLINE_PILL_WIDTH + MORE_BUTTON_WIDTH; // 352
-  const twoExpand = twoCollapse + INLINE_BUDGET_HYSTERESIS; // 372
-  const oneCollapse = INLINE_PILL_WIDTH + MORE_BUTTON_WIDTH; // 224
-  const oneExpand = oneCollapse + INLINE_BUDGET_HYSTERESIS; // 244
+  const twoCollapse = 2 * INLINE_PILL_WIDTH + MORE_BUTTON_WIDTH;
+  const twoExpand = twoCollapse + INLINE_BUDGET_HYSTERESIS;
+  const oneCollapse = INLINE_PILL_WIDTH + MORE_BUTTON_WIDTH;
+  const oneExpand = oneCollapse + INLINE_BUDGET_HYSTERESIS;
 
   // First measurement (no previousBudget) uses exact collapse thresholds.
   assert.equal(fittedInlineBudget(withOverflow, 3, twoCollapse), 2);
@@ -121,10 +124,10 @@ test('fittedInlineBudget applies hysteresis deadband to prevent critical-width p
 
 test('fittedInlineBudget handles no-overflow hysteresis without false collapse when baseBudget grows (R12)', () => {
   const twoPrimary = [makeSetting('mode', 'mode'), makeSetting('model', 'model')];
-  const allCollapse = 2 * INLINE_PILL_WIDTH; // 256
-  const allExpand = allCollapse + INLINE_BUDGET_HYSTERESIS; // 276
+  const allCollapse = 2 * INLINE_PILL_WIDTH;
+  const allExpand = allCollapse + INLINE_BUDGET_HYSTERESIS;
 
-  // Fits all inline with no More button at 256px.
+  // Fits all inline with no More button at exact threshold.
   assert.equal(fittedInlineBudget(twoPrimary, 2, allCollapse, null), 2);
   // Raising baseBudget from 2 to 3 while already showing all 2 inline must not collapse them.
   assert.equal(fittedInlineBudget(twoPrimary, 3, allCollapse + 4, 2), 3);
@@ -149,4 +152,52 @@ test('nextRateFits applies hysteresis deadband between hiding and expanding inli
   // Non-finite values preserve previous state.
   assert.equal(nextRateFits(Number.NaN, true), true);
   assert.equal(nextRateFits(Number.NaN, false), false);
+});
+
+test('1360px desktop composer width keeps mode, model and thought_level directly inline alongside overflow controls (R5)', () => {
+  const settings = [
+    makeSetting('mode', 'mode'),
+    makeSetting('model', 'model'),
+    makeSetting('thought', 'thought_level'),
+    makeSetting('fast', null),
+  ];
+  // 860px centered composer card at 1360px window width: ~450px available while running with draft,
+  // ~630px idle, and ~360px even when narrow/inspector open.
+  for (const [containerWidth, availableWidth] of [[860, 630], [860, 450], [700, 360]]) {
+    const base = inlineSettingBudget(containerWidth, false);
+    assert.equal(base, 3, `base budget at ${containerWidth}px should allow 3 inline primary settings`);
+    const budget = fittedInlineBudget(settings, base, availableWidth, null);
+    assert.equal(budget, 3, `fitted budget at container=${containerWidth} available=${availableWidth} should keep all 3 primary settings inline`);
+    const partitioned = partitionAcpSettings(settings, budget);
+    assert.deepEqual(partitioned.inline.map((s) => s.key), ['mode', 'model', 'thought']);
+    assert.deepEqual(partitioned.overflow.map((s) => s.key), ['fast']);
+  }
+  // Compact / narrow pane folds cleanly into menu-only mode.
+  assert.equal(inlineSettingBudget(500, true), 0);
+  assert.equal(fittedInlineBudget(settings, inlineSettingBudget(380, false), 120, null), 0);
+});
+
+test('T2 component contracts: lightweight process link, unified context chips, single + menu, 3-action queue, and labeled send-now', () => {
+  const processSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpProcess.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(processSrc, /<AcpChangedFilesStrip\b/);
+  assert.match(processSrc, /data-acp-process-files-link=/);
+  assert.match(processSrc, /data-acp-changed-files=\{segment\.id\}/);
+
+  const composerSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpComposer.tsx', import.meta.url), 'utf8');
+  assert.match(composerSrc, /data-acp-context-bar=/);
+  assert.doesNotMatch(composerSrc, /className=\{styles\.references\}/);
+  assert.match(composerSrc, /data-acp-add-context=/);
+  assert.match(composerSrc, /data-acp-context-menu=/);
+  assert.match(composerSrc, /data-acp-context-boundary=/);
+  assert.doesNotMatch(composerSrc, /data-acp-attach-command=/);
+  assert.doesNotMatch(composerSrc, /data-acp-attach-mention=/);
+  assert.match(composerSrc, /acpSendNowInterruptHint/);
+  assert.doesNotMatch(composerSrc, /buttonIcon[^>\n]*data-acp-send-now=/);
+
+  const queueSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpQueue.tsx', import.meta.url), 'utf8');
+  assert.match(queueSrc, /data-acp-queue-edit=/);
+  assert.match(queueSrc, /data-acp-queue-now=/);
+  assert.match(queueSrc, /data-acp-queue-delete=/);
+  assert.doesNotMatch(queueSrc, /data-acp-queue-up=/);
+  assert.doesNotMatch(queueSrc, /data-acp-queue-down=/);
 });

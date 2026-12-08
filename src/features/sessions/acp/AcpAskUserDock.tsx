@@ -559,9 +559,9 @@ export function AcpActionDock({
           <span>{dockCountLabel}</span>
         </span>
         {hasApprovals && <span className={styles.actionKindPill} data-kind={activeKind ?? undefined}>{kindMeta.label}</span>}
-        <span className={styles.askSourceTag} data-ask-source={subagentName ? 'subagent' : 'main'} title={sourceLabel}>
+        {subagentName && <span className={styles.askSourceTag} data-ask-source="subagent" title={sourceLabel}>
           {visibleControls(sourceLabel)}
-        </span>
+        </span>}
       </div>
       <div className={styles.askDockHeadRight}>
         {liveItems.length > 1 && <div className={styles.askPager} role="group" aria-label={dockLabel}>
