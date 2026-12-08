@@ -2084,6 +2084,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     openUrlElicitation: (id, elicitationId) => acp.openElicitationUrl(id, elicitationId),
     listFiles: (id, query) => acp.listFiles(id, query, 50),
     readImage: (id, path) => acp.readImage(id, path),
+    readWorkspaceImage: (id, path) => acp.readWorkspaceImage(id, path),
     nativeSessions: (id, cursor) => acp.nativeSessions(id, cursor),
     deleteNativeSession: (id, nativeId) => acp.deleteNativeSession(id, nativeId),
     resumeNative: async (id, nativeId) => { const row = acpSessionRow(id); if (row) await resumeNativeConversation(row, nativeId); },
