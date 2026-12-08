@@ -681,7 +681,7 @@ dependencies = [
 
 [[package]]
 name = "cliora"
-version = "0.4.243"
+version = "0.4.244"
 dependencies = [
  "argon2",
  "base64 0.22.1",
