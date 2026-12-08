@@ -1,19 +1,22 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
-  INSPECTOR_AUTO_TURN_THRESHOLD,
   INSPECTOR_DIFF_MIN_WIDTH,
   INSPECTOR_OVERVIEW_DEFAULT_WIDTH,
   INSPECTOR_OVERVIEW_MIN_WIDTH,
   buildInspectorModel,
   clampInspectorWidth,
+  defaultInspectorTab,
   defaultInspectorWidth,
   extractInspectorBackgroundTasks,
   extractInspectorChangedFiles,
   extractInspectorPlan,
   extractInspectorSubagents,
   inspectorHasContent,
+  inspectorSectionToTab,
   resolveInspectorDiffFiles,
+  resolveInspectorOpen,
 } from '../../src/features/sessions/acp/inspectorModel.ts';
 import {
   extractTurnOutline,
@@ -35,7 +38,14 @@ function baseSnapshot(overrides = {}) {
   };
 }
 
-test('inspectorHasContent stays false on empty or single-turn plain conversations and turns true on any signal', () => {
+test('inspector stays collapsed by default and plain multi-turn Q&A never triggers hasContent', () => {
+  assert.equal(resolveInspectorOpen(null, false), false);
+  assert.equal(resolveInspectorOpen(undefined, false), false);
+  assert.equal(resolveInspectorOpen(false, false), false);
+  assert.equal(resolveInspectorOpen(true, false), true);
+  assert.equal(resolveInspectorOpen(null, true), true);
+  assert.equal(resolveInspectorOpen(false, true), true);
+
   const empty = baseSnapshot();
   assert.equal(inspectorHasContent(empty), false);
 
@@ -48,27 +58,34 @@ test('inspectorHasContent stays false on empty or single-turn plain conversation
   });
   assert.equal(inspectorHasContent(singleTurn), false);
 
-  // >= 2 turns triggers smart visibility
-  assert.equal(INSPECTOR_AUTO_TURN_THRESHOLD, 2);
-  const twoTurns = baseSnapshot({
+  // Plain multi-turn Q&A (2+ / 3+ turns) never sets hasContent or auto-opens the drawer
+  const threePlainTurns = baseSnapshot({
     timeline: [
       ...singleTurn.timeline,
       { kind: 'message', id: 'u2', role: 'user', text: 'Second question', truncated: false, turnId: 't2', subagent: null },
+      { kind: 'message', id: 'a2', role: 'agent', text: 'Second answer', truncated: false, turnId: 't2', subagent: null },
+      { kind: 'turn', id: 'te2', turnId: 't2', reason: 'end_turn' },
+      { kind: 'message', id: 'u3', role: 'user', text: 'Third question', truncated: false, turnId: 't3', subagent: null },
+      { kind: 'message', id: 'a3', role: 'agent', text: 'Third answer', truncated: false, turnId: 't3', subagent: null },
+      { kind: 'turn', id: 'te3', turnId: 't3', reason: 'end_turn' },
     ],
   });
-  assert.equal(inspectorHasContent(twoTurns), true);
+  assert.equal(inspectorHasContent(threePlainTurns), false);
+  const plainModel = buildInspectorModel(threePlainTurns, { live: true });
+  assert.equal(plainModel.hasContent, false);
+  assert.equal(plainModel.counts.turns, 3);
 
-  // v1 plan triggers smart visibility
+  // v1 plan signals engineering content
   assert.equal(inspectorHasContent(baseSnapshot({
     plan: [{ content: 'Inspect repo', priority: 'high', status: 'in_progress' }],
   })), true);
 
-  // v2 plan triggers smart visibility
+  // v2 plan signals engineering content
   assert.equal(inspectorHasContent(baseSnapshot({
     plans: [{ id: 'p1', planId: 'plan-1', entries: [], markdown: '1. Step A', turnId: 't1', subagent: null }],
   })), true);
 
-  // Changed file diff triggers smart visibility
+  // Changed file diff signals engineering content
   assert.equal(inspectorHasContent(baseSnapshot({
     timeline: [{
       kind: 'tool',
@@ -97,7 +114,7 @@ test('inspectorHasContent stays false on empty or single-turn plain conversation
     }],
   })), true);
 
-  // Subagent triggers smart visibility
+  // Subagent signals engineering content
   assert.equal(inspectorHasContent(baseSnapshot({
     timeline: [{
       kind: 'subagent',
@@ -119,7 +136,7 @@ test('inspectorHasContent stays false on empty or single-turn plain conversation
     }],
   })), true);
 
-  // Live background task triggers smart visibility; ended session does not
+  // Live background task signals engineering content; ended session does not
   const bgSnap = baseSnapshot({
     state: 'running',
     background: {
@@ -129,6 +146,35 @@ test('inspectorHasContent stays false on empty or single-turn plain conversation
   });
   assert.equal(inspectorHasContent(bgSnap, { live: true }), true);
   assert.equal(inspectorHasContent(bgSnap, { live: false }), false);
+});
+
+test('inspectorSectionToTab and defaultInspectorTab map legacy sections and pick the relevant 2-Tab view', () => {
+  assert.equal(inspectorSectionToTab('files'), 'changes');
+  assert.equal(inspectorSectionToTab('changes'), 'changes');
+  assert.equal(inspectorSectionToTab('plan'), 'activity');
+  assert.equal(inspectorSectionToTab('background'), 'activity');
+  assert.equal(inspectorSectionToTab('subagents'), 'activity');
+  assert.equal(inspectorSectionToTab('turns'), 'activity');
+  assert.equal(inspectorSectionToTab('activity'), 'activity');
+  assert.equal(inspectorSectionToTab(null), 'activity');
+
+  const emptyModel = buildInspectorModel(baseSnapshot(), { live: true });
+  assert.equal(defaultInspectorTab(emptyModel), 'changes');
+  assert.equal(defaultInspectorTab(emptyModel, { worktreeFilesCount: 2 }), 'changes');
+  assert.equal(defaultInspectorTab(emptyModel, { commentsCount: 1 }), 'changes');
+
+  const planOnlyModel = buildInspectorModel(baseSnapshot({
+    plans: [{ id: 'p1', planId: 'plan-1', entries: [], markdown: '1. Plan only', turnId: 't1', subagent: null }],
+  }), { live: true });
+  assert.equal(defaultInspectorTab(planOnlyModel), 'activity');
+
+  const turnsOnlyModel = buildInspectorModel(baseSnapshot({
+    timeline: [
+      { kind: 'message', id: 'u1', role: 'user', text: 'Explain this', truncated: false, turnId: 't1', subagent: null },
+    ],
+  }), { live: true });
+  assert.equal(defaultInspectorTab(turnsOnlyModel), 'activity');
+  assert.equal(defaultInspectorTab(turnsOnlyModel, { worktreeFilesCount: 1 }), 'changes');
 });
 
 test('extractInspectorPlan handles v1 plan and v2 plans with progress and activePlan selection', () => {
@@ -581,4 +627,31 @@ test('width helpers smoothly widen from overview to diff and clamp within contai
   assert.equal(clampInspectorWidth(999, 'overview', 1360), 440);
   assert.equal(clampInspectorWidth(200, 'diff', 1360), INSPECTOR_DIFF_MIN_WIDTH);
   assert.equal(clampInspectorWidth(2000, 'diff', 1200), Math.round(1200 * 0.68));
+});
+
+test('T3 component contracts: default-collapsed inspector, 2-Tab drawer, focused Diff overlay, and synced ask-dock cap', () => {
+  const root = new URL('../../', import.meta.url);
+  const convTsx = readFileSync(new URL('src/features/sessions/AcpConversation.tsx', root), 'utf8');
+  const convCss = readFileSync(new URL('src/features/sessions/AcpConversation.module.css', root), 'utf8');
+  const inspectorTsx = readFileSync(new URL('src/features/sessions/acp/AcpInspector.tsx', root), 'utf8');
+  const inspectorCss = readFileSync(new URL('src/features/sessions/acp/AcpInspector.module.css', root), 'utf8');
+  const diffDrawerTsx = readFileSync(new URL('src/features/sessions/acp/AcpDiffDrawer.tsx', root), 'utf8');
+
+  // Default-collapsed right-hand drawer (no auto-pop on multi-turn Q&A or hasInspectorContent)
+  assert.match(convTsx, /resolveInspectorOpen\(explicitInspectorPref,\s*diffState\s*!=\s*null\)/);
+  assert.doesNotMatch(convTsx, /!inSplit\s*&&\s*!narrowBody\s*&&\s*hasInspectorContent/);
+
+  // Cross-task alignment with T2: expanded Action Dock max-height synced to min(40%, 340px)
+  assert.match(convCss, /\.acpMain\s*>\s*\[data-acp-ask-dock='expanded'\][\s\S]*?max-height:\s*min\(40%,\s*340px\);/);
+
+  // 2-Tab segmented Inspector drawer & focused Diff overlay frame
+  assert.match(inspectorTsx, /data-acp-inspector-tab="changes"/);
+  assert.match(inspectorTsx, /data-acp-inspector-tab="activity"/);
+  assert.match(inspectorTsx, /data-acp-diff-overlay-frame=/);
+  assert.match(inspectorTsx, /data-diff-overlay=\{inDiffMode\s*\|\|\s*undefined\}/);
+  assert.match(inspectorCss, /\.inspector\[data-mode='diff'\][\s\S]*?position:\s*absolute;/);
+  assert.match(inspectorCss, /@container\s+acp-inspector\s*\(max-width:\s*680px\)/);
+
+  // Escape in focused Diff overlay triggers lossless close instead of forcing overview drawer open
+  assert.match(diffDrawerTsx, /if\s*\(event\.key\s*===\s*'Escape'\)[\s\S]*?onClose\(\);/);
 });

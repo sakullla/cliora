@@ -59,7 +59,13 @@ import {
   type AcpDiffCommentInput,
   type AcpDiffCommentsContextValue,
 } from './acp/diffCommentsModel';
-import { extractInspectorBackgroundTasks, inspectorHasContent, type InspectorSectionId } from './acp/inspectorModel';
+import {
+  extractInspectorBackgroundTasks,
+  inspectorHasContent,
+  resolveInspectorOpen,
+  type InspectorSectionId,
+  type InspectorTabId,
+} from './acp/inspectorModel';
 import type { ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
@@ -127,7 +133,7 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openExport: () => void;
   forkCurrent: (messageId?: string | null) => Promise<void>;
   openNewWithSummary: (upToTurnId?: string | null) => void;
-  openInspector: (section?: InspectorSectionId) => void;
+  openInspector: (section?: InspectorSectionId | InspectorTabId) => void;
   toggleInspector: () => void;
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
   /** Shows a match. A background refresh that lands on the match already shown changes
@@ -399,7 +405,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [dismissedResumeGen, setDismissedResumeGen] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [localInspectorOpen, setLocalInspectorOpen] = useState<boolean | null>(null);
-  const [inspectorSection, setInspectorSection] = useState<InspectorSectionId | undefined>(undefined);
+  const [inspectorSectionRequest, setInspectorSectionRequest] = useState<{
+    section: InspectorSectionId | InspectorTabId;
+    nonce: number;
+  } | null>(null);
   const [diffState, setDiffState] = useState<AcpInspectorDiffState | null>(null);
   const [dockFocus, setDockFocus] = useState<{ requestId: string | null; nonce: number }>({ requestId: null, nonce: 0 });
   const [bodyWidth, setBodyWidth] = useState(0);
@@ -539,11 +548,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     [snapshot.timeline],
   );
   const explicitInspectorPref = inspectorOpen !== undefined ? inspectorOpen : localInspectorOpen;
-  const inspectorEffectiveOpen = diffState != null
-    ? true
-    : explicitInspectorPref !== null
-      ? explicitInspectorPref
-      : (!inSplit && !narrowBody && hasInspectorContent);
+  const inspectorEffectiveOpen = resolveInspectorOpen(explicitInspectorPref, diffState != null);
   const inspectorShowingDiff = Boolean(
     diffState && (
       (diffState.files && diffState.files.length > 0)
@@ -552,7 +557,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   );
   // Hide the pinned top v1 Plan when the docked Inspector overview is already rendering it (R6).
   const hidePinnedV1Plan = inspectorEffectiveOpen && inspectorLayout === 'docked' && !inspectorShowingDiff;
-  const reportedDockedWidth = inspectorEffectiveOpen && inspectorLayout === 'docked' ? inspectorDockedWidth : 0;
+  const reportedDockedWidth = inspectorEffectiveOpen && !inspectorShowingDiff && inspectorLayout === 'docked'
+    ? inspectorDockedWidth
+    : 0;
   const runPhase = acpRunPhase(snapshot);
   // Hide the duplicate pulsing waiting status pill when the expanded Action Dock is already front-and-center (R9).
   const hideDuplicateWaitingStatus = live && !login && !readOnly && actionDockExpanded && dockItems.length > 0
@@ -584,7 +591,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (prevSnapshotIdRef.current === snapshot.id) return;
     prevSnapshotIdRef.current = snapshot.id;
     setDiffState(null);
-    setInspectorSection(undefined);
+    setInspectorSectionRequest(null);
     setActiveTurnItemId(null);
     setActionDockExpanded(false);
     setExportOpen(false);
@@ -946,7 +953,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     forkCurrent: (messageId = null) => handleForkSession(snapshotRef.current.nativeSessionId, messageId),
     openNewWithSummary: (upToTurnId = null) => openSummaryNewForTurn(upToTurnId),
     openInspector: (section) => {
-      if (section) setInspectorSection(section);
+      setDiffState(null);
+      if (section) {
+        setInspectorSectionRequest((current) => ({ section, nonce: (current?.nonce ?? 0) + 1 }));
+      }
       setInspectorPreference(true);
     },
     toggleInspector: () => {
@@ -1090,6 +1100,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       files,
       activePath,
     });
+  }, []);
+
+  const handleOpenOverviewFromDiff = useCallback(() => {
+    setDiffState(null);
+    setInspectorSectionRequest((current) => ({ section: 'files', nonce: (current?.nonce ?? 0) + 1 }));
     setInspectorPreference(true);
   }, [setInspectorPreference]);
 
@@ -1162,7 +1177,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           ref={timelineRef}
           onActivity={setActivity}
           onPendingVisibility={setVisiblePending}
-          trackActiveTurn={inspectorEffectiveOpen}
+          trackActiveTurn={inspectorEffectiveOpen && !inspectorShowingDiff}
           onActiveTurnChange={setActiveTurnItemId}
           snapshot={snapshot}
           toolName={toolName}
@@ -1208,44 +1223,45 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
           </div>}
         </div>}
-        {/* What the turn is doing, lightweight inspector summary pills (only when the right-hand
-            Inspector is collapsed), and fallback pending bar share one clean row above the dock. */}
+        {/* One calm run-status row + lightweight Inspector shortcut pills (only while the
+            right-hand drawer is collapsed) and fallback pending bar when approvals are not docked. */}
         <div className={acpStyles.statusDock} data-acp-dock="">
           {!hideDuplicateWaitingStatus && <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={viewActive} />}
-          {!inspectorEffectiveOpen && liveBackgroundTasks.length > 0 && <button
-            type="button"
-            className={acpStyles.sessionFilesPill}
-            data-acp-background-pill=""
-            title={t('sessions.acpBackgroundTasks', { count: liveBackgroundTasks.length })}
-            onClick={() => {
-              setDiffState(null);
-              setInspectorSection('background');
-              setInspectorPreference(true);
-            }}
-          >
-            <span className={styles.acpBgPillDot} aria-hidden="true" />
-            <span>{t('sessions.acpBackgroundTasks', { count: liveBackgroundTasks.length })}</span>
-            <Icon name="chevronRight" size={10} />
-          </button>}
-          {!inspectorEffectiveOpen && allChangedFiles.length > 0 && <button
-            type="button"
-            className={acpStyles.sessionFilesPill}
-            data-acp-session-files=""
-            data-active={(diffState?.scope === 'all') || undefined}
-            title={t('sessions.acpSessionChangedFilesHint')}
-            onClick={() => {
-              setDiffState({ scope: 'all', segmentId: null, files: allChangedFiles, activePath: allChangedFiles[0].path });
-              setInspectorPreference(true);
-            }}
-          >
-            <Icon name="file" size={11} />
-            <span>{t('sessions.acpSessionChangedFiles', { count: allChangedSummary.files })}</span>
-            {(allChangedSummary.added > 0 || allChangedSummary.removed > 0) && <span className={acpStyles.changedFilesStats}>
-              {allChangedSummary.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: allChangedSummary.added })}</span>}
-              {allChangedSummary.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: allChangedSummary.removed })}</span>}
-            </span>}
-            <Icon name="chevronRight" size={10} />
-          </button>}
+          {!inspectorEffectiveOpen && (liveBackgroundTasks.length > 0 || allChangedFiles.length > 0) && <div className={styles.statusDockPills} data-acp-dock-pills="">
+            {liveBackgroundTasks.length > 0 && <button
+              type="button"
+              className={acpStyles.sessionFilesPill}
+              data-acp-background-pill=""
+              title={t('sessions.acpBackgroundTasks', { count: liveBackgroundTasks.length })}
+              onClick={() => {
+                setDiffState(null);
+                setInspectorSectionRequest((current) => ({ section: 'background', nonce: (current?.nonce ?? 0) + 1 }));
+                setInspectorPreference(true);
+              }}
+            >
+              <span className={styles.acpBgPillDot} aria-hidden="true" />
+              <span>{t('sessions.acpBackgroundTasks', { count: liveBackgroundTasks.length })}</span>
+              <Icon name="chevronRight" size={10} />
+            </button>}
+            {allChangedFiles.length > 0 && <button
+              type="button"
+              className={acpStyles.sessionFilesPill}
+              data-acp-session-files=""
+              data-active={(diffState?.scope === 'all') || undefined}
+              title={t('sessions.acpSessionChangedFilesHint')}
+              onClick={() => {
+                setDiffState({ scope: 'all', segmentId: null, files: allChangedFiles, activePath: allChangedFiles[0].path });
+              }}
+            >
+              <Icon name="file" size={11} />
+              <span>{t('sessions.acpSessionChangedFiles', { count: allChangedSummary.files })}</span>
+              {(allChangedSummary.added > 0 || allChangedSummary.removed > 0) && <span className={acpStyles.changedFilesStats}>
+                {allChangedSummary.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: allChangedSummary.added })}</span>}
+                {allChangedSummary.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: allChangedSummary.removed })}</span>}
+              </span>}
+              <Icon name="chevronRight" size={10} />
+            </button>}
+          </div>}
           <AcpPendingBar count={dockedApprovals || readOnly ? 0 : waitingApprovals.length} offscreen={dockedApprovals || readOnly ? 0 : offscreenApprovals.length} onLocate={locatePending} />
         </div>
         {error && <p className={styles.acpError} role="alert">{error}</p>}
@@ -1349,6 +1365,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         layout={inspectorLayout}
         diffState={diffState}
         onDiffStateChange={setDiffState}
+        onOpenOverview={handleOpenOverviewFromDiff}
         onClose={handleCloseInspector}
         onLocateItem={locateFromInspector}
         activeItemId={activeTurnItemId}
@@ -1356,7 +1373,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onCancelWorkItem={readOnly ? undefined : onCancelWorkItem}
         onOpenPath={onOpenPath}
         onOpenTwiglane={onOpenTwiglane}
-        initialSection={inspectorSection}
+        initialSection={inspectorSectionRequest?.section}
+        sectionNonce={inspectorSectionRequest?.nonce}
         onDockedWidthChange={setInspectorDockedWidth}
         worktreeChanges={worktreeChanges}
         worktreeLoading={worktreeLoading}

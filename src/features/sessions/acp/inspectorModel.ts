@@ -21,6 +21,25 @@ import {
 } from './turnOutlineModel.ts';
 
 export type InspectorSectionId = 'plan' | 'files' | 'background' | 'subagents' | 'turns';
+export type InspectorTabId = 'changes' | 'activity';
+
+/** Maps legacy/fine-grained Inspector sections or tab IDs to one of the two top-level drawer tabs. */
+export function inspectorSectionToTab(section?: InspectorSectionId | InspectorTabId | null): InspectorTabId {
+  if (section === 'files' || section === 'changes') return 'changes';
+  return 'activity';
+}
+
+/**
+ * Resolves whether the Inspector drawer or focused Diff review is currently open.
+ * By design the right-hand drawer stays collapsed by default (including multi-turn Q&A)
+ * and only opens when explicitly toggled/opened by the user or while reviewing a Diff.
+ */
+export function resolveInspectorOpen(
+  explicitPref: boolean | null | undefined,
+  diffOpen: boolean,
+): boolean {
+  return diffOpen || explicitPref === true;
+}
 
 export type InspectorPlanGroup = {
   id: string;
@@ -116,16 +135,13 @@ export type InspectorExtractOptions = {
   dismissedBackgroundIds?: ReadonlySet<string>;
 };
 
-export const INSPECTOR_OVERVIEW_DEFAULT_WIDTH = 304;
-export const INSPECTOR_OVERVIEW_MIN_WIDTH = 252;
+export const INSPECTOR_OVERVIEW_DEFAULT_WIDTH = 320;
+export const INSPECTOR_OVERVIEW_MIN_WIDTH = 260;
 export const INSPECTOR_OVERVIEW_MAX_WIDTH = 440;
 export const INSPECTOR_DIFF_DEFAULT_WIDTH = 560;
 export const INSPECTOR_DIFF_MIN_WIDTH = 420;
 export const INSPECTOR_DIFF_MAX_RATIO = 0.68;
 export const INSPECTOR_DIFF_TARGET_RATIO = 0.54;
-
-/** Minimum conversation turns required for the Turn Outline alone to trigger smart Inspector visibility. */
-export const INSPECTOR_AUTO_TURN_THRESHOLD = 2;
 
 const TERMINAL_BG_STATES = new Set([
   'completed',
@@ -455,8 +471,8 @@ export function extractInspectorChangedFiles(
 }
 
 /**
- * Aggregates all five Inspector sections (Plan, Changed Files, Background Tasks,
- * Subagents, Turn Outline) plus smart-visibility summary counts.
+ * Aggregates all Inspector sections (Plan, Changed Files, Background Tasks,
+ * Subagents, Turn Outline) plus engineering-artifact summary counts.
  * `precomputedFiles` is the caller's already-built Changed Files section; without it
  * the section is extracted from the timeline.
  */
@@ -479,8 +495,7 @@ export function buildInspectorModel(
   const hasContent = plan.plans.length > 0
     || files.all.length > 0
     || background.length > 0
-    || subagents.length > 0
-    || turns.length >= INSPECTOR_AUTO_TURN_THRESHOLD;
+    || subagents.length > 0;
 
   return {
     plan,
@@ -502,9 +517,31 @@ export function buildInspectorModel(
 }
 
 /**
- * Fast smart-visibility predicate: returns true when the conversation has any active or recorded
- * engineering context worth surfacing in the right-hand Inspector (Plan, Changed Files,
- * live Background Tasks, Subagents, or >= 2 turns).
+ * Picks the most relevant initial tab when opening the 2-Tab Inspector drawer
+ * without an explicit section request.
+ */
+export function defaultInspectorTab(
+  model: Pick<InspectorModel, 'counts' | 'plan'>,
+  options: { worktreeFilesCount?: number; commentsCount?: number } = {},
+): InspectorTabId {
+  const hasChanges = model.counts.files > 0
+    || (options.worktreeFilesCount ?? 0) > 0
+    || (options.commentsCount ?? 0) > 0;
+  if (hasChanges) return 'changes';
+  const hasActivity = model.plan.plans.length > 0
+    || model.counts.planSteps > 0
+    || model.counts.background > 0
+    || model.counts.subagents > 0
+    || model.counts.turns > 0;
+  if (hasActivity) return 'activity';
+  return 'changes';
+}
+
+/**
+ * Fast engineering-artifact predicate: returns true when the conversation has any active
+ * or recorded engineering artifacts (Plan, Changed Files, live Background Tasks, or Subagents).
+ * Plain multi-turn Q&A never triggers this predicate, and the Inspector remains collapsed by
+ * default regardless until explicitly opened by the user.
  */
 export function inspectorHasContent(
   snapshot: Pick<
@@ -520,7 +557,6 @@ export function inspectorHasContent(
   if (extractInspectorBackgroundTasks(snapshot, options).length > 0) return true;
 
   const timeline = snapshot.timeline ?? [];
-  let mainUserTurns = 0;
   for (const item of timeline) {
     if (item.kind === 'subagent') return true;
     if (item.kind === 'tool') {
@@ -529,9 +565,6 @@ export function inspectorHasContent(
         && (item.locations ?? []).some((loc) => Boolean(loc.path))) {
         return true;
       }
-    } else if (item.kind === 'message' && item.role === 'user' && (item.subagent ?? null) === null) {
-      mainUserTurns += 1;
-      if (mainUserTurns >= INSPECTOR_AUTO_TURN_THRESHOLD) return true;
     }
   }
   return false;

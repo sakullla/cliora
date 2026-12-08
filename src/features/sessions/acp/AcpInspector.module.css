@@ -30,7 +30,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  width: 304px;
+  width: 320px;
   overflow: hidden;
   border-left: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
   background: color-mix(in srgb, var(--acp-surface-subtle) 78%, var(--acp-canvas));
@@ -40,7 +40,34 @@
 }
 
 .inspector[data-mode='diff'] {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  padding: var(--space-3);
+  border-left: 0;
+  background: color-mix(in srgb, var(--acp-canvas) 74%, transparent);
+  backdrop-filter: blur(6px);
+  box-shadow: none;
+}
+
+.diffOverlayFrame {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  width: 100%;
+  max-width: 1360px;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  margin-inline: auto;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--line-strong) 82%, transparent);
+  border-radius: var(--radius-xl);
   background: var(--acp-canvas);
+  box-shadow: 0 24px 56px -22px var(--acp-shadow);
 }
 
 .inspector[data-resizing] {
@@ -48,18 +75,12 @@
   transition: none;
 }
 
-.inspector[data-layout='overlay'] {
+.inspector[data-layout='overlay']:not([data-mode='diff']) {
   position: absolute;
   inset: 0 0 0 auto;
   z-index: 16;
   max-width: 100%;
   box-shadow: -18px 0 42px -18px var(--acp-shadow);
-}
-
-.inspector[data-layout='overlay'][data-mode='diff'] {
-  inset: 0;
-  width: 100%;
-  border-left: 0;
 }
 
 .inspector:focus {
@@ -230,6 +251,96 @@
   cursor: not-allowed;
 }
 
+/* ---------- Inspector 2-Tab Segmented Bar ---------- */
+
+.tabBar {
+  flex: none;
+  padding: var(--space-1_5) var(--space-2_5) var(--space-2);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 62%, transparent);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 90%, var(--acp-canvas));
+}
+
+.tabList {
+  display: flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  padding: var(--space-0_5);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--line) 24%, var(--acp-surface-subtle));
+}
+
+.tabBtn {
+  appearance: none;
+  box-shadow: none;
+  display: inline-flex;
+  flex: 1 1 0;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+
+.tabBtn:hover {
+  color: var(--text);
+  box-shadow: none;
+}
+
+.tabBtn[data-active] {
+  background: var(--acp-surface);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 20%, transparent);
+}
+
+.tabBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tabLabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tabCount {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0_5);
+  padding: 0 var(--space-1_25);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 88%, transparent);
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+
+.tabBtn[data-active] .tabCount {
+  background: var(--acp-surface-subtle);
+  color: var(--text-2);
+}
+
+.tabCount[data-tone='running'],
+.tabCount[data-tone='accent'] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+
 /* ---------- Scrollable Overview Body ---------- */
 
 .body {
@@ -246,7 +357,53 @@
   scrollbar-color: var(--acp-thumb) transparent;
 }
 
-/* ---------- Collapsible Engineering Sections ---------- */
+/* ---------- Tab 1: Changes Surface & Checkpoint Strip ---------- */
+
+.changesSurface {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.changesScopeHeading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+}
+
+.checkpointBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  margin-top: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px solid color-mix(in srgb, var(--line) 62%, transparent);
+}
+
+.checkpointBarLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+
+.checkpointBarActions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* ---------- Tab 2: Quiet Collapsible Engineering Sections ---------- */
 
 .section {
   display: flex;
@@ -254,11 +411,17 @@
   flex-direction: column;
   gap: var(--space-1_5);
   min-width: 0;
-  padding: var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--line) 76%, transparent);
-  border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--acp-canvas) 78%, var(--acp-surface));
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 10%, transparent);
+  padding: 0 0 var(--space-2_5);
+  border: 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 56%, transparent);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.section:last-child {
+  padding-bottom: 0;
+  border-bottom: 0;
 }
 
 .sectionHead {
@@ -1421,7 +1584,7 @@
 }
 
 .diffSidebarRefined {
-  width: 184px;
+  width: 212px;
   border-right: 1px solid color-mix(in srgb, var(--line) 66%, transparent);
   background: color-mix(in srgb, var(--acp-surface-subtle) 54%, var(--acp-canvas));
 }
@@ -1498,8 +1661,20 @@
   gap: var(--space-3);
 }
 
-/* Narrow diff view inside Inspector: swap vertical sidebar for horizontal pill bar */
-@container acp-inspector (max-width: 460px) {
+/* Narrow diff overlay: full-bleed sheet + swap vertical sidebar for horizontal pill bar */
+@container acp-body (max-width: 680px) {
+  .inspector[data-mode='diff'] {
+    padding: 0;
+  }
+
+  .diffOverlayFrame {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+@container acp-inspector (max-width: 680px) {
   .diffSidebarRefined {
     display: none;
   }
@@ -2114,6 +2289,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .inspector,
+  .tabBtn,
   .resizer::after,
   .sectionChevron,
   .planProgressFill,

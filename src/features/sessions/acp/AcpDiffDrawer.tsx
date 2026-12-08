@@ -295,11 +295,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   function handleKeyDown(event: React.KeyboardEvent<HTMLElement>) {
     if (event.key === 'Escape') {
       const target = event.target as HTMLElement | null;
-      if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT') return;
+      if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.tagName === 'SELECT') return;
       event.preventDefault();
       event.stopPropagation();
-      if (embedded && onBackToOverview) onBackToOverview();
-      else onClose();
+      onClose();
       return;
     }
     if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.ctrlKey && !event.metaKey) {
@@ -414,12 +413,12 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           type="button"
           className={inspectorStyles.diffBackBtn}
           data-acp-inspector-back=""
-          aria-label={t('sessions.acpInspectorBackOverview', '返回概览')}
-          title={t('sessions.acpInspectorBackOverviewHint', '返回控制台概览（Esc）')}
+          aria-label={t('sessions.acpInspectorBackChanges')}
+          title={t('sessions.acpInspectorBackChangesHint')}
           onClick={onBackToOverview}
         >
           <Icon name="arrowLeft" size={12} />
-          <span>{t('sessions.acpInspectorBackOverview', '返回概览')}</span>
+          <span>{t('sessions.acpInspectorBackChanges')}</span>
         </button>}
         <Icon name="file" size={14} className={styles.diffDrawerGlyph} />
         <div className={styles.diffDrawerPathGroup} title={activeEntry.path}>

@@ -34,7 +34,7 @@
 .acpMain > [data-acp-ask-dock='expanded'] {
   flex: 0 1 auto;
   min-height: 0;
-  max-height: min(44%, 360px);
+  max-height: min(40%, 340px);
 }
 .acpMain > [data-acp-ask-dock='expanded'] > :not([data-acp-ask-body]) {
   flex: none;
@@ -57,6 +57,10 @@
 .acpFooter {
   display: flex; flex: none; flex-direction: column; gap: var(--space-1_5);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
+}
+.statusDockPills {
+  display: inline-flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center;
+  gap: var(--space-1_5); min-width: 0; margin-left: auto;
 }
 .acpBgPillDot {
   flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);

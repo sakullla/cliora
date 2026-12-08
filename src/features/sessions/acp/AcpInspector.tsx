@@ -57,15 +57,17 @@ import {
   buildInspectorChangedFiles,
   buildInspectorModel,
   clampInspectorWidth,
+  defaultInspectorTab,
   defaultInspectorWidth,
-  INSPECTOR_DIFF_MIN_WIDTH,
   INSPECTOR_OVERVIEW_DEFAULT_WIDTH,
   INSPECTOR_OVERVIEW_MAX_WIDTH,
   INSPECTOR_OVERVIEW_MIN_WIDTH,
+  inspectorSectionToTab,
   resolveInspectorDiffFiles,
   type InspectorBackgroundTask,
   type InspectorSectionId,
   type InspectorSubagentSummary,
+  type InspectorTabId,
 } from './inspectorModel';
 import {
   latestTurnTimelineSlice,
@@ -163,6 +165,8 @@ export type AcpInspectorProps = {
   diffState?: AcpInspectorDiffState | null;
   /** Called whenever Diff review state changes (open file, switch file/scope, or return to overview with null). */
   onDiffStateChange?: (next: AcpInspectorDiffState | null) => void;
+  /** Called when the user switches from the focused Diff overlay back to the 2-Tab drawer's Changes tab. */
+  onOpenOverview?: () => void;
   /** Called when the user closes/collapses the Inspector panel. */
   onClose?: () => void;
   /** Scrolls to and highlights an item in the main timeline (step, plan, subagent, or turn user message). */
@@ -179,8 +183,10 @@ export type AcpInspectorProps = {
   onOpenPath?: (target: string) => Promise<void>;
   /** Launches Twiglane review for the session's worktree. */
   onOpenTwiglane?: () => Promise<void>;
-  /** Optional section emphasized/opened on mount. */
-  initialSection?: InspectorSectionId;
+  /** Optional section or tab emphasized/opened on request. */
+  initialSection?: InspectorSectionId | InspectorTabId;
+  /** Monotonic counter so repeated requests for the same section still switch tabs and expand. */
+  sectionNonce?: number;
   /** Reports the real-time docked width in px (0 when closed or overlay) so find layers avoid overlapping Inspector actions. */
   onDockedWidthChange?: (width: number) => void;
   /** Real Git worktree changes summary for this session (R3). */
@@ -342,11 +348,8 @@ const InspectorFileRow = memo(function InspectorFileRow({
 });
 
 /**
- * Right-hand Engineering Inspector for ACP conversations (three-column workspace):
- * aggregates Plan (v1 & v2), Changed Files (Turn / All / Git Worktree), accumulated
- * Diff review comments, Background Tasks, live Subagents, and Turn Outline with
- * local Git checkpoint revert previews, and smoothly widens in place into the
- * embedded Diff review view whenever the reader clicks any changed file.
+ * Right-hand on-demand 2-Tab Engineering Inspector (`changes` / `activity`) paired with a
+ * spacious focused Diff review overlay whenever the reader opens any changed file.
  */
 export const AcpInspector = memo(function AcpInspector({
   snapshot,
@@ -355,6 +358,7 @@ export const AcpInspector = memo(function AcpInspector({
   layout = 'docked',
   diffState,
   onDiffStateChange,
+  onOpenOverview,
   onClose,
   onLocateItem,
   activeItemId = null,
@@ -364,6 +368,7 @@ export const AcpInspector = memo(function AcpInspector({
   onOpenPath,
   onOpenTwiglane,
   initialSection,
+  sectionNonce = 0,
   onDockedWidthChange,
   worktreeChanges = null,
   worktreeLoading = false,
@@ -410,6 +415,12 @@ export const AcpInspector = memo(function AcpInspector({
     onDiffStateChange?.(next);
   }, [controlledDiff, onDiffStateChange]);
 
+  const [activeTab, setActiveTab] = useState<InspectorTabId>(() => (
+    initialSection ? inspectorSectionToTab(initialSection) : 'changes'
+  ));
+  const userPickedTabRef = useRef(Boolean(initialSection));
+  const wasOpenRef = useRef(open);
+
   const [filesScope, setFilesScope] = useState<AcpFilesScope>('all');
   const [filesFilter, setFilesFilter] = useState('');
   const [filesLimit, setFilesLimit] = useState(CHANGED_FILES_PAGE);
@@ -430,9 +441,14 @@ export const AcpInspector = memo(function AcpInspector({
   const revertRequestSeqRef = useRef(0);
 
   const [overviewWidth, setOverviewWidth] = useState<number | null>(null);
-  const [diffWidth, setDiffWidth] = useState<number | null>(null);
   const [parentWidth, setParentWidth] = useState(0);
   const [resizing, setResizing] = useState(false);
+
+  const inspectorTabsId = useId();
+  const changesTabId = `${inspectorTabsId}-tab-changes`;
+  const activityTabId = `${inspectorTabsId}-tab-activity`;
+  const changesPanelId = `${inspectorTabsId}-panel-changes`;
+  const activityPanelId = `${inspectorTabsId}-panel-activity`;
 
   const scopeTablistId = useId();
   const filesPanelId = `${scopeTablistId}-files`;
@@ -463,6 +479,8 @@ export const AcpInspector = memo(function AcpInspector({
     setCommentsPreviewOpen(false);
     closeRevertModal();
     lastAutoLoadedWorktreePathRef.current = null;
+    userPickedTabRef.current = false;
+    setActiveTab('changes');
     if (!controlledDiff) setInternalDiff(null);
   }, [snapshot.id, controlledDiff, closeRevertModal]);
 
@@ -476,13 +494,23 @@ export const AcpInspector = memo(function AcpInspector({
 
   useEffect(() => {
     if (!initialSection) return;
-    setCollapsedSections((current) => {
-      if (!current.has(initialSection)) return current;
-      const next = new Set(current);
-      next.delete(initialSection);
-      return next;
-    });
-  }, [initialSection]);
+    setActiveTab(inspectorSectionToTab(initialSection));
+    userPickedTabRef.current = true;
+    if (
+      initialSection === 'plan'
+      || initialSection === 'files'
+      || initialSection === 'background'
+      || initialSection === 'subagents'
+      || initialSection === 'turns'
+    ) {
+      setCollapsedSections((current) => {
+        if (!current.has(initialSection)) return current;
+        const next = new Set(current);
+        next.delete(initialSection);
+        return next;
+      });
+    }
+  }, [initialSection, sectionNonce]);
 
   // Auto-refresh real Git worktree changes when a turn settles (R3, ADR-3).
   const turnBusy = snapshot.state === 'running' || snapshot.state === 'stopping' || snapshot.state === 'waiting_permission';
@@ -661,6 +689,19 @@ export const AcpInspector = memo(function AcpInspector({
 
   const inDiffMode = Boolean(activeDiff && diffFiles.length > 0);
   const mode: 'overview' | 'diff' = inDiffMode ? 'diff' : 'overview';
+  const effectiveLayout: 'docked' | 'overlay' = inDiffMode ? 'overlay' : layout;
+
+  // When the drawer opens without a prior user tab choice, land on the most relevant tab.
+  useEffect(() => {
+    const prevOpen = wasOpenRef.current;
+    wasOpenRef.current = open;
+    if (!prevOpen && open && !inDiffMode && !userPickedTabRef.current) {
+      setActiveTab(defaultInspectorTab(model, {
+        worktreeFilesCount: worktreeEntries.length,
+        commentsCount: comments.length,
+      }));
+    }
+  }, [open, inDiffMode, model, worktreeEntries.length, comments.length]);
 
   const resolvedDiffActivePath = useMemo(() => {
     if (!activeDiff || !diffFiles.length) return null;
@@ -683,9 +724,15 @@ export const AcpInspector = memo(function AcpInspector({
     void onLoadWorktreeFileDiff(path);
   }, [inDiffMode, activeDiff, resolvedDiffActivePath, onLoadWorktreeFileDiff, worktreeFileDiffs, worktreeDiffLoadingPath, snapshot.id]);
 
-  // Leaving the Diff view gives the keyboard back to the row that opened it.
+  // Leaving the Diff overlay gives the keyboard back to the element that opened it.
   useEffect(() => {
     if (inDiffMode) {
+      if (!wasDiffModeRef.current && !diffOpenerRef.current && typeof document !== 'undefined') {
+        const active = document.activeElement;
+        if (active instanceof HTMLElement && !rootRef.current?.contains(active)) {
+          diffOpenerRef.current = active;
+        }
+      }
       wasDiffModeRef.current = true;
       return;
     }
@@ -707,9 +754,9 @@ export const AcpInspector = memo(function AcpInspector({
     row?.focus({ preventScroll: true });
   }, [inDiffMode]);
 
-  // The narrow Inspector floats over the conversation: a click outside it closes it.
+  // The narrow overview drawer floats over the conversation: a click outside it closes it.
   useEffect(() => {
-    if (layout !== 'overlay' || !open) return undefined;
+    if (layout !== 'overlay' || inDiffMode || !open) return undefined;
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null;
       if (!target) return;
@@ -720,35 +767,40 @@ export const AcpInspector = memo(function AcpInspector({
     };
     document.addEventListener('pointerdown', onPointerDown);
     return () => document.removeEventListener('pointerdown', onPointerDown);
-  }, [layout, open, onClose]);
+  }, [layout, inDiffMode, open, onClose]);
 
   const handleInspectorKeyDown = useCallback((event: React.KeyboardEvent<HTMLElement>) => {
     if (event.key !== 'Escape') return;
-    if (layout !== 'overlay') return;
     if (revertModal.phase !== 'closed') return;
+    const target = event.target as HTMLElement | null;
+    if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.tagName === 'SELECT') return;
+    if (inDiffMode) {
+      event.preventDefault();
+      event.stopPropagation();
+      updateDiff(null);
+      return;
+    }
+    if (layout !== 'overlay') return;
     event.preventDefault();
     event.stopPropagation();
     onClose?.();
-  }, [layout, onClose, revertModal.phase]);
+  }, [inDiffMode, layout, onClose, revertModal.phase, updateDiff]);
 
   const resolvedWidth = useMemo(() => {
-    if (layout === 'overlay' && mode === 'diff') return undefined;
-    const raw = mode === 'diff'
-      ? (diffWidth ?? defaultInspectorWidth('diff', parentWidth))
-      : (overviewWidth ?? defaultInspectorWidth('overview', parentWidth));
-    return clampInspectorWidth(raw, mode, parentWidth);
-  }, [layout, mode, diffWidth, overviewWidth, parentWidth]);
+    if (inDiffMode) return undefined;
+    const raw = overviewWidth ?? defaultInspectorWidth('overview', parentWidth);
+    return clampInspectorWidth(raw, 'overview', parentWidth);
+  }, [inDiffMode, overviewWidth, parentWidth]);
   const widthLimits = useMemo(() => ({
-    min: clampInspectorWidth(mode === 'diff' ? INSPECTOR_DIFF_MIN_WIDTH : INSPECTOR_OVERVIEW_MIN_WIDTH, mode, parentWidth),
-    max: clampInspectorWidth(mode === 'diff' ? Number.MAX_SAFE_INTEGER : INSPECTOR_OVERVIEW_MAX_WIDTH, mode, parentWidth),
-  }), [mode, parentWidth]);
+    min: clampInspectorWidth(INSPECTOR_OVERVIEW_MIN_WIDTH, 'overview', parentWidth),
+    max: clampInspectorWidth(INSPECTOR_OVERVIEW_MAX_WIDTH, 'overview', parentWidth),
+  }), [parentWidth]);
   const setWidth = useCallback((width: number) => {
-    const next = clampInspectorWidth(width, mode, parentWidth);
-    if (mode === 'diff') setDiffWidth(next);
-    else setOverviewWidth(next);
-  }, [mode, parentWidth]);
+    const next = clampInspectorWidth(width, 'overview', parentWidth);
+    setOverviewWidth(next);
+  }, [parentWidth]);
 
-  const reportedDockedWidth = open && layout === 'docked'
+  const reportedDockedWidth = open && !inDiffMode && layout === 'docked'
     ? (resolvedWidth ?? INSPECTOR_OVERVIEW_DEFAULT_WIDTH)
     : 0;
   const onDockedWidthChangeRef = useRef(onDockedWidthChange);
@@ -759,6 +811,23 @@ export const AcpInspector = memo(function AcpInspector({
   useEffect(() => () => {
     onDockedWidthChangeRef.current?.(0);
   }, []);
+
+  const selectTab = useCallback((tab: InspectorTabId) => {
+    setActiveTab(tab);
+    userPickedTabRef.current = true;
+  }, []);
+
+  const handleInspectorTabKeyDown = useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Home' && event.key !== 'End') return;
+    event.preventDefault();
+    const next: InspectorTabId = event.key === 'Home'
+      ? 'changes'
+      : event.key === 'End'
+        ? 'activity'
+        : activeTab === 'changes' ? 'activity' : 'changes';
+    selectTab(next);
+    document.getElementById(next === 'changes' ? changesTabId : activityTabId)?.focus();
+  }, [activeTab, selectTab, changesTabId, activityTabId]);
 
   const toggleSection = useCallback((section: InspectorSectionId) => {
     setCollapsedSections((current) => {
@@ -938,7 +1007,7 @@ export const AcpInspector = memo(function AcpInspector({
   }, [sendCommentsHandler, effectiveCanSend, sendingComments, comments, snapshot.directory, clearCommentsHandler]);
 
   function startResize(event: React.PointerEvent<HTMLDivElement>) {
-    if (layout === 'overlay' && mode === 'diff') return;
+    if (inDiffMode) return;
     const panel = rootRef.current;
     if (!panel) return;
     event.preventDefault();
@@ -963,7 +1032,8 @@ export const AcpInspector = memo(function AcpInspector({
   }
 
   function resizeWithKeyboard(event: React.KeyboardEvent<HTMLDivElement>) {
-    const current = resolvedWidth ?? defaultInspectorWidth(mode, parentWidth);
+    if (inDiffMode) return;
+    const current = resolvedWidth ?? defaultInspectorWidth('overview', parentWidth);
     const next = event.key === 'ArrowLeft'
       ? current + 16
       : event.key === 'ArrowRight'
@@ -979,8 +1049,7 @@ export const AcpInspector = memo(function AcpInspector({
   }
 
   function resetResize() {
-    if (mode === 'diff') setDiffWidth(null);
-    else setOverviewWidth(null);
+    setOverviewWidth(null);
   }
 
   if (!open) return null;
@@ -1000,10 +1069,37 @@ export const AcpInspector = memo(function AcpInspector({
   // A closed or failed connection leaves the panel showing the last known state.
   const transportPhase = snapshot.transport?.phase;
   const stale = !live || transportPhase === 'closed' || transportPhase === 'failed';
-  const hasAnyContent = model.hasContent || showFilesSection || comments.length > 0;
+  const hasChangesContent = showFilesSection || comments.length > 0;
+  const hasActivityContent = model.plan.plans.length > 0
+    || model.background.length > 0
+    || model.subagents.length > 0
+    || model.turns.length > 0;
+  const hasAnyContent = model.hasContent || hasChangesContent || hasActivityContent;
   const headerFileCount = effectiveFilesScope === 'worktree' && worktreeEntries.length > 0
     ? worktreeEntries.length
     : (model.counts.files || worktreeEntries.length);
+  const activityRunning = model.counts.background > 0 || model.counts.activeSubagents > 0;
+  const activityBadgeCount = activityRunning
+    ? (model.counts.background + model.counts.activeSubagents)
+    : (model.counts.turns || model.counts.planSteps);
+
+  let latestCheckpointTurn: { turnId: string; index: number; prompt: string } | null = null;
+  if (canRevert && checkpoints?.available && checkpoints.items.length > 0) {
+    for (let i = model.turns.length - 1; i >= 0; i -= 1) {
+      const turn = model.turns[i];
+      if (checkpointsByTurnId.has(turn.turnId)) {
+        latestCheckpointTurn = { turnId: turn.turnId, index: turn.index, prompt: turn.prompt };
+        break;
+      }
+    }
+    if (!latestCheckpointTurn) {
+      const latest = checkpoints.items[checkpoints.items.length - 1];
+      if (latest) {
+        latestCheckpointTurn = { turnId: latest.turnId, index: checkpoints.items.length, prompt: '' };
+      }
+    }
+  }
+  const checkpointCount = checkpoints?.available ? checkpoints.items.length : 0;
 
   const activeDiffCheckpoint = inDiffMode && resolvedDiffActivePath && canRevert
     ? findCheckpointForFile(checkpoints, resolvedDiffActivePath, snapshot.directory)
@@ -1136,14 +1232,19 @@ export const AcpInspector = memo(function AcpInspector({
     style={resolvedWidth != null ? { width: resolvedWidth } : undefined}
     data-acp-inspector=""
     data-mode={mode}
-    data-layout={layout}
+    data-layout={effectiveLayout}
+    data-diff-overlay={inDiffMode || undefined}
+    data-active-tab={!inDiffMode ? activeTab : undefined}
     data-resizing={resizing || undefined}
     data-has-content={hasAnyContent || undefined}
     role="complementary"
     aria-label={t('sessions.acpInspectorTitle', '控制台')}
     onKeyDown={handleInspectorKeyDown}
+    onClick={inDiffMode ? (event) => {
+      if (event.target === event.currentTarget) updateDiff(null);
+    } : undefined}
   >
-    {!(layout === 'overlay' && mode === 'diff') && <div
+    {!inDiffMode && <div
       className={styles.resizer}
       data-acp-inspector-resizer=""
       role="separator"
@@ -1161,108 +1262,88 @@ export const AcpInspector = memo(function AcpInspector({
     />}
 
     {inDiffMode && activeDiff
-      ? <AcpDiffDrawer
-        open
-        embedded
-        files={diffFiles}
-        activePath={resolvedDiffActivePath}
-        directory={snapshot.directory}
-        scope={diffAvailableScopes.length > 1 || canToggleDiffScope || activeDiff.scope === 'worktree' ? activeDiff.scope : undefined}
-        availableScopes={diffAvailableScopes.length > 1 ? diffAvailableScopes : undefined}
-        allFilesCount={model.files.all.length}
-        worktreeFilesCount={worktreeEntries.length}
-        worktreeBranch={worktreeChanges?.branch ?? null}
-        worktreeLoading={worktreeLoading}
-        worktreeDiffLoading={activeDiff.scope === 'worktree' && resolvedDiffActivePath != null && worktreeDiffLoadingPath === resolvedDiffActivePath}
-        worktreeDiffError={activeDiff.scope === 'worktree' ? worktreeDiffError : null}
-        onRefreshWorktree={onRefreshWorktree ? triggerRefreshWorktree : undefined}
-        onRetryWorktreeDiff={onLoadWorktreeFileDiff ? (path) => {
-          lastAutoLoadedWorktreePathRef.current = `${snapshot.id}:${path}`;
-          void onLoadWorktreeFileDiff(path);
-        } : undefined}
-        onChangeScope={diffAvailableScopes.length > 1
-          ? (nextScope) => {
-              const nextFiles = resolveFilesForScope(nextScope, activeDiff.segmentId, activeDiff.files);
-              const keepPath = nextFiles.some((item) => item.path === activeDiff.activePath)
-                ? activeDiff.activePath
-                : (nextFiles[0]?.path ?? activeDiff.activePath);
-              updateDiff({
-                scope: nextScope,
-                segmentId: nextScope === 'turn' ? (activeDiff.segmentId ?? null) : null,
-                ...(nextScope === 'turn' && activeDiff.segmentId && activeDiff.files ? { files: activeDiff.files } : {}),
-                activePath: keepPath,
-              });
-            }
-          : undefined}
-        onToggleScope={canToggleDiffScope && diffAvailableScopes.length <= 1
-          ? () => {
-              const nextScope: AcpFilesScope = activeDiff.scope === 'all' ? 'turn' : 'all';
-              const nextFiles = resolveFilesForScope(nextScope, activeDiff.segmentId, activeDiff.files);
-              const keepPath = nextFiles.some((item) => item.path === activeDiff.activePath)
-                ? activeDiff.activePath
-                : (nextFiles[0]?.path ?? activeDiff.activePath);
-              updateDiff({
-                scope: nextScope,
-                segmentId: activeDiff.segmentId ?? null,
-                ...(activeDiff.segmentId && activeDiff.files ? { files: activeDiff.files } : {}),
-                activePath: keepPath,
-              });
-            }
-          : undefined}
-        onSelectPath={(path) => updateDiff({ ...activeDiff, activePath: path })}
-        onBackToOverview={() => updateDiff(null)}
-        onClose={() => {
-          updateDiff(null);
-          if (layout === 'overlay') onClose?.();
-        }}
-        onLocateStep={onLocateItem
-          ? (stepId) => {
-              if (layout === 'overlay') onClose?.();
-              onLocateItem(stepId);
-            }
-          : undefined}
-        onOpenPath={onOpenPath}
-        onOpenTwiglane={onOpenTwiglane}
-        diffComments={comments}
-        canSendReview={effectiveCanSend}
-        onInsertDiffComments={insertCommentsHandler}
-        onSendDiffComments={sendCommentsHandler}
-        onClearDiffComments={clearCommentsHandler}
-        onRemoveDiffComment={removeCommentHandler}
-        onRevertFile={activeDiffCheckpoint && !turnBusy ? handleRevertFileTrigger : undefined}
-        revertBusy={turnBusy || revertModal.phase === 'loading' || revertModal.phase === 'executing'}
-      />
+      ? <div className={styles.diffOverlayFrame} data-acp-diff-overlay-frame="">
+        <AcpDiffDrawer
+          open
+          embedded
+          files={diffFiles}
+          activePath={resolvedDiffActivePath}
+          directory={snapshot.directory}
+          scope={diffAvailableScopes.length > 1 || canToggleDiffScope || activeDiff.scope === 'worktree' ? activeDiff.scope : undefined}
+          availableScopes={diffAvailableScopes.length > 1 ? diffAvailableScopes : undefined}
+          allFilesCount={model.files.all.length}
+          worktreeFilesCount={worktreeEntries.length}
+          worktreeBranch={worktreeChanges?.branch ?? null}
+          worktreeLoading={worktreeLoading}
+          worktreeDiffLoading={activeDiff.scope === 'worktree' && resolvedDiffActivePath != null && worktreeDiffLoadingPath === resolvedDiffActivePath}
+          worktreeDiffError={activeDiff.scope === 'worktree' ? worktreeDiffError : null}
+          onRefreshWorktree={onRefreshWorktree ? triggerRefreshWorktree : undefined}
+          onRetryWorktreeDiff={onLoadWorktreeFileDiff ? (path) => {
+            lastAutoLoadedWorktreePathRef.current = `${snapshot.id}:${path}`;
+            void onLoadWorktreeFileDiff(path);
+          } : undefined}
+          onChangeScope={diffAvailableScopes.length > 1
+            ? (nextScope) => {
+                const nextFiles = resolveFilesForScope(nextScope, activeDiff.segmentId, activeDiff.files);
+                const keepPath = nextFiles.some((item) => item.path === activeDiff.activePath)
+                  ? activeDiff.activePath
+                  : (nextFiles[0]?.path ?? activeDiff.activePath);
+                updateDiff({
+                  scope: nextScope,
+                  segmentId: nextScope === 'turn' ? (activeDiff.segmentId ?? null) : null,
+                  ...(nextScope === 'turn' && activeDiff.segmentId && activeDiff.files ? { files: activeDiff.files } : {}),
+                  activePath: keepPath,
+                });
+              }
+            : undefined}
+          onToggleScope={canToggleDiffScope && diffAvailableScopes.length <= 1
+            ? () => {
+                const nextScope: AcpFilesScope = activeDiff.scope === 'all' ? 'turn' : 'all';
+                const nextFiles = resolveFilesForScope(nextScope, activeDiff.segmentId, activeDiff.files);
+                const keepPath = nextFiles.some((item) => item.path === activeDiff.activePath)
+                  ? activeDiff.activePath
+                  : (nextFiles[0]?.path ?? activeDiff.activePath);
+                updateDiff({
+                  scope: nextScope,
+                  segmentId: activeDiff.segmentId ?? null,
+                  ...(activeDiff.segmentId && activeDiff.files ? { files: activeDiff.files } : {}),
+                  activePath: keepPath,
+                });
+              }
+            : undefined}
+          onSelectPath={(path) => updateDiff({ ...activeDiff, activePath: path })}
+          onBackToOverview={() => {
+            selectTab('changes');
+            if (onOpenOverview) onOpenOverview();
+            else updateDiff(null);
+          }}
+          onClose={() => {
+            updateDiff(null);
+          }}
+          onLocateStep={onLocateItem
+            ? (stepId) => {
+                updateDiff(null);
+                if (layout === 'overlay') onClose?.();
+                onLocateItem(stepId);
+              }
+            : undefined}
+          onOpenPath={onOpenPath}
+          onOpenTwiglane={onOpenTwiglane}
+          diffComments={comments}
+          canSendReview={effectiveCanSend}
+          onInsertDiffComments={insertCommentsHandler}
+          onSendDiffComments={sendCommentsHandler}
+          onClearDiffComments={clearCommentsHandler}
+          onRemoveDiffComment={removeCommentHandler}
+          onRevertFile={activeDiffCheckpoint && !turnBusy ? handleRevertFileTrigger : undefined}
+          revertBusy={turnBusy || revertModal.phase === 'loading' || revertModal.phase === 'executing'}
+        />
+      </div>
       : <>
         <header className={styles.header} data-acp-inspector-header="">
           <div className={styles.headerTitleGroup}>
             <Icon name="columns" size={14} className={styles.headerIcon} />
             <span className={styles.headerTitle}>{t('sessions.acpInspectorTitle', '控制台')}</span>
-            <div className={styles.headerSummaryPills}>
-              {model.counts.background > 0 && <span
-                className={styles.headerPill}
-                data-tone="running"
-                title={t('sessions.acpBackgroundTasks', { count: model.counts.background })}
-              >
-                <span className={styles.pulseDot} aria-hidden="true" />
-                {model.counts.background}
-              </span>}
-              {headerFileCount > 0 && <span
-                className={styles.headerPill}
-                title={t('sessions.acpChangedFilesSummary', { count: headerFileCount })}
-              >
-                <Icon name="file" size={10} />
-                {headerFileCount}
-              </span>}
-              {comments.length > 0 && <span
-                className={styles.headerPill}
-                data-tone="accent"
-                data-acp-inspector-comments-pill={comments.length}
-                title={isZh ? `${comments.length} 条 Diff 批注` : `${comments.length} diff comments`}
-              >
-                <Icon name="chat" size={10} />
-                {comments.length}
-              </span>}
-            </div>
           </div>
           <div className={styles.headerActions}>
             {onClose && <button
@@ -1281,299 +1362,278 @@ export const AcpInspector = memo(function AcpInspector({
           </p>}
         </header>
 
-        <div className={styles.body} data-acp-inspector-body="">
+        <div className={styles.tabBar} data-acp-inspector-tabs="">
+          <div
+            className={styles.tabList}
+            role="tablist"
+            aria-label={t('sessions.acpInspectorTabsLabel')}
+            onKeyDown={handleInspectorTabKeyDown}
+          >
+            <button
+              type="button"
+              role="tab"
+              id={changesTabId}
+              aria-controls={changesPanelId}
+              aria-selected={activeTab === 'changes'}
+              tabIndex={activeTab === 'changes' ? 0 : -1}
+              className={styles.tabBtn}
+              data-active={activeTab === 'changes' || undefined}
+              data-acp-inspector-tab="changes"
+              onClick={() => selectTab('changes')}
+            >
+              <span className={styles.tabLabel}>{t('sessions.acpInspectorTabChanges')}</span>
+              {headerFileCount > 0 && <span className={styles.tabCount}>{headerFileCount}</span>}
+              {comments.length > 0 && <span
+                className={styles.tabCount}
+                data-tone="accent"
+                data-acp-inspector-comments-pill={comments.length}
+                title={isZh ? `${comments.length} 条 Diff 批注` : `${comments.length} diff comments`}
+              >
+                <Icon name="chat" size={9} />
+                {comments.length}
+              </span>}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id={activityTabId}
+              aria-controls={activityPanelId}
+              aria-selected={activeTab === 'activity'}
+              tabIndex={activeTab === 'activity' ? 0 : -1}
+              className={styles.tabBtn}
+              data-active={activeTab === 'activity' || undefined}
+              data-acp-inspector-tab="activity"
+              onClick={() => selectTab('activity')}
+            >
+              {activityRunning && <span className={styles.pulseDot} aria-hidden="true" />}
+              <span className={styles.tabLabel}>{t('sessions.acpInspectorTabActivity')}</span>
+              {activityBadgeCount > 0 && <span
+                className={styles.tabCount}
+                data-tone={activityRunning ? 'running' : undefined}
+              >
+                {activityBadgeCount}
+              </span>}
+            </button>
+          </div>
+        </div>
+
+        <div
+          id={activeTab === 'changes' ? changesPanelId : activityPanelId}
+          role="tabpanel"
+          aria-labelledby={activeTab === 'changes' ? changesTabId : activityTabId}
+          className={styles.body}
+          data-acp-inspector-body=""
+          data-acp-inspector-panel={activeTab}
+        >
           {actionError && <p className={styles.inlineError} role="alert" data-acp-inspector-error="">{actionError}</p>}
 
-          {/* Accumulated Cross-File Diff Review Comments Bar (R4) */}
-          {comments.length > 0 && <section
-            className={styles.commentsCard}
-            data-acp-inspector-comments-bar=""
-            aria-label={isZh ? 'Diff 审阅批注' : 'Diff review comments'}
-          >
-            <div className={styles.commentsBarMain}>
-              <button
-                type="button"
-                className={styles.commentsBarToggle}
-                data-acp-inspector-comments-toggle=""
-                aria-expanded={commentsPreviewOpen}
-                onClick={() => setCommentsPreviewOpen((current) => !current)}
-              >
-                <Icon name="chevronRight" size={11} className={styles.commentsBarChevron} />
-                <Icon name="chat" size={12} />
-                <span className={styles.commentsBarCount} data-acp-inspector-comments-count={comments.length}>
-                  {isZh ? `${comments.length} 条待发批注` : `${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}`}
-                </span>
-              </button>
-              <button
-                type="button"
-                className={styles.miniIconBtn}
-                data-tone="danger"
-                data-acp-inspector-comments-clear=""
-                aria-label={isZh ? '清空全部批注' : 'Clear all comments'}
-                title={isZh ? '清空全部批注' : 'Clear all comments'}
-                onClick={clearCommentsHandler}
-              >
-                <Icon name="trash" size={11} />
-              </button>
-            </div>
-            <div className={styles.commentsBarActions}>
-              <button
-                type="button"
-                className={styles.commentsBarBtn}
-                data-acp-inspector-comments-copy=""
-                data-copy-result={copyCommentsResult || undefined}
-                onClick={handleCopyComments}
-              >
-                <Icon name={copyCommentsResult === 'copied' ? 'check' : 'copy'} size={11} />
-                <span>{copyCommentsLabel}</span>
-              </button>
-              {insertCommentsHandler && <button
-                type="button"
-                className={styles.commentsBarBtn}
-                data-acp-inspector-comments-insert=""
-                onClick={handleInsertComments}
-              >
-                <Icon name="pencil" size={11} />
-                <span>{isZh ? '填入草稿' : 'Insert draft'}</span>
-              </button>}
-              {sendCommentsHandler && <button
-                type="button"
-                className={styles.commentsBarBtn}
-                data-tone="primary"
-                data-acp-inspector-comments-send=""
-                disabled={!effectiveCanSend || sendingComments}
-                title={!effectiveCanSend
-                  ? (isZh ? '当前会话暂不可发送消息，仍可查看、编辑、删除或复制批注' : 'Session cannot accept messages right now')
-                  : (isZh ? '以纯文本直接发送审阅批注到对话' : 'Send review comments directly as plain text')}
-                onClick={() => { void handleSendComments(); }}
-              >
-                <Icon name="arrowRight" size={11} />
-                <span>{sendingComments ? (isZh ? '发送中…' : 'Sending…') : (isZh ? '直接发送' : 'Send')}</span>
-              </button>}
-            </div>
-            {commentsPreviewOpen && <ul className={styles.commentsPreviewList} data-acp-inspector-comments-list="">
-              {comments.map((comment) => {
-                const relPath = normalizeReviewPath(comment.path, snapshot.directory);
-                const toolMatch = model.files.all.find((entry) => (
-                  entry.path === comment.path || normalizeReviewPath(entry.path, snapshot.directory) === relPath
-                ));
-                const wtMatch = worktreeEntries.find((entry) => (
-                  entry.path === comment.path || normalizeReviewPath(entry.path, snapshot.directory) === relPath
-                ));
-                return <li key={comment.id} className={styles.commentsPreviewItem} data-comment-id={comment.id}>
-                  <div className={styles.commentsPreviewMeta}>
-                    {toolMatch
-                      ? <button
-                        type="button"
-                        className={styles.commentsPreviewPathBtn}
-                        onClick={() => openFileDiff(toolMatch.path, 'all')}
-                      >
-                        {relPath}:{comment.line}
-                      </button>
-                      : wtMatch
+          {activeTab === 'changes' ? <>
+            {/* Accumulated Cross-File Diff Review Comments Bar (R4) */}
+            {comments.length > 0 && <section
+              className={styles.commentsCard}
+              data-acp-inspector-comments-bar=""
+              aria-label={isZh ? 'Diff 审阅批注' : 'Diff review comments'}
+            >
+              <div className={styles.commentsBarMain}>
+                <button
+                  type="button"
+                  className={styles.commentsBarToggle}
+                  data-acp-inspector-comments-toggle=""
+                  aria-expanded={commentsPreviewOpen}
+                  onClick={() => setCommentsPreviewOpen((current) => !current)}
+                >
+                  <Icon name="chevronRight" size={11} className={styles.commentsBarChevron} />
+                  <Icon name="chat" size={12} />
+                  <span className={styles.commentsBarCount} data-acp-inspector-comments-count={comments.length}>
+                    {isZh ? `${comments.length} 条待发批注` : `${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}`}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.miniIconBtn}
+                  data-tone="danger"
+                  data-acp-inspector-comments-clear=""
+                  aria-label={isZh ? '清空全部批注' : 'Clear all comments'}
+                  title={isZh ? '清空全部批注' : 'Clear all comments'}
+                  onClick={clearCommentsHandler}
+                >
+                  <Icon name="trash" size={11} />
+                </button>
+              </div>
+              <div className={styles.commentsBarActions}>
+                <button
+                  type="button"
+                  className={styles.commentsBarBtn}
+                  data-acp-inspector-comments-copy=""
+                  data-copy-result={copyCommentsResult || undefined}
+                  onClick={handleCopyComments}
+                >
+                  <Icon name={copyCommentsResult === 'copied' ? 'check' : 'copy'} size={11} />
+                  <span>{copyCommentsLabel}</span>
+                </button>
+                {insertCommentsHandler && <button
+                  type="button"
+                  className={styles.commentsBarBtn}
+                  data-acp-inspector-comments-insert=""
+                  onClick={handleInsertComments}
+                >
+                  <Icon name="pencil" size={11} />
+                  <span>{isZh ? '填入草稿' : 'Insert draft'}</span>
+                </button>}
+                {sendCommentsHandler && <button
+                  type="button"
+                  className={styles.commentsBarBtn}
+                  data-tone="primary"
+                  data-acp-inspector-comments-send=""
+                  disabled={!effectiveCanSend || sendingComments}
+                  title={!effectiveCanSend
+                    ? (isZh ? '当前会话暂不可发送消息，仍可查看、编辑、删除或复制批注' : 'Session cannot accept messages right now')
+                    : (isZh ? '以纯文本直接发送审阅批注到对话' : 'Send review comments directly as plain text')}
+                  onClick={() => { void handleSendComments(); }}
+                >
+                  <Icon name="arrowRight" size={11} />
+                  <span>{sendingComments ? (isZh ? '发送中…' : 'Sending…') : (isZh ? '直接发送' : 'Send')}</span>
+                </button>}
+              </div>
+              {commentsPreviewOpen && <ul className={styles.commentsPreviewList} data-acp-inspector-comments-list="">
+                {comments.map((comment) => {
+                  const relPath = normalizeReviewPath(comment.path, snapshot.directory);
+                  const toolMatch = model.files.all.find((entry) => (
+                    entry.path === comment.path || normalizeReviewPath(entry.path, snapshot.directory) === relPath
+                  ));
+                  const wtMatch = worktreeEntries.find((entry) => (
+                    entry.path === comment.path || normalizeReviewPath(entry.path, snapshot.directory) === relPath
+                  ));
+                  return <li key={comment.id} className={styles.commentsPreviewItem} data-comment-id={comment.id}>
+                    <div className={styles.commentsPreviewMeta}>
+                      {toolMatch
                         ? <button
                           type="button"
                           className={styles.commentsPreviewPathBtn}
-                          onClick={() => openFileDiff(wtMatch.path, 'worktree')}
+                          onClick={() => openFileDiff(toolMatch.path, 'all')}
                         >
                           {relPath}:{comment.line}
                         </button>
-                        : <span className={styles.commentsPreviewPath}>{relPath}:{comment.line}</span>}
-                    <button
+                        : wtMatch
+                          ? <button
+                            type="button"
+                            className={styles.commentsPreviewPathBtn}
+                            onClick={() => openFileDiff(wtMatch.path, 'worktree')}
+                          >
+                            {relPath}:{comment.line}
+                          </button>
+                          : <span className={styles.commentsPreviewPath}>{relPath}:{comment.line}</span>}
+                      <button
+                        type="button"
+                        className={styles.miniIconBtn}
+                        data-tone="danger"
+                        aria-label={isZh ? '删除批注' : 'Delete comment'}
+                        onClick={() => removeCommentHandler(comment.id)}
+                      >
+                        <Icon name="close" size={10} />
+                      </button>
+                    </div>
+                    <p className={styles.commentsPreviewBody}>{comment.body}</p>
+                  </li>;
+                })}
+              </ul>}
+            </section>}
+
+            {/* Changed Files Surface (Turn / All / Git Worktree) */}
+            {showFilesSection && <section
+              className={styles.changesSurface}
+              data-section="files"
+              data-acp-inspector-section="files"
+              data-open=""
+              aria-label={t('sessions.acpChangedFilesTitle')}
+            >
+              <div className={styles.filesToolbar}>
+                {overviewScopes.length > 1
+                  ? <div
+                    className={styles.scopeTabs}
+                    role="tablist"
+                    aria-label={t('sessions.acpChangedFilesTitle')}
+                    onKeyDown={handleScopeTabKeyDown}
+                  >
+                    {overviewScopes.includes('turn') && <button
                       type="button"
-                      className={styles.miniIconBtn}
-                      data-tone="danger"
-                      aria-label={isZh ? '删除批注' : 'Delete comment'}
-                      onClick={() => removeCommentHandler(comment.id)}
+                      role="tab"
+                      id={turnTabId}
+                      aria-controls={filesPanelId}
+                      aria-selected={effectiveFilesScope === 'turn'}
+                      tabIndex={effectiveFilesScope === 'turn' ? 0 : -1}
+                      className={styles.scopeTab}
+                      data-active={effectiveFilesScope === 'turn' || undefined}
+                      data-acp-inspector-files-scope="turn"
+                      onClick={() => setFilesScopeAndReset('turn')}
                     >
-                      <Icon name="close" size={10} />
-                    </button>
+                      {t('sessions.acpDiffDrawerScopeTurn')} ({model.files.currentTurn.length})
+                    </button>}
+                    {overviewScopes.includes('all') && <button
+                      type="button"
+                      role="tab"
+                      id={allTabId}
+                      aria-controls={filesPanelId}
+                      aria-selected={effectiveFilesScope === 'all'}
+                      tabIndex={effectiveFilesScope === 'all' ? 0 : -1}
+                      className={styles.scopeTab}
+                      data-active={effectiveFilesScope === 'all' || undefined}
+                      data-acp-inspector-files-scope="all"
+                      onClick={() => setFilesScopeAndReset('all')}
+                    >
+                      {t('sessions.acpDiffDrawerScopeAll', { count: model.files.all.length })}
+                    </button>}
+                    {overviewScopes.includes('worktree') && <button
+                      type="button"
+                      role="tab"
+                      id={worktreeTabId}
+                      aria-controls={filesPanelId}
+                      aria-selected={effectiveFilesScope === 'worktree'}
+                      tabIndex={effectiveFilesScope === 'worktree' ? 0 : -1}
+                      className={styles.scopeTab}
+                      data-active={effectiveFilesScope === 'worktree' || undefined}
+                      data-acp-inspector-files-scope="worktree"
+                      onClick={() => setFilesScopeAndReset('worktree')}
+                    >
+                      {isZh ? '工作树' : 'Worktree'}
+                      {worktreeChanges?.available ? ` (${worktreeEntries.length})` : ''}
+                    </button>}
                   </div>
-                  <p className={styles.commentsPreviewBody}>{comment.body}</p>
-                </li>;
-              })}
-            </ul>}
-          </section>}
-
-          {/* 1. Plan Section (v1 & v2 compatible) */}
-          {model.plan.plans.length > 0 && <section
-            className={styles.section}
-            data-section="plan"
-            data-acp-inspector-section="plan"
-            data-open={isSectionOpen('plan') || undefined}
-            aria-label={t('sessions.acpInspectorPlan', '任务计划')}
-          >
-            <div className={styles.sectionHead}>
-              <button
-                type="button"
-                className={styles.sectionToggle}
-                aria-expanded={isSectionOpen('plan')}
-                onClick={() => toggleSection('plan')}
-              >
-                <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
-                <Icon name={model.plan.finished ? 'check' : 'list'} size={12} className={styles.sectionIcon} />
-                <span className={styles.sectionTitle}>{t('sessions.acpInspectorPlan', '任务计划')}</span>
-                <span
-                  className={styles.sectionBadge}
-                  data-tone={model.plan.finished ? 'done' : 'running'}
-                >
-                  {model.plan.completedSteps}/{model.plan.totalSteps}
-                </span>
-              </button>
-              {model.plan.activePlan?.itemId && onLocateItem && <button
-                type="button"
-                className={styles.miniIconBtn}
-                data-acp-inspector-plan-locate=""
-                aria-label={t('sessions.acpBackgroundLocate')}
-                title={t('sessions.acpBackgroundLocate')}
-                onClick={() => onLocateItem(model.plan.activePlan!.itemId!)}
-              >
-                <Icon name="arrowUpRight" size={11} />
-              </button>}
-            </div>
-
-            {isSectionOpen('plan') && <div className={styles.sectionBody}>
-              {model.plan.plans.map((group) => <div key={group.id} className={styles.planBlock} data-acp-inspector-plan-group={group.id}>
-                {group.total > 0 && <div className={styles.planProgressRow}>
-                  <span
-                    className={styles.planProgressBar}
-                    data-finished={group.finished || undefined}
-                    role="progressbar"
-                    aria-label={t('sessions.acpPlanProgress')}
-                    aria-valuemin={0}
-                    aria-valuemax={group.total}
-                    aria-valuenow={group.done}
-                  >
-                    <span className={styles.planProgressFill} style={{ width: `${group.progress}%` }} />
-                  </span>
-                  <span className={styles.planProgressPct}>{group.progress}%</span>
-                </div>}
-                {group.entries.length > 0 && <ol className={styles.planSteps}>
-                  {group.entries.map((entry, index) => <li
-                    key={`${group.id}:${index}`}
-                    className={styles.planStep}
-                    data-status={entry.status}
-                    data-priority={entry.priority}
-                  >
-                    <span className={styles.planStepGlyph} aria-label={t(planStatusKey(entry.status))}>
-                      <Icon name={planStatusIcon(entry.status)} size={10} />
-                    </span>
-                    <span className={styles.planStepText}>{entry.content}</span>
-                    {entry.priority === 'high' && entry.status !== 'completed' && <span className={styles.planPriorityTag}>
-                      {t(planPriorityKey(entry.priority))}
-                    </span>}
-                  </li>)}
-                </ol>}
-                {group.entries.length === 0 && group.markdown && <p className={styles.planMarkdownNote}>
-                  {group.markdown}
-                </p>}
-              </div>)}
-            </div>}
-          </section>}
-
-          {/* 2. Changed Files Section (Turn / All / Git Worktree) */}
-          {showFilesSection && <section
-            className={styles.section}
-            data-section="files"
-            data-acp-inspector-section="files"
-            data-open={isSectionOpen('files') || undefined}
-            aria-label={t('sessions.acpChangedFilesTitle')}
-          >
-            <div className={styles.sectionHead}>
-              <button
-                type="button"
-                className={styles.sectionToggle}
-                aria-expanded={isSectionOpen('files')}
-                onClick={() => toggleSection('files')}
-              >
-                <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
-                <Icon name="file" size={12} className={styles.sectionIcon} />
-                <span className={styles.sectionTitle}>{t('sessions.acpChangedFilesTitle')}</span>
-                <span className={styles.sectionBadge}>{scopedSummary.files}</span>
-              </button>
-              <div className={styles.sectionMetaRight}>
-                {(scopedSummary.added > 0 || scopedSummary.removed > 0) && <span className={styles.deltaStats}>
-                  {scopedSummary.added > 0 && <span className={styles.deltaAdded}>{t('sessions.acpDiffAdded', { count: scopedSummary.added })}</span>}
-                  {scopedSummary.removed > 0 && <span className={styles.deltaRemoved}>{t('sessions.acpDiffRemoved', { count: scopedSummary.removed })}</span>}
-                </span>}
-                {effectiveFilesScope === 'worktree' && onRefreshWorktree && <button
-                  type="button"
-                  className={styles.miniIconBtn}
-                  data-acp-inspector-worktree-refresh=""
-                  disabled={worktreeLoading}
-                  aria-label={isZh ? '刷新工作树变更' : 'Refresh worktree changes'}
-                  title={isZh ? '刷新工作树变更' : 'Refresh worktree changes'}
-                  onClick={triggerRefreshWorktree}
-                >
-                  <Icon name="refresh" size={11} />
-                </button>}
-                {onOpenTwiglane && <button
-                  type="button"
-                  className={styles.sectionActionBtn}
-                  data-tone="accent"
-                  data-acp-inspector-twiglane=""
-                  disabled={openingTwiglane}
-                  title={t('sessions.acpDiffDrawerTwiglane')}
-                  onClick={handleOpenTwiglane}
-                >
-                  <Icon name="branch" size={11} />
-                </button>}
-              </div>
-            </div>
-
-            {isSectionOpen('files') && <div className={styles.sectionBody}>
-              {overviewScopes.length > 1 && <div className={styles.filesToolbar}>
-                <div
-                  className={styles.scopeTabs}
-                  role="tablist"
-                  aria-label={t('sessions.acpChangedFilesTitle')}
-                  onKeyDown={handleScopeTabKeyDown}
-                >
-                  {overviewScopes.includes('turn') && <button
+                  : <span className={styles.changesScopeHeading}>
+                    <Icon name="file" size={12} className={styles.sectionIcon} />
+                    <span>{t('sessions.acpChangedFilesTitle')}</span>
+                    <span className={styles.sectionBadge}>{scopedSummary.files}</span>
+                  </span>}
+                <div className={styles.sectionMetaRight}>
+                  {(scopedSummary.added > 0 || scopedSummary.removed > 0) && <span className={styles.deltaStats}>
+                    {scopedSummary.added > 0 && <span className={styles.deltaAdded}>{t('sessions.acpDiffAdded', { count: scopedSummary.added })}</span>}
+                    {scopedSummary.removed > 0 && <span className={styles.deltaRemoved}>{t('sessions.acpDiffRemoved', { count: scopedSummary.removed })}</span>}
+                  </span>}
+                  {effectiveFilesScope === 'worktree' && onRefreshWorktree && <button
                     type="button"
-                    role="tab"
-                    id={turnTabId}
-                    aria-controls={filesPanelId}
-                    aria-selected={effectiveFilesScope === 'turn'}
-                    tabIndex={effectiveFilesScope === 'turn' ? 0 : -1}
-                    className={styles.scopeTab}
-                    data-active={effectiveFilesScope === 'turn' || undefined}
-                    data-acp-inspector-files-scope="turn"
-                    onClick={() => setFilesScopeAndReset('turn')}
+                    className={styles.miniIconBtn}
+                    data-acp-inspector-worktree-refresh=""
+                    disabled={worktreeLoading}
+                    aria-label={isZh ? '刷新工作树变更' : 'Refresh worktree changes'}
+                    title={isZh ? '刷新工作树变更' : 'Refresh worktree changes'}
+                    onClick={triggerRefreshWorktree}
                   >
-                    {t('sessions.acpDiffDrawerScopeTurn')} ({model.files.currentTurn.length})
+                    <Icon name="refresh" size={11} />
                   </button>}
-                  {overviewScopes.includes('all') && <button
+                  {onOpenTwiglane && <button
                     type="button"
-                    role="tab"
-                    id={allTabId}
-                    aria-controls={filesPanelId}
-                    aria-selected={effectiveFilesScope === 'all'}
-                    tabIndex={effectiveFilesScope === 'all' ? 0 : -1}
-                    className={styles.scopeTab}
-                    data-active={effectiveFilesScope === 'all' || undefined}
-                    data-acp-inspector-files-scope="all"
-                    onClick={() => setFilesScopeAndReset('all')}
+                    className={styles.sectionActionBtn}
+                    data-tone="accent"
+                    data-acp-inspector-twiglane=""
+                    disabled={openingTwiglane}
+                    aria-label={t('sessions.acpDiffDrawerTwiglane')}
+                    title={t('sessions.acpDiffDrawerTwiglane')}
+                    onClick={handleOpenTwiglane}
                   >
-                    {t('sessions.acpDiffDrawerScopeAll', { count: model.files.all.length })}
-                  </button>}
-                  {overviewScopes.includes('worktree') && <button
-                    type="button"
-                    role="tab"
-                    id={worktreeTabId}
-                    aria-controls={filesPanelId}
-                    aria-selected={effectiveFilesScope === 'worktree'}
-                    tabIndex={effectiveFilesScope === 'worktree' ? 0 : -1}
-                    className={styles.scopeTab}
-                    data-active={effectiveFilesScope === 'worktree' || undefined}
-                    data-acp-inspector-files-scope="worktree"
-                    onClick={() => setFilesScopeAndReset('worktree')}
-                  >
-                    {isZh ? '工作树' : 'Worktree'}
-                    {worktreeChanges?.available ? ` (${worktreeEntries.length})` : ''}
+                    <Icon name="branch" size={11} />
                   </button>}
                 </div>
-              </div>}
+              </div>
 
               {effectiveFilesScope === 'worktree' && worktreeChanges?.available && worktreeChanges.branch && (
                 <div className={styles.worktreeMetaRow} data-acp-inspector-worktree-meta="">
@@ -1697,369 +1757,489 @@ export const AcpInspector = memo(function AcpInspector({
                             : <p className={styles.emptyFilterNote}>{t('sessions.acpProcessFilesEmpty')}</p>}
                       </>}
               </div>
-            </div>}
-          </section>}
 
-          {/* 3. Background Tasks Section */}
-          {model.background.length > 0 && <section
-            className={styles.section}
-            data-section="background"
-            data-acp-inspector-section="background"
-            data-acp-background=""
-            data-open={isSectionOpen('background') || undefined}
-            aria-label={t('sessions.acpBackgroundTasks', { count: model.background.length })}
-          >
-            <div className={styles.sectionHead}>
-              <button
-                type="button"
-                className={styles.sectionToggle}
-                data-acp-background-toggle=""
-                aria-expanded={isSectionOpen('background')}
-                onClick={() => toggleSection('background')}
-              >
-                <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
-                <span className={styles.pulseDot} aria-hidden="true" />
-                <span className={styles.sectionTitle}>{t('sessions.acpInspectorBackground', '后台任务')}</span>
-                <span className={styles.sectionBadge} data-tone="running">{model.background.length}</span>
-              </button>
-              {isSectionOpen('background') && model.background.length > 1 && <button
-                type="button"
-                className={styles.sectionActionBtn}
-                data-acp-background-clear=""
-                onClick={() => {
-                  setDismissedBgIds((current) => {
-                    const next = new Set(current);
-                    for (const entry of model.background) next.add(entry.id);
-                    return next;
-                  });
-                  setExpandedBgOutputId(null);
-                }}
-              >
-                {t('sessions.acpBackgroundDismissAll')}
-              </button>}
-            </div>
-
-            {isSectionOpen('background') && <ul className={styles.bgList} data-acp-background-list="">
-              {model.background.map((task) => {
-                const showOutput = Boolean(task.terminal && expandedBgOutputId === task.id);
-                const displayTitle = visibleControls(task.title);
-                const stateText = task.rawState ? backgroundStateLabel(task.rawState, t) : '';
-                return <li
-                  key={`${task.kind}:${task.id}`}
-                  className={styles.bgItem}
-                  data-background-kind={task.kind}
-                  data-background-id={task.id}
-                >
-                  <div className={styles.bgTop}>
-                    <Icon name={backgroundKindIcon(task.kind)} size={12} className={styles.bgGlyph} />
-                    <span
-                      className={styles.bgName}
-                      data-mono={task.kind === 'terminal' || task.title === task.id || undefined}
-                      title={displayTitle}
-                    >
-                      {displayTitle}
-                    </span>
-                    {stateText && <span className={styles.bgState} data-running={task.running || undefined}>
-                      {stateText}
-                    </span>}
-                  </div>
-                  <div className={styles.bgActions}>
-                    {task.terminal && <button
-                      type="button"
-                      className={styles.bgActionBtn}
-                      data-acp-background-output={task.id}
-                      aria-expanded={showOutput}
-                      onClick={() => setExpandedBgOutputId((current) => (current === task.id ? null : task.id))}
-                    >
-                      <Icon name="terminal" size={11} />
-                      <span>{t(showOutput ? 'sessions.acpBackgroundHideOutput' : 'sessions.acpBackgroundOutput')}</span>
-                    </button>}
-                    {task.timelineItemId && onLocateItem && <button
-                      type="button"
-                      className={styles.miniIconBtn}
-                      data-acp-background-locate={task.id}
-                      aria-label={t('sessions.acpBackgroundLocate')}
-                      title={t('sessions.acpBackgroundLocate')}
-                      onClick={() => onLocateItem(task.timelineItemId!)}
-                    >
-                      <Icon name="arrowUpRight" size={11} />
-                    </button>}
-                    <AcpCopyButton text={task.title} label={t('sessions.acpBackgroundCopy')} />
-                    {canStopTask(task) && <button
-                      type="button"
-                      className={styles.bgActionBtn}
-                      data-tone="danger"
-                      data-acp-background-stop={task.id}
-                      disabled={stoppingId === task.id}
-                      onClick={() => handleStopBackgroundTask(task)}
-                    >
-                      <Icon name="square" size={10} />
-                      <span>{t('sessions.acpTerminalKill')}</span>
-                    </button>}
-                    <button
-                      type="button"
-                      className={styles.miniIconBtn}
-                      data-acp-background-dismiss={task.id}
-                      aria-label={t('sessions.acpBackgroundDismiss')}
-                      title={t('sessions.acpBackgroundDismiss')}
-                      onClick={() => {
-                        setDismissedBgIds((current) => new Set(current).add(task.id));
-                        if (expandedBgOutputId === task.id) setExpandedBgOutputId(null);
-                      }}
-                    >
-                      <Icon name="close" size={11} />
-                    </button>
-                  </div>
-                  {showOutput && task.terminal && <div className={styles.bgConsole}>
-                    <AcpTerminalOutput
-                      terminalId={task.terminal.terminalId}
-                      terminal={task.terminal}
-                      live={live}
-                      active
-                      onKill={onKillTerminal ?? (async () => {})}
-                      onCancel={onCancelWorkItem ? (terminalId) => onCancelWorkItem('terminal', terminalId, null) : undefined}
-                      shownCommand={task.title}
-                    />
-                  </div>}
-                </li>;
-              })}
-            </ul>}
-          </section>}
-
-          {/* 4. Subagents Live View Section */}
-          {model.subagents.length > 0 && <section
-            className={styles.section}
-            data-section="subagents"
-            data-acp-inspector-section="subagents"
-            data-open={isSectionOpen('subagents') || undefined}
-            aria-label={t('sessions.acpInspectorSubagents', '子代理')}
-          >
-            <div className={styles.sectionHead}>
-              <button
-                type="button"
-                className={styles.sectionToggle}
-                aria-expanded={isSectionOpen('subagents')}
-                onClick={() => toggleSection('subagents')}
-              >
-                <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
-                <Icon name="branch" size={12} className={styles.sectionIcon} />
-                <span className={styles.sectionTitle}>{t('sessions.acpInspectorSubagents', '子代理')}</span>
-                <span
-                  className={styles.sectionBadge}
-                  data-tone={model.counts.activeSubagents > 0 ? 'running' : undefined}
-                >
-                  {model.counts.activeSubagents > 0
-                    ? `${model.counts.activeSubagents}/${model.counts.subagents}`
-                    : model.counts.subagents}
+              {latestCheckpointTurn && <div className={styles.checkpointBar} data-acp-inspector-checkpoint-bar="">
+                <span className={styles.checkpointBarLabel}>
+                  <Icon name="records" size={11} />
+                  <span>{t('sessions.acpInspectorLatestCheckpoint', { index: latestCheckpointTurn.index })}</span>
                 </span>
-              </button>
-            </div>
-
-            {isSectionOpen('subagents') && <div className={styles.subagentList} role="list">
-              {model.subagents.map((sub) => {
-                const title = sub.title || t('sessions.acpSubagentFallback');
-                const stateLabel = subagentStatusLabel(sub, t);
-                return <div
-                  key={sub.id}
-                  className={styles.subagentCard}
-                  data-status={sub.status}
-                  data-acp-inspector-subagent={sub.sessionId}
-                  role="listitem"
-                >
+                <div className={styles.checkpointBarActions}>
+                  {checkpointCount > 1 && <button
+                    type="button"
+                    className={styles.sectionActionBtn}
+                    data-acp-inspector-all-checkpoints=""
+                    onClick={() => selectTab('activity')}
+                  >
+                    {t('sessions.acpInspectorAllCheckpoints')}
+                  </button>}
                   <button
                     type="button"
-                    className={styles.subagentCardBtn}
-                    title={title}
-                    onClick={() => onLocateItem?.(sub.id)}
-                  >
-                    <span className={styles.subagentCardTop}>
-                      <span className={styles.statusDot} data-status={sub.status} aria-hidden="true" />
-                      <span className={styles.subagentCardTitle}>{title}</span>
-                      {stateLabel && <span className={styles.subagentCardStatus} data-status={sub.status}>
-                        {stateLabel}
-                      </span>}
-                    </span>
-                    {sub.livePreview && <span className={styles.subagentCardPreview} title={sub.livePreview}>
-                      {sub.livePreview}
-                    </span>}
-                    <span className={styles.subagentCardMetrics}>
-                      <AcpDuration
-                        sessionId={snapshot.id}
-                        id={sub.id}
-                        running={sub.status === 'running'}
-                        kind="card"
-                      />
-                      {sub.stepCount > 0 && <span>{t('sessions.acpSubagentSteps', { count: sub.stepCount })}</span>}
-                      {sub.changedFilesCount > 0 && <span>{t('sessions.acpProcessFiles', { count: sub.changedFilesCount })}</span>}
-                      {sub.tokensUsed > 0 && <span>{formatTokens(sub.tokensUsed)}</span>}
-                    </span>
-                  </button>
-                  {sub.canCancel && sub.status === 'running' && onCancelWorkItem && <button
-                    type="button"
-                    className={`${styles.miniIconBtn} ${styles.subagentCardCancel}`}
-                    data-tone="danger"
-                    data-acp-inspector-subagent-cancel={sub.sessionId}
-                    disabled={stoppingId === sub.sessionId}
-                    aria-label={t('sessions.acpCancelItem')}
-                    title={t('sessions.acpCancelItem')}
+                    className={styles.sectionActionBtn}
+                    data-tone="accent"
+                    data-acp-checkpoint-revert-latest={latestCheckpointTurn.turnId}
+                    disabled={turnBusy || revertModal.phase === 'loading' || revertModal.phase === 'executing'}
                     onClick={() => {
-                      setStoppingId(sub.sessionId);
-                      setActionError('');
-                      void onCancelWorkItem('session', sub.sessionId, null)
-                        .catch((value) => setActionError(String((value as { message?: string })?.message ?? value ?? '')))
-                        .finally(() => setStoppingId(''));
+                      const promptText = latestCheckpointTurn.prompt || t('sessions.acpInspectorTurnEmpty', '（含附件消息）');
+                      openRevertPreview(
+                        latestCheckpointTurn.turnId,
+                        null,
+                        `#${latestCheckpointTurn.index} ${promptText}`,
+                      );
                     }}
                   >
-                    <Icon name="square" size={10} />
-                  </button>}
-                </div>;
-              })}
+                    {t('sessions.acpInspectorRevertLatestTurn')}
+                  </button>
+                </div>
+              </div>}
+            </section>}
+
+            {!hasChangesContent && <div className={styles.quietState} data-acp-inspector-empty="">
+              <div className={styles.quietHead}>
+                <Icon name="file" size={14} className={styles.headerIcon} />
+                <span>{t('sessions.acpInspectorChangesEmptyTitle')}</span>
+              </div>
+              <p className={styles.quietHint}>
+                {t('sessions.acpInspectorChangesEmptyHint')}
+              </p>
             </div>}
-          </section>}
+          </> : <>
+            {/* 1. Plan Section (v1 & v2 compatible) */}
+            {model.plan.plans.length > 0 && <section
+              className={styles.section}
+              data-section="plan"
+              data-acp-inspector-section="plan"
+              data-open={isSectionOpen('plan') || undefined}
+              aria-label={t('sessions.acpInspectorPlan', '任务计划')}
+            >
+              <div className={styles.sectionHead}>
+                <button
+                  type="button"
+                  className={styles.sectionToggle}
+                  aria-expanded={isSectionOpen('plan')}
+                  onClick={() => toggleSection('plan')}
+                >
+                  <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
+                  <Icon name={model.plan.finished ? 'check' : 'list'} size={12} className={styles.sectionIcon} />
+                  <span className={styles.sectionTitle}>{t('sessions.acpInspectorPlan', '任务计划')}</span>
+                  <span
+                    className={styles.sectionBadge}
+                    data-tone={model.plan.finished ? 'done' : 'running'}
+                  >
+                    {model.plan.completedSteps}/{model.plan.totalSteps}
+                  </span>
+                </button>
+                {model.plan.activePlan?.itemId && onLocateItem && <button
+                  type="button"
+                  className={styles.miniIconBtn}
+                  data-acp-inspector-plan-locate=""
+                  aria-label={t('sessions.acpBackgroundLocate')}
+                  title={t('sessions.acpBackgroundLocate')}
+                  onClick={() => onLocateItem(model.plan.activePlan!.itemId!)}
+                >
+                  <Icon name="arrowUpRight" size={11} />
+                </button>}
+              </div>
 
-          {/* 5. Turn Outline Section (with local Git Checkpoint Revert triggers, R5) */}
-          {model.turns.length > 0 && <section
-            className={styles.section}
-            data-section="turns"
-            data-acp-inspector-section="turns"
-            data-open={isSectionOpen('turns') || undefined}
-            aria-label={t('sessions.acpInspectorTurns', '对话轮次')}
-          >
-            <div className={styles.sectionHead}>
-              <button
-                type="button"
-                className={styles.sectionToggle}
-                aria-expanded={isSectionOpen('turns')}
-                onClick={() => toggleSection('turns')}
-              >
-                <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
-                <Icon name="chat" size={12} className={styles.sectionIcon} />
-                <span className={styles.sectionTitle}>{t('sessions.acpInspectorTurns', '对话轮次')}</span>
-                <span className={styles.sectionBadge}>{model.turns.length}</span>
-              </button>
-            </div>
+              {isSectionOpen('plan') && <div className={styles.sectionBody}>
+                {model.plan.plans.map((group) => <div key={group.id} className={styles.planBlock} data-acp-inspector-plan-group={group.id}>
+                  {group.total > 0 && <div className={styles.planProgressRow}>
+                    <span
+                      className={styles.planProgressBar}
+                      data-finished={group.finished || undefined}
+                      role="progressbar"
+                      aria-label={t('sessions.acpPlanProgress')}
+                      aria-valuemin={0}
+                      aria-valuemax={group.total}
+                      aria-valuenow={group.done}
+                    >
+                      <span className={styles.planProgressFill} style={{ width: `${group.progress}%` }} />
+                    </span>
+                    <span className={styles.planProgressPct}>{group.progress}%</span>
+                  </div>}
+                  {group.entries.length > 0 && <ol className={styles.planSteps}>
+                    {group.entries.map((entry, index) => <li
+                      key={`${group.id}:${index}`}
+                      className={styles.planStep}
+                      data-status={entry.status}
+                      data-priority={entry.priority}
+                    >
+                      <span className={styles.planStepGlyph} aria-label={t(planStatusKey(entry.status))}>
+                        <Icon name={planStatusIcon(entry.status)} size={10} />
+                      </span>
+                      <span className={styles.planStepText}>{entry.content}</span>
+                      {entry.priority === 'high' && entry.status !== 'completed' && <span className={styles.planPriorityTag}>
+                        {t(planPriorityKey(entry.priority))}
+                      </span>}
+                    </li>)}
+                  </ol>}
+                  {group.entries.length === 0 && group.markdown && <p className={styles.planMarkdownNote}>
+                    {group.markdown}
+                  </p>}
+                </div>)}
+              </div>}
+            </section>}
 
-            {isSectionOpen('turns') && <>
-              <ol className={styles.turnList} data-acp-inspector-turn-list="">
-                {model.turns.map((turn) => {
-                  const isActive = activeTurnItemId === turn.itemId;
-                  const promptText = turn.prompt || t('sessions.acpInspectorTurnEmpty', '（含附件消息）');
-                  const checkpoint = canRevert ? checkpointsByTurnId.get(turn.turnId) : undefined;
-                  const supportsFork = !!snapshot.agent?.sessionCapabilities?.fork;
-                  return <li key={turn.itemId} className={styles.turnRow}>
+            {/* 2. Background Tasks Section */}
+            {model.background.length > 0 && <section
+              className={styles.section}
+              data-section="background"
+              data-acp-inspector-section="background"
+              data-acp-background=""
+              data-open={isSectionOpen('background') || undefined}
+              aria-label={t('sessions.acpBackgroundTasks', { count: model.background.length })}
+            >
+              <div className={styles.sectionHead}>
+                <button
+                  type="button"
+                  className={styles.sectionToggle}
+                  data-acp-background-toggle=""
+                  aria-expanded={isSectionOpen('background')}
+                  onClick={() => toggleSection('background')}
+                >
+                  <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
+                  <span className={styles.pulseDot} aria-hidden="true" />
+                  <span className={styles.sectionTitle}>{t('sessions.acpInspectorBackground', '后台任务')}</span>
+                  <span className={styles.sectionBadge} data-tone="running">{model.background.length}</span>
+                </button>
+                {isSectionOpen('background') && model.background.length > 1 && <button
+                  type="button"
+                  className={styles.sectionActionBtn}
+                  data-acp-background-clear=""
+                  onClick={() => {
+                    setDismissedBgIds((current) => {
+                      const next = new Set(current);
+                      for (const entry of model.background) next.add(entry.id);
+                      return next;
+                    });
+                    setExpandedBgOutputId(null);
+                  }}
+                >
+                  {t('sessions.acpBackgroundDismissAll')}
+                </button>}
+              </div>
+
+              {isSectionOpen('background') && <ul className={styles.bgList} data-acp-background-list="">
+                {model.background.map((task) => {
+                  const showOutput = Boolean(task.terminal && expandedBgOutputId === task.id);
+                  const displayTitle = visibleControls(task.title);
+                  const stateText = task.rawState ? backgroundStateLabel(task.rawState, t) : '';
+                  return <li
+                    key={`${task.kind}:${task.id}`}
+                    className={styles.bgItem}
+                    data-background-kind={task.kind}
+                    data-background-id={task.id}
+                  >
+                    <div className={styles.bgTop}>
+                      <Icon name={backgroundKindIcon(task.kind)} size={12} className={styles.bgGlyph} />
+                      <span
+                        className={styles.bgName}
+                        data-mono={task.kind === 'terminal' || task.title === task.id || undefined}
+                        title={displayTitle}
+                      >
+                        {displayTitle}
+                      </span>
+                      {stateText && <span className={styles.bgState} data-running={task.running || undefined}>
+                        {stateText}
+                      </span>}
+                    </div>
+                    <div className={styles.bgActions}>
+                      {task.terminal && <button
+                        type="button"
+                        className={styles.bgActionBtn}
+                        data-acp-background-output={task.id}
+                        aria-expanded={showOutput}
+                        onClick={() => setExpandedBgOutputId((current) => (current === task.id ? null : task.id))}
+                      >
+                        <Icon name="terminal" size={11} />
+                        <span>{t(showOutput ? 'sessions.acpBackgroundHideOutput' : 'sessions.acpBackgroundOutput')}</span>
+                      </button>}
+                      {task.timelineItemId && onLocateItem && <button
+                        type="button"
+                        className={styles.miniIconBtn}
+                        data-acp-background-locate={task.id}
+                        aria-label={t('sessions.acpBackgroundLocate')}
+                        title={t('sessions.acpBackgroundLocate')}
+                        onClick={() => onLocateItem(task.timelineItemId!)}
+                      >
+                        <Icon name="arrowUpRight" size={11} />
+                      </button>}
+                      <AcpCopyButton text={task.title} label={t('sessions.acpBackgroundCopy')} />
+                      {canStopTask(task) && <button
+                        type="button"
+                        className={styles.bgActionBtn}
+                        data-tone="danger"
+                        data-acp-background-stop={task.id}
+                        disabled={stoppingId === task.id}
+                        onClick={() => handleStopBackgroundTask(task)}
+                      >
+                        <Icon name="square" size={10} />
+                        <span>{t('sessions.acpTerminalKill')}</span>
+                      </button>}
+                      <button
+                        type="button"
+                        className={styles.miniIconBtn}
+                        data-acp-background-dismiss={task.id}
+                        aria-label={t('sessions.acpBackgroundDismiss')}
+                        title={t('sessions.acpBackgroundDismiss')}
+                        onClick={() => {
+                          setDismissedBgIds((current) => new Set(current).add(task.id));
+                          if (expandedBgOutputId === task.id) setExpandedBgOutputId(null);
+                        }}
+                      >
+                        <Icon name="close" size={11} />
+                      </button>
+                    </div>
+                    {showOutput && task.terminal && <div className={styles.bgConsole}>
+                      <AcpTerminalOutput
+                        terminalId={task.terminal.terminalId}
+                        terminal={task.terminal}
+                        live={live}
+                        active
+                        onKill={onKillTerminal ?? (async () => {})}
+                        onCancel={onCancelWorkItem ? (terminalId) => onCancelWorkItem('terminal', terminalId, null) : undefined}
+                        shownCommand={task.title}
+                      />
+                    </div>}
+                  </li>;
+                })}
+              </ul>}
+            </section>}
+
+            {/* 3. Subagents Live View Section */}
+            {model.subagents.length > 0 && <section
+              className={styles.section}
+              data-section="subagents"
+              data-acp-inspector-section="subagents"
+              data-open={isSectionOpen('subagents') || undefined}
+              aria-label={t('sessions.acpInspectorSubagents', '子代理')}
+            >
+              <div className={styles.sectionHead}>
+                <button
+                  type="button"
+                  className={styles.sectionToggle}
+                  aria-expanded={isSectionOpen('subagents')}
+                  onClick={() => toggleSection('subagents')}
+                >
+                  <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
+                  <Icon name="branch" size={12} className={styles.sectionIcon} />
+                  <span className={styles.sectionTitle}>{t('sessions.acpInspectorSubagents', '子代理')}</span>
+                  <span
+                    className={styles.sectionBadge}
+                    data-tone={model.counts.activeSubagents > 0 ? 'running' : undefined}
+                  >
+                    {model.counts.activeSubagents > 0
+                      ? `${model.counts.activeSubagents}/${model.counts.subagents}`
+                      : model.counts.subagents}
+                  </span>
+                </button>
+              </div>
+
+              {isSectionOpen('subagents') && <div className={styles.subagentList} role="list">
+                {model.subagents.map((sub) => {
+                  const title = sub.title || t('sessions.acpSubagentFallback');
+                  const stateLabel = subagentStatusLabel(sub, t);
+                  return <div
+                    key={sub.id}
+                    className={styles.subagentCard}
+                    data-status={sub.status}
+                    data-acp-inspector-subagent={sub.sessionId}
+                    role="listitem"
+                  >
                     <button
                       type="button"
-                      className={styles.turnBtn}
-                      data-acp-inspector-turn={turn.turnId}
-                      data-turn-index={turn.index}
-                      data-status={turn.status}
-                      data-active={isActive || undefined}
-                      aria-current={isActive ? 'location' : undefined}
-                      title={promptText}
-                      onClick={() => onLocateItem?.(turn.itemId)}
+                      className={styles.subagentCardBtn}
+                      title={title}
+                      onClick={() => onLocateItem?.(sub.id)}
                     >
-                      <span className={styles.turnIndex}>#{turn.index}</span>
-                      <span className={styles.turnMain}>
-                        <span className={styles.turnPrompt}>{promptText}</span>
-                        {(turn.changedFilesCount > 0 || turn.stepCount > 0 || turn.subagentCount > 0) && <span className={styles.turnMeta}>
-                          {turn.changedFilesCount > 0 && <span className={styles.turnMetaChip}>
-                            <Icon name="file" size={10} />
-                            {turn.changedFilesCount}
-                          </span>}
-                          {turn.stepCount > 0 && <span className={styles.turnMetaChip}>
-                            {t('sessions.acpSubagentSteps', { count: turn.stepCount })}
-                          </span>}
-                          {turn.subagentCount > 0 && <span className={styles.turnMetaChip}>
-                            <Icon name="branch" size={10} />
-                            {turn.subagentCount}
-                          </span>}
+                      <span className={styles.subagentCardTop}>
+                        <span className={styles.statusDot} data-status={sub.status} aria-hidden="true" />
+                        <span className={styles.subagentCardTitle}>{title}</span>
+                        {stateLabel && <span className={styles.subagentCardStatus} data-status={sub.status}>
+                          {stateLabel}
                         </span>}
                       </span>
-                      <span className={styles.turnStatusWrap} title={turnStatusLabel(turn.status, t)}>
-                        <span className={styles.statusDot} data-status={turn.status} aria-hidden="true" />
+                      {sub.livePreview && <span className={styles.subagentCardPreview} title={sub.livePreview}>
+                        {sub.livePreview}
+                      </span>}
+                      <span className={styles.subagentCardMetrics}>
+                        <AcpDuration
+                          sessionId={snapshot.id}
+                          id={sub.id}
+                          running={sub.status === 'running'}
+                          kind="card"
+                        />
+                        {sub.stepCount > 0 && <span>{t('sessions.acpSubagentSteps', { count: sub.stepCount })}</span>}
+                        {sub.changedFilesCount > 0 && <span>{t('sessions.acpProcessFiles', { count: sub.changedFilesCount })}</span>}
+                        {sub.tokensUsed > 0 && <span>{formatTokens(sub.tokensUsed)}</span>}
                       </span>
                     </button>
-                    {supportsFork && onForkTurn && live && <button
+                    {sub.canCancel && sub.status === 'running' && onCancelWorkItem && <button
                       type="button"
-                      className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}
-                      data-acp-inspector-turn-fork={turn.turnId}
-                      disabled={turnBusy || stoppingId === `fork:${turn.turnId}`}
-                      aria-label={t('sessions.acpForkTurn')}
-                      title={t('sessions.acpForkTurn')}
+                      className={`${styles.miniIconBtn} ${styles.subagentCardCancel}`}
+                      data-tone="danger"
+                      data-acp-inspector-subagent-cancel={sub.sessionId}
+                      disabled={stoppingId === sub.sessionId}
+                      aria-label={t('sessions.acpCancelItem')}
+                      title={t('sessions.acpCancelItem')}
                       onClick={() => {
-                        setStoppingId(`fork:${turn.turnId}`);
+                        setStoppingId(sub.sessionId);
                         setActionError('');
-                        void Promise.resolve(onForkTurn(turn.turnId, turn.itemId))
+                        void onCancelWorkItem('session', sub.sessionId, null)
                           .catch((value) => setActionError(String((value as { message?: string })?.message ?? value ?? '')))
                           .finally(() => setStoppingId(''));
                       }}
                     >
-                      <Icon name="branch" size={11} />
+                      <Icon name="square" size={10} />
                     </button>}
-                    {!supportsFork && onSummaryFromTurn && <button
-                      type="button"
-                      className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}
-                      data-acp-inspector-turn-summary={turn.turnId}
-                      aria-label={t('sessions.acpNewWithSummaryTurn')}
-                      title={t('sessions.acpNewWithSummaryTurn')}
-                      onClick={() => onSummaryFromTurn(turn.turnId)}
-                    >
-                      <Icon name="branch" size={11} />
-                    </button>}
-                    {checkpoint && <button
-                      type="button"
-                      className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}
-                      data-acp-checkpoint-revert-turn={turn.turnId}
-                      disabled={turnBusy || revertModal.phase === 'loading' || revertModal.phase === 'executing'}
-                      aria-label={isZh ? `回退到第 ${turn.index} 轮之前` : `Revert to before turn #${turn.index}`}
-                      title={isZh ? `回退工作区到第 ${turn.index} 轮之前` : `Revert workspace to before turn #${turn.index}`}
-                      onClick={() => openRevertPreview(
-                        turn.turnId,
-                        null,
-                        `#${turn.index} ${promptText}`,
-                      )}
-                    >
-                      <Icon name="records" size={11} />
-                    </button>}
-                  </li>;
+                  </div>;
                 })}
-              </ol>
-              {checkpoints && !checkpoints.available && checkpoints.reason && (
-                <p className={styles.checkpointUnavailableHint} data-acp-checkpoints-unavailable={checkpoints.reason}>
-                  {checkpointUnavailableMessage(checkpoints.reason, isZh)}
-                </p>
-              )}
-            </>}
-          </section>}
+              </div>}
+            </section>}
 
-          {/* Quiet / Empty Session Overview when no engineering artifacts exist yet */}
-          {!hasAnyContent && <div className={styles.quietState} data-acp-inspector-empty="">
-            <div className={styles.quietHead}>
-              <Icon name="sparkle" size={14} className={styles.headerIcon} />
-              <span>{t('sessions.acpInspectorEmptyTitle', '会话概览')}</span>
-            </div>
-            <p className={styles.quietHint}>
-              {t('sessions.acpInspectorEmptyHint', '任务计划、改动文件、后台任务、子代理与多轮目录会在对话推进时自动汇聚于此。')}
-            </p>
-            <dl className={styles.quietFacts}>
-              <div className={styles.quietFact}>
-                <dt className={styles.quietFactLabel}>{t('sessions.acpInspectorStatus', '状态')}</dt>
-                <dd className={styles.quietFactValue}>{t(acpStateKey(snapshot.state))}</dd>
+            {/* 4. Turn Outline Section (with Fork / Summary / local Git Checkpoint Revert triggers) */}
+            {model.turns.length > 0 && <section
+              className={styles.section}
+              data-section="turns"
+              data-acp-inspector-section="turns"
+              data-open={isSectionOpen('turns') || undefined}
+              aria-label={t('sessions.acpInspectorTurns', '对话轮次')}
+            >
+              <div className={styles.sectionHead}>
+                <button
+                  type="button"
+                  className={styles.sectionToggle}
+                  aria-expanded={isSectionOpen('turns')}
+                  onClick={() => toggleSection('turns')}
+                >
+                  <Icon name="chevronRight" size={11} className={styles.sectionChevron} />
+                  <Icon name="chat" size={12} className={styles.sectionIcon} />
+                  <span className={styles.sectionTitle}>{t('sessions.acpInspectorTurns', '对话轮次')}</span>
+                  <span className={styles.sectionBadge}>{model.turns.length}</span>
+                </button>
               </div>
-              {snapshot.directory && <div className={styles.quietFact}>
-                <dt className={styles.quietFactLabel}>{t('sessions.acpInspectorDirectory', '目录')}</dt>
-                <dd className={styles.quietFactValue} title={snapshot.directory}>
-                  {displayPath(undefined, snapshot.directory)}
-                </dd>
-              </div>}
-              {usagePercent != null && activeUsage && <div className={styles.quietFact}>
-                <dt className={styles.quietFactLabel}>{t('sessions.acpTelemetryContext')}</dt>
-                <dd className={styles.quietFactValue}>
-                  {formatTokens(activeUsage.used)} / {formatTokens(activeUsage.size)} ({usagePercent}%)
-                </dd>
-              </div>}
-            </dl>
-          </div>}
+
+              {isSectionOpen('turns') && <>
+                <ol className={styles.turnList} data-acp-inspector-turn-list="">
+                  {model.turns.map((turn) => {
+                    const isActive = activeTurnItemId === turn.itemId;
+                    const promptText = turn.prompt || t('sessions.acpInspectorTurnEmpty', '（含附件消息）');
+                    const checkpoint = canRevert ? checkpointsByTurnId.get(turn.turnId) : undefined;
+                    const supportsFork = !!snapshot.agent?.sessionCapabilities?.fork;
+                    return <li key={turn.itemId} className={styles.turnRow}>
+                      <button
+                        type="button"
+                        className={styles.turnBtn}
+                        data-acp-inspector-turn={turn.turnId}
+                        data-turn-index={turn.index}
+                        data-status={turn.status}
+                        data-active={isActive || undefined}
+                        aria-current={isActive ? 'location' : undefined}
+                        title={promptText}
+                        onClick={() => onLocateItem?.(turn.itemId)}
+                      >
+                        <span className={styles.turnIndex}>#{turn.index}</span>
+                        <span className={styles.turnMain}>
+                          <span className={styles.turnPrompt}>{promptText}</span>
+                          {(turn.changedFilesCount > 0 || turn.stepCount > 0 || turn.subagentCount > 0) && <span className={styles.turnMeta}>
+                            {turn.changedFilesCount > 0 && <span className={styles.turnMetaChip}>
+                              <Icon name="file" size={10} />
+                              {turn.changedFilesCount}
+                            </span>}
+                            {turn.stepCount > 0 && <span className={styles.turnMetaChip}>
+                              {t('sessions.acpSubagentSteps', { count: turn.stepCount })}
+                            </span>}
+                            {turn.subagentCount > 0 && <span className={styles.turnMetaChip}>
+                              <Icon name="branch" size={10} />
+                              {turn.subagentCount}
+                            </span>}
+                          </span>}
+                        </span>
+                        <span className={styles.turnStatusWrap} title={turnStatusLabel(turn.status, t)}>
+                          <span className={styles.statusDot} data-status={turn.status} aria-hidden="true" />
+                        </span>
+                      </button>
+                      {supportsFork && onForkTurn && live && <button
+                        type="button"
+                        className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}
+                        data-acp-inspector-turn-fork={turn.turnId}
+                        disabled={turnBusy || stoppingId === `fork:${turn.turnId}`}
+                        aria-label={t('sessions.acpForkTurn')}
+                        title={t('sessions.acpForkTurn')}
+                        onClick={() => {
+                          setStoppingId(`fork:${turn.turnId}`);
+                          setActionError('');
+                          void Promise.resolve(onForkTurn(turn.turnId, turn.itemId))
+                            .catch((value) => setActionError(String((value as { message?: string })?.message ?? value ?? '')))
+                            .finally(() => setStoppingId(''));
+                        }}
+                      >
+                        <Icon name="branch" size={11} />
+                      </button>}
+                      {!supportsFork && onSummaryFromTurn && <button
+                        type="button"
+                        className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}
+                        data-acp-inspector-turn-summary={turn.turnId}
+                        aria-label={t('sessions.acpNewWithSummaryTurn')}
+                        title={t('sessions.acpNewWithSummaryTurn')}
+                        onClick={() => onSummaryFromTurn(turn.turnId)}
+                      >
+                        <Icon name="branch" size={11} />
+                      </button>}
+                      {checkpoint && <button
+                        type="button"
+                        className={`${styles.miniIconBtn} ${styles.turnRevertBtn}`}
+                        data-acp-checkpoint-revert-turn={turn.turnId}
+                        disabled={turnBusy || revertModal.phase === 'loading' || revertModal.phase === 'executing'}
+                        aria-label={isZh ? `回退到第 ${turn.index} 轮之前` : `Revert to before turn #${turn.index}`}
+                        title={isZh ? `回退工作区到第 ${turn.index} 轮之前` : `Revert workspace to before turn #${turn.index}`}
+                        onClick={() => openRevertPreview(
+                          turn.turnId,
+                          null,
+                          `#${turn.index} ${promptText}`,
+                        )}
+                      >
+                        <Icon name="records" size={11} />
+                      </button>}
+                    </li>;
+                  })}
+                </ol>
+                {checkpoints && !checkpoints.available && checkpoints.reason && (
+                  <p className={styles.checkpointUnavailableHint} data-acp-checkpoints-unavailable={checkpoints.reason}>
+                    {checkpointUnavailableMessage(checkpoints.reason, isZh)}
+                  </p>
+                )}
+              </>}
+            </section>}
+
+            {/* Quiet / Empty Activity Overview */}
+            {!hasActivityContent && <div className={styles.quietState} data-acp-inspector-empty="">
+              <div className={styles.quietHead}>
+                <Icon name="sparkle" size={14} className={styles.headerIcon} />
+                <span>{t('sessions.acpInspectorActivityEmptyTitle')}</span>
+              </div>
+              <p className={styles.quietHint}>
+                {t('sessions.acpInspectorActivityEmptyHint')}
+              </p>
+              <dl className={styles.quietFacts}>
+                <div className={styles.quietFact}>
+                  <dt className={styles.quietFactLabel}>{t('sessions.acpInspectorStatus', '状态')}</dt>
+                  <dd className={styles.quietFactValue}>{t(acpStateKey(snapshot.state))}</dd>
+                </div>
+                {snapshot.directory && <div className={styles.quietFact}>
+                  <dt className={styles.quietFactLabel}>{t('sessions.acpInspectorDirectory', '目录')}</dt>
+                  <dd className={styles.quietFactValue} title={snapshot.directory}>
+                    {displayPath(undefined, snapshot.directory)}
+                  </dd>
+                </div>}
+                {usagePercent != null && activeUsage && <div className={styles.quietFact}>
+                  <dt className={styles.quietFactLabel}>{t('sessions.acpTelemetryContext')}</dt>
+                  <dd className={styles.quietFactValue}>
+                    {formatTokens(activeUsage.used)} / {formatTokens(activeUsage.size)} ({usagePercent}%)
+                  </dd>
+                </div>}
+              </dl>
+            </div>}
+          </>}
         </div>
       </>}
     {revertDialog}
