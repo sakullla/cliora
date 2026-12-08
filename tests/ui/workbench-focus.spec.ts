@@ -50,14 +50,14 @@ test('returning to the workbench keeps the session the user selected', async ({ 
   await expect(launched).toHaveAttribute('aria-selected', 'true');
 
   const stage = page.getByRole('region', { name: '当前会话' });
-  const footer = stage.locator('footer');
-  await expect(footer).not.toContainText('feature/quiet-ui');
-  await expect(footer).not.toContainText(/\d+×\d+/);
+  await expect(stage.locator('footer')).toHaveCount(0);
+  await expect(stage.locator('header').first()).not.toContainText('feature/quiet-ui');
 
   await earlier.click();
   await expect(earlier).toHaveAttribute('aria-selected', 'true');
-  const git = footer.getByLabel(/^Git 分支 feature\/quiet-ui · 工作树 cliora-ui · 仓库 cliora/);
-  // Git is one compact chip: the branch shows; the worktree name lives in its label and menu.
+  const git = stage.locator('[data-stage-git-chip]');
+  await expect(git).toHaveAttribute('aria-label', /Git 分支 feature\/quiet-ui · 工作树 cliora-ui · 仓库 cliora/);
+  // Git is one compact top-bar capsule: the branch shows; the worktree name lives in its label and menu.
   await expect(git).toContainText('feature/quiet-ui');
   await expect(git).not.toContainText('工作树');
   // A session outside a saved project still reads its own repository's checkouts.
@@ -162,9 +162,10 @@ test('a worktree created mid-session appears and opens a new session there', asy
   });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const footer = page.getByRole('region', { name: '当前会话' }).locator('footer');
-  const chip = footer.getByLabel(/^Git 分支 feature\/ABC-101/);
+  const stage = page.getByRole('region', { name: '当前会话' });
+  const chip = stage.locator('[data-stage-git-chip]');
   await expect(chip).toBeVisible();
+  await expect(chip).toHaveAttribute('aria-label', /Git 分支 feature\/ABC-101/);
   // One checkout: the menu holds no other checkout to open, but the review entry is there.
   await expect(chip).toHaveAttribute('aria-haspopup', 'menu');
   await chip.click();
@@ -427,9 +428,15 @@ test('empty workbench tool chips show the full tool name', async ({ page }) => {
 
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const chip = page.getByRole('button', { name: 'Claude Code' });
-  await expect(chip).toBeVisible();
-  const name = chip.locator('strong');
-  const clipped = await name.evaluate((el) => el.scrollWidth > el.clientWidth);
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  const toolSelect = launcher.getByRole('button', { name: 'CLI 工具' });
+  await expect(toolSelect).toBeVisible();
+  await toolSelect.click();
+  const claudeOption = page.getByRole('option', { name: /Claude Code/ });
+  await expect(claudeOption).toBeVisible();
+  await claudeOption.click();
+  await expect(toolSelect).toContainText('Claude Code');
+  const clipped = await toolSelect.evaluate((el) => el.scrollWidth > el.clientWidth + 1);
   expect(clipped).toBe(false);
 });

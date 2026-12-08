@@ -646,7 +646,7 @@ test('an MCP call whose result came only in rawOutput shows that result, and a f
   await openWorkbench(page);
   const panel = panelOf(page);
   const work = panel.locator('[data-acp-process]');
-  await work.locator(':scope > button[aria-expanded]').click();
+  await work.locator('[class*="processHead"] > button[aria-expanded]').click();
   const done = work.locator('[data-item-id="tool:q1"]');
   await done.locator('> button[aria-expanded]').click();
   const result = done.locator('[data-acp-tool-output]');
@@ -824,7 +824,7 @@ test('a kind opens its latest step across pages, counts stay in the header and c
   await openWorkbench(page);
   const panel = panelOf(page);
   const work = panel.locator('[data-acp-process]');
-  const toggle = work.locator(':scope > button[aria-expanded]');
+  const toggle = work.locator('[class*="processHead"] > button[aria-expanded]');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.click();
   await expect(toggle).toContainText('执行 2');
@@ -842,9 +842,9 @@ test('a kind opens its latest step across pages, counts stay in the header and c
   await execute.click();
   await expect(execute).toHaveAttribute('aria-pressed', 'false');
 
-  const changedFiles = work.locator('[data-acp-changed-files]');
-  await expect(changedFiles).toBeVisible();
-  await changedFiles.locator('[data-acp-process-file="src/a.css"]').click();
+  const changedFilesLink = work.locator('[data-acp-process-files-link]');
+  await expect(changedFilesLink).toBeVisible();
+  await changedFilesLink.click();
   const drawer = panel.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
   await expect(drawer).toContainText('a.css');
@@ -878,12 +878,18 @@ test('a short work process lists its steps without kind chips and keeps its chan
   ] as any })] });
   await openWorkbench(page);
   const work = panelOf(page).locator('[data-acp-process]');
-  await work.locator(':scope > button[aria-expanded]').click();
+  await work.locator('[class*="processHead"] > button[aria-expanded]').click();
   await expect(work.locator('[data-acp-process-jumps] [data-acp-process-jump]')).toHaveCount(0);
-  // The file lives in the independent changed-files strip, reading by its name first and relative folder after.
-  const file = work.locator('[data-acp-changed-files] [data-acp-process-file="C:/work/src/styles/a.css"]');
-  await expect(file).toContainText('a.css');
-  await expect(file).toContainText('src/styles');
+  // The changed files summarize into a compact inline link on the process header (R4),
+  // opening the focused Diff overlay to inspect `a.css` in `src/styles`.
+  const filesLink = work.locator('[data-acp-process-files-link]');
+  await expect(filesLink).toBeVisible();
+  await expect(filesLink).toContainText('改动 1 个文件');
+  await filesLink.click();
+  const drawer = panelOf(page).locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+  await expect(drawer).toContainText('a.css');
+  await expect(drawer).toContainText('src/styles');
 });
 
 test('opening the earlier steps keeps the lines being read where they are', async ({ page }) => {
@@ -1190,11 +1196,16 @@ test('the plan follows its updates and disappears when empty; the title and usag
   await expect(panel.locator('[data-acp-usage]')).toHaveCount(0);
   const plan = (statuses: string[]) => statuses.map((status, index) => ({ content: `步骤 ${index + 1}`, priority: index === 0 ? 'high' : 'medium', status }));
   await send(page, { sessionId: 'a1', seq: 2, kind: 'plan', entries: plan(['in_progress', 'pending', 'pending']) });
-  // On desktop width the docked Inspector opens in overview mode and owns the v1 Plan (R6).
+  // Inspector starts closed by default (R6), so the pinned v1 Plan is immediately visible at the top;
+  // opening Inspector deduplicates it into the Activity tab and closing restores it.
+  await expect(panel.locator('[data-acp-inspector]')).toHaveCount(0);
+  const panelPlan = panel.locator('[data-acp-plan]');
+  await expect(panelPlan).toBeVisible();
+  await page.locator('[data-tool="inspector"]').click();
+  await panel.locator('[data-acp-inspector-tab="activity"]').click();
   await expect(panel.locator('[data-acp-inspector-section="plan"]')).toBeVisible();
   await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
   await panel.locator('[data-acp-inspector-close]').click();
-  const panelPlan = panel.locator('[data-acp-plan]');
   await expect(panelPlan).toContainText('计划 · 0/3');
   await expect(panelPlan.locator('li').nth(0)).toHaveAttribute('data-status', 'in_progress');
   await expect(panelPlan.locator('li').nth(0)).toContainText('进行中');
@@ -1374,7 +1385,7 @@ for (const theme of ['light'] as const) {
     await openWorkbench(page);
     const panel = panelOf(page);
     await expect(panel).toBeVisible();
-    await expect(page.locator(`[data-term-theme="${theme}"]`)).toHaveCount(1);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     // Expanded Action Dock deduplicates the waiting status pill; minimizing restores it (R9).
     await expect(panel.locator('[data-acp-ask-dock="expanded"]')).toBeVisible();
     await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
@@ -1668,7 +1679,7 @@ test('a running turn shows its work as compact steps and folds into a summary wh
   const panel = panelOf(page);
   const log = panel.getByRole('log');
   const work = panel.locator('[data-acp-process]');
-  const toggle = work.locator(':scope > button[aria-expanded]');
+  const toggle = work.locator('[class*="processHead"] > button[aria-expanded]');
   await expect(work).toHaveAttribute('data-state', 'running');
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   // The newest eight steps show; five older ones fold into one line.
@@ -1732,7 +1743,7 @@ test('a failed step stays hidden behind the folded summary badge and folds by de
   await openWorkbench(page);
   const panel = panelOf(page);
   const work = panel.locator('[data-acp-process]');
-  const toggle = work.locator(':scope > button[aria-expanded]');
+  const toggle = work.locator('[class*="processHead"] > button[aria-expanded]');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toContainText('工作过程 · 3 步');
   await expect(toggle).toContainText('1 个失败');
@@ -1957,7 +1968,7 @@ test('finding a command inside a folded process opens it and highlights the step
   await openWorkbench(page);
   const panel = panelOf(page);
   const work = panel.locator('[data-acp-process]');
-  const toggle = work.locator(':scope > button[aria-expanded]');
+  const toggle = work.locator('[class*="processHead"] > button[aria-expanded]');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(panel.locator('[data-item-id="tool:x0"]')).toHaveCount(0);
   const search = await openFind(page);
@@ -2008,11 +2019,16 @@ test('a v1 plan keeps the pinned panel and adds no timeline entry', async ({ pag
   })] });
   await openWorkbench(page);
   const panel = panelOf(page);
-  // Docked Inspector overview shows v1 Plan without duplicating the top pinned panel (R6).
+  // Inspector starts closed by default (R6), so the pinned v1 Plan panel renders at the top with no timeline entry;
+  // opening the docked Inspector moves Plan into the Activity tab without duplicating it.
+  await expect(panel.locator('[data-acp-inspector]')).toHaveCount(0);
+  await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
+  await expect(panel.locator('[data-acp-main] > [data-acp-plan]')).toHaveCount(1);
+  await expect(panel.locator('[data-plan-id]')).toHaveCount(0);
+  await page.locator('[data-tool="inspector"]').click();
+  await panel.locator('[data-acp-inspector-tab="activity"]').click();
   await expect(panel.locator('[data-acp-inspector-section="plan"]')).toBeVisible();
   await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
-  await expect(panel.locator('[data-plan-id]')).toHaveCount(0);
-  // Closing Inspector restores the pinned v1 Plan panel without adding a timeline entry.
   await panel.locator('[data-acp-inspector-close]').click();
   await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
   await expect(panel.locator('[data-acp-main] > [data-acp-plan]')).toHaveCount(1);
@@ -2058,7 +2074,7 @@ test('interim steps render inline code chips, agent replies offer one-click quot
     }),
   });
   // Expand the folded process and verify inline code renders as <code> chips without raw backticks.
-  const processToggle = panel.locator('[data-acp-process] > button');
+  const processToggle = panel.locator('[data-acp-process] [class*="processHead"] > button[aria-expanded]');
   await processToggle.click();
   const interim = panel.locator('[data-item-id="m-interim"]');
   await expect(interim.locator('code')).toHaveText(['AcpStep.tsx', 'gap']);
@@ -2088,7 +2104,7 @@ test('interim steps render inline code chips, agent replies offer one-click quot
       ] as any,
     }),
   });
-  await panel.locator('[data-acp-process] > button[aria-expanded]').click();
+  await panel.locator('[data-acp-process] [class*="processHead"] > button[aria-expanded]').click();
   const failedStep = panel.locator('[data-item-id="tool:t-fail"]');
   await expect(failedStep).toBeVisible();
   await failedStep.locator('button[aria-expanded]').click();
@@ -2185,7 +2201,7 @@ test('thought and think tools merge without duplicate labels, left rail collapse
   await openWorkbench(page);
   const panel = panelOf(page);
   const work = panel.locator('[data-acp-process]');
-  const toggle = work.locator(':scope > button[aria-expanded]');
+  const toggle = work.locator('[class*="processHead"] > button[aria-expanded]');
   // Summary counts thought + think under a single "思考 2" label (no duplicate "思考").
   await expect(toggle).toContainText('思考 2');
   const toggleText = await toggle.innerText();
@@ -2230,8 +2246,8 @@ test('built-in diff drawer switches files by keyboard, supports overlay mode at 
   await openWorkbench(page);
   const panel = panelOf(page);
   const work = panel.locator('[data-acp-process]');
-  // Changed files strip is accessible directly even when the process is folded or expanded.
-  await work.locator('[data-acp-changed-file="C:/work/src/a.ts"]').click();
+  // Compact changed-files link on the process header opens the focused Diff overlay even when folded.
+  await work.locator('[data-acp-process-files-link]').click();
   const drawer = panel.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
   await expect(drawer).toContainText('a.ts');
@@ -2250,13 +2266,13 @@ test('built-in diff drawer switches files by keyboard, supports overlay mode at 
   await drawer.locator('[data-acp-diff-drawer-locate]').click();
   await expect(drawer).toHaveCount(0);
   await expect(work.locator('[data-item-id="tool:e1"]')).toHaveAttribute('data-located', 'true');
-  await work.locator(':scope > button[aria-expanded]').click();
-  await expect(work.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
+  await work.locator('[class*="processHead"] > button[aria-expanded]').click();
+  await expect(work.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
 
-  await work.locator('[data-acp-changed-file="C:/work/src/a.ts"]').click();
+  await work.locator('[data-acp-process-files-link]').click();
   await expect(drawer).toBeVisible();
   await drawer.locator('[data-acp-diff-drawer-locate]').click();
-  await expect(work.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(work.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
   await expect(work.locator('[data-item-id="tool:e1"]')).toHaveAttribute('data-located', 'true');
 });
 
@@ -2626,25 +2642,11 @@ test('multi-file changed strip review action opens diff drawer with file counter
   const drawer = panel.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
   await expect(drawer.locator('[data-acp-diff-drawer-counter]')).toHaveText('1 / 2');
-  const resizer = panel.locator('[data-acp-inspector-resizer]');
-  await expect(resizer).toBeVisible();
-  await expect(resizer).toHaveAttribute('tabindex', '0');
-  const initialWidth = Number(await resizer.getAttribute('aria-valuenow'));
-  const minWidth = Number(await resizer.getAttribute('aria-valuemin'));
-  const maxWidth = Number(await resizer.getAttribute('aria-valuemax'));
-  expect(minWidth).toBeGreaterThan(0);
-  expect(maxWidth).toBeGreaterThan(minWidth);
-  await resizer.focus();
-  await resizer.press('ArrowLeft');
-  await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBe(Math.min(maxWidth, initialWidth + 16));
-  await resizer.press('ArrowRight');
-  await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBe(initialWidth);
-  await resizer.press('Home');
-  await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBe(minWidth);
-  await resizer.press('End');
-  await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBe(maxWidth);
-  await resizer.dblclick();
-  await expect.poll(async () => Number(await resizer.getAttribute('aria-valuenow'))).toBe(initialWidth);
+  // R6: Focused Diff opens as a spacious full-width overlay (no narrow docked resizer) with zero horizontal overflow.
+  await expect(panel.locator('[data-acp-inspector]')).toHaveAttribute('data-layout', 'overlay');
+  await expect(panel.locator('[data-acp-inspector]')).toHaveAttribute('data-diff-overlay', 'true');
+  await expect(panel.locator('[data-acp-inspector-resizer]')).toHaveCount(0);
+  await noHorizontalOverflow(page);
   await drawer.locator('[data-acp-diff-drawer-next]').click();
   await expect(drawer.locator('[data-acp-diff-drawer-counter]')).toHaveText('2 / 2');
   await drawer.locator('[data-acp-diff-drawer-close]').click();
@@ -2682,8 +2684,9 @@ for (const theme of ['light', 'dark'] as const) {
     });
     await page.setViewportSize({ width: 1360, height: 820 });
     await openWorkbench(page);
-    await expect(page.locator(`[data-term-theme="${theme}"]`)).toHaveCount(1);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
     const panel = panelOf(page);
+    await page.locator('[data-tool="inspector"]').click();
     const inspector = panel.locator('[data-acp-inspector]');
     await expect(inspector).toHaveAttribute('data-mode', 'overview');
     await expect(inspector).toHaveAttribute('data-layout', 'docked');
@@ -2691,10 +2694,10 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(resizer).toHaveAttribute('role', 'separator');
     await expect(resizer).toHaveAttribute('aria-orientation', 'vertical');
     // Overview width is bounded by the fixed Overview limits (the pane is wide enough for the full max).
-    await expect(resizer).toHaveAttribute('aria-valuemin', '252');
+    await expect(resizer).toHaveAttribute('aria-valuemin', '260');
     await expect(resizer).toHaveAttribute('aria-valuemax', '440');
     const initialWidth = Number(await resizer.getAttribute('aria-valuenow'));
-    expect(initialWidth).toBe(304);
+    expect(initialWidth).toBe(320);
 
     // The separator is in the Tab sequence: Tab leaves it and Shift+Tab comes back by keyboard.
     await resizer.focus();
@@ -2706,7 +2709,7 @@ for (const theme of ['light', 'dark'] as const) {
     const ring = () => resizer.evaluate((node) => {
       const style = getComputedStyle(node);
       const probe = document.createElement('span');
-      probe.style.color = 'var(--term-accent)';
+      probe.style.color = 'var(--accent)';
       node.parentElement!.appendChild(probe);
       const accent = getComputedStyle(probe).color;
       probe.remove();
@@ -2728,9 +2731,9 @@ for (const theme of ['light', 'dark'] as const) {
     await page.keyboard.press('ArrowRight');
     await expect(resizer).toHaveAttribute('aria-valuenow', String(initialWidth));
     await page.keyboard.press('Home');
-    await expect(resizer).toHaveAttribute('aria-valuenow', '252');
+    await expect(resizer).toHaveAttribute('aria-valuenow', '260');
     await page.keyboard.press('ArrowRight');
-    await expect(resizer).toHaveAttribute('aria-valuenow', '252');
+    await expect(resizer).toHaveAttribute('aria-valuenow', '260');
     await page.keyboard.press('End');
     await expect(resizer).toHaveAttribute('aria-valuenow', '440');
     await page.keyboard.press('ArrowLeft');
@@ -2743,7 +2746,7 @@ for (const theme of ['light', 'dark'] as const) {
     await page.mouse.down();
     await page.mouse.move(box.x + box.width / 2 + 600, box.y + 40, { steps: 4 });
     await page.mouse.up();
-    await expect(resizer).toHaveAttribute('aria-valuenow', '252');
+    await expect(resizer).toHaveAttribute('aria-valuenow', '260');
     // Dragging far past the other end stops at the same maximum the keyboard reaches.
     const narrowBox = (await resizer.boundingBox())!;
     await page.mouse.move(narrowBox.x + narrowBox.width / 2, narrowBox.y + 40);
@@ -2802,7 +2805,7 @@ test('execute tool renders structured mini-console card with parsed exit code, d
   await expect(input).toHaveAttribute('autocapitalize', 'off');
 
   // Expand the process and the execute step.
-  await panel.locator('[data-acp-process] > button[aria-expanded]').click();
+  await panel.locator('[data-acp-process] [class*="processHead"] > button[aria-expanded]').click();
   const step = panel.locator('[data-item-id="tool:exec-1"]');
   const monoTitle = step.locator('[data-mono]').first();
   expect(await monoTitle.evaluate((el) => getComputedStyle(el).fontVariantLigatures)).toBe('none');
@@ -2906,13 +2909,11 @@ test('session-wide changed files pill opens a live Diff drawer with wrap toggle,
   await openWorkbench(page);
   const panel = panelOf(page);
 
-  // Right-hand Inspector auto-opens for changed files; closing it reveals the lightweight bottom session-files pill.
+  // R6: Right-hand Inspector starts closed by default, surfacing the lightweight bottom session-files pill immediately.
   const inspector = panel.locator('[data-acp-inspector]');
-  await expect(inspector).toBeVisible();
-  await inspector.locator('[data-acp-inspector-close]').click();
   await expect(inspector).toHaveCount(0);
 
-  // Session-wide changed-files pill in the status dock opens the live Diff drawer inside the Inspector.
+  // Session-wide changed-files pill in the status dock opens the live Diff overlay inside the Inspector.
   const pill = panel.locator('[data-acp-session-files]');
   await expect(pill).toBeVisible();
   await expect(pill).toContainText('共改动 1 个文件');
@@ -2950,7 +2951,10 @@ test('session-wide changed files pill opens a live Diff drawer with wrap toggle,
   });
   await expect(drawer.locator('[data-acp-diff-drawer-file="src/two.ts"]')).toBeVisible();
   await drawer.locator('[data-acp-diff-drawer-close]').click();
-  await inspector.locator('[data-acp-inspector-close]').click();
+  await expect(drawer).toHaveCount(0);
+  if (await inspector.count()) {
+    await inspector.locator('[data-acp-inspector-close]').click();
+  }
   await expect(pill).toContainText('共改动 2 个文件');
 
   // Pressing `1` while the pending AcpAccessCard is docked in the bottom Action Dock answers "allow once".
@@ -3032,13 +3036,18 @@ test('timeline scrollspy highlights active turn in Inspector and docked overview
   const panel = panelOf(page);
   const log = panel.getByRole('log');
   const inspector = panel.locator('[data-acp-inspector]');
+  // R6: Inspector stays closed across 3 ordinary turns until explicitly opened.
+  await expect(inspector).toHaveCount(0);
+  await page.locator('[data-tool="inspector"]').click();
   await expect(inspector).toBeVisible();
 
-  // Docked Inspector overview renders Plan, so top pinned v1 Plan is suppressed.
-  await expect(inspector.locator('[data-acp-inspector-section="plan"]')).toBeVisible();
+  // Docked Inspector overview suppresses top pinned v1 Plan; Plan & Turn Outline live on the Activity tab.
   await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
+  await inspector.locator('[data-acp-inspector-tab="activity"]').click();
+  await expect(inspector.locator('[data-acp-inspector-section="plan"]')).toBeVisible();
 
-  // Switching Inspector to Diff mode restores the pinned top v1 Plan.
+  // Switching to Changes tab and opening Diff mode restores the pinned top v1 Plan.
+  await inspector.locator('[data-acp-inspector-tab="changes"]').click();
   await inspector.locator('[data-acp-inspector-file="src/plan.ts"]').click();
   await expect(inspector.locator('[data-acp-diff-drawer]')).toBeVisible();
   await expect(panel.locator('[data-acp-plan]')).toHaveCount(1);
@@ -3047,7 +3056,8 @@ test('timeline scrollspy highlights active turn in Inspector and docked overview
   await inspector.locator('[data-acp-inspector-back]').click();
   await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
 
-  // Scrolling from bottom to top updates aria-current="location" on the Turn Outline.
+  // Scrolling from bottom to top updates aria-current="location" on the Turn Outline in Activity tab.
+  await inspector.locator('[data-acp-inspector-tab="activity"]').click();
   const turn1 = inspector.locator('[data-acp-inspector-turn="turn-1"]');
   const turn3 = inspector.locator('[data-acp-inspector-turn="turn-3"]');
   await expect(turn3).toHaveAttribute('aria-current', 'location');
@@ -3178,6 +3188,7 @@ test('embedded Diff expands skipped context, applies syntax highlighting, copies
   });
   await openWorkbench(page);
   const panel = panelOf(page);
+  await page.locator('[data-tool="inspector"]').click();
   const inspector = panel.locator('[data-acp-inspector]');
   await expect(inspector).toBeVisible();
 
@@ -3340,5 +3351,6 @@ test('inline timeline diff comments synchronize with Inspector and invalid Merma
   await card.locator('[data-diff-comment-input]').fill('内联批注同步验证');
   await card.locator('[data-diff-comment-save]').click();
   await expect(card.locator('[data-diff-comment-count="1"]')).toBeVisible();
+  await page.locator('[data-tool="inspector"]').click();
   await expect(panel.locator('[data-acp-inspector-comments-count="1"]')).toBeVisible();
 });

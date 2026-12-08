@@ -246,7 +246,7 @@ test('a right-click in the conversation acts on the selected text and leads on t
   await reply.click({ button: 'right' });
   await expect(page.getByRole('menuitem', { name: /^查找对话内容/ })).toBeVisible();
   await item(page, '会话操作…').click();
-  await expect(menu(page)).toHaveAccessibleName('Codex 会话操作');
+  await expect(menu(page)).toHaveAccessibleName('终端操作');
   await expect(item(page, '置顶')).toBeVisible();
   await page.keyboard.press('Escape');
 

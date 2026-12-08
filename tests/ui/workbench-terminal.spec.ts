@@ -30,6 +30,20 @@ function scrollState(node: Element) {
   return { top, max, remaining: max - top, ratio: max ? top / max : 0 };
 }
 const readScroll = (viewport: Locator) => viewport.evaluate(scrollState);
+const workbenchRoot = (page: Page) => page.locator('section[aria-label="当前会话"], section[aria-label="Current session"]').locator('../..');
+const activeTerminalTheme = (page: Page) => page.locator('[data-pane-session][data-term-theme]:not([hidden])').first();
+async function openAppearanceDialog(page: Page, kind: 'terminal' | 'acp' = 'terminal') {
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
+  return page.getByRole('dialog', { name: kind === 'acp' ? '会话显示' : '终端显示' });
+}
+async function openShortcutsDialog(page: Page) {
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '键盘快捷键', exact: true }).click();
+  return page.getByRole('dialog', { name: '键盘快捷键' });
+}
 // The two WebGL groups below ('product WebGL input integration' and 'session switching with
 // the production renderer') run in playwright.config.ts's terminal-gpu project, which launches
 // Chromium with the software GPU. Under webdriver the application renders every other terminal
@@ -397,8 +411,9 @@ test('terminal code loads on demand and an opening request survives the first mo
   await page.evaluate(() => window.dispatchEvent(new CustomEvent('cliora:open-remote-session-request', { detail: { toolId: 'codex', targetId: 'local' } })));
   await expect.poll(() => loads).toBe(1);
   release();
-  await expect(page.getByRole('dialog')).toBeVisible();
-  await expect(page.getByRole('dialog')).toContainText('Codex');
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await expect(launcher).toContainText('Codex');
 });
 
 /** Synthetic native IPC shared by the workbench terminal tests. */
@@ -898,7 +913,7 @@ async function pointForTerminalText(page: Page, text: string, last = false) {
 
 test('Codex completion, idle redraws and protocol traffic do not masquerade as active turns', async ({ page }) => {
   await openWorkbench(page);
-  const status = page.locator('[data-activity-slot="status"]');
+  const status = page.locator('[data-activity-slot="stage"]');
   const output = (text: string) => page.evaluate((text) => (window as unknown as { __output: (text: string) => void }).__output(text), text);
   // Use the bottom of the current screen, just as the native TUI does.
   const footer = '\u001b[999;1H\r\n› Ask Codex to do anything\r\n\r\ngpt-6 · project\r\n? for shortcuts';
@@ -925,24 +940,25 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await page.setViewportSize({ width: 1280, height: 800 });
   await openWorkbench(page);
-  const root = page.locator('[data-term-theme]');
+  const root = workbenchRoot(page);
   // Wide windows dock the session list in the app sidebar, outside the workbench root.
   const workbench = page.locator('.shell');
   const stage = page.getByRole('region', { name: '当前会话' });
-  const statusIcon = root.locator('[data-activity-slot="status"]');
+  const stageIcon = stage.locator('[data-stage-icon]');
+  const statusIcon = stageIcon.locator('[data-activity-slot="stage"]');
   const idleBox = await statusIcon.boundingBox();
 
-  await expect(workbench.locator('[data-activity-icon="idle"]')).toHaveCount(4);
+  await expect(workbench.locator('[data-activity-icon="idle"]')).toHaveCount(3);
   await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'idle');
   await expect(statusIcon.locator('circle')).toBeVisible();
-  await expect(stage.locator('header [data-state]').first()).toContainText('等待输入', { useInnerText: true });
+  await expect(stageIcon).toHaveAttribute('title', /等待输入/);
 
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('current output\r\n'));
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'live');
-  await expect(workbench.locator('[data-activity-icon="live"]')).toHaveCount(3);
+  await expect(workbench.locator('[data-activity-icon="live"]')).toHaveCount(2);
   await expect(workbench.locator('[data-activity-icon="idle"]')).toHaveCount(1);
   await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'live');
-  await expect(stage.locator('header [data-state]').first()).toContainText('正在输出', { useInnerText: true });
+  await expect(stageIcon).toHaveAttribute('title', /正在输出/);
   expect(await statusIcon.boundingBox()).toEqual(idleBox);
 
   await stage.getByRole('button', { name: '分屏', exact: true }).click();
@@ -969,9 +985,8 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('narrow output\r\n'));
   await expect(workbench.locator('[data-activity-slot="rail"][data-activity-icon="live"]')).toHaveCount(1);
   await expect(workbench.locator('[data-activity-slot="rail"][data-activity-icon="idle"]')).toHaveCount(1);
-  // Split view uses the tight header: the chip keeps its dot and names the state on hover.
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'live');
-  await expect(stage.locator('header [data-state]').first()).toHaveAttribute('title', '正在输出');
+  await expect(stageIcon).toHaveAttribute('title', /正在输出/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('reduced motion output\r\n'));
@@ -984,7 +999,7 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(statusIcon.locator('svg')).toHaveCSS('animation-name', 'none');
   await page.getByRole('group', { name: '切换主题' }).getByRole('button', { name: '深色主题' }).click();
-  await expect(root).toHaveAttribute('data-term-theme', 'dark');
+  await expect(activeTerminalTheme(page)).toHaveAttribute('data-term-theme', 'dark');
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('dark output\r\n'));
   await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'live');
 
@@ -995,12 +1010,12 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'idle');
   await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(1));
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'error');
-  await expect(stage.locator('header [data-state]').first()).toHaveAttribute('title', '异常');
+  await expect(stageIcon).toHaveAttribute('title', /异常/);
 
   await page.getByRole('tab', { name: /Claude Code/ }).click();
   await page.evaluate(() => (window as unknown as { __exit: (code: number, id: string) => void }).__exit(0, 's2'));
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'ended');
-  await expect(stage.locator('header [data-state]').first()).toHaveAttribute('title', '已结束');
+  await expect(stageIcon).toHaveAttribute('title', /已结束/);
 });
 
 for (const width of [1280, 720]) {
@@ -1008,59 +1023,42 @@ for (const width of [1280, 720]) {
     await page.addInitScript(() => { localStorage.setItem('cliora:language', 'en'); });
     await page.setViewportSize({ width, height: 800 });
     await openWorkbench(page, true);
-    const root = page.locator('[data-term-theme]');
+    const root = workbenchRoot(page);
     const stage = page.getByRole('region', { name: 'Current session' });
-    const statusIcon = root.locator('[data-activity-slot="status"]');
+    const statusIcon = stage.locator('[data-stage-icon] [data-activity-slot="stage"]');
     const title = stage.getByRole('heading', { level: 2 });
     const longTitle = 'A deliberately long session title that must remain truncated while output activity changes';
     const readLayout = () => page.evaluate(() => {
       const box = (element: Element) => {
         const rect = element.getBoundingClientRect();
-        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+        return { x: Math.round(rect.x), y: Math.round(rect.y), width: Math.round(rect.width), height: Math.round(rect.height) };
       };
-      // The state icons sit inside a Badge label; the Badge itself is the chip.
-      const chip = document.querySelector('[data-activity-slot="status"]')!.parentElement!.closest('[data-tone]')!;
+      const icon = document.querySelector('[data-stage-icon]')!;
+      const heading = icon.parentElement!.querySelector('h2')!;
       return {
-        chip: box(chip),
-        title: box(chip.parentElement!.querySelector('h2')!),
+        icon: box(icon),
+        title: box(heading),
       };
     });
     const setLongTitle = async () => {
       await page.evaluate((value) => {
         (window as unknown as { __output: (text: string) => void }).__output('\u001b]2;' + value + '\u0007');
       }, longTitle);
-      // A title-only OSC is no longer fake live output. Await the actual title,
-      // not the old 1.5 second output timeout, before measuring its geometry.
       await expect(title).toContainText('A deliberately long session title');
     };
-    const expectStableState = async (tone: string, layout: { chip: { x: number; y: number; width: number; height: number }; title: { x: number; y: number; width: number; height: number } }) => {
+    const expectStableState = async (tone: string, layout: { icon: { x: number; y: number; width: number; height: number }; title: { x: number; y: number; width: number; height: number } }) => {
       await expect(statusIcon).toHaveAttribute('data-activity-icon', tone);
-      const salientNarrow = width <= 760 && (tone === 'bell' || tone === 'error');
-      if (salientNarrow) {
-        // At <=760px, salient states (needsYou/error) deliberately retain their short status label
-        // instead of collapsing to a textless icon, while keeping the title row height & truncation intact.
-        await expect(statusIcon.locator('..').locator(':scope > span > span:first-child')).toBeVisible();
-        await expect.poll(async () => {
-          const next = await readLayout();
-          return next.chip.width > layout.chip.width
-            && Math.abs(next.chip.y - layout.chip.y) <= 1
-            && Math.abs(next.title.y - layout.title.y) <= 1
-            && next.title.x + next.title.width <= next.chip.x + 1;
-        }).toBe(true);
-      } else {
-        await expect.poll(readLayout).toEqual(layout);
-      }
-      const reserves = statusIcon.locator('..').locator(':scope > span > span[aria-hidden="true"]');
-      await expect(reserves).toHaveCount(4);
-      for (let index = 0; index < 4; index += 1) {
-        await expect(reserves.nth(index)).toHaveCSS('visibility', 'hidden');
-      }
+      await expect.poll(readLayout).toEqual(layout);
     };
 
     await setLongTitle();
     await expect(title).toContainText('A deliberately long session title');
     await expect(statusIcon).toHaveAttribute('data-activity-icon', 'idle');
-    expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+    if (width <= 720) {
+      expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+    } else {
+      await expect(title).toContainText('…');
+    }
     const idleLayout = await readLayout();
 
     await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('current output\r\n'));
@@ -1089,7 +1087,7 @@ for (const width of [1280, 720]) {
       await page.setViewportSize({ width: nextWidth, height: 800 });
       if (nextWidth <= 720) await expect(root).toHaveAttribute('data-narrow', 'true');
       if (nextWidth <= 620) await expect(root).toHaveAttribute('data-compact', 'true');
-      await expect(stage.locator('footer')).toBeVisible();
+      await expect(stage.locator('footer')).toHaveCount(0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     }
   });
@@ -1222,11 +1220,11 @@ test('right-clicking the terminal offers text actions only, and session actions 
   await expect(menu.getByRole('menuitem', { name: /全选/ })).toHaveCount(0);
   await menu.getByRole('menuitem', { name: '会话操作…' }).click();
   await expect(menu.getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: '阅读与终端外观', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: '键盘快捷键', exact: true })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: '结束此会话', exact: true })).toBeVisible();
-  // The title-bar menu stays short: arrangement, display and interrupt live elsewhere.
-  for (const name of ['标记待审阅', '收起为后台', '终端显示', '复制输出']) {
-    await expect(menu.getByRole('menuitem', { name, exact: true })).toHaveCount(0);
-  }
+  // Text-only actions stay on the terminal surface right-click menu.
+  await expect(menu.getByRole('menuitem', { name: '复制输出', exact: true })).toHaveCount(0);
 });
 
 test('the mouse wheel on the alternate screen never turns into arrow keys', async ({ page }) => {
@@ -1613,29 +1611,19 @@ test('terminal content dominates quiet, opaque find and composer surfaces', asyn
   expect(await writes(page)).toEqual([]);
 });
 
-test('the empty launchpad keeps every entry without decorative motion or floating cards', async ({ page }) => {
+test('the empty workbench renders the direct-chat launcher cleanly at wide and narrow widths', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __emptySessions: true }); });
   await installWorkbenchMock(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await expect(stage.getByRole('heading', { name: '还没有进行中的会话' })).toBeVisible();
-  const launcher = stage.getByRole('button', { name: '新建会话', exact: true });
+  const launcher = stage.locator('[data-workbench-launcher]');
   await expect(launcher).toBeVisible();
-  await expect(stage.getByRole('region', { name: '选择 CLI' })).toBeVisible();
-  await expect(stage.getByRole('region', { name: '最近项目' })).toHaveCount(0);
-  const surfaces = await launcher.evaluate((element) => {
-    const empty = element.closest('[class*="emptyShell"]')?.parentElement;
-    const glyph = empty?.querySelector('[class*="emptyGlyph"]');
-    return {
-      launcherShadow: getComputedStyle(element).boxShadow,
-      emptyBackground: empty ? getComputedStyle(empty).backgroundImage : '',
-      glyphMotion: glyph ? getComputedStyle(glyph).animationName : '',
-    };
-  });
-  expect(surfaces).toEqual({ launcherShadow: 'none', emptyBackground: 'none', glyphMotion: 'none' });
+  await expect(launcher.getByRole('button', { name: 'CLI 工具' })).toBeVisible();
+  await expect(launcher.getByRole('button', { name: '工作目录 / 项目' })).toBeVisible();
+  await expect(launcher.locator('[data-launcher-submit]')).toBeVisible();
   await page.setViewportSize({ width: 640, height: 760 });
-  await expect(launcher).toBeVisible();
+  await expect(launcher.locator('[data-launcher-submit]')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
@@ -1649,12 +1637,11 @@ test('font zoom, terminal colours, and a page that never scrolls sideways', asyn
   await expect.poll(storedFont).toBe('14');
   expect(await writes(page)).toEqual([]);
 
-  const root = page.locator('[data-term-theme]');
-  await expect(root).toHaveAttribute('data-term-theme', 'light');
-  await stage.getByRole('button', { name: '终端显示', exact: true }).click();
-  const appearance = page.getByRole('dialog', { name: '终端显示' });
+  const term = activeTerminalTheme(page);
+  await expect(term).toHaveAttribute('data-term-theme', 'light');
+  const appearance = await openAppearanceDialog(page);
   await appearance.getByRole('button', { name: '深色终端', exact: true }).click();
-  await expect(root).toHaveAttribute('data-term-theme', 'dark');
+  await expect(term).toHaveAttribute('data-term-theme', 'dark');
   await page.keyboard.press('Escape');
   await expect(appearance).toHaveCount(0);
 
@@ -1692,35 +1679,30 @@ test('long task titles, metadata, and toolbar actions keep their own space at ev
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('\u001b]0;' + '重构终端与多会话工作流'.repeat(8) + '\u0007'));
   await expect(heading).toContainText('重构终端');
   await expect(heading).toHaveAttribute('title', /^Codex · /);
-  const end = stage.getByRole('button', { name: '结束此会话', exact: true });
   const path = stage.getByTitle(/复制工作目录路径/);
   const toolbar = stage.getByRole('toolbar', { name: '终端操作' });
   for (const width of [1280, 900, 640]) {
     await page.setViewportSize({ width, height: 760 });
     await expect.poll(async () => {
       const titleBox = await heading.boundingBox();
-      const endBox = await end.boundingBox();
+      const toolbarBox = await toolbar.boundingBox();
       const pathBox = await path.boundingBox();
       const stageBox = await stage.boundingBox();
-      if (!titleBox || !endBox || !pathBox || !stageBox) return false;
-      // One title line: the place follows the title on the same line and never overlaps it. When
-      // the bar has no room for it, the place leaves whole (it wraps below the clipped row)
-      // instead of staying as a sliver beside the title.
+      if (!titleBox || !toolbarBox || !pathBox || !stageBox) return false;
       const titleMiddle = titleBox.y + titleBox.height / 2;
       const placeDropped = pathBox.y > titleMiddle;
-      return titleBox.x + titleBox.width <= endBox.x
-        && endBox.x + endBox.width <= stageBox.x + stageBox.width
+      return titleBox.x + titleBox.width <= toolbarBox.x
+        && toolbarBox.x + toolbarBox.width <= stageBox.x + stageBox.width
         && (placeDropped || (pathBox.x >= titleBox.x + titleBox.width - 1
           && pathBox.y + pathBox.height >= titleMiddle
           && pathBox.width >= 48
-          && pathBox.x + pathBox.width <= endBox.x));
+          && pathBox.x + pathBox.width <= toolbarBox.x));
     }).toBe(true);
     await expect.poll(() => toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     for (const name of ['查找输出', '快捷输入', '发送中断 (Ctrl+C)', '更多终端操作']) {
       await expect(toolbar.getByRole('button', { name, exact: true })).toBeVisible();
     }
-    // Display settings live in the status bar, next to the shortcut reference.
-    await expect(stage.locator('footer').getByRole('button', { name: '终端显示', exact: true })).toBeVisible();
+    await expect(stage.locator('footer')).toHaveCount(0);
   }
   expect(await heading.evaluate((node) => node.scrollWidth > node.clientWidth)).toBe(true);
 });
@@ -2133,7 +2115,7 @@ test('terminal link hint stays within a narrow dark viewport', async ({ page }, 
   await openWorkbench(page);
   await page.getByRole('group', { name: '切换主题' }).getByRole('button', { name: '深色主题' }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await expect(page.locator('[data-term-theme]')).toHaveAttribute('data-term-theme', 'dark');
+  await expect(activeTerminalTheme(page)).toHaveAttribute('data-term-theme', 'dark');
   const url = 'https://example.test/releases/v0.4.52';
   const marker = 'https://';
   // Column count follows the font and the rail. A fixed 60-column pad splits the marker when the row is narrower.
@@ -3066,7 +3048,7 @@ test('no saved records shows the original empty workbench instead of a restore p
   await installWorkbenchMock(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(page.getByText('还没有进行中的会话')).toBeVisible();
+  await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
   await expect(page.getByLabel('待恢复的会话')).toHaveCount(0);
   // No saved record means no restore call at all.
   expect(await page.evaluate(() => (window as unknown as { __restoreCalls?: number }).__restoreCalls ?? 0)).toBe(0);
@@ -3158,17 +3140,15 @@ test('find can match case, line spacing persists, shortcuts are listed, and the 
   await expect(find).toBeFocused();
   await page.keyboard.press('Escape');
 
-  // Grid size and font size are noise in the status bar; font size lives in 终端显示.
-  await expect(stage.locator('footer')).not.toContainText(/\d+×\d+|\d+px/);
-  await stage.getByRole('button', { name: '终端显示', exact: true }).click();
-  const appearance = page.getByRole('dialog', { name: '终端显示' });
+  // Bottom status bar is removed; display settings & shortcuts open from the unified top-bar menu.
+  await expect(stage.locator('footer')).toHaveCount(0);
+  const appearance = await openAppearanceDialog(page);
   await appearance.getByRole('radio', { name: '宽松', exact: true }).click();
   await expect(appearance.getByRole('radio', { name: '宽松', exact: true })).toHaveAttribute('aria-checked', 'true');
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-density'))).toBe('relaxed');
   await page.keyboard.press('Escape');
 
-  await stage.getByRole('button', { name: '键盘快捷键', exact: true }).click();
-  const shortcuts = page.getByRole('dialog', { name: '键盘快捷键' });
+  const shortcuts = await openShortcutsDialog(page);
   await expect(shortcuts).toContainText('分屏');
   await expect(shortcuts).toContainText('查找输出');
   await page.keyboard.press('Escape');
@@ -3198,15 +3178,13 @@ test('terminal display preferences sync both ways between settings and a live wo
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-font-size'))).toBe('15');
   await display.getByRole('radio', { name: '深色终端', exact: true }).click();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-terminal-theme'))).toBe('dark');
-  await expect(page.locator('[data-term-theme]')).toHaveAttribute('data-term-theme', 'dark');
+  await expect(activeTerminalTheme(page)).toHaveAttribute('data-term-theme', 'dark');
   await display.getByRole('switch', { name: '提示音' }).uncheck();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-sound'))).toBe('false');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('dialog', { name: '设置', exact: true })).toHaveCount(0);
   // The workbench panel reads the shared store, not a stale snapshot.
-  const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '终端显示', exact: true }).click();
-  const appearance = page.getByRole('dialog', { name: '终端显示' });
+  const appearance = await openAppearanceDialog(page);
   await expect(appearance.getByRole('button', { name: '重置默认字号（14px）' })).toHaveText('15px');
   await expect(appearance.getByRole('button', { name: '深色终端', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(appearance.getByRole('switch', { name: /提示音/ })).toHaveAttribute('aria-checked', 'false');
@@ -3225,7 +3203,7 @@ test('double-clicks and Mod+Shift+B toggle the rail and focus mode; middle-click
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await page.setViewportSize({ width: 1280, height: 800 });
   await openWorkbench(page);
-  const root = page.locator('[data-term-theme]');
+  const root = workbenchRoot(page);
   const rail = page.getByRole('complementary', { name: '会话列表' });
   const stage = page.getByRole('region', { name: '当前会话' });
   const codex = page.getByRole('tab', { name: /Codex/ });
@@ -3280,7 +3258,7 @@ test('the workbench shares one sidebar: sessions on top, page icons in one row b
   // One column: the session list is docked inside the app sidebar, right under its title row;
   // the page icons are one row at the foot of the sidebar.
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toBeVisible();
-  await expect(page.locator('[data-term-theme]').getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
+  await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
   const navBox = (await nav.boundingBox())!;
   const railBox = (await rail.boundingBox())!;
   expect(navBox.height).toBeLessThan(48);
@@ -3361,25 +3339,23 @@ test('the workbench shares one sidebar: sessions on top, page icons in one row b
 
   // Narrow windows keep the stacked top bar and show the sessions as a strip above the terminal.
   await page.setViewportSize({ width: 640, height: 760 });
-  await expect(page.locator('[data-term-theme]').getByRole('tablist', { name: '会话列表' })).toBeVisible();
+  await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toBeVisible();
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test('the new-session dialog follows the start preference saved in Settings', async ({ page }) => {
+test('the launcher follows the start preference saved in Settings', async ({ page }) => {
   await installWorkbenchMock(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog.getByRole('heading', { name: '新建工作台会话' })).toHaveCount(1);
-  await expect(dialog.locator('[data-variant="primary"]')).toHaveCount(1);
-  await expect(dialog.getByRole('button', { name: '启动会话' })).toHaveAttribute('data-variant', 'primary');
-  // The dialog decides one launch; it does not nest another settings dialog.
-  await expect(dialog.getByRole('button', { name: /工作树设置|管理工作树/ })).toHaveCount(0);
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await expect(dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: /^当前目录/ })).toHaveAttribute('aria-checked', 'true');
-  await dialog.getByRole('button', { name: '取消' }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await expect(launcher.locator('[data-launcher-submit]')).toHaveAttribute('data-variant', 'primary');
+  // The launcher decides one launch; it does not nest another settings dialog.
+  await expect(launcher.getByRole('button', { name: /工作树设置|管理工作树/ })).toHaveCount(0);
+  await expect(launcher.locator('[data-launcher-place]').getByRole('radio', { name: /^当前目录/ })).toHaveAttribute('aria-checked', 'true');
+  await launcher.locator('[data-launcher-back]').click();
   // The preference is changed in Settings while the workbench stays mounted.
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
   await page.getByRole('tab', { name: '工作树', exact: true }).click();
@@ -3391,11 +3367,9 @@ test('the new-session dialog follows the start preference saved in Settings', as
   await page.keyboard.press('Escape');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  await expect(dialog.locator('[data-advanced-summary-badge="place_worktree"]')).toHaveText('工作树');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await expect(dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: /^新建工作树/ })).toHaveAttribute('aria-checked', 'true');
-  await dialog.getByLabel('初始提示词（可选）').fill('feat: hello?\nmore');
-  await dialog.getByRole('button', { name: '启动会话' }).click();
+  await expect(launcher.locator('[data-launcher-place]').getByRole('radio', { name: /Worktree/ })).toHaveAttribute('aria-checked', 'true');
+  await launcher.getByLabel('初始提示词（可选）').fill('feat: hello?\nmore');
+  await launcher.locator('[data-launcher-submit]').click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, unknown>> }).__launches)).toEqual([
     expect.objectContaining({ worktreeIntent: 'preference', taskText: 'feat: hello?', initialPrompt: 'feat: hello?\nmore' }),
   ]);
@@ -3424,6 +3398,7 @@ test('running duplicate follows the preference, while restart and an existing ch
   await expect(terminal.getByRole('menuitemradio')).toHaveCount(0);
   await expect(terminal.getByRole('textbox', { name: '准备命令' })).toHaveCount(0);
   await page.keyboard.press('Escape');
+  await page.locator('[role="tab"][data-session-id="s1"]').hover();
   await page.getByRole('button', { name: 'Codex 会话操作' }).click();
   const sessionMenu = page.getByRole('menu', { name: 'Codex 会话操作' });
   await expect(sessionMenu.getByRole('menuitemradio', { name: '新建工作树' })).toHaveCount(0);
@@ -3462,7 +3437,7 @@ test('a disconnected local CLI stops showing output activity and resumes its ori
     harness.__exit(0);
   });
   const stage = page.getByRole('region', { name: '当前会话' });
-  await expect(stage.locator('[data-activity-slot="status"]')).toHaveAttribute('data-activity-icon', 'ended');
+  await expect(stage.locator('[data-stage-icon] [data-activity-slot="stage"]')).toHaveAttribute('data-activity-icon', 'ended');
   await stage.getByRole('button', { name: '恢复会话', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __restoreChoice: unknown }).__restoreChoice)).toEqual({ sessionId: 's1', nativeId: null });
   await expect(page.locator('[data-pane-session="resumed-s1"]')).toBeVisible();
@@ -3490,6 +3465,9 @@ for (const removal of ['single', 'clear'] as const) {
       await expect(page.getByRole('tab', { name: /Codex/ })).toHaveCount(1);
     }
     await page.evaluate(() => (window as unknown as { __exit: (code: number, id: string) => void }).__exit(0, 'resumed-resumed-s1'));
+    if (removal === 'single') {
+      await page.locator('[role="tab"][data-session-id="resumed-resumed-s1"]').hover();
+    }
     await page.getByRole('button', { name: removal === 'single' ? /^移除会话：/ : '清理已结束', exact: removal === 'clear' }).click();
     await expect(page.getByRole('tab', { name: /Codex/ })).toHaveCount(0);
     // A fresh list must not resurrect an event-delivered session from the pending cache.
@@ -3541,9 +3519,8 @@ test('an unrecognized worktree preference is shown and is not rewritten', async 
   await page.keyboard.press('Escape');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const place = dialog.getByRole('radiogroup', { name: '启动位置' });
+  const launcher = page.locator('[data-workbench-launcher]');
+  const place = launcher.locator('[data-launcher-place]');
   await expect(place.getByRole('radio', { name: /^当前目录/ })).toHaveAttribute('aria-checked', 'true');
   expect(await page.evaluate(() => (window as unknown as { __worktreeSaves?: string[] }).__worktreeSaves ?? [])).toEqual([]);
 });
@@ -3823,18 +3800,19 @@ test('the new-session dialog starts from the default base saved in Settings and 
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: '新建工作树' }).click();
-  await expect(dialog.locator('code').filter({ hasText: 'origin/develop' })).toBeVisible();
-  const note = dialog.getByText('使用设置中为这个仓库指定的默认基点。');
+  await launcher.locator('[data-launcher-place]').getByRole('radio', { name: /Worktree/ }).click();
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer.locator('code').filter({ hasText: 'origin/develop' })).toBeVisible();
+  const note = drawer.getByText('使用设置中为这个仓库指定的默认基点。');
   await expect(note).toBeVisible();
   // Choosing another base for this launch is explicit and the note no longer applies.
-  await dialog.getByRole('button', { name: '更改基点' }).click();
-  await dialog.getByLabel('基点 ref').fill('HEAD');
-  await dialog.getByLabel('基点 ref').press('Enter');
+  await drawer.getByRole('button', { name: '更改基点' }).click();
+  await drawer.getByLabel('基点 ref').fill('HEAD');
+  await drawer.getByLabel('基点 ref').press('Enter');
   await expect(note).toHaveCount(0);
 });
 
@@ -3886,38 +3864,40 @@ test('a new worktree shows its base and is created without blocking other sessio
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const place = dialog.getByRole('radiogroup', { name: '启动位置' });
-  // The saved preference (direct) seeds the choice, and launch controls live in Advanced settings.
+  const place = launcher.locator('[data-launcher-place]');
+  // The saved preference (direct) seeds the direct toggle pill below the composer card.
   await expect(place.getByRole('radio', { name: '当前目录' })).toHaveAttribute('aria-checked', 'true');
-  await place.getByRole('radio', { name: '新建工作树' }).click();
+  await place.getByRole('radio', { name: /Worktree/ }).click();
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
   // The repository default and its real short commit are visible before any write.
-  await expect(dialog.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
-  await expect(dialog.locator('code').filter({ hasText: 'c0ffee1' })).toBeVisible();
+  await expect(drawer.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
+  await expect(drawer.locator('code').filter({ hasText: 'c0ffee1' })).toBeVisible();
   // Without a saved default base the repository trunk is used and no Settings note appears.
-  await expect(dialog.getByText('使用设置中为这个仓库指定的默认基点。')).toHaveCount(0);
+  await expect(drawer.getByText('使用设置中为这个仓库指定的默认基点。')).toHaveCount(0);
   // Base and branch are values edited in place; the default creation needs neither.
-  await expect(dialog.getByLabel('基点 ref')).toHaveCount(0);
-  await dialog.getByRole('button', { name: '更改基点' }).click();
-  await expect(dialog.getByLabel('基点 ref')).toHaveValue('origin/main');
+  await expect(drawer.getByLabel('基点 ref')).toHaveCount(0);
+  await drawer.getByRole('button', { name: '更改基点' }).click();
+  await expect(drawer.getByLabel('基点 ref')).toHaveValue('origin/main');
   // Leaving the shown default untouched keeps the repository default.
-  await dialog.getByLabel('基点 ref').press('Enter');
-  await expect(dialog.getByLabel('基点 ref')).toHaveCount(0);
-  await dialog.getByRole('button', { name: '修改分支名' }).click();
-  await dialog.getByLabel('分支名', { exact: true }).fill('feat-hello');
-  await dialog.getByLabel('分支名', { exact: true }).press('Enter');
+  await drawer.getByLabel('基点 ref').press('Enter');
+  await expect(drawer.getByLabel('基点 ref')).toHaveCount(0);
+  await drawer.getByRole('button', { name: '修改分支名' }).click();
+  await drawer.getByLabel('分支名', { exact: true }).fill('feat-hello');
+  await drawer.getByLabel('分支名', { exact: true }).press('Enter');
   // The repository's setup command is read into the panel and can be changed there.
-  const setup = dialog.getByRole('textbox', { name: '准备命令' });
+  const setup = drawer.getByRole('textbox', { name: '准备命令' });
   await expect(setup).toHaveValue('npm ci');
   await setup.fill('npm ci --prefer-offline');
-  await dialog.getByLabel('初始提示词（可选）').fill('feat: hello?');
-  await dialog.getByRole('button', { name: '启动会话' }).click();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.getByLabel('初始提示词（可选）').fill('feat: hello?');
+  await launcher.locator('[data-launcher-submit]').click();
 
-  // The dialog closes at once; the real stage and the worktree are on screen instead.
-  await expect(dialog).toBeHidden();
+  // The launcher closes at once; the real stage and the worktree are on screen instead.
+  await expect(launcher).toHaveCount(0);
   const operation = page.locator('[data-worktree-op]');
   await expect(operation).toHaveAttribute('data-stage', 'preparing');
   await expect(operation).toContainText('正在运行准备命令');
@@ -3957,13 +3937,15 @@ test('a failed environment setup retries inside the worktree it already created'
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: '新建工作树' }).click();
-  await expect(dialog.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
-  await dialog.getByRole('button', { name: '启动会话' }).click();
+  await launcher.locator('[data-launcher-place]').getByRole('radio', { name: /Worktree/ }).click();
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
 
   const operation = page.locator('[data-worktree-op]');
   await expect(operation).toHaveAttribute('data-stage', 'failed');
@@ -4074,7 +4056,7 @@ test('removing a worktree that a running session still uses names the session', 
   await setup.getByRole('button', { name: '转到会话', exact: true }).click();
   await expect(page.getByRole('dialog', { name: '管理工作树' })).toHaveCount(0);
 });
-test('the dialog shows the branch it will create and edits it in place', async ({ page }) => {
+test('the launcher shows the branch it will create and edits it in place', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
       __projects: [{ id: 'p1', name: 'Shop', path: 'C:/work', available: true, preferredTool: null, lastOpened: 2, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} }],
@@ -4084,39 +4066,46 @@ test('the dialog shows the branch it will create and edits it in place', async (
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await dialog.getByRole('radio', { name: '新建工作树' }).click();
+  await launcher.locator('[data-launcher-place]').getByRole('radio', { name: /Worktree/ }).click();
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
   // No editor is open, and the base the creation would use is on screen.
-  await expect(dialog.getByLabel('基点 ref')).toHaveCount(0);
-  await expect(dialog.getByLabel('分支名', { exact: true })).toHaveCount(0);
-  await expect(dialog.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
-  const branch = dialog.locator('code[data-source]');
+  await expect(drawer.getByLabel('基点 ref')).toHaveCount(0);
+  await expect(drawer.getByLabel('分支名', { exact: true })).toHaveCount(0);
+  await expect(drawer.locator('code').filter({ hasText: 'origin/main' })).toBeVisible();
+  const branch = drawer.locator('code[data-source]');
   await expect(branch).toBeVisible();
   await expect(branch).toHaveText('shop');
   await expect(branch).toHaveAttribute('data-source', 'proposed');
   // The first task line drives it, and it follows further edits.
-  await dialog.getByLabel('初始提示词（可选）').fill('feat: checkout flow');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.getByLabel('初始提示词（可选）').fill('feat: checkout flow');
+  await launcher.locator('[data-launcher-advanced]').click();
   await expect(branch).toHaveText('feat-checkout-flow');
-  await dialog.getByLabel('初始提示词（可选）').fill('fix: cart total\nsecond line');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.getByLabel('初始提示词（可选）').fill('fix: cart total\nsecond line');
+  await launcher.locator('[data-launcher-advanced]').click();
   await expect(branch).toHaveText('fix-cart-total');
   // Opening the editor and leaving the proposal unchanged keeps it automatic.
-  await dialog.getByRole('button', { name: '修改分支名' }).click();
-  await expect(dialog.getByLabel('分支名', { exact: true })).toHaveValue('fix-cart-total');
-  await dialog.getByLabel('分支名', { exact: true }).press('Enter');
+  await drawer.getByRole('button', { name: '修改分支名' }).click();
+  await expect(drawer.getByLabel('分支名', { exact: true })).toHaveValue('fix-cart-total');
+  await drawer.getByLabel('分支名', { exact: true }).press('Enter');
   await expect(branch).toHaveAttribute('data-source', 'proposed');
   // An explicit name replaces the proposal, because that is what Git receives.
-  await dialog.getByRole('button', { name: '修改分支名' }).click();
-  await dialog.getByLabel('分支名', { exact: true }).fill('feature/manual');
-  await dialog.getByLabel('分支名', { exact: true }).press('Enter');
+  await drawer.getByRole('button', { name: '修改分支名' }).click();
+  await drawer.getByLabel('分支名', { exact: true }).fill('feature/manual');
+  await drawer.getByLabel('分支名', { exact: true }).press('Enter');
   await expect(branch).toHaveText('feature/manual');
   await expect(branch).toHaveAttribute('data-source', 'explicit');
-  await dialog.getByLabel('初始提示词（可选）').fill('feat: changed again');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.getByLabel('初始提示词（可选）').fill('feat: changed again');
+  await launcher.locator('[data-launcher-advanced]').click();
   await expect(branch).toHaveText('feature/manual');
   // One click goes back to the generated name.
-  await dialog.getByRole('button', { name: '改回自动生成' }).click();
+  await drawer.getByRole('button', { name: '改回自动生成' }).click();
   await expect(branch).toHaveText('feat-changed-again');
   await expect(branch).toHaveAttribute('data-source', 'proposed');
 });
@@ -4170,7 +4159,7 @@ test('a covered session rail repeats the waiting count on the stage and selects 
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await page.setViewportSize({ width: 1280, height: 800 });
   await openWorkbench(page);
-  const root = page.locator('[data-term-theme]');
+  const root = workbenchRoot(page);
   const rail = page.getByRole('complementary', { name: '会话列表' });
   const stage = page.getByRole('region', { name: '当前会话' });
   const jumpName = /^\d+ 个会话等你处理$/;
@@ -4247,7 +4236,7 @@ test('a covered session rail repeats the waiting count on the stage and selects 
   // The session list leaves the sidebar below the 761px dock and becomes the undocked strip.
   await page.setViewportSize({ width: 720, height: 760 });
   await expect(rail).toHaveAttribute('data-strip', 'true');
-  await expect(page.locator('[data-term-theme]').getByRole('tablist', { name: '会话列表' })).toBeVisible();
+  await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toBeVisible();
   await expect(page.getByLabel('主导航').getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
   await expect(railJump).toHaveCount(0);
   await sameJump();
@@ -4276,7 +4265,7 @@ test('a covered session rail repeats the waiting count on the stage and selects 
   await page.evaluate(() => { document.hasFocus = () => false; });
   await bell('s1');
   await expect(page.locator('[data-drag-id="s1"]')).toHaveAttribute('data-attention');
-  await expect(page.locator('[data-activity-slot="status"]')).toHaveAttribute('data-activity-icon', 'bell');
+  await expect(page.locator('[data-stage-icon] [data-activity-slot="stage"]')).toHaveAttribute('data-activity-icon', 'bell');
   await expect(jumps).toHaveCount(0);
   await page.evaluate(() => { document.hasFocus = () => true; });
 });
@@ -4379,6 +4368,7 @@ test('a temporary look keeps the selected terminal scroll, selection and input s
   await page.keyboard.press('Escape');
   await expect(treeMenu).toHaveCount(0);
 
+  await page.locator('[role="tab"][data-session-id="s1"]').hover();
   await page.getByRole('button', { name: 'Codex 会话操作', exact: true }).click();
   const codexMenu = page.getByRole('menu', { name: 'Codex 会话操作', exact: true });
   await expect(codexMenu.getByRole('menuitem', { name: '临时查看', exact: true })).toHaveCount(0);
@@ -4509,7 +4499,7 @@ test('split view and a docked rail hide the temporary look, and focus mode keeps
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await page.setViewportSize({ width: 1280, height: 800 });
   await openWorkbench(page);
-  const root = page.locator('[data-term-theme]');
+  const root = workbenchRoot(page);
   const rail = page.getByRole('complementary', { name: '会话列表' });
   const stage = page.getByRole('region', { name: '当前会话' });
   const toolbar = stage.getByRole('toolbar', { name: '终端操作' });
@@ -4528,6 +4518,7 @@ test('split view and a docked rail hide the temporary look, and focus mode keeps
   await expect(stage.locator('[data-pane-session="s1"]')).toBeVisible();
   await expect(stage.locator('[data-pane-session="s2"]')).toBeVisible();
   await expect(selected).toHaveAttribute('data-session-id', 's1');
+  await page.locator('[role="tab"][data-session-id="s1"]').hover();
   await page.getByRole('button', { name: 'Codex 会话操作', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: '临时查看', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -4659,8 +4650,8 @@ test('other pages do not show the workbench waiting prompt or temporary look', a
   await expect(settings).toHaveCount(0);
   expect(await visibleCopyHits(page)).toEqual([]);
   expect(await page.evaluate(() => {
-    const root = document.querySelector('[data-term-theme]');
-    return !!root?.closest('[hidden]') && !!root.querySelector('button[aria-label="1 个会话等你处理"]');
+    const stageNode = document.querySelector('section[aria-label="当前会话"]');
+    return !!stageNode?.closest('[hidden]') && !!stageNode.querySelector('button[aria-label="1 个会话等你处理"]');
   })).toBe(true);
 });
 
@@ -4758,8 +4749,7 @@ test('long session titles at 640px keep the compact waiting jump and every title
 
 test('terminal appearance font stepper centers value and px on one line and updates scroll speed', async ({ page }) => {
   await openWorkbench(page);
-  await page.getByRole('button', { name: '终端显示', exact: true }).click();
-  const appearance = page.getByRole('dialog', { name: '终端显示' });
+  const appearance = await openAppearanceDialog(page);
   const fontReset = appearance.getByRole('button', { name: '重置默认字号（14px）' });
   await expect(fontReset).toHaveText('14px');
   const metrics = await fontReset.evaluate((button) => {
@@ -4892,46 +4882,50 @@ test('an idle Codex prompt is unknown instead of a finished round', async ({ pag
   await expect(page.getByRole('button', { name: /等你处理/ })).toHaveCount(0);
 });
 
-test('a running row stays in its group while its output starts and pauses', async ({ page }) => {
+test('a running row stays anchored in its project group while its output starts and pauses', async ({ page }) => {
   await installWorkbenchMock(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const rail = page.getByRole('complementary', { name: '会话列表' });
-  const inRunning = rail.locator('[data-group="working"] [data-drag-id="s1"]');
+  const activeGroup = rail.locator('[data-group]:not([data-group="collapsed"]):not([data-group="ended"])');
+  const inRunning = activeGroup.locator('[data-drag-id="s1"]');
   await expect(inRunning).toHaveCount(1);
-  await expect(rail.locator('[data-group="unknown"]')).toHaveCount(0);
+  const initialGroup = await inRunning.getAttribute('data-drag-group');
+  expect(initialGroup).toBeTruthy();
   for (let round = 0; round < 2; round += 1) {
     await page.evaluate((index) => (window as unknown as { __output: (text: string, id?: string) => void }).__output(`tick ${index}\r\n`, 's1'), round);
     await expect(inRunning).toHaveCount(1);
-    // The live mark clears after a quiet pause; the row does not move to another group.
+    // The live mark clears after a quiet pause; the row stays anchored in its project group.
     const tone = inRunning.locator('[data-rail-icon]');
     await expect(tone).toHaveAttribute('data-tone', 'live');
     await expect(tone).not.toHaveAttribute('data-tone', 'live');
-    await expect(inRunning).toHaveCount(1);
+    await expect(inRunning).toHaveAttribute('data-drag-group', initialGroup!);
   }
 });
 
-test('a marked round reviews, and collapsing moves it without ending it', async ({ page }) => {
+test('a marked round stays in its project group, and collapsing moves it without ending it', async ({ page }) => {
   await installWorkbenchMock(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const rail = page.getByRole('complementary', { name: '会话列表' });
+  const activeGroup = rail.locator('[data-group]:not([data-group="collapsed"]):not([data-group="ended"])');
   const row = rail.locator('[data-drag-id="s1"]');
-  const stage = page.getByRole('region', { name: '当前会话' });
   const taskMenu = () => page.getByRole('menu', { name: /会话操作$/ });
+  const initialGroup = await row.getAttribute('data-drag-group');
   // List arrangement lives on the session list's own menu, not on the terminal's.
   await row.locator('[data-session-id="s1"]').click();
   await row.locator('[data-session-id="s1"]').click({ button: 'right' });
   await taskMenu().getByRole('menuitem', { name: '标记待审阅', exact: true }).click();
   await expect(row).toHaveAttribute('data-task', 'readyReview');
   await expect(row).toHaveAttribute('data-bucket', 'review');
-  await expect(page.locator('[data-group="review"]')).toContainText('待审阅');
+  await expect(row).toContainText('待审阅');
+  await expect(row).toHaveAttribute('data-drag-group', initialGroup!);
   // The process is untouched: the mark is display only.
   await expect(row).toHaveAttribute('data-running', 'true');
 
   await row.locator('[data-session-id="s1"]').click({ button: 'right' });
   await taskMenu().getByRole('menuitem', { name: '收起为后台', exact: true }).click();
-  await expect(rail.locator('[data-group="review"] [data-drag-id="s1"]')).toHaveCount(0);
+  await expect(activeGroup.locator('[data-drag-id="s1"]')).toHaveCount(0);
   const collapsed = rail.locator('[data-group="collapsed"]');
   await expect(collapsed).toContainText('已收起');
   await expect(collapsed.getByRole('button', { name: /已收起/ })).toHaveAttribute('aria-expanded', 'false');
@@ -4945,7 +4939,8 @@ test('a marked round reviews, and collapsing moves it without ending it', async 
   await collapsed.locator('[data-session-id="s1"]').click({ button: 'right' });
   await taskMenu().getByRole('menuitem', { name: '恢复关注', exact: true }).click();
   await expect(rail.locator('[data-group="collapsed"] [data-drag-id="s1"]')).toHaveCount(0);
-  await expect(rail.locator('[data-group="review"] [data-drag-id="s1"]')).toHaveCount(1);
+  await expect(activeGroup.locator('[data-drag-id="s1"]')).toHaveCount(1);
+  await expect(activeGroup.locator('[data-drag-id="s1"]')).toHaveAttribute('data-task', 'readyReview');
 });
 
 test('the task menu opens from the keyboard without the running terminal taking focus back', async ({ page }) => {
@@ -4953,12 +4948,13 @@ test('the task menu opens from the keyboard without the running terminal taking 
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const rail = page.getByRole('complementary', { name: '会话列表' });
+  const activeGroup = rail.locator('[data-group]:not([data-group="collapsed"]):not([data-group="ended"])');
   const row = rail.locator('[data-drag-id="s1"]');
   const stage = page.getByRole('region', { name: '当前会话' });
   const taskMenu = () => page.getByRole('menu', { name: '终端操作' });
   const more = stage.getByRole('button', { name: '更多终端操作' });
-  const markItem = taskMenu().getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true });
-  const changesItem = taskMenu().getByRole('menuitem').nth(1);
+  const firstMenuItem = taskMenu().getByRole('menuitem').first();
+  const secondMenuItem = taskMenu().getByRole('menuitem').nth(1);
   const openTaskMenu = async (key: 'Enter' | 'Space' = 'Enter') => {
     await more.focus();
     await page.keyboard.press(key);
@@ -4973,11 +4969,11 @@ test('the task menu opens from the keyboard without the running terminal taking 
   for (const key of ['Enter', 'Space'] as const) {
     await openTaskMenu(key);
     await page.waitForTimeout(250);
-    await expect(markItem).toBeFocused();
+    await expect(firstMenuItem).toBeFocused();
     await page.keyboard.press('ArrowDown');
-    await expect(changesItem).toBeFocused();
+    await expect(secondMenuItem).toBeFocused();
     await page.keyboard.press('ArrowUp');
-    await expect(markItem).toBeFocused();
+    await expect(firstMenuItem).toBeFocused();
     // 键盘关闭把焦点交回打开菜单的按钮，而不是运行中的终端。
     await page.keyboard.press('Escape');
     await expect(taskMenu()).toHaveCount(0);
@@ -4994,7 +4990,7 @@ test('the task menu opens from the keyboard without the running terminal taking 
   await expect(rowMenu().getByRole('menuitem', { name: '标记待审阅', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(row).toHaveAttribute('data-task', 'readyReview');
-  await expect(page.locator('[data-group="review"]')).toContainText('待审阅');
+  await expect(row).toContainText('待审阅');
   await expect(row).toHaveAttribute('data-running', 'true');
 
   // Collapse by keyboard: the mark and the process stay, only the list moves the row.
@@ -5005,7 +5001,7 @@ test('the task menu opens from the keyboard without the running terminal taking 
   await page.keyboard.press('ArrowDown');
   await expect(rowMenu().getByRole('menuitem', { name: '收起为后台', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(rail.locator('[data-group="review"] [data-drag-id="s1"]')).toHaveCount(0);
+  await expect(activeGroup.locator('[data-drag-id="s1"]')).toHaveCount(0);
   const collapsed = rail.locator('[data-group="collapsed"]');
   await expect(collapsed).toContainText('已收起');
   // 收起只移动列表项：展开后同一行的任务状态和进程都还在。
@@ -5014,7 +5010,7 @@ test('the task menu opens from the keyboard without the running terminal taking 
   await expect(collapsedRow).toHaveAttribute('data-task', 'readyReview');
   await expect(collapsedRow).toHaveAttribute('data-running', 'true');
 
-  // Restore by keyboard marks nothing new and returns the row to the review list.
+  // Restore by keyboard marks nothing new and returns the row to its project group.
   await collapsed.locator('[data-session-id="s1"]').focus();
   await page.keyboard.press('Shift+F10');
   await expect(rowMenu()).toBeVisible();
@@ -5022,7 +5018,8 @@ test('the task menu opens from the keyboard without the running terminal taking 
   await page.keyboard.press('ArrowDown');
   await expect(rowMenu().getByRole('menuitem', { name: '恢复关注', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
-  await expect(rail.locator('[data-group="review"] [data-drag-id="s1"]')).toHaveCount(1);
+  await expect(activeGroup.locator('[data-drag-id="s1"]')).toHaveCount(1);
+  await expect(activeGroup.locator('[data-drag-id="s1"]')).toHaveAttribute('data-task', 'readyReview');
 });
 
 test('Shift+F10 and the ContextMenu key open the same menus from the keyboard', async ({ page }) => {
@@ -5063,7 +5060,7 @@ test('Shift+F10 and the ContextMenu key open the same menus from the keyboard', 
   expect(await writes(page)).toEqual([]);
 });
 
-test('the new-session dialog leads with the task and keeps folded drafts', async ({ page }) => {
+test('the launcher leads with the task and keeps folded advanced drafts', async ({ page }) => {
   await page.addInitScript(() => {
     const project = { id: 'p1', name: 'Shop', path: 'C:/shop', available: true, preferredTool: null, lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {}, workspaceBacked: false };
     Object.assign(window, { __projects: [project] });
@@ -5072,39 +5069,38 @@ test('the new-session dialog leads with the task and keeps folded drafts', async
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  const task = dialog.getByRole('textbox', { name: '初始提示词（可选）' });
+  const launcher = page.locator('[data-workbench-launcher]');
+  const task = launcher.getByRole('textbox', { name: '初始提示词（可选）' });
   // The optional task follows the CLI and folder every launch needs.
-  const tools = dialog.getByRole('button', { name: 'CLI 工具' });
+  const tools = launcher.getByRole('button', { name: 'CLI 工具' });
   const taskBox = (await task.boundingBox())!;
   const toolsBox = (await tools.boundingBox())!;
   expect(taskBox.y).toBeGreaterThan(toolsBox.y);
   await task.fill('feat: 结算流程');
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
-  const advanced = dialog.getByRole('button', { name: /^高级设置/ });
-  // Advanced settings stays reachable for plain local launches, showing a compact collapsed summary.
+  const advanced = launcher.locator('[data-launcher-advanced]');
+  // Advanced settings drawer stays collapsed by default; frequent place toggle sits right below the composer.
   await expect(advanced).toHaveAttribute('aria-expanded', 'false');
-  await expect(advanced.locator('[data-advanced-summary-badge="access_terminal"]')).toHaveText('终端');
-  await expect(dialog.locator('#new-session-advanced')).toBeHidden();
-  await expect(dialog.locator('[data-place-field]')).toHaveCount(0);
-  // Expanding opens the Launch tab with place/mode/worktree controls.
+  await expect(launcher.locator('[data-launcher-advanced-drawer]')).toHaveCount(0);
+  await launcher.locator('[data-launcher-place]').getByRole('radio', { name: /Worktree/ }).click();
   await advanced.click();
-  await expect(advanced).toHaveAttribute('aria-expanded', 'true');
-  await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: /新建工作树/ }).click();
-  await dialog.locator('#worktree-setup-command').fill('npm ci');
-  // Folding shows the worktree summary pill and never loses an edited value.
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer).toBeVisible();
+  await drawer.locator('#worktree-setup-command').fill('npm ci');
+  // Folding shows the active advanced indicator dot and never loses an edited value.
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(drawer).toHaveCount(0);
+  await expect(advanced.locator('[data-advanced-count]')).toBeVisible();
   await advanced.click();
-  await expect(dialog.locator('#new-session-advanced')).toBeHidden();
-  await expect(advanced.locator('[data-advanced-summary-badge="place_worktree"]')).toHaveText('工作树');
-  await advanced.click();
-  await expect(dialog.locator('#worktree-setup-command')).toHaveValue('npm ci');
+  await expect(drawer.locator('#worktree-setup-command')).toHaveValue('npm ci');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(task).toHaveValue('feat: 结算流程');
   // There is one launch button: an empty prompt opens the CLI with no task at all.
-  await expect(dialog.getByRole('button', { name: '只打开终端' })).toHaveCount(0);
+  await expect(launcher.getByRole('button', { name: '只打开终端' })).toHaveCount(0);
   await task.fill('');
-  await dialog.getByRole('radiogroup', { name: '启动位置' }).getByRole('radio', { name: /当前目录/ }).click();
-  await dialog.getByRole('button', { name: '启动会话' }).click();
+  await launcher.locator('[data-launcher-place]').getByRole('radio', { name: /^当前目录/ }).click();
+  await launcher.locator('[data-launcher-submit]').click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, unknown>> }).__launches?.length ?? 0)).toBe(1);
   const launches = await page.evaluate(() => (window as unknown as { __launches: Array<Record<string, unknown>> }).__launches);
   expect(launches[0].toolId).toBe('codex');
@@ -5123,25 +5119,22 @@ test('an inherited workspace that is gone is named instead of replaced', async (
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await expect(page.getByRole('alert')).toContainText('会话列表没有读出来');
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
-  await dialog.getByRole('button', { name: '取消' }).click();
-  // The project disappears while the workbench stays mounted; the dialog keeps its own value.
+  // The project disappears while the workbench stays mounted; the launcher keeps its own value.
   await page.evaluate(() => {
     (window as unknown as { __failSessionList: boolean }).__failSessionList = false;
     // A new array, so the re-read is a new value rather than the one already in state.
     (window as unknown as { __projects: unknown[] }).__projects = [];
   });
   await page.getByRole('button', { name: '重试', exact: true }).click();
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  await expect(page.locator('[data-workspace-unavailable]')).toBeVisible();
   const notice = page.locator('[data-workspace-unavailable]');
   await expect(notice).toBeVisible();
   await expect(notice).toContainText('上次选择的位置已不可用');
   await expect(notice).toContainText('Shop');
   // The launch stops and names the choice that needs fixing; it never picks another folder.
-  await expect(dialog.getByRole('button', { name: '启动会话' })).toBeDisabled();
+  await expect(launcher.locator('[data-launcher-submit]')).toBeDisabled();
 });
 
 
@@ -5172,22 +5165,23 @@ test.describe('terminal command phases, progress and colours', () => {
   test('OSC 7501 reuses the task status in the stage and rail', async ({ page }) => {
     await openWorkbench(page);
     const stage = page.getByRole('region', { name: '当前会话' });
-    const badge = stage.locator('header [data-state]').first();
-    const badgeLabel = badge.locator('[class*="statusLabel"] > span:first-child');
+    const stageIcon = stage.locator('[data-stage-icon]');
     const meta = page.locator('[data-session-id="s1"]').first().locator('[data-task]');
     await resetWrites(page);
     await sendPtyText(page, '\x1b]7501;?\x07');
     await expect.poll(() => writes(page)).toContain('\x1b]7501;?\x1b\\');
     await sendPtyText(page, '\x1b]7501;state=working:id=task:progress=35\x1b\\');
-    await expect(badgeLabel).toHaveText('正在输出');
-    await expect(badge).toHaveAttribute('title', /35%/);
+    await expect(stageIcon).toHaveAttribute('data-tone', 'live');
+    await expect(stageIcon).toHaveAttribute('title', /正在输出/);
     await expect(meta).toHaveAttribute('data-task', 'working');
     await sendPtyText(page, '\x1b]7501;state=blocked:kind=permission:id=task/input\x07');
-    await expect(badgeLabel).toHaveText('等待批准');
+    await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
+    await expect(stageIcon).toHaveAttribute('title', /等待批准/);
     await expect(meta).toHaveAttribute('data-task', 'needsYou');
-    await expect(badge).not.toHaveAttribute('data-command', /./);
+    await expect(meta).not.toHaveAttribute('data-command', /./);
     await sendPtyText(page, '\x1b]7501;state=clear:id=task\x07\x1b]7501;state=idle\x07');
-    await expect(badgeLabel).toHaveText('等待输入');
+    await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
+    await expect(stageIcon).toHaveAttribute('title', /等待输入/);
     await expect(meta).toHaveAttribute('data-task', 'unknown');
   });
 
@@ -5195,8 +5189,7 @@ test.describe('terminal command phases, progress and colours', () => {
     await openWorkbench(page);
     const stage = page.getByRole('region', { name: '当前会话' });
     const row = page.locator('[data-session-id="s1"]').first();
-    const badge = stage.locator('header [data-state]').first();
-    const badgeLabel = badge.locator('[class*="statusLabel"] > span:first-child');
+    const stageIcon = stage.locator('[data-stage-icon]');
     // The rail row's own state slot: the visible wording, not the assistive summary beside it.
     const meta = row.locator('[data-task]');
     // The marks arrive as separate chunks, the way a shell writes them.
@@ -5204,92 +5197,78 @@ test.describe('terminal command phases, progress and colours', () => {
     await sendPtyText(page, '\x1b]133;B\x07');
     await sendPtyText(page, 'make test\r\n\x1b]133;C\x07');
     // The command phase takes the status slot itself, with the icon that belongs to it.
-    await expect(badge).toHaveAttribute('data-command', 'running');
-    await expect(badgeLabel).toHaveText('命令执行中');
-    await expect(badge.locator('[data-activity-icon="live"]')).toHaveCount(1);
+    await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
     await expect(meta).toHaveAttribute('data-command', 'running');
     await expect(meta).toContainText('命令执行中');
     await sendPtyText(page, 'boom\r\n\x1b]133;D;1\x07');
-    await expect(badge).toHaveAttribute('data-command', 'failed');
-    await expect(badgeLabel).toHaveText('命令退出码 1');
-    await expect(badge.locator('[data-activity-icon="error"]')).toHaveCount(1);
+    await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
     await expect(meta).toHaveAttribute('data-command', 'failed');
     await expect(meta).toContainText('命令退出码 1');
     await expect(meta).not.toContainText('等待输入');
-    // The task state behind the command is unchanged, and its wording stays in the tooltip.
-    await expect(badge).toHaveAttribute('data-task', /^(working|unknown)$/);
-    await expect(badge).toHaveAttribute('title', /^命令退出码 1 · /);
+    // The task state behind the command is unchanged.
+    await expect(meta).toHaveAttribute('data-task', /^(working|unknown)$/);
     // A real shell prompts again immediately after D, so the failure has to survive it: the result
     // belongs to the prompt that follows, not to the command that already ended.
     await sendPtyText(page, '\x1b]133;A\x07$ ');
-    await expect(badge).toHaveAttribute('data-command', 'failed');
-    await expect(badgeLabel).toHaveText('命令退出码 1');
+    await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
     await expect(meta).toHaveAttribute('data-command', 'failed');
-    await expect(badge).toHaveAttribute('data-task', /^(working|unknown)$/);
+    await expect(meta).toContainText('命令退出码 1');
+    await expect(meta).toHaveAttribute('data-task', /^(working|unknown)$/);
     // A shell commonly prints B in the same breath; that must not erase the result either.
     await sendPtyText(page, '\x1b]133;B\x07');
-    await expect(badge).toHaveAttribute('data-command', 'failed');
-    await expect(badgeLabel).toHaveText('命令退出码 1');
+    await expect(meta).toHaveAttribute('data-command', 'failed');
     await expect(meta).toContainText('命令退出码 1');
     // The next command, not the prompt, retires the old result.
     await sendPtyText(page, 'make test\r\n\x1b]133;C\x07');
-    await expect(badge).toHaveAttribute('data-command', 'running');
-    await expect(badgeLabel).toHaveText('命令执行中');
+    await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
     await expect(meta).toHaveAttribute('data-command', 'running');
+    await expect(meta).toContainText('命令执行中');
     // A prompt after that has no result to show, so the status slot returns to the task state.
     await sendPtyText(page, '\x1b]133;A\x07$ ');
-    await expect(badge).not.toHaveAttribute('data-command', /./);
     await expect(meta).not.toHaveAttribute('data-command', /./);
-    await expect(badgeLabel).toHaveText('等待输入');
+    await expect(stageIcon).toHaveAttribute('title', /等待输入/);
     // An input line that never executed and an orphan end marker record nothing.
     await sendPtyText(page, '\x1b]133;B\x07typed\x1b]133;D;0\x07');
-    await expect(badge).not.toHaveAttribute('data-command', /./);
+    await expect(meta).not.toHaveAttribute('data-command', /./);
     await sendPtyText(page, '\x1b]133;D;0\x07');
-    await expect(badge).not.toHaveAttribute('data-command', /./);
+    await expect(meta).not.toHaveAttribute('data-command', /./);
   });
 
   test('OSC 9;4 progress fills the status slot with its own wording and icon', async ({ page }) => {
     await openWorkbench(page);
     const stage = page.getByRole('region', { name: '当前会话' });
     const row = page.locator('[data-session-id="s1"]').first();
-    const badge = stage.locator('header [data-state]').first();
-    const badgeLabel = badge.locator('[class*="statusLabel"] > span:first-child');
+    const stageIcon = stage.locator('[data-stage-icon]');
     const meta = row.locator('[data-task]');
     await sendPtyText(page, '\x1b]9;4;1;35\x07');
-    await expect(badge).toHaveAttribute('data-command', 'progress');
-    await expect(badgeLabel).toHaveText('进度 35%');
-    await expect(badge.locator('[data-activity-icon="live"]')).toHaveCount(1);
+    await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
     await expect(meta).toHaveAttribute('data-command', 'progress');
     await expect(meta).toContainText('进度 35%');
     await sendPtyText(page, '\x1b]9;4;3\x07');
-    await expect(badge).toHaveAttribute('data-command', 'indeterminate');
-    await expect(badgeLabel).toHaveText('进度进行中');
-    await expect(badge.locator('[data-activity-icon="live"]')).toHaveCount(1);
+    await expect(stageIcon.locator('[data-activity-icon="live"]')).toHaveCount(1);
+    await expect(meta).toHaveAttribute('data-command', 'indeterminate');
+    await expect(meta).toContainText('进度进行中');
     await sendPtyText(page, '\x1b]9;4;4;90\x07');
-    await expect(badge).toHaveAttribute('data-command', 'warning');
-    await expect(badgeLabel).toHaveText('进度警告');
+    await expect(meta).toHaveAttribute('data-command', 'warning');
+    await expect(meta).toContainText('进度警告');
     // A program warning gets its own amber triangle, never the bell that means "needs you" — on
-    // the status slot, the CLI icon's own dot and the rail row alike.
-    await expect(badge.locator('[data-activity-icon="warning"]')).toHaveCount(1);
-    await expect(stage.locator('[data-stage-icon] [data-activity-icon="warning"]')).toHaveCount(1);
+    // the CLI icon's own dot and the rail row alike.
+    await expect(stageIcon.locator('[data-activity-icon="warning"]')).toHaveCount(1);
     await expect(row.locator('[data-rail-icon] [data-activity-icon="warning"]')).toHaveCount(1);
     await sendPtyText(page, '\x1b]9;4;2;40\x07');
-    await expect(badge).toHaveAttribute('data-command', 'error');
-    await expect(badgeLabel).toHaveText('进度错误');
-    await expect(badge.locator('[data-activity-icon="error"]')).toHaveCount(1);
-    await expect(stage.locator('[data-stage-icon] [data-activity-icon="error"]')).toHaveCount(1);
+    await expect(meta).toHaveAttribute('data-command', 'error');
+    await expect(meta).toContainText('进度错误');
+    await expect(stageIcon.locator('[data-activity-icon="error"]')).toHaveCount(1);
     // Unknown states, out-of-range percentages and plain OSC 9 notifications change nothing.
     for (const bad of ['\x1b]9;4;7\x07', '\x1b]9;4;1;250\x07', '\x1b]9;4;1\x07', '\x1b]9;Build finished\x07', '\x1b]9;4;1;abc\x07']) await sendPtyText(page, bad);
-    await expect(badgeLabel).toHaveText('进度错误');
     await expect(meta).toContainText('进度错误');
     // Progress describes the program: once its output goes quiet the task state is still the
     // session's own, and the bar is still the program's.
-    await expect(badge).toHaveAttribute('title', /· 等待输入$/);
-    await expect(badgeLabel).toHaveText('进度错误');
+    await expect(stageIcon).toHaveAttribute('title', /等待输入/);
+    await expect(meta).toContainText('进度错误');
     await sendPtyText(page, '\x1b]9;4;0\x07');
-    await expect(badge).not.toHaveAttribute('data-command', /./);
     await expect(meta).not.toHaveAttribute('data-command', /./);
-    await expect(badgeLabel).toHaveText('等待输入');
+    await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
   });
 
   test('two split sessions keep their own command phase and progress', async ({ page }) => {
@@ -5307,10 +5286,10 @@ test.describe('terminal command phases, progress and colours', () => {
     await expect(claudeRow.locator('[data-task]')).toHaveAttribute('data-command', 'progress');
     await expect(claudeRow.locator('[data-task]')).toContainText('进度 60%');
     await expect(claudeRow.locator('[data-rail-icon] [data-activity-icon="live"]')).toHaveCount(1);
-    // The title bar speaks for the session it shows, not for its neighbour.
-    const badge = stage.locator('header [data-state]').first();
-    await expect(badge).toHaveAttribute('data-command', 'failed');
-    await expect(badge.locator('[class*="statusLabel"] > span:first-child')).toHaveText('命令退出码 2');
+    // The stage icon and each split pane header speak for their own session, not their neighbour.
+    await expect(stage.locator('[data-stage-icon] [data-activity-icon="error"]')).toHaveCount(1);
+    await expect(stage.locator('[class*="paneStatus"][data-command="failed"]')).toHaveText('命令退出码 2');
+    await expect(stage.locator('[class*="paneStatus"][data-command="progress"]')).toHaveText('进度 60%');
     // A prompt of its own keeps the failure; a clean command in that pane is what clears it, and the
     // neighbour is untouched either way.
     await sendPtyText(page, '\x1b]133;A\x07\x1b]133;B\x07', 's1');
@@ -5340,11 +5319,11 @@ test.describe('terminal command phases, progress and colours', () => {
     await page.evaluate(() => navigator.clipboard.writeText('cliora-replay-sentinel'));
     await openWorkbench(page);
     const stage = page.getByRole('region', { name: '当前会话' });
+    const meta = page.locator('[data-session-id="s1"]').first().locator('[data-task]');
     // Known state is rebuilt: the program had reported an error and the command had failed.
-    const badge = stage.locator('header [data-state]').first();
-    const badgeLabel = badge.locator('[class*="statusLabel"] > span:first-child');
-    await expect(badge).toHaveAttribute('data-command', 'error');
-    await expect(badgeLabel).toHaveText('进度错误');
+    await expect(stage.locator('[data-stage-icon] [data-activity-icon="error"]')).toHaveCount(1);
+    await expect(meta).toHaveAttribute('data-command', 'error');
+    await expect(meta).toContainText('进度错误');
     // A replayed copy does not touch the clipboard, and a replayed bell does not ring again.
     expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('cliora-replay-sentinel');
     await expect(page.getByRole('tab', { name: /Codex/ }).first().locator('[data-activity-icon="bell"]')).toHaveCount(0);
@@ -5354,8 +5333,8 @@ test.describe('terminal command phases, progress and colours', () => {
     expect(await paletteHex(page, '\x1b]4;2;?\x07', ']4;2;')).toBe('#ff0000');
     // Clearing the program's bar reveals the command result the history recorded.
     await sendPtyText(page, '\x1b]9;4;0\x07');
-    await expect(badge).toHaveAttribute('data-command', 'failed');
-    await expect(badgeLabel).toHaveText('命令退出码 1');
+    await expect(meta).toHaveAttribute('data-command', 'failed');
+    await expect(meta).toContainText('命令退出码 1');
   });
 
   test('a live OSC 4 with settings and queries applies each item and answers once', async ({ page }) => {
@@ -5385,8 +5364,8 @@ test.describe('terminal command phases, progress and colours', () => {
     await sendPtyText(page, '\x1b]4;3;#123456\x07');
     expect(await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;')).toBe('#123456');
     // The user picks the dark terminal palette: it becomes the default colour and reset baseline.
-    await stage.getByRole('button', { name: '终端显示', exact: true }).click();
-    await page.locator('[data-theme-choice="dark"]').click();
+    const appearance = await openAppearanceDialog(page);
+    await appearance.locator('[data-theme-choice="dark"]').click();
     await page.keyboard.press('Escape');
     const darkDefault = await paletteHex(page, '\x1b]4;3;?\x07', ']4;3;');
     expect(darkDefault).not.toBe('#123456');
@@ -5413,18 +5392,19 @@ test.describe('terminal command phases, progress and colours', () => {
     await openWorkbench(page);
     const stage = page.getByRole('region', { name: '当前会话' });
     const row = page.locator('[data-session-id="s1"]').first();
-    const badge = stage.locator('header [data-state]').first();
-    const badgeLabel = badge.locator('[class*="statusLabel"] > span:first-child');
+    const rowOuter = page.locator('[data-drag-id="s1"]');
+    const stageIcon = stage.locator('[data-stage-icon]');
     // The selected session ignores its own bell while the window has focus; ask for one as an
     // unfocused window would, so the task state is a real "needs you".
     await page.evaluate(() => { document.hasFocus = () => false; });
     await sendPtyText(page, '\x07');
-    await expect(badge).toHaveAttribute('data-task', 'needsYou');
+    await expect(rowOuter).toHaveAttribute('data-task', 'needsYou');
+    await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
     await sendPtyText(page, '\x1b]9;4;1;35\x07');
     // Waiting for a person outranks the program's own report on both surfaces.
-    await expect(badge).toHaveAttribute('data-task', 'needsYou');
-    await expect(badge).not.toHaveAttribute('data-command', /./);
-    await expect(badgeLabel).toHaveText('待处理');
+    await expect(rowOuter).toHaveAttribute('data-task', 'needsYou');
+    await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
+    await expect(stageIcon).toHaveAttribute('title', /待处理/);
     await expect(row.locator('[data-task]')).not.toHaveAttribute('data-command', /./);
     // The command fact stays readable where it does not compete with the task state.
     await expect(row).toHaveAttribute('title', /进度 35%/);
@@ -5478,10 +5458,11 @@ test('restored collapsed PTY and ACP sessions stay in the collapsed group across
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
 
   const rail = page.getByRole('complementary', { name: '会话列表' });
-  await expect(rail.locator('[data-group="working"] [data-drag-id="pty-active-1"]')).toHaveCount(1);
-  // Both collapsed PTY and collapsed ACP sessions remain in the collapsed group, not running.
-  await expect(rail.locator('[data-group="working"] [data-drag-id="pty-collapsed-1"]')).toHaveCount(0);
-  await expect(rail.locator('[data-group="working"] [data-drag-id="acp-restored-1"]')).toHaveCount(0);
+  const activeGroups = rail.locator('[data-group]:not([data-group="collapsed"]):not([data-group="ended"])');
+  await expect(activeGroups.locator('[data-drag-id="pty-active-1"]')).toHaveCount(1);
+  // Both collapsed PTY and collapsed ACP sessions remain in the collapsed group, not active project groups.
+  await expect(activeGroups.locator('[data-drag-id="pty-collapsed-1"]')).toHaveCount(0);
+  await expect(activeGroups.locator('[data-drag-id="acp-restored-1"]')).toHaveCount(0);
   const collapsed = rail.locator('[data-group="collapsed"]');
   await expect(collapsed).toBeVisible();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).collapsed)).toEqual(['pty-collapsed-1', 'acp-restored-1']);
@@ -5494,14 +5475,16 @@ test('restored collapsed PTY and ACP sessions stay in the collapsed group across
   // Restore focus to the PTY session, then simulate a second restart: it stays active while ACP stays collapsed.
   await collapsed.locator('[data-session-id="pty-collapsed-1"]').click({ button: 'right' });
   await page.getByRole('menu', { name: /会话操作$/ }).getByRole('menuitem', { name: '恢复关注', exact: true }).click();
-  await expect(rail.locator('[data-group="review"] [data-drag-id="pty-collapsed-1"]')).toHaveCount(1);
+  await expect(activeGroups.locator('[data-drag-id="pty-collapsed-1"]')).toHaveCount(1);
+  await expect(activeGroups.locator('[data-drag-id="pty-collapsed-1"]')).toHaveAttribute('data-task', 'readyReview');
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).collapsed)).toEqual(['acp-restored-1']);
 
   await page.reload();
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(rail.locator('[data-group="working"] [data-drag-id="pty-active-2"]')).toHaveCount(1);
-  await expect(rail.locator('[data-group="review"] [data-drag-id="pty-collapsed-2"]')).toHaveCount(1);
-  await expect(rail.locator('[data-group="working"] [data-drag-id="acp-restored-2"]')).toHaveCount(0);
+  await expect(activeGroups.locator('[data-drag-id="pty-active-2"]')).toHaveCount(1);
+  await expect(activeGroups.locator('[data-drag-id="pty-collapsed-2"]')).toHaveCount(1);
+  await expect(activeGroups.locator('[data-drag-id="pty-collapsed-2"]')).toHaveAttribute('data-task', 'readyReview');
+  await expect(activeGroups.locator('[data-drag-id="acp-restored-2"]')).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).collapsed)).toEqual(['acp-restored-2']);
 });
 
@@ -5514,8 +5497,9 @@ test('report-only restoration preserves collapsed sessions in localStorage and t
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const rail = page.getByRole('complementary', { name: '会话列表' });
-  await expect(rail.locator('[data-group="working"] [data-drag-id="s1"]')).toHaveCount(1);
-  await expect(rail.locator('[data-group="working"] [data-drag-id="s2"]')).toHaveCount(0);
+  const activeGroups = rail.locator('[data-group]:not([data-group="collapsed"]):not([data-group="ended"])');
+  await expect(activeGroups.locator('[data-drag-id="s1"]')).toHaveCount(1);
+  await expect(activeGroups.locator('[data-drag-id="s2"]')).toHaveCount(0);
   await expect(rail.locator('[data-group="collapsed"]')).toBeVisible();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange')!).collapsed)).toEqual(['s2']);
 });
@@ -5826,22 +5810,21 @@ test('OSC progress bar, narrow/split status retention, auto-dismissing floating 
   await expect(page.locator('[data-pane-session="s2"] [class*="paneHead"]')).toContainText('命令退出码 2');
   await stage.getByRole('button', { name: '分屏', exact: true }).click();
 
-  // At 720px narrow width (data-tight), salient progress status label stays visible.
+  // At 720px narrow width (data-narrow), stage icon carries the progress state while the thin progress bar stays visible.
   await page.setViewportSize({ width: 720, height: 760 });
-  await expect(page.locator('[data-term-theme]')).toHaveAttribute('data-narrow', 'true');
-  const statusChip = stage.locator('[class*="statusChip"]').first();
-  await expect(statusChip.locator('[class*="statusLabel"] > span:first-child')).toBeVisible();
-  await expect(statusChip).toContainText('进度 64%');
+  await expect(workbenchRoot(page)).toHaveAttribute('data-narrow', 'true');
+  const stageIcon = stage.locator('[data-stage-icon]');
+  await expect(stageIcon).toHaveAttribute('data-tone', 'live');
+  await expect(progressBar).toBeVisible();
 
-  // When BEL triggers needsYou while OSC 9;4 progress is active, commandReplacesTask clears data-command,
-  // yet the salient needsYou status label stays visible at <=760px instead of collapsing to an icon.
+  // When BEL triggers needsYou while OSC 9;4 progress is active, commandReplacesTask clears data-command
+  // and the stage icon switches to bell tone.
   await page.evaluate(() => {
     document.hasFocus = () => false;
     (window as unknown as { __output: (t: string, id?: string) => void }).__output('\u0007', 's1');
   });
-  await expect(statusChip).toHaveAttribute('data-task', 'needsYou');
-  await expect(statusChip).toHaveAttribute('data-salient', 'true');
-  await expect(statusChip.locator('[class*="statusLabel"] > span:first-child')).toBeVisible();
+  await expect(stageIcon).toHaveAttribute('data-tone', 'bell');
+  await expect(stageIcon).toHaveAttribute('title', /待处理/);
   await page.evaluate(() => { document.hasFocus = () => true; });
 
   // Wait for narrow-layout refit to settle before measuring terminal height.
@@ -5864,14 +5847,13 @@ test('OSC progress bar, narrow/split status retention, auto-dismissing floating 
   await expect(notice).toHaveCount(0, { timeout: 7500 });
 
   // Compact width (<=620px) ended bar clearly distinguishes Resume and Restart labels alongside exit code,
-  // and the non-zero exit error status chip keeps its visible label.
+  // and the non-zero exit error reflects on stage icon and exit code badge.
   await page.setViewportSize({ width: 580, height: 760 });
   await page.evaluate(() => {
     (window as unknown as { __exit: (code: number, id?: string) => void }).__exit(3, 's1');
   });
-  await expect(statusChip).toHaveAttribute('data-task', 'error');
-  await expect(statusChip).toHaveAttribute('data-salient', 'true');
-  await expect(statusChip.locator('[class*="statusLabel"] > span:first-child')).toBeVisible();
+  await expect(stageIcon).toHaveAttribute('data-tone', 'error');
+  await expect(stage.locator('header').first()).toContainText('退出码 3');
   const endedBar = page.locator('[data-pane-session="s1"] [class*="endedBar"]');
   await expect(endedBar).toBeVisible();
   await expect(endedBar).toContainText('退出码 3');
@@ -5899,8 +5881,7 @@ test('Alt+Arrow no longer switches sessions, shortcuts panel filters by session 
   await expect(selectedTab).toContainText('Claude Code');
 
   // Terminal session shortcuts panel shows terminal group (with Esc and Ctrl+C) and hides ACP conversation group.
-  await stage.getByRole('button', { name: '键盘快捷键', exact: true }).click();
-  const shortcuts = page.getByRole('dialog', { name: '键盘快捷键' });
+  const shortcuts = await openShortcutsDialog(page);
   await expect(shortcuts.getByRole('heading', { name: '终端', exact: true })).toBeVisible();
   await expect(shortcuts.getByRole('heading', { name: '对话', exact: true })).toHaveCount(0);
   await expect(shortcuts).toContainText('关闭查找、面板或预览');
@@ -5909,8 +5890,7 @@ test('Alt+Arrow no longer switches sessions, shortcuts panel filters by session 
   await expect(shortcuts).toHaveCount(0);
 
   // Appearance panel sound switch uses the bell icon instead of info.
-  await stage.getByRole('button', { name: '终端显示', exact: true }).click();
-  const appearance = page.getByRole('dialog', { name: '终端显示' });
+  const appearance = await openAppearanceDialog(page);
   const soundPath = await appearance.getByRole('switch', { name: '提示音', exact: true }).locator('svg path').getAttribute('d');
   expect(soundPath).toContain('M6 16.5v-5a6 6 0 0 1 12 0v5');
   await page.keyboard.press('Escape');
@@ -5921,7 +5901,7 @@ test('Alt+Arrow no longer switches sessions, shortcuts panel filters by session 
   });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await stage.getByRole('button', { name: '键盘快捷键', exact: true }).click();
+  await openShortcutsDialog(page);
   await expect(shortcuts.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
   await expect(shortcuts.getByRole('heading', { name: '终端', exact: true })).toHaveCount(0);
   await expect(shortcuts).toContainText('切换控制台（审查面板）');
@@ -6092,7 +6072,7 @@ test('split view supports pointer drag, keyboard resize, double-click 50/50 rese
   await expect(paneS1).toHaveAttribute('data-focused', 'true');
 });
 
-test('WorkbenchEmpty copy is consistent, resumeLatest disables launch place with reason, and blocking worktree alerts stay visible while collapsed (R10)', async ({ page }) => {
+test('WorkbenchLauncher surfaces blocking worktree alerts inline and resumeLatest disables launch place with reason (R3/R10)', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
       __emptySessions: true,
@@ -6107,49 +6087,39 @@ test('WorkbenchEmpty copy is consistent, resumeLatest disables launch place with
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
 
-  // WorkbenchEmpty quick tools title matches its hint copy.
-  const emptyToolsSection = page.getByRole('region', { name: '选择 CLI' });
-  await expect(emptyToolsSection).toBeVisible();
-  await expect(emptyToolsSection).toContainText('选择工具，配置后启动');
-
-  // Open new session dialog while default preference is worktree and workspace is home (no folder):
-  // blocking missing-folder alert must be visible immediately in the collapsed main pane.
-  await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog).toBeVisible();
-  const missingAlert = dialog.locator('[data-worktree-alert="missing-folder"]');
+  // Direct-chat launcher opens immediately in empty state while default preference is worktree and workspace is home (no folder):
+  // blocking missing-folder alert must be visible inline immediately without opening the advanced drawer.
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  const missingAlert = launcher.locator('[data-worktree-alert="missing-folder"]');
   await expect(missingAlert).toBeVisible();
   await expect(missingAlert).toContainText('先在“工作目录”里选择项目或文件夹');
 
-  // Quick action opens Advanced settings directly on the Launch tab.
+  // Quick action opens the slide-over Advanced Config drawer directly on the Launch tab.
   await missingAlert.getByRole('button', { name: '配置工作树', exact: true }).click();
-  await expect(dialog.locator('#new-session-advanced')).toBeVisible();
-  const placeGroup = dialog.getByRole('radiogroup', { name: '启动位置', exact: true });
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer).toBeVisible();
+  const placeGroup = drawer.getByRole('radiogroup', { name: '启动位置', exact: true });
   await expect(placeGroup.getByRole('radio', { name: /^新建工作树/ })).toHaveAttribute('aria-checked', 'true');
 
   // Checking resumeLatest disables Launch Place with an explanation instead of hiding it.
-  const resumeCheckbox = dialog.getByRole('checkbox', { name: /继续该目录下的最近一次会话/ });
+  const resumeCheckbox = drawer.getByRole('checkbox', { name: /继续该目录下的最近一次会话/ });
   await expect(resumeCheckbox).toBeVisible();
   await resumeCheckbox.check();
   await expect(placeGroup.getByRole('radio', { name: /^当前目录/ })).toBeDisabled();
   await expect(placeGroup.getByRole('radio', { name: /^新建工作树/ })).toBeDisabled();
-  await expect(dialog.locator('[data-place-disabled-reason]')).toContainText('继续最近会话');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await expect(dialog.locator('[data-advanced-summary-badge="resume"]')).toHaveText('恢复会话');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  await expect(drawer.locator('[data-place-disabled-reason]')).toContainText('继续最近会话');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(launcher.locator('[data-launcher-advanced] [data-advanced-count]')).toBeVisible();
+  await launcher.locator('[data-launcher-advanced]').click();
   await resumeCheckbox.uncheck();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
 
-  // Canceling after typing a prompt clears it so reopening with a project does not pollute the proposed worktree branch.
-  await dialog.getByLabel('初始提示词（可选）', { exact: true }).fill('feat: stale-canceled-task');
-  await dialog.getByRole('button', { name: '取消', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-
-  await page.getByRole('button', { name: '新建会话', exact: true }).click();
-  await expect(dialog.getByLabel('初始提示词（可选）', { exact: true })).toHaveValue('');
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  // Selecting a project shows a clean proposed worktree branch in the advanced drawer.
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const proposedBranch = dialog.locator('code[data-source="proposed"]');
+  await launcher.locator('[data-launcher-advanced]').click();
+  const proposedBranch = drawer.locator('code[data-source="proposed"]');
   await expect(proposedBranch).toBeVisible();
-  await expect(proposedBranch).not.toContainText('stale-canceled-task');
+  await expect(proposedBranch).toHaveText('shop');
 });

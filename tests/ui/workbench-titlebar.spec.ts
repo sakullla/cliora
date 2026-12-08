@@ -87,18 +87,18 @@ async function openWorkbench(page: Page) {
   return stage;
 }
 
-test('the title bar names the CLI by its icon and keeps the running time at every width', async ({ page }) => {
+test('the title bar names the CLI by its icon, omits the bottom status bar, and keeps context unclipped at every width', async ({ page }) => {
   await installDesktop(page, 'local');
   const stage = await openWorkbench(page);
   const bar = stage.locator('header').first();
+  await expect(stage.locator('footer')).toHaveCount(0);
   await expect(bar.getByRole('img', { name: 'Codex' })).toBeVisible();
-  const elapsed = bar.getByTitle('会话时长 14m');
-  await expect(elapsed).toHaveText('14m');
+  // Running elapsed time lives on the rail row instead of cluttering the slimmed top bar.
+  await expect(page.getByRole('tab', { name: /Codex/ }).locator('[class*="sessionTime"]')).toHaveText('14m');
   // A session without a CLI title is headed by the CLI name once, never a second time as context.
   await expect(bar.getByText('Codex', { exact: true })).toHaveCount(1);
   for (const width of [1360, 900, 640]) {
     await page.setViewportSize({ width, height: 800 });
-    await expect(elapsed).toBeVisible();
     // Whatever context is left is fully inside the bar: nothing is cut off mid-chip.
     const clipped = () => bar.evaluate((element) => {
       const row = element.querySelector('[class*="identitySub"]');
@@ -117,32 +117,34 @@ test('the title bar names the CLI by its icon and keeps the running time at ever
   }
 });
 
-test('the running time stops when the session ends, and an already-ended session shows none', freshPage('page.clock'), async ({ page }) => {
+test('the running time disappears when the session ends, and an already-ended session shows none', freshPage('page.clock'), async ({ page }) => {
   await installDesktop(page, 'local');
   await page.clock.install();
   const stage = await openWorkbench(page);
   const bar = stage.locator('header').first();
-  await expect(bar.getByTitle('会话时长 14m')).toBeVisible();
+  const codexTab = page.getByRole('tab', { name: /Codex/ });
+  await expect(codexTab.locator('[class*="sessionTime"]')).toHaveText('14m');
   await page.evaluate(() => (window as unknown as { __emit: (event: string, payload: unknown) => void }).__emit('cliora:session-exit', { sessionId: 'local-1', exitCode: 0 }));
   // A clean exit is told by the ended banner; the title bar keeps only a failing code.
   await expect(stage.getByText('此会话进程已结束')).toBeVisible();
   await expect(bar.getByText('退出码 0')).toHaveCount(0);
   await page.clock.fastForward(30 * 60_000);
-  await expect(bar.getByTitle('会话时长 14m')).toBeVisible();
-  await expect(bar.getByTitle(/会话时长 4\dm/)).toHaveCount(0);
+  await expect(codexTab.locator('[class*="sessionTime"]')).toHaveCount(0);
   // The other session was over before the app listed it: its end is unknown, so no time is claimed.
-  await page.getByRole('tab', { name: /Claude Code/ }).click();
+  const claudeTab = page.getByRole('tab', { name: /Claude Code/ });
+  await claudeTab.click();
   await expect(bar.getByRole('img', { name: 'Claude Code' })).toBeVisible();
-  await expect(bar.getByTitle(/会话时长/)).toHaveCount(0);
+  await expect(claudeTab.locator('[class*="sessionTime"]')).toHaveCount(0);
 });
 
-test('a lone remote session shows no id suffix and the status bar keeps the remote id in a tooltip', async ({ page }) => {
+test('a lone connected remote session shows no id suffix or abnormal SSH badge', async ({ page }) => {
   await installDesktop(page, 'remote');
   const stage = await openWorkbench(page);
-  await expect(stage).toContainText('SSH · 已连接');
+  await expect(stage.locator('footer')).toHaveCount(0);
+  await expect(stage.locator('[data-stage-git-chip]')).toBeVisible();
   await expect(stage).not.toContainText('09d847eb');
   await expect(stage).not.toContainText(longRemoteId);
-  await expect(stage.getByTitle(new RegExp(`远端会话 ID：${longRemoteId}`))).toHaveText('SSH · 已连接');
+  await expect(stage.locator('[class*="sshTag"]')).toHaveCount(0);
   await expect(page.getByRole('tab', { name: /09d847eb/ })).toHaveCount(0);
 });
 
@@ -155,8 +157,8 @@ test('a hyphenated folder suffix leaves the task title, and the folder chip keep
   const chip = bar.getByRole('button', { name: /api-fetch/ });
   await expect(chip).toHaveText(/demo-group\/demo-app-core-sample-api-fetch$/);
   await expect(chip).toHaveAttribute('title', /demo-group\/demo-app-core-sample-api-fetch/);
-  // A short chip folds from the left: parent folders, then the folder's head; its end stays whole.
-  await page.setViewportSize({ width: 1200, height: 800 });
+  // A compact chip folds from the left: parent folders, then the folder's head; its end stays whole.
+  await page.setViewportSize({ width: 600, height: 800 });
   await expect(chip.getByText('…/demo-group/')).toHaveJSProperty('clientWidth', 0);
   const tail = chip.getByText('api-fetch', { exact: true });
   await expect.poll(() => tail.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
@@ -182,28 +184,29 @@ test('ending one remote session keeps the other SSH session connected', async ({
   const ending = page.locator('[role="tab"][data-session-id="rs1"]');
   const remaining = page.locator('[role="tab"][data-session-id="rs2"]');
   await ending.click();
-  await stage.getByRole('button', { name: '结束此会话', exact: true }).click();
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '结束此会话' }).click();
   await page.getByRole('dialog', { name: '结束这个会话？' }).getByRole('button', { name: '结束进程' }).click();
   await expect(ending).toHaveCount(0);
   await expect(remaining).toHaveAttribute('aria-selected', 'true');
   await page.evaluate(() => (window as unknown as { __emit: (event: string, payload: unknown) => void }).__emit('cliora:session-exit', { sessionId: 'rs1', exitCode: 0 }));
-  await expect(stage).toContainText('SSH · 已连接');
+  await expect(stage.locator('[class*="sshTag"]')).toHaveCount(0);
   await expect(stage.locator('textarea:visible')).toBeEnabled();
   expect(await page.evaluate(() => (window as unknown as { __closedSessions: string[] }).__closedSessions)).toEqual(['rs1']);
 });
 
-test('non-running toolbar collapses, narrow/compact stage and status bars do not clip, and reduced motion disables screen sweep', async ({ page }) => {
+test('non-running toolbar collapses, narrow/compact stage bar does not clip, unified menu exposes appearance/shortcuts, and reduced motion disables screen sweep', async ({ page }) => {
   await installDesktop(page, 'local');
   const stage = await openWorkbench(page);
   const bar = stage.locator('header').first();
-  const footer = stage.locator('footer');
+  await expect(stage.locator('footer')).toHaveCount(0);
 
   // Under prefers-reduced-motion: reduce, live streaming output must not animate .screen::after.
   await page.evaluate(() => (window as unknown as { __emit: (event: string, payload: unknown) => void }).__emit('cliora:session-output', { sessionId: 'local-1', dataBase64: btoa('streaming...\r\n') }));
   await expect(stage.locator('[data-tone="live"]').first()).toBeVisible();
   await expect.poll(() => stage.locator('[class*="window"] > [class*="screen"]').evaluate((el) => getComputedStyle(el, '::after').animationName)).toBe('none');
 
-  // Running session at 1000px, 860px, 720px, and 600px: no clipped buttons and statusBar never overflows.
+  // Running session at 1000px, 860px, 720px, and 600px: no clipped buttons in the slimmed stage bar.
   for (const width of [1000, 860, 720, 600]) {
     await page.setViewportSize({ width, height: 800 });
     const clipped = () => bar.evaluate((header) => {
@@ -218,16 +221,14 @@ test('non-running toolbar collapses, narrow/compact stage and status bars do not
     // Interrupt button label collapses in tight/narrow/compact widths.
     const interruptLabelDisplay = await bar.locator('[class*="interruptBtn"] [class*="toolLabel"]').evaluate((el) => getComputedStyle(el).display);
     expect(interruptLabelDisplay).toBe('none');
-
-    // Narrow/tight status bar collapses display/shortcuts buttons to compact icon triggers without overflow.
-    const displayBtn = footer.getByRole('button', { name: '终端显示', exact: true });
-    const shortcutsBtn = footer.getByRole('button', { name: '键盘快捷键', exact: true });
-    await expect(displayBtn).toBeVisible();
-    await expect(shortcutsBtn).toBeVisible();
-    await expect.poll(() => displayBtn.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThanOrEqual(28);
-    await expect.poll(() => shortcutsBtn.evaluate((el) => el.getBoundingClientRect().width)).toBeLessThanOrEqual(28);
-    await expect.poll(() => footer.evaluate((el) => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   }
+
+  // Unified top-bar ⋯ menu exposes Appearance and Shortcuts without a permanent bottom status bar.
+  await bar.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  const moreMenu = page.getByRole('menu', { name: '终端操作' });
+  await expect(moreMenu.getByRole('menuitem', { name: '阅读与终端外观' })).toBeVisible();
+  await expect(moreMenu.getByRole('menuitem', { name: '键盘快捷键' })).toBeVisible();
+  await page.keyboard.press('Escape');
 
   // Switching to an ended session hides .runningActions without shifting title/chip geometry.
   await page.setViewportSize({ width: 1360, height: 800 });

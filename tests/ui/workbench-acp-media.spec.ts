@@ -43,7 +43,7 @@ function userTurn(id: string, text: string, names: string[]) {
 /** Completed lightweight steps fold into a work-process section and then a group:
  *  open both, waiting for the timeline to draw them first. */
 const openToolGroup = async (panel: ReturnType<typeof panelOf>) => {
-  const process = panel.locator('[data-acp-process] > button[aria-expanded="false"]');
+  const process = panel.locator('[data-acp-process] [class*="processHead"] > button[aria-expanded="false"]');
   const group = panel.locator('[data-acp-tool-group] > button[aria-expanded="false"]');
   await expect(panel.locator('[data-acp-process], [data-acp-tool-group]').first()).toBeVisible();
   for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -250,7 +250,8 @@ test('sessions keep their own pictures: switching never revokes one, closing rel
 
   // Closing the first conversation gives back its URL only.
   await hostState(page, 'a1', { state: 'closed', seq: 3 });
-  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '关闭此会话标签', exact: true }).click();
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menu').locator('[data-acp-menu-close]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__revoked)).toEqual([firstUrl]);
 });
 

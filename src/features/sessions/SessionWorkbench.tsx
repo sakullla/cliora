@@ -1567,7 +1567,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // An empty list is the real empty state only once the saved records are known to be empty:
   // otherwise the pending rows (or one line of them) would flash away and come back.
   const restorePreviewKnown = !nativeAvailable || restoreListReady;
-  const showEmpty = !loading && !scopedSessions.length && !restoreRows.length && restorePreviewKnown;
+  const hasOrphanFeedback = !!feedback && activeTargetId === 'local' && !scopedSessions.some((item) => item.id === feedback.sessionId);
+  const showEmpty = !loading && !scopedSessions.length && !restoreRows.length && restorePreviewKnown && !hasOrphanFeedback;
   // Unified direct-chat launcher state: empty workbench and explicit Alt+N share one data pipeline.
   const launcherOpen = (showEmpty && !listError) || newDialogOpen;
 
@@ -5659,7 +5660,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         </>}
                         <Icon name="chevronDown" size={11} className={styles.contextPillCaret} />
                       </button>
-                      {worktreeMenuOpen && active && !launcherOpen && createPortal(<div ref={worktreeMenuRef} className={styles.worktreeMenu} data-workbench-popover="open" role="menu" aria-label={remote ? t('sessions.reviewGroup') : t('sessions.worktreeMenu')} style={worktreeMenuBox ?? { top: 0, left: -10000 }} onKeyDown={worktreeMenuKeys}>
+                      {worktreeMenuOpen && active && !launcherOpen && createPortal(<div ref={worktreeMenuRef} className={styles.worktreeMenu} data-workbench-popover="open" role="menu" aria-label={remote ? t('sessions.reviewGroup') : t('sessions.worktreeMenu')} style={worktreeMenuBox ?? { top: 0, left: -10000 }}>
                         {(!remote || !!git) && <div className={styles.gitMenuHead} role="presentation">
                           <span className={styles.gitMenuGlyph}><Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={14} /></span>
                           <span className={styles.gitMenuIdentity}>

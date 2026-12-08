@@ -203,7 +203,7 @@ test('opening or folding a segment above the viewport keeps the reading position
     return processes.at(-1)?.dataset.acpProcess ?? null;
   });
   expect(above).not.toBeNull();
-  const toggle = panel.locator(`[data-acp-process="${above}"] > button[aria-expanded]`);
+  const toggle = panel.locator(`[data-acp-process="${above}"] [class*="processHead"] > button[aria-expanded]`);
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await toggle.evaluate((node: HTMLElement) => node.click());
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
@@ -240,8 +240,8 @@ test('a hidden pane comes back at the same reading position with the same segmen
   });
   expect(process).not.toBeNull();
   const section = panel.locator(`[data-acp-process="${process}"]`);
-  await section.locator(':scope > button[aria-expanded]').click();
-  await expect(section.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+  await section.locator('[class*="processHead"] > button[aria-expanded]').click();
+  await expect(section.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
   const thought = section.locator('[data-step="thought"]');
   await thought.locator('button[aria-expanded]').click();
   await expect(thought).toHaveAttribute('data-open', 'true');
@@ -256,7 +256,7 @@ test('a hidden pane comes back at the same reading position with the same segmen
 
   await page.locator('[data-session-id="a1"]').first().click();
   await expect(panel).toBeVisible();
-  await expect(section.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(section.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
   await expect(thought).toHaveAttribute('data-open', 'true');
   await expect.poll(async () => Math.abs(((await topOf(panel, key!)) ?? 1e6) - before!)).toBeLessThanOrEqual(2);
   await expect(panel.locator('[data-acp-jump]')).toBeVisible();
@@ -283,7 +283,7 @@ test('growing past the full-render limit keeps the reading position and what was
     return visible?.dataset.acpProcess ?? null;
   });
   expect(process).not.toBeNull();
-  const toggle = panel.locator(`[data-acp-process="${process}"] > button[aria-expanded]`);
+  const toggle = panel.locator(`[data-acp-process="${process}"] [class*="processHead"] > button[aria-expanded]`);
   await toggle.click();
   await expect(toggle).toHaveAttribute('aria-expanded', 'true');
   await page.waitForTimeout(300);
@@ -338,41 +338,32 @@ test('a single turn editing 300 files keeps DOM bounded, filters changed files a
   await openWorkbench(page);
   const panel = panelOf(page);
   const work = panel.locator('[data-acp-process]');
-  const toggle = work.locator(':scope > button[aria-expanded]');
+  const toggle = work.locator('[class*="processHead"] > button[aria-expanded]');
   await expect(toggle).toContainText('工作过程 · 300 步');
-  // The changed-files strip says the count once; the summary line does not repeat it.
+  // The compact changed-files link on the process header says the count once; the toggle line does not repeat it (R4).
   await expect(toggle).not.toContainText('改动 300 个文件');
-  await expect(work).toContainText('改动 300 个文件');
+  const filesLink = work.locator('[data-acp-process-files-link]');
+  await expect(filesLink).toBeVisible();
+  await expect(filesLink).toContainText('改动 300 个文件');
 
-  // Opening a 300-edit turn renders only one page of steps and a compact file preview strip.
+  // Opening a 300-edit turn renders only one page of steps.
   await toggle.click();
   await expect(work.locator('[data-item-id]')).toHaveCount(40);
-  await expect(work.locator('[data-acp-process-file]')).toHaveCount(6);
-  const filesToggle = work.locator('[data-acp-process-files-toggle]');
-  await expect(filesToggle).toHaveText('全部 300 个文件');
 
-  // The changed-files browser paginates and filters cleanly across all 300 files.
-  await filesToggle.click();
-  const filesPanel = work.locator('[data-acp-process-files-panel]');
-  await expect(filesPanel).toBeVisible();
-  await expect(filesPanel.locator('[data-acp-process-file-row]')).toHaveCount(40);
-  await expect(filesPanel.locator('[data-acp-process-files-more]')).toContainText('剩余 260 个');
-
-  const filter = filesPanel.locator('[data-acp-process-files-filter]');
-  await filter.fill('file-007');
-  await expect(filesPanel).toContainText('匹配 1 / 300');
-  await expect(filesPanel.locator('[data-acp-process-file-row]')).toHaveCount(1);
-
-  // Clicking a file in the expanded list opens the built-in Diff preview drawer for that file.
-  await filesPanel.locator('[data-acp-process-file-row="C:/work/src/batch/file-007.ts"]').click();
+  // Clicking the compact changed-files link opens the focused Diff overlay with search across all 300 files.
+  await filesLink.click();
   const drawer = panel.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
+  const filter = drawer.locator('[data-acp-diff-drawer-filter]');
+  await filter.fill('file-007');
+  const matchRow = drawer.locator('[data-acp-diff-drawer-file="C:/work/src/batch/file-007.ts"]');
+  await expect(matchRow).toBeVisible();
+  await matchRow.click();
   await expect(drawer).toContainText('file-007.ts');
-  await drawer.press('Escape');
-  await expect(drawer).toHaveCount(0);
 
-  // Locating an early file shifts the bounded step window around it without mounting all 300 steps.
-  await filesPanel.locator('[data-acp-process-file-locate="C:/work/src/batch/file-007.ts"]').click();
+  // Locating an early file from the Diff overlay shifts the bounded step window around it without mounting all 300 steps.
+  await drawer.locator('[data-acp-diff-drawer-locate]').click();
+  await expect(drawer).toHaveCount(0);
   const targetStep = work.locator('[data-item-id="tool:edit-7"]');
   await expect(targetStep).toBeVisible();
   await expect(targetStep).toHaveAttribute('data-located', 'true');
@@ -414,7 +405,7 @@ test('a collapsed turn with many failed edits hides failures behind the summary 
   });
   await openWorkbench(page);
   const work = panelOf(page).locator('[data-acp-process]');
-  const toggle = work.locator(':scope > button[aria-expanded]');
+  const toggle = work.locator('[class*="processHead"] > button[aria-expanded]');
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   await expect(toggle).toContainText('25 个失败');
   // Collapsed process never leaks failed step cards outside the fold (R4).

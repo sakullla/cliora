@@ -1486,10 +1486,13 @@ for (const width of widths) {
   for (const directoryMode of ['key', 'password', 'permission', 'loading', 'receipt-unknown', 'receipt-inspected', 'receipt-multiple-top', 'receipt-multiple-end']) {
     await shot(`workbench-t5-directory-${directoryMode}-${theme}-${width}`, theme, width, async page => {
       const longName = index => index + '-' + 'long-unbroken-segment'.repeat(16);
-      const session = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
+      const session = page.locator('[data-workbench-launcher]');
       const picker = page.getByRole('dialog', { name: copy('选择远程文件夹', 'Choose a remote folder') });
       const receipt = picker.getByRole('region', { name: copy('目录创建结果', 'Directory creation results') });
-      await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
+      const newBtn = page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first();
+      await session.or(newBtn).first().waitFor();
+      if (!(await session.isVisible())) await newBtn.click();
+      await session.waitFor();
       await session.getByRole('button', { name: copy('工作目录 / 项目', 'Working directory / project'), exact: true }).click();
       await page.getByRole('button', { name: copy('选择其他文件夹…', 'Choose another folder…'), exact: true }).click();
       const typedPath = picker.getByRole('textbox', { name: copy('远程路径', 'Remote path'), exact: true });
@@ -1558,7 +1561,7 @@ for (const width of widths) {
       // Inspecting does not unlock the same path: it may already exist on the host.
       await picker.getByLabel(copy('新文件夹名称', 'New folder name'), { exact: true }).fill(longName(4));
       if (!await picker.getByRole('button', { name: copy('在远端新建目录', 'Create directory remotely'), exact: true }).isDisabled()) throw new Error('An unresolved path must stay blocked after inspection');
-      if (!await session.locator('[data-dialog-save]').isEnabled()) throw new Error('Existing receipts must not block the session action');
+      if (!await session.locator('[data-launcher-submit]').isEnabled()) throw new Error('Existing receipts must not block the session action');
       const observation = await picker.evaluate(element => {
         const body = element.querySelector('.guide-dialog-body');
         // A long unbroken path must wrap inside its receipt instead of widening the dialog.
@@ -1595,7 +1598,7 @@ for (const width of widths) {
       let area = stage.getByRole('region', { name: copy('多行输入与提示词投递', 'Multi-line input & library prompts') });
       if (surface === 'dialog') {
         await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
-        area = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
+        area = page.locator('[data-workbench-launcher]');
         await area.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill('保留新会话的初始提示词草稿');
       }
       await (failure === 'stale' ? area.getByTitle(copy('提示词刷新失败，当前显示上次成功读取的内容。', 'Prompt refresh failed. Showing the last successful prompts.'), { exact: true }) : area.getByText(copy('暂时无法读取此位置的提示词。', 'Could not read prompts from this location.'), { exact: true })).waitFor();
@@ -1636,7 +1639,9 @@ for (const width of widths) {
     }
     for (const id of ['r1', 'r2', 'r3']) {
       await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
-      await page.getByRole('region', { name: copy('当前会话', 'Current session') }).getByRole('button', { name: copy('结束此会话', 'End this session'), exact: true }).click();
+      const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+      await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
+      await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('结束此会话', 'End this session'), exact: true }).click();
       await page.getByRole('dialog').getByRole('button', { name: copy('结束进程', 'End process'), exact: true }).click();
     }
     await page.waitForTimeout(200);
@@ -1715,10 +1720,13 @@ for (const width of widths) {
   // A conversation that fails to start (R7): the dialog keeps the host's reason and offers
   // a terminal in the same directory instead.
   await shot('workbench-acp-start-failed-' + theme + '-' + width, theme, width, async (page) => {
-    await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
-    const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
-    await dialog.locator('[data-dialog-save]').click();
-    const banner = dialog.locator('[role="alert"]').filter({ hasText: 'acp-bridge' });
+    const launcher = page.locator('[data-workbench-launcher]');
+    const newBtn = page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first();
+    await launcher.or(newBtn).first().waitFor();
+    if (!(await launcher.isVisible())) await newBtn.click();
+    await launcher.waitFor();
+    await launcher.locator('[data-launcher-submit]').click();
+    const banner = launcher.locator('[data-launcher-error]').filter({ hasText: 'acp-bridge' });
     await banner.waitFor();
     const fallback = banner.getByRole('button', { name: copy('改用终端在此目录启动', 'Start a terminal in this directory'), exact: true });
     await expect(fallback).toBeVisible();
@@ -1770,7 +1778,7 @@ for (const width of widths) {
   // R5: built-in Diff preview drawer opens side-by-side on wide panes and overlays at 720px with zero overflow.
   await shot('workbench-acp-diff-drawer-' + theme + '-' + width, theme, width, async (page) => {
     const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
-    await panel.locator('[data-acp-changed-file]').first().click();
+    await panel.locator('[data-acp-process-files-link]').first().click();
     const drawer = panel.locator('[data-acp-diff-drawer]');
     await drawer.waitFor();
     await drawer.locator('[data-content="diff"]').first().waitFor();
@@ -1782,11 +1790,16 @@ for (const width of widths) {
   const acpPanel = (page) => page.locator('[data-acp="true"][data-pane-session="acp1"]');
   const acpInput = (page) => acpPanel(page).getByRole('combobox', { name: copy('给 Codex 的消息', 'Message to Codex'), exact: true });
   await shot('workbench-endpoint-source-' + theme + '-' + width, theme, width, async (page) => {
-    await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
-    const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
-    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).click();
-    await dialog.getByLabel(copy('连接来源', 'Connection source'), { exact: true }).selectOption('endpoint-1');
-    await dialog.locator('[data-endpoint-source-hint]').waitFor();
+    const launcher = page.locator('[data-workbench-launcher]');
+    const newBtn = page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first();
+    await launcher.or(newBtn).first().waitFor();
+    if (!(await launcher.isVisible())) await newBtn.click();
+    await launcher.waitFor();
+    await launcher.locator('[data-launcher-advanced]').click();
+    const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+    await drawer.locator('#adv-tab-protocol').click();
+    await drawer.locator('[data-endpoint-option="endpoint-1"]').click();
+    await drawer.locator('[data-endpoint-source-hint]').waitFor();
   }, false, null, null, null, false, null, 'conversation');
   await shot('workbench-acp-composer-' + theme + '-' + width, theme, width, async (page) => {
     if (width <= 720) {
@@ -1799,8 +1812,9 @@ for (const width of widths) {
   // draft share — one preference, applied live without reopening the session.
   await shot('workbench-acp-display-' + theme + '-' + width, theme, width, async (page) => {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
-    await stage.locator('footer').getByRole('button', { name: copy('会话显示', 'Conversation appearance'), exact: true }).click();
-    await page.getByRole('dialog', { name: copy('会话显示', 'Conversation appearance') }).waitFor();
+    await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
+    await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('阅读与终端外观', 'Reading & terminal appearance'), exact: true }).click();
+    await page.getByRole('dialog', { name: copy('阅读与终端外观', 'Reading & terminal appearance') }).waitFor();
   }, false, null, null, null, false, null, 'conversation');
   await shot('workbench-acp-slash-' + theme + '-' + width, theme, width, async (page) => {
     await acpInput(page).click();
@@ -2174,12 +2188,11 @@ for (const width of widths) {
     if (observation.items.length !== 3) throw new Error('Every queued prompt keeps its own row: ' + JSON.stringify(observation));
     for (const item of observation.items) {
       const names = item.actions.map((action) => action.name).join(' | ');
-      for (const verb of [copy('前移：', 'Move up: '), copy('后移：', 'Move down: '), copy('编辑：', 'Edit: '), copy('删除：', 'Delete: '), copy('立即发送：', 'Send now: ')]) {
+      for (const verb of [copy('编辑：', 'Edit: '), copy('立即发送：', 'Send now: '), copy('删除：', 'Delete: ')]) {
         if (!names.includes(verb)) throw new Error('A queue row offers ' + verb + ': ' + names);
       }
+      if (item.actions.length !== 3) throw new Error('A queue row keeps exactly 3 compact actions: ' + names);
     }
-    if (!observation.items[0].actions.find((action) => action.name.startsWith(copy('前移：', 'Move up: ')))?.disabled) throw new Error('The first row cannot move up');
-    if (!observation.items[2].actions.find((action) => action.name.startsWith(copy('后移：', 'Move down: ')))?.disabled) throw new Error('The last row cannot move down');
     return observation;
   }, false, null, null, null, false, null, 'queue');
   // R20: "send now" stops the running turn and sends that one entry; the rest stay queued.
@@ -2314,16 +2327,18 @@ for (const width of widths) {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
     const primary = panel.locator('[data-acp-primary]');
     const status = panel.locator('[data-acp-status]');
-    await expect(stage).toContainText(expected.stage);
+    await expect(stage.locator('[data-stage-icon]')).toHaveAttribute('title', new RegExp(expected.stage));
+    const askDockExpanded = await panel.locator('[data-acp-ask-dock="expanded"]').count() > 0;
     const observation = {
       stage: expected.stage,
       phase: await primary.count() ? await primary.getAttribute('data-phase') : null,
       line: await status.count() ? (await status.textContent()).replace(/\s+/g, ' ').trim() : null,
       linePhase: await status.count() ? await status.getAttribute('data-acp-status') : null,
+      askDockExpanded,
       button: await primary.count() ? ((await primary.locator('button').first().textContent()) ?? '').trim() : null,
     };
     if (observation.phase !== expected.phase) throw new Error('The main button must act on ' + expected.phase + ': ' + JSON.stringify(observation));
-    if (expected.linePhase !== undefined && observation.linePhase !== expected.linePhase) throw new Error('The timeline line must read ' + expected.linePhase + ': ' + JSON.stringify(observation));
+    if (expected.linePhase !== undefined && !askDockExpanded && observation.linePhase !== expected.linePhase) throw new Error('The timeline line must read ' + expected.linePhase + ': ' + JSON.stringify(observation));
     if (!observation.button.includes(expected.button)) throw new Error('The main button must read ' + expected.button + ': ' + JSON.stringify(observation));
     return observation;
   };
@@ -2349,7 +2364,7 @@ for (const width of widths) {
     await panel.locator('[data-acp-ended]').waitFor();
     await expect(panel.getByRole('button', { name: copy('继续会话', 'Resume session'), exact: true })).toBeVisible();
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
-    await expect(stage).toContainText(copy('已结束', 'Ended'));
+    await expect(stage.locator('[data-stage-icon]')).toHaveAttribute('title', new RegExp(copy('已结束', 'Ended')));
     const observation = {
       stage: copy('已结束', 'Ended'),
       phase: await panel.locator('[data-acp-primary]').count(),
@@ -2376,16 +2391,16 @@ for (const width of widths) {
   // The task comes first; the context it will use is a compact summary under it, and the
   // worktree base, branch and setup command stay folded until they are needed.
   await shot('workbench-task-dialog-' + theme + '-' + width, theme, width, async (page) => {
-    await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
-    const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
-    await dialog.getByRole('button', { name: copy('工作目录 / 项目', 'Working directory / project'), exact: true }).click();
+    const launcher = page.locator('[data-workbench-launcher]');
+    const newBtn = page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first();
+    await launcher.or(newBtn).first().waitFor();
+    if (!(await launcher.isVisible())) await newBtn.click();
+    await launcher.waitFor();
+    await launcher.getByRole('button', { name: copy('工作目录 / 项目', 'Working directory / project'), exact: true }).click();
     await page.getByRole('option', { name: /栖点/ }).click();
-    await dialog.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill('feat: 结算流程');
-    const advancedBtn = dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) });
-    await advancedBtn.click();
-    await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
-    await advancedBtn.click();
-    await advancedBtn.waitFor();
+    await launcher.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill('feat: 结算流程');
+    await launcher.locator('[data-launcher-place]').getByRole('radio', { name: /Worktree/i }).click();
+    await launcher.locator('[data-launcher-advanced]').waitFor();
   });
   // Four task states from real evidence: an approval screen, a marked round, background work
   // and a row the user moved out of the way. Nothing here is a completion claim.
@@ -2421,30 +2436,34 @@ for (const width of widths) {
     await stage.getByRole('button', { name: new RegExp(copy('在工作树中新开会话', 'Open a session in a worktree')) }).click();
     await page.getByRole('menu', { name: copy('在工作树中新开会话', 'Open a session in a worktree') }).waitFor();
   });
-  const openWorktreeDialog = async (page) => {
-    await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
-    const dialog = page.getByRole('dialog', { name: copy('新建工作台会话', 'New workbench session') });
-    await dialog.getByRole('button', { name: copy('工作目录 / 项目', 'Working directory / project'), exact: true }).click();
+  const openWorktreeDialog = async (page, promptText = '') => {
+    const launcher = page.locator('[data-workbench-launcher]');
+    const newBtn = page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first();
+    await launcher.or(newBtn).first().waitFor();
+    if (!(await launcher.isVisible())) await newBtn.click();
+    await launcher.waitFor();
+    await launcher.getByRole('button', { name: copy('工作目录 / 项目', 'Working directory / project'), exact: true }).click();
     await page.getByRole('option', { name: /栖点/ }).click();
-    // Launch controls live inside the advanced panel; open it first to select New worktree.
-    await dialog.getByRole('button', { name: new RegExp('^' + copy('高级设置', 'Advanced settings')) }).click();
-    await dialog.locator('#new-session-advanced').waitFor({ state: 'visible' });
-    await dialog.getByRole('radiogroup', { name: copy('启动位置', 'Start in') }).getByRole('radio', { name: copy('新建工作树', 'New worktree') }).click();
-    return dialog;
+    await launcher.locator('[data-launcher-place]').getByRole('radio', { name: /Worktree/i }).click();
+    if (promptText) {
+      await launcher.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill(promptText);
+    }
+    await launcher.locator('[data-launcher-advanced]').click();
+    const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+    await drawer.waitFor({ state: 'visible' });
+    return { launcher, drawer };
   };
   // A new worktree: the repository default and its short commit are visible, and the
   // base, branch and setup command are edited in place.
   await shot('workbench-worktree-new-' + theme + '-' + width, theme, width, async page => {
-    const dialog = await openWorktreeDialog(page);
-    await dialog.locator('code').filter({ hasText: 'origin/main' }).first().waitFor();
-    // The branch the creation will allocate is visible with the advanced panel closed.
-    await dialog.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill('feat: 结算流程');
-    await dialog.locator('code[data-source="proposed"]').filter({ hasText: 'feat' }).first().waitFor();
-    await dialog.getByRole('button', { name: copy('更改基点', 'Change base'), exact: true }).click();
-    await dialog.getByLabel(copy('基点 ref', 'Base ref'), { exact: true }).fill('origin/develop');
-    await dialog.getByLabel(copy('基点 ref', 'Base ref'), { exact: true }).press('Enter');
-    await dialog.locator('code').filter({ hasText: 'origin/develop' }).first().waitFor();
-    await dialog.getByLabel(copy('准备命令', 'Setup command'), { exact: true }).fill('npm ci');
+    const { drawer } = await openWorktreeDialog(page, 'feat: 结算流程');
+    await drawer.locator('code').filter({ hasText: 'origin/main' }).first().waitFor();
+    await drawer.locator('code[data-source="proposed"]').filter({ hasText: 'feat' }).first().waitFor();
+    await drawer.getByRole('button', { name: copy('更改基点', 'Change base'), exact: true }).click();
+    await drawer.getByLabel(copy('基点 ref', 'Base ref'), { exact: true }).fill('origin/develop');
+    await drawer.getByLabel(copy('基点 ref', 'Base ref'), { exact: true }).press('Enter');
+    await drawer.locator('code').filter({ hasText: 'origin/develop' }).first().waitFor();
+    await drawer.getByLabel(copy('准备命令', 'Setup command'), { exact: true }).fill('npm ci');
   });
   // Environment setup failed: the worktree is kept and the retry stays in that directory.
   await shot('workbench-worktree-preparing-failed-' + theme + '-' + width, theme, width, async page => {
@@ -2457,10 +2476,10 @@ for (const width of widths) {
       window.__worktreeScriptFail = '环境准备失败：npm ci 退出码 1';
       window.__capturePrepare = 'npm ci';
     });
-    const dialog = await openWorktreeDialog(page);
-    await dialog.locator('code').filter({ hasText: 'origin/main' }).first().waitFor();
-    await dialog.getByRole('textbox', { name: copy('初始提示词（可选）', 'Initial prompt (optional)') }).fill('feat: 结算流程');
-    await dialog.getByRole('button', { name: copy('启动会话', 'Start session'), exact: true }).click();
+    const { launcher, drawer } = await openWorktreeDialog(page, 'feat: 结算流程');
+    await drawer.locator('code').filter({ hasText: 'origin/main' }).first().waitFor();
+    await drawer.getByRole('button', { name: copy('关闭', 'Close'), exact: true }).click();
+    await launcher.locator('[data-launcher-submit]').click();
     await page.locator('[data-worktree-op][data-stage="failed"]').waitFor();
     await page.getByRole('button', { name: copy('重试准备', 'Retry setup'), exact: true }).waitFor();
   });
@@ -2728,7 +2747,7 @@ for (const width of widths) {
   });
   await shot('workbench-activity-' + theme + '-' + width, theme, width, async (page) => {
     await page.evaluate(() => window.__output('s1', 'live output contrast\r\n'));
-    await page.locator('[data-activity-slot="status"][data-activity-icon="live"]').waitFor();
+    await page.locator('[data-stage-icon] [data-activity-slot="stage"][data-activity-icon="live"]').waitFor();
     await page.locator('[data-activity-slot="rail"][data-activity-icon="idle"]').first().waitFor();
   });
   await shot('workbench-scrolled-' + theme + '-' + width, theme, width, async (page) => {
@@ -2742,7 +2761,8 @@ for (const width of widths) {
   });
   await shot('workbench-appearance-' + theme + '-' + width, theme, width, async (page) => {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
-    await stage.getByRole('button', { name: copy('终端显示', 'Terminal appearance'), exact: true }).click();
+    await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
+    await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('阅读与终端外观', 'Reading & terminal appearance'), exact: true }).click();
   });
   await shot('workbench-composer-' + theme + '-' + width, theme, width, async (page) => {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
@@ -2763,7 +2783,8 @@ for (const width of widths) {
     });
   });
   await shot('workbench-dialog-' + theme + '-' + width, theme, width, async (page) => {
-    await page.getByRole('complementary', { name: copy('会话列表', 'Sessions') }).getByRole('button', { name: copy('新建会话', 'New session') }).click();
+    await page.getByRole('complementary', { name: copy('会话列表', 'Sessions') }).getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).click();
+    await page.locator('[data-workbench-launcher]').waitFor();
   });
   await shot('workbench-remote-dialog-' + theme + '-' + width, theme, width, async (page) => {
     const host = page.getByRole('button', { name: new RegExp('^' + copy('运行位置', 'Runs on')) }).first();
@@ -2771,11 +2792,12 @@ for (const width of widths) {
       await host.click();
       await page.getByRole('menuitemradio', { name: /测试远程主机/ }).click();
     }
-    // A host without sessions shows the launchpad instead of the rail.
-    const railNew = page.getByRole('complementary', { name: copy('会话列表', 'Sessions') }).getByRole('button', { name: copy('新建会话', 'New session') });
-    const newSession = await railNew.isVisible() ? railNew : page.getByRole('region', { name: copy('当前会话', 'Current session') }).getByRole('button', { name: copy('新建会话', 'New session') }).first();
-    await newSession.click();
-    await page.getByRole('dialog').first().waitFor();
+    const launcher = page.locator('[data-workbench-launcher]');
+    if (!await launcher.isVisible()) {
+      const railNew = page.getByRole('complementary', { name: copy('会话列表', 'Sessions') }).getByRole('button', { name: copy('新建会话', 'New session'), exact: true });
+      await railNew.click();
+    }
+    await launcher.waitFor();
   });
   await shot('workbench-attention-' + theme + '-' + width, theme, width, async (page) => {
     await page.evaluate(() => window.__bell());

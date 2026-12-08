@@ -16,7 +16,7 @@ const codeOf = (page: Page) => panelOf(page).locator('[data-acp-code] pre').firs
 const tableOf = (page: Page) => panelOf(page).locator('[data-role="agent"] table').first();
 const composerOf = (page: Page) => panelOf(page).locator('[data-acp-composer] textarea');
 const stageOf = (page: Page) => page.getByRole('region', { name: '当前会话' });
-const displayButton = (page: Page) => stageOf(page).locator('footer').getByRole('button', { name: '会话显示', exact: true });
+const moreMenuButton = (page: Page) => stageOf(page).getByRole('button', { name: '更多终端操作', exact: true });
 
 const styleOf = (locator: ReturnType<Page['locator']>, property: 'fontSize' | 'lineHeight' | 'backgroundImage') =>
   locator.evaluate((node, name) => (getComputedStyle(node) as unknown as Record<string, string>)[name], property);
@@ -37,7 +37,8 @@ async function openConversation(page: Page, extra: Record<string, unknown> = {})
 }
 
 async function openDisplayPanel(page: Page) {
-  await displayButton(page).click();
+  await moreMenuButton(page).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '会话显示' });
   await expect(dialog).toBeVisible();
   return dialog;
@@ -56,14 +57,10 @@ test('the panel describes a conversation, hides the terminal cursor, and resizes
   await expect(dialog.getByRole('switch', { name: '光标闪烁', exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('switch', { name: '提示音', exact: true })).toBeVisible();
   await expect(dialog).toContainText('光标闪烁只适用于终端会话');
-  // The wording follows the session kind: colours and size are the conversation's own.
-  await expect(dialog.getByRole('group', { name: '会话配色', exact: true })).toBeVisible();
+  // ACP conversations follow the native app light/dark theme automatically: independent terminal color pickers are hidden (R1).
+  await expect(dialog.getByRole('group', { name: '会话配色', exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('group', { name: '终端配色', exact: true })).toHaveCount(0);
-  // The colour choices name a palette, not a terminal the conversation does not have.
-  await expect(dialog.getByRole('button', { name: '深色', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '浅色', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '深色终端', exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '浅色终端', exact: true })).toHaveCount(0);
+  await expect(dialog).toContainText('对话主题随应用浅色 / 深色模式自动同步');
 
   await dialog.getByRole('button', { name: '增大会话字号', exact: true }).click();
   await dialog.getByRole('button', { name: '增大会话字号', exact: true }).click();
@@ -163,12 +160,13 @@ test('the conversation keeps its width and its actions at 720, 1360 and a wide w
     // A wide code block scrolls inside itself instead of widening the page.
     const codeScrolls = await codeOf(page).evaluate((node) => node.scrollWidth > node.clientWidth);
     if (width === 720) expect(codeScrolls).toBe(true);
-    // Key actions stay reachable and untruncated: the display panel, the composer's send
-    // action, and the session's own header.
-    await expect(displayButton(page)).toBeVisible();
+    // Key actions stay reachable and untruncated: the unified top-bar menu, the composer's send
+    // action, and the session's own header (with no permanent bottom status bar).
+    await expect(stageOf(page).locator('footer')).toHaveCount(0);
+    await expect(moreMenuButton(page)).toBeVisible();
     await expect(composerOf(page)).toBeVisible();
     await expect(stageOf(page).locator('header')).toBeVisible();
-    await expect.poll(() => displayButton(page).evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    await expect.poll(() => moreMenuButton(page).evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     // The reading column keeps a hierarchy rather than shrinking its titles below the body.
     expect(Number.parseFloat(await styleOf(proseOf(page), 'fontSize'))).toBeGreaterThanOrEqual(14);
   }
@@ -187,12 +185,13 @@ test('the conversation keeps its width and its actions at 720, 1360 and a wide w
 test('the dark theme keeps the same width at both ends of the supported range', async ({ page }) => {
   await openConversation(page, { theme: 'dark' });
   const pageOverflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
-  await expect(page.locator('[data-term-theme]')).toHaveAttribute('data-term-theme', 'dark');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(panelOf(page)).not.toHaveAttribute('data-term-theme');
   for (const width of [720, 2400]) {
     await page.setViewportSize({ width, height: 800 });
     await expect.poll(pageOverflow).toBeLessThanOrEqual(1);
     await expect.poll(() => panelOf(page).locator('[data-acp-body]').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
-    await expect(displayButton(page)).toBeVisible();
+    await expect(moreMenuButton(page)).toBeVisible();
   }
 });
 
@@ -237,9 +236,12 @@ test('a short stage title keeps its state chip beside it at every width, with no
 
 test('the panel is keyboard reachable, named, and free of decorative motion', async ({ page }) => {
   await openConversation(page);
-  const trigger = displayButton(page);
+  const trigger = moreMenuButton(page);
   await trigger.focus();
   await page.keyboard.press('Enter');
+  const menu = page.getByRole('menu', { name: '终端操作' });
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '会话显示' });
   await expect(dialog).toBeVisible();
 
@@ -247,7 +249,7 @@ test('the panel is keyboard reachable, named, and free of decorative motion', as
   await page.keyboard.press('Tab');
   expect(await page.evaluate(() => {
     const active = document.activeElement;
-    return !!active && !!document.querySelector('#terminal-appearance-panel')?.contains(active) && active.matches(':focus-visible');
+    return !!active && !!document.querySelector('dialog[open]')?.contains(active) && active.matches(':focus-visible');
   })).toBe(true);
   expect(await page.evaluate(() => {
     const style = getComputedStyle(document.activeElement as Element);
@@ -256,7 +258,7 @@ test('the panel is keyboard reachable, named, and free of decorative motion', as
   // Every control inside names itself for a reader.
   expect(await dialog.evaluate((node) => [...node.querySelectorAll<HTMLElement>('button, [role="radio"], [role="switch"], input, textarea')]
     .filter((element) => !(element.getAttribute('aria-label') ?? element.textContent ?? element.getAttribute('title') ?? '').trim()).length)).toBe(0);
-  // Escape closes it and hands the keyboard back to its button.
+  // Escape closes it and hands the keyboard back to the menu button.
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
   await expect(trigger).toBeFocused();
@@ -420,20 +422,20 @@ for (const theme of ['light', 'dark'] as const) {
       ],
     });
     await openWorkbench(page);
-    await expect(page.locator('[data-term-theme]')).toHaveAttribute('data-term-theme', theme);
+    await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
+    await expect(page.locator('[data-term-theme]')).toHaveCount(0);
     const panel = panelOf(page);
-    // Close the docked Inspector so the pinned v1 Plan surface is visible for radius inspection (R6).
-    const inspectorClose = panel.locator('[data-acp-inspector-close]');
-    if (await inspectorClose.isVisible()) await inspectorClose.click();
+    // Inspector defaults closed (R6), so the pinned v1 Plan surface is visible for radius inspection.
+    await expect(panel.locator('[data-acp-inspector]')).toHaveCount(0);
     const work = panel.locator('[data-acp-process]').first();
-    await work.locator(':scope > button[aria-expanded]').click();
+    await work.locator('button[aria-expanded]').first().click();
     const surfaces = {
       plan: panel.locator('[data-acp-plan]').first(),
-      changed: panel.locator('[data-acp-changed-files]').first(),
       elicitation: panel.locator('[data-card="url-elicitation"]'),
       ask: panel.locator('[data-acp-ask-dock="expanded"]'),
     };
     for (const locator of Object.values(surfaces)) await expect(locator).toBeVisible();
+    await expect(panel.locator('[data-acp-process-files-link]').first()).toBeVisible();
     // Docked tool permission and directory access render compact receipts in the timeline and unify inside the Action Dock.
     await expect(panel.locator('[role="log"] [data-acp-dock-receipt="r1"]')).toBeVisible();
     await expect(panel.locator('[role="log"] [data-acp-dock-receipt="acc-1"]')).toBeVisible();
@@ -441,8 +443,8 @@ for (const theme of ['light', 'dark'] as const) {
       const css = getComputedStyle(node);
       return { radius: css.borderTopLeftRadius, border: css.borderTopColor };
     });
-    // What a token resolves to on the workbench root.
-    const resolve = (property: 'borderTopColor' | 'borderTopLeftRadius', value: string) => page.locator('[data-term-theme]').evaluate((root, [name, css]) => {
+    // What a native Quiet Studio token resolves to on the ACP pane.
+    const resolve = (property: 'borderTopColor' | 'borderTopLeftRadius', value: string) => panel.evaluate((root, [name, css]) => {
       const probe = document.createElement('div');
       probe.style.border = '1px solid transparent';
       probe.style.setProperty(name === 'borderTopColor' ? 'border-color' : 'border-radius', css);
@@ -452,24 +454,25 @@ for (const theme of ['light', 'dark'] as const) {
       return result;
     }, [property, value] as const);
     const radius = await resolve('borderTopLeftRadius', 'var(--acp-card-radius)');
+    const dockRadius = await resolve('borderTopLeftRadius', 'var(--radius-xl)');
     expect(radius).toBe('12px');
-    for (const [name, locator] of Object.entries(surfaces)) {
-      expect(`${name}:${(await style(locator)).radius}`).toBe(`${name}:${radius}`);
-    }
-    // Everything that waits for the person draws the same waiting line.
+    expect(dockRadius).toBe('16px');
+    expect(`plan:${(await style(surfaces.plan)).radius}`).toBe(`plan:${radius}`);
+    expect(`elicitation:${(await style(surfaces.elicitation)).radius}`).toBe(`elicitation:${radius}`);
+    expect(`ask:${(await style(surfaces.ask)).radius}`).toBe(`ask:${dockRadius}`);
+    // Waiting surfaces derive their borders from --acp-waiting: changing the token changes every one of them.
     const waitingLine = await resolve('borderTopColor', 'var(--acp-waiting-line)');
-    for (const name of ['elicitation', 'ask'] as const) {
-      expect(`${name}:${(await style(surfaces[name])).border}`).toBe(`${name}:${waitingLine}`);
-    }
-    // ...and that line comes from --acp-waiting: changing the token changes every one of them.
-    await page.locator('[data-term-theme]').evaluate((root) => (root as HTMLElement).style.setProperty('--acp-waiting', 'rgb(255, 0, 255)'));
+    const askWaitingLine = await resolve('borderTopColor', 'color-mix(in srgb, var(--acp-waiting) 28%, var(--line))');
+    expect(`elicitation:${(await style(surfaces.elicitation)).border}`).toBe(`elicitation:${waitingLine}`);
+    expect(`ask:${(await style(surfaces.ask)).border}`).toBe(`ask:${askWaitingLine}`);
+    await page.evaluate(() => document.documentElement.style.setProperty('--acp-waiting', 'rgb(255, 0, 255)'));
     const magentaLine = await resolve('borderTopColor', 'var(--acp-waiting-line)');
+    const magentaAskLine = await resolve('borderTopColor', 'color-mix(in srgb, var(--acp-waiting) 28%, var(--line))');
     expect(magentaLine).not.toBe(waitingLine);
-    for (const name of ['elicitation', 'ask'] as const) {
-      // Polled: a card may ease its border colour into the new value.
-      await expect.poll(async () => `${name}:${(await style(surfaces[name])).border}`).toBe(`${name}:${magentaLine}`);
-    }
-    await page.locator('[data-term-theme]').evaluate((root) => (root as HTMLElement).style.removeProperty('--acp-waiting'));
+    expect(magentaAskLine).not.toBe(askWaitingLine);
+    await expect.poll(async () => `elicitation:${(await style(surfaces.elicitation)).border}`).toBe(`elicitation:${magentaLine}`);
+    await expect.poll(async () => `ask:${(await style(surfaces.ask)).border}`).toBe(`ask:${magentaAskLine}`);
+    await page.evaluate(() => document.documentElement.style.removeProperty('--acp-waiting'));
 
     // A lost connection ends on a neutral frame with the same card radius.
     await page.locator('[role="tab"][data-session-id="a2"]').click();
@@ -477,8 +480,8 @@ for (const theme of ['light', 'dark'] as const) {
     await expect(ended).toHaveAttribute('data-disconnected', 'true');
     const endedStyle = await style(ended);
     expect(endedStyle.radius).toBe(radius);
-    expect(endedStyle.border).toBe(await resolve('borderTopColor', 'var(--term-frame)'));
-    expect(endedStyle.border).not.toBe(await resolve('borderTopColor', 'color-mix(in srgb, var(--term-warning) 38%, var(--term-frame))'));
+    expect(endedStyle.border).toBe(await resolve('borderTopColor', 'var(--line-strong)'));
+    expect(endedStyle.border).not.toBe(await resolve('borderTopColor', 'color-mix(in srgb, var(--warning) 38%, var(--line-strong))'));
   });
 }
 
@@ -497,7 +500,7 @@ test('viewing the context of a docked question rings its quiet timeline line', a
   // Located, it carries the shared accent ring like every other located item.
   const accent = await anchor.evaluate((node) => {
     const probe = document.createElement('span');
-    probe.style.color = 'var(--term-accent)';
+    probe.style.color = 'var(--accent)';
     node.appendChild(probe);
     const value = getComputedStyle(probe).color;
     probe.remove();
@@ -532,8 +535,12 @@ test('Inspector and embedded Diff view scale together with the session font size
   await openWorkbench(page);
   const panel = panelOf(page);
   const inspector = panel.locator('[data-acp-inspector]');
+  // Inspector defaults collapsed (R6); open it explicitly from the top-bar toggle.
+  await expect(inspector).toHaveCount(0);
+  await stageOf(page).locator('[data-tool="inspector"]').click();
   await expect(inspector).toBeVisible();
 
+  await inspector.locator('[data-acp-inspector-tab="activity"]').click();
   const inspectorBaseBefore = Number.parseFloat(await styleOf(inspector, 'fontSize'));
   const planStepBefore = Number.parseFloat(await styleOf(inspector.locator('[data-acp-inspector-section="plan"] li').first(), 'fontSize'));
 
@@ -547,9 +554,10 @@ test('Inspector and embedded Diff view scale together with the session font size
   await expect.poll(async () => Number.parseFloat(await styleOf(inspector, 'fontSize'))).toBeGreaterThan(inspectorBaseBefore);
   await expect.poll(async () => Number.parseFloat(await styleOf(inspector.locator('[data-acp-inspector-section="plan"] li').first(), 'fontSize'))).toBeGreaterThan(planStepBefore);
 
-  // Switch Inspector into embedded Diff view and verify diff rows also inherit the scaled font size.
+  // Switch to Changes tab and open the focused Diff review view; diff rows also inherit the scaled font size.
+  await inspector.locator('[data-acp-inspector-tab="changes"]').click();
   await inspector.locator('[data-acp-inspector-file="src/demo.ts"]').click();
-  const diffRows = inspector.locator('[data-acp-diff-content] [role="table"]').first();
+  const diffRows = page.locator('[data-acp-diff-drawer] [data-acp-diff-content] [role="table"]').first();
   await expect(diffRows).toBeVisible();
   const scaledDiffSize = Number.parseFloat(await styleOf(diffRows, 'fontSize'));
   expect(scaledDiffSize).toBeGreaterThanOrEqual(15);

@@ -201,8 +201,9 @@ test('Escape in the input stops a running turn and keeps the draft, but an open 
   await input.press('Escape');
   expect((await testState(page)).cancels).toEqual(['a1']);
 
-  // The workbench's shortcut list names the conversation's keys.
-  await page.getByRole('button', { name: '键盘快捷键', exact: true }).click();
+  // The workbench's shortcut list (reached via the unified top-bar `⋯` menu) names the conversation's keys.
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menu').getByRole('menuitem', { name: '键盘快捷键', exact: true }).click();
   const shortcuts = page.getByRole('dialog', { name: '键盘快捷键' });
   await expect(shortcuts.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
   await expect(shortcuts).toContainText('停止正在进行的一轮');
@@ -329,12 +330,12 @@ test('/ opens the declared commands with keyboard completion, plain / stays text
   await input.press('Enter');
   await expect(input).toHaveValue('看看 @src/lib/native.ts ');
   await expect(files).toHaveCount(0);
-  await expect(panel.getByRole('list', { name: '附件' }).getByRole('listitem')).toHaveText('src/lib/native.ts');
+  await expect(panel.getByRole('list', { name: '已附加的上下文' }).getByRole('listitem')).toHaveText('src/lib/native.ts');
   await input.pressSequentially('的导出');
   await input.press('Enter');
   await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '/xyz'], ['a1', '看看 @src/lib/native.ts 的导出']]);
   expect((await testState(page)).attachments).toEqual([['a1', []], ['a1', [{ type: 'file', path: 'src/lib/native.ts' }]]]);
-  await expect(panel.getByRole('list', { name: '附件' })).toHaveCount(0);
+  await expect(panel.getByRole('list', { name: '已附加的上下文' })).toHaveCount(0);
 });
 
 test('the command menu scrolls the wrapped selection into view when the arrow keys leave the visible list', async ({ page }) => {
@@ -429,8 +430,10 @@ test('images follow the agent: refused with a reason for a text-only agent, prev
 
   // The agent declares images: previews appear, one can be removed, the rest are sent.
   await page.evaluate((agent) => (window as any).__acpSessionState('a1', { agent, seq: 3 }), imageAgent);
-  // The existing file picker gains image support when the declaration is applied.
-  await expect(panel.getByRole('button', { name: '附加文件或图片', exact: true })).toBeVisible();
+  // The unified `+` context menu gains image support when the declaration is applied.
+  await panel.locator('[data-acp-add-context]').click();
+  await expect(panel.locator('[data-acp-context-menu] [data-acp-attach-image]')).toContainText('附加文件或图片');
+  await page.keyboard.press('Escape');
   await pasteImages(input, ['a.png']);
   await dropImage(input, 'b.png');
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(2);
@@ -765,8 +768,11 @@ test('the unified ACP composer card supports panel-wide drop, explicit @ and ima
   await expect(panel.locator('[data-acp-drop-overlay]')).toHaveCount(0);
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
 
-  // Explicit file/image picker button is visible for local sessions.
-  await expect(panel.locator('[data-acp-attach-image]')).toBeVisible();
+  // Explicit file/image picker menu item is available under the unified `+` context button for local sessions.
+  await panel.locator('[data-acp-add-context]').click();
+  await expect(panel.locator('[data-acp-context-menu] [data-acp-attach-image]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(panel.locator('[data-acp-context-menu]')).toHaveCount(0);
 
   await input.fill('这张图里的报错');
   await input.press('Enter');
@@ -786,9 +792,10 @@ test('the unified ACP composer card supports panel-wide drop, explicit @ and ima
   await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '这张图里的报错'], ['a1', '下一轮内容']]);
   await expect(panel.locator('[data-acp-queue]')).toHaveCount(0);
 
-  // A local text-only agent keeps the unified upload button so users can still pick files.
+  // A local text-only agent keeps the unified upload item inside `+` so users can still pick files.
   await page.locator('[data-session-id="a2"]').first().click();
-  await expect(panelOf(page, 'a2').locator('[data-acp-attach-image]')).toBeVisible();
+  await panelOf(page, 'a2').locator('[data-acp-add-context]').click();
+  await expect(panelOf(page, 'a2').locator('[data-acp-context-menu] [data-acp-attach-image]')).toBeVisible();
 });
 
 test('allow always is secondary to allow once, the pane shows one state, and a finished plan folds to its progress', async ({ page }) => {
@@ -812,10 +819,9 @@ test('allow always is secondary to allow once, the pane shows one state, and a f
   await expect(state).toHaveText('等你处理');
   expect(await state.evaluate((node) => node.getBoundingClientRect().width)).toBeLessThanOrEqual(1);
 
-  // Every entry done: docked Inspector shows the plan without duplicating the top pinned panel (R6);
-  // closing the Inspector restores the pinned panel folded to n/n until opened.
-  await expect(panel.locator('[data-acp-plan]')).toHaveCount(0);
-  await panel.locator('[data-acp-inspector-close]').click();
+  // Every entry done: Inspector starts closed by default (R6), so the pinned plan panel is
+  // shown immediately folded to n/n until opened.
+  await expect(panel.locator('[data-acp-inspector]')).toHaveCount(0);
   const plan = panel.locator('[data-acp-plan]');
   await expect(plan).toContainText('计划 · 2/2');
   await expect(plan).not.toHaveAttribute('open', '');
@@ -866,9 +872,11 @@ test('a desktop drop of an image path is read by the host, previewed, removable 
 
   // Images declared: the host reads the file; meanwhile the tray says so and nothing is sent.
   await page.evaluate((agent) => (window as any).__acpSessionState('a1', { agent, seq: 3 }), imageAgent);
-  // The declaration applies at the next frame: wait until the attach tool offers images.
-  // (The tool itself is always there for local files, so its presence proves nothing.)
-  await expect(panel.locator('[data-acp-attach-image]')).toHaveAttribute('aria-label', '附加文件或图片');
+  // The declaration applies at the next frame: wait until the unified `+` menu upload item offers images.
+  // (The upload item is always there for local files, so its presence proves nothing.)
+  await panel.locator('[data-acp-add-context]').click();
+  await expect(panel.locator('[data-acp-context-menu] [data-acp-attach-image]')).toContainText('附加文件或图片');
+  await page.keyboard.press('Escape');
   await page.evaluate(() => { (window as any).__acpTest.holdImage = true; });
   await dropPaths(page, panel, ['C:/work/shot.png', 'C:/work/notes.md']);
   const reading = panel.locator('[data-attachment="reading"]');
@@ -930,7 +938,9 @@ test('remote SSH conversations attach dropped local images while refusing non-im
   await openWorkbench(page);
 
   const remotePanel = panelOf(page, 'r1');
-  await expect(remotePanel.locator('[data-acp-attach-image]')).toHaveAttribute('aria-label', '附加图片');
+  await remotePanel.locator('[data-acp-add-context]').click();
+  await expect(remotePanel.locator('[data-acp-context-menu] [data-acp-attach-image]')).toContainText('附加图片');
+  await page.keyboard.press('Escape');
   await dropPaths(page, remotePanel, [localShot, localNotes]);
   await expect(remotePanel.locator('[data-acp-attach-notice]')).toContainText('远端对话无法引用本机文件路径');
   await expect(remotePanel.locator('[data-attachment="file"]')).toHaveCount(0);
@@ -972,7 +982,9 @@ test('endpoint conversations attach dropped local images while refusing non-imag
   await openWorkbench(page);
 
   const endpointPanel = panelOf(page, 'e1');
-  await expect(endpointPanel.locator('[data-acp-attach-image]')).toHaveAttribute('aria-label', '附加图片');
+  await endpointPanel.locator('[data-acp-add-context]').click();
+  await expect(endpointPanel.locator('[data-acp-context-menu] [data-acp-attach-image]')).toContainText('附加图片');
+  await page.keyboard.press('Escape');
   await dropPaths(page, endpointPanel, [localShot, localNotes]);
   await expect(endpointPanel.locator('[data-acp-attach-notice]')).toContainText('远端对话无法引用本机文件路径');
   await expect(endpointPanel.locator('[data-attachment="file"]')).toHaveCount(0);
@@ -1023,8 +1035,8 @@ test('the plan keeps the reader\'s fold while the host republishes the same plan
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', plan: plan as any })] });
   await openWorkbench(page);
   const panel = panelOf(page);
-  // Close docked Inspector so the pinned v1 Plan panel is shown at the top (R6).
-  await panel.locator('[data-acp-inspector-close]').click();
+  // Inspector starts closed by default (R6), so the pinned Plan panel is shown at the top right away.
+  await expect(panel.locator('[data-acp-inspector]')).toHaveCount(0);
   const planBox = panel.locator('[data-acp-plan]');
   const first = planBox.locator('li').first();
   await expect(first).toBeVisible();
@@ -1243,7 +1255,8 @@ test('compact prompt picker inside the ACP composer inserts into the draft and r
   const input = inputOf(panel);
   await input.fill('上下文：');
 
-  await panel.locator('[data-acp-prompt-trigger]').click();
+  await panel.locator('[data-acp-add-context]').click();
+  await panel.locator('[data-acp-context-menu] [data-acp-context-item="prompts"]').click();
   const picker = page.getByRole('dialog', { name: '查找提示词' });
   await expect(picker).toBeVisible();
   await picker.getByRole('radio', { name: '全部提示词', exact: true }).click();
@@ -1276,14 +1289,13 @@ test('starting and ready empty states, ended recovery banner and copyable diagno
   });
   await openWorkbench(page);
   const stage = page.getByRole('region', { name: '当前会话' });
-  const stageStatus = stage.locator('header [data-state]');
+  const stageIcon = stage.locator('[data-stage-icon]');
   const railRow = page.locator('[data-session-id="a1"]').first();
   const panel = panelOf(page);
 
   // Starting state: shows connecting card, blocks sending, and reports "正在连接" (not "等待输入") in stage bar & rail.
   await expect(panel.locator('[data-acp-empty="starting"]')).toContainText('正在连接 Codex…');
-  await expect(stageStatus).toHaveAttribute('title', '正在连接');
-  await expect(stageStatus.locator('[class*="statusLabel"] > span:not([aria-hidden])')).toHaveText('正在连接');
+  await expect(stageIcon).toHaveAttribute('title', /正在连接/);
   await expect(railRow).toContainText('正在连接');
   await expect(railRow).not.toContainText('等待输入');
   await expect(panel.getByRole('button', { name: '发送', exact: true })).toHaveCount(0);
@@ -1299,17 +1311,17 @@ test('starting and ready empty states, ended recovery banner and copyable diagno
 
   // Stopping and auth_required states report their own ACP labels rather than falling back to "等待输入".
   await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'stopping', seq: 2 }));
-  await expect(stageStatus).toHaveAttribute('title', '正在停止');
+  await expect(stageIcon).toHaveAttribute('title', /正在停止/);
   await expect(railRow).toContainText('正在停止');
   await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'auth_required', seq: 3 }));
-  await expect(stageStatus).toHaveAttribute('title', '需要登录');
+  await expect(stageIcon).toHaveAttribute('title', /需要登录/);
   await expect(railRow).toContainText('需要登录');
 
   // Ready empty state: shows welcome guidance with quick trigger actions.
   await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'ready', seq: 4 }));
   const readyEmpty = panel.locator('[data-acp-empty="ready"]');
   await expect(readyEmpty).toContainText('Codex 已就绪');
-  await expect(stageStatus).toHaveAttribute('title', '等待输入');
+  await expect(stageIcon).toHaveAttribute('title', /等待输入/);
   await readyEmpty.getByRole('button', { name: /@ 引用文件/ }).click();
   await expect(inputOf(panel)).toHaveValue('@');
 
@@ -1319,7 +1331,7 @@ test('starting and ready empty states, ended recovery banner and copyable diagno
     diagnostics: ['agent stderr: unexpected EOF'],
     seq: 5,
   }));
-  await expect(stageStatus).toHaveAttribute('title', '启动失败');
+  await expect(stageIcon).toHaveAttribute('title', /启动失败/);
   await expect(railRow).toContainText('启动失败');
 
   // Disconnected/ended state: replaces composer with AcpEndedBar and offers copyable diagnostics + recovery actions.
@@ -1867,9 +1879,10 @@ test('sent pictures show as thumbnails that open full size; without data a named
 
   // Closing the conversation revokes its picture URLs.
   await hostState(page, { state: 'closed', timeline, seq: 3 });
-  // The stage bar holds the only close: the ended bar offers only ways to carry on (R2).
+  // The top bar unified `⋯` menu holds the close action: the ended bar offers only ways to carry on (R1/R2).
   await expect(panel.locator('[data-acp-ended]').getByRole('button', { name: /关闭/ })).toHaveCount(0);
-  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '关闭此会话标签', exact: true }).click();
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menu').locator('[data-acp-menu-close]').click();
   await expect.poll(async () => (await testState(page)).closes).toEqual(['a1']);
   await expect.poll(() => page.evaluate(() => (window as any).__revoked)).toEqual(expect.arrayContaining(urls));
 });
@@ -2035,12 +2048,17 @@ test('six negotiated ACP options fold extras into More settings, label generic O
   });
   await openWorkbench(page);
   const panel = panelOf(page);
+  // At 1360px, core settings (mode / model / thought_level) are directly clickable inline (R5),
+  // while non-core options fold into the compact `更多配置` icon button with an active count badge.
+  await expect(panel.locator('[data-setting="config:mode"]')).toBeVisible();
+  await expect(panel.locator('[data-setting="config:model"]')).toBeVisible();
+  await expect(panel.locator('[data-setting="config:effort"]')).toBeVisible();
   const more = panel.locator('[data-acp-settings-more]');
   await expect(more).toBeVisible();
-  await expect(more).toContainText('更多配置');
+  await expect(more).toHaveAttribute('aria-label', '更多配置');
   await expect(more).toHaveAttribute('data-active-count', '2');
   // No unlabeled generic "Off" pill appears inline.
-  const inlineLabels = await panel.locator('[data-acp-settings-inline] button').allInnerTexts();
+  const inlineLabels = await panel.locator('[data-acp-settings="inline"] [data-setting]').allInnerTexts();
   expect(inlineLabels.some((label) => /^(off|on|default)$/i.test(label.trim()))).toBe(false);
 
   // Opening More settings shows the folded options with explicit names.
@@ -2055,7 +2073,7 @@ test('six negotiated ACP options fold extras into More settings, label generic O
 
   // Action bar tools, settings, telemetry and Send button share one single row with zero horizontal overflow.
   const rowAlignment = await panel.evaluate((node) => {
-    const tools = node.querySelector<HTMLElement>('[data-acp-attach-file]') ?? node.querySelector<HTMLElement>('[data-acp-composer-card] button');
+    const tools = node.querySelector<HTMLElement>('[data-acp-add-context]') ?? node.querySelector<HTMLElement>('[data-acp-composer-card] button');
     const send = [...node.querySelectorAll<HTMLButtonElement>('[data-acp-composer-card] button')].find((btn) => btn.textContent?.trim() === '发送');
     if (!tools || !send) return null;
     const tRect = tools.getBoundingClientRect();
@@ -2446,21 +2464,23 @@ test('the prompt and upload tools are named and titled, the composer fits 720px,
   const input = inputOf(panel);
   await expect(input).toBeVisible();
 
-  // R4: both icon tools carry a non-empty accessible name and a hover title.
-  for (const selector of ['[data-acp-prompt-trigger]', '[data-acp-attach-image]']) {
-    const tool = panel.locator(selector);
-    await expect(tool).toBeVisible();
-    expect((await tool.getAttribute('aria-label'))?.trim()).toBeTruthy();
-    expect((await tool.getAttribute('title'))?.trim()).toBeTruthy();
-  }
+  // R5: the unified `+` context trigger carries a non-empty accessible name and hover title,
+  // and opens the menu containing both upload and prompt-library actions.
+  const addTrigger = panel.locator('[data-acp-add-context]');
+  await expect(addTrigger).toBeVisible();
+  expect((await addTrigger.getAttribute('aria-label'))?.trim()).toBeTruthy();
+  expect((await addTrigger.getAttribute('title'))?.trim()).toBeTruthy();
+  await addTrigger.click();
+  await expect(panel.locator('[data-acp-context-menu] [data-acp-attach-image]')).toBeVisible();
+  await expect(panel.locator('[data-acp-context-menu] [data-acp-context-item="prompts"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+
   await page.setViewportSize({ width: 720, height: 720 });
   await expect.poll(() => panel.locator('[data-acp-composer-card]').evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
   await expect.poll(() => panel.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
-  for (const selector of ['[data-acp-prompt-trigger]', '[data-acp-attach-image]']) {
-    const box = await panel.locator(selector).boundingBox();
-    const card = await panel.locator('[data-acp-composer-card]').boundingBox();
-    expect(box && card && box.x >= card.x - 1 && box.x + box.width <= card.x + card.width + 1).toBe(true);
-  }
+  const box = await addTrigger.boundingBox();
+  const card = await panel.locator('[data-acp-composer-card]').boundingBox();
+  expect(box && card && box.x >= card.x - 1 && box.x + box.width <= card.x + card.width + 1).toBe(true);
 
   // R10: history holds two prompts; ↑ on an empty input recalls the newest, which opens
   // the @ list at its end (matching nothing). A ↑ while that list is open is the input's

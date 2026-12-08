@@ -73,32 +73,34 @@ async function installHostDesktop(page: Page, options: { savedHost?: boolean; ho
   }, { host, savedHost: options.savedHost ?? false, holdTargets: options.holdTargets ?? false, savedFolders: options.savedFolders ?? false });
 }
 
-test('a failed local folder dialog is reported in the new-session dialog and keeps the choices; cancelling stays silent', async ({ page }) => {
+test('a failed local folder dialog is reported in the launcher and keeps the choices; cancelling stays silent', async ({ page }) => {
   await installHostDesktop(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('radio', { name: 'Claude Code' }).click();
-  const workspace = dialog.getByRole('button', { name: '工作目录 / 项目' });
+  const launcher = stage.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  const cliSelect = launcher.getByRole('button', { name: 'CLI 工具' });
+  await cliSelect.click();
+  await page.getByRole('option', { name: /Claude Code/ }).click();
+  await expect(cliSelect).toContainText('Claude Code');
+  const workspace = launcher.getByRole('button', { name: '工作目录 / 项目' });
   const before = await workspace.getAttribute('title');
 
   // Cancel resolves null: no message.
   await page.evaluate(() => { (window as unknown as { __dialogResult?: string | null }).__dialogResult = null; });
   await workspace.click();
   await page.getByRole('button', { name: '选择其他文件夹…' }).click();
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(launcher).toBeVisible();
+  await expect(launcher.getByRole('alert')).toHaveCount(0);
 
-  // A real dialog failure is visible next to the form; nothing the user chose is lost.
+  // A real dialog failure is visible in-place on the launcher; nothing the user chose is lost.
   await page.evaluate(() => { (window as unknown as { __dialogResult?: string | null }).__dialogResult = 'fail'; });
   if (!(await page.getByRole('button', { name: '选择其他文件夹…' }).isVisible())) await workspace.click();
   await page.getByRole('button', { name: '选择其他文件夹…' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('系统文件夹对话框不可用');
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('radio', { name: 'Claude Code' })).toHaveAttribute('aria-checked', 'true');
+  await expect(launcher.getByRole('alert')).toContainText('系统文件夹对话框不可用');
+  await expect(launcher).toBeVisible();
+  await expect(cliSelect).toContainText('Claude Code');
   await expect(workspace).toHaveAttribute('title', before ?? '');
 
   // Retrying with a working dialog applies the folder and clears the failure.
@@ -106,8 +108,8 @@ test('a failed local folder dialog is reported in the new-session dialog and kee
   if (!(await page.getByRole('button', { name: '选择其他文件夹…' }).isVisible())) await workspace.click();
   await page.getByRole('button', { name: '选择其他文件夹…' }).click();
   await expect(workspace).toHaveAttribute('title', /C:\/picked folder/);
-  await expect(dialog.getByRole('alert')).toHaveCount(0);
-  await expect(dialog.getByRole('radio', { name: 'Claude Code' })).toHaveAttribute('aria-checked', 'true');
+  await expect(launcher.getByRole('alert')).toHaveCount(0);
+  await expect(cliSelect).toContainText('Claude Code');
 });
 
 test('a saved remote host stays the workbench target while its list is still loading', async ({ page }) => {
@@ -119,16 +121,14 @@ test('a saved remote host stays the workbench target while its list is still loa
   // The host list is still pending. This used to treat that gap as "host missing" and launch locally.
   await page.waitForTimeout(100);
   await page.evaluate(() => (window as unknown as { __releaseTargets: () => void }).__releaseTargets());
-  await expect(stage.getByRole('heading', { name: '还没有进行中的会话' })).toBeVisible();
+  const launcher = stage.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
   const sidebarHost = page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' });
   const stageHost = stage.getByRole('button', { name: '运行位置：测试远程主机' });
   await expect(sidebarHost).toBeVisible();
   await expect(stageHost).toBeVisible();
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  // A host uses the same dialog as this computer; its home entry points at the host.
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', '默认主目录 · 测试远程主机 · /srv/project');
+  // A host uses the same direct-chat launcher as this computer; its home entry points at the host.
+  await expect(launcher.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', '默认主目录 · 测试远程主机 · /srv/project');
   await expect(page.getByRole('dialog', { name: '选择远程文件夹' })).toHaveCount(0);
 });
 
@@ -136,9 +136,8 @@ test('a typed remote path stays in the picker path field', async ({ page }) => {
   await installHostDesktop(page, { savedHost: true });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  await page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('button', { name: '工作目录 / 项目' }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('button', { name: '选择其他文件夹…' }).click();
   const dialog = page.getByRole('dialog', { name: '选择远程文件夹' });
   await expect(dialog.getByRole('navigation', { name: '当前位置' })).toContainText('srv');
@@ -157,7 +156,7 @@ test('a typed remote path stays in the picker path field', async ({ page }) => {
   await expect(dialog.locator('footer code')).toHaveText('/tmp/typed-project');
   await dialog.getByRole('button', { name: '选择此文件夹' }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', 'typed-project · /tmp/typed-project');
+  await expect(launcher.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', 'typed-project · /tmp/typed-project');
 });
 
 test('moving onto manage hosts does not shift the host menu', async ({ page }) => {
@@ -193,45 +192,36 @@ test('choosing a remote host in the sidebar makes the next new session remote', 
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const stage = page.getByRole('region', { name: '当前会话' });
+  const launcher = stage.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
   await expect(stage.getByRole('button', { name: '运行位置：本机' })).toBeVisible();
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  const localDialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(localDialog).toBeVisible();
-  await localDialog.getByRole('button', { name: '关闭' }).click();
-  await expect(localDialog).toBeHidden();
 
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
   await page.getByRole('menuitemradio', { name: /测试远程主机/ }).click();
   await expect(stage.getByRole('button', { name: '运行位置：测试远程主机' })).toBeVisible();
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  await expect(page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', /测试远程主机/);
+  await expect(launcher.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', /测试远程主机/);
   await expect(page.getByRole('dialog', { name: '选择远程文件夹' })).toHaveCount(0);
 });
 
-test('the new-session dialog lists only the current host folders and flags the ones that host does not have', async ({ page }) => {
+test('the launcher lists only the current host folders and flags the ones that host does not have', async ({ page }) => {
   await installHostDesktop(page, { savedFolders: true });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  const workspace = dialog.getByRole('button', { name: '工作目录 / 项目' });
+  const launcher = page.locator('[data-workbench-launcher]');
+  const workspace = launcher.getByRole('button', { name: '工作目录 / 项目' });
 
   await workspace.click();
   await expect(page.getByRole('option', { name: /local-app/ })).toBeVisible();
   await expect(page.getByRole('option', { name: /kept/ })).toHaveCount(0);
   await page.keyboard.press('Escape');
-  await dialog.getByRole('button', { name: '关闭' }).click();
 
-  // The dialog follows the workbench host; there is no separate switch inside it.
+  // The launcher follows the workbench host.
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
   await page.getByRole('menuitemradio', { name: /测试远程主机/ }).click();
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  await expect(dialog.getByRole('button', { name: /^运行主机/ })).toHaveCount(0);
   await expect(workspace).toHaveAttribute('title', '默认主目录 · 测试远程主机 · /srv/project');
 
   // A saved folder the host does not have is flagged, cannot be chosen, and can be dropped in one click.
-  const notice = dialog.locator('[data-remote-gone]');
+  const notice = launcher.locator('[data-remote-gone]');
   await expect(notice).toContainText('测试远程主机 上有 1 个已保存目录不存在');
   await workspace.click();
   await expect(page.getByRole('option', { name: /local-app/ })).toHaveCount(0);
@@ -246,51 +236,48 @@ test('the new-session dialog lists only the current host folders and flags the o
   await expect(page.getByRole('option', { name: /kept/ })).toBeVisible();
 });
 
-test('the empty launchpad offers recent places from the selected host only', async ({ page }) => {
+test('the direct-chat launcher offers saved places from the selected host only', async ({ page }) => {
   await installHostDesktop(page, { savedFolders: true });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const recents = page.getByRole('region', { name: '从最近项目开始' });
-  await expect(recents.getByRole('button', { name: /local-app/ })).toBeVisible();
-  await expect(recents.getByRole('button', { name: /kept/ })).toHaveCount(0);
+  const launcher = page.locator('[data-workbench-launcher]');
+  const workspace = launcher.getByRole('button', { name: '工作目录 / 项目' });
+  await workspace.click();
+  await expect(page.getByRole('option', { name: /local-app/ })).toBeVisible();
+  await expect(page.getByRole('option', { name: /kept/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
   await page.getByRole('menuitemradio', { name: /测试远程主机/ }).click();
-  await expect(recents.getByRole('button', { name: /local-app/ })).toHaveCount(0);
-  await recents.getByRole('button', { name: /kept/ }).click();
-  await expect(page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', /\/srv\/project\/kept/);
+  await workspace.click();
+  await expect(page.getByRole('option', { name: /local-app/ })).toHaveCount(0);
+  await page.getByRole('option', { name: /kept/ }).click();
+  await expect(workspace).toHaveAttribute('title', /\/srv\/project\/kept/);
 });
 
 test('switching hosts brings back each host own place instead of reporting a missing folder', async ({ page }) => {
   await installHostDesktop(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  const workspace = dialog.getByRole('button', { name: '工作目录 / 项目' });
+  const launcher = page.locator('[data-workbench-launcher]');
+  const workspace = launcher.getByRole('button', { name: '工作目录 / 项目' });
   await page.evaluate(() => { (window as unknown as { __dialogResult?: string | null }).__dialogResult = 'C:/picked folder'; });
   await workspace.click();
   await page.getByRole('button', { name: '选择其他文件夹…' }).click();
   await expect(workspace).toHaveAttribute('title', /C:\/picked folder/);
-  await dialog.getByRole('button', { name: '关闭' }).click();
 
   // The sidebar switch: the host opens on its own home, not on the local folder.
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
   await page.getByRole('menuitemradio', { name: /测试远程主机/ }).click();
-  await stage.getByRole('button', { name: '新建会话' }).click();
   await expect(workspace).toHaveAttribute('title', '默认主目录 · 测试远程主机 · /srv/project');
-  await expect(dialog.locator('[data-workspace-unavailable]')).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '启动会话' })).toBeEnabled();
-
-  await dialog.getByRole('button', { name: '关闭' }).click();
+  await expect(launcher.locator('[data-workspace-unavailable]')).toHaveCount(0);
+  await expect(launcher.locator('[data-launcher-submit]')).toBeEnabled();
 
   // Back on this computer, the folder picked there comes back.
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' }).click();
   await page.getByRole('menuitemradio', { name: /本机/ }).click();
-  await stage.getByRole('button', { name: '新建会话' }).click();
   await expect(workspace).toHaveAttribute('title', /C:\/picked folder/);
-  await expect(dialog.locator('[data-workspace-unavailable]')).toHaveCount(0);
+  await expect(launcher.locator('[data-workspace-unavailable]')).toHaveCount(0);
 });
 
 test('a remote session composer lists that host library, not this computer', async ({ page }) => {
@@ -362,16 +349,16 @@ test('a remote session composer lists that host library, not this computer', asy
   await expect(stage).toContainText('/srv/project');
   await page.evaluate(() => { (window as any).__promptState.fail = true; (window as any).__expirePromptCache(); });
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog.getByTitle('提示词刷新失败，当前显示上次成功读取的内容。')).toBeVisible();
-  const initial = dialog.getByRole('textbox', { name: '初始提示词（可选）' });
+  const launcher = stage.locator('[data-workbench-launcher]');
+  await expect(launcher.getByTitle('提示词刷新失败，当前显示上次成功读取的内容。')).toBeVisible();
+  const initial = launcher.getByRole('textbox', { name: '初始提示词（可选）' });
   await initial.fill('keep-new-session-draft');
   await page.evaluate(() => { (window as any).__promptState.fail = false; });
-  await dialog.getByRole('button', { name: '重试提示词' }).click();
-  await expect(dialog.getByTitle('提示词刷新失败，当前显示上次成功读取的内容。')).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '远端提示' })).toBeVisible();
+  await launcher.getByRole('button', { name: '重试提示词' }).click();
+  await expect(launcher.getByTitle('提示词刷新失败，当前显示上次成功读取的内容。')).toHaveCount(0);
+  await expect(launcher.getByRole('button', { name: '远端提示' })).toBeVisible();
   await expect(initial).toHaveValue('keep-new-session-draft');
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-back]').click();
   await expect(input).toHaveValue('keep-composer-draft');
   await expect(stage).toContainText('/srv/project');
 });
@@ -672,13 +659,13 @@ test('remote project launch sends new intent even when its directory is already 
   expect((await independentRequests(page))[0]).toMatchObject({ projectId: 'remote:same-project', sessionId: null, remoteIntent: { kind: 'new' } });
 });
 
-test('workbench new remote session uses the same dialog and launches the host home folder', async ({ page }) => {
+test('workbench new remote session uses the launcher and launches the host home folder', async ({ page }) => {
   await installIndependentSessions(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.locator('[data-dialog-save]').click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.locator('[data-launcher-submit]').click();
   await expect.poll(() => independentRequests(page)).toHaveLength(1);
   expect((await independentRequests(page))[0]).toMatchObject({ projectId: 'remote:same-project', sessionId: null, remoteIntent: { kind: 'new' } });
 });
@@ -742,7 +729,7 @@ test('remote startup without an index does not create a session implicitly', asy
   await installIndependentSessions(page, { empty: true });
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '还没有进行中的会话' })).toBeVisible();
+  await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
   expect(await independentRequests(page)).toEqual([]);
 });
 
@@ -766,10 +753,10 @@ test('remote readiness, disconnect, unknown and remote end stay distinct from CL
   await expect(stage).toContainText('SSH · 连接中');
   const state = (patch: Record<string, unknown>) => page.evaluate(patch => (window as unknown as { __remoteState: (patch: Record<string, unknown>) => void }).__remoteState(patch), patch);
   await state({ connectionState: 'connected' });
-  await expect(stage).toContainText('SSH · 已连接');
+  await expect(stage.locator('[class*="sshTag"]')).toHaveCount(0);
   await state({ running: false, connectionState: 'disconnected', reattachable: true, exitCode: 255 });
   await expect(stage).toContainText('SSH · 已断开，可继续会话');
-  await expect(stage).toContainText('CLI 活动未知');
+  await expect(page.locator('[data-drag-id="original-a"]')).toHaveAttribute('data-pending', 'true');
   // 255 is the SSH transport's code: the title bar and banner do not present it as a CLI failure.
   await expect(stage).not.toContainText('退出码 255');
   await expect(page.getByRole('button', { name: '清理已结束', exact: true })).toHaveCount(0);
@@ -801,7 +788,7 @@ test('restarting an ended remote terminal asks for native history and retains th
   await expect(page.locator('[role="tab"][data-session-id="new-1"]')).toBeVisible();
   await state({ connectionState: 'connected' }, 'new-1');
   await expect(original).toHaveCount(0);
-  await expect(stage).toContainText('SSH · 已连接');
+  await expect(stage.locator('[class*="sshTag"]')).toHaveCount(0);
 });
 
 test('an unconfirmed remote end preserves its tab, terminal and recovery action', async ({ page }) => {
@@ -810,12 +797,16 @@ test('an unconfirmed remote end preserves its tab, terminal and recovery action'
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await page.evaluate(() => { (window as unknown as { __remoteEndFails: boolean }).__remoteEndFails = true; });
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '结束此会话', exact: true }).click();
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '结束此会话' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '结束进程', exact: true }).click();
   await expect(page.locator('[data-session-id="original-a"]')).toBeVisible();
-  await expect(stage).toContainText('结束未确认，记录已保留');
+  await expect(stage).toContainText('远程结束结果未知，记录已保留');
+  await expect(stage).toContainText('SSH · 远端状态未知');
   await expect(stage.locator('textarea')).toBeEnabled();
-  await expect(stage.getByRole('button', { name: '结束此会话', exact: true })).toBeEnabled();
+  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await expect(page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '结束此会话' })).toBeEnabled();
+  await page.keyboard.press('Escape');
 });
 
 test('a selected session awaiting listing never displays or accepts input in the previous terminal', async ({ page }) => {
@@ -834,7 +825,7 @@ test('a selected session awaiting listing never displays or accepts input in the
   await expect(page.locator('[data-pane-session="new-1"]')).toBeVisible();
   await expect(page.locator('[data-pane-session="new-1"] textarea')).toBeEnabled();
   await page.locator('[data-session-id="original-a"]').click();
-  await expect(page.getByRole('region', { name: '当前会话' })).toContainText('SSH · 已连接');
+  await expect(page.getByRole('region', { name: '当前会话' }).locator('[class*="sshTag"]')).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { __remoteExit: (revision: number) => void }).__remoteExit(0));
   await expect(page.locator('[data-pane-session="original-a"] textarea')).toBeEnabled();
 });

@@ -477,7 +477,7 @@ test('workbench session rail rows stay free of reorder arrows; drag and the keyb
   await page.addInitScript(() => {
     const sessions = [
       { id: 's1', toolId: 'codex', projectId: null, directory: 'C:/alpha', mode: 'normal', running: true, exitCode: null },
-      { id: 's2', toolId: 'claude_code', projectId: null, directory: 'D:/beta', mode: 'normal', running: true, exitCode: null },
+      { id: 's2', toolId: 'claude_code', projectId: null, directory: 'C:/alpha', mode: 'normal', running: true, exitCode: null },
     ];
     const names: Record<string, string> = { codex: 'Codex', claude_code: 'Claude Code' };
     Object.assign(window, {

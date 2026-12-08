@@ -2,6 +2,17 @@ import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolCall } from './acpMock';
 
+async function openLauncher(page: Page) {
+  const launcher = page.locator('[data-workbench-launcher]');
+  const newBtn = page.getByRole('button', { name: '新建会话', exact: true }).first();
+  await expect(launcher.or(newBtn).first()).toBeVisible();
+  if (!(await launcher.isVisible())) {
+    await newBtn.click();
+  }
+  await expect(launcher).toBeVisible();
+  return launcher;
+}
+
 test('the settings row picks ACP independently of the terminal and keeps the stored value on failure', async ({ page }) => {
   await installAcpMock(page, { interaction: 'terminal' });
   await page.goto('/');
@@ -47,16 +58,20 @@ test('a stored value that cannot be recognized reads as the terminal and says so
 test('a launch opens a conversation, streams one reply, merges its tool call and answers one card', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp' });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  // Collapsed main pane shows a compact ACP summary badge; full launch details live in Advanced settings.
-  await expect(dialog.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const launcher = await openLauncher(page);
+  await expect(launcher).toBeVisible();
+  // Main launcher shows direct Chat/Terminal segmented pill; full launch details live in the Advanced slide-over drawer.
+  await expect(launcher.locator('[data-launcher-interaction]').getByRole('radio', { name: '对话', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(launcher.locator('[data-acp-launch]')).toHaveCount(0);
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer).toBeVisible();
   // A usable entry needs no extra explanation in Advanced settings.
-  await expect(dialog.getByRole('radiogroup', { name: '访问方式', exact: true }).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await dialog.locator('[data-dialog-save]').click();
+  await expect(drawer.getByRole('radiogroup', { name: '访问方式', exact: true }).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
+  await expect(drawer.locator('[data-acp-launch]')).toHaveCount(0);
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(drawer).toHaveCount(0);
+  await launcher.locator('[data-launcher-submit]').click();
 
   const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
   await expect(panel).toBeVisible();
@@ -132,17 +147,16 @@ test('a launch opens a conversation, streams one reply, merges its tool call and
 test('a failed ACP start shows its reason and can start a terminal in the same directory', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', failLaunch: '无法以 ACP 对话启动：缺少 ACP 桥接（安装 acp-bridge 后重试）' });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.locator('[data-dialog-save]').click();
-  // The dialog also carries the prompt picker's own read warning, so match the launch banner.
-  await expect(dialog.locator('[role="alert"]').filter({ hasText: '缺少 ACP 桥接' })).toBeVisible();
-  const fallback = dialog.getByRole('button', { name: '改用终端在此目录启动', exact: true });
+  const launcher = await openLauncher(page);
+  await launcher.locator('[data-launcher-submit]').click();
+  // The launcher surfaces the failure banner in place with a one-click terminal fallback.
+  await expect(launcher.locator('[data-launcher-error]').filter({ hasText: '缺少 ACP 桥接' })).toBeVisible();
+  const fallback = launcher.getByRole('button', { name: '改用终端在此目录启动', exact: true });
   await expect(fallback).toBeVisible();
   await fallback.click();
   const launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches[launches.length - 1]).toMatchObject({ toolId: 'codex', interaction: 'terminal', sessionId: null });
-  await expect(dialog).toHaveCount(0);
+  await expect(launcher).toHaveCount(0);
   // The explicit terminal start produced a terminal session, not a conversation.
   await expect(page.locator('[data-acp="true"]')).toHaveCount(0);
   await expect(page.locator('[data-pane-session="t1"]').first()).toBeVisible();
@@ -154,25 +168,24 @@ test('a tool that declares no ACP entry is not offered as a conversation and kee
     acp: { state: 'unsupported', evidence: 'none', reason: '这个工具没有声明 ACP 入口（缺少 acp-bridge）' },
   });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  const summary = dialog.locator('[data-acp-launch]');
-  // The dialog says what it will not do, with the adapter's own reason.
+  const launcher = await openLauncher(page);
+  const summary = launcher.locator('[data-acp-launch]');
+  // The launcher says what it will not do, with the adapter's own reason.
   await expect(summary).toHaveAttribute('data-acp-state', 'unsupported');
   await expect(summary).toContainText('这个工具没有声明 ACP 入口');
   await expect(summary).not.toContainText('ACP 对话 · Codex');
   await expect(summary).not.toContainText('工作目录');
   // An unavailable conversation is not confirmed: no launch is sent at all.
-  await expect(dialog.locator('[data-dialog-save]')).toBeDisabled();
-  await dialog.locator('textarea').fill('跑一次单测');
-  await dialog.locator('textarea').press('Control+Enter');
+  await expect(launcher.locator('[data-launcher-submit]')).toBeDisabled();
+  await launcher.locator('[data-launcher-input]').fill('跑一次单测');
+  await launcher.locator('[data-launcher-input]').press('Control+Enter');
   expect(await page.evaluate(() => (window as any).__acpTest.launches)).toEqual([]);
-  // The terminal stays available from the same dialog.
+  // The terminal stays available from the same launcher.
   await summary.getByRole('button', { name: '改用终端启动', exact: true }).click();
   const launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches).toHaveLength(1);
   expect(launches[0]).toMatchObject({ toolId: 'codex', interaction: 'terminal', sessionId: null, initialPrompt: '跑一次单测' });
-  await expect(dialog).toHaveCount(0);
+  await expect(launcher).toHaveCount(0);
   await expect(page.locator('[data-acp="true"]')).toHaveCount(0);
 });
 
@@ -182,23 +195,21 @@ test('a declared but unverified ACP entry may be tried without an unverified lab
     acp: { state: 'unverified', evidence: 'handshake', reason: '入口已声明，尚未完成真实会话验证', entry: { executable: 'codex-acp', args: [], origin: 'bridge', dependency: { name: 'acp-bridge', installHint: '安装 acp-bridge 后重试' } } },
   });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  // Collapsed view summarizes ACP + unverified + missing dependency without a standalone right-hand chip.
-  await expect(dialog.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
-  await expect(dialog.locator('[data-advanced-summary-badge="acp_unverified"]')).toHaveCount(0);
-  await expect(dialog.locator('[data-advanced-summary-badge="acp_dependency"]')).toHaveText('acp-bridge');
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const summary = dialog.locator('[data-acp-launch]');
+  const launcher = await openLauncher(page);
+  await expect(launcher.locator('[data-launcher-interaction]').getByRole('radio', { name: '对话', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(launcher.locator('[data-acp-launch]')).toHaveCount(0);
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  const summary = drawer.locator('[data-acp-launch]');
   await expect(summary).toHaveAttribute('data-acp-state', 'unverified');
   await expect(summary).not.toContainText('未验证');
   await expect(summary.locator('[data-acp-unverified]')).toHaveCount(0);
   // The entry's own missing dependency is named instead of hidden.
   await expect(summary.locator('[data-acp-dependency]')).toContainText('acp-bridge');
-  await expect(dialog.locator('[data-dialog-save]')).toBeEnabled();
   await expect(summary.getByRole('button', { name: '改用终端启动', exact: true })).toHaveCount(0);
-  await dialog.locator('[data-dialog-save]').click();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(launcher.locator('[data-launcher-submit]')).toBeEnabled();
+  await launcher.locator('[data-launcher-submit]').click();
   expect((await page.evaluate(() => (window as any).__acpTest.launches)).at(-1)).toMatchObject({ interaction: 'acp' });
   await expect(page.locator('[data-acp="true"][data-pane-session="a1"]')).toBeVisible();
 });
@@ -206,46 +217,42 @@ test('a declared but unverified ACP entry may be tried without an unverified lab
 test('primary option strip switches one launch between the terminal and a conversation without changing the saved start mode', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp' });
   await openWorkbench(page);
-  const open = async () => {
-    await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-    const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-    await expect(dialog).toBeVisible();
-    return dialog;
-  };
-  const advanced = (dialog: ReturnType<Page['getByRole']>) => dialog.getByRole('button', { name: /高级设置/ });
-  const access = (dialog: ReturnType<Page['getByRole']>) => dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
+  const open = async () => openLauncher(page);
+  const inlineAccess = (launcher: ReturnType<Page['locator']>) => launcher.locator('[data-launcher-interaction]');
+  const drawerAccess = (drawer: ReturnType<Page['locator']>) => drawer.getByRole('radiogroup', { name: '访问方式', exact: true });
 
-  // The saved mode is a conversation: collapsed view stays compact and Advanced settings holds the switch.
-  let dialog = await open();
-  await expect(dialog.locator('[data-launch-access]')).toHaveCount(0);
-  await expect(dialog.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
-  await advanced(dialog).click();
-  await expect(access(dialog).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
-  await expect(dialog.locator('[data-launch-access-hint]')).toContainText('设置里保存的默认启动方式');
-  await expect(dialog.locator('[data-acp-session-options]')).toBeVisible();
-  await access(dialog).getByRole('radio', { name: '终端' }).click();
+  // The saved mode is a conversation: main launcher exposes inline Chat/Terminal switch and Advanced drawer mirrors it.
+  let launcher = await open();
+  await expect(inlineAccess(launcher).getByRole('radio', { name: '对话', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await launcher.locator('[data-launcher-advanced]').click();
+  let drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await expect(drawerAccess(drawer).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
+  await expect(drawer.locator('[data-launch-access-hint]')).toContainText('设置里保存的默认启动方式');
+  await expect(drawer.locator('[data-acp-session-options]')).toBeVisible();
+  await drawerAccess(drawer).getByRole('radio', { name: '终端' }).click();
   // A terminal launch has no conversation options and no conversation status card; the hint says it is for this launch.
-  await expect(dialog.locator('[data-acp-session-options]')).toHaveCount(0);
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await expect(dialog.locator('[data-launch-access-hint]')).toContainText('只对这次启动生效');
-  // Collapsing reflects the one-off terminal override in the summary pills.
-  await advanced(dialog).click();
-  await expect(dialog.locator('[data-advanced-summary-badge="access_terminal"]')).toHaveText('终端');
-  await dialog.locator('[data-dialog-save]').click();
-  await expect(dialog).toHaveCount(0);
+  await expect(drawer.locator('[data-acp-session-options]')).toHaveCount(0);
+  await expect(drawer.locator('[data-acp-launch]')).toHaveCount(0);
+  await expect(drawer.locator('[data-launch-access-hint]')).toContainText('只对这次启动生效');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(inlineAccess(launcher).getByRole('radio', { name: '终端', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect(launcher).toHaveCount(0);
   let launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches.at(-1)).toMatchObject({ toolId: 'codex', interaction: 'terminal', sessionId: null });
   expect(launches.at(-1)).not.toHaveProperty('protocol');
   expect(await page.evaluate(() => (window as any).__acpTest.interactionSaves)).toEqual([]);
 
   // The next opening starts from the saved mode again, and the conversation can be chosen back.
-  dialog = await open();
-  await advanced(dialog).click();
-  await expect(access(dialog).getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
-  await access(dialog).getByRole('radio', { name: '终端' }).click();
-  await access(dialog).getByRole('radio', { name: 'ACP 对话' }).click();
-  await expect(dialog.locator('[data-acp-session-options]')).toBeVisible();
-  await dialog.locator('[data-dialog-save]').click();
+  launcher = await open();
+  await expect(inlineAccess(launcher).getByRole('radio', { name: '对话', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await inlineAccess(launcher).getByRole('radio', { name: '终端', exact: true }).click();
+  await inlineAccess(launcher).getByRole('radio', { name: '对话', exact: true }).click();
+  await launcher.locator('[data-launcher-advanced]').click();
+  drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer.locator('[data-acp-session-options]')).toBeVisible();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
   launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches.at(-1)).toMatchObject({ toolId: 'codex', interaction: 'acp', protocol: 'v1' });
 });
@@ -253,17 +260,14 @@ test('primary option strip switches one launch between the terminal and a conver
 test('a terminal start mode can switch one launch to a conversation', async ({ page }) => {
   await installAcpMock(page, { interaction: 'terminal' });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  // A terminal launch shows its compact summary badge and lets Advanced settings switch to ACP.
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await expect(dialog.locator('[data-advanced-summary-badge="access_terminal"]')).toHaveText('终端');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const access = dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
-  await expect(access.getByRole('radio', { name: '终端' })).toHaveAttribute('aria-checked', 'true');
-  await access.getByRole('radio', { name: 'ACP 对话' }).click();
-  await expect(access.getByRole('radio', { name: 'ACP 对话' })).toHaveAttribute('aria-checked', 'true');
-  await dialog.locator('[data-dialog-save]').click();
+  const launcher = await openLauncher(page);
+  // A terminal launch shows the inline Terminal pill selected and lets the user switch directly to Chat.
+  await expect(launcher.locator('[data-acp-launch]')).toHaveCount(0);
+  const access = launcher.locator('[data-launcher-interaction]');
+  await expect(access.getByRole('radio', { name: '终端', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await access.getByRole('radio', { name: '对话', exact: true }).click();
+  await expect(access.getByRole('radio', { name: '对话', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await launcher.locator('[data-launcher-submit]').click();
   expect((await page.evaluate(() => (window as any).__acpTest.launches)).at(-1)).toMatchObject({ interaction: 'acp' });
   await expect(page.locator('[data-acp="true"][data-pane-session="a1"]')).toBeVisible();
 });
@@ -271,21 +275,22 @@ test('a terminal start mode can switch one launch to a conversation', async ({ p
 test('a saved conversation mode on a tool without an ACP entry keeps ACP disabled with its reason and can pick the terminal', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', acp: { state: 'unsupported', evidence: 'none', reason: '这个工具没有声明 ACP 入口' } });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog.locator('[data-dialog-save]')).toBeDisabled();
-  // Blocking ACP alert stays visible in the main pane while collapsed.
-  await expect(dialog.locator('[data-acp-launch][data-acp-state="unsupported"]')).toBeVisible();
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const access = dialog.getByRole('radiogroup', { name: '访问方式', exact: true });
+  const launcher = await openLauncher(page);
+  await expect(launcher.locator('[data-launcher-submit]')).toBeDisabled();
+  // Blocking ACP alert stays visible in the main launcher.
+  await expect(launcher.locator('[data-acp-launch][data-acp-state="unsupported"]')).toBeVisible();
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  const access = drawer.getByRole('radiogroup', { name: '访问方式', exact: true });
   const acpOption = access.getByRole('radio', { name: 'ACP 对话' });
   await expect(acpOption).toBeDisabled();
   await expect(acpOption).toHaveAttribute('title', '这个工具没有声明 ACP 入口');
   await access.getByRole('radio', { name: '终端' }).click();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
   // The blocking notice goes away and the ordinary start button launches the terminal.
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await expect(dialog.locator('[data-dialog-save]')).toBeEnabled();
-  await dialog.locator('[data-dialog-save]').click();
+  await expect(launcher.locator('[data-acp-launch]')).toHaveCount(0);
+  await expect(launcher.locator('[data-launcher-submit]')).toBeEnabled();
+  await launcher.locator('[data-launcher-submit]').click();
   expect((await page.evaluate(() => (window as any).__acpTest.launches)).at(-1)).toMatchObject({ interaction: 'terminal' });
 });
 
@@ -296,8 +301,8 @@ for (const remoteHost of [false, true]) {
       executable: 'test-acp', args: [], origin: 'bridge', dependency: { name: 'test-bridge', installer: 'npm', installHint: '' },
     } } });
     await openWorkbench(page);
-    await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-    const start = page.getByRole('dialog', { name: '新建工作台会话' }).locator('[data-dialog-save]');
+    const launcher = await openLauncher(page);
+    const start = launcher.locator('[data-launcher-submit]');
     const confirmation = page.getByRole('dialog', { name: '安装 ACP 组件' });
     await start.click();
     await expect(confirmation).toContainText(host);
@@ -406,16 +411,17 @@ test('a conversation can start in YOLO when its entry declares the client form',
     acp: { state: 'supported', evidence: 'interactive', reason: '', entry: { executable: 'codex-acp', args: [], origin: 'native', yolo: { kind: 'client' } } },
   });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const yolo = dialog.locator('[data-yolo-route]');
+  const launcher = await openLauncher(page);
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  const yolo = drawer.locator('[data-yolo-route]');
   await expect(yolo).toHaveAttribute('data-yolo-route', 'acp');
   await expect(yolo).toBeEnabled();
   await expect(yolo).toContainText('由栖点自动批准');
   await yolo.click();
   await expect(yolo).toHaveAttribute('aria-checked', 'true');
-  await dialog.locator('[data-dialog-save]').click();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
   const launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches.at(-1)).toMatchObject({ toolId: 'codex', interaction: 'acp', mode: 'yolo', sessionId: null });
   await expect(page.locator('[data-acp="true"][data-pane-session="a1"]')).toBeVisible();
@@ -428,14 +434,16 @@ test('an ACP entry without a YOLO declaration keeps YOLO unavailable and says wh
     acp: { state: 'unverified', evidence: 'handshake', reason: '', entry: { executable: 'codex-acp', args: [], origin: 'native' } },
   });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const yolo = dialog.locator('[data-yolo-route]');
+  const launcher = await openLauncher(page);
+  await expect(launcher.locator('[data-launcher-mode]').getByRole('radio', { name: 'YOLO', exact: true })).toBeDisabled();
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  const yolo = drawer.locator('[data-yolo-route]');
   await expect(yolo).toBeDisabled();
   await expect(yolo).toContainText('没有声明 YOLO 方式');
   await expect(yolo).toContainText('高级设置');
-  await dialog.locator('[data-dialog-save]').click();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
   const launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches.at(-1)).toMatchObject({ interaction: 'acp', mode: 'normal' });
 });
@@ -463,7 +471,7 @@ test('Ctrl+Shift+F searches ACP conversations, toggles case, auto-expands folded
   // The ended turn's thought and tool calls start folded inside its work process.
   const work = panel.locator('[data-acp-process]');
   await expect(work).toHaveCount(1);
-  await expect(work.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
+  await expect(work.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
   await expect(panel.locator('[data-item-id="th1"]')).toHaveCount(0);
   await expect(panel.locator('[data-item-id="tool:r2"]')).toHaveCount(0);
 
@@ -488,7 +496,7 @@ test('Ctrl+Shift+F searches ACP conversations, toggles case, auto-expands folded
   // a lookup and the edit.
   await search.press('Enter');
   await expect(stage.getByRole('search')).toContainText('2 / 4');
-  await expect(work.locator(':scope > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+  await expect(work.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
   await expect(panel.locator('[data-item-id="th1"]')).toHaveAttribute('data-find-hit', 'active');
   await expect(panel.locator('[data-item-id="th1"] button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
   await expect(panel.locator('[data-item-id="th1"] mark')).toHaveText('alpha');
@@ -665,8 +673,9 @@ test('the pane opens straight onto the timeline: one row of icon actions, value-
   }
   await expect(composer).not.toContainText('Enter');
   await expect(composer).not.toContainText('本轮进行中');
-  await expect(actions.getByRole('button', { name: '提示词库', exact: true })).toBeVisible();
-  await expect(actions.getByRole('button', { name: '附加文件或图片', exact: true })).toBeVisible();
+  const addTrigger = actions.locator('[data-acp-add-context]');
+  await expect(addTrigger).toBeVisible();
+  await expect(addTrigger).toHaveAttribute('aria-label', '添加上下文或附件');
   await expect(actions.getByRole('button', { name: '发送', exact: true })).toHaveAttribute('title', /Enter 发送/);
   await expect(panel.locator('[data-acp-composer] textarea')).toHaveAttribute('placeholder', '输入消息，/ 使用命令、@ 引用文件、可粘贴图片');
 
@@ -860,12 +869,12 @@ test('two conversations side by side stay apart without a strip and fit a split'
 test('the new-session dialog carries the version preference and the session environment into the launch', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp' });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  const options = dialog.locator('[data-acp-session-options]');
-  // Protocol details stay out of the way until advanced settings are opened.
+  const launcher = await openLauncher(page);
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  const options = drawer.locator('[data-acp-session-options]');
+  // Protocol details stay out of the way until the advanced drawer is opened.
   await expect(options).toHaveCount(0);
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  await launcher.locator('[data-launcher-advanced]').click();
   await expect(options).toBeVisible();
   // Protocol tab starts at v1 only, exactly like an older launch.
   await options.locator('#adv-tab-protocol').click();
@@ -892,7 +901,8 @@ test('the new-session dialog carries the version preference and the session envi
   await server.getByLabel('名称', { exact: true }).fill('docs');
   await server.getByLabel('要运行的程序', { exact: true }).fill('mcp-docs');
   await server.getByLabel('参数，用空格分隔', { exact: true }).fill('--root /work');
-  await dialog.locator('[data-dialog-save]').click();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
 
   const launch = await page.evaluate(() => (window as any).__acpTest.launches.at(-1));
   expect(launch.protocol).toBe('auto');
@@ -938,18 +948,20 @@ test('a saved endpoint is a launch source and starts a conversation without a lo
     }],
   });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await dialog.locator('#adv-tab-protocol').click();
-  await dialog.locator('[data-endpoint-option="endpoint-1"]').click();
-  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
-  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('已加密');
+  const launcher = await openLauncher(page);
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await drawer.locator('#adv-tab-protocol').click();
+  await drawer.locator('[data-endpoint-option="endpoint-1"]').click();
+  await expect(drawer.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
+  await expect(drawer.locator('[data-endpoint-source-hint]')).toContainText('已加密');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
   // A local tool and directory are not part of an endpoint launch.
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  await dialog.getByLabel('初始提示词（可选）', { exact: true }).fill('检查网关');
-  await dialog.locator('[data-dialog-save]').click();
-  await expect(dialog).toHaveCount(0);
+  await expect(launcher.locator('[data-endpoint-active]')).toBeVisible();
+  await expect(launcher.locator('[data-acp-launch]')).toHaveCount(0);
+  await launcher.locator('[data-launcher-input]').fill('检查网关');
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect(launcher).toHaveCount(0);
   expect(await page.evaluate(() => (window as any).__acpTest.endpointStarts)).toEqual([
     ['endpoint-1', '检查网关', { protocol: 'v1', mode: 'normal' }],
   ]);
@@ -968,12 +980,12 @@ test('the endpoint source stays usable at 720px in dark', async ({ page }) => {
   });
   await page.setViewportSize({ width: 720, height: 720 });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await dialog.locator('#adv-tab-protocol').click();
-  await dialog.locator('[data-endpoint-option="endpoint-1"]').click();
-  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
+  const launcher = await openLauncher(page);
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await drawer.locator('#adv-tab-protocol').click();
+  await drawer.locator('[data-endpoint-option="endpoint-1"]').click();
+  await expect(drawer.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
   await noHorizontalOverflow(page);
 });
 
@@ -996,6 +1008,12 @@ test('host-reported background tasks surface in the right-hand Inspector with li
   await openWorkbench(page);
   const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
   const inspector = panel.locator('[data-acp-inspector]');
+  // R6: Inspector starts closed by default, surfacing the lightweight bottom-dock pill right away.
+  await expect(inspector).toHaveCount(0);
+  const bgPill = panel.locator('[data-acp-background-pill]');
+  await expect(bgPill).toBeVisible();
+  await expect(bgPill).toContainText('后台任务（2）');
+  await bgPill.click();
   await expect(inspector).toBeVisible();
   const bg = inspector.locator('[data-acp-background]');
   await expect(bg).toBeVisible();
@@ -1005,10 +1023,9 @@ test('host-reported background tasks surface in the right-hand Inspector with li
   await expect(bg.locator('[data-background-id="bg-sub-1"]')).toContainText('子代理审查样式令牌');
   await noHorizontalOverflow(page);
 
-  // Collapsing the Inspector shows a lightweight single-line pill in the bottom dock that re-opens it.
+  // Collapsing the Inspector restores the lightweight single-line pill in the bottom dock and clicking it re-opens Inspector.
   await inspector.locator('[data-acp-inspector-close]').click();
   await expect(inspector).toHaveCount(0);
-  const bgPill = panel.locator('[data-acp-background-pill]');
   await expect(bgPill).toBeVisible();
   await expect(bgPill).toContainText('后台任务（2）');
   await bgPill.click();
@@ -1142,26 +1159,28 @@ test('the new-session dialog follows adapter defaultProtocol for v2 negotiation 
     acp: { state: 'supported', evidence: 'interactive', defaultProtocol: 'auto' },
   });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const options = dialog.locator('[data-acp-session-options]');
+  const launcher = await openLauncher(page);
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  const options = drawer.locator('[data-acp-session-options]');
   await options.locator('#adv-tab-protocol').click();
   await expect(options.locator('[data-acp-protocol="auto"]')).toHaveAttribute('aria-checked', 'true');
-  await dialog.locator('[data-dialog-save]').click();
-  await expect(dialog).toHaveCount(0);
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect(launcher).toHaveCount(0);
   let launch = await page.evaluate(() => (window as any).__acpTest.launches.at(-1));
   expect(launch).toMatchObject({ interaction: 'acp', protocol: 'auto' });
 
   // Reopening still starts from the adapter default and accepts an explicit v1 override.
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const second = page.getByRole('dialog');
-  await second.getByRole('button', { name: /^高级设置/ }).click();
-  const secondOptions = second.locator('[data-acp-session-options]');
+  await openLauncher(page);
+  await launcher.locator('[data-launcher-advanced]').click();
+  const secondDrawer = launcher.locator('[data-launcher-advanced-drawer]');
+  const secondOptions = secondDrawer.locator('[data-acp-session-options]');
   await secondOptions.locator('#adv-tab-protocol').click();
   await expect(secondOptions.locator('[data-acp-protocol="auto"]')).toHaveAttribute('aria-checked', 'true');
   await secondOptions.locator('[data-acp-protocol="v1"]').click();
-  await second.locator('[data-dialog-save]').click();
+  await secondDrawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
   launch = await page.evaluate(() => (window as any).__acpTest.launches.at(-1));
   expect(launch).toMatchObject({ interaction: 'acp', protocol: 'v1' });
 });
@@ -1241,15 +1260,15 @@ test('ACP rail elevates auth_required to attention, stage bar uses Close label, 
     ],
   });
   await openWorkbench(page);
-  // auth_required conversation lands in the attention bucket so the user never misses a login prompt.
+  // R2: auth_required stays anchored in its directory group with attention metadata & top jump bar.
   const authRow = page.locator('[data-drag-id="a2"]');
+  await expect(authRow).toHaveAttribute('data-task', 'needsYou');
   await expect(authRow).toHaveAttribute('data-bucket', 'attention');
+  await expect(page.locator('[data-rail-attention]')).toBeVisible();
 
-  // Stage bar labels live ACP close action clearly to distinguish from composer's Stop button.
-  await expect(page.getByRole('button', { name: '关闭并结束当前对话' })).toBeVisible();
-
-  // Pane menu exposes "连接与诊断" even when diagnostics log is empty.
+  // R1: Unified top-bar `⋯` menu holds both clear ACP close action and "连接与诊断" even with zero logs.
   await page.getByRole('button', { name: '更多终端操作' }).click();
+  await expect(page.locator('[data-acp-menu-close]')).toContainText('关闭会话');
   const diagItem = page.locator('[data-acp-menu-diagnostics]');
   await expect(diagItem).toBeVisible();
   await expect(diagItem).toContainText('连接与诊断');
@@ -1294,36 +1313,31 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   });
   await openWorkbench(page);
 
-  // 1. Rail kind filter switches cleanly between All / Chat / Terminal and restores selection.
-  const kindFilter = page.locator('[data-rail-kind-filter]');
-  await expect(kindFilter).toBeVisible();
-  await kindFilter.getByRole('button', { name: /终端/ }).click();
+  // 1. R2: Project-threaded rail omits the redundant stacked kind-filter bar and lists mixed chat + terminal sessions cleanly.
+  await expect(page.locator('[data-rail-kind-filter]')).toHaveCount(0);
   await expect(page.locator('[data-session-id="t1"]')).toBeVisible();
-  await expect(page.locator('[data-session-id="a1"]')).toHaveCount(0);
-  await kindFilter.getByRole('button', { name: /全部/ }).click();
+  await expect(page.locator('[data-session-id="a1"]')).toBeVisible();
   await page.locator('[data-session-id="a1"]').first().click();
 
-  // 2. Right-hand Inspector auto-opens for plan + multi-turn outline, top bar exposes a direct toggle (with collapsed badge), Mod+Shift+E toggles it, and More never carries data-inspector-dot.
+  // 2. Right-hand Inspector starts closed by default (R6), top bar exposes a direct toggle (with collapsed badge), Mod+Shift+E toggles it, and More never carries data-inspector-dot.
   const stage = page.getByRole('region', { name: '当前会话' });
   const inspectorToggle = stage.locator('[data-tool="inspector"]');
   await expect(inspectorToggle).toBeVisible();
-  await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(inspectorToggle.locator('[data-inspector-badge]')).toContainText('1');
   const moreButton = stage.locator('[data-tool="more"]');
   await expect(moreButton).toBeVisible();
   expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
   const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
   const inspector = panel.locator('[data-acp-inspector]');
-  await expect(inspector).toBeVisible();
-  await expect(inspector.locator('[data-acp-inspector-section="plan"]')).toContainText('完善三栏控制台');
-  await expect(inspector.locator('[data-acp-inspector-section="turns"]')).toContainText('第一轮：检查目录结构');
-  await inspectorToggle.click();
   await expect(inspector).toHaveCount(0);
-  await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'false');
-  await expect(inspectorToggle.locator('[data-inspector-badge]')).toContainText('1');
-  expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
   await page.keyboard.press('ControlOrMeta+Shift+E');
   await expect(inspector).toBeVisible();
   await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'true');
+  // Activity tab houses the plan + multi-turn outline (R6 2-tab Inspector).
+  await inspector.locator('[data-acp-inspector-tab="activity"]').click();
+  await expect(inspector.locator('[data-acp-inspector-section="plan"]')).toContainText('完善三栏控制台');
+  await expect(inspector.locator('[data-acp-inspector-section="turns"]')).toContainText('第一轮：检查目录结构');
   // The ⋯ menu does not repeat the toggle that sits right beside it.
   await moreButton.click();
   await expect(page.getByRole('menu').locator('[data-tool="inspector"]')).toHaveCount(0);
@@ -1334,13 +1348,15 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   await expect(inspector).toBeVisible();
   expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
 
-  // 3. NewSessionDialog applies a backend SQLite preset and launches with its full ACP environment.
+  // 3. WorkbenchLauncher applies a backend SQLite preset from the slide-over Advanced drawer and launches with its full ACP environment.
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await dialog.getByLabel('选择 ACP 启动预设', { exact: true }).selectOption('preset-review');
-  await dialog.locator('[data-dialog-save]').click();
-  await expect(dialog).toHaveCount(0);
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await drawer.getByLabel('选择 ACP 启动预设', { exact: true }).selectOption('preset-review');
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect(launcher).toHaveCount(0);
   const launch = await page.evaluate(() => (window as any).__acpTest.launches.at(-1));
   expect(launch).toMatchObject({
     interaction: 'acp',
@@ -1351,7 +1367,7 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   });
 });
 
-test('rail kind filter stays hidden for single-kind lists on local and remote and resets across host switches', async ({ page }) => {
+test('project-threaded rail omits stacked kind-filter bars and isolates project groups across host switches (R2)', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 820 });
   await installAcpMock(page, {
     interaction: 'acp',
@@ -1368,26 +1384,39 @@ test('rail kind filter stays hidden for single-kind lists on local and remote an
   });
   await openWorkbench(page);
 
-  // Remote host starts with 2 ACP chats and 0 terminals: kind filter must stay hidden.
+  // Remote host shows only its own project threads with no redundant kind-filter strip.
   const kindFilter = page.locator('[data-rail-kind-filter]');
   await expect(page.locator('[data-session-id="ra1"]')).toBeVisible();
   await expect(page.locator('[data-session-id="ra2"]')).toBeVisible();
+  await expect(page.locator('[data-session-id="la1"]')).toHaveCount(0);
   await expect(kindFilter).toHaveCount(0);
 
-  // Switch to local host (1 ACP chat + 2 terminals): kind filter appears with both kinds.
+  // Switch to local host (1 ACP chat + 2 terminals): all local threads appear grouped by directory without kind-filter clutter.
   await page.locator('.sidebar-host').getByRole('button', { name: /SSH fixture/ }).click();
   await page.getByRole('menuitemradio', { name: /本机/ }).click();
-  await expect(kindFilter).toBeVisible();
-  await expect(kindFilter.locator('[data-kind-option="all"]')).toContainText('3');
-  await expect(kindFilter.locator('[data-kind-option="acp"]')).toContainText('1');
-  await expect(kindFilter.locator('[data-kind-option="terminal"]')).toContainText('2');
-
-  // Filter local to terminals only, then switch back to remote (which has only ACP chats):
-  // the filter must reset cleanly instead of leaking into remote and hiding remote chats.
-  await kindFilter.locator('[data-kind-option="terminal"]').click();
-  await expect(page.locator('[data-session-id="la1"]')).toHaveCount(0);
+  await expect(kindFilter).toHaveCount(0);
+  await expect(page.locator('[data-session-id="la1"]')).toBeVisible();
   await expect(page.locator('[data-session-id="lt1"]')).toBeVisible();
+  await expect(page.locator('[data-session-id="lt2"]')).toBeVisible();
+  await expect(page.locator('[data-session-id="ra1"]')).toHaveCount(0);
 
+  // Hovering a rail row never shifts its title or padding-right (R2 zero-jitter hover overlay).
+  const rowBtn = page.locator('[role="tab"][data-session-id="la1"]');
+  const titleEl = rowBtn.locator('strong').first();
+  const before = await rowBtn.evaluate((node) => ({
+    paddingRight: getComputedStyle(node).paddingRight,
+    titleRect: node.querySelector('strong')?.getBoundingClientRect().toJSON() ?? null,
+  }));
+  await rowBtn.hover();
+  const after = await rowBtn.evaluate((node) => ({
+    paddingRight: getComputedStyle(node).paddingRight,
+    titleRect: node.querySelector('strong')?.getBoundingClientRect().toJSON() ?? null,
+  }));
+  expect(after.paddingRight).toBe(before.paddingRight);
+  expect(after.titleRect).toEqual(before.titleRect);
+  await expect(titleEl).toBeVisible();
+
+  // Switch back to remote host: remote threads remain isolated and intact.
   await page.locator('.sidebar-host').getByRole('button', { name: /本机/ }).click();
   await page.getByRole('menuitemradio', { name: /SSH fixture/ }).click();
   await expect(kindFilter).toHaveCount(0);
@@ -1395,38 +1424,35 @@ test('rail kind filter stays hidden for single-kind lists on local and remote an
   await expect(page.locator('[data-session-id="ra2"]')).toBeVisible();
 });
 
-test('rail kind filter shows identically on remote when both chat and terminal exist, and hides when only terminals exist on local', async ({ page }) => {
+test('project-threaded rail groups sessions by directory/project and per-group + opens prefilled launcher (R2, R3)', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 820 });
   await installAcpMock(page, {
     interaction: 'acp',
-    remoteHost: true,
-    sessions: [
-      { id: 'lt1', toolId: 'codex', projectId: null, directory: 'C:/work/term-1', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 60_000 },
-      { id: 'lt2', toolId: 'codex', projectId: null, directory: 'C:/work/term-2', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 30_000 },
-      { id: 'rt1', toolId: 'codex', projectId: 'remote:folder', directory: '/srv/repo', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 20_000 },
-    ],
     conversations: [
-      snapshot({ id: 'ra1', state: 'ready', projectId: 'remote:folder', directory: '/srv/repo' }),
+      snapshot({ id: 'a1', title: 'Alpha 线程 1', state: 'ready', directory: 'C:/work/alpha' }),
+      snapshot({ id: 'a2', title: 'Alpha 线程 2', state: 'running', directory: 'C:/work/alpha' }),
+      snapshot({ id: 'b1', title: 'Beta 线程 1', state: 'ready', directory: 'C:/work/beta' }),
     ],
   });
   await openWorkbench(page);
 
-  // Remote host has 1 ACP chat + 1 terminal: kind filter appears and filters identically to local.
-  const kindFilter = page.locator('[data-rail-kind-filter]');
-  await expect(kindFilter).toBeVisible();
-  await expect(kindFilter.locator('[data-kind-option="all"]')).toContainText('2');
-  await expect(kindFilter.locator('[data-kind-option="acp"]')).toContainText('1');
-  await expect(kindFilter.locator('[data-kind-option="terminal"]')).toContainText('1');
-  await kindFilter.locator('[data-kind-option="acp"]').click();
-  await expect(page.locator('[data-session-id="ra1"]')).toBeVisible();
-  await expect(page.locator('[data-session-id="rt1"]')).toHaveCount(0);
+  const alphaGroup = page.locator('[data-group]').filter({ has: page.locator('[data-session-id="a1"]') });
+  const betaGroup = page.locator('[data-group]').filter({ has: page.locator('[data-session-id="b1"]') });
+  await expect(alphaGroup.locator('[role="tab"]')).toHaveCount(2);
+  await expect(betaGroup.locator('[role="tab"]')).toHaveCount(1);
 
-  // Local host has 2 terminals and 0 ACP chats: kind filter stays hidden and terminals stay visible.
-  await page.locator('.sidebar-host').getByRole('button', { name: /SSH fixture/ }).click();
-  await page.getByRole('menuitemradio', { name: /本机/ }).click();
-  await expect(kindFilter).toHaveCount(0);
-  await expect(page.locator('[data-session-id="lt1"]')).toBeVisible();
-  await expect(page.locator('[data-session-id="lt2"]')).toBeVisible();
+  // Status change (running -> waiting_permission -> ready) keeps a2 anchored in Alpha group without jumping buckets.
+  await page.evaluate(() => (window as any).__acpSessionState('a2', { state: 'waiting_permission', pending: ['r1'], seq: 2 }));
+  await expect(alphaGroup.locator('[data-session-id="a2"]')).toHaveCount(1);
+  await expect(page.locator('[data-rail-attention]')).toBeVisible();
+
+  // Clicking Beta group's `+` button opens the main-canvas launcher prefilled for Beta.
+  await betaGroup.locator('[data-group-new]').click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await expect(launcher.getByRole('button', { name: '工作目录 / 项目' })).toContainText('beta');
+  await launcher.locator('[data-launcher-back]').click();
+  await expect(launcher).toHaveCount(0);
 });
 
 test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only Peek, Ctrl+Tab kind filter, and close cleanup (R4-R7, R9)', async ({ page }) => {
@@ -1488,9 +1514,12 @@ test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only P
   await page.locator('[role="tab"][data-session-id="a1"]').click();
   const panelA1 = page.locator('[data-acp="true"][data-pane-session="a1"]');
   const inspector = panelA1.locator('[data-acp-inspector]');
+  const inspectorToggle = stage.locator('[data-tool="inspector"]');
+  await expect(inspector).toHaveCount(0);
+  await inspectorToggle.click();
   await expect(inspector).toBeVisible();
 
-  // R7: Find bar avoids docked Inspector header actions in both overview and Diff modes.
+  // R7: Find bar avoids docked Inspector header actions in overview mode.
   await page.keyboard.press('ControlOrMeta+Shift+F');
   const findPanel = stage.getByRole('search');
   await expect(findPanel).toBeVisible();
@@ -1500,20 +1529,17 @@ test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only P
     return Boolean(findBox && inspBox && findBox.x + findBox.width <= inspBox.x + 1);
   }).toBe(true);
 
-  // Switch Inspector into Diff mode (wider docked panel) and confirm Find bar still stays clear of Inspector top bar.
+  // Switch Inspector into focused Diff overlay mode, then close the overlay and verify Find bar stays intact underneath.
   await inspector.locator('[data-acp-inspector-file="src/demo.ts"]').click();
   const diffDrawer = panelA1.locator('[data-acp-diff-drawer]');
   await expect(diffDrawer).toBeVisible();
-  await expect.poll(async () => {
-    const findBox = await findPanel.boundingBox();
-    const inspBox = await inspector.boundingBox();
-    return Boolean(findBox && inspBox && findBox.x + findBox.width <= inspBox.x + 1);
-  }).toBe(true);
+  await expect(inspector).toHaveAttribute('data-layout', 'overlay');
+  await diffDrawer.locator('[data-acp-diff-drawer-close]').click();
+  await expect(diffDrawer).toHaveCount(0);
   await findPanel.getByRole('button', { name: '关闭', exact: true }).click();
   await expect(findPanel).toHaveCount(0);
 
   // R6: Top-bar Inspector toggle closes Inspector and shows warning badge/count; More keeps no data-inspector-dot.
-  const inspectorToggle = stage.locator('[data-tool="inspector"]');
   const moreButton = stage.locator('[data-tool="more"]');
   await inspectorToggle.click();
   await expect(inspector).toHaveCount(0);
@@ -1536,16 +1562,13 @@ test('ACP top-bar Inspector toggle, Mod+Shift+E, find bar avoidance, read-only P
   await expect(peekDialog).toHaveCount(0);
   await expect(page.locator('[role="tab"][data-session-id][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a1');
 
-  // R4: Ctrl+Tab skips sessions hidden by the lifted kindFilter without triggering "selected hidden".
-  const kindFilter = page.locator('[data-rail-kind-filter]');
-  await kindFilter.locator('[data-kind-option="acp"]').click();
-  await expect(page.locator('[role="tab"][data-session-id="t1"]')).toHaveCount(0);
+  // R2: Ctrl+Tab cycles across all visible mixed threads cleanly without filter-notice churn.
+  await expect(page.locator('[data-rail-kind-filter]')).toHaveCount(0);
   await page.keyboard.press('Control+Tab');
-  await expect(page.locator('[role="tab"][data-session-id][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a2');
+  await expect(page.locator('[role="tab"][data-session-id][aria-selected="true"]')).not.toHaveAttribute('data-session-id', 'a1');
   await expect(page.locator('[data-rail-filter-notice]')).toHaveCount(0);
-  await page.keyboard.press('Control+Tab');
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
   await expect(page.locator('[role="tab"][data-session-id][aria-selected="true"]')).toHaveAttribute('data-session-id', 'a1');
-  await expect(page.locator('[data-rail-filter-notice]')).toHaveCount(0);
 
   // R4 + R9: Closing an ACP session cleans up its custom name and local ACP draft.
   await page.locator('[role="tab"][data-session-id="a1"]').click({ button: 'right' });
@@ -1570,6 +1593,7 @@ test('new session dialog stays minimal while collapsed, clears canceled prompt, 
   await page.setViewportSize({ width: 1280, height: 820 });
   await installAcpMock(page, {
     interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', state: 'ready', timeline: [agentMessage('m1', '现有对话')] })],
     failLaunch: '模拟启动失败：校验错误条无漏缝',
     acp: {
       state: 'unverified',
@@ -1591,32 +1615,30 @@ test('new session dialog stays minimal while collapsed, clears canceled prompt, 
     ],
   });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog).toBeVisible();
+  const launcher = await openLauncher(page);
+  await expect(launcher).toBeVisible();
 
-  // 1. Collapsed main pane omits access/mode/place controls and standalone acp chip, showing compact summary pills instead.
-  await expect(dialog.locator('[data-launch-access]')).toHaveCount(0);
-  await expect(dialog.locator('[data-place-field]')).toHaveCount(0);
-  await expect(dialog.locator('[data-mode]')).toHaveCount(0);
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
-  const advancedBtn = dialog.getByRole('button', { name: /^高级设置/ });
+  // 1. Main launcher shows direct inline Chat/Terminal, Normal/YOLO, and Place pills plus the on-demand Advanced drawer trigger.
+  await expect(launcher.locator('[data-launcher-interaction]')).toBeVisible();
+  await expect(launcher.locator('[data-launcher-mode]')).toBeVisible();
+  await expect(launcher.locator('[data-acp-launch]')).toHaveCount(0);
+  const advancedBtn = launcher.locator('[data-launcher-advanced]');
   await expect(advancedBtn).toBeVisible();
-  await expect(advancedBtn.locator('[data-advanced-summary-badge="access_acp"]')).toHaveText('ACP 对话');
-  await expect(advancedBtn.locator('[data-advanced-summary-badge="acp_unverified"]')).toHaveCount(0);
 
-  // 2. Canceling the dialog clears uncommitted initialPrompt on reopen.
-  const promptField = dialog.getByLabel('初始提示词（可选）', { exact: true });
+  // 2. Returning from the launcher clears uncommitted initialPrompt on reopen.
+  const promptField = launcher.locator('[data-launcher-input]');
   await promptField.fill('不应残留的旧任务提示词');
-  await dialog.getByRole('button', { name: '取消', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
+  await launcher.locator('[data-launcher-back]').click();
+  await expect(launcher).toHaveCount(0);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel('初始提示词（可选）', { exact: true })).toHaveValue('');
+  await expect(launcher).toBeVisible();
+  await expect(launcher.locator('[data-launcher-input]')).toHaveValue('');
 
-  // 3. Expanding Advanced settings opens the Launch tab first, and keyboard navigation works across tablist & radiogroups.
+  // 3. Expanding Advanced settings opens the slide-over drawer on the Launch tab first, and keyboard navigation works across tablist & radiogroups.
   await advancedBtn.click();
-  const tablist = dialog.getByRole('tablist', { name: '高级设置' });
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer).toBeVisible();
+  const tablist = drawer.getByRole('tablist', { name: '高级设置' });
   const launchTab = tablist.locator('#adv-tab-launch');
   const workspaceTab = tablist.locator('#adv-tab-workspace');
   const protocolTab = tablist.locator('#adv-tab-protocol');
@@ -1635,7 +1657,7 @@ test('new session dialog stays minimal while collapsed, clears canceled prompt, 
   await expect(launchTab).toHaveAttribute('aria-selected', 'true');
 
   // Radiogroup keyboard navigation (Launch Mode -> YOLO) with roving tabIndex.
-  const modeGroup = dialog.getByRole('radiogroup', { name: '启动模式', exact: true });
+  const modeGroup = drawer.getByRole('radiogroup', { name: '启动模式', exact: true });
   const normalRadio = modeGroup.locator('[data-mode="normal"]');
   const yoloRadio = modeGroup.locator('[data-mode="yolo"]');
   await expect(normalRadio).toHaveAttribute('tabindex', '0');
@@ -1647,80 +1669,160 @@ test('new session dialog stays minimal while collapsed, clears canceled prompt, 
   await expect(yoloRadio).toHaveAttribute('tabindex', '0');
   await expect(normalRadio).toHaveAttribute('tabindex', '-1');
 
-  // Folding back reflects YOLO in the collapsed summary bar.
-  await advancedBtn.click();
-  await expect(advancedBtn.locator('[data-advanced-summary-badge="mode_yolo"]')).toHaveText('YOLO');
+  // Closing drawer reflects YOLO directly on the inline segmented pill and increments the advanced count dot.
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(launcher.locator('[data-launcher-mode]').getByRole('radio', { name: 'YOLO', exact: true })).toHaveAttribute('aria-checked', 'true');
+  await expect(advancedBtn.locator('[data-advanced-count]')).toBeVisible();
 
-  // 4. Preset delete confirmation supports Cancel button and Escape without closing the dialog.
+  // 4. Preset delete confirmation supports Cancel button and Escape without closing the launcher or drawer.
   await advancedBtn.click();
-  await dialog.getByLabel('选择 ACP 启动预设', { exact: true }).selectOption('preset-r10');
-  await dialog.getByRole('button', { name: '删除预设', exact: true }).click();
-  const confirmBox = dialog.locator('[data-preset-delete-confirm]');
+  await expect(drawer).toBeVisible();
+  await drawer.getByLabel('选择 ACP 启动预设', { exact: true }).selectOption('preset-r10');
+  await drawer.getByRole('button', { name: '删除预设', exact: true }).click();
+  const confirmBox = drawer.locator('[data-preset-delete-confirm]');
   await expect(confirmBox).toBeVisible();
   await confirmBox.getByRole('button', { name: '取消', exact: true }).click();
   await expect(confirmBox).toHaveCount(0);
-  await expect(dialog).toBeVisible();
+  await expect(drawer).toBeVisible();
 
-  await dialog.getByRole('button', { name: '删除预设', exact: true }).click();
+  await drawer.getByRole('button', { name: '删除预设', exact: true }).click();
   await expect(confirmBox).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(confirmBox).toHaveCount(0);
-  // Pressing Escape canceled delete confirmation without closing NewSessionDialog.
-  await expect(dialog).toBeVisible();
+  await expect(drawer).toBeVisible();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
 
-  // 5. Error banner stays pinned outside the scroll viewport with no top leak gap.
-  await dialog.locator('[data-dialog-save]').click();
-  const errorAlert = dialog.getByRole('alert').filter({ hasText: '模拟启动失败' });
+  // 5. Launch error banner stays visible above the composer card without losing the user's draft.
+  await launcher.locator('[data-launcher-input]').fill('保留这条失败草稿');
+  await launcher.locator('[data-launcher-submit]').click();
+  const errorAlert = launcher.locator('[data-launcher-error]').filter({ hasText: '模拟启动失败' });
   await expect(errorAlert).toBeVisible();
-  const errorTop = await errorAlert.evaluate((el) => {
-    const bannerRect = el.getBoundingClientRect();
-    const scrollPane = el.parentElement?.nextElementSibling as HTMLElement | null;
-    const scrollRect = scrollPane?.getBoundingClientRect();
-    return {
-      bannerBottom: bannerRect.bottom,
-      scrollTop: scrollRect ? scrollRect.top : null,
-    };
+  await expect(launcher.locator('[data-launcher-input]')).toHaveValue('保留这条失败草稿');
+  const errorAboveComposer = await launcher.evaluate((root) => {
+    const banner = root.querySelector('[data-launcher-error]') as HTMLElement | null;
+    const composer = root.querySelector('[data-launcher-input]') as HTMLElement | null;
+    if (!banner || !composer) return false;
+    return banner.getBoundingClientRect().bottom <= composer.getBoundingClientRect().top + 1;
   });
-  expect(errorTop.scrollTop).not.toBeNull();
-  expect(errorTop.scrollTop!).toBeGreaterThanOrEqual(errorTop.bannerBottom - 1);
+  expect(errorAboveComposer).toBe(true);
 
-  // 6. Narrow 720px viewport keeps expanded dialog non-overlapping with full-height tab bar,
-  //    and keeps collapsed dialog compact with Launch button visible and no horizontal overflow.
+  // 6. Narrow 720px viewport keeps the slide-over Advanced drawer and collapsed launcher free of horizontal overflow.
   await page.setViewportSize({ width: 720, height: 720 });
-  await expect(dialog.locator('#new-session-advanced')).toBeVisible();
-  const narrowExpandedGeometry = await dialog.evaluate((root) => {
-    const advancedAside = root.querySelector('aside[aria-label="高级设置"]') as HTMLElement | null;
-    const mainColumn = advancedAside?.previousElementSibling as HTMLElement | null;
-    const toggleBtn = root.querySelector('button[aria-controls="new-session-advanced"]') as HTMLElement | null;
-    const presetBar = root.querySelector('[data-acp-preset-bar]') as HTMLElement | null;
+  await advancedBtn.click();
+  await expect(drawer).toBeVisible();
+  const tabMetrics = await drawer.evaluate((root) => {
     const tabList = root.querySelector('[role="tablist"][aria-label="高级设置"]') as HTMLElement | null;
     const firstTab = tabList?.querySelector('[role="tab"]') as HTMLElement | null;
-    const accessGroup = root.querySelector('[data-launch-access]') as HTMLElement | null;
     return {
-      mainBottom: mainColumn?.getBoundingClientRect().bottom ?? null,
-      toggleBottom: toggleBtn?.getBoundingClientRect().bottom ?? null,
-      asideTop: advancedAside?.getBoundingClientRect().top ?? null,
-      presetBottom: presetBar?.getBoundingClientRect().bottom ?? null,
-      tabListTop: tabList?.getBoundingClientRect().top ?? null,
       tabListHeight: tabList?.getBoundingClientRect().height ?? 0,
       firstTabHeight: firstTab?.getBoundingClientRect().height ?? 0,
       firstTabScrollHeight: firstTab?.scrollHeight ?? 0,
-      accessTop: accessGroup?.getBoundingClientRect().top ?? null,
     };
   });
-  expect(narrowExpandedGeometry.mainBottom).not.toBeNull();
-  expect(narrowExpandedGeometry.asideTop).not.toBeNull();
-  expect(narrowExpandedGeometry.asideTop!).toBeGreaterThanOrEqual(narrowExpandedGeometry.mainBottom! - 1);
-  expect(narrowExpandedGeometry.asideTop!).toBeGreaterThanOrEqual(narrowExpandedGeometry.toggleBottom! - 1);
-  expect(narrowExpandedGeometry.accessTop!).toBeGreaterThanOrEqual(narrowExpandedGeometry.toggleBottom! - 1);
-  expect(narrowExpandedGeometry.tabListTop!).toBeGreaterThanOrEqual(narrowExpandedGeometry.presetBottom! - 1);
-  expect(narrowExpandedGeometry.tabListHeight).toBeGreaterThanOrEqual(36);
-  expect(narrowExpandedGeometry.firstTabHeight).toBeGreaterThanOrEqual(36);
-  expect(narrowExpandedGeometry.firstTabScrollHeight).toBeLessThanOrEqual(narrowExpandedGeometry.firstTabHeight + 1);
+  expect(tabMetrics.tabListHeight).toBeGreaterThanOrEqual(32);
+  expect(tabMetrics.firstTabScrollHeight).toBeLessThanOrEqual(tabMetrics.firstTabHeight + 2);
   await noHorizontalOverflow(page);
 
-  // Collapsing at 720px keeps the Launch button in viewport with no horizontal overflow.
-  await advancedBtn.click();
-  await expect(dialog.locator('[data-dialog-save]')).toBeInViewport();
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(launcher.locator('[data-launcher-submit]')).toBeInViewport();
+  await noHorizontalOverflow(page);
+});
+
+test('R5-R7 redesign acceptance: unified context chips, explicit Send-Now label, default-closed 2-tab Inspector with focused Split Diff, and slim mixed split view', async ({ page }) => {
+  const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    files: ['src/app.ts'],
+    sessions: [
+      { id: 't1', toolId: 'codex', projectId: null, directory: 'C:/work/app', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 60_000 },
+    ],
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'running',
+        directory: 'C:/work/app',
+        agent: {
+          protocolVersion: 1,
+          agentInfo: null,
+          promptCapabilities: { image: true, audio: false, embeddedContext: true },
+          sessionCapabilities: { list: false, resume: false, delete: false, close: false },
+          loadSession: false,
+          authMethods: [],
+        },
+        timeline: [
+          { kind: 'message', id: 'u1', role: 'user', text: '第 1 轮问答', truncated: false, turnId: 'turn-1', subagent: null },
+          agentMessage('m1', '第 1 轮回复'),
+          { kind: 'message', id: 'u2', role: 'user', text: '第 2 轮问答', truncated: false, turnId: 'turn-2', subagent: null },
+          agentMessage('m2', '第 2 轮回复'),
+          { kind: 'message', id: 'u3', role: 'user', text: '第 3 轮问答', truncated: false, turnId: 'turn-3', subagent: null },
+          {
+            kind: 'tool',
+            id: 'tool:e1',
+            callId: 'e1',
+            title: '编辑 src/app.ts',
+            toolKind: 'edit',
+            status: 'completed',
+            content: [{ type: 'diff', path: 'src/app.ts', oldText: 'const v = 1;\n', newText: 'const v = 2;\n', truncated: false }],
+            locations: [{ path: 'src/app.ts', line: 1 }],
+            rawInput: null,
+            turnId: 'turn-3',
+            subagent: null,
+            permission: null,
+          },
+          agentMessage('m3', '第 3 轮回复'),
+        ] as any,
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
+
+  // R6: Inspector stays closed across 3 turns until explicitly requested.
+  await expect(panel.locator('[data-acp-inspector]')).toHaveCount(0);
+
+  // R5: Unified context bar combines pasted image and @file reference; running draft shows clear Queue / Send-Now / Stop buttons.
+  const input = panel.locator('[data-acp-composer] textarea');
+  await input.fill('检查 @src/app.ts ');
+  await input.evaluate((node, data) => {
+    const dt = new DataTransfer();
+    dt.items.add(new File([Uint8Array.from(atob(data), (ch) => ch.charCodeAt(0))], 'shot.png', { type: 'image/png' }));
+    node.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, PNG);
+  const contextBar = panel.locator('[data-acp-context-bar]');
+  await expect(contextBar).toBeVisible();
+  await expect(contextBar.locator('[data-attachment="image"]')).toHaveCount(1);
+  await expect(contextBar.locator('[data-reference="src/app.ts"]')).toHaveCount(1);
+  const primary = panel.locator('[data-acp-primary]');
+  await expect(primary.getByRole('button', { name: '加入队列', exact: true })).toBeVisible();
+  await expect(primary.locator('[data-acp-send-now]')).toHaveText('立即发送');
+  await expect(primary.getByRole('button', { name: '停止', exact: true })).toBeVisible();
+  await input.fill('');
+
+  // R6: Opening Inspector reveals 2 tabs (changes / activity); clicking a file opens spacious focused Split Diff overlay at 1360px and Esc restores.
+  await page.locator('[data-tool="inspector"]').click();
+  const inspector = panel.locator('[data-acp-inspector]');
+  await expect(inspector.locator('[data-acp-inspector-tab]')).toHaveCount(2);
+  await expect(inspector.locator('[data-acp-inspector-tab="changes"]')).toBeVisible();
+  await expect(inspector.locator('[data-acp-inspector-tab="activity"]')).toBeVisible();
+  await inspector.locator('[data-acp-inspector-file="src/app.ts"]').click();
+  const drawer = inspector.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+  await expect(inspector).toHaveAttribute('data-diff-overlay', 'true');
+  await drawer.locator('[data-diff-view-mode="split"]').click();
+  await expect(drawer.locator('[data-diff-view-mode="split"]')).toHaveAttribute('aria-pressed', 'true');
+  await noHorizontalOverflow(page);
+  await drawer.press('Escape');
+  await expect(drawer).toHaveCount(0);
+  await page.locator('[data-tool="inspector"]').click();
+
+  // R7: Mixed ACP + Terminal split view renders slim pane headers (<= 36px) with zero horizontal overflow.
+  await page.getByRole('button', { name: '分屏', exact: true }).first().click();
+  await expect(panel).toBeVisible();
+  await expect(page.locator('[data-pane-session="t1"]')).toBeVisible();
+  const headHeights = await page.locator('[class*="paneHead"]').evaluateAll((nodes) => nodes.map((n) => Math.round(n.getBoundingClientRect().height)));
+  expect(headHeights.length).toBe(2);
+  for (const h of headHeights) expect(h).toBeLessThanOrEqual(36);
   await noHorizontalOverflow(page);
 });

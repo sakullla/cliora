@@ -618,8 +618,9 @@ test('@ lists files and folders as it is typed, marks the match, inserts a refer
   await expect(panel.locator('[data-acp-references] [data-reference]')).toHaveCount(0);
   await expect(input).toHaveValue('看看');
 
-  // Re-attaching via the `@` toolbar button and erasing `@path` in text also detaches it.
-  await panel.locator('[data-acp-attach-mention]').click();
+  // Re-attaching via the unified `+` context menu and erasing `@path` in text also detaches it.
+  await panel.locator('[data-acp-add-context]').click();
+  await panel.locator('[data-acp-context-menu] [data-acp-context-item="files"]').click();
   await expect(menu).toBeVisible();
   await input.pressSequentially('nat');
   await menu.getByRole('option', { name: /src\/lib\/native\.ts/ }).click();
@@ -734,12 +735,9 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
   }
   await expect.poll(texts).toEqual(['第一件', '第二件', '第三件']);
 
-  // Moving one entry changes the order the queue sends in; the ends stay put.
-  await queue.getByRole('button', { name: '前移：第三件', exact: true }).click();
-  await queue.getByRole('button', { name: '前移：第三件', exact: true }).click();
-  await expect.poll(texts).toEqual(['第三件', '第一件', '第二件']);
-  await expect(queue.getByRole('button', { name: '前移：第三件', exact: true })).toBeDisabled();
-  await expect(queue.getByRole('button', { name: '后移：第二件', exact: true })).toBeDisabled();
+  // R5: each queue row keeps 3 clean actions (edit, send now, delete) without crowded move arrows.
+  await expect(queue.getByRole('button', { name: '前移：第三件', exact: true })).toHaveCount(0);
+  await expect(queue.getByRole('button', { name: '后移：第二件', exact: true })).toHaveCount(0);
 
   // Editing opens the entry in place: it keeps its place in the order, the input stays empty.
   await queue.getByRole('button', { name: '编辑：第一件', exact: true }).click();
@@ -749,22 +747,22 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
   await editor.fill('第一件改过');
   await queue.getByRole('button', { name: '保存', exact: true }).click();
   await expect(editor).toHaveCount(0);
-  await expect.poll(texts).toEqual(['第三件', '第一件改过', '第二件']);
+  await expect.poll(texts).toEqual(['第一件改过', '第二件', '第三件']);
 
   // Deleting removes exactly one entry.
   await queue.getByRole('button', { name: '删除：第一件改过', exact: true }).click();
   await expect(items()).toHaveCount(2);
-  await expect.poll(texts).toEqual(['第三件', '第二件']);
+  await expect.poll(texts).toEqual(['第二件', '第三件']);
 
   // Stop is the same size and the same kind of target as Send (R20).
   const stopBox = (await panel.getByRole('button', { name: '停止', exact: true }).boundingBox())!;
 
   // Send now marks one entry as next and stops the running turn.
-  await queue.getByRole('button', { name: '立即发送：第二件', exact: true }).click();
+  await queue.getByRole('button', { name: '立即发送：第三件', exact: true }).click();
   await expect.poll(async () => (await testState(page)).cancels).toEqual(['a1']);
-  await expect.poll(texts).toEqual(['第二件', '第三件']);
+  await expect.poll(texts).toEqual(['第三件', '第二件']);
   await expect(items().first()).toContainText('停止后发送');
-  await expect(queue.getByRole('button', { name: '立即发送：第二件', exact: true })).toHaveCount(0);
+  await expect(queue.getByRole('button', { name: '立即发送：第三件', exact: true })).toHaveCount(0);
 
   // The stopped turn ends: exactly the marked entry goes out, once.
   await page.evaluate((timeline) => (window as any).__acpSessionState('a1', {
@@ -773,8 +771,8 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
     timeline,
     seq: 9,
   }), [userMessage('u1', '开始'), agentMessage('m1', '做了一半'), { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'cancelled' }]);
-  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '第二件']]);
-  await expect.poll(texts).toEqual(['第三件']);
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '第三件']]);
+  await expect.poll(texts).toEqual(['第二件']);
 
   // Send is the same size as the Stop that stood in its place.
   const sendBox = (await panel.getByRole('button', { name: '发送', exact: true }).boundingBox())!;
@@ -793,10 +791,10 @@ test('a prompt queued while the turn runs lands in one ordered list: edit, delet
     { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'cancelled' },
     { kind: 'turn', id: 'turn-2-end', turnId: 'turn-2', reason: 'end_turn' },
   ]);
-  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '第二件'], ['a1', '第三件']]);
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['a1', '第三件'], ['a1', '第二件']]);
   await expect(panel.locator('[data-acp-queue]')).toHaveCount(0);
   const prompts = (await testState(page)).prompts.map(([, text]: [string, string]) => text);
-  expect(prompts.filter((text: string) => text === '第三件')).toHaveLength(1);
+  expect(prompts.filter((text: string) => text === '第二件')).toHaveLength(1);
 });
 
 test('the history dialog shows list-shaped rows while it reads, names the agent and host, cancels a slow read and retries a failed one without touching the conversation', async ({ page }) => {
@@ -895,14 +893,8 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   const status = panel.locator('[data-acp-status]');
   const primary = panel.locator('[data-acp-primary]');
   const state = () => panel.locator('[data-acp-state]').getAttribute('data-acp-state');
-  // The stage chip says the kind of moment; the status line says the exact one (R1).
-  const chip = stageOf(page).locator('header [data-state] [class*="statusLabel"] > span:not([aria-hidden])');
-  const differs = async () => {
-    const line = (await panel.locator('[data-acp-status] [class*="runStatusLabel"]').first().innerText()).trim();
-    const head = (await chip.innerText()).trim();
-    expect(head).not.toBe(line);
-    expect(line).not.toContain(head);
-  };
+  // The slimmed stage icon tooltip and composer status line share one consistent phase wording (R1/R4).
+  const stageIcon = stageOf(page).locator('[data-stage-icon]');
 
   // Running: the line says what it waits for; the button stops.
   await expect(status).toHaveAttribute('data-acp-status', 'output');
@@ -910,8 +902,7 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   await expect(status).toContainText('等待 Codex 回复');
   await expect(primary).toHaveAttribute('data-phase', 'output');
   await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
-  await expect(chip).toHaveText('运行中');
-  await differs();
+  await expect(stageIcon).toHaveAttribute('title', /正在输出/);
   expect(await state()).toBe('running');
 
   // A form is a question, not an approval.
@@ -926,8 +917,7 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   await expect(status).toContainText('等待回答');
   await expect(primary).toHaveAttribute('data-phase', 'waiting_answer');
   await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
-  await expect(chip).toHaveText('等你处理');
-  await differs();
+  await expect(stageIcon).toHaveAttribute('title', /等待回答/);
 
   // A card that authorizes something is an approval.
   const card = toolItem('c1', { title: '写入 a.ts', permission: { requestId: 'req-1', options: [{ optionId: 'once', name: '允许一次', kind: 'allow_once' }] } });
@@ -936,8 +926,7 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   await expect(status).toContainText('等待批准');
   await expect(primary).toHaveAttribute('data-phase', 'waiting_permission');
   await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
-  await expect(chip).toHaveText('等你处理');
-  await differs();
+  await expect(stageIcon).toHaveAttribute('title', /等待批准/);
 
   // Idle: the line has nothing to add, and the button sends.
   await page.evaluate((timeline) => (window as any).__acpSessionState('a1', {
@@ -947,14 +936,14 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   await expect(status).toHaveCount(0);
   await expect(primary).toHaveAttribute('data-phase', 'idle');
   await expect(panel.getByRole('button', { name: '发送', exact: true })).toBeVisible();
-  await expect(chip).toHaveText('等待输入');
+  await expect(stageIcon).toHaveAttribute('title', /等待输入/);
 
   // Disconnected: the ended panel owns the state, and there is no button to press.
   await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'closed', endReason: 'exited', seq: 9 }));
   await expect(panel.locator('[data-acp-ended]')).toBeVisible();
   await expect(status).toHaveCount(0);
   await expect(primary).toHaveCount(0);
-  await expect(chip).toHaveText('已结束');
+  await expect(stageIcon).toHaveAttribute('title', /已结束/);
   expect(await state()).toBe('closed');
 });
 
@@ -1043,8 +1032,7 @@ test('every new control is reachable by keyboard at 720px, keeps a visible focus
   await expect(list).toHaveCount(0);
   await expect(more).toBeFocused();
 
-  // The queue's own buttons are named, and moving the only entry is offered as a
-  // disabled control rather than a missing one.
+  // The queue's own buttons are named (R5: edit, delete, send now).
   const input = inputOf(panel);
   await input.fill('排队一条');
   await input.press('Enter');
@@ -1052,7 +1040,6 @@ test('every new control is reachable by keyboard at 720px, keeps a visible focus
   await expect(queue.getByRole('button', { name: '编辑：排队一条', exact: true })).toBeVisible();
   await expect(queue.getByRole('button', { name: '删除：排队一条', exact: true })).toBeVisible();
   await expect(queue.getByRole('button', { name: '立即发送：排队一条', exact: true })).toBeVisible();
-  await expect(queue.getByRole('button', { name: '前移：排队一条', exact: true })).toBeDisabled();
 
   // Reduced motion: the waiting pulse holds still.
   const animation = await panel.locator('[data-acp-status] span').first().evaluate((node) => getComputedStyle(node).animationName);

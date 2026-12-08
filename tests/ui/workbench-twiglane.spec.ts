@@ -282,7 +282,9 @@ async function openWorkbench(page: Page) {
 }
 
 async function openGitMenu(page: Page, label: RegExp) {
-  const chip = page.getByRole('region', { name: '当前会话' }).locator('footer').getByLabel(label);
+  const chip = page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]');
+  const pattern = new RegExp(label.source.replace(/^\^/, ''), label.flags);
+  await expect(chip).toHaveAttribute('aria-label', pattern);
   await chip.click();
   return page.getByRole('menu', { name: '在工作树中新开会话' });
 }
@@ -291,8 +293,9 @@ test('worktrees are read only for the open menu, including after idle polling an
   await installDesktop(page);
   await page.clock.install();
   await openWorkbench(page);
-  const chip = page.getByRole('region', { name: '当前会话' }).locator('footer').getByLabel(/^Git 分支 feature\/twiglane/);
+  const chip = page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]');
   await expect(chip).toBeVisible();
+  await expect(chip).toHaveAttribute('aria-label', /Git 分支 feature\/twiglane/);
   const reads = () => page.evaluate(() => (window as unknown as { __harness: { calls: string[] } }).__harness.calls.filter((name) => name === 'git_worktrees').length);
   await page.clock.fastForward(45_000);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
@@ -674,9 +677,10 @@ test('reviewing again after a return uses a new reviewId and the current HEAD, a
 test('a remote session reviews its own worktree, stays pending during installation, and verifies a remote return', async ({ page }) => {
   await installDesktop(page, { sessions: 'remote' });
   await openWorkbench(page);
-  // A remote session names its branch on the chip, exactly like a local one.
-  const chip = page.getByRole('button', { name: 'Git 分支 feature/twiglane · 仓库 alpha · 在 Twiglane 中审查', exact: true });
-  await expect(chip).toHaveText('feature/twiglane');
+  // A remote session names its branch on the merged top-bar context capsule, matching local sessions.
+  const chip = page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]');
+  await expect(chip).toHaveAttribute('aria-label', /Git 分支 feature\/twiglane · 仓库 alpha · 在 Twiglane 中审查$/);
+  await expect(chip).toContainText('feature/twiglane');
   await chip.click();
   const group = page.getByRole('menu', {name:'在 Twiglane 中审查'}).getByRole('group', {name:'在 Twiglane 中审查'});
   await expect(group).toContainText('Build box · /srv/alpha');
@@ -699,7 +703,7 @@ test('a Windows remote review can resend the exact merged URL after an unverifie
   const repository = 'C:/目录 with spaces/alpha';
   await installDesktop(page, { sessions: 'remote', remotePath: repository });
   await openWorkbench(page);
-  await page.getByRole('button', { name: 'Git 分支 feature/twiglane · 仓库 alpha · 在 Twiglane 中审查', exact: true }).click();
+  await page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]').click();
   const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '在 Twiglane 中审查' });
   await expect(group).toContainText('Build box · ' + repository);
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
@@ -857,10 +861,11 @@ test('a verified return drives the shared task state and its own next step', asy
   ), started[0].reviewId);
   await expect(page.getByText('Twiglane 已提交 1a2b3c4。').first()).toBeVisible();
 
-  // The rail reads the same verified fact as the title bar and the review group.
+  // The rail reads the same verified fact on the row while keeping it anchored in its project group (no status-bucket jumping).
   await expect(row).toHaveAttribute('data-task', 'readyReview');
   await expect(row).toHaveAttribute('data-bucket', 'review');
-  await expect(page.locator('[data-group="review"]')).toContainText('待审阅');
+  await expect(row).toContainText('待审阅');
+  await expect(page.locator('[data-group="review"]')).toHaveCount(0);
 
 });
 
@@ -1124,8 +1129,8 @@ test('a remote SSH ACP conversation reviews its worktree and jumps back to the l
   await openWorkbench(page);
   await expect(page.getByText('远端 ACP 对话内容', { exact: true })).toBeVisible();
 
-  // Status bar offers the remote Twiglane review menu, matching remote terminal sessions.
-  const reviewButton = page.getByRole('region', { name: '当前会话' }).locator('footer').getByRole('button', { name: '在 Twiglane 中审查', exact: true });
+  // Top-bar path/Git capsule offers the remote Twiglane review menu, matching remote terminal sessions.
+  const reviewButton = page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]');
   await expect(reviewButton).toBeVisible();
   await reviewButton.click();
   const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '在 Twiglane 中审查' });
@@ -1206,8 +1211,8 @@ test('diff drawer renders localized large-file edits accurately and launches Twi
   });
   await openWorkbench(page);
 
-  // Opening a 5000-line file with a localized edit shows the real inline diff (not "改动太大").
-  await page.locator('[data-acp-changed-file="/srv/alpha/src/big.rs"]').click();
+  // Opening a 5000-line file with a localized edit via the compact process changed-files link shows the real inline diff (not "改动太大").
+  await page.locator('[data-acp-process-files-link]').click();
   const drawer = page.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
   await expect(drawer).toContainText('const updatedLine = 1;');

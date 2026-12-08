@@ -737,22 +737,24 @@ test('new session leads the palette and Alt+N opens it from any page', async ({ 
   await expect(first).toHaveAttribute('aria-selected', 'true');
   await expect(first).toContainText(altN);
   await page.keyboard.press('Enter');
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '新建工作台会话' })).toHaveCount(0);
 
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
   await expect(page.getByRole('heading', { name: '资料库', level: 1 })).toBeVisible();
+  await expect(launcher).toBeHidden();
   // Typing in a field keeps Alt+N for the field.
   const search = page.locator('main input[data-page-search]').first();
   await search.focus();
   await page.keyboard.press('Alt+N');
-  await expect(dialog).toHaveCount(0);
+  await expect(launcher).toBeHidden();
   await search.blur();
   await page.keyboard.press('Alt+N');
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(launcher).toBeVisible();
+  // Leave the launcher composer before opening the global shortcut help with '?'.
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '资料库', level: 1 })).toBeVisible();
 
   await page.keyboard.press('?');
   await expect(page.getByRole('dialog', { name: '键盘快捷键' })).toContainText(altN);
@@ -886,7 +888,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await page.addInitScript(() => {
     const sessions = [
       { id: 's1', toolId: 'codex', projectId: 'p1', directory: 'C:/alpha', mode: 'normal', running: true, exitCode: null },
-      { id: 's2', toolId: 'claude_code', projectId: null, directory: 'D:/beta-work', mode: 'yolo', running: true, exitCode: null },
+      { id: 's2', toolId: 'claude_code', projectId: 'p1', directory: 'C:/alpha', mode: 'yolo', running: true, exitCode: null },
     ];
     const names: Record<string, string> = { codex: 'Codex', claude_code: 'Claude Code' };
     const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } = { handlers: [], listens: {} };
@@ -951,7 +953,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   // Rail cards only flag the exceptional YOLO mode; the normal mode stays in the stage header.
   await expect(codex).not.toContainText('YOLO');
   await expect(claude).toContainText('YOLO');
-  await expect(claude).toContainText('beta-work');
+  await expect(claude).toContainText('Alpha');
 
   // Pressing a card and dragging it up or down reorders the rail; the release does not reselect it.
   const railList = page.getByRole('tablist', { name: '会话列表' });
@@ -1085,12 +1087,14 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await page.locator('.xterm-helper-textarea:visible').focus();
   await page.keyboard.type('z');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __writes: Array<{ sessionId: string }> }).__writes.map((item) => item.sessionId))).toEqual(['s2']);
-  await stage.getByRole('button', { name: '结束此会话' }).click();
+  await stage.getByRole('button', { name: '更多终端操作' }).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '结束此会话' }).click();
   const endConfirmation = page.getByRole('dialog', { name: '结束这个会话？' });
   await expect(endConfirmation).toBeVisible();
   await endConfirmation.getByRole('button', { name: '取消' }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __closed: string[] }).__closed)).toEqual([]);
-  await stage.getByRole('button', { name: '结束此会话' }).click();
+  await stage.getByRole('button', { name: '更多终端操作' }).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '结束此会话' }).click();
   await endConfirmation.getByRole('button', { name: '结束进程' }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __closed: string[] }).__closed)).toEqual(['s2']);
   await expect(claude).toHaveCount(0);
@@ -1195,21 +1199,17 @@ test('workbench modal dialog scales to 40+ CLIs, supports on-demand composer, fi
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await expect(stage.getByRole('heading', { name: '还没有进行中的会话' })).toBeVisible();
+  const launcher = stage.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '新建工作台会话' })).toHaveCount(0);
 
-  // Open the New Session Modal Dialog from the clean empty state
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog).toBeVisible();
-
-  // Select workspace project (which auto-selects Claude Code) and choose YOLO mode in Advanced + library prompt
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  // Select workspace project (which auto-selects Claude Code) and choose YOLO mode directly on the launcher + library prompt
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Alpha/ }).click();
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  await dialog.getByRole('radio', { name: /YOLO/ }).click();
-  await dialog.getByRole('button', { name: '代码审查' }).click();
-  await dialog.getByRole('button', { name: '启动会话' }).click();
-  await expect(dialog).toBeHidden();
+  await launcher.getByRole('radio', { name: /YOLO/ }).click();
+  await launcher.getByRole('button', { name: '代码审查' }).click();
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect(launcher).toHaveCount(0);
 
   await expect(page.getByRole('tab', { name: /Claude Code/ })).toContainText('Alpha');
   await expect(page.getByRole('tab', { name: /Claude Code/ })).toContainText('YOLO');
@@ -1250,17 +1250,17 @@ test('workbench modal dialog scales to 40+ CLIs, supports on-demand composer, fi
   await expect(stage.getByRole('button', { name: '退出专注模式（显示侧栏）' })).toBeVisible();
   await stage.getByRole('button', { name: '退出专注模式（显示侧栏）' }).click();
 
-  // Open New Session Modal from the rail, search among 40+ CLIs by ID, and submit with Mod+Enter from the prompt field
+  // Open Direct-Chat Launcher from the rail, search among 40+ CLIs by ID, and submit with Mod+Enter from the prompt field
   const rail = page.getByRole('complementary', { name: '会话列表' });
-  await rail.getByRole('button', { name: '新建会话' }).click();
-  await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: 'CLI 工具' }).click();
+  await rail.getByRole('button', { name: '新建会话', exact: true }).click();
+  await expect(launcher).toBeVisible();
+  await launcher.getByRole('button', { name: 'CLI 工具' }).click();
   await page.getByRole('textbox', { name: '搜索 40+ CLI 工具名称或标识' }).fill('cli_tool_38');
   await page.getByRole('option', { name: /CLI Tool 38/ }).click();
-  const promptField = dialog.getByRole('textbox', { name: '初始提示词（可选）' });
+  const promptField = launcher.getByRole('textbox', { name: '初始提示词（可选）' });
   await promptField.focus();
   await page.keyboard.press('ControlOrMeta+Enter');
-  await expect(dialog).toBeHidden();
+  await expect(launcher).toHaveCount(0);
   await expect(page.getByRole('tab', { name: /CLI Tool 38/ })).toBeVisible();
 
   // Mark wb-1 exited; the ended group folds away and its clear action removes it
@@ -1314,21 +1314,22 @@ test('workbench re-reads library prompts after the library changes', async ({ pa
   }, title);
 
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  const nav = page.getByRole('navigation', { name: '页面' });
+  await nav.getByRole('button', { name: '工作台', exact: true }).click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog.getByRole('group', { name: '资料库提示词' })).toContainText('旧标题');
-  await dialog.getByRole('button', { name: '取消' }).click();
+  const launcher = stage.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await expect(launcher.getByRole('group', { name: '资料库提示词' })).toContainText('旧标题');
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
 
-  // Editing the library between openings shows the new title on the next opening.
+  // Editing the library between openings shows the new title on the next visit to the launcher.
   await rename('新标题');
-  await stage.getByRole('button', { name: '新建会话' }).click();
-  await expect(dialog.getByRole('group', { name: '资料库提示词' })).toContainText('新标题');
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  await nav.getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(launcher.getByRole('group', { name: '资料库提示词' })).toContainText('新标题');
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Alpha/ }).click();
-  await dialog.getByRole('button', { name: '启动会话' }).click();
-  await expect(dialog).toBeHidden();
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect(launcher).toHaveCount(0);
 
   await stage.locator('.xterm-screen').click();
   await page.keyboard.press('ControlOrMeta+Shift+M');

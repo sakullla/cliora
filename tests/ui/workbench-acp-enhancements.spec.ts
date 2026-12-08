@@ -186,10 +186,11 @@ test('R3 & R4: worktree changes, Split diff persistence, per-session review comm
   await openWorkbench(page);
   const panel = panelOf(page, 'a1');
 
-  // Open Inspector even when tool-reported changed files are 0: Worktree section still loads real Git changes.
+  // Open Inspector even when tool-reported changed files are 0: Changes tab still loads real Git worktree changes.
   await page.locator('[data-tool="inspector"]').click();
   const inspector = panel.locator('[data-acp-inspector]');
   await expect(inspector).toBeVisible();
+  await inspector.locator('[data-acp-inspector-tab="changes"]').click();
   await expect(inspector.locator('[data-acp-inspector-worktree-meta]')).toContainText('feat/ux-review');
   await expect(inspector.locator('[data-acp-inspector-file="src/app.ts"]')).toBeVisible();
   await expect(inspector.locator('[data-acp-inspector-file="src/helper.ts"]')).toBeVisible();
@@ -216,11 +217,16 @@ test('R3 & R4: worktree changes, Split diff persistence, per-session review comm
   await page.locator('[role="tab"][data-session-id="a1"]').click();
   await expect(drawer.locator('[data-acp-diff-comments-count="1"]')).toBeVisible();
 
-  // Put unrelated text and an image attachment in the composer tray, then click "直接发送" on the review comments bar.
+  // Close the focused Diff overlay to put unrelated text and an image attachment in the composer tray,
+  // then re-open the Diff overlay and click "直接发送" on the review comments bar.
+  await drawer.locator('[data-acp-diff-drawer-close]').click();
+  await expect(drawer).toHaveCount(0);
   const input = inputOf(panel);
   await input.fill('我还在写另一个草稿');
   await pasteImage(input, 'keep-me.png');
   await expect(panel.getByRole('img', { name: '图片 图片 1 · keep-me.png' })).toBeVisible();
+  await inspector.locator('[data-acp-inspector-file="src/app.ts"]').click();
+  await expect(drawer).toBeVisible();
 
   await drawer.locator('[data-acp-diff-comments-send]').click();
   await expect.poll(async () => (await testState(page)).prompts.length).toBe(1);
@@ -246,6 +252,7 @@ test('R3 & R4: worktree changes, Split diff persistence, per-session review comm
   // Endpoint session explicitly shows unavailable degradation in Worktree section.
   await page.locator('[role="tab"][data-session-id="e1"]').click();
   await page.locator('[data-tool="inspector"]').click();
+  await panelOf(page, 'e1').locator('[data-acp-inspector-tab="changes"]').click();
   await expect(panelOf(page, 'e1').locator('[data-acp-worktree-unavailable="endpoint_unsupported"]')).toBeVisible();
 });
 
@@ -384,11 +391,11 @@ test('R6: protocol session/fork when declared vs editable-summary continuation w
   await expect(newPanel).toBeVisible();
   await expect(inputOf(newPanel)).toHaveValue(editedSummary);
 
-  // Pane menu on fork === false offers "带摘要新建会话" opening NewSessionDialog with summary pre-filled.
+  // Pane menu on fork === false offers "带摘要新建会话" opening WorkbenchLauncher with summary pre-filled.
   await page.locator('[role="tab"][data-session-id="c-nofork"]').click();
   await openPaneMenuItem(page, '带摘要新建会话');
-  const newDialog = page.getByRole('dialog');
-  await expect(newDialog.getByLabel('初始提示词（可选）', { exact: true })).toHaveValue(new RegExp(SECRET_TOKEN.replace(/[{}]/g, '\\$&')));
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher.locator('[data-launcher-input]')).toHaveValue(new RegExp(SECRET_TOKEN.replace(/[{}]/g, '\\$&')));
 });
 
 test('R7: Mermaid strict rendering, LaTeX with currency guard, extended highlighting, and controlled vs blocked Markdown images', async ({ page }) => {
@@ -791,17 +798,18 @@ test('R2: New Session dialog keeps Endpoint protocol, permission mode, directori
   });
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.locator('[data-launcher-advanced]').click();
+  const drawer = launcher.locator('[data-launcher-advanced-drawer]');
 
   // Select the saved Endpoint first (even when default interaction was terminal): ACP config tabs must stay available!
-  await dialog.locator('#adv-tab-protocol').click();
-  await dialog.locator('[data-endpoint-option="endpoint-1"]').click();
-  await expect(dialog.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
+  await drawer.locator('#adv-tab-protocol').click();
+  await drawer.locator('[data-endpoint-option="endpoint-1"]').click();
+  await expect(drawer.locator('[data-endpoint-source-hint]')).toContainText('agent.example.com');
   // Local CLI access/worktree fields stay hidden for Endpoint launches.
-  await expect(dialog.locator('[data-acp-launch]')).toHaveCount(0);
+  await expect(drawer.locator('[data-acp-launch]')).toHaveCount(0);
 
-  const options = dialog.locator('[data-acp-session-options]');
+  const options = drawer.locator('[data-acp-session-options]');
   await expect(options).toBeVisible();
   await expect(options.locator('#adv-tab-launch')).toBeVisible();
   await expect(options.locator('#adv-tab-workspace')).toBeVisible();
@@ -822,12 +830,12 @@ test('R2: New Session dialog keeps Endpoint protocol, permission mode, directori
 
   // Switching back to the YOLO-less local CLI cleanly resets YOLO to normal; re-selecting Endpoint restores YOLO selection.
   await options.locator('#adv-tab-protocol').click();
-  await dialog.locator('[data-endpoint-option="local"]').click();
-  await dialog.locator('#adv-tab-launch').click();
-  await expect(dialog.locator('[data-mode="normal"]')).toHaveAttribute('aria-checked', 'true');
-  await expect(dialog.locator('[data-mode="yolo"]')).toBeDisabled();
-  await dialog.locator('#adv-tab-protocol').click();
-  await dialog.locator('[data-endpoint-option="endpoint-1"]').click();
+  await drawer.locator('[data-endpoint-option="local"]').click();
+  await drawer.locator('#adv-tab-launch').click();
+  await expect(drawer.locator('[data-mode="normal"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(drawer.locator('[data-mode="yolo"]')).toBeDisabled();
+  await drawer.locator('#adv-tab-protocol').click();
+  await drawer.locator('[data-endpoint-option="endpoint-1"]').click();
   await options.locator('#adv-tab-launch').click();
   await options.locator('[data-mode="yolo"]').click();
   await expect(options.locator('[data-mode="yolo"]')).toHaveAttribute('aria-checked', 'true');
@@ -851,15 +859,14 @@ test('R2: New Session dialog keeps Endpoint protocol, permission mode, directori
   await server.getByRole('radio', { name: /http/i }).click();
   await server.getByLabel('https:// 地址', { exact: true }).fill('https://mcp.example.com/rpc');
 
-  // Collapse advanced settings to confirm summary badges preserve endpoint + YOLO + protocol/dirs/prompt/mcp.
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const trigger = dialog.getByRole('button', { name: /^高级设置/ });
-  await expect(trigger).toContainText('团队网关');
-  await expect(trigger).toContainText('Auto v2');
+  // Close the Advanced drawer to confirm the active endpoint banner and advanced count badge stay visible on the launcher.
+  await drawer.getByRole('button', { name: '关闭', exact: true }).click();
+  await expect(launcher.locator('[data-endpoint-active]')).toContainText('团队网关');
+  await expect(launcher.locator('[data-launcher-advanced] [data-advanced-count]')).toBeVisible();
 
-  await dialog.getByLabel('初始提示词（可选）', { exact: true }).fill('检查网关全量参数');
-  await dialog.locator('[data-dialog-save]').click();
-  await expect(dialog).toHaveCount(0);
+  await launcher.locator('[data-launcher-input]').fill('检查网关全量参数');
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect(launcher).toHaveCount(0);
 
   expect(await page.evaluate(() => (window as any).__acpTest.endpointStarts)).toEqual([
     [
@@ -964,6 +971,7 @@ test('R4: ended session diff comments insert into persisted EndedBar draft witho
   await page.locator('[role="tab"][data-session-id="e-ended"]').click();
   const endedPanel = panelOf(page, 'e-ended');
   await expect(endedPanel.locator('[data-acp-ended]')).toBeVisible();
+  await page.locator('[data-tool="inspector"]').click();
   const endedInspector = endedPanel.locator('[data-acp-inspector]');
   await expect(endedInspector).toBeVisible();
   await endedInspector.locator('[data-acp-inspector-file="src/ended.ts"]').click();
@@ -989,7 +997,9 @@ test('R4: ended session diff comments insert into persisted EndedBar draft witho
   await expect(endedPanel.locator('[data-acp-ended-draft]')).toContainText('结束态保留批注意见');
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:acp-drafts') || '{}')['e-ended'] ?? '')).toContain('结束态保留批注意见');
 
-  // Reconnecting the ended endpoint restores the composer with the inserted review draft intact.
+  // Close the focused Diff overlay and reconnect the ended endpoint: restores the composer with the inserted review draft intact.
+  await endedDrawer.locator('[data-acp-diff-drawer-close]').click();
+  await expect(endedDrawer).toHaveCount(0);
   await endedPanel.locator('[data-acp-ended-reconnect]').click();
   await expect(endedPanel.locator('[data-acp-ended]')).toHaveCount(0);
   await expect(inputOf(endedPanel, 'endpoint')).toHaveValue(/## Diff Review \(1 comment\)[\s\S]*结束态保留批注意见/);
@@ -997,6 +1007,7 @@ test('R4: ended session diff comments insert into persisted EndedBar draft witho
   // 2. Read-only Peek must not expose Insert/Send or mutate/clear the live session's comments.
   await page.locator('[role="tab"][data-session-id="a-live"]').click();
   const livePanel = panelOf(page, 'a-live');
+  await page.locator('[data-tool="inspector"]').click();
   const liveInspector = livePanel.locator('[data-acp-inspector]');
   await expect(liveInspector).toBeVisible();
   await liveInspector.locator('[data-acp-inspector-file="src/live.ts"]').click();
