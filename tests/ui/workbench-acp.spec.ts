@@ -1324,17 +1324,13 @@ test('three-column ACP Inspector toggle, turn outline jump, rail kind filter, an
   await page.keyboard.press('ControlOrMeta+Shift+E');
   await expect(inspector).toBeVisible();
   await expect(inspectorToggle).toHaveAttribute('aria-expanded', 'true');
+  // The ⋯ menu does not repeat the toggle that sits right beside it.
   await moreButton.click();
-  const inspectorMenuItem = page.getByRole('menu').locator('[data-tool="inspector"]');
-  await expect(inspectorMenuItem).toBeVisible();
-  await expect(inspectorMenuItem).toHaveAttribute('aria-expanded', 'true');
-  await expect(inspectorMenuItem).toContainText('1');
-  await inspectorMenuItem.click();
+  await expect(page.getByRole('menu').locator('[data-tool="inspector"]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await inspectorToggle.click();
   await expect(inspector).toHaveCount(0);
-  await moreButton.click();
-  const reopenMenuItem = page.getByRole('menu').locator('[data-tool="inspector"]');
-  await expect(reopenMenuItem).toHaveAttribute('aria-expanded', 'false');
-  await reopenMenuItem.click();
+  await inspectorToggle.click();
   await expect(inspector).toBeVisible();
   expect(await moreButton.getAttribute('data-inspector-dot')).toBeNull();
 

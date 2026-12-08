@@ -5541,8 +5541,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
                   <span className={styles.actionGroup}>
                     <IconButton size="sm" className={styles.toolButton} aria-label={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput')} aria-pressed={findOpen} title={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput') + ` (${modLabel}+Shift+F)`} onClick={openFind} icon={<Icon name="search" size={15} />} />
-                    {currentIsAcp && currentConversation && (acpIsLive(currentConversation) || !!acpStore.get(current.id)?.snapshot.agent?.sessionCapabilities?.list) && <IconButton size="sm" className={styles.toolButton} data-tool="history" aria-label={t('sessions.acpHistoryOpen')} title={t('sessions.acpHistoryOpen')} onClick={() => acpHandles.current.get(current.id)?.openHistory()} icon={<Icon name="clock" size={15} />} />}
-                    {currentIsAcp && currentConversation && <IconButton size="sm" className={styles.toolButton} data-tool="export" aria-label={t('sessions.acpExportMarkdown')} title={t('sessions.acpExportMarkdownHint')} onClick={() => acpHandles.current.get(current.id)?.openExport()} icon={<Icon name="download" size={15} />} />}
+                    {/* History and export live in the ⋯ menu: the bar keeps only what is used all the time. */}
                     {currentIsAcp && <Button
                       variant="ghost"
                       size="sm"
@@ -5901,24 +5900,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const declared = conversationSnapshot?.agent?.sessionCapabilities;
       const canDeleteHistory = !!conversationSnapshot && acpIsLive(conversationSnapshot) && !!declared?.list && !!declared?.delete;
       const turnInFlight = !!conversationSnapshot && (acpTurnActive(conversationSnapshot) || conversationSnapshot.state === 'waiting_permission');
-      const inspectorInfo = conversation ? inspectorStates[session.id] : undefined;
-      const inspectorOpen = inspectorInfo?.open ?? false;
-      const inspectorBadgeCount = inspectorInfo?.badgeCount ?? 0;
-      const inspectorBadgeWarning = inspectorInfo?.badgeWarning ?? false;
       const conversationItems = conversation && <>
-        <button
-          role="menuitem"
-          data-tool="inspector"
-          data-acp-menu-inspector=""
-          aria-pressed={inspectorOpen}
-          aria-expanded={inspectorOpen}
-          onClick={() => { selectSession(session.id, false); toggleInspectorFor(session.id); }}
-        >
-          <Icon name={inspectorOpen ? 'sidebarClose' : 'sidebarOpen'} size={14} />
-          <span>{t(inspectorOpen ? 'sessions.acpInspectorClose' : 'sessions.acpInspectorOpen', inspectorOpen ? '收起控制台' : '打开控制台')}</span>
-          {inspectorBadgeCount > 0 && <span className={styles.menuCount} data-tone={inspectorBadgeWarning ? 'warning' : 'accent'}>{inspectorBadgeCount}</span>}
-          {inspectorOpen && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}
-        </button>
         {(acpIsLive(conversation) || !!declared?.list) && <button role="menuitem" data-acp-menu-history="" onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="clock" size={14} /><span>{t('sessions.acpHistoryOpen')}</span></button>}
         {acpIsLive(conversation) && !!declared?.fork
           ? <button role="menuitem" data-acp-menu-fork="" disabled={!!busy} title={t('sessions.acpForkConversationHint')} onClick={() => openConversationDialog((handle) => { void handle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint')))); })}><Icon name="branch" size={14} /><span>{t('sessions.acpForkConversation')}</span></button>
@@ -5952,30 +5934,30 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           <span className={styles.menuDivider} role="separator" />
           {!menu.selection && <button role="menuitem" onClick={openFind}><Icon name="search" size={14} /><span>{t('sessions.findOutput')}</span><kbd>{modLabel}+Shift+F</kbd></button>}
           <button role="menuitem" onClick={() => void copyTerminalOutput(session)}><Icon name="clipboard" size={14} /><span>{t('sessions.copyOutput')}</span></button>
-          <button role="menuitem" title={t('sessions.clearViewHint')} onClick={() => { handle?.clear(); handle?.focus(); }}><Icon name="trash" size={14} /><span>{t('sessions.clearView')}</span></button>
+          <button role="menuitem" aria-description={t('sessions.clearViewHint')} onClick={() => { handle?.clear(); handle?.focus(); }}><Icon name="trash" size={14} /><span>{t('sessions.clearView')}</span></button>
           <span className={styles.menuDivider} role="separator" />
           <button role="menuitem" onClick={(event) => { event.stopPropagation(); refreshLedger(); setMenu({ kind: 'terminal', sessionId: session.id, x: menu.x, y: menu.y, trigger: null, hasSelection: false, selection: '', findSelection: '', surface: false }); }}><Icon name="more" size={14} /><span>{t('sessions.moreSessionActions')}</span></button>
         </> : menu.kind === 'terminal' ? <>
           {/* Title-bar menu: the next step for this session. Text actions live on right-click,
               list arrangement on the session list, the interrupt and display on the toolbar. */}
-          {session.directory && <button role="menuitem" disabled={!!reviewBusy || !!busy} title={t('sessions.reviewHint')} onClick={() => { selectSession(session.id, false); void startReview(session); }}><Icon name="branch" size={14} /><span>{t('sessions.taskChanges')}</span></button>}
+          {session.directory && <button role="menuitem" disabled={!!reviewBusy || !!busy} aria-description={t('sessions.reviewHint')} onClick={() => { selectSession(session.id, false); void startReview(session); }}><Icon name="branch" size={14} /><span>{t('sessions.taskChanges')}</span></button>}
           {session.projectId && !session.projectId.startsWith('remote:') && <button role="menuitem" onClick={() => void native.openProjectDirectory(session.projectId!).catch(() => {})}><Icon name="arrowUpRight" size={14} /><span>{t('sessions.openFolder')}</span></button>}
           {session.directory && <button role="menuitem" onClick={() => void copySessionPath(session)}><Icon name="folder" size={14} /><span>{t('sessions.copyPath')}</span></button>}
           <span className={styles.menuDivider} role="separator" />
           {conversation
             ? <button role="menuitem" disabled={!!busy} onClick={() => void launchInDirectory(session, 'acp')}><Icon name="refresh" size={14} /><span>{t('sessions.acpNewConversation')}</span></button>
-            : <button role="menuitem" disabled={!!busy} title={!session.running ? t('sessions.restartHint') : undefined} onClick={() => void restartOrCloneSession(session, !session.running)}><Icon name={session.running ? 'plus' : 'refresh'} size={14} /><span>{session.running ? t('sessions.cloneSession') : t('sessions.restartSession')}</span></button>}
+            : <button role="menuitem" disabled={!!busy} aria-description={!session.running ? t('sessions.restartHint') : undefined} onClick={() => void restartOrCloneSession(session, !session.running)}><Icon name={session.running ? 'plus' : 'refresh'} size={14} /><span>{session.running ? t('sessions.cloneSession') : t('sessions.restartSession')}</span></button>}
           {conversation && <button role="menuitem" disabled={!!busy} onClick={() => void launchInDirectory(session, 'terminal')}><Icon name="terminal" size={14} /><span>{t('sessions.acpFallbackTerminal')}</span></button>}
           {conversationItems}
           {!session.projectId?.startsWith('remote:') && <button role="menuitem" onClick={() => openWorktreeSetup(setupDirectoryOf(session))}><Icon name="gitWorktree" size={14} /><span>{t('sessions.worktreeSetupOpen')}</span>{ledger.length > 0 && <span className={styles.menuCount}>{ledger.length}</span>}</button>}
           <span className={styles.menuDivider} role="separator" />
-          {conversation && turnInFlight && <button role="menuitem" data-acp-menu-end-turn="" disabled={!!busy} title={t('sessions.acpEndTurnHint')} onClick={() => void stopConversation(session.id)}><Icon name="square" size={14} /><span>{t('sessions.acpEndTurn')}</span></button>}
-          {conversation && canDeleteHistory && <button role="menuitem" data-acp-menu-delete-history="" title={t('sessions.acpDeleteHistoryHint')} onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="trash" size={14} /><span>{t('sessions.acpDeleteHistory')}</span></button>}
-          <button role="menuitem" data-acp-menu-close="" data-danger="true" disabled={!!busy} title={conversation ? t('sessions.acpCloseHint') : undefined} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.closeTab')}</span></button>
+          {conversation && turnInFlight && <button role="menuitem" data-acp-menu-end-turn="" disabled={!!busy} aria-description={t('sessions.acpEndTurnHint')} onClick={() => void stopConversation(session.id)}><Icon name="square" size={14} /><span>{t('sessions.acpEndTurn')}</span></button>}
+          {conversation && canDeleteHistory && <button role="menuitem" data-acp-menu-delete-history="" aria-description={t('sessions.acpDeleteHistoryHint')} onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="trash" size={14} /><span>{t('sessions.acpDeleteHistory')}</span></button>}
+          <button role="menuitem" data-acp-menu-close="" data-danger="true" disabled={!!busy} aria-description={conversation ? t('sessions.acpCloseHint') : undefined} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.closeTab')}</span></button>
         </> : <>
           <button role="menuitem" aria-pressed={pinnedIds.has(session.id)} onClick={() => togglePinSession(session.id)}><Icon name="pin" size={14} /><span>{pinnedIds.has(session.id) ? t('sessions.unpinSession') : t('sessions.pinSession')}</span>{pinnedIds.has(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
-          <button role="menuitem" aria-pressed={arrangement.reviewMarks.includes(session.id)} title={arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint')} onClick={() => toggleReviewMark(session.id)}><Icon name="eye" size={14} /><span>{arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReview') : t('sessions.taskMarkReview')}</span>{arrangement.reviewMarks.includes(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
-          <button role="menuitem" title={isSessionCollapsed(session) ? undefined : t('sessions.taskCollapseHint')} onClick={() => toggleCollapseSession(session.id)}><Icon name="archive" size={14} /><span>{isSessionCollapsed(session) ? t('sessions.taskRestore') : t('sessions.taskCollapse')}</span></button>
+          <button role="menuitem" aria-pressed={arrangement.reviewMarks.includes(session.id)} aria-description={arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint')} onClick={() => toggleReviewMark(session.id)}><Icon name="eye" size={14} /><span>{arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReview') : t('sessions.taskMarkReview')}</span>{arrangement.reviewMarks.includes(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
+          <button role="menuitem" aria-description={isSessionCollapsed(session) ? undefined : t('sessions.taskCollapseHint')} onClick={() => toggleCollapseSession(session.id)}><Icon name="archive" size={14} /><span>{isSessionCollapsed(session) ? t('sessions.taskRestore') : t('sessions.taskCollapse')}</span></button>
           <button role="menuitem" data-session-menu-rename="" onClick={() => startRenameSession(session.id)}><Icon name="pencil" size={14} /><span>{t('sessions.renameSession')}</span></button>
           {peekOffered && session.id !== selectedId && <button role="menuitem" onClick={() => openPeek(session.id)}><Icon name="eye" size={14} /><span>{t('sessions.peekSession')}</span></button>}
           {splitRoom && menu.besideId && scopedSessions.some((item) => item.id === menu.besideId) && <button role="menuitem" onClick={() => { setPeekSessionId(null); setSelectedId(session.id); setSplit([menu.besideId!, session.id]); }}><Icon name="columns" size={14} /><span>{t('sessions.openBeside', { name: toolName(scopedSessions.find((item) => item.id === menu.besideId)!) })}</span></button>}
@@ -5990,9 +5972,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           {/* The short row menu only surfaces worktree settings when there is something to clean up. */}
           {!session.projectId?.startsWith('remote:') && ledger.length > 0 && <button role="menuitem" onClick={() => openWorktreeSetup(setupDirectoryOf(session))}><Icon name="gitWorktree" size={14} /><span>{t('sessions.worktreeSetupOpen')}</span>{ledger.length > 0 && <span className={styles.menuCount}>{ledger.length}</span>}</button>}
           <span className={styles.menuDivider} role="separator" />
-          {conversation && turnInFlight && <button role="menuitem" data-acp-menu-end-turn="" disabled={!!busy} title={t('sessions.acpEndTurnHint')} onClick={() => void stopConversation(session.id)}><Icon name="square" size={14} /><span>{t('sessions.acpEndTurn')}</span></button>}
-          {conversation && canDeleteHistory && <button role="menuitem" data-acp-menu-delete-history="" title={t('sessions.acpDeleteHistoryHint')} onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="trash" size={14} /><span>{t('sessions.acpDeleteHistory')}</span></button>}
-          <button role="menuitem" data-acp-menu-close="" data-danger="true" disabled={!!busy} title={conversation ? t('sessions.acpCloseHint') : undefined} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.removeSession')}</span></button>
+          {conversation && turnInFlight && <button role="menuitem" data-acp-menu-end-turn="" disabled={!!busy} aria-description={t('sessions.acpEndTurnHint')} onClick={() => void stopConversation(session.id)}><Icon name="square" size={14} /><span>{t('sessions.acpEndTurn')}</span></button>}
+          {conversation && canDeleteHistory && <button role="menuitem" data-acp-menu-delete-history="" aria-description={t('sessions.acpDeleteHistoryHint')} onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="trash" size={14} /><span>{t('sessions.acpDeleteHistory')}</span></button>}
+          <button role="menuitem" data-acp-menu-close="" data-danger="true" disabled={!!busy} aria-description={conversation ? t('sessions.acpCloseHint') : undefined} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.removeSession')}</span></button>
         </>}
       </div>, document.body);
     })()}

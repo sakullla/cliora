@@ -521,7 +521,8 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
               <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
             </span>}
             <span className={styles.sessionPlace}>{item.title ? <PlaceLabel text={item.place} parts={places.get(item.place)} /> : <span className={styles.placeTail}>{item.name}</span>}</span>
-            {yolo && <span className={styles.yoloTag} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{t('sessions.modeYolo')}</span>}
+            {/* YOLO is a launch setting: the title bar says it for the session in front, and the
+                row keeps it in its hover text and spoken name instead of a badge on every row. */}
             {item.pane != null && <span className={styles.paneTag} title={t('sessions.splitView')}><Icon name="columns" size={11} />{item.pane + 1}</span>}
             {failed && <span className={styles.exitTag}>{t('sessions.exitCode', { code: session.exitCode })}</span>}
           </span>

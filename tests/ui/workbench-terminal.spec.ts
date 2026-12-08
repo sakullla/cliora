@@ -5958,8 +5958,9 @@ test('rail search auto-expands folded ended/collapsed groups, Ctrl+Tab skips fol
   await expect(rail.locator('[role="tab"][data-session-id="s2"]')).toContainText('迁移后的会话名');
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-session-names') || '{}'))).toEqual({ s2: '迁移后的会话名' });
 
-  // Inline YOLO badge is directly visible on s2 without hovering.
-  await expect(rail.locator('[role="tab"][data-session-id="s2"] [data-mode="yolo"]')).toBeVisible();
+  // YOLO is said once, on the title bar: the row keeps it in its hover text, not as a badge.
+  await expect(rail.locator('[role="tab"][data-session-id="s2"] [data-mode="yolo"]')).toHaveCount(0);
+  await expect(rail.locator('[role="tab"][data-session-id="s2"]')).toHaveAttribute('title', /YOLO/);
 
   // Hovering a running row keeps .sessionMeta visible instead of hiding it.
   await page.evaluate(() => (window as unknown as { __output: (t: string, id?: string) => void }).__output('\x1b]9;4;1;42\x07', 's1'));

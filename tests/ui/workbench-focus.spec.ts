@@ -381,10 +381,10 @@ test('selected rail row keeps metadata visible at rest, docked live keeps accent
   await page.mouse.move(10, 10);
   await expect.poll(() => liveRow.locator('[class*="sessionMeta"]').evaluate((el) => getComputedStyle(el).visibility)).toBe('visible');
 
-  // Docked rail preserves live accent ring on .sessionIconWrap[data-tone="live"].
+  // The docked rail says live with the icon's state dot alone: no second ring around the tile.
   const liveIcon = liveRow.locator('[data-rail-icon]');
   await expect(liveIcon).toHaveAttribute('data-tone', 'live');
-  await expect.poll(() => liveIcon.evaluate((el) => getComputedStyle(el).boxShadow)).not.toBe('none');
+  await expect(liveIcon.locator('[data-tone="live"]')).toBeVisible();
 
   // Remote-unknown (pending) session has distinct warning indicator compared to confirmed ended.
   await expect(pendingRow).toHaveAttribute('data-pending', 'true');

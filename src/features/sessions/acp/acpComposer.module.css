@@ -106,7 +106,7 @@
 .tools { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1); min-width: 0; }
 .toolIcons { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); }
 .actionsRight { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); margin-left: auto; min-width: 0; }
-.actionsMeta { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; }
+.actionsMeta { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; }
 .actionsMeta:empty { display: none; }
 .actionsMeta:has(.actionsError) { flex-wrap: wrap; justify-content: flex-end; }
 .actionsRight:has(.actionsError) { flex-wrap: wrap; justify-content: flex-end; }
@@ -556,8 +556,8 @@
   appearance: none; box-shadow: none;
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
   height: var(--composer-control-h, var(--control-h-sm)); min-height: 0; padding: 0 var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--term-line) 72%, transparent); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--term-well) 52%, transparent); color: var(--term-text-2);
+  border: 1px solid transparent; border-radius: var(--radius-pill);
+  background: transparent; color: var(--term-text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2; white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -569,18 +569,8 @@
   color: var(--term-fg); box-shadow: none;
 }
 .settingsMoreButton[aria-expanded='true'] > svg { color: var(--term-accent); }
-.settingsMoreButton[data-active-count] {
-  border-color: color-mix(in srgb, var(--term-accent) 36%, var(--term-line));
-  color: var(--term-fg);
-}
-/* How many overflowed settings are set away from their default, said in words a dot cannot:
-   the count is what the popover's own badge repeats. */
-.settingsMoreCount {
-  flex: none; min-width: 16px; padding: 0 var(--space-1); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--term-accent) 14%, transparent);
-  color: var(--term-accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 16px; text-align: center;
-  font-variant-numeric: tabular-nums;
-}
+/* Some folded setting is on: a small accent dot, not a second highlighted pill. */
+.settingsMoreDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--term-accent); }
 .settingsMoreLabel { white-space: nowrap; }
 .settingsInline .setting { flex: 0 1 auto; }
 .settingsInline .setting[data-type='boolean'] {

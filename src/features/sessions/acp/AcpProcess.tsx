@@ -25,8 +25,8 @@ export const PROCESS_STEP_PAGE = 40;
 export const PROCESS_FILES_PREVIEW = CHANGED_FILES_PREVIEW;
 /** Rows rendered per increment inside the expanded changed-files panel. */
 export const PROCESS_FILES_PAGE = CHANGED_FILES_PAGE;
-/** Below this many steps every step is already in view: no kind chips above them. */
-const KIND_JUMP_MIN_STEPS = 6;
+/** Below this many steps the summary line already counts each kind: no kind chips above them. */
+const KIND_JUMP_MIN_STEPS = 12;
 
 type StepWindow = { start: number; end: number | null };
 

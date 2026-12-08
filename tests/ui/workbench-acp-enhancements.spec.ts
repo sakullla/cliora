@@ -353,7 +353,7 @@ test('R6: protocol session/fork when declared vs editable-summary continuation w
   await openWorkbench(page);
 
   // Case A: fork === true -> History dialog offers protocol fork button and opens independent forked conversation.
-  await page.locator('[data-tool="history"]').click();
+  await openPaneMenuItem(page, '历史会话…');
   const historyDialog = page.locator('[data-acp-history]');
   await expect(historyDialog.locator('[data-acp-history-fork]').first()).toBeVisible();
   await expect(historyDialog.locator('[data-acp-fork-unsupported]')).toHaveCount(0);
@@ -363,7 +363,7 @@ test('R6: protocol session/fork when declared vs editable-summary continuation w
 
   // Case B: fork === false -> History dialog clearly explains fork is unsupported and offers editable summary continuation.
   await page.locator('[role="tab"][data-session-id="c-nofork"]').click();
-  await page.locator('[data-tool="history"]').click();
+  await openPaneMenuItem(page, '历史会话…');
   const noForkHistory = page.locator('[data-acp-history]');
   await expect(noForkHistory.locator('[data-acp-history-fork]')).toHaveCount(0);
   await expect(noForkHistory.locator('[data-acp-fork-unsupported]')).toBeVisible();
@@ -734,8 +734,8 @@ test('R9: sanitized Markdown export via toolbar & EndedBar handles save, silent 
   });
   await openWorkbench(page);
 
-  // Open Export dialog from the stage toolbar button.
-  await page.locator('[data-tool="export"]').click();
+  // Open Export dialog from the stage ⋯ menu.
+  await openPaneMenuItem(page, '导出 Markdown');
   const dialog = page.locator('[data-acp-export-dialog]');
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('[data-acp-export-preview]')).toContainText(SECRET_TOKEN);

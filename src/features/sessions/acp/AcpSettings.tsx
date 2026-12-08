@@ -529,7 +529,9 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       >
         <Icon name="sliders" size={12} />
         <span className={styles.settingsMoreLabel}>{t('sessions.acpSettingsMore')}</span>
-        {overflowActiveCount > 0 && <span className={styles.settingsMoreCount}>{overflowActiveCount}</span>}
+        {/* A bare number read as a count of something unnamed: a dot only says that some
+            folded setting is switched on, and the hover text names how many. */}
+        {overflowActiveCount > 0 && <span className={styles.settingsMoreDot} aria-hidden="true" />}
       </button>}
     </div>}
     {menuOpen && popoverSettings.length > 0 && <div

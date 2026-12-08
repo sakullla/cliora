@@ -17,6 +17,9 @@
   overflow: clip;
 }
 .shell[hidden] { display: none; }
+/* The workbench stays mounted between visits: coming back to it must show the same
+   screen at once, not replay the page entrance fade on every switch. */
+:global(.content-inner) > .shell { animation: none; }
 
 .savedReviewSummary { margin: 0 0 var(--space-4); }
 /* The next step after an expired review: a quiet second line, not another alert. */
@@ -626,8 +629,8 @@
   gap: var(--space-2_5);
   width: 100%;
   min-width: 0;
-  min-height: 52px;
-  padding: var(--space-1_75) var(--space-2_5) var(--space-1_75) var(--space-2);
+  min-height: 48px;
+  padding: var(--space-1_5) var(--space-2_5) var(--space-1_5) var(--space-2);
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -644,7 +647,7 @@
   background: var(--wb-row-selected);
   box-shadow: inset 0 0 0 1px var(--wb-row-selected-line), var(--wb-row-selected-shadow);
 }
-.session[aria-selected='true']::before { content: ''; position: absolute; top: 14px; bottom: 14px; left: -5px; width: 3px; border-radius: var(--radius-pill); background: var(--accent); }
+.session[aria-selected='true']::before { content: ''; position: absolute; top: 50%; left: -6px; width: 3px; height: 16px; border-radius: var(--radius-pill); background: var(--accent); transform: translateY(-50%); }
 /* An ended or pending row shows two actions on hover, which need more room than its state
    label: the gutter is reserved at rest, so hovering never re-truncates the title. */
 .row:not([data-running]) .session { padding-right: var(--space-10); }
@@ -659,15 +662,14 @@
   position: relative;
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
-  border-radius: var(--radius);
-  background: var(--surface);
-  box-shadow: inset 0 0 0 1px var(--wb-card-border);
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
+  box-shadow: none;
   transition: box-shadow var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
-.session[aria-selected='true'] .sessionIconWrap { background: var(--surface-2); box-shadow: inset 0 0 0 1px var(--wb-card-border); }
-.sessionIconWrap[data-tone='live'] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 46%, var(--line)); }
+.session[aria-selected='true'] .sessionIconWrap { background: var(--surface-2); box-shadow: none; }
 .sessionIconWrap[data-tone='bell'] { box-shadow: inset 0 0 0 1px var(--warning-line), 0 0 0 3px color-mix(in srgb, var(--warning) 14%, transparent); }
 .sessionIconWrap[data-tone='pending'] { background: color-mix(in srgb, var(--warning-soft) 55%, var(--surface)); box-shadow: inset 0 0 0 1px var(--warning-line); }
 .sessionStateDot { position: absolute; right: -4px; bottom: -4px; width: 14px; height: 14px; border: 2px solid var(--wb-rail-bg); border-radius: 50%; background: var(--wb-rail-bg); }
@@ -743,17 +745,13 @@
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 16px;
+  width: 12px;
   height: 16px;
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text-3);
+  opacity: .8;
 }
-.kindTag[data-session-kind='acp'] {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 22%, transparent);
-  color: var(--accent);
-}
+.kindTag[data-session-kind='acp'] { color: var(--accent); }
+
 .pinBadge { display: inline-flex; flex: none; color: var(--accent); }
 .rowActions {
   position: absolute;
@@ -800,13 +798,11 @@
 .rail[data-docked] .railSearchField:focus-within { border-color: var(--accent); background: var(--surface); }
 .rail[data-docked] .session[aria-selected='true'],
 .rail[data-docked] .session[aria-selected='true']:hover:not(:disabled) { background: var(--sidebar-active); box-shadow: var(--sidebar-active-ring); }
-.rail[data-docked]:not([data-slim]) .session[aria-selected='true']::before { top: 13px; bottom: 13px; left: 4px; width: 2.5px; opacity: .9; }
+.rail[data-docked]:not([data-slim]) .session[aria-selected='true']::before { left: 3px; width: 3px; height: 18px; opacity: .9; }
 .rail[data-docked] .session[aria-selected='true'] .sessionStateDot { border-color: var(--sidebar-active); background: var(--sidebar-active); }
-.rail[data-docked] .session { min-height: 50px; padding-left: var(--space-2_5); border-radius: var(--radius); }
+.rail[data-docked] .session { min-height: 48px; padding-left: var(--space-2_5); border-radius: var(--radius); }
 .rail[data-docked] .sessionIconWrap { width: 30px; height: 30px; background: color-mix(in srgb, var(--text) 3.5%, transparent); box-shadow: none; }
 .rail[data-docked] .session[aria-selected='true'] .sessionIconWrap { background: color-mix(in srgb, var(--text) 4.5%, transparent); box-shadow: none; }
-.rail[data-docked] .sessionIconWrap[data-tone='live'],
-.rail[data-docked] .session[aria-selected='true'] .sessionIconWrap[data-tone='live'] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 48%, transparent); }
 .rail[data-docked] .sessionIconWrap[data-tone='bell'],
 .rail[data-docked] .session[aria-selected='true'] .sessionIconWrap[data-tone='bell'] { box-shadow: inset 0 0 0 1px var(--warning-line), 0 0 0 3px color-mix(in srgb, var(--warning) 14%, transparent); }
 .rail[data-docked] .sessionIconWrap[data-tone='pending'],
@@ -1211,8 +1207,9 @@
   min-width: 0;
   padding: var(--space-0_75);
   border-radius: var(--radius-xl);
-  background: var(--term-tray-bg);
-  box-shadow: inset 0 0 0 1px var(--term-tray-line);
+  /* Bare icons on the title bar: a framed tray around them read as one more card. */
+  background: transparent;
+  box-shadow: none;
 }
 .actionGroup {
   position: relative;
@@ -1331,7 +1328,7 @@
 /* The hidden group keeps its width so the tools never jump, but the well only frames what is visible. */
 .terminalActions:has(> .runningActions:not([data-running])) { background: transparent; box-shadow: none; }
 /* The well's own padding replaces the divider spacing; the margin takes the difference so the toolbar keeps its width and the title does not move when a session ends. */
-.terminalActions:has(> .runningActions:not([data-running])) > .actionGroup:last-child { margin-block: calc(var(--space-0_75) * -1); margin-left: calc(var(--group-space) + var(--group-space) - var(--space-0_75)); margin-right: calc(var(--space-0_75) * -1); padding: var(--space-0_75); border-radius: var(--radius-lg); background: var(--term-tray-bg); box-shadow: inset 0 0 0 1px var(--term-tray-line); }
+.terminalActions:has(> .runningActions:not([data-running])) > .actionGroup:last-child { margin-block: calc(var(--space-0_75) * -1); margin-left: calc(var(--group-space) + var(--group-space) - var(--space-0_75)); margin-right: calc(var(--space-0_75) * -1); padding: var(--space-0_75); border-radius: var(--radius-lg); background: transparent; box-shadow: none; }
 /* Quick input is the everyday action: crisp accent-tinted pill integrated cleanly inside the tray. */
 .terminalActions .composerTrigger[data-variant] { position: relative; gap: var(--space-1_5); padding: 0 var(--space-2_5); background: color-mix(in srgb, var(--term-accent) 11%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--term-accent) 22%, transparent); color: var(--term-accent); }
 .composerDraftDot {
@@ -1471,7 +1468,8 @@
 .stageTail .endBtn[data-variant]::before { display: none; }
 /* The stop glyph carries the danger hint; the button itself only turns red under the pointer. */
 .endIcon { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: var(--radius-xs); }
-.endBtn[data-running] .endIcon { color: var(--term-danger); }
+/* Ending is a deliberate act: the button stays quiet at rest and turns red only under the pointer. */
+.endBtn[data-running] .endIcon { color: inherit; }
 .stageTail .endBtn[data-variant]:hover:not(:disabled) { background: color-mix(in srgb, var(--term-danger) 12%, transparent); color: var(--term-danger); }
 .stageTail .endBtn[data-variant]:not([data-running]):hover:not(:disabled) { background: var(--term-hover); color: var(--term-fg); }
 

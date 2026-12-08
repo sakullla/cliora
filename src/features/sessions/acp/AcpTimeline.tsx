@@ -1,5 +1,5 @@
 import { forwardRef, lazy, memo, startTransition, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
@@ -679,8 +679,24 @@ const SegmentRow = memo(function SegmentRow({
             />
           </div>;
         }
+        // An answered question is history: one quiet line that says what was asked and how it
+        // ended, instead of a second card that reads like it still waits for an answer.
+        if (item.decision !== 'pending') return <section
+          className={`${styles.accessRecord} ${styles.elicitationRecord}`}
+          data-item-id={item.id}
+          data-decision={item.decision}
+          data-request-id={item.requestId ?? undefined}
+          data-find-hit={isFindActive ? 'active' : undefined}
+          data-located={isLocated || undefined}
+          aria-label={t('sessions.acpElicitationTitle', { tool: toolName })}
+        >
+          <Icon name={item.decision === 'accepted' ? 'check' : 'info'} size={12} className={styles.elicitationRecordIcon} />
+          <span className={styles.elicitationRecordTitle}>{t('sessions.acpElicitationTitle', { tool: toolName })}</span>
+          <span className={styles.elicitationRecordMessage} title={item.message}>{renderRuns(item.message, searchQuery, searchCase)}</span>
+          <span className={styles.note}>{t(elicitationKey(item.decision))}</span>
+        </section>;
         return <section
-          className={item.decision === 'pending' ? styles.card : styles.accessRecord}
+          className={styles.card}
           data-item-id={item.id}
           data-card={item.decision === 'pending' ? 'elicitation' : undefined}
           data-decision={item.decision}
@@ -922,6 +938,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
    *  A pane that opens in sight renders whole at once, as it always did: only a switch,
    *  which happens again and again, is what the idle slices make cheap. */
   const [fullFrom, setFullFrom] = useState(active ? 0 : FULL_RENDER_NONE);
+  const [wasActive, setWasActive] = useState(active);
+  if (active !== wasActive) {
+    setWasActive(active);
+    if (active) setFullFrom(0);
+  }
   useEffect(() => {
     if (active) return undefined;
     const timer = window.setTimeout(() => {
@@ -1115,9 +1136,17 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [keyVersion]);
 
+  /** The virtualizer's own viewport callback. A pane that was display:none reads a zero
+   *  viewport until its ResizeObserver fires after the first paint, which would paint the
+   *  conversation blank for a frame; the layout effect below hands it the real size first. */
+  const viewportRectRef = useRef<((rect: { width: number; height: number }) => void) | null>(null);
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: segments.length,
     getScrollElement: () => logRef.current,
+    observeElementRect: (instance, callback) => {
+      viewportRectRef.current = callback;
+      return observeElementRect(instance, callback);
+    },
     estimateSize,
     getItemKey,
     rangeExtractor,
@@ -1158,6 +1187,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   });
   const virtualRef = useRef(virtualizer);
   virtualRef.current = virtualizer;
+  useLayoutEffect(() => {
+    if (!active || !renderRows) return;
+    const log = logRef.current;
+    if (!log) return;
+    const rect = log.getBoundingClientRect();
+    if (rect.height > 0) viewportRectRef.current?.({ width: Math.round(rect.width), height: Math.round(rect.height) });
+  }, [active, renderRows]);
   // A shown short conversation grows from its viewport window to the whole conversation,
   // one FULL_RENDER_STEP per idle slice, so the switch itself paints at once.
   const segmentCount = segments.length;
