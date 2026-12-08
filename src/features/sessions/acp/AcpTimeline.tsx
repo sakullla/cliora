@@ -620,7 +620,7 @@ const SegmentRow = memo(function SegmentRow({
               ? <Suspense fallback={<pre className={styles.planMarkdownFallback}>{renderRuns(item.markdown, searchQuery, searchCase)}</pre>}>
                   <MarkdownView
                     text={item.markdown}
-                    tone="terminal"
+                    tone="chat"
                     onOpenExternal={onOpenExternal}
                     highlight={searchQuery.trim() ? { query: searchQuery, caseSensitive: searchCase } : undefined}
                   />

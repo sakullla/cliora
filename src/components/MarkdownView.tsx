@@ -162,9 +162,11 @@ function decoded(value: string) {
  * `resolveImage` permits controlled previews only for allowlisted session media or
  * safe local relative image paths.
  *
- * `tone="terminal"` reads inside a session pane: the colors come from the pane's
- * `--term-*` tokens, raw HTML is shown as literal text, and `codeBlock` may render
- * fenced blocks (language label, copy, Mermaid diagrams) instead of the plain `<pre>`.
+ * `tone="chat"` reads inside an ACP conversation pane: it uses the application's
+ * native Quiet Studio tokens (`--text`, `--acp-*`), keeps raw HTML and control
+ * sequences visible as literal text, and lets `codeBlock` render fenced blocks
+ * (language label, copy, Mermaid diagrams) instead of the plain `<pre>`.
+ * `tone="terminal"` is retained as a compatible alias for literal-text rendering.
  */
 export default function MarkdownView({ text, resolve, onOpen, files, onOpenExternal, resolveImage, tone, codeBlock, highlight }: {
   text: string;
@@ -175,7 +177,7 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
   onOpenExternal?: (url: string) => void;
   /** Controlled image resolver for allowlisted media/local paths (external URLs stay blocked). */
   resolveImage?: (src: string) => string | null;
-  tone?: 'terminal';
+  tone?: 'chat' | 'terminal';
   /** Renders one fenced block from its source text and fence language. */
   codeBlock?: (code: string, language: string | null) => ReactNode;
   /** Optional plain-text search highlight (renders safe React <mark> nodes). */
@@ -194,7 +196,7 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
   };
   const heading = (Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6') => ({ children, node }: { children?: ReactNode } & ExtraProps) =>
     <Tag data-anchor={headingSlug(textOf(node as HastNode))}>{hl(children)}</Tag>;
-  const terminal = tone === 'terminal';
+  const literalText = tone === 'chat' || tone === 'terminal';
   const preparedText = guardCurrencyMath(wiki ? withWikiLinks(text) : text);
   const urlTransform = (files?.acceptAbsolute || resolveImage)
     ? (url: string) => {
@@ -203,7 +205,7 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
       return defaultUrlTransform(url);
     }
     : undefined;
-  return <div ref={root} className={styles.prose} data-tone={tone}><Markdown remarkPlugins={terminal ? [remarkGfm, remarkMath, remarkMathGuard, remarkLiteralText] : [remarkGfm, remarkMath, remarkMathGuard]} urlTransform={urlTransform} skipHtml components={{
+  return <div ref={root} className={styles.prose} data-tone={tone}><Markdown remarkPlugins={literalText ? [remarkGfm, remarkMath, remarkMathGuard, remarkLiteralText] : [remarkGfm, remarkMath, remarkMathGuard]} urlTransform={urlTransform} skipHtml components={{
     img: ({ src, alt }) => <ControlledMarkdownImage src={src} alt={alt} resolveImage={resolveImage} />,
     a: ({ href, children }) => {
       const content = hl(children);

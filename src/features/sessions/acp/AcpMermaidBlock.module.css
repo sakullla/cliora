@@ -1,38 +1,38 @@
 .mermaidBlock {
   margin: var(--space-4) 0; min-width: 0; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--term-line) 86%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
   border-radius: var(--radius-lg);
-  background: var(--term-code-bg, color-mix(in srgb, var(--term-well) 46%, var(--term-bg)));
-  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--term-shadow) 14%, transparent);
+  background: var(--acp-code-bg);
+  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--acp-shadow) 14%, transparent);
 }
 
 .mermaidHead {
   display: flex; align-items: center; gap: var(--space-2); min-height: 36px;
   padding: 0 var(--space-2_5) 0 var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--term-line) 76%, transparent);
-  background: color-mix(in srgb, var(--term-code-head, var(--term-well)) 78%, var(--term-code-bg, var(--term-bg)));
-  color: var(--term-text-3); font-size: var(--fs-micro);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+  background: var(--acp-code-head);
+  color: var(--text-3); font-size: var(--fs-micro);
 }
 
 .mermaidLanguage {
   flex: 0 1 auto; min-width: 0; overflow: hidden;
   padding: var(--space-0_5) var(--space-2); border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--term-bg) 62%, transparent);
-  color: var(--term-fg); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+  background: color-mix(in srgb, var(--acp-canvas) 68%, transparent);
+  color: var(--text); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
   letter-spacing: .01em; text-overflow: ellipsis; white-space: nowrap;
 }
 
 .mermaidLines {
-  flex: none; color: var(--term-text-3); font-variant-numeric: tabular-nums; white-space: nowrap; opacity: .82;
+  flex: none; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; opacity: .82;
 }
 
 .mermaidState {
   flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  color: var(--term-text-3); font-size: var(--fs-micro);
+  color: var(--text-3); font-size: var(--fs-micro);
 }
 
 .mermaidState[data-state='error'] {
-  color: var(--term-warning);
+  color: var(--warning);
 }
 
 .mermaidActions {
@@ -41,59 +41,59 @@
 
 .modeGroup {
   display: inline-flex; align-items: center; padding: 1px;
-  border: 1px solid color-mix(in srgb, var(--term-line) 82%, transparent);
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
   border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--term-bg) 52%, transparent);
+  background: color-mix(in srgb, var(--acp-canvas) 58%, transparent);
 }
 
 .modeBtn {
   display: inline-flex; align-items: center; min-height: 22px; padding: 0 var(--space-2);
   border: 0; border-radius: var(--radius-xs);
-  background: transparent; color: var(--term-text-3);
+  background: transparent; color: var(--text-3);
   font-size: var(--fs-micro); font-weight: var(--fw-medium);
   cursor: pointer;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 
 .modeBtn:hover:not(:disabled) {
-  color: var(--term-fg);
+  color: var(--text);
 }
 
 .modeBtn[aria-pressed='true'] {
-  background: color-mix(in srgb, var(--term-accent) 16%, transparent);
-  color: var(--term-accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
 }
 
 .modeBtn:focus-visible, .wrapToggle:focus-visible {
-  outline: 2px solid var(--term-accent);
+  outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
 
 .wrapToggle {
   display: inline-flex; align-items: center; min-height: var(--space-6); padding: 0 var(--space-2);
   border: 1px solid transparent; border-radius: var(--radius-sm);
-  background: transparent; color: var(--term-text-3);
+  background: transparent; color: var(--text-3);
   font-size: var(--fs-micro); font-weight: var(--fw-medium);
   cursor: pointer;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 
 .wrapToggle:hover:not(:disabled) {
-  background: var(--term-hover); color: var(--term-fg);
+  background: var(--row-hover); color: var(--text);
 }
 
 .wrapToggle[aria-pressed='true'] {
-  border-color: color-mix(in srgb, var(--term-accent) 45%, var(--term-line));
-  background: color-mix(in srgb, var(--term-accent) 13%, transparent);
-  color: var(--term-accent);
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
 }
 
 .diagramBody {
   display: flex; justify-content: center; align-items: flex-start;
   max-height: max(480px, 50vh); padding: var(--space-4);
   overflow: auto;
-  background: color-mix(in srgb, var(--term-bg) 42%, transparent);
-  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+  background: color-mix(in srgb, var(--acp-canvas) 48%, transparent);
+  scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
 
 .diagramBody svg {
@@ -102,19 +102,19 @@
 
 .fallbackHint {
   padding: var(--space-1_5) var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--term-line) 70%, transparent);
-  background: color-mix(in srgb, var(--term-warning) 10%, transparent);
-  color: var(--term-text-2);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  color: var(--text-2);
   font-size: var(--fs-micro);
   line-height: 1.45;
 }
 
 .sourceBody {
   max-height: max(440px, 42vh); margin: 0; padding: var(--space-3_5) var(--space-4);
-  overflow: auto; color: var(--term-fg);
+  overflow: auto; color: var(--text);
   font-family: var(--font-mono); font-size: var(--fs-caption);
   line-height: var(--acp-line-height, 1.55); white-space: pre; tab-size: 2;
-  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+  scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
 
 .sourceBody[data-wrap] {
@@ -127,7 +127,7 @@
 
 .findMark {
   padding: 0 1px; border-radius: var(--radius-2xs);
-  background: color-mix(in srgb, var(--term-warning) 32%, transparent);
+  background: color-mix(in srgb, var(--warning) 30%, transparent);
   color: inherit;
 }
 

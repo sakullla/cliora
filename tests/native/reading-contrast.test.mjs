@@ -241,3 +241,89 @@ test('comments, syntax colors, and secondary text stay readable on the cursor li
     }
   }
 });
+
+test('ACP Quiet Studio surfaces, user bubble, diff rows, and syntax tokens stay at WCAG 4.5:1', () => {
+  const acpSurfaces = [
+    'acp-canvas',
+    'acp-surface',
+    'acp-surface-subtle',
+    'acp-user-bg',
+    'acp-code-bg',
+    'acp-code-head',
+  ];
+  const acpSyntax = [
+    'acp-syn-keyword',
+    'acp-syn-string',
+    'acp-syn-comment',
+    'acp-syn-number',
+    'acp-syn-type',
+    'acp-syn-func',
+    'acp-syn-attr',
+    'acp-syn-punct',
+  ];
+  const requiredTokens = [
+    ...acpSurfaces,
+    'acp-user-border',
+    'acp-diff-add-bg',
+    'acp-diff-del-bg',
+    'acp-diff-add-ink',
+    'acp-diff-del-ink',
+    'acp-diff-add-word',
+    'acp-diff-del-word',
+    ...acpSyntax,
+    'acp-waiting',
+    'acp-failed',
+    'acp-running',
+    'acp-done',
+    'acp-card-radius',
+    'acp-waiting-line',
+  ];
+
+  for (const [name, theme] of themes) {
+    for (const token of requiredTokens) {
+      assert.ok(theme[token], `${name} --${token} must be declared in tokens.css`);
+    }
+    for (const textToken of reading) {
+      for (const surface of acpSurfaces) {
+        ratioAtLeast(
+          wcag(hexBytes(theme[textToken]), hexBytes(theme[surface])),
+          4.5,
+          `${name} --${textToken} on --${surface}`,
+        );
+      }
+    }
+    const textRgb = hexBytes(theme.text);
+    for (const diffSurface of ['acp-diff-add-bg', 'acp-diff-del-bg', 'acp-diff-add-word', 'acp-diff-del-word']) {
+      ratioAtLeast(
+        wcag(textRgb, hexBytes(theme[diffSurface])),
+        4.5,
+        `${name} --text on --${diffSurface}`,
+      );
+    }
+    for (const [ink, bg] of [
+      ['acp-diff-add-ink', 'acp-diff-add-bg'],
+      ['acp-diff-add-ink', 'acp-code-bg'],
+      ['acp-diff-add-ink', 'acp-canvas'],
+      ['acp-diff-del-ink', 'acp-diff-del-bg'],
+      ['acp-diff-del-ink', 'acp-code-bg'],
+      ['acp-diff-del-ink', 'acp-canvas'],
+    ]) {
+      ratioAtLeast(
+        wcag(hexBytes(theme[ink]), hexBytes(theme[bg])),
+        4.5,
+        `${name} --${ink} on --${bg}`,
+      );
+    }
+    const syntaxValues = acpSyntax.map((token) => theme[token]);
+    assert.equal(new Set(syntaxValues).size, acpSyntax.length, `${name} ACP syntax colors must stay distinct`);
+    for (const syn of acpSyntax) {
+      for (const surface of ['acp-code-bg', 'acp-diff-add-bg', 'acp-diff-del-bg']) {
+        ratioAtLeast(
+          wcag(hexBytes(theme[syn]), hexBytes(theme[surface])),
+          4.5,
+          `${name} --${syn} on --${surface}`,
+        );
+      }
+    }
+  }
+});

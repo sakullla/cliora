@@ -517,7 +517,7 @@ export const AcpMessage = memo(function AcpMessage({
               {renderMarkdown && message.text
                 ? <>
                     {referencedMediaIds.map((mediaId) => <AcpMarkdownMediaBridge key={`${sessionId}:${mediaId}`} sessionId={sessionId} mediaId={mediaId} onUrl={handleMediaUrl} />)}
-                    <Suspense fallback={plain}><MarkdownView text={message.text} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+                    <Suspense fallback={plain}><MarkdownView text={message.text} tone="chat" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
                   </>
                 : plain}
               {truncated}
@@ -651,7 +651,7 @@ export const AcpMessage = memo(function AcpMessage({
     <div className={styles.agentBody} data-typing={(!!cursor && renderMarkdown && !!markdownText) || undefined}>
       {renderMarkdown && markdownText ? <>
         {referencedMediaIds.map((mediaId) => <AcpMarkdownMediaBridge key={`${sessionId}:${mediaId}`} sessionId={sessionId} mediaId={mediaId} onUrl={handleMediaUrl} />)}
-        <Suspense fallback={plain}><MarkdownView text={markdownText} tone="terminal" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
+        <Suspense fallback={plain}><MarkdownView text={markdownText} tone="chat" files={markdownFiles} onOpenExternal={openExternal} resolveImage={markdownResolveImage} codeBlock={renderCode} highlight={markdownHighlight} /></Suspense>
       </> : null}
       {truncated}
       {cursor}

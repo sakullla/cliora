@@ -85,6 +85,37 @@
   --info-soft: #ebf6f9;
   --info-line: #b6dde8;
 
+  /* Native Quiet Studio Chat/ACP surfaces, code/diff, semantic states and syntax tokens. */
+  --acp-canvas: #ffffff;
+  --acp-surface: #ffffff;
+  --acp-surface-subtle: #f5f6f8;
+  --acp-user-bg: #f1f3f6;
+  --acp-user-border: #e3e7ed;
+  --acp-code-bg: #f6f7f9;
+  --acp-code-head: #eef0f4;
+  --acp-diff-add-bg: #eef7f0;
+  --acp-diff-del-bg: #fdf1f2;
+  --acp-diff-add-ink: #276818;
+  --acp-diff-del-ink: #b91c34;
+  --acp-diff-add-word: #cdecd6;
+  --acp-diff-del-word: #f8d2d7;
+  --acp-syn-keyword: #6d28d9;
+  --acp-syn-string: #1f6b3b;
+  --acp-syn-comment: #5b6372;
+  --acp-syn-number: #a14908;
+  --acp-syn-type: #0a6882;
+  --acp-syn-func: #1d55a0;
+  --acp-syn-attr: #3b4252;
+  --acp-syn-punct: #555d6b;
+  --acp-waiting: var(--warning);
+  --acp-failed: var(--danger);
+  --acp-running: var(--accent);
+  --acp-done: var(--success);
+  --acp-card-radius: var(--radius-lg);
+  --acp-waiting-line: color-mix(in srgb, var(--acp-waiting) 38%, var(--line-strong));
+  --acp-thumb: rgb(22 26 34 / 18%);
+  --acp-shadow: rgb(22 26 34 / 10%);
+
   --switch-thumb: #ffffff;
   /* The Windows caption close button keeps the system red in both themes. */
   --caption-close: #c42b1c;
@@ -253,6 +284,37 @@
   --info: #5bb8d8;
   --info-soft: #11252d;
   --info-line: #20485a;
+
+  /* Native Quiet Studio Chat/ACP surfaces, code/diff, semantic states and syntax tokens. */
+  --acp-canvas: #1a1b1f;
+  --acp-surface: #22242a;
+  --acp-surface-subtle: #202227;
+  --acp-user-bg: #262830;
+  --acp-user-border: #343742;
+  --acp-code-bg: #141519;
+  --acp-code-head: #1d1f25;
+  --acp-diff-add-bg: #16281e;
+  --acp-diff-del-bg: #2b181c;
+  --acp-diff-add-ink: #7ed89c;
+  --acp-diff-del-ink: #fb858d;
+  --acp-diff-add-word: #204431;
+  --acp-diff-del-word: #4a2128;
+  --acp-syn-keyword: #c49bff;
+  --acp-syn-string: #6ee7a8;
+  --acp-syn-comment: #959ba8;
+  --acp-syn-number: #f6c25b;
+  --acp-syn-type: #69c5e3;
+  --acp-syn-func: #89beff;
+  --acp-syn-attr: #d2d6df;
+  --acp-syn-punct: #9ea4b2;
+  --acp-waiting: var(--warning);
+  --acp-failed: var(--danger);
+  --acp-running: var(--accent);
+  --acp-done: var(--success);
+  --acp-card-radius: var(--radius-lg);
+  --acp-waiting-line: color-mix(in srgb, var(--acp-waiting) 38%, var(--line-strong));
+  --acp-thumb: rgb(255 255 255 / 18%);
+  --acp-shadow: rgb(0 0 0 / 50%);
 
   --chart-input: #60a5fa;
   --chart-output: #34d399;

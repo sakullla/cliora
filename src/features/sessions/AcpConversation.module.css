@@ -1,7 +1,7 @@
-/* One ACP conversation. The pane frame comes from the shared session card; only
-   the conversation's own body is styled here, with the pane's --term-* tokens and
-   the shared size tokens, so both session kinds read alike in a split and follow
-   the terminal theme together. The timeline's own parts live in acp/acp.module.css. */
+/* One ACP conversation. The pane frame comes from the shared session card;
+   the conversation body uses the application's native Quiet Studio tokens
+   (--acp-*, --text*, --line, --accent) so Chat/ACP follows the app light/dark
+   theme with calm surfaces and whisper-quiet borders. */
 .acpBody {
   container: acp-body / inline-size;
   /* One reading column for the timeline, the plan, the status row and the input card.
@@ -15,7 +15,8 @@
   --acp-column: clamp(var(--acp-column-base), 60cqi, calc(var(--acp-column-base) * 1.6));
   position: relative;
   display: flex; flex: 1 1 auto; flex-direction: row; min-height: 0; min-width: 0;
-  color: var(--term-fg);
+  background: var(--acp-canvas);
+  color: var(--text);
 }
 .acpMain {
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
@@ -58,33 +59,33 @@
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
 }
 .acpBgPillDot {
-  flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--term-accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--term-accent) 22%, transparent);
+  flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
 }
 .acpResume {
   display: flex; align-items: center; gap: var(--space-2); margin: 0; min-width: 0;
   padding: var(--space-1_5) var(--space-2_5) var(--space-1_5) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--term-accent) 22%, var(--term-line));
+  border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--line));
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--term-accent) 5%, var(--term-well));
-  color: var(--term-text-2); font-size: var(--fs-micro); overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--accent) 5%, var(--acp-surface-subtle));
+  color: var(--text-2); font-size: var(--fs-micro); overflow-wrap: anywhere;
   transition: opacity var(--slow) var(--ease), max-height var(--slow) var(--ease);
 }
 /* A restore note that the conversation has moved past fades out of the way (R21). */
 .acpResume[data-faded] { opacity: 0; }
 .acpResume[data-resume='failed'] {
-  border-color: color-mix(in srgb, var(--term-danger) 36%, var(--term-line));
-  background: color-mix(in srgb, var(--term-danger) 8%, var(--term-well));
-  color: var(--term-danger);
+  border-color: color-mix(in srgb, var(--danger) 32%, var(--line));
+  background: color-mix(in srgb, var(--danger) 7%, var(--acp-surface-subtle));
+  color: var(--danger);
 }
 .acpResumeDismiss {
   display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0;
   margin-left: auto; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent;
-  color: var(--term-text-3); cursor: pointer;
+  color: var(--text-3); cursor: pointer;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.acpResumeDismiss:hover { background: var(--term-hover); color: var(--term-fg); }
-.acpResumeDismiss:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
+.acpResumeDismiss:hover { background: var(--row-hover); color: var(--text); }
+.acpResumeDismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
   .acpResume, .acpResumeDismiss { transition: none; }
 }
@@ -92,48 +93,48 @@
 .acpDiagnosticsWrap {
   display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0;
   padding: var(--space-2) var(--space-2_5) var(--space-2) var(--space-3);
-  border: 1px solid var(--term-line); border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--term-well) 60%, var(--term-bg));
+  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent); border-radius: var(--radius-lg);
+  background: var(--acp-surface-subtle);
 }
-.acpDiagnostics { flex: 1 1 auto; min-width: 0; color: var(--term-text-3); font-size: var(--fs-micro); }
+.acpDiagnostics { flex: 1 1 auto; min-width: 0; color: var(--text-3); font-size: var(--fs-micro); }
 .acpDiagnosticsSummary {
   display: flex; align-items: center; gap: var(--space-1_5); min-height: 24px;
   list-style: none; cursor: pointer; border-radius: var(--radius-xs);
-  color: var(--term-text-2); font-weight: var(--fw-semibold);
+  color: var(--text-2); font-weight: var(--fw-semibold);
 }
 .acpDiagnosticsSummary::-webkit-details-marker { display: none; }
 .acpDiagnosticsSummary::before { display: none; }
-.acpDiagnosticsSummary:hover { color: var(--term-fg); }
-.acpDiagnosticsSummary:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 1px; }
-.acpDiagnosticsChevron { flex: none; color: var(--term-text-3); transition: transform var(--fast) var(--ease); }
+.acpDiagnosticsSummary:hover { color: var(--text); }
+.acpDiagnosticsSummary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.acpDiagnosticsChevron { flex: none; color: var(--text-3); transition: transform var(--fast) var(--ease); }
 .acpDiagnostics[open] > .acpDiagnosticsSummary > .acpDiagnosticsChevron { transform: rotate(90deg); }
 .acpDiagnosticsPre {
   max-height: 160px; margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-2_5);
-  overflow: auto; border: 1px solid var(--term-line); border-radius: var(--radius-sm);
-  background: var(--term-bg); color: var(--term-text-2);
+  overflow: auto; border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: var(--radius-sm);
+  background: var(--acp-code-bg); color: var(--text-2);
   font-family: var(--font-mono); font-size: var(--fs-micro);
   line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
-  scrollbar-width: thin; scrollbar-color: var(--term-thumb) transparent;
+  scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
 .acpDiagnosticsCopy { flex: none; }
 
 .acpError {
   width: 100%; max-width: var(--acp-column, 860px); margin: 0 auto;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--term-danger) 35%, var(--term-line));
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--term-danger) 7%, var(--term-bg));
-  color: var(--term-danger); font-size: var(--fs-caption); overflow-wrap: anywhere;
+  background: color-mix(in srgb, var(--danger) 7%, var(--acp-canvas));
+  color: var(--danger); font-size: var(--fs-caption); overflow-wrap: anywhere;
 }
 
 .acpEndpointResumeBanner {
   display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
   gap: var(--space-2); width: 100%; max-width: var(--acp-column, 860px); margin: 0 auto;
   padding: var(--space-2) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--term-accent) 32%, var(--term-line));
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--term-accent) 7%, var(--term-well));
-  color: var(--term-text-2); font-size: var(--fs-caption);
+  background: color-mix(in srgb, var(--accent) 6%, var(--acp-surface-subtle));
+  color: var(--text-2); font-size: var(--fs-caption);
 }
 .acpEndpointResumeCopy {
   display: flex; align-items: center; gap: var(--space-2); flex: 1 1 220px; min-width: 0;
@@ -145,43 +146,43 @@
 .acpEndpointResumeBtn {
   display: inline-flex; align-items: center; gap: var(--space-1);
   min-height: 28px; padding: 0 var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--term-accent) 55%, var(--term-line));
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
   border-radius: var(--radius-sm);
-  background: var(--term-accent); color: var(--term-on-accent);
+  background: var(--accent); color: var(--on-accent);
   font-size: var(--fs-micro); font-weight: var(--fw-semibold); cursor: pointer;
   transition: opacity var(--fast) var(--ease);
 }
 .acpEndpointResumeBtn:hover:not(:disabled) { opacity: 0.92; }
 .acpEndpointResumeBtn:disabled { opacity: 0.55; cursor: not-allowed; }
-.acpEndpointResumeBtn:focus-visible { outline: 2px solid var(--term-accent); outline-offset: 2px; }
+.acpEndpointResumeBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* Full-panel drag-and-drop overlay (R5). */
 .dropOverlay {
   position: absolute; z-index: 8; inset: 10px;
   display: grid; place-items: center; padding: var(--space-5);
-  border: 1.5px dashed color-mix(in srgb, var(--term-accent) 78%, var(--term-line));
+  border: 1.5px dashed color-mix(in srgb, var(--accent) 72%, var(--line));
   border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--term-bg) 84%, transparent);
+  background: color-mix(in srgb, var(--acp-canvas) 86%, transparent);
   backdrop-filter: blur(8px); pointer-events: none;
 }
 .dropCard {
   display: grid; justify-items: center; gap: var(--space-1_5); max-width: 100%;
   padding: var(--space-5) var(--space-6);
-  border: 1px solid color-mix(in srgb, var(--term-accent) 30%, var(--term-float-line));
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line-strong));
   border-radius: var(--radius-2xl);
-  background: var(--term-float); color: var(--term-fg);
-  box-shadow: 0 20px 44px -18px var(--term-shadow), 0 0 0 4px color-mix(in srgb, var(--term-accent) 10%, transparent);
+  background: var(--surface-raised); color: var(--text);
+  box-shadow: 0 20px 44px -18px var(--acp-shadow), 0 0 0 4px color-mix(in srgb, var(--accent) 10%, transparent);
   text-align: center;
 }
 .dropGlyph {
   display: grid; place-items: center; width: 48px; height: 48px; margin-bottom: var(--space-1);
-  border: 1px solid color-mix(in srgb, var(--term-accent) 26%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--term-accent) 12%, var(--term-raise));
-  color: var(--term-accent);
+  background: color-mix(in srgb, var(--accent) 11%, var(--acp-surface));
+  color: var(--accent);
 }
 .dropCard strong { font-size: var(--fs-title); font-weight: var(--fw-semibold); letter-spacing: -.01em; overflow-wrap: anywhere; }
-.dropCard > span:last-child { color: var(--term-text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.dropCard > span:last-child { color: var(--text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 
 @container acp-body (max-width: 900px) {
   .acpFooter, .acpError, .acpEndpointResumeBanner { max-width: none; }
