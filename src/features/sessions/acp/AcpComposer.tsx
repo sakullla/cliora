@@ -576,9 +576,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   );
   const filesExpected = canListFiles && (mentionCategory === 'all' || mentionCategory === 'files');
   const mentionReady = mention != null && (!filesExpected || fileState.query === mention.query);
-  const hasNonFileContext = (snapshot.terminals?.length ?? 0) > 0 || promptMentions.items.length > 0 || mentionCategory === 'terminal' || mentionCategory === 'prompts';
+  const hasNonFileContext = (snapshot.terminals?.length ?? 0) > 0
+    || promptMentions.items.length > 0
+    || promptMentions.loading
+    || mentionCategory === 'terminal'
+    || mentionCategory === 'prompts';
   // On non-local/endpoint targets without file access, open the context mention menu whenever
-  // the query is bare `@` or non-file context sources (terminals / prompts) are available.
+  // the query is bare `@` or non-file context sources (terminals / prompts) are available or loading.
   const mentionOpen = mentionActive && (canListFiles || hasNonFileContext || mention!.query === '');
   const menuItems = slashOpen ? slashMatches.length : mentionOpen && mentionReady ? mentionRows.length : 0;
   const menuOpen = slashOpen || mentionOpen;
@@ -650,7 +654,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   // Lazily query prompt templates for `@` mentions (available on every target, including Endpoint).
   useEffect(() => {
-    if (!mentionActive || !promptContext || (mentionCategory !== 'all' && mentionCategory !== 'prompts')) return;
+    if (!mentionActive || !promptContext || (mentionCategory !== 'all' && mentionCategory !== 'prompts')) {
+      setPromptMentions((current) => (current.loading ? { ...current, loading: false } : current));
+      return;
+    }
     const query = mention?.query ?? '';
     const id = (promptMentionSeq.current += 1);
     setPromptMentions((current) => ({ ...current, loading: true }));
@@ -1212,10 +1219,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   async function retry(target: { turnItemId: string; text: string; hasAttachments: boolean }) {
     if (!canSend || turnBusy || !live || hidden) return;
     if (imagesBusyNow()) { setBlocked('reading'); return; }
-    // Kept only when it is the same turn and the same prompt the timeline shows.
+    // Kept only when it is the same turn and the same prompt the timeline shows
+    // (including any prepended `@` context blocks composed by `deliver()`).
     const record = retryRef.current;
     const kept = record && record.turnItemId === target.turnItemId
-      && submittedImageText(record.text, record.items).trim() === target.text.trim() ? record : null;
+      && composePromptWithContexts(submittedImageText(record.text, record.items), record.items, { zh: isZh }).trim() === target.text.trim()
+      ? record : null;
     // Attachments given back to the tray are sent only while they are still there:
     // one the user removed from it is not sent again, and that is no loss.
     const present = new Set(attachmentsRef.current.map((item) => item.id));
@@ -1405,12 +1414,23 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setText(next, next.length);
   }
 
-  function insertPromptBody(body: string) {
+  function insertPromptBody(body: string, at?: number) {
     if (!body || !live || hidden) return;
     const current = draftRef.current;
     const node = inputRef.current;
-    const start = Math.max(0, Math.min(current.length, node?.selectionStart ?? caretRef.current));
-    const end = Math.max(start, Math.min(current.length, node?.selectionEnd ?? start));
+    const domMatches = Boolean(node && document.activeElement === node && node.value === current);
+    const rawStart = at != null
+      ? at
+      : domMatches
+        ? (node!.selectionStart ?? caretRef.current)
+        : caretRef.current;
+    const rawEnd = at != null
+      ? at
+      : domMatches
+        ? (node!.selectionEnd ?? rawStart)
+        : rawStart;
+    const start = Math.max(0, Math.min(current.length, rawStart));
+    const end = Math.max(start, Math.min(current.length, rawEnd));
     const before = current.slice(0, start);
     const after = current.slice(end);
     const prefix = before && !/[\s\n]$/.test(before) ? '\n' : '';
@@ -1528,10 +1548,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           return;
         }
         const targetPath = option.path;
+        const capturedSessionId = sessionIdRef.current;
         const loader = onLoadWorktreeDiff
           ? onLoadWorktreeDiff(targetPath)
-          : acp.worktreeFileDiff(sessionId, targetPath);
+          : acp.worktreeFileDiff(capturedSessionId, targetPath);
         void loader.then((diff) => {
+          if (sessionIdRef.current !== capturedSessionId) return;
           const formatted = formatGitDiffContextContent({
             path: diff.path,
             change: diff.change,
@@ -1548,6 +1570,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             sourceId: `git:${diff.path}`,
           });
         }).catch((value) => {
+          if (sessionIdRef.current !== capturedSessionId) return;
           setNotices((current) => [...new Set([...current, errorText(value)])]);
         });
         return;
@@ -1570,16 +1593,20 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (option.kind === 'prompt' && promptContext && option.sourceId) {
         const cleaned = removeMentionToken(draft, mention.start, caret);
         setText(cleaned.text, cleaned.caret);
+        const capturedSessionId = sessionIdRef.current;
         const targetContext = promptContext;
         const promptId = option.sourceId;
         const promptVersion = option.promptVersion ?? 1;
         void native.getPrompt(targetContext, promptId, promptVersion).then((document) => {
+          if (sessionIdRef.current !== capturedSessionId) return;
           // Insert raw prompt body preserving `{{cliora-secret:<uuid>}}` verbatim (never resolve secrets).
           if (document && typeof document.body === 'string' && document.body) {
-            insertPromptBody(document.body);
+            const insertAt = draftRef.current === cleaned.text ? cleaned.caret : undefined;
+            insertPromptBody(document.body, insertAt);
             void native.recordPromptUsage(targetContext, document.id, null, true).catch(() => {});
           }
         }).catch((value) => {
+          if (sessionIdRef.current !== capturedSessionId) return;
           setNotices((current) => [...new Set([...current, errorText(value)])]);
         });
       }
@@ -1719,6 +1746,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     () => suggestions.map((item) => `${item.label}\0${item.prompt}`).join('\x01'),
     [suggestions],
   );
+  // Reset suggestion dismissal when switching sessions or when a new turn clears suggestions,
+  // so identical suggestions emitted after a later turn appear cleanly again.
+  useEffect(() => {
+    setDismissedSuggestionsKey('');
+  }, [sessionId]);
+  useEffect(() => {
+    if (!suggestions.length) setDismissedSuggestionsKey('');
+  }, [suggestions.length, sessionId]);
   const showSuggestions = live && canSend && !turnBusy && !sending && suggestions.length > 0 && dismissedSuggestionsKey !== suggestionsKey;
   const mentionCategoryLabel = (id: MentionCategory): string => {
     switch (id) {
@@ -1786,7 +1821,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           <button type="button" className={styles.menuAction} data-acp-files-retry="" onMouseDown={(event) => event.preventDefault()} onClick={() => setFileRetry((count) => count + 1)}>{t('sessions.acpFilesRetry')}</button>
         </div>
           : filesExpected && (!mentionReady || fileState.loading) ? <p className={styles.menuEmpty} role="status">{t('sessions.acpFilesLoading')}</p>
-            : !mentionRows.length ? <p className={styles.menuEmpty} data-acp-files-empty="">
+            : !mentionRows.length && promptMentions.loading && (mentionCategory === 'prompts' || !filesExpected) ? <p className={styles.menuEmpty} role="status" data-acp-prompts-loading="">{isZh ? '正在查找 Prompt 模板…' : 'Loading prompt templates…'}</p>
+              : !mentionRows.length ? <p className={styles.menuEmpty} data-acp-files-empty="">
               <span>{mentionCategory === 'git'
                 ? (isZh ? '当前工作区暂无可引用的 Git 变更' : 'No Git worktree changes available')
                 : mentionCategory === 'terminal'

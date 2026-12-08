@@ -58,11 +58,13 @@ export function AcpExportDialog({
   const [copyState, setCopyState] = useState<'' | 'copied' | 'failed'>('');
   const [savedPath, setSavedPath] = useState('');
   const [error, setError] = useState('');
+  const savingRef = useRef(false);
   const copyTimerRef = useRef<number | undefined>(undefined);
 
   useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
   useEffect(() => {
     if (!open) {
+      savingRef.current = false;
       setSaving(false);
       setCopyState('');
       setSavedPath('');
@@ -99,33 +101,29 @@ export function AcpExportDialog({
   }
 
   async function handleSave() {
-    if (saving) return;
+    if (savingRef.current || saving) return;
+    savingRef.current = true;
+    setSaving(true);
     setError('');
     setSavedPath('');
-    const defaultPath = suggestedExportFilename(snapshot, toolName);
-    let destination: string | null = null;
     try {
-      destination = onPickDestination
+      const defaultPath = suggestedExportFilename(snapshot, toolName);
+      const destination = onPickDestination
         ? await onPickDestination(defaultPath)
         : await saveFileDialog({
           title: isZh ? '导出为 Markdown' : 'Export as Markdown',
           defaultPath,
           filters: [{ name: 'Markdown', extensions: ['md'] }],
         });
-    } catch (value) {
-      setError(errorText(value));
-      return;
-    }
-    // User cancelled the native save dialog: exit silently with no error and no overwrite.
-    if (!destination) return;
-    setSaving(true);
-    try {
+      // User cancelled the native save dialog: exit silently with no error and no overwrite.
+      if (!destination) return;
       if (onExportFile) await onExportFile(destination, markdown);
       else await acp.exportMarkdown(destination, markdown);
       setSavedPath(destination);
     } catch (value) {
       setError(errorText(value));
     } finally {
+      savingRef.current = false;
       setSaving(false);
     }
   }

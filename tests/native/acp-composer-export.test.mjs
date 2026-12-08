@@ -430,6 +430,18 @@ test('component contracts: submitPlainText isolation, capability-gated fork fall
   assert.match(composerSrc, /async function submitPlainText\(rawText:\s*string\)/);
   assert.match(composerSrc, /await deliver\(text,\s*\[\]\)/);
   assert.match(composerSrc, /data-acp-suggestions=/);
+  // T5-A2 regression guards:
+  // 1. Prompt insertion accepts explicit caret position and guards DOM selection & session identity.
+  assert.match(composerSrc, /function insertPromptBody\(body:\s*string,\s*at\?:\s*number\)/);
+  assert.match(composerSrc, /document\.activeElement === node && node\.value === current/);
+  assert.match(composerSrc, /insertPromptBody\(document\.body,\s*insertAt\)/);
+  // 2. Retry matches composed context-prefixed prompt text sent by deliver().
+  assert.match(composerSrc, /composePromptWithContexts\(submittedImageText\(record\.text,\s*record\.items\),\s*record\.items,\s*\{\s*zh:\s*isZh\s*\}\)\.trim\(\) === target\.text\.trim\(\)/);
+  // 3. Dismissed suggestions key resets when suggestions clear or session switches.
+  assert.match(composerSrc, /if \(!suggestions\.length\) setDismissedSuggestionsKey\(''\)/);
+  // 4. Endpoint/non-local prompt mention keeps menu open while debounced search is loading.
+  assert.match(composerSrc, /promptMentions\.loading/);
+  assert.match(composerSrc, /data-acp-prompts-loading=/);
 
   const endedSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpEndedBar.tsx', import.meta.url), 'utf8');
   assert.match(endedSrc, /data-acp-ended-reconnect=/);
@@ -448,4 +460,6 @@ test('component contracts: submitPlainText isolation, capability-gated fork fall
   assert.match(exportDialogSrc, /writeClipboard/);
   assert.match(exportDialogSrc, /data-acp-export-thinking=/);
   assert.match(exportDialogSrc, /data-acp-export-tools=/);
+  // 5. handleSave guards the entire picker + write lifecycle against double clicks.
+  assert.match(exportDialogSrc, /if \(savingRef\.current \|\| saving\) return;\s*savingRef\.current = true;\s*setSaving\(true\);/);
 });
