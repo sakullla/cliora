@@ -676,8 +676,10 @@ for(const width of widths)for(const theme of themes){
   const input=page.getByRole('dialog',{name:'导入提示词'});await input.getByLabel('JSON 内容').fill(JSON.stringify([{title:'通用审查',body:'先检查边界，再检查错误恢复。'},{title:'通用审查',body:'确认变更范围。\n检查回滚步骤。',tags:['release']}],null,2));
   await input.getByRole('button',{name:'预览导入'}).click();const imported=page.getByRole('dialog',{name:'确认导入内容'});await imported.getByText('发现同名或相同正文',{exact:false}).first().waitFor();await imported.getByText('本批次同名或相同正文',{exact:false}).first().waitFor();await capture('prompts-import-preview');
   await imported.getByRole('button',{name:'关闭',exact:true}).click();
-  await nav.getByRole('button',{name:'工作台',exact:true}).click();await page.getByRole('button',{name:'新建会话',exact:true}).first().click();
-  const session=page.locator('[data-workbench-launcher]');await session.getByLabel('初始提示词（可选）').fill('已有初始草稿');
+  await nav.getByRole('button',{name:'工作台',exact:true}).click();
+  const session=page.locator('[data-workbench-launcher]');const newBtn=page.getByRole('button',{name:'新建会话',exact:true}).first();
+  await session.or(newBtn).first().waitFor();if(!(await session.isVisible()))await newBtn.click();await session.waitFor();
+  await session.getByLabel('初始提示词（可选）').fill('已有初始草稿');
   await session.getByRole('button',{name:'查找提示词',exact:true}).click();const picker=page.getByRole('dialog',{name:'查找提示词'});await picker.getByRole('textbox',{name:'搜索提示词标题或完整正文'}).fill('全文后段命中-119');
   await picker.getByRole('button',{name:'模板 119',exact:true}).click();await picker.locator('pre').waitFor();await capture('prompts-workbench-picker');
   if(daily){await page.close();continue;}

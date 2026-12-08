@@ -1814,7 +1814,7 @@ for (const width of widths) {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
     await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
     await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('阅读与终端外观', 'Reading & terminal appearance'), exact: true }).click();
-    await page.getByRole('dialog', { name: copy('阅读与终端外观', 'Reading & terminal appearance') }).waitFor();
+    await page.getByRole('dialog', { name: copy('会话显示', 'Conversation appearance') }).waitFor();
   }, false, null, null, null, false, null, 'conversation');
   await shot('workbench-acp-slash-' + theme + '-' + width, theme, width, async (page) => {
     await acpInput(page).click();
@@ -2855,7 +2855,10 @@ for (const width of widths) {
     await page.locator('[data-activity-slot="rail"][data-activity-icon="live"]').waitFor();
   });
   await shot('workbench-shortcuts-' + theme + '-' + width, theme, width, async (page) => {
-    await page.getByRole('region', { name: copy('当前会话', 'Current session') }).getByRole('button', { name: copy('键盘快捷键', 'Keyboard shortcuts') }).click();
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
+    await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('键盘快捷键', 'Keyboard shortcuts'), exact: true }).click();
+    await page.getByRole('dialog', { name: copy('键盘快捷键', 'Keyboard shortcuts') }).waitFor();
   });
   await shot('workbench-empty-' + theme + '-' + width, theme, width, null, true);
 }

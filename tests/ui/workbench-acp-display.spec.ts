@@ -562,3 +562,45 @@ test('Inspector and embedded Diff view scale together with the session font size
   const scaledDiffSize = Number.parseFloat(await styleOf(diffRows, 'fontSize'));
   expect(scaledDiffSize).toBeGreaterThanOrEqual(15);
 });
+
+test('toggling the sidebar app theme switches an active ACP conversation between light and dark live', async ({ page }) => {
+  await openConversation(page, { theme: 'light' });
+  // Extend the synthetic Tauri bridge with set_theme so the sidebar theme buttons persist into App bootstrap state.
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const originalInvoke = internals.invoke;
+    let currentTheme = 'light';
+    internals.invoke = async (command: string, args: Record<string, unknown> = {}) => {
+      if (command === 'set_theme') {
+        currentTheme = String(args.theme ?? currentTheme);
+        return {
+          preferences: { schema_version: 1, managed_tools: ['codex'], theme: currentTheme, remote_ssh_enabled: false },
+          tools: [{ id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' }],
+        };
+      }
+      if (command === 'get_bootstrap') {
+        const res = await originalInvoke(command, args);
+        return res ? { ...res, preferences: { ...res.preferences, theme: currentTheme } } : res;
+      }
+      return originalInvoke(command, args);
+    };
+  });
+
+  const panel = panelOf(page);
+  const bgOfPanel = () => panel.evaluate((node) => getComputedStyle(node).backgroundColor);
+  const themeGroup = page.getByRole('group', { name: '切换主题' });
+
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(panel).not.toHaveAttribute('data-term-theme');
+  const lightBg = await bgOfPanel();
+
+  await themeGroup.getByRole('button', { name: '深色主题', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(panel).not.toHaveAttribute('data-term-theme');
+  await expect.poll(bgOfPanel).not.toBe(lightBg);
+
+  await themeGroup.getByRole('button', { name: '浅色主题', exact: true }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(panel).not.toHaveAttribute('data-term-theme');
+  await expect.poll(bgOfPanel).toBe(lightBg);
+});

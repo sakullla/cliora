@@ -1826,3 +1826,33 @@ test('R5-R7 redesign acceptance: unified context chips, explicit Send-Now label,
   for (const h of headHeights) expect(h).toBeLessThanOrEqual(36);
   await noHorizontalOverflow(page);
 });
+
+test('opening the direct-chat launcher with an existing session and pressing Escape returns losslessly to the active session', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [
+      snapshot({
+        id: 'a1',
+        title: '保留原会话',
+        timeline: [agentMessage('m1', '原会话内容不应丢失')] as any,
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  const panel = page.locator('[data-acp="true"][data-pane-session="a1"]');
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('原会话内容不应丢失');
+  const draft = panel.locator('[data-acp-composer] textarea');
+  await draft.fill('尚未发送的草稿');
+
+  // Open the direct-chat launcher over the existing session, then dismiss it via Escape.
+  const launcher = await openLauncher(page);
+  await expect(launcher.locator('[data-launcher-back]')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  await expect(launcher).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(panel).toContainText('原会话内容不应丢失');
+  await expect(draft).toHaveValue('尚未发送的草稿');
+  expect(await page.evaluate(() => (window as any).__acpTest.launches)).toEqual([]);
+});
