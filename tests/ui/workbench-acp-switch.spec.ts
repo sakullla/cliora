@@ -20,26 +20,35 @@ function timeline(prefix: string) {
   return items;
 }
 
-/** Records, frame by frame, what the visible conversation shows while `action` runs. */
-async function framesDuring(page: Page, action: () => Promise<void>) {
-  await page.evaluate(() => {
-    const store = window as unknown as { __frames: string[] };
+/** Records, frame by frame, what the visible conversation shows while `action` runs and settles. */
+async function framesDuring(page: Page, targetSession: string, action: () => Promise<void>) {
+  await page.evaluate((target) => {
+    const store = window as unknown as { __frames: string[]; __framesDone: boolean };
     store.__frames = [];
+    store.__framesDone = false;
     const start = performance.now();
+    let targetSince: number | null = null;
+    let targetCount = 0;
     const tick = () => {
       const pane = [...document.querySelectorAll<HTMLElement>('[data-acp="true"][data-pane-session]')].find((node) => !node.hidden);
       if (pane) {
         const rows = pane.querySelectorAll('[data-acp-row]').length;
         const tables = [...pane.querySelectorAll('table')].map((node) => node.getBoundingClientRect()).filter((rect) => rect.bottom > 0 && rect.top < innerHeight).map((rect) => Math.round(rect.top));
         store.__frames.push(`${pane.dataset.paneSession}|${rows}|${tables.join(',')}`);
+        if (pane.dataset.paneSession === target) {
+          if (targetSince === null) targetSince = performance.now();
+          targetCount += 1;
+        }
       }
-      if (performance.now() - start < 900) requestAnimationFrame(tick);
+      const now = performance.now();
+      const settled = targetSince !== null && targetCount >= 6 && now - targetSince >= 400;
+      if (!settled && now - start < 3000) requestAnimationFrame(tick);
+      else store.__framesDone = true;
     };
     requestAnimationFrame(tick);
-  });
+  }, targetSession);
   await action();
-  // A deliberate window: the frames after the switch are what this test reads.
-  await page.waitForTimeout(1000);
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __framesDone: boolean }).__framesDone)).toBe(true);
   return page.evaluate(() => (window as unknown as { __frames: string[] }).__frames);
 }
 
@@ -53,7 +62,7 @@ test('switching back to a conversation shows its rows at once and nothing moves 
   // Long enough for the hidden pane to let its rows go, as it does in use.
   await page.waitForTimeout(200);
 
-  const frames = (await framesDuring(page, () => tab('a1').click())).filter((frame) => frame.startsWith('a1|'));
+  const frames = (await framesDuring(page, 'a1', () => tab('a1').click())).filter((frame) => frame.startsWith('a1|'));
   expect(frames.length).toBeGreaterThan(3);
   // Never a blank conversation, and the tables in view stay where they first appeared.
   expect(frames.filter((frame) => frame.split('|')[1] === '0')).toEqual([]);

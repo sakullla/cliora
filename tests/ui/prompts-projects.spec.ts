@@ -82,7 +82,10 @@ test('late prompt body reads cannot insert into a different session', async ({ p
   await expect.poll(() => page.evaluate(() => typeof (window as any).__promptFixture.delayedRead)).toBe('function');
   await picker.getByRole('button', { name: '关闭', exact: true }).click();
   await page.locator('[data-session-id="s-b"]').click();
-  const input = page.getByRole('region', { name: '当前会话' }).getByRole('textbox', { name: /编写多行内容/ }); await input.fill('B draft');
+  await expect(page.locator('[data-session-id="s-b"]')).toHaveAttribute('aria-selected', 'true');
+  const input = page.getByRole('region', { name: '当前会话' }).getByRole('textbox', { name: /编写多行内容/ });
+  await expect(input).toHaveValue('');
+  await input.fill('B draft');
   await page.evaluate(() => (window as any).__promptFixture.delayedRead());
   await expect(input).toHaveValue('B draft');
 });
@@ -210,19 +213,20 @@ test('failed prompt reads reuse a same-scope snapshot across entries but never a
   await expect(pane.getByRole('button', { name: 'API 回归', exact: true })).toBeVisible();
   await page.evaluate(() => { (window as any).__promptFixture.failRead = true; });
   await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
   const place = async (search: string, option: RegExp) => {
-    await dialog.getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
+    await launcher.getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
     await page.getByRole('textbox', { name: /搜索/ }).last().fill(search);
     await page.getByRole('option', { name: option }).first().click();
   };
   await place('payment-api', /^payment-api 支付系统/);
-  await expect(dialog.getByText('暂时无法读取此位置的提示词。', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'API 回归', exact: true })).toHaveCount(0);
-  await expect(dialog.getByTitle('提示词刷新失败，当前显示上次成功读取的内容。', { exact: true })).toHaveCount(0);
+  await expect(launcher.getByText('暂时无法读取此位置的提示词。', { exact: true })).toBeVisible();
+  await expect(launcher.getByRole('button', { name: 'API 回归', exact: true })).toHaveCount(0);
+  await expect(launcher.getByTitle('提示词刷新失败，当前显示上次成功读取的内容。', { exact: true })).toHaveCount(0);
   await place('team-0/api', /^api 电商平台/);
-  await expect(dialog.getByTitle('提示词刷新失败，当前显示上次成功读取的内容。', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: 'API 回归', exact: true })).toBeVisible();
+  await expect(launcher.getByTitle('提示词刷新失败，当前显示上次成功读取的内容。', { exact: true })).toBeVisible();
+  await expect(launcher.getByRole('button', { name: 'API 回归', exact: true })).toBeVisible();
 });
 
 test('an empty scoped search offers the all-scope search and double-click inserts the prompt', async ({ page }) => {

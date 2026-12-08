@@ -312,8 +312,8 @@ test('a new session keeps the reference text and creates no secret', async ({ pa
   await expect(dialog).not.toBeVisible();
 
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const session = page.getByRole('dialog', { name: '新建工作台会话' });
+  const session = page.locator('[data-workbench-launcher]');
+  await expect(session).toBeVisible();
   const before = await page.evaluate(() => (window as unknown as { __secretCalls: string[] }).__secretCalls.length);
   await session.getByRole('button', { name: '查找提示词', exact: true }).click();
   const picker = page.getByRole('dialog', { name: '查找提示词' });

@@ -5,7 +5,7 @@ import { installReviewDesktop, REVIEW_SESSION_A, REVIEW_SESSION_B } from '../../
 async function startReview(page: Page, sessionId: string) {
   await page.locator(`[data-session-id="${sessionId}"]`).click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.locator('footer').getByLabel(/^Git 分支/).click();
+  await stage.locator('[data-stage-git-chip]').click();
   const group = page.getByRole('menu', { name: '在工作树中新开会话' }).getByRole('group', { name: '在 Twiglane 中审查' });
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查', exact: true }).click();
   const url = await page.evaluate(() => (window as any).__reviewFixture.outgoing.at(-1));
@@ -57,7 +57,7 @@ test('a new v3 result revision forces another Git read and a wrong checkout stay
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   const source = await startReview(page, REVIEW_SESSION_A);
   await deliver(page, source, { event: 'returned', outcome: 'reviewed', worktreeState: 'dirty', resultRevision: '1' });
-  await page.getByRole('region', { name: '当前会话' }).locator('footer').getByLabel(/^Git 分支/).click();
+  await page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]').click();
   const status = page.getByRole('menu', { name: '在工作树中新开会话' }).getByRole('group', { name: '在 Twiglane 中审查' }).getByRole('status');
   await expect(status).toContainText('2 个未提交');
   await page.evaluate((id) => { (window as any).__reviewFixture.statuses[id].worktreePath = '/work/commerce/team-0/API'; }, REVIEW_SESSION_A);

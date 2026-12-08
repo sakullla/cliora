@@ -99,15 +99,15 @@ async function fixture(page: Page, patch: { hold?: string; failure?: string; rel
     if (patch.release) state.release();
   }, patch);
 }
-/** The remote folder picker opens from 选择其他文件夹… in the same new-session dialog as this computer. */
+/** The remote folder picker opens from 选择其他文件夹… in the same workbench launcher as this computer. */
 async function directory(page: Page) {
   const navigation = page.getByRole('navigation', { name: '页面' });
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  if (!await dialog.isVisible()) {
+  const launcher = page.locator('[data-workbench-launcher]');
+  if (!await launcher.isVisible()) {
     if (!await page.getByRole('region', { name: '当前会话' }).isVisible()) await navigation.getByRole('button', { name: '工作台', exact: true }).click();
-    await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '新建会话' }).click();
+    await expect(launcher).toBeVisible();
   }
-  await dialog.getByRole('button', { name: '工作目录 / 项目' }).click();
+  await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('button', { name: '选择其他文件夹…' }).click();
   return page.getByRole('dialog', { name: '选择远程文件夹' });
 }
@@ -168,7 +168,7 @@ test('the picker browses folders with breadcrumbs, filter, keyboard and a typed 
   await expect(dialog.locator('footer code')).toHaveText('/manual/typed');
   await dialog.getByRole('button', { name: '选择此文件夹' }).click();
   await expect(dialog).toHaveCount(0);
-  const session = page.getByRole('dialog', { name: '新建工作台会话' });
+  const session = page.locator('[data-workbench-launcher]');
   await expect(session.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', 'typed · /manual/typed');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
@@ -229,7 +229,7 @@ test('the picker context menus open, choose, copy and favorite folders, and hist
   await row.click({ button: 'right' });
   await menu.getByRole('menuitem', { name: /选择此文件夹/ }).click();
   await expect(dialog).toHaveCount(0);
-  const session = page.getByRole('dialog', { name: '新建工作台会话' });
+  const session = page.locator('[data-workbench-launcher]');
   await expect(session.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', 'child · /fixture/key/child');
   const reopened = await directory(page);
   await expect(reopened.getByRole('group', { name: '收藏' }).getByRole('button', { name: /child/ })).toBeVisible();
@@ -243,9 +243,9 @@ test('a picked folder becomes a saved project only when the session starts, and 
   const dialog = await directory(page);
   await folders(dialog).getByRole('option', { name: 'child' }).click();
   await dialog.getByRole('button', { name: '选择此文件夹' }).click();
-  const session = page.getByRole('dialog', { name: '新建工作台会话' });
+  const session = page.locator('[data-workbench-launcher]');
   await fixture(page, { failure: 'save_remote_project' });
-  await session.locator('[data-dialog-save]').click();
+  await session.locator('[data-launcher-submit]').click();
   await expect(session.getByRole('alert')).toContainText('Permission denied fixture');
   await expect(session.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', 'child · /fixture/key/child');
 });
@@ -548,7 +548,6 @@ test('unknown creation inspection reads only the original host and path while an
   await fixture(page, { hold: 'create_remote_directory', createOutcome: 'unknown' });
   await createFolder(dialog, 'uncertain');
   await closePicker(page);
-  await page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('button', { name: '关闭', exact: true }).click();
   await switchHost(page, /password fixture/);
   dialog = await directory(page);
   await fixture(page, { hold: '', release: true });
@@ -593,7 +592,7 @@ test('a dispatched creation receipt survives closing and reopening its consumer'
   await fixture(page, { hold: 'create_remote_directory', createOutcome: 'unknown' });
   await createFolder(dialog, 'closed-unknown');
   await dialog.getByRole('button', { name: '关闭', exact: true }).click();
-  await page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('button', { name: '关闭', exact: true }).click();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
   await fixture(page, { hold: '', release: true });
   dialog = await directory(page);
   const receipt = dialog.getByRole('region', { name: '目录创建结果' });

@@ -8,8 +8,8 @@ async function projectAction(page: Page, name: string) {
 }
 
 async function chooseRepository(page: Page, search: string, option: RegExp) {
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await launcher.getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
   await page.getByRole('textbox', { name: /搜索/ }).last().fill(search);
   await page.getByRole('option', { name: option }).first().click();
 }
@@ -87,14 +87,13 @@ test('repository launch follows the project default YOLO mode', async ({ page })
 test('the new-session dialog starts from the saved default mode and follows the chosen place', async ({ page }) => {
   await install(page, 48, 'yolo', 'normal');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const modes = dialog.getByRole('radiogroup', { name: '启动模式' });
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  const modes = launcher.getByRole('radiogroup', { name: '启动模式' });
   await expect(modes.getByRole('radio', { name: /普通/ })).toHaveAttribute('aria-checked', 'true');
   await chooseRepository(page, 'team-0/api', /^api 电商平台/);
   await expect(modes.getByRole('radio', { name: /YOLO/ })).toHaveAttribute('aria-checked', 'true');
-  await dialog.getByRole('button', { name: '启动会话', exact: true }).click();
+  await launcher.locator('[data-launcher-submit]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__workspaceFixture.launches.length)).toBe(1);
   expect(await page.evaluate(() => (window as any).__workspaceFixture.launches[0].request.mode)).toBe('yolo');
 });
@@ -102,10 +101,9 @@ test('the new-session dialog starts from the saved default mode and follows the 
 test('the new-session dialog uses the CLI default mode for a plain opening', async ({ page }) => {
   await install(page, 48, 'normal', 'yolo');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: /^高级设置/ }).click();
-  const modes = dialog.getByRole('radiogroup', { name: '启动模式' });
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  const modes = launcher.getByRole('radiogroup', { name: '启动模式' });
   await expect(modes.getByRole('radio', { name: /YOLO/ })).toHaveAttribute('aria-checked', 'true');
 });
 
@@ -167,12 +165,12 @@ test('a closed scan can finish while the next scan is still selecting candidates
 test('new workbench sessions carry the chosen business project without creating a worktree', async ({ page }) => {
   await install(page);
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await expect(dialog.locator('[data-business-workspaces]')).toHaveCount(0);
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await expect(launcher.locator('[data-business-workspaces]')).toHaveCount(0);
   await chooseRepository(page, 'team-0/api', /^api 电商平台/);
-  await expect(dialog.getByRole('button', { name: '工作目录 / 项目', exact: true })).toContainText('api');
-  await dialog.getByRole('button', { name: '启动会话', exact: true }).click();
+  await expect(launcher.getByRole('button', { name: '工作目录 / 项目', exact: true })).toContainText('api');
+  await launcher.locator('[data-launcher-submit]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__workspaceFixture.launches.length)).toBe(1);
   const launched = await page.evaluate(() => (window as any).__workspaceFixture.launches[0]);
   expect(launched.workspaceId).toBe('workspace-commerce');
@@ -346,8 +344,9 @@ test('favorite repositories lead the list and the new-session directory picker',
 
   // The new-session directory picker lists the favorite first and carries worktrees as choices.
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  await page.getByRole('dialog', { name: '新建工作台会话' }).getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await launcher.getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
   // Repositories fold under their project: the heading shows the count and opens with a click.
   // Read this listbox itself: the dialog's connection-source picker is a native <select>, whose
   // <option> rows are the first role=option matches on the page.
@@ -518,9 +517,9 @@ test('a single-checkout project is one choice and folding a project keeps the li
     window.dispatchEvent(new CustomEvent('cliora:business-workspaces-changed', { detail: { workspace: payments } }));
   });
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-  await page.getByRole('button', { name: '新建会话', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: '新建工作台会话' });
-  await dialog.getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await launcher.getByRole('button', { name: '工作目录 / 项目', exact: true }).click();
 
   // No "支付系统 ▸ payment-api" tree for one checkout: the repository row stands in for the project.
   await expect(page.getByRole('option', { name: /^支付系统/ })).toHaveCount(0);
@@ -542,8 +541,8 @@ test('a single-checkout project is one choice and folding a project keeps the li
   expect(overflow).toEqual({ x: 0, y: 0 });
 
   await single.click();
-  await expect(dialog.getByRole('button', { name: '工作目录 / 项目', exact: true })).toContainText('payment-api');
-  await expect(dialog.getByRole('button', { name: '工作目录 / 项目', exact: true })).toHaveAttribute('title', /支付系统 \/ payment-api/);
+  await expect(launcher.getByRole('button', { name: '工作目录 / 项目', exact: true })).toContainText('payment-api');
+  await expect(launcher.getByRole('button', { name: '工作目录 / 项目', exact: true })).toHaveAttribute('title', /支付系统 \/ payment-api/);
 });
 
 test('a favorite flips at once without disabling the list and reverts when saving fails', async ({ page }) => {
