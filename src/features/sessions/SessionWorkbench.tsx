@@ -2370,11 +2370,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   useEffect(() => {
     // The dialog keeps only a YOLO choice this launch can express: a conversation's entry
-    // must declare a YOLO form, a terminal launch needs the adapter's YOLO arguments.
-    if (!dialogYolo.available && launchMode === 'yolo') setLaunchMode('normal');
+    // must declare a YOLO form, a terminal launch needs the adapter's YOLO arguments, and
+    // an endpoint launch carries its own client-side YOLO mode regardless of the local tool.
+    if (!endpointId && !dialogYolo.available && launchMode === 'yolo') setLaunchMode('normal');
     if (!selectedLaunchTool?.resumeLatestAvailable && resumeLatest) setResumeLatest(false);
     if (dialogInteraction === 'acp' && resumeLatest) setResumeLatest(false);
-  }, [selectedLaunchTool, launchMode, resumeLatest, dialogInteraction, dialogYolo]);
+  }, [endpointId, selectedLaunchTool, launchMode, resumeLatest, dialogInteraction, dialogYolo]);
 
   useEffect(() => {
     const previousId = findSessionRef.current;

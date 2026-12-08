@@ -666,6 +666,7 @@ test('R9: sanitized Markdown export via toolbar & EndedBar handles save, silent 
 test('R2: New Session dialog keeps Endpoint protocol, permission mode, directories, system prompt, and MCP options reachable and forwards EndpointLaunchOptions', async ({ page }) => {
   await installAcpMock(page, {
     interaction: 'terminal',
+    yoloAvailable: false,
     conversations: [snapshot({ id: 'a1' })],
     endpoints: [{
       id: 'endpoint-1',
@@ -705,10 +706,22 @@ test('R2: New Session dialog keeps Endpoint protocol, permission mode, directori
   await options.locator('[data-acp-protocol="auto"]').click();
   await expect(options.locator('[data-acp-protocol="auto"]')).toHaveAttribute('aria-checked', 'true');
 
-  // Configure permission mode -> yolo (while local access & worktree fields stay absent).
+  // Configure permission mode -> yolo even when background local CLI has yoloAvailable: false.
   await options.locator('#adv-tab-launch').click();
   await expect(options.locator('[data-launch-access]')).toHaveCount(0);
   await expect(options.locator('[data-place-field]')).toHaveCount(0);
+  await options.locator('[data-mode="yolo"]').click();
+  await expect(options.locator('[data-mode="yolo"]')).toHaveAttribute('aria-checked', 'true');
+
+  // Switching back to the YOLO-less local CLI cleanly resets YOLO to normal; re-selecting Endpoint restores YOLO selection.
+  await options.locator('#adv-tab-protocol').click();
+  await dialog.locator('[data-endpoint-option="local"]').click();
+  await dialog.locator('#adv-tab-launch').click();
+  await expect(dialog.locator('[data-mode="normal"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(dialog.locator('[data-mode="yolo"]')).toBeDisabled();
+  await dialog.locator('#adv-tab-protocol').click();
+  await dialog.locator('[data-endpoint-option="endpoint-1"]').click();
+  await options.locator('#adv-tab-launch').click();
   await options.locator('[data-mode="yolo"]').click();
   await expect(options.locator('[data-mode="yolo"]')).toHaveAttribute('aria-checked', 'true');
 
