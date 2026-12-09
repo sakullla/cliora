@@ -571,6 +571,8 @@ details[open] > summary > .disclosure,
 .message:hover .messageAction, .message:focus-within .messageAction,
 .message:hover .messageTools .iconAction, .message:focus-within .messageTools .iconAction,
 .messageCopy[data-copy-result] { opacity: 1; }
+.message:hover .messageAction:disabled, .message:focus-within .messageAction:disabled,
+.message:hover .messageTools .iconAction:disabled, .message:focus-within .messageTools .iconAction:disabled { opacity: .45; }
 /* Replies without a head row float their hover actions just below the body's right edge
    so they never reserve a permanent blank strip between consecutive messages or overlap
    top-aligned code block headers. */

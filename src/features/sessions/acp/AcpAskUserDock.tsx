@@ -224,7 +224,10 @@ export function AcpActionDock({
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const mountedRef = useRef(true);
-  useEffect(() => () => { mountedRef.current = false; }, []);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const batchRunningRef = useRef(false);
   const prevLiveIdsRef = useRef<string[]>(liveIds);
   const submittedRef = useRef(new Set<string>());

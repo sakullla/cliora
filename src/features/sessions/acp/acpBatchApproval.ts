@@ -48,25 +48,33 @@ export type BatchApprovalRunDeps = {
 };
 
 /**
- * Strictly matches an explicit one-time allow option (`kind === 'allow_once'`).
- * Never matches permanent (`allow_always`), session (`allow_session`), or unknown kinds.
+ * Strictly matches an unambiguous, explicit one-time allow option (`kind === 'allow_once'`).
+ * Never matches permanent (`allow_always`), session (`allow_session`), or unknown kinds,
+ * and returns `null` when multiple `allow_once` choices exist so ambiguous decisions stay individual.
  */
 export function findOnceAllowOption(options: readonly AcpPermissionOption[]): AcpPermissionOption | null {
+  let match: AcpPermissionOption | null = null;
   for (const option of options) {
-    if (option.kind === 'allow_once' && option.optionId) return option;
+    if (option.kind !== 'allow_once' || !option.optionId) continue;
+    if (match) return null;
+    match = option;
   }
-  return null;
+  return match;
 }
 
 /**
- * Strictly matches an explicit one-time reject option (`kind === 'reject_once'`).
- * Never matches permanent (`reject_always`), session, or unknown kinds.
+ * Strictly matches an unambiguous, explicit one-time reject option (`kind === 'reject_once'`).
+ * Never matches permanent (`reject_always`), session, or unknown kinds,
+ * and returns `null` when multiple `reject_once` choices exist so ambiguous decisions stay individual.
  */
 export function findOnceRejectOption(options: readonly AcpPermissionOption[]): AcpPermissionOption | null {
+  let match: AcpPermissionOption | null = null;
   for (const option of options) {
-    if (option.kind === 'reject_once' && option.optionId) return option;
+    if (option.kind !== 'reject_once' || !option.optionId) continue;
+    if (match) return null;
+    match = option;
   }
-  return null;
+  return match;
 }
 
 /**

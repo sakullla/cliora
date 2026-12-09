@@ -56,6 +56,16 @@ test('findOnceAllowOption and findOnceRejectOption strictly match only allow_onc
   // Empty optionId is rejected even if kind matches.
   assert.equal(findOnceAllowOption([{ optionId: '', name: 'Empty', kind: 'allow_once' }]), null);
   assert.equal(findOnceRejectOption([{ optionId: '', name: 'Empty', kind: 'reject_once' }]), null);
+
+  // Ambiguous multiple allow_once / reject_once options must return null so they stay individual.
+  assert.equal(findOnceAllowOption([
+    { optionId: 'a-1', name: 'Run read-only', kind: 'allow_once' },
+    { optionId: 'a-2', name: 'Run with write', kind: 'allow_once' },
+  ]), null);
+  assert.equal(findOnceRejectOption([
+    { optionId: 'r-1', name: 'Reject quietly', kind: 'reject_once' },
+    { optionId: 'r-2', name: 'Reject and abort', kind: 'reject_once' },
+  ]), null);
 });
 
 test('collectBatchablePermissions requires >=2 ordinary permissions and excludes access, questions, elicitations, and lasting-only permissions', () => {
@@ -217,7 +227,23 @@ test('runBatchApproval submits serially, skips expired entries in real time, and
   assert.deepEqual(failedHooks, ['req-3']);
 });
 
-test('AcpAskUserDock batch buttons never bind single-key shortcuts', () => {
+test('collectBatchablePermissions excludes ambiguous multi-allow_once permissions from batch allow', () => {
+  const plan = collectBatchablePermissions([
+    toolPermission('t1', 'req-1', [
+      { optionId: 'a-1', name: 'Allow mode A', kind: 'allow_once' },
+      { optionId: 'a-2', name: 'Allow mode B', kind: 'allow_once' },
+      { optionId: 'r-1', name: 'Reject once', kind: 'reject_once' },
+    ]),
+    toolPermission('t2', 'req-2', STANDARD_OPTIONS),
+  ]);
+
+  assert.equal(plan.canBatchAllow, false);
+  assert.equal(plan.allowOnce.length, 1);
+  assert.equal(plan.canBatchReject, true);
+  assert.equal(plan.rejectOnce.length, 2);
+});
+
+test('AcpAskUserDock batch buttons never bind single-key shortcuts and mountedRef resets on StrictMode remount', () => {
   const dockSource = readFileSync(new URL('../../src/features/sessions/acp/AcpAskUserDock.tsx', import.meta.url), 'utf8');
   const allowMatch = dockSource.match(/<button[\s\S]*?data-acp-batch-allow=""[\s\S]*?>/);
   const rejectMatch = dockSource.match(/<button[\s\S]*?data-acp-batch-reject=""[\s\S]*?>/);
@@ -226,4 +252,9 @@ test('AcpAskUserDock batch buttons never bind single-key shortcuts', () => {
   for (const snippet of [allowMatch[0], rejectMatch[0]]) {
     assert.equal(/aria-keyshortcuts|data-shortcut/.test(snippet), false, 'batch button must not bind single-key shortcuts');
   }
+  assert.match(
+    dockSource,
+    /useEffect\(\(\)\s*=>\s*\{\s*mountedRef\.current\s*=\s*true;\s*return\s*\(\)\s*=>\s*\{\s*mountedRef\.current\s*=\s*false;\s*\};\s*\},\s*\[\]\)/,
+    'mountedRef must reset to true in mount effect for React StrictMode remount compatibility',
+  );
 });

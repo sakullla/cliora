@@ -905,6 +905,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     });
     void handleNewWithSummary(summary, { openDialog: true });
   }, [toolName, i18n.language, handleNewWithSummary]);
+  const canProtocolForkNow = supportsFork && Boolean(snapshot.nativeSessionId);
   const branchDisabled = readOnly || !live || login || snapshot.state === 'starting' || turnBusy || Boolean(pending);
   const branchTitle = readOnly
     ? t('sessions.acpBranchDisabledReadOnly')
@@ -912,14 +913,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       ? t('sessions.acpBranchDisabledNotReady')
       : (turnBusy || Boolean(pending))
         ? t('sessions.acpBranchDisabledBusy')
-        : supportsFork
+        : canProtocolForkNow
           ? t('sessions.acpBranchFromHereHint')
           : t('sessions.acpBranchSummaryHint');
   const handleBranchFromMessage = useCallback((message: AcpMessage) => {
     if (readOnly) return;
     const snap = snapshotRef.current;
     if (!acpIsLive(snap) || acpNeedsLogin(snap) || snap.state === 'starting') return;
-    if (acpTurnActive(snap) || pendingRef.current) return;
+    if (acpTurnActive(snap) || turnWaiting(snap) || pendingRef.current) return;
 
     const branchDraft = buildBranchDraftFromMessage(snap, message.id, {
       toolName,
