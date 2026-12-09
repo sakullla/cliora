@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { isAllowedMarkdownImageSrc, isSafeResolvedImageUrl } from '../../lib/mathGuard';
 import { acp, native, nativeAvailable } from '../../lib/native';
+import { useToastContext } from '../../lib/toast';
 import { isEditableTarget } from '../../lib/shortcut';
 import { getTerminalPreferences, subscribeTerminalPreferences } from '../../lib/terminalPreferences';
 import type {
@@ -11,12 +12,17 @@ import type {
   AcpAttachment,
   AcpCheckpointList,
   AcpFileList,
+  AcpHunkRange,
+  AcpHunkRevertResult,
   AcpImageFile,
   AcpMessage,
   AcpNativeSessionPage,
+  AcpReviewFileDiff,
+  AcpReviewScope,
   AcpRevertPreview,
   AcpRevertResult,
   AcpSessionSnapshot,
+  AcpUndoResult,
   AcpWorktreeChanges,
   AcpWorktreeFileDiff,
 } from '../../types/acp';
@@ -198,6 +204,9 @@ export type AcpConversationBridge = {
   checkpoints: (sessionId: string) => Promise<AcpCheckpointList>;
   previewRevert: (sessionId: string, turnId: string, path: string | null) => Promise<AcpRevertPreview>;
   revertCheckpoint: (sessionId: string, turnId: string, path: string | null) => Promise<AcpRevertResult>;
+  reviewFileDiff: (sessionId: string, scope: AcpReviewScope, path: string) => Promise<AcpReviewFileDiff>;
+  revertHunk: (sessionId: string, scope: AcpReviewScope, path: string, baseRef: string, expectedHash: string, hunk: AcpHunkRange) => Promise<AcpHunkRevertResult>;
+  undoRevert: (sessionId: string, undoId: string) => Promise<AcpUndoResult>;
   forkSession: (
     sessionId: string,
     sourceNativeId: string | null,
@@ -700,12 +709,75 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     [bridge, sessionId],
   );
 
-  const handleRevertCheckpoint = useCallback(async (turnId: string, path: string | null) => {
-    const result = await bridge.current.revertCheckpoint(sessionId, turnId, path);
+  // R1/R2: checkpoint-net hunk review, and an undo offered after every revert.
+  const toasts = useToastContext();
+  const [reviewRevision, setReviewRevision] = useState(0);
+  const filesChanged = useCallback(() => {
+    setReviewRevision((value) => value + 1);
     void refreshCheckpoints();
     void refreshWorktreeChanges();
+  }, [refreshCheckpoints, refreshWorktreeChanges]);
+
+  const undoRevert = useCallback(async (undoId: string) => {
+    try {
+      const result = await bridge.current.undoRevert(sessionId, undoId);
+      if (result.status === 'restored') {
+        toasts?.showNotice(t('sessions.acpRevertUndone', { paths: result.paths.join('、') }));
+      } else if (result.status === 'changed_since_revert') {
+        toasts?.showWarning(t('sessions.acpRevertUndoChanged', { paths: result.paths.join('、') }));
+      } else if (result.status === 'turn_busy') {
+        toasts?.showWarning(t('sessions.acpRevertUndoBusy'));
+      } else if (result.status === 'expired') {
+        toasts?.showWarning(t('sessions.acpRevertUndoExpired'));
+      } else {
+        toasts?.showWarning(t('sessions.acpRevertUndoUnavailable'));
+      }
+    } catch (value) {
+      toasts?.showWarning(t('sessions.acpRevertUndoFailed', { reason: String((value as { message?: string })?.message ?? value ?? '') }));
+    } finally {
+      filesChanged();
+    }
+  }, [bridge, sessionId, toasts, t, filesChanged]);
+
+  /** "已回退 · 撤销": a non-blocking toast whose action undoes this revert. */
+  const offerUndo = useCallback((undoId: string | null, target: string) => {
+    const text = t('sessions.acpRevertToast', { target });
+    if (!undoId) {
+      toasts?.showNotice(text);
+      return;
+    }
+    toasts?.showAction(text, { label: t('sessions.acpRevertUndo'), run: () => { void undoRevert(undoId); } });
+  }, [t, toasts, undoRevert]);
+
+  const handleRevertCheckpoint = useCallback(async (turnId: string, path: string | null) => {
+    const result = await bridge.current.revertCheckpoint(sessionId, turnId, path);
+    filesChanged();
+    const touched = [...result.restored, ...result.deleted];
+    if (touched.length > 0) offerUndo(result.undoId ?? null, touched.join('、'));
     return result;
-  }, [bridge, sessionId, refreshCheckpoints, refreshWorktreeChanges]);
+  }, [bridge, sessionId, filesChanged, offerUndo]);
+
+  const handleReviewFileDiff = useCallback(
+    (scope: AcpReviewScope, path: string) => bridge.current.reviewFileDiff(sessionId, scope, path),
+    [bridge, sessionId],
+  );
+
+  const handleRevertHunk = useCallback(async (scope: AcpReviewScope, review: AcpReviewFileDiff, hunk: AcpHunkRange) => {
+    const result = await bridge.current.revertHunk(sessionId, scope, review.path, review.baseRef, review.currentHash, hunk);
+    if (result.status === 'reverted') {
+      filesChanged();
+      offerUndo(result.undoId, result.path);
+    }
+    return result;
+  }, [bridge, sessionId, filesChanged, offerUndo]);
+
+  // A finished turn may have rewritten the reviewed files.
+  const wasTurnBusyForReviewRef = useRef(turnBusy);
+  useEffect(() => {
+    const wasBusy = wasTurnBusyForReviewRef.current;
+    wasTurnBusyForReviewRef.current = turnBusy;
+    if (wasBusy && !turnBusy) setReviewRevision((value) => value + 1);
+  }, [turnBusy]);
 
   // Auto-load worktree changes & checkpoints when Inspector opens for this session.
   useEffect(() => {
@@ -1484,6 +1556,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         checkpoints={checkpoints}
         onPreviewRevert={readOnly ? undefined : handlePreviewRevert}
         onRevertCheckpoint={readOnly ? undefined : handleRevertCheckpoint}
+        onReviewFileDiff={readOnly || !nativeAvailable ? undefined : handleReviewFileDiff}
+        onRevertHunk={readOnly || !nativeAvailable ? undefined : handleRevertHunk}
+        reviewRevision={reviewRevision}
         onForkTurn={supportsFork && live && !readOnly ? (_turnId, anchorMessageId) => handleForkSession(snapshotRef.current.nativeSessionId, anchorMessageId) : undefined}
         onSummaryFromTurn={!supportsFork && !readOnly ? (turnId) => openSummaryNewForTurn(turnId) : undefined}
       />

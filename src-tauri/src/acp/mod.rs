@@ -99,7 +99,8 @@ pub use capabilities::{
     LEGACY_MODEL_CONFIG_ID,
 };
 pub use checkpoint::{
-    AcpCheckpointList, AcpCheckpointSummary, AcpRevertFilePlan, AcpRevertPreview, AcpRevertResult,
+    AcpCheckpointList, AcpCheckpointSummary, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpRevertFilePlan,
+    AcpRevertPreview, AcpRevertResult, AcpUndoResult, TURN_BUSY_MESSAGE,
 };
 pub use worktree_diff::{AcpWorktreeChange, AcpWorktreeChanges, AcpWorktreeFileDiff};
 pub use access::{AccessAnswer, AccessKind};
@@ -4787,6 +4788,29 @@ pub fn preview_revert(id: &str, turn_id: &str, path: Option<&str>) -> Result<Acp
 /// Execute a local Git checkpoint revert and append a host timeline notice.
 pub fn revert_checkpoint(id: &str, turn_id: &str, path: Option<&str>) -> Result<AcpRevertResult, String> {
     lookup(id)?.revert_checkpoint(turn_id, path)
+}
+
+/// Checkpoint-net diff of one file for hunk review (ADR-1): the scope's
+/// pre-turn blob against the file on disk now.
+pub fn review_file_diff(id: &str, scope: &str, path: &str) -> Result<AcpReviewFileDiff, String> {
+    Ok(lookup(id)?.review_file_diff(scope, path))
+}
+
+/// Revert one hunk of a reviewed net diff when the file still matches it.
+pub fn revert_hunk(
+    id: &str,
+    scope: &str,
+    path: &str,
+    base_ref: &str,
+    expected_hash: &str,
+    hunk: AcpHunkRange,
+) -> Result<AcpHunkRevertResult, String> {
+    lookup(id)?.revert_hunk(scope, path, base_ref, expected_hash, hunk)
+}
+
+/// Undo the latest hunk, file or turn revert of one session (ADR-2).
+pub fn undo_revert(id: &str, undo_id: &str) -> Result<AcpUndoResult, String> {
+    lookup(id)?.undo_revert(undo_id)
 }
 
 /// Result of preparing a `session/fork` launch: an endpoint session opens

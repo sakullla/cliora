@@ -937,4 +937,56 @@ export type AcpRevertResult = {
   turnId: string;
   restored: string[];
   deleted: string[];
+  /** Undo record this revert left; null when nothing changed or the content exceeded the undo budget. */
+  undoId: string | null;
+};
+
+/** Diff review scopes backed by a checkpoint (the worktree scope has none). */
+export type AcpReviewScope = 'turn' | 'all';
+
+/** Why a checkpoint-net file diff is unavailable. */
+export type AcpReviewUnavailableReason =
+  | 'ssh_unsupported' | 'endpoint_unsupported' | 'not_git_repo' | 'git_missing' | 'no_checkpoint'
+  | 'unsupported_scope' | 'outside' | 'symlink' | 'unsupported_path' | 'too_large' | 'binary'
+  | 'not_utf8' | 'not_found' | 'read_failed';
+
+/** Checkpoint-net diff of one file: the scope's pre-turn content against the file on disk (ADR-1). */
+export type AcpReviewFileDiff = {
+  available: boolean;
+  reason: AcpReviewUnavailableReason | null;
+  /** Repository-relative path a hunk revert addresses. */
+  path: string;
+  /** Content before the turn; null when the file did not exist then. */
+  baseText: string | null;
+  /** Content on disk; null when the file does not exist now. */
+  currentText: string | null;
+  /** Blob id of the base, or `absent`. */
+  baseRef: string;
+  /** SHA-256 of the bytes on disk, or `absent`. */
+  currentHash: string;
+};
+
+/** One net-diff hunk in `splitLines` numbering; a zero count marks a pure insertion or deletion. */
+export type AcpHunkRange = {
+  oldStart: number;
+  oldCount: number;
+  newStart: number;
+  newCount: number;
+};
+
+/** Outcome of reverting one hunk. */
+export type AcpHunkRevertResult = {
+  status: 'reverted' | 'conflict' | 'turn_busy' | 'unavailable';
+  /** conflict: base_changed | file_changed | hunk_mismatch; unavailable: the review reason. */
+  reason: string | null;
+  path: string;
+  undoId: string | null;
+};
+
+/** Outcome of undoing the latest revert. */
+export type AcpUndoResult = {
+  status: 'restored' | 'changed_since_revert' | 'expired' | 'turn_busy' | 'unavailable';
+  reason: string | null;
+  /** Paths written back; for changed_since_revert the paths edited since the revert. */
+  paths: string[];
 };

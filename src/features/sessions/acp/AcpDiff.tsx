@@ -51,8 +51,10 @@ import {
 import {
   buildSplitHunkRowMap,
   computeRowLimitForHunk,
+  diffHunkRanges,
   extractDiffHunks,
   stepHunkIndex,
+  type DiffHunkRange,
 } from './diffHunksModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
@@ -71,6 +73,27 @@ const DIFF_HIGHLIGHT_MAX_SIDE_CHARS = 24_000;
 
 type DisplaySkipRow = NumberedDiffSkipRow & { skipKey: string };
 type DisplayRow = DisplaySkipRow | NumberedDiffLineRow;
+
+/**
+ * Hunk-level review on a checkpoint-net diff (ADR-1). The actions of a hunk
+ * appear only while it is hovered or holds keyboard focus; a kept hunk folds
+ * to one "已保留" row.
+ */
+export type AcpDiffHunkReview = {
+  /** Content hashes of the hunks marked kept. */
+  kept: ReadonlySet<string>;
+  /** Why the reject action cannot run now (a turn is running); read on hover. */
+  disabledReason?: string | null;
+  /** Hash of the hunk being reverted right now. */
+  pendingHash?: string | null;
+  onReject: (hunk: DiffHunkRange) => void;
+  onKeep: (hunk: DiffHunkRange) => void;
+  onUnkeep: (hunk: DiffHunkRange) => void;
+  /** File-level review actions shown while the diff header is hovered or focused. */
+  fileActions?: ReactNode;
+  /** Reports the file's hunks so file and turn actions can address all of them. */
+  onHunks?: (hunks: readonly DiffHunkRange[]) => void;
+};
 
 type CommentDraftTarget = {
   side: AcpDiffCommentSide;
@@ -267,6 +290,7 @@ export function AcpDiff({
   searchCase = false,
   commentsEnabled,
   defaultViewMode,
+  hunkReview,
 }: {
   path: string;
   oldText: string | null;
@@ -300,6 +324,8 @@ export function AcpDiff({
   commentsEnabled?: boolean;
   /** Optional initial view mode override when no persisted preference exists. */
   defaultViewMode?: AcpDiffViewMode;
+  /** Hunk reject/keep actions for a checkpoint-net diff; absent everywhere else. */
+  hunkReview?: AcpDiffHunkReview | null;
 }) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
@@ -327,6 +353,7 @@ export function AcpDiff({
   const [pendingScrollHunk, setPendingScrollHunk] = useState<{ index: number; nonce: number } | null>(null);
   const lastScrolledNonceRef = useRef(-1);
   const [wrap, setWrap] = useState(true);
+  const [revealedKept, setRevealedKept] = useState<ReadonlySet<string>>(() => new Set());
   const [openError, setOpenError] = useState('');
   const [patchResult, setPatchResult] = useState<'' | 'copied' | 'failed'>('');
   const patchTimerRef = useRef<number | undefined>(undefined);
@@ -451,6 +478,10 @@ export function AcpDiff({
     lastScrolledNonceRef.current = -1;
   }, [path, oldText, newText]);
 
+  useEffect(() => {
+    setRevealedKept(new Set());
+  }, [path]);
+
   const canExpandSkip = oldText != null && !partial && !previousOmitted;
 
   const displayRows = useMemo<DisplayRow[]>(() => {
@@ -510,6 +541,15 @@ export function AcpDiff({
   );
 
   const hunks = useMemo(() => extractDiffHunks(displayRows), [displayRows]);
+  const reviewing = Boolean(hunkReview);
+  const hunkRanges = useMemo(
+    () => (reviewing ? diffHunkRanges(displayRows, hunks) : []),
+    [reviewing, displayRows, hunks],
+  );
+  const onHunks = hunkReview?.onHunks;
+  useEffect(() => {
+    if (onHunks && diff) onHunks(diff.tooLarge ? [] : hunkRanges);
+  }, [onHunks, hunkRanges, diff]);
   const safeActiveHunkIndex = hunks.length > 0
     ? Math.min(Math.max(activeHunkIndex, 0), hunks.length - 1)
     : -1;
@@ -944,6 +984,299 @@ export function AcpDiff({
     </div>;
   }
 
+  function renderSplitRow(row: (typeof splitRows)[number], index: number): ReactNode {
+    if (row.kind === 'skip') {
+      return renderSkipRow(row.skip, true);
+    }
+    const leftTarget = canComment ? commentTargetForSplitCell(row.left, 'old') : null;
+    const rightTarget = canComment ? commentTargetForSplitCell(row.right, 'new') : null;
+    const leftSyntax = row.left?.oldLine != null ? syntaxLines.oldLines?.[row.left.oldLine - 1] : undefined;
+    const rightSyntax = row.right?.newLine != null ? syntaxLines.newLines?.[row.right.newLine - 1] : undefined;
+    const leftComments = leftTarget ? (commentsByRowKey.get(commentKey('old', leftTarget.line)) ?? []) : [];
+    const rightComments = rightTarget ? (commentsByRowKey.get(commentKey('new', rightTarget.line)) ?? []) : [];
+    const combinedComments = leftComments.length && rightComments.length
+      ? [...leftComments, ...rightComments]
+      : leftComments.length
+        ? leftComments
+        : rightComments;
+    const draftOnLeft = Boolean(
+      draftTarget && leftTarget && draftTarget.side === 'old' && draftTarget.line === leftTarget.line,
+    );
+    const draftOnRight = Boolean(
+      draftTarget && rightTarget && draftTarget.side === 'new' && draftTarget.line === rightTarget.line,
+    );
+    const activeRowDraft = draftOnLeft || draftOnRight ? draftTarget : null;
+    const splitHunkStart = splitHunkLookup?.startByRow.get(index);
+    const splitRowHunk = splitHunkLookup?.hunkByRow.get(index);
+    const splitHunkEnd = splitHunkLookup?.endByRow.get(index) !== undefined;
+    const isSplitHunkActive = splitRowHunk !== undefined && highlightedHunkIndex === splitRowHunk;
+
+    return <Fragment key={`split:${index}`}>
+      <div
+        className={`${styles.diffSplitRow} ${inspectorStyles.diffSplitRowRefined}`}
+        data-diff-hunk-index={splitHunkStart !== undefined ? splitHunkStart : undefined}
+        data-diff-hunk-member={splitRowHunk !== undefined ? splitRowHunk : undefined}
+        data-diff-hunk-active={isSplitHunkActive ? 'true' : undefined}
+        data-diff-hunk-start={isSplitHunkActive && splitHunkStart !== undefined ? 'true' : undefined}
+        data-diff-hunk-end={isSplitHunkActive && splitHunkEnd ? 'true' : undefined}
+        role="row"
+      >
+        {row.left
+          ? <div className={`${styles.diffSplitCell} ${inspectorStyles.diffRowRefined}`} data-side="old" data-op={row.left.kind} role="cell">
+            <span className={`${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`} aria-label={t('sessions.acpDiffOldLine')}>
+              {row.left.oldLine ?? ''}
+            </span>
+            {leftTarget && <button
+              type="button"
+              className={styles.diffCommentTrigger}
+              data-diff-comment-add=""
+              data-side="old"
+              data-line={leftTarget.line}
+              aria-label={isZh ? `在旧第 ${leftTarget.line} 行添加批注` : `Add comment on old line ${leftTarget.line}`}
+              title={isZh ? `在旧第 ${leftTarget.line} 行添加批注` : `Add comment on old line ${leftTarget.line}`}
+              onClick={() => openDraftComposer(leftTarget)}
+            >
+              <Icon name="plus" size={10} />
+            </button>}
+            <span className={styles.diffSign} aria-hidden="true">
+              {row.left.kind === 'delete' ? '−' : ' '}
+            </span>
+            <span className={styles.diffText}>{renderRowContent(row.left, searchQuery, searchCase, leftSyntax)}</span>
+          </div>
+          : <div className={styles.diffSplitEmpty} data-side="old" data-empty="true" role="cell" aria-hidden="true" />}
+
+        {row.right
+          ? <div className={`${styles.diffSplitCell} ${inspectorStyles.diffRowRefined}`} data-side="new" data-op={row.right.kind} role="cell">
+            <span className={`${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`} aria-label={t('sessions.acpDiffNewLine')}>
+              {row.right.newLine ?? ''}
+            </span>
+            {rightTarget && <button
+              type="button"
+              className={styles.diffCommentTrigger}
+              data-diff-comment-add=""
+              data-side="new"
+              data-line={rightTarget.line}
+              aria-label={isZh ? `在第 ${rightTarget.line} 行添加批注` : `Add comment on line ${rightTarget.line}`}
+              title={isZh ? `在第 ${rightTarget.line} 行添加批注` : `Add comment on line ${rightTarget.line}`}
+              onClick={() => openDraftComposer(rightTarget)}
+            >
+              <Icon name="plus" size={10} />
+            </button>}
+            <span className={styles.diffSign} aria-hidden="true">
+              {row.right.kind === 'insert' ? '+' : ' '}
+            </span>
+            <span className={styles.diffText}>{renderRowContent(row.right, searchQuery, searchCase, rightSyntax)}</span>
+          </div>
+          : <div className={styles.diffSplitEmpty} data-side="new" data-empty="true" role="cell" aria-hidden="true" />}
+      </div>
+      {combinedComments.length > 0 && renderCommentCards(combinedComments)}
+      {activeRowDraft && renderDraftComposer(activeRowDraft)}
+    </Fragment>;
+  }
+
+  function renderUnifiedRow(row: DisplayRow, index: number): ReactNode {
+    if (row.kind === 'skip') {
+      return renderSkipRow(row, false);
+    }
+    const rowSyntax = row.kind === 'delete'
+      ? (row.oldLine != null ? syntaxLines.oldLines?.[row.oldLine - 1] : undefined)
+      : (row.newLine != null ? syntaxLines.newLines?.[row.newLine - 1] : undefined);
+    const target = canComment ? commentTargetForUnifiedRow(row) : null;
+    const rowComments = target
+      ? (commentsByRowKey.get(commentKey(target.side, target.line)) ?? [])
+      : [];
+    // Also surface old-side comments attached to equal rows (e.g. added while in Split view).
+    const extraOldComments = (row.kind === 'equal' && row.oldLine != null && target?.side === 'new')
+      ? (commentsByRowKey.get(commentKey('old', row.oldLine)) ?? [])
+      : [];
+    const allRowComments = extraOldComments.length
+      ? [...extraOldComments, ...rowComments]
+      : rowComments;
+    const showDraft = Boolean(
+      draftTarget && target && draftTarget.side === target.side && draftTarget.line === target.line,
+    );
+    const unifiedHunkStart = unifiedHunkLookup.startByRow.get(index);
+    const unifiedRowHunk = unifiedHunkLookup.hunkByRow.get(index);
+    const unifiedHunkEnd = unifiedHunkLookup.endByRow.get(index) !== undefined;
+    const isUnifiedHunkActive = unifiedRowHunk !== undefined && highlightedHunkIndex === unifiedRowHunk;
+    return <Fragment key={index}>
+      <div
+        className={`${styles.diffRow} ${inspectorStyles.diffRowRefined}`}
+        data-op={row.kind}
+        data-diff-hunk-index={unifiedHunkStart !== undefined ? unifiedHunkStart : undefined}
+        data-diff-hunk-member={unifiedRowHunk !== undefined ? unifiedRowHunk : undefined}
+        data-diff-hunk-active={isUnifiedHunkActive ? 'true' : undefined}
+        data-diff-hunk-start={isUnifiedHunkActive && unifiedHunkStart !== undefined ? 'true' : undefined}
+        data-diff-hunk-end={isUnifiedHunkActive && unifiedHunkEnd ? 'true' : undefined}
+        role="row"
+      >
+        <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
+        <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
+        {target && <span className={styles.diffCommentGutter} role="cell">
+          <button
+            type="button"
+            className={styles.diffCommentTrigger}
+            data-diff-comment-add=""
+            data-side={target.side}
+            data-line={target.line}
+            aria-label={isZh ? `在第 ${target.line} 行添加批注` : `Add comment on line ${target.line}`}
+            title={isZh ? `在第 ${target.line} 行添加批注` : `Add comment on line ${target.line}`}
+            onClick={() => openDraftComposer(target)}
+          >
+            <Icon name="plus" size={10} />
+          </button>
+        </span>}
+        <span className={styles.diffSign} role="cell" aria-label={t(row.kind === 'insert' ? 'sessions.acpDiffInsertLine' : row.kind === 'delete' ? 'sessions.acpDiffDeleteLine' : 'sessions.acpDiffSameLine')}>
+          {row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : ' '}
+        </span>
+        <span className={styles.diffText} role="cell">{renderRowContent(row, searchQuery, searchCase, rowSyntax)}</span>
+      </div>
+      {allRowComments.length > 0 && renderCommentCards(allRowComments)}
+      {showDraft && draftTarget && renderDraftComposer(draftTarget)}
+    </Fragment>;
+  }
+
+  function toggleKeptReveal(hash: string) {
+    setRevealedKept((current) => {
+      const next = new Set(current);
+      if (next.has(hash)) next.delete(hash);
+      else next.add(hash);
+      return next;
+    });
+  }
+
+  /** One hunk wrapped with its hover/focus actions, or folded when kept. */
+  function renderHunkGroup(range: DiffHunkRange, rows: ReactNode[]): ReactNode {
+    if (!hunkReview) return rows;
+    const hunk = hunks[range.index];
+    const added = hunk?.added ?? range.newCount;
+    const removed = hunk?.removed ?? range.oldCount;
+    const kept = hunkReview.kept.has(range.hash);
+    const stats = <span className={styles.diffHunkKeptStats}>
+      {added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: added })}</span>}
+      {removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: removed })}</span>}
+    </span>;
+    if (kept && !revealedKept.has(range.hash)) {
+      return <div
+        key={`hunk-kept:${range.index}`}
+        className={styles.diffHunkKeptRow}
+        data-diff-hunk-kept={range.index}
+        data-diff-hunk-index={range.index}
+        role="row"
+      >
+        <button
+          type="button"
+          role="cell"
+          className={styles.diffHunkKeptBtn}
+          aria-expanded={false}
+          title={t('sessions.acpDiffHunkKeptShow')}
+          onClick={() => toggleKeptReveal(range.hash)}
+        >
+          <Icon name="check" size={11} />
+          <span>{t('sessions.acpDiffHunkKept')}</span>
+          {stats}
+        </button>
+      </div>;
+    }
+    const pending = hunkReview.pendingHash === range.hash;
+    const blocked = Boolean(hunkReview.disabledReason) || Boolean(hunkReview.pendingHash);
+    const label = t('sessions.acpDiffHunkLabel', { index: range.index + 1, total: hunks.length });
+    return <div
+      key={`hunk:${range.index}`}
+      className={styles.diffHunkGroup}
+      data-diff-hunk-group={range.index}
+      data-kept={kept || undefined}
+      role="rowgroup"
+      aria-label={label}
+      tabIndex={0}
+    >
+      <div className={styles.diffHunkActions} data-diff-hunk-actions="" role="row">
+        <span role="cell" className={styles.diffHunkActionsCell}>
+          {kept
+            ? <>
+              <button
+                type="button"
+                className={styles.diffHunkActionBtn}
+                data-diff-hunk-fold=""
+                onClick={() => toggleKeptReveal(range.hash)}
+              >
+                {t('sessions.acpDiffHunkKeptHide')}
+              </button>
+              <button
+                type="button"
+                className={styles.diffHunkActionBtn}
+                data-diff-hunk-unkeep=""
+                onClick={() => hunkReview.onUnkeep(range)}
+              >
+                {t('sessions.acpDiffHunkUnkeep')}
+              </button>
+            </>
+            : <>
+              <button
+                type="button"
+                className={styles.diffHunkActionBtn}
+                data-tone="danger"
+                data-diff-hunk-reject=""
+                aria-disabled={blocked || undefined}
+                aria-busy={pending || undefined}
+                aria-label={`${t('sessions.acpDiffHunkReject')} · ${label}`}
+                title={hunkReview.disabledReason || t('sessions.acpDiffHunkRejectHint')}
+                onClick={() => { if (!blocked) hunkReview.onReject(range); }}
+              >
+                <Icon name="close" size={10} />
+                <span>{pending ? t('sessions.acpDiffHunkRejecting') : t('sessions.acpDiffHunkReject')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.diffHunkActionBtn}
+                data-diff-hunk-keep=""
+                aria-label={`${t('sessions.acpDiffHunkKeep')} · ${label}`}
+                title={t('sessions.acpDiffHunkKeepHint')}
+                onClick={() => hunkReview.onKeep(range)}
+              >
+                <Icon name="check" size={10} />
+                <span>{t('sessions.acpDiffHunkKeep')}</span>
+              </button>
+            </>}
+        </span>
+      </div>
+      {rows}
+    </div>;
+  }
+
+  /** Rows of one view with every hunk grouped for review; plain rows otherwise. */
+  function renderGroupedRows<R>(
+    rows: readonly R[],
+    lookup: { startByRow: Map<number, number>; endByRow: Map<number, number> } | null,
+    render: (row: R, index: number) => ReactNode,
+  ): ReactNode[] {
+    if (!hunkReview || !lookup) return rows.map(render);
+    const out: ReactNode[] = [];
+    for (let index = 0; index < rows.length; index += 1) {
+      const hunkIndex = lookup.startByRow.get(index);
+      const range = hunkIndex === undefined ? undefined : hunkRanges[hunkIndex];
+      if (!range) {
+        out.push(render(rows[index], index));
+        continue;
+      }
+      let end = index;
+      while (end < rows.length - 1 && lookup.endByRow.get(end) !== hunkIndex) end += 1;
+      const group: ReactNode[] = [];
+      for (let r = index; r <= end; r += 1) group.push(render(rows[r], r));
+      out.push(renderHunkGroup(range, group));
+      index = end;
+    }
+    return out;
+  }
+
+  function renderUnifiedBody(): ReactNode[] {
+    return renderGroupedRows(shown, unifiedHunkLookup, renderUnifiedRow);
+  }
+
+  function renderSplitBody(): ReactNode[] {
+    return renderGroupedRows(splitRows, splitHunkLookup, renderSplitRow);
+  }
+
   return <div
     ref={rootRef}
     className={`${styles.diff} ${inspectorStyles.diffCardRefined}`}
@@ -974,6 +1307,9 @@ export function AcpDiff({
           {copyPatchButton}
           {embeddedActions}
           <AcpCopyButton text={newText} label={t('sessions.acpDiffCopyNew')} />
+          {hunkReview?.fileActions && <span className={styles.diffFileReviewActions} data-diff-file-actions="">
+            {hunkReview.fileActions}
+          </span>}
         </span>
       </div>
       : <div className={`${styles.diffHead} ${inspectorStyles.diffCardHeadRefined}`}>
@@ -1066,95 +1402,7 @@ export function AcpDiff({
               role="table"
               aria-label={heading}
             >
-              {splitRows.map((row, index) => {
-                if (row.kind === 'skip') {
-                  return renderSkipRow(row.skip, true);
-                }
-                const leftTarget = canComment ? commentTargetForSplitCell(row.left, 'old') : null;
-                const rightTarget = canComment ? commentTargetForSplitCell(row.right, 'new') : null;
-                const leftSyntax = row.left?.oldLine != null ? syntaxLines.oldLines?.[row.left.oldLine - 1] : undefined;
-                const rightSyntax = row.right?.newLine != null ? syntaxLines.newLines?.[row.right.newLine - 1] : undefined;
-                const leftComments = leftTarget ? (commentsByRowKey.get(commentKey('old', leftTarget.line)) ?? []) : [];
-                const rightComments = rightTarget ? (commentsByRowKey.get(commentKey('new', rightTarget.line)) ?? []) : [];
-                const combinedComments = leftComments.length && rightComments.length
-                  ? [...leftComments, ...rightComments]
-                  : leftComments.length
-                    ? leftComments
-                    : rightComments;
-                const draftOnLeft = Boolean(
-                  draftTarget && leftTarget && draftTarget.side === 'old' && draftTarget.line === leftTarget.line,
-                );
-                const draftOnRight = Boolean(
-                  draftTarget && rightTarget && draftTarget.side === 'new' && draftTarget.line === rightTarget.line,
-                );
-                const activeRowDraft = draftOnLeft || draftOnRight ? draftTarget : null;
-                const splitHunkStart = splitHunkLookup?.startByRow.get(index);
-                const splitRowHunk = splitHunkLookup?.hunkByRow.get(index);
-                const splitHunkEnd = splitHunkLookup?.endByRow.get(index) !== undefined;
-                const isSplitHunkActive = splitRowHunk !== undefined && highlightedHunkIndex === splitRowHunk;
-
-                return <Fragment key={`split:${index}`}>
-                  <div
-                    className={`${styles.diffSplitRow} ${inspectorStyles.diffSplitRowRefined}`}
-                    data-diff-hunk-index={splitHunkStart !== undefined ? splitHunkStart : undefined}
-                    data-diff-hunk-member={splitRowHunk !== undefined ? splitRowHunk : undefined}
-                    data-diff-hunk-active={isSplitHunkActive ? 'true' : undefined}
-                    data-diff-hunk-start={isSplitHunkActive && splitHunkStart !== undefined ? 'true' : undefined}
-                    data-diff-hunk-end={isSplitHunkActive && splitHunkEnd ? 'true' : undefined}
-                    role="row"
-                  >
-                    {row.left
-                      ? <div className={`${styles.diffSplitCell} ${inspectorStyles.diffRowRefined}`} data-side="old" data-op={row.left.kind} role="cell">
-                        <span className={`${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`} aria-label={t('sessions.acpDiffOldLine')}>
-                          {row.left.oldLine ?? ''}
-                        </span>
-                        {leftTarget && <button
-                          type="button"
-                          className={styles.diffCommentTrigger}
-                          data-diff-comment-add=""
-                          data-side="old"
-                          data-line={leftTarget.line}
-                          aria-label={isZh ? `在旧第 ${leftTarget.line} 行添加批注` : `Add comment on old line ${leftTarget.line}`}
-                          title={isZh ? `在旧第 ${leftTarget.line} 行添加批注` : `Add comment on old line ${leftTarget.line}`}
-                          onClick={() => openDraftComposer(leftTarget)}
-                        >
-                          <Icon name="plus" size={10} />
-                        </button>}
-                        <span className={styles.diffSign} aria-hidden="true">
-                          {row.left.kind === 'delete' ? '−' : ' '}
-                        </span>
-                        <span className={styles.diffText}>{renderRowContent(row.left, searchQuery, searchCase, leftSyntax)}</span>
-                      </div>
-                      : <div className={styles.diffSplitEmpty} data-side="old" data-empty="true" role="cell" aria-hidden="true" />}
-
-                    {row.right
-                      ? <div className={`${styles.diffSplitCell} ${inspectorStyles.diffRowRefined}`} data-side="new" data-op={row.right.kind} role="cell">
-                        <span className={`${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`} aria-label={t('sessions.acpDiffNewLine')}>
-                          {row.right.newLine ?? ''}
-                        </span>
-                        {rightTarget && <button
-                          type="button"
-                          className={styles.diffCommentTrigger}
-                          data-diff-comment-add=""
-                          data-side="new"
-                          data-line={rightTarget.line}
-                          aria-label={isZh ? `在第 ${rightTarget.line} 行添加批注` : `Add comment on line ${rightTarget.line}`}
-                          title={isZh ? `在第 ${rightTarget.line} 行添加批注` : `Add comment on line ${rightTarget.line}`}
-                          onClick={() => openDraftComposer(rightTarget)}
-                        >
-                          <Icon name="plus" size={10} />
-                        </button>}
-                        <span className={styles.diffSign} aria-hidden="true">
-                          {row.right.kind === 'insert' ? '+' : ' '}
-                        </span>
-                        <span className={styles.diffText}>{renderRowContent(row.right, searchQuery, searchCase, rightSyntax)}</span>
-                      </div>
-                      : <div className={styles.diffSplitEmpty} data-side="new" data-empty="true" role="cell" aria-hidden="true" />}
-                  </div>
-                  {combinedComments.length > 0 && renderCommentCards(combinedComments)}
-                  {activeRowDraft && renderDraftComposer(activeRowDraft)}
-                </Fragment>;
-              })}
+              {renderSplitBody()}
               {hidden > 0 && <div className={styles.diffMoreBar}>
                 <span className={styles.note}>{t('sessions.acpDiffMoreRows', { count: hidden })}</span>
                 <button
@@ -1174,67 +1422,7 @@ export function AcpDiff({
               role="table"
               aria-label={heading}
             >
-              {shown.map((row, index) => {
-                if (row.kind === 'skip') {
-                  return renderSkipRow(row, false);
-                }
-                const rowSyntax = row.kind === 'delete'
-                  ? (row.oldLine != null ? syntaxLines.oldLines?.[row.oldLine - 1] : undefined)
-                  : (row.newLine != null ? syntaxLines.newLines?.[row.newLine - 1] : undefined);
-                const target = canComment ? commentTargetForUnifiedRow(row) : null;
-                const rowComments = target
-                  ? (commentsByRowKey.get(commentKey(target.side, target.line)) ?? [])
-                  : [];
-                // Also surface old-side comments attached to equal rows (e.g. added while in Split view).
-                const extraOldComments = (row.kind === 'equal' && row.oldLine != null && target?.side === 'new')
-                  ? (commentsByRowKey.get(commentKey('old', row.oldLine)) ?? [])
-                  : [];
-                const allRowComments = extraOldComments.length
-                  ? [...extraOldComments, ...rowComments]
-                  : rowComments;
-                const showDraft = Boolean(
-                  draftTarget && target && draftTarget.side === target.side && draftTarget.line === target.line,
-                );
-                const unifiedHunkStart = unifiedHunkLookup.startByRow.get(index);
-                const unifiedRowHunk = unifiedHunkLookup.hunkByRow.get(index);
-                const unifiedHunkEnd = unifiedHunkLookup.endByRow.get(index) !== undefined;
-                const isUnifiedHunkActive = unifiedRowHunk !== undefined && highlightedHunkIndex === unifiedRowHunk;
-                return <Fragment key={index}>
-                  <div
-                    className={`${styles.diffRow} ${inspectorStyles.diffRowRefined}`}
-                    data-op={row.kind}
-                    data-diff-hunk-index={unifiedHunkStart !== undefined ? unifiedHunkStart : undefined}
-                    data-diff-hunk-member={unifiedRowHunk !== undefined ? unifiedRowHunk : undefined}
-                    data-diff-hunk-active={isUnifiedHunkActive ? 'true' : undefined}
-                    data-diff-hunk-start={isUnifiedHunkActive && unifiedHunkStart !== undefined ? 'true' : undefined}
-                    data-diff-hunk-end={isUnifiedHunkActive && unifiedHunkEnd ? 'true' : undefined}
-                    role="row"
-                  >
-                    <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
-                    <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
-                    {target && <span className={styles.diffCommentGutter} role="cell">
-                      <button
-                        type="button"
-                        className={styles.diffCommentTrigger}
-                        data-diff-comment-add=""
-                        data-side={target.side}
-                        data-line={target.line}
-                        aria-label={isZh ? `在第 ${target.line} 行添加批注` : `Add comment on line ${target.line}`}
-                        title={isZh ? `在第 ${target.line} 行添加批注` : `Add comment on line ${target.line}`}
-                        onClick={() => openDraftComposer(target)}
-                      >
-                        <Icon name="plus" size={10} />
-                      </button>
-                    </span>}
-                    <span className={styles.diffSign} role="cell" aria-label={t(row.kind === 'insert' ? 'sessions.acpDiffInsertLine' : row.kind === 'delete' ? 'sessions.acpDiffDeleteLine' : 'sessions.acpDiffSameLine')}>
-                      {row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : ' '}
-                    </span>
-                    <span className={styles.diffText} role="cell">{renderRowContent(row, searchQuery, searchCase, rowSyntax)}</span>
-                  </div>
-                  {allRowComments.length > 0 && renderCommentCards(allRowComments)}
-                  {showDraft && draftTarget && renderDraftComposer(draftTarget)}
-                </Fragment>;
-              })}
+              {renderUnifiedBody()}
               {hidden > 0 && <div className={styles.diffMoreBar}>
                 <span className={styles.note}>{t('sessions.acpDiffMoreRows', { count: hidden })}</span>
                 <button

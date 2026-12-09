@@ -1,8 +1,9 @@
-import type {
-  NumberedDiffRow,
-  NumberedDiffSkipRow,
-  SplitDiffRow,
-} from '../../../lib/textDiff';
+import {
+  buildNumberedDiffRows,
+  type NumberedDiffRow,
+  type NumberedDiffSkipRow,
+  type SplitDiffRow,
+} from '../../../lib/textDiff.ts';
 
 /** Contiguous block of changed (`delete`/`insert`) rows in unified diff display order. */
 export type DiffHunk = {
@@ -180,4 +181,103 @@ export function stepHunkIndex(currentIndex: number, total: number, delta: -1 | 1
     return delta > 0 ? 0 : total - 1;
   }
   return (currentIndex + delta + total) % total;
+}
+
+/** A hunk with the line ranges the host's `acp_revert_hunk` splices and a content key for review marks. */
+export type DiffHunkRange = {
+  /** 0-based hunk ordinal, the same as `DiffHunk.index`. */
+  index: number;
+  /** 1-based first base line; for a pure insertion, the base line it sits before. */
+  oldStart: number;
+  oldCount: number;
+  /** 1-based first current line; for a pure deletion, the current line it sits before. */
+  newStart: number;
+  newCount: number;
+  /** Stable key of the removed and added lines, independent of where the hunk sits. */
+  hash: string;
+};
+
+/** FNV-1a over UTF-16 code units, seeded; two seeds make a 64-bit key. */
+function fnv1a(text: string, seed: number): number {
+  let hash = seed >>> 0;
+  for (let index = 0; index < text.length; index += 1) {
+    hash ^= text.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Content key of a hunk: its removed lines and its added lines. The same change
+ * keeps its key when unrelated edits move it up or down the file, and a
+ * different change never reuses a kept mark.
+ */
+export function hunkContentHash(oldLines: readonly string[], newLines: readonly string[]): string {
+  const text = `${oldLines.length}:${oldLines.join('\n')}\u0000${newLines.length}:${newLines.join('\n')}`;
+  return `${fnv1a(text, 0x811c9dc5).toString(16).padStart(8, '0')}${fnv1a(text, 0x01000193 ^ 0x5bd1e995).toString(16).padStart(8, '0')}`;
+}
+
+/**
+ * Line ranges and content keys of `hunks` within `rows` (the full numbered
+ * display rows, skip rows included). Numbering follows `splitLines`, which is
+ * what the host splices with.
+ */
+export function diffHunkRanges(rows: readonly NumberedDiffRow[], hunks: readonly DiffHunk[]): DiffHunkRange[] {
+  const ranges: DiffHunkRange[] = [];
+  let nextOld = 1;
+  let nextNew = 1;
+  let hunkCursor = 0;
+  for (let index = 0; index < rows.length && hunkCursor < hunks.length; index += 1) {
+    const hunk = hunks[hunkCursor];
+    if (index === hunk.startRowIndex) {
+      const oldLines: string[] = [];
+      const newLines: string[] = [];
+      const oldStart = nextOld;
+      const newStart = nextNew;
+      for (let r = hunk.startRowIndex; r <= hunk.endRowIndex; r += 1) {
+        const row = rows[r];
+        if (row.kind === 'delete') {
+          oldLines.push(row.text);
+          nextOld = (row.oldLine ?? nextOld) + 1;
+        } else if (row.kind === 'insert') {
+          newLines.push(row.text);
+          nextNew = (row.newLine ?? nextNew) + 1;
+        }
+      }
+      ranges.push({
+        index: hunk.index,
+        oldStart,
+        oldCount: oldLines.length,
+        newStart,
+        newCount: newLines.length,
+        hash: hunkContentHash(oldLines, newLines),
+      });
+      index = hunk.endRowIndex;
+      hunkCursor += 1;
+      continue;
+    }
+    const row = rows[index];
+    if (row.kind === 'skip') {
+      nextOld = row.oldEnd + 1;
+      nextNew = row.newEnd + 1;
+    } else if (row.kind === 'equal') {
+      nextOld = (row.oldLine ?? nextOld) + 1;
+      nextNew = (row.newLine ?? nextNew) + 1;
+    } else if (row.kind === 'delete') {
+      nextOld = (row.oldLine ?? nextOld) + 1;
+    } else {
+      nextNew = (row.newLine ?? nextNew) + 1;
+    }
+  }
+  return ranges;
+}
+
+/**
+ * Every hunk range of a whole net diff, as the Diff view numbers it (the same
+ * line budget as the view; beyond it there are no hunks to act on).
+ */
+export function netDiffHunkRanges(oldText: string | null, newText: string, lineLimit = 4000): DiffHunkRange[] {
+  const diff = buildNumberedDiffRows(oldText, newText, { context: 2, lineLimit });
+  if (diff.tooLarge) return [];
+  return diffHunkRanges(diff.rows, extractDiffHunks(diff.rows));
 }

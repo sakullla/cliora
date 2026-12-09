@@ -1064,6 +1064,10 @@ fn native_error_code(message: &str) -> &'static str {
     {
         return "terminal_command_too_long";
     }
+    // acp/checkpoint.rs refuses a revert while a turn is active with this literal.
+    if message == crate::acp::TURN_BUSY_MESSAGE {
+        return "acp_turn_busy";
+    }
     "native_error"
 }
 
@@ -4289,6 +4293,38 @@ pub async fn acp_revert_checkpoint(
     path: Option<String>,
 ) -> Result<crate::acp::AcpRevertResult, ApiError> {
     blocking(move || crate::acp::revert_checkpoint(&session_id, &turn_id, path.as_deref()).map_err(native_error)).await
+}
+
+/// Checkpoint-net diff of one file for hunk review in the Diff drawer.
+#[tauri::command]
+pub async fn acp_review_file_diff(
+    session_id: String,
+    scope: String,
+    path: String,
+) -> Result<crate::acp::AcpReviewFileDiff, ApiError> {
+    blocking(move || crate::acp::review_file_diff(&session_id, &scope, &path).map_err(native_error)).await
+}
+
+/// Revert one reviewed hunk back to its checkpoint content.
+#[tauri::command]
+pub async fn acp_revert_hunk(
+    session_id: String,
+    scope: String,
+    path: String,
+    base_ref: String,
+    expected_hash: String,
+    hunk: crate::acp::AcpHunkRange,
+) -> Result<crate::acp::AcpHunkRevertResult, ApiError> {
+    blocking(move || {
+        crate::acp::revert_hunk(&session_id, &scope, &path, &base_ref, &expected_hash, hunk).map_err(native_error)
+    })
+    .await
+}
+
+/// Undo the latest revert of one session when its files were not edited since.
+#[tauri::command]
+pub async fn acp_undo_revert(session_id: String, undo_id: String) -> Result<crate::acp::AcpUndoResult, ApiError> {
+    blocking(move || crate::acp::undo_revert(&session_id, &undo_id).map_err(native_error)).await
 }
 
 /// Fork an ACP session using declared `session/fork` capability and open the
@@ -7523,6 +7559,15 @@ mod tests {
             assert_eq!(error.code, "native_error", "{message}");
             assert_eq!(error.action, ACTION, "{message}");
         }
+    }
+
+    #[test]
+    fn native_error_marks_a_revert_refused_during_a_turn() {
+        let busy = native_error(crate::acp::TURN_BUSY_MESSAGE.into());
+        assert_eq!(busy.code, "acp_turn_busy");
+        assert_eq!(busy.message, crate::acp::TURN_BUSY_MESSAGE);
+        let near = native_error(format!("{} ", crate::acp::TURN_BUSY_MESSAGE));
+        assert_eq!(near.code, "native_error");
     }
 
     #[test]

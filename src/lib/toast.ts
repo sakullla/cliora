@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useRef, useState } from 'react';
-import type { Toast, ToastTone } from '../components/Toast';
+import type { Toast, ToastAction, ToastTone } from '../components/Toast';
 import { formatFailure } from './feedback';
 
 /**
@@ -17,8 +17,10 @@ export function useToasts() {
 
   // Repeating the same message restarts its timer and counts the repeat
   // instead of flashing the toast out and back in.
-  function next(previous: Toast | null, tone: ToastTone, text: string): Toast {
-    const count = previous && previous.tone === tone && previous.text === text ? previous.count + 1 : 1;
+  function next(previous: Toast | null, tone: ToastTone, text: string, action?: ToastAction): Toast {
+    // A toast with an action is always its own: repeating it never merges into a count.
+    if (action) return { id: ++sequence.current, tone, text, count: 1, action };
+    const count = previous && !previous.action && previous.tone === tone && previous.text === text ? previous.count + 1 : 1;
     return { id: ++sequence.current, tone, text, count };
   }
 
@@ -39,6 +41,16 @@ export function useToasts() {
     setError(null);
     setNotice((previous) => next(previous, tone, text));
     protect.current = protectNotice;
+  }
+
+  /**
+   * A completed result with one follow-up, e.g. "已回退" + "撤销". It stays
+   * 10 seconds (paused on hover or focus) and replaces the current notice.
+   */
+  function showAction(text: string, action: ToastAction, tone: Exclude<ToastTone, 'alert'> = 'status') {
+    setError(null);
+    setNotice((previous) => next(previous, tone, text, action));
+    protect.current = false;
   }
 
   /** A completed action that still needs attention, e.g. partial success. */
@@ -62,7 +74,7 @@ export function useToasts() {
     setError(null);
   }
 
-  return { error, notice, showError, showFailure, showNotice, showWarning, showMixed, dismiss, clear, setError, setNotice };
+  return { error, notice, showError, showFailure, showNotice, showWarning, showAction, showMixed, dismiss, clear, setError, setNotice };
 }
 
 export type ToastController = ReturnType<typeof useToasts>;

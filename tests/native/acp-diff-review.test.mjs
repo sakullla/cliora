@@ -33,10 +33,24 @@ import {
 import {
   buildSplitHunkRowMap,
   computeRowLimitForHunk,
+  diffHunkRanges,
   extractDiffHunks,
   findSplitRowIndexForHunk,
+  hunkContentHash,
+  netDiffHunkRanges,
   stepHunkIndex,
 } from '../../src/features/sessions/acp/diffHunksModel.ts';
+import {
+  ACP_DIFF_KEPT_MAX_PER_SESSION,
+  ACP_DIFF_KEPT_MAX_SESSIONS,
+  ACP_DIFF_KEPT_STORAGE_KEY,
+  clearDiffKept,
+  isDiffHunkKept,
+  keepDiffHunks,
+  keptHunkHashes,
+  reloadDiffKeptFromStorage,
+  unkeepDiffHunk,
+} from '../../src/features/sessions/acp/diffKeptModel.ts';
 
 test('buildSplitDiffRows aligns skips/equals, pairs interleaved and grouped edits with word pieces, and pads unbalanced hunks', () => {
   const before = [
@@ -715,5 +729,111 @@ test('diff comments silently fall back to in-memory state when localStorage thro
   } finally {
     clearDiffComments('sess-storage-blocked');
     globalThis.window = prevWindow;
+  }
+});
+
+/** Apply a hunk the way the host's `splice_hunk` does (line terminators kept). */
+function spliceLikeHost(base, current, hunk) {
+  const lines = (text) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const baseLines = lines(base);
+  const currentLines = lines(current);
+  return [
+    ...currentLines.slice(0, hunk.newStart - 1),
+    ...baseLines.slice(hunk.oldStart - 1, hunk.oldStart - 1 + hunk.oldCount),
+    ...currentLines.slice(hunk.newStart - 1 + hunk.newCount),
+  ].join('');
+}
+
+test('net-diff hunk ranges use splitLines numbering for first, middle, last and pure insert/delete hunks', () => {
+  const base = '1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n';
+  const current = 'one\n2\n3\n4\n5\nsix\n6b\n7\n8\n9\n10\n12\n';
+  const ranges = netDiffHunkRanges(base, current);
+  assert.deepEqual(ranges.map(({ oldStart, oldCount, newStart, newCount }) => ({ oldStart, oldCount, newStart, newCount })), [
+    { oldStart: 1, oldCount: 1, newStart: 1, newCount: 1 },
+    { oldStart: 6, oldCount: 1, newStart: 6, newCount: 2 },
+    { oldStart: 11, oldCount: 1, newStart: 12, newCount: 0 },
+  ]);
+  // Reverting any one hunk leaves the other two in place.
+  assert.equal(spliceLikeHost(base, current, ranges[0]), '1\n2\n3\n4\n5\nsix\n6b\n7\n8\n9\n10\n12\n');
+  assert.equal(spliceLikeHost(base, current, ranges[1]), 'one\n2\n3\n4\n5\n6\n7\n8\n9\n10\n12\n');
+  assert.equal(spliceLikeHost(base, current, ranges[2]), 'one\n2\n3\n4\n5\nsix\n6b\n7\n8\n9\n10\n11\n12\n');
+
+  // A new file is one insertion hunk starting at line 1; CRLF lines keep their \r in the key.
+  assert.deepEqual(netDiffHunkRanges(null, 'a\nb\n').map((range) => [range.oldStart, range.oldCount, range.newStart, range.newCount]), [[1, 0, 1, 2]]);
+  const crlf = netDiffHunkRanges('a\r\nb\r\nc\r\n', 'a\r\nB\r\nc\r\n');
+  assert.deepEqual(crlf.map((range) => [range.oldStart, range.oldCount, range.newStart, range.newCount]), [[2, 1, 2, 1]]);
+  assert.equal(crlf[0].hash, hunkContentHash(['b\r'], ['B\r']));
+  assert.equal(spliceLikeHost('a\r\nb\r\nc\r\n', 'a\r\nB\r\nc\r\n', crlf[0]), 'a\r\nb\r\nc\r\n');
+
+  // Ranges stay right when an expanded skip leaves equal rows between hunks.
+  const diff = buildNumberedDiffRows(base, current, { context: 0 });
+  assert.deepEqual(diffHunkRanges(diff.rows, extractDiffHunks(diff.rows)).map((range) => range.newStart), [1, 6, 12]);
+});
+
+test('hunk content hash identifies the change itself, not its position', () => {
+  const first = netDiffHunkRanges('a\nb\nc\n', 'a\nB\nc\n')[0];
+  const moved = netDiffHunkRanges('x\ny\na\nb\nc\n', 'x\ny\na\nB\nc\n')[0];
+  assert.equal(first.hash, moved.hash);
+  assert.notEqual(first.newStart, moved.newStart);
+  const other = netDiffHunkRanges('a\nb\nc\n', 'a\nBB\nc\n')[0];
+  assert.notEqual(first.hash, other.hash);
+  // Removed vs added lines are not interchangeable.
+  assert.notEqual(hunkContentHash(['x'], []), hunkContentHash([], ['x']));
+  assert.match(first.hash, /^[0-9a-f]{16}$/);
+});
+
+test('kept hunk marks persist per session, cap at 256 per session and 40 sessions LRU, and survive reload', () => {
+  const store = new Map();
+  const makeStorage = () => ({
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)); },
+    removeItem: (key) => { store.delete(key); },
+  });
+  const prevWindow = globalThis.window;
+  globalThis.window = { localStorage: makeStorage() };
+  try {
+    reloadDiffKeptFromStorage();
+    assert.equal(keepDiffHunks('s1', [{ path: 'src/a.ts', hash: 'h1' }, { path: 'src/a.ts', hash: 'h2' }]), 2);
+    assert.equal(keepDiffHunks('s1', [{ path: 'src/a.ts', hash: 'h1' }]), 0, 'a repeated mark is not counted twice');
+    assert.equal(isDiffHunkKept('s1', 'src/a.ts', 'h1'), true);
+    assert.equal(isDiffHunkKept('s1', 'src/b.ts', 'h1'), false, 'marks are per path');
+    assert.equal(isDiffHunkKept('s2', 'src/a.ts', 'h1'), false, 'marks are per session');
+    assert.deepEqual([...keptHunkHashes('s1', 'src/a.ts')].sort(), ['h1', 'h2']);
+
+    // Reload from a fresh handle on the same backing store.
+    globalThis.window = { localStorage: makeStorage() };
+    reloadDiffKeptFromStorage();
+    assert.equal(isDiffHunkKept('s1', 'src/a.ts', 'h2'), true);
+    assert.ok(store.get(ACP_DIFF_KEPT_STORAGE_KEY).includes('s1'));
+
+    assert.equal(unkeepDiffHunk('s1', 'src/a.ts', 'h2'), true);
+    assert.equal(isDiffHunkKept('s1', 'src/a.ts', 'h2'), false);
+
+    // Per-session cap: the oldest marks go first.
+    keepDiffHunks('cap', Array.from({ length: ACP_DIFF_KEPT_MAX_PER_SESSION + 5 }, (_, index) => ({ path: 'f', hash: `k${index}` })));
+    assert.equal(keptHunkHashes('cap', 'f').size, ACP_DIFF_KEPT_MAX_PER_SESSION);
+    assert.equal(isDiffHunkKept('cap', 'f', 'k0'), false);
+    assert.equal(isDiffHunkKept('cap', 'f', `k${ACP_DIFF_KEPT_MAX_PER_SESSION + 4}`), true);
+
+    // Session LRU: touching s1 keeps it while older sessions are evicted.
+    for (let index = 0; index < ACP_DIFF_KEPT_MAX_SESSIONS; index += 1) {
+      keepDiffHunks(`lru-${index}`, [{ path: 'p', hash: 'h' }]);
+      if (index === 10) keepDiffHunks('s1', [{ path: 'src/a.ts', hash: 'h3' }]);
+    }
+    const persisted = JSON.parse(store.get(ACP_DIFF_KEPT_STORAGE_KEY));
+    assert.equal(Object.keys(persisted).length, ACP_DIFF_KEPT_MAX_SESSIONS);
+    assert.equal(isDiffHunkKept('s1', 'src/a.ts', 'h1'), true, 'a recently used session survives');
+    assert.equal(isDiffHunkKept('cap', 'f', `k${ACP_DIFF_KEPT_MAX_PER_SESSION + 4}`), false, 'the least recently used session is evicted');
+
+    clearDiffKept('s1');
+    assert.equal(isDiffHunkKept('s1', 'src/a.ts', 'h1'), false);
+
+    // Malformed storage is ignored instead of breaking the view.
+    store.set(ACP_DIFF_KEPT_STORAGE_KEY, '{not json');
+    reloadDiffKeptFromStorage();
+    assert.equal(isDiffHunkKept('lru-1', 'p', 'h'), false);
+  } finally {
+    globalThis.window = prevWindow;
+    reloadDiffKeptFromStorage();
   }
 });

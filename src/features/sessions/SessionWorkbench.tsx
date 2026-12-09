@@ -2187,6 +2187,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     checkpoints: (id) => acp.checkpoints(id),
     previewRevert: (id, turnId, path) => acp.previewRevert(id, turnId, path),
     revertCheckpoint: (id, turnId, path) => acp.revertCheckpoint(id, turnId, path),
+    reviewFileDiff: (id, scope, path) => acp.reviewFileDiff(id, scope, path),
+    revertHunk: (id, scope, path, baseRef, expectedHash, hunk) => acp.revertHunk(id, scope, path, baseRef, expectedHash, hunk),
+    undoRevert: (id, undoId) => acp.undoRevert(id, undoId),
     forkSession: async (id, sourceNativeId, messageId, options) => {
       const forked = await acp.forkSession(id, sourceNativeId, messageId);
       if (forked) {

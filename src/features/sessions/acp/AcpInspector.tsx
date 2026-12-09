@@ -10,6 +10,10 @@ import type {
   AcpCheckpointList,
   AcpCheckpointSummary,
   AcpDiffChange,
+  AcpHunkRange,
+  AcpHunkRevertResult,
+  AcpReviewFileDiff,
+  AcpReviewScope,
   AcpRevertPreview,
   AcpRevertResult,
   AcpSessionSnapshot,
@@ -20,7 +24,7 @@ import type {
 import { acpStateKey } from '../acpSession';
 import { CHANGED_FILES_PAGE } from './AcpChangedFilesStrip';
 import { AcpCopyButton } from './AcpCopyButton';
-import { AcpDiffDrawer } from './AcpDiffDrawer';
+import { AcpDiffDrawer, type AcpDiffDrawerReview } from './AcpDiffDrawer';
 import { AcpDuration } from './AcpDuration';
 import { AcpTerminalOutput } from './AcpTerminalOutput';
 import {
@@ -208,6 +212,11 @@ export type AcpInspectorProps = {
   checkpoints?: AcpCheckpointList | null;
   onPreviewRevert?: (turnId: string, path: string | null) => Promise<AcpRevertPreview>;
   onRevertCheckpoint?: (turnId: string, path: string | null) => Promise<AcpRevertResult>;
+  /** Checkpoint-net hunk review of the turn/all Diff scopes (R1); only used while checkpoints are available. */
+  onReviewFileDiff?: (scope: AcpReviewScope, path: string) => Promise<AcpReviewFileDiff>;
+  onRevertHunk?: (scope: AcpReviewScope, review: AcpReviewFileDiff, hunk: AcpHunkRange) => Promise<AcpHunkRevertResult>;
+  /** Changes whenever reviewed files may have changed (a revert, an undo or a finished turn). */
+  reviewRevision?: number;
   /** Protocol-gated turn fork (`sessionCapabilities.fork === true`) and editable-summary fallback (R6). */
   onForkTurn?: (turnId: string, anchorMessageId: string | null) => Promise<void> | void;
   onSummaryFromTurn?: (turnId: string) => void;
@@ -385,6 +394,9 @@ export const AcpInspector = memo(function AcpInspector({
   checkpoints = null,
   onPreviewRevert,
   onRevertCheckpoint,
+  onReviewFileDiff,
+  onRevertHunk,
+  reviewRevision = 0,
   onForkTurn,
   onSummaryFromTurn,
 }: AcpInspectorProps) {
@@ -970,6 +982,30 @@ export const AcpInspector = memo(function AcpInspector({
     openRevertPreview(resolved.checkpoint.turnId, resolved.revertPath, shown);
   }, [checkpoints, snapshot.directory, openRevertPreview]);
 
+  // Hunk review of the turn/all scopes: only a local Git session with checkpoints
+  // gets one; SSH, endpoint and non-Git sessions keep the plain tool diffs.
+  const reviewScope: AcpReviewScope | null = activeDiff && activeDiff.scope !== 'worktree' ? activeDiff.scope : null;
+  const checkpointItems = checkpoints?.available ? checkpoints.items : null;
+  const diffReview = useMemo<AcpDiffDrawerReview | null>(() => {
+    if (!reviewScope || !canRevert || !checkpointItems?.length || !onReviewFileDiff || !onRevertHunk) return null;
+    return {
+      scope: reviewScope,
+      load: onReviewFileDiff,
+      revertHunk: onRevertHunk,
+      busyReason: turnBusy ? t('sessions.acpDiffHunkBusy') : null,
+      revision: reviewRevision,
+      onRejectFile: handleRevertFileTrigger,
+      onRejectScope: (scope) => {
+        // The net diff's base is the latest checkpoint (turn) or the earliest kept one (all):
+        // rejecting the scope is the existing whole-turn revert to that same checkpoint.
+        const target = scope === 'turn' ? checkpointItems[checkpointItems.length - 1] : checkpointItems[0];
+        if (!target) return;
+        const index = checkpointItems.indexOf(target) + 1;
+        openRevertPreview(target.turnId, null, `#${index} ${target.promptPreview || t('sessions.acpInspectorTurnEmpty', '（含附件消息）')}`);
+      },
+    };
+  }, [reviewScope, canRevert, checkpointItems, onReviewFileDiff, onRevertHunk, turnBusy, t, reviewRevision, handleRevertFileTrigger, openRevertPreview]);
+
   const handleConfirmRevert = useCallback(async () => {
     if (revertModal.phase !== 'ready' || !onRevertCheckpoint) return;
     const { turnId, path, label, preview } = revertModal;
@@ -1354,6 +1390,7 @@ export const AcpInspector = memo(function AcpInspector({
           onRemoveDiffComment={removeCommentHandler}
           onRevertFile={activeDiffCheckpoint && !turnBusy ? handleRevertFileTrigger : undefined}
           revertBusy={turnBusy || revertModal.phase === 'loading' || revertModal.phase === 'executing'}
+          review={diffReview}
         />
       </div>
       : <>

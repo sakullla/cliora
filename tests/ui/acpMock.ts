@@ -74,6 +74,9 @@ type Config = {
   revertPreviews?: Record<string, AcpRevertPreview>;
   /** acp_revert_checkpoint rejects with this reason while set. */
   failRevert?: string | null;
+  /** acp_review_file_diff answers from these files, keyed by the path the view asks for;
+   *  acp_revert_hunk and acp_undo_revert edit them like the host edits the disk. */
+  reviewFiles?: Record<string, { baseText: string | null; currentText: string | null }>;
   /** acp_fork_session rejects with this reason while set. */
   failFork?: string | null;
   /** acp_export_markdown rejects with this reason while set. */
@@ -197,6 +200,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       checkpointQueries: [] as string[],
       revertPreviews: [] as Array<[string, string, string | null]>,
       reverts: [] as Array<[string, string, string | null]>,
+      reviewQueries: [] as Array<[string, string, string]>,
+      hunkReverts: [] as Array<{ sessionId: string; scope: string; path: string; baseRef: string; expectedHash: string; hunk: Record<string, number> }>,
+      undos: [] as Array<[string, string]>,
+      reviewFiles: JSON.parse(JSON.stringify(config.reviewFiles ?? {})) as Record<string, { baseText: string | null; currentText: string | null }>,
+      undoRecord: null as null | { id: string; files: Array<{ path: string; before: string | null; after: string | null }> },
+      undoSeq: 0,
       forks: [] as Array<[string, string | null, string | null]>,
       exports: [] as Array<[string, string]>,
       failRevert: config.failRevert ?? null,
@@ -348,6 +357,24 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       stepQueue(id);
       return { queue: view(queueOf(id)), taken: taken ? { id: taken.id, text: taken.text, attachments: taken.attachments, labels: taken.labels } : null };
     };
+    // The host's content hash, stood in by the text itself: equal text, equal hash.
+    const reviewHash = (text: string | null) => (text == null ? 'absent' : `h:${text.length}:${text}`);
+    const reviewBaseRef = (text: string | null) => (text == null ? 'absent' : `blob:${text.length}`);
+    const spliceLines = (base: string, current: string, hunk: Record<string, number>) => {
+      const lines = (text: string) => text.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+      const baseLines = lines(base);
+      const currentLines = lines(current);
+      const oldFrom = hunk.oldStart - 1;
+      const newFrom = hunk.newStart - 1;
+      if (oldFrom < 0 || newFrom < 0 || oldFrom + hunk.oldCount > baseLines.length || newFrom + hunk.newCount > currentLines.length) return null;
+      return [...currentLines.slice(0, newFrom), ...baseLines.slice(oldFrom, oldFrom + hunk.oldCount), ...currentLines.slice(newFrom + hunk.newCount)].join('');
+    };
+    const reviewUnavailable = (sessionId: string) => {
+      const found = find(sessionId);
+      if (found?.transport?.target === 'endpoint') return 'endpoint_unsupported';
+      if (found?.transport?.target === 'remote') return 'ssh_unsupported';
+      return null;
+    };
     Object.assign(window, {
       isTauri: true,
       __acpTest: state,
@@ -378,6 +405,11 @@ export async function installAcpMock(page: Page, config: Config = {}) {
         if (snapshot) Object.assign(snapshot, patch);
         emit('cliora:acp-event', { sessionId: id, seq: Number(patch.seq ?? snapshot?.seq ?? 1), kind: 'snapshot', snapshot: snapshot && { ...snapshot, queue: view(queueOf(id)) } });
         if (snapshot) setTimeout(() => stepQueue(id), 0);
+      },
+      /** An edit made outside Cliora to a reviewed file (the next review sees it). */
+      __acpEditReviewFile: (path: string, text: string | null) => {
+        const file = state.reviewFiles[path];
+        if (file) file.currentText = text;
       },
       /** Update the mock host's snapshot without emitting an event (simulates a missed transition). */
       __acpSetHostSnapshot: (id: string, patch: Record<string, unknown>) => {
@@ -776,13 +808,64 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               hasExternalConflicts: false,
             };
           }
+          if (command === 'acp_review_file_diff') {
+            state.reviewQueries.push([args.sessionId, args.scope, args.path]);
+            const refused = reviewUnavailable(args.sessionId);
+            const file = state.reviewFiles[args.path];
+            if (refused || !file) {
+              return { available: false, reason: refused ?? 'not_found', path: args.path, baseText: null, currentText: null, baseRef: '', currentHash: '' };
+            }
+            return { available: true, reason: null, path: args.path, baseText: file.baseText, currentText: file.currentText, baseRef: reviewBaseRef(file.baseText), currentHash: reviewHash(file.currentText) };
+          }
+          if (command === 'acp_revert_hunk') {
+            state.hunkReverts.push({ sessionId: args.sessionId, scope: args.scope, path: args.path, baseRef: args.baseRef, expectedHash: args.expectedHash, hunk: args.hunk });
+            const outcome = (status: string, reason: string | null) => ({ status, reason, path: args.path, undoId: null });
+            const refused = reviewUnavailable(args.sessionId);
+            if (refused) return outcome('unavailable', refused);
+            const found = find(args.sessionId);
+            if (found && ['running', 'stopping', 'waiting_permission'].includes(String(found.state))) return outcome('turn_busy', null);
+            const file = state.reviewFiles[args.path];
+            if (!file) return outcome('unavailable', 'not_found');
+            if (reviewBaseRef(file.baseText) !== args.baseRef) return outcome('conflict', 'base_changed');
+            if (reviewHash(file.currentText) !== args.expectedHash) return outcome('conflict', 'file_changed');
+            const next = spliceLines(file.baseText ?? '', file.currentText ?? '', args.hunk);
+            if (next == null) return outcome('conflict', 'hunk_mismatch');
+            const before = file.currentText;
+            file.currentText = next;
+            state.undoSeq += 1;
+            state.undoRecord = { id: `undo-${state.undoSeq}`, files: [{ path: args.path, before, after: next }] };
+            return { status: 'reverted', reason: null, path: args.path, undoId: state.undoRecord.id };
+          }
+          if (command === 'acp_undo_revert') {
+            state.undos.push([args.sessionId, args.undoId]);
+            const refused = reviewUnavailable(args.sessionId);
+            if (refused) return { status: 'unavailable', reason: refused, paths: [] };
+            const record = state.undoRecord;
+            if (!record || record.id !== args.undoId) return { status: 'expired', reason: null, paths: [] };
+            const changed = record.files.filter((item) => state.reviewFiles[item.path] && state.reviewFiles[item.path].currentText !== item.after).map((item) => item.path);
+            if (changed.length) return { status: 'changed_since_revert', reason: null, paths: changed };
+            for (const item of record.files) {
+              if (state.reviewFiles[item.path]) state.reviewFiles[item.path].currentText = item.before;
+            }
+            state.undoRecord = null;
+            return { status: 'restored', reason: null, paths: record.files.map((item) => item.path) };
+          }
           if (command === 'acp_revert_checkpoint') {
             state.reverts.push([args.sessionId, args.turnId, args.path ?? null]);
             if (state.failRevert) throw { message: state.failRevert };
+            const touched = args.path ? [args.path] : [];
+            state.undoSeq += 1;
+            state.undoRecord = touched.length ? { id: `undo-${state.undoSeq}`, files: touched.map((path: string) => {
+              const file = state.reviewFiles[path];
+              const before = file?.currentText ?? null;
+              if (file) file.currentText = file.baseText;
+              return { path, before, after: file?.baseText ?? null };
+            }) } : null;
             const result: AcpRevertResult = {
               turnId: args.turnId,
-              restored: args.path ? [args.path] : [],
+              restored: touched,
               deleted: [],
+              undoId: state.undoRecord?.id ?? null,
             };
             const found = find(args.sessionId);
             if (found) {

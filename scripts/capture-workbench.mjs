@@ -857,7 +857,10 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'acp_worktree_file_diff') return { path: String(args.path ?? ''), oldPath: null, change: 'modify', oldText: '', newText: '', isBinary: false, truncated: false };
           if (command === 'acp_checkpoints') return { available: true, reason: null, items: [] };
           if (command === 'acp_preview_revert') return { turnId: String(args.turnId ?? ''), path: args.path ?? null, files: [], hasExternalConflicts: false };
-          if (command === 'acp_revert_checkpoint') return { turnId: String(args.turnId ?? ''), restored: [], deleted: [] };
+          if (command === 'acp_revert_checkpoint') return { turnId: String(args.turnId ?? ''), restored: [], deleted: [], undoId: null };
+          if (command === 'acp_review_file_diff') return { available: false, reason: 'not_found', path: String(args.path ?? ''), baseText: null, currentText: null, baseRef: '', currentHash: '' };
+          if (command === 'acp_revert_hunk') return { status: 'unavailable', reason: 'not_found', path: String(args.path ?? ''), undoId: null };
+          if (command === 'acp_undo_revert') return { status: 'expired', reason: null, paths: [] };
           if (command === 'acp_fork_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_export_markdown') return null;
           // A history read that can be held, failed and answered later: the dialog's own

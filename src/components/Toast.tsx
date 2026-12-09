@@ -5,9 +5,13 @@ import { ToastContext, useToasts, type ToastController } from '../lib/toast';
 
 /** `status` is a success result; `alert` is a failure and stays until dismissed. */
 export type ToastTone = 'status' | 'alert' | 'info' | 'warning';
-export type Toast = { id: number; tone: ToastTone; text: string; count: number };
+/** One optional follow-up a toast offers, e.g. "撤销" after a revert. */
+export type ToastAction = { label: string; run: () => void };
+export type Toast = { id: number; tone: ToastTone; text: string; count: number; action?: ToastAction };
 
 export const TOAST_AUTO_DISMISS_MS = 4000;
+/** A toast carrying an action stays long enough to reach it (paused on hover/focus). */
+export const TOAST_ACTION_DISMISS_MS = 10000;
 const TOAST_DURATION: Record<ToastTone, number | null> = { status: TOAST_AUTO_DISMISS_MS, info: TOAST_AUTO_DISMISS_MS, warning: 8000, alert: null };
 const TOAST_EXIT_MS = 180;
 
@@ -48,7 +52,7 @@ function ToastItem({ toast, leaving, onDismiss }: { toast: Toast; leaving: boole
   const { t } = useTranslation();
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
-  const duration = TOAST_DURATION[toast.tone];
+  const duration = toast.action && toast.tone !== 'alert' ? TOAST_ACTION_DISMISS_MS : TOAST_DURATION[toast.tone];
   const remaining = useRef(duration ?? 0);
   const startedAt = useRef(0);
   const timer = useRef<number | null>(null);
@@ -93,6 +97,16 @@ function ToastItem({ toast, leaving, onDismiss }: { toast: Toast; leaving: boole
       <span className="toast-icon" aria-hidden="true"><Icon name={toneIcon[toast.tone]} size={12} /></span>
       <span className="toast-text">{toast.text}</span>
       {toast.count > 1 && <span className="toast-count" data-count={toast.count} aria-hidden="true" />}
+      {toast.action && <button
+        type="button"
+        className="toast-action"
+        data-toast-action=""
+        onClick={() => {
+          const action = toast.action;
+          dismissRef.current();
+          action?.run();
+        }}
+      >{toast.action.label}</button>}
       <button
         type="button"
         className="toast-close"

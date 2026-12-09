@@ -24,7 +24,7 @@
 //! crate are not migrated yet.
 
 use std::ffi::OsString;
-use std::io::{ErrorKind, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
@@ -434,6 +434,46 @@ pub fn write_bytes_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Why a bounded regular-file read was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReadRefusal {
+    Symlink,
+    NotFile,
+    TooLarge,
+    Failed,
+}
+
+/// Read a regular file's bytes, at most `max_bytes`. A missing path is
+/// `Ok(None)`; a symbolic link, a directory or special file, an oversized
+/// file or a read failure is refused without following anything.
+pub fn read_regular_bytes(path: &Path, max_bytes: u64) -> Result<Option<Vec<u8>>, ReadRefusal> {
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(ReadRefusal::Failed),
+    };
+    if metadata.file_type().is_symlink() {
+        return Err(ReadRefusal::Symlink);
+    }
+    if !metadata.file_type().is_file() {
+        return Err(ReadRefusal::NotFile);
+    }
+    if metadata.len() > max_bytes {
+        return Err(ReadRefusal::TooLarge);
+    }
+    let file = std::fs::File::open(path).map_err(|_| ReadRefusal::Failed)?;
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    // The file may grow between the metadata read and this read: never take
+    // more than the bound plus one byte to notice it.
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| ReadRefusal::Failed)?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(ReadRefusal::TooLarge);
+    }
+    Ok(Some(bytes))
+}
+
 /// Remove a regular file safely: refuses symbolic links, directories, special
 /// files and Cliora's own protected directories. A missing path is a no-op.
 pub fn remove_file_safe(path: &Path) -> Result<(), String> {
@@ -535,5 +575,22 @@ mod atomic_bytes_tests {
         assert!(!target.exists());
         // Missing file is idempotent.
         remove_file_safe(&target).unwrap();
+    }
+
+    #[test]
+    fn read_regular_bytes_is_bounded_and_refuses_directories() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.bin");
+        std::fs::write(&file, b"0123456789").unwrap();
+        assert_eq!(read_regular_bytes(&file, 10).unwrap().as_deref(), Some(&b"0123456789"[..]));
+        assert_eq!(read_regular_bytes(&file, 9), Err(ReadRefusal::TooLarge));
+        assert_eq!(read_regular_bytes(&dir.path().join("missing"), 10), Ok(None));
+        assert_eq!(read_regular_bytes(dir.path(), 10), Err(ReadRefusal::NotFile));
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("link.bin");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert_eq!(read_regular_bytes(&link, 10), Err(ReadRefusal::Symlink));
+        }
     }
 }

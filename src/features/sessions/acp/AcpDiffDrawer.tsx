@@ -1,10 +1,10 @@
-import { memo, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { writeClipboard } from '../../../lib/clipboard';
-import type { AcpDiffChange } from '../../../types/acp';
+import type { AcpDiffChange, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
-import { AcpDiff } from './AcpDiff';
+import { AcpDiff, type AcpDiffHunkReview } from './AcpDiff';
 import { AcpSessionContext } from './acpImageCache';
 import { displayPath, fileChipParts, insideDirectory } from './acpView';
 import { filterChangedFiles, type ChangedFileEntry } from './changedFilesModel';
@@ -19,8 +19,36 @@ import {
   type AcpDiffComment,
   type AcpFilesScope,
 } from './diffCommentsModel';
+import { keepDiffHunks, unkeepDiffHunk, useKeptHunkHashes } from './diffKeptModel';
+import { netDiffHunkRanges, type DiffHunkRange } from './diffHunksModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
+
+/**
+ * Hunk review of the turn/all scopes on checkpoint-net diffs (ADR-1). Present
+ * only for a local Git session with checkpoints; SSH, endpoint and non-Git
+ * sessions pass nothing and keep the tool-reported diffs without actions.
+ */
+export type AcpDiffDrawerReview = {
+  scope: AcpReviewScope;
+  /** Loads one file's checkpoint-net diff. */
+  load: (scope: AcpReviewScope, path: string) => Promise<AcpReviewFileDiff>;
+  /** Reverts one reviewed hunk and reports the host's outcome. */
+  revertHunk: (scope: AcpReviewScope, review: AcpReviewFileDiff, hunk: AcpHunkRange) => Promise<AcpHunkRevertResult>;
+  /** Why rejecting cannot run right now (a turn is running). */
+  busyReason?: string | null;
+  /** Changes whenever files may have changed (a revert, an undo, a finished turn). */
+  revision: number;
+  /** File reject: the existing single-file checkpoint revert with its preview. */
+  onRejectFile?: (path: string) => void;
+  /** Scope reject: the existing whole-turn revert with its preview. */
+  onRejectScope?: (scope: AcpReviewScope) => void;
+};
+
+type NetDiffState = { fileKey: string; revision: string; data: AcpReviewFileDiff | null };
+
+/** Upper bound of files the scope-wide "keep" reads in one go. */
+const SCOPE_KEEP_MAX_FILES = 200;
 
 /** Show file filter box in the drawer when more than this many files changed (R5). */
 const DRAWER_FILTER_THRESHOLD = 12;
@@ -88,6 +116,8 @@ export type AcpDiffDrawerProps = {
   /** Optional single-file checkpoint revert preview trigger (R5). */
   onRevertFile?: (path: string) => void;
   revertBusy?: boolean;
+  /** Hunk reject/keep on checkpoint-net diffs; absent for worktree scope and non-local sessions. */
+  review?: AcpDiffDrawerReview | null;
 };
 
 /**
@@ -129,6 +159,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   onRemoveDiffComment,
   onRevertFile,
   revertBusy = false,
+  review = null,
 }: AcpDiffDrawerProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
@@ -178,9 +209,126 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   const activeIndex = activeEntry ? filtered.findIndex((entry) => entry.path === activeEntry.path) : -1;
 
+  // Checkpoint-net diff of the active file (ADR-1): reloaded whenever the scope,
+  // the file or the review revision changes; the last answer stays shown
+  // meanwhile so a refresh after a revert does not flash the tool diffs.
+  const reviewRef = useRef(review);
+  reviewRef.current = review;
+  const [net, setNet] = useState<NetDiffState | null>(null);
+  const [reloadNonce, setReloadNonce] = useState(0);
+  const [pendingHash, setPendingHash] = useState<string | null>(null);
+  const [activeHunks, setActiveHunks] = useState<readonly DiffHunkRange[]>([]);
+  const [scopeKeeping, setScopeKeeping] = useState(false);
+  const reviewScope = review?.scope ?? null;
+  const netFileKey = open && reviewScope && activeEntry ? `${reviewScope}\u0000${activeEntry.path}` : '';
+  const netRevision = `${review?.revision ?? 0}:${reloadNonce}`;
+  useEffect(() => {
+    const current = reviewRef.current;
+    if (!netFileKey || !current || !activeEntry) {
+      setNet(null);
+      return undefined;
+    }
+    let cancelled = false;
+    void current.load(current.scope, activeEntry.path)
+      .then((data) => { if (!cancelled) setNet({ fileKey: netFileKey, revision: netRevision, data }); })
+      .catch(() => { if (!cancelled) setNet({ fileKey: netFileKey, revision: netRevision, data: null }); });
+    return () => { cancelled = true; };
+    // activeEntry.path is part of netFileKey; the loader is read through a ref.
+  }, [netFileKey, netRevision]);
+  const netDiff = net && net.fileKey === netFileKey && net.data?.available ? net.data : null;
+  const keptHashes = useKeptHunkHashes(sessionId, netDiff?.path ?? '');
+
+  useEffect(() => {
+    setPendingHash(null);
+    setActiveHunks([]);
+  }, [netFileKey]);
+
   useEffect(() => {
     setOpenError('');
-  }, [activeEntry?.path, open]);
+  }, [activeEntry?.path, open, reviewScope]);
+
+  const rejectHunk = useCallback((range: DiffHunkRange) => {
+    const current = reviewRef.current;
+    if (!current || !netDiff || pendingHash) return;
+    setOpenError('');
+    setPendingHash(range.hash);
+    const hunk: AcpHunkRange = { oldStart: range.oldStart, oldCount: range.oldCount, newStart: range.newStart, newCount: range.newCount };
+    void current.revertHunk(current.scope, netDiff, hunk)
+      .then((result) => {
+        if (result.status === 'reverted') return;
+        if (result.status === 'turn_busy') setOpenError(t('sessions.acpDiffHunkBusy'));
+        else if (result.status === 'conflict') setOpenError(t('sessions.acpDiffHunkConflict'));
+        else setOpenError(t('sessions.acpDiffHunkUnavailable'));
+        setReloadNonce((value) => value + 1);
+      })
+      .catch((value) => {
+        setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
+        setReloadNonce((value) => value + 1);
+      })
+      .finally(() => setPendingHash(null));
+  }, [netDiff, pendingHash, t]);
+
+  const hunkReview = useMemo<AcpDiffHunkReview | null>(() => {
+    if (!netDiff || !review) return null;
+    const keepFile = () => {
+      keepDiffHunks(sessionId, activeHunks.map((range) => ({ path: netDiff.path, hash: range.hash })));
+    };
+    return {
+      kept: keptHashes,
+      disabledReason: review.busyReason ?? null,
+      pendingHash,
+      onReject: rejectHunk,
+      onKeep: (range) => { keepDiffHunks(sessionId, [{ path: netDiff.path, hash: range.hash }]); },
+      onUnkeep: (range) => { unkeepDiffHunk(sessionId, netDiff.path, range.hash); },
+      onHunks: setActiveHunks,
+      fileActions: activeHunks.length > 0 ? <>
+        <button
+          type="button"
+          className={styles.diffHunkActionBtn}
+          data-diff-file-keep=""
+          title={t('sessions.acpDiffFileKeepHint')}
+          disabled={activeHunks.every((range) => keptHashes.has(range.hash))}
+          onClick={keepFile}
+        >
+          <Icon name="check" size={10} />
+          <span>{t('sessions.acpDiffFileKeep')}</span>
+        </button>
+        {review.onRejectFile && <button
+          type="button"
+          className={styles.diffHunkActionBtn}
+          data-tone="danger"
+          data-diff-file-reject=""
+          aria-disabled={Boolean(review.busyReason) || undefined}
+          title={review.busyReason || t('sessions.acpDiffFileRejectHint')}
+          onClick={() => { if (!review.busyReason && activeEntry) review.onRejectFile?.(activeEntry.path); }}
+        >
+          <Icon name="close" size={10} />
+          <span>{t('sessions.acpDiffFileReject')}</span>
+        </button>}
+      </> : undefined,
+    };
+  }, [netDiff, review, keptHashes, pendingHash, rejectHunk, activeHunks, sessionId, activeEntry, t]);
+
+  /** Keep every hunk of every file in the scope: one batch of review marks. */
+  const keepScope = useCallback(async () => {
+    const current = reviewRef.current;
+    if (!current || scopeKeeping) return;
+    setScopeKeeping(true);
+    setOpenError('');
+    try {
+      const marks: Array<{ path: string; hash: string }> = [];
+      for (const entry of files.slice(0, SCOPE_KEEP_MAX_FILES)) {
+        const data = await current.load(current.scope, entry.path).catch(() => null);
+        if (!data?.available) continue;
+        for (const range of netDiffHunkRanges(data.baseText, data.currentText ?? '')) {
+          marks.push({ path: data.path, hash: range.hash });
+        }
+      }
+      keepDiffHunks(sessionId, marks);
+    } finally {
+      setScopeKeeping(false);
+    }
+  }, [files, scopeKeeping, sessionId]);
 
   useEffect(() => {
     if (!comments.length) setCommentsPreviewOpen(false);
@@ -241,6 +389,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const activeOptionId = activeIndex >= 0 ? optionId(activeIndex) : undefined;
   const isWorktreeScope = scope === 'worktree';
   const canLocateEntry = Boolean(onLocateStep && !isWorktreeScope && activeEntry.stepId && activeEntry.stepId !== 'worktree');
+  // A loaded net diff is what is on disk now, so its counts replace the tool-reported ones.
+  const shownAdded = netDiff ? activeHunks.reduce((sum, range) => sum + range.newCount, 0) : activeEntry.added;
+  const shownRemoved = netDiff ? activeHunks.reduce((sum, range) => sum + range.oldCount, 0) : activeEntry.removed;
 
   function scopeLabel(value: AcpFilesScope): string {
     if (value === 'worktree') {
@@ -458,9 +609,35 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           <Icon name="branch" size={10} />
           <span>{worktreeBranch}</span>
         </span>}
-        {(activeEntry.added > 0 || activeEntry.removed > 0) && <span className={styles.changedFilesStats}>
-          {activeEntry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: activeEntry.added })}</span>}
-          {activeEntry.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: activeEntry.removed })}</span>}
+        {(shownAdded > 0 || shownRemoved > 0) && <span className={styles.changedFilesStats} data-acp-diff-drawer-stats="">
+          {shownAdded > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: shownAdded })}</span>}
+          {shownRemoved > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: shownRemoved })}</span>}
+        </span>}
+        {review && <span className={styles.diffScopeReviewActions} data-acp-diff-scope-actions="">
+          <button
+            type="button"
+            className={styles.diffHunkActionBtn}
+            data-acp-diff-scope-keep=""
+            disabled={scopeKeeping}
+            onClick={() => { void keepScope(); }}
+          >
+            <Icon name="check" size={10} />
+            <span>{scopeKeeping
+              ? t('sessions.acpDiffScopeKeeping')
+              : t(review.scope === 'turn' ? 'sessions.acpDiffScopeKeepTurn' : 'sessions.acpDiffScopeKeepAll')}</span>
+          </button>
+          {review.onRejectScope && <button
+            type="button"
+            className={styles.diffHunkActionBtn}
+            data-tone="danger"
+            data-acp-diff-scope-reject=""
+            aria-disabled={Boolean(review.busyReason) || undefined}
+            title={review.busyReason || undefined}
+            onClick={() => { if (!review.busyReason) review.onRejectScope?.(review.scope); }}
+          >
+            <Icon name="close" size={10} />
+            <span>{t(review.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll')}</span>
+          </button>}
         </span>}
       </div>
       <div className={styles.diffDrawerActions}>
@@ -840,11 +1017,35 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         role={hasFileStrip ? 'tabpanel' : undefined}
         aria-labelledby={hasFileStrip && activeIndex >= 0 ? pillId(activeIndex) : undefined}
       >
-        {activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
+        {!netDiff && activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
           <p className={styles.note}>{t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}</p>
         </div>}
 
-        {activeEntry.diffs.length > 0
+        {netDiff
+          ? <div key={`net:${netFileKey}`} className={styles.diffDrawerPiece} data-acp-diff-net="" data-diff-change={activeEntry.change}>
+            <AcpDiff
+              path={activeEntry.path}
+              oldText={netDiff.baseText}
+              newText={netDiff.currentText ?? ''}
+              truncated={false}
+              label={t(netDiff && reviewScope === 'turn' ? 'sessions.acpDiffNetTurn' : 'sessions.acpDiffNetAll')}
+              open
+              embedded
+              embeddedActions={canLocateEntry && onLocateStep ? <button
+                type="button"
+                className={styles.linkAction}
+                onClick={() => onLocateStep(activeEntry.lastStepId || activeEntry.stepId)}
+              >
+                {t('sessions.acpDiffDrawerLocate')}
+              </button> : undefined}
+              directory={directory}
+              onOpenPath={onOpenPath}
+              onOpenTwiglane={onOpenTwiglane ? handleOpenTwiglane : undefined}
+              twiglaneBusy={openingTwiglane}
+              hunkReview={hunkReview}
+            />
+          </div>
+          : activeEntry.diffs.length > 0
           ? activeEntry.diffs.map((piece, index) => {
               const noticeKey = diffNoticeKey(piece.change);
               const multi = activeEntry.diffs.length > 1;
