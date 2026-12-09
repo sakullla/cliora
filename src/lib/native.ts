@@ -14,7 +14,7 @@ import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpDraftAttachment, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
@@ -989,6 +989,12 @@ export const acp = {
     command<AcpSessionSnapshot>('acp_fork_session', { sessionId, sourceNativeId, messageId, initialPrompt }),
   /** Safely write sanitized conversation Markdown to a user-selected file path (R9). */
   exportMarkdown: (destination: string, content: string) => command<void>('acp_export_markdown', { destination, content }),
+  /** The pictures and files a draft keeps across a restart (local only; ADR-6). */
+  draftAttachments: (draftKey: string) => command<AcpDraftAttachment[]>('acp_draft_attachments_get', { draftKey }),
+  /** Replace what a draft keeps; an empty list forgets it, beyond 24 MiB it is refused. */
+  setDraftAttachments: (draftKey: string, attachments: AcpDraftAttachment[]) =>
+    command<void>('acp_draft_attachments_set', { draftKey, attachments }),
+  deleteDraftAttachments: (draftKey: string) => command<void>('acp_draft_attachments_delete', { draftKey }),
   /** Reusable ACP launch presets (credentials are stripped before persistence). */
   listLaunchPresets: () => command<AcpLaunchPreset[]>('list_acp_launch_presets'),
   saveLaunchPreset: (draft: AcpLaunchPresetDraft) => command<AcpLaunchPreset>('save_acp_launch_preset', { draft }),

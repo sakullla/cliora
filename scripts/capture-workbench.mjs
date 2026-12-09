@@ -863,6 +863,10 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'acp_undo_revert') return { status: 'expired', reason: null, paths: [] };
           if (command === 'acp_fork_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_export_markdown') return null;
+          // Draft attachments (ADR-6): the gallery keeps none.
+          if (command === 'acp_draft_attachments_get') return [];
+          if (command === 'acp_draft_attachments_set') return null;
+          if (command === 'acp_draft_attachments_delete') return null;
           // A history read that can be held, failed and answered later: the dialog's own
           // reading, cancelled and failed states (R21) come from this one answer.
           if (command === 'acp_native_sessions') {

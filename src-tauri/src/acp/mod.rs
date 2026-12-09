@@ -61,6 +61,7 @@ pub mod access;
 pub mod capabilities;
 pub mod checkpoint;
 pub mod client_fs;
+pub mod drafts;
 pub mod elicitation;
 pub mod endpoints;
 pub mod files;
@@ -104,6 +105,7 @@ pub use checkpoint::{
 };
 pub use worktree_diff::{AcpWorktreeChange, AcpWorktreeChanges, AcpWorktreeFileDiff};
 pub use access::{AccessAnswer, AccessKind};
+pub use drafts::AcpDraftAttachment;
 pub use files::AcpFileList;
 pub use history::{AcpNativeSession, AcpNativeSessionPage};
 pub use media::{AcpMediaBlob, AcpMediaRecord};
@@ -4892,16 +4894,25 @@ pub struct AcpForkPrompt {
     pub attachments: Vec<AcpAttachment>,
 }
 
-/// The longest first prompt a launch carries (the launch planner's limit),
-/// checked before anything is forked.
-const MAX_FORK_PROMPT_CHARS: usize = 20_000;
+/// The longest prompt a conversation carries over the protocol: a first prompt
+/// sent once a launch or a fork is ready is held to the same limit as the
+/// user message it becomes in the timeline, so anything that was sent and
+/// shown can be edited and sent again (a regenerated turn, an edit).
+pub const MAX_PROMPT_CHARS: usize = timeline::MAX_MESSAGE_CHARS;
 
-/// Why a fork did not open its conversation: nothing was forked (`Fork`), or
+/// Stable error codes of a fork prompt refused before anything is forked; the
+/// view words them in the user's language.
+pub const FORK_PROMPT_EMPTY: &str = "acp_fork_prompt_empty";
+pub const FORK_PROMPT_TOO_LONG: &str = "acp_fork_prompt_too_long";
+
+/// Why a fork did not open its conversation: nothing was forked (`Fork`, or
+/// `Prompt` with a stable code when the prompt itself could not be sent), or
 /// the agent forked the session but the conversation continuing it could not
 /// start (`Start`), so the prompt it was to send is still the user's.
 #[derive(Debug)]
 pub(crate) enum ForkError {
     Fork(String),
+    Prompt(&'static str),
     Start(String),
 }
 
@@ -4909,6 +4920,7 @@ impl ForkError {
     pub(crate) fn message(&self) -> &str {
         match self {
             Self::Fork(message) | Self::Start(message) => message,
+            Self::Prompt(code) => code,
         }
     }
 }
@@ -4929,10 +4941,10 @@ pub(crate) fn fork_session_prepare(
         Some(prompt) => {
             let text = prompt.text.trim().to_owned();
             if text.is_empty() {
-                return Err(ForkError::Fork("编辑后的提示词为空".into()));
+                return Err(ForkError::Prompt(FORK_PROMPT_EMPTY));
             }
-            if text.chars().count() > MAX_FORK_PROMPT_CHARS {
-                return Err(ForkError::Fork("提示词过长，请先缩短后再启动。".into()));
+            if text.chars().count() > MAX_PROMPT_CHARS {
+                return Err(ForkError::Prompt(FORK_PROMPT_TOO_LONG));
             }
             session.check_attachments(&prompt.attachments).map_err(ForkError::Fork)?;
             Some(AcpForkPrompt { text, attachments: prompt.attachments })

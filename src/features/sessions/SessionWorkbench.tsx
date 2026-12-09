@@ -54,7 +54,7 @@ import { WorkbenchLauncher } from './WorkbenchLauncher';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
-import { clearAcpDraft, remapAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
+import { ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, clearAcpDraft, remapAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
 import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
 import { readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
@@ -590,6 +590,26 @@ function SessionUploadNotice({ task, progressLabel, progressText, failedTitle, r
       <IconButton size="sm" icon={<Icon name="close" size={14} />} aria-label={dismissLabel} onClick={onDismiss} />
     </div>
   </div>;
+}
+
+/** A forgotten conversation's draft attachments go with it (ADR-6). */
+function forgetDraftAttachments(id: string) {
+  void acp.deleteDraftAttachments(id).catch(() => {});
+}
+
+/** A restored conversation's new id takes over the attachments its draft kept, unless
+ *  it already keeps some of its own. */
+async function moveDraftAttachments(fromId: string, toId: string) {
+  try {
+    const kept = await acp.draftAttachments(fromId);
+    if (!kept.length) return;
+    const present = await acp.draftAttachments(toId);
+    if (!present.length) await acp.setDraftAttachments(toId, kept);
+    await acp.deleteDraftAttachments(fromId);
+    if (!present.length) window.dispatchEvent(new CustomEvent(ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, { detail: toId }));
+  } catch {
+    // Kept under the old id; nothing is lost.
+  }
 }
 
 export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, remoteIntent, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
@@ -1144,6 +1164,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       });
       clearAcpDraft(savedId);
       clearDiffComments(savedId);
+      forgetDraftAttachments(savedId);
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
     }
@@ -2649,6 +2670,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
     for (const [oldId, newId] of entries) {
       remapAcpDraft(oldId, newId);
+      void moveDraftAttachments(oldId, newId);
       remapDiffComments(oldId, newId);
     }
     setInspectorPrefs((current) => {
@@ -3031,6 +3053,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         return next;
       });
       clearAcpDraft(id);
+      forgetDraftAttachments(id);
     }
     setRenamingSessionId((current) => (current === id ? null : current));
     setInspectorPrefs((current) => {

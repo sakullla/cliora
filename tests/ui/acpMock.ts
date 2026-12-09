@@ -94,6 +94,11 @@ type Config = {
   promptFixtures?: Array<{ id: string; title: string; body: string; version?: number; preview?: string; tags?: string[]; favorite?: boolean }>;
   /** Optional `secret_access_options` response fixture for local secret prompt preparation tests. */
   secretAccessOptions?: Record<string, unknown>;
+  /** Draft attachments the host already keeps, by draft key (ADR-6). They live in
+   *  sessionStorage like the host's database, so a reload reads them back. */
+  draftAttachments?: Record<string, unknown[]>;
+  /** Absolute file paths that no longer exist: a kept file there comes back `missing`. */
+  missingPaths?: string[];
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -219,6 +224,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       failExport: config.failExport ?? null,
       exportDestination: config.exportDestination ?? null as string | null,
       saveDialogs: [] as Array<Record<string, unknown>>,
+      /** acp_draft_attachments_set/delete calls, in order: [key, attachments | null]. */
+      draftAttachmentWrites: [] as Array<[string, unknown[] | null]>,
     };
     // What the host publishes before the workbench has subscribed waits for the
     // subscription, in order: a test that pushes an event right after the first render
@@ -255,6 +262,10 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       presets: [],
     });
     const find = (id: string) => conversations.find((item) => item.id === id);
+    // The host's draft attachment rows (src-tauri/src/acp/drafts.rs), kept across a reload.
+    const DRAFT_STORE = 'cliora:mock-acp-draft-attachments';
+    if (sessionStorage.getItem(DRAFT_STORE) === null) sessionStorage.setItem(DRAFT_STORE, JSON.stringify(config.draftAttachments ?? {}));
+    const draftStore = (): Record<string, any[]> => JSON.parse(sessionStorage.getItem(DRAFT_STORE) ?? '{}');
     /* The host's queue (src-tauri/src/acp/queue.rs): it lives with the session and sends
        its head when a turn ends. Tests drive the host's state with __acpSessionState; the
        mock acts on each change the way the host acts on its own turn ends. */
@@ -923,6 +934,27 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             }
             conversations.unshift(forked);
             return forked;
+          }
+          if (command === 'acp_draft_attachments_get') {
+            const kept = draftStore()[args.draftKey] ?? [];
+            const missing = new Set(config.missingPaths ?? []);
+            return kept.map((item: any) => (item.type === 'file' && missing.has(item.path) ? { ...item, missing: true } : item));
+          }
+          if (command === 'acp_draft_attachments_set') {
+            state.draftAttachmentWrites.push([args.draftKey, args.attachments]);
+            const store = draftStore();
+            const attachments = (args.attachments as any[]).map(({ missing, ...item }) => (void missing, item));
+            if (attachments.length) store[args.draftKey] = attachments;
+            else delete store[args.draftKey];
+            sessionStorage.setItem(DRAFT_STORE, JSON.stringify(store));
+            return null;
+          }
+          if (command === 'acp_draft_attachments_delete') {
+            state.draftAttachmentWrites.push([args.draftKey, null]);
+            const store = draftStore();
+            delete store[args.draftKey];
+            sessionStorage.setItem(DRAFT_STORE, JSON.stringify(store));
+            return null;
           }
           if (command === 'acp_export_markdown') {
             state.exports.push([args.destination, args.content]);

@@ -1,4 +1,4 @@
-import type { AcpAttachment, AcpAvailableCommand, AcpConfigOption, AcpElicitationField, AcpElicitationSchema, AcpSessionConfig } from '../../../types/acp';
+import type { AcpAttachment, AcpDraftAttachment, AcpAvailableCommand, AcpConfigOption, AcpElicitationField, AcpElicitationSchema, AcpSessionConfig } from '../../../types/acp';
 import { terminalText, visibleControls } from './acpView.ts';
 import { safeTruncatePreservingSecrets } from './acpSummary.ts';
 
@@ -21,7 +21,9 @@ export type ComposerAttachment =
    *  `dataUrl`: the picture's data URL, built once when it was attached, so a render
    *  never rebuilds megabytes of base64 on every keystroke. */
   | { id: string; type: 'image'; name: string; mimeType: string; dataBase64: string; size: number; source?: string; index?: number; dataUrl?: string }
-  | { id: string; type: 'file'; name: string; path: string; fromMention?: boolean }
+  /** `missing`: a file a restored draft kept whose path no longer exists; it is shown as
+   *  no longer available and is not sent. */
+  | { id: string; type: 'file'; name: string; path: string; fromMention?: boolean; missing?: boolean }
   /** Bounded text context block attached via `@` (Git Diff or Terminal output, ADR-8).
    *  Serialized ahead of the prompt text on send; never passed as a binary/file `AcpAttachment`. */
   | { id: string; type: 'context'; kind: 'git_diff' | 'terminal'; name: string; label: string; content: string; truncated: boolean; sourceId?: string };
@@ -30,6 +32,47 @@ export function attachmentPayload(items: ComposerAttachment[]): AcpAttachment[] 
   return items.flatMap<AcpAttachment>((item) => {
     if (item.type === 'image') return [{ type: 'image', mimeType: item.mimeType, dataBase64: item.dataBase64 }];
     if (item.type === 'file') return [{ type: 'file', path: item.path }];
+    return [];
+  });
+}
+
+/** What of the tray a draft keeps across a restart (ADR-6): pictures with their bytes
+ *  and files by path. Context chips and pasted text blocks are not kept here: a block
+ *  is saved expanded with the draft's text. */
+export function draftAttachmentsOf(items: readonly ComposerAttachment[]): AcpDraftAttachment[] {
+  return items.flatMap<AcpDraftAttachment>((item) => {
+    if (item.type === 'image') {
+      return [{
+        type: 'image', name: item.name, mimeType: item.mimeType, dataBase64: item.dataBase64, size: item.size,
+        ...(item.index != null ? { index: item.index } : {}),
+        ...(item.source ? { source: item.source } : {}),
+      }];
+    }
+    if (item.type === 'file') return [{ type: 'file', name: item.name, path: item.path, ...(item.fromMention ? { fromMention: true } : {}) }];
+    return [];
+  });
+}
+
+/** A restored draft's attachments back in the tray; a file the host found missing keeps
+ *  its chip, marked, so the person sees it and can remove it. */
+export function composerAttachmentsFromDraft(saved: readonly AcpDraftAttachment[], nextId: () => string): ComposerAttachment[] {
+  return saved.flatMap<ComposerAttachment>((item) => {
+    if (item.type === 'image') {
+      if (!item.dataBase64) return [];
+      return [{
+        id: nextId(), type: 'image', name: item.name, mimeType: item.mimeType, dataBase64: item.dataBase64, size: item.size,
+        ...(item.index != null ? { index: item.index } : {}),
+        ...(item.source ? { source: item.source } : {}),
+        dataUrl: `data:${item.mimeType};base64,${item.dataBase64}`,
+      }];
+    }
+    if (item.type === 'file' && item.path) {
+      return [{
+        id: nextId(), type: 'file', name: item.name || item.path, path: item.path,
+        ...(item.fromMention ? { fromMention: true } : {}),
+        ...(item.missing ? { missing: true } : {}),
+      }];
+    }
     return [];
   });
 }
@@ -1407,7 +1450,12 @@ export function removeImageReference(
   labelPrefixes?: readonly string[],
 ): { text: string; caret: number } {
   if (!draft || !Number.isInteger(index) || index <= 0) return { text: draft, caret: draft.length };
-  const pattern = buildImageRefPattern(labelPrefixes, index);
+  return removeTokens(draft, buildImageRefPattern(labelPrefixes, index));
+}
+
+/** Removes every match of a global `pattern`, tidying the spaces around each the way a
+ *  removed chip would leave the line. */
+function removeTokens(draft: string, pattern: RegExp): { text: string; caret: number } {
   let firstRemovedAt = -1;
   let result = '';
   let lastIndex = 0;
@@ -1478,7 +1526,157 @@ export function submittedImageText(draft: string, attachments: readonly Composer
   });
 }
 
-export type DraftTokenKind = 'command' | 'file' | 'image';
+/* ---------- Pasted text blocks (ADR-6) ---------- */
+
+/** A paste this long folds into a block: at least this many lines or characters. */
+export const ACP_PASTE_BLOCK_LINES = 20;
+export const ACP_PASTE_BLOCK_CHARS = 2000;
+const DEFAULT_TEXT_BLOCK_PREFIXES = ['粘贴文本', 'Pasted text'] as const;
+
+/** A long paste held in the tray while the draft shows only its reference
+ *  (`[粘贴文本 1 · 42 行]`). `content` is the text exactly as pasted; a send, a queued
+ *  prompt and a saved draft carry it in the reference's place. */
+export type PastedTextBlock = { id: string; index: number; content: string; lines: number };
+
+/** How a reference reads in the person's language. */
+export type TextBlockLabels = { prefix: string; lines: (count: number) => string };
+
+export type TextBlockReferenceSpan = { index: number; start: number; end: number };
+
+/** Lines of a pasted text; a final line break does not open another line. */
+export function pastedLineCount(text: string): number {
+  if (!text) return 0;
+  return text.replace(/(?:\r\n|\r|\n)$/, '').split(/\r\n|\r|\n/).length;
+}
+
+/** Whether a paste folds into a block instead of going into the input as typed text. */
+export function foldsPastedText(text: string): boolean {
+  return text.length >= ACP_PASTE_BLOCK_CHARS || pastedLineCount(text) >= ACP_PASTE_BLOCK_LINES;
+}
+
+/** The block's first line with text, for its tray chip. */
+export function pastedFirstLine(content: string, max = 60): string {
+  const line = content.split(/\r\n|\r|\n/).find((item) => item.trim())?.trim() ?? '';
+  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+}
+
+/** The reference a block leaves in the draft, e.g. `[粘贴文本 1 · 42 行]`. */
+export function textBlockReferenceTag(index: number, lines: number, labels: TextBlockLabels): string {
+  return `[${labels.prefix} ${index} · ${labels.lines(lines)}]`;
+}
+
+function textBlockPattern(labelPrefixes?: readonly string[]): RegExp {
+  const prefixes = [...new Set([...DEFAULT_TEXT_BLOCK_PREFIXES, ...(labelPrefixes ?? [])].map((item) => item.trim()).filter(Boolean))];
+  return new RegExp(`\\[(?:${prefixes.map(escapeRegExp).join('|')})\\s*([1-9]\\d*)(?:\\s*·[^\\]\\n]{0,40})?\\]`, 'gi');
+}
+
+/** Every block reference in a draft, in text order. */
+export function findTextBlockReferences(draft: string, labelPrefixes?: readonly string[]): TextBlockReferenceSpan[] {
+  const spans: TextBlockReferenceSpan[] = [];
+  const pattern = textBlockPattern(labelPrefixes);
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(draft)) !== null) {
+    spans.push({ index: Number(match[1]), start: match.index, end: match.index + match[0].length });
+  }
+  return spans;
+}
+
+/**
+ * The draft with every reference to a held block replaced by the block's text, in one
+ * pass: the inserted text is never read again, so a paste that itself contains
+ * something shaped like a reference stays as it was pasted. A reference to no held
+ * block stays as typed.
+ */
+export function expandTextBlocks(draft: string, blocks: readonly PastedTextBlock[], labelPrefixes?: readonly string[]): string {
+  if (!blocks.length || !draft) return draft;
+  const byIndex = new Map(blocks.map((block) => [block.index, block.content]));
+  return draft.replace(textBlockPattern(labelPrefixes), (token, index: string) => byIndex.get(Number(index)) ?? token);
+}
+
+/** Blocks numbered 1..n in their order, with the draft's references following them;
+ *  `caret` moves with the text before it. */
+export function renumberTextBlocks(
+  draft: string,
+  blocks: readonly PastedTextBlock[],
+  labels: TextBlockLabels,
+  caret = draft.length,
+  labelPrefixes?: readonly string[],
+): { text: string; blocks: PastedTextBlock[]; caret: number } {
+  const ordered = [...blocks].sort((a, b) => a.index - b.index);
+  const renumbered = ordered.map((block, position) => ({ ...block, index: position + 1 }));
+  const mapping = new Map(ordered.map((block, position) => [block.index, renumbered[position]]));
+  let shift = 0;
+  const text = draft.replace(textBlockPattern([labels.prefix, ...(labelPrefixes ?? [])]), (token, index: string, offset: number) => {
+    const block = mapping.get(Number(index));
+    if (!block) return token;
+    const next = textBlockReferenceTag(block.index, block.lines, labels);
+    if (offset + token.length <= caret) shift += next.length - token.length;
+    return next;
+  });
+  return { text, blocks: renumbered, caret: Math.max(0, Math.min(text.length, caret + shift)) };
+}
+
+/** A paste folded into a new block at the selection `start..end`: its reference takes
+ *  the selection's place. */
+export function insertTextBlock(
+  draft: string,
+  start: number,
+  end: number,
+  blocks: readonly PastedTextBlock[],
+  block: { id: string; content: string },
+  labels: TextBlockLabels,
+): { text: string; caret: number; blocks: PastedTextBlock[] } {
+  const from = Math.max(0, Math.min(draft.length, Math.floor(start)));
+  const to = Math.max(from, Math.min(draft.length, Math.floor(end)));
+  const index = blocks.reduce((max, item) => Math.max(max, item.index), 0) + 1;
+  const lines = pastedLineCount(block.content);
+  const next = insertImageReference(`${draft.slice(0, from)}${draft.slice(to)}`, from, textBlockReferenceTag(index, lines, labels));
+  return { text: next.text, caret: next.caret, blocks: [...blocks, { id: block.id, index, content: block.content, lines }] };
+}
+
+/** "Expand": the block's references become its text, an ordinary part of the draft,
+ *  and the remaining blocks are numbered again. */
+export function expandTextBlock(
+  draft: string,
+  blocks: readonly PastedTextBlock[],
+  index: number,
+  labels: TextBlockLabels,
+  labelPrefixes?: readonly string[],
+): { text: string; caret: number; blocks: PastedTextBlock[] } {
+  const block = blocks.find((item) => item.index === index);
+  if (!block) return { text: draft, caret: draft.length, blocks: [...blocks] };
+  let caret = -1;
+  let shift = 0;
+  const expanded = draft.replace(textBlockPattern([labels.prefix, ...(labelPrefixes ?? [])]), (token, found: string, offset: number) => {
+    if (Number(found) !== index) return token;
+    if (caret < 0) caret = offset + shift + block.content.length;
+    shift += block.content.length - token.length;
+    return block.content;
+  });
+  const rest = renumberTextBlocks(expanded, blocks.filter((item) => item.id !== block.id), labels, caret < 0 ? expanded.length : caret, labelPrefixes);
+  return { text: rest.text, caret: rest.caret, blocks: rest.blocks };
+}
+
+/** "Remove": the block and its references leave the draft; the rest are numbered again. */
+export function removeTextBlock(
+  draft: string,
+  blocks: readonly PastedTextBlock[],
+  index: number,
+  labels: TextBlockLabels,
+  labelPrefixes?: readonly string[],
+): { text: string; caret: number; blocks: PastedTextBlock[] } {
+  const block = blocks.find((item) => item.index === index);
+  if (!block) return { text: draft, caret: draft.length, blocks: [...blocks] };
+  const prefixes = [...new Set([...DEFAULT_TEXT_BLOCK_PREFIXES, labels.prefix, ...(labelPrefixes ?? [])])];
+  const own = new RegExp(`\\[(?:${prefixes.map(escapeRegExp).join('|')})\\s*(${index})(?:\\s*·[^\\]\\n]{0,40})?\\]`, 'gi');
+  const removed = findTextBlockReferences(draft, prefixes).some((span) => span.index === index)
+    ? removeTokens(draft, own)
+    : { text: draft, caret: draft.length };
+  const rest = renumberTextBlocks(removed.text, blocks.filter((item) => item.id !== block.id), labels, removed.caret, labelPrefixes);
+  return { text: rest.text, caret: rest.caret, blocks: rest.blocks };
+}
+
+export type DraftTokenKind = 'command' | 'file' | 'image' | 'text';
 export type DraftToken = { kind: DraftTokenKind; start: number; end: number };
 
 /**
@@ -1490,6 +1688,7 @@ export function draftTokens(
   draft: string,
   commandNames: readonly string[],
   imagePrefixes?: readonly string[],
+  textPrefixes?: readonly string[],
 ): DraftToken[] {
   const tokens: DraftToken[] = [];
   const command = /^\s*(\/[^\s/]+)(?=\s|$)/.exec(draft);
@@ -1502,6 +1701,7 @@ export function draftTokens(
   }
   for (const reference of draftReferences(draft)) tokens.push({ kind: 'file', start: reference.start, end: reference.end });
   for (const reference of findImageReferences(draft, imagePrefixes)) tokens.push({ kind: 'image', start: reference.start, end: reference.end });
+  for (const reference of findTextBlockReferences(draft, textPrefixes)) tokens.push({ kind: 'text', start: reference.start, end: reference.end });
   tokens.sort((a, b) => a.start - b.start);
   const ordered: DraftToken[] = [];
   for (const token of tokens) {

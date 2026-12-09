@@ -3,13 +3,33 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { codeFold, splitImageSources } from '../../src/features/sessions/acp/acpView.ts';
 import {
+  ACP_DRAFT_MAX_CHARS,
+  ACP_DRAFT_STORAGE_KEY,
+  readAcpDraft,
+  writeAcpDraft,
+} from '../../src/features/sessions/acp/acpDraftStorage.ts';
+import {
   INLINE_BUDGET_HYSTERESIS,
   INLINE_PILL_WIDTH,
   MORE_BUTTON_WIDTH,
   RATE_HIDE_ROOM,
   RATE_SHOW_ROOM,
+  ACP_PASTE_BLOCK_CHARS,
+  ACP_PASTE_BLOCK_LINES,
+  composePromptWithContexts,
+  composerAttachmentsFromDraft,
+  draftAttachmentsOf,
   draftTokens,
+  expandTextBlock,
+  expandTextBlocks,
+  findTextBlockReferences,
   fittedInlineBudget,
+  foldsPastedText,
+  insertTextBlock,
+  pastedFirstLine,
+  pastedLineCount,
+  removeTextBlock,
+  submittedImageText,
   inlineSettingBudget,
   nextRateFits,
   partitionAcpSettings,
@@ -206,4 +226,120 @@ test('T2 component contracts: lightweight process link, unified context chips, s
   assert.match(queueSrc, /data-acp-queue-delete=/);
   assert.doesNotMatch(queueSrc, /data-acp-queue-up=/);
   assert.doesNotMatch(queueSrc, /data-acp-queue-down=/);
+});
+
+// ---------------------------------------------------------------- pasted text blocks (ADR-6)
+
+const zhLabels = { prefix: '粘贴文本', lines: (count) => `${count} 行` };
+const enLabels = { prefix: 'Pasted text', lines: (count) => `${count} ${count === 1 ? 'line' : 'lines'}` };
+const linesOf = (count, tag = 'row') => Array.from({ length: count }, (_, index) => `${tag} ${index + 1}`).join('\n');
+let blockSeq = 0;
+const nextBlock = (content) => ({ id: `block-${(blockSeq += 1)}`, content });
+
+test('a paste folds at 20 lines or 2000 characters, and a shorter one stays typed text', () => {
+  assert.equal(ACP_PASTE_BLOCK_LINES, 20);
+  assert.equal(ACP_PASTE_BLOCK_CHARS, 2000);
+  assert.equal(foldsPastedText(linesOf(19)), false);
+  assert.equal(foldsPastedText(linesOf(20)), true);
+  assert.equal(foldsPastedText(`${linesOf(19)}\n`), false, 'a final line break opens no line');
+  assert.equal(foldsPastedText('x'.repeat(1999)), false);
+  assert.equal(foldsPastedText('x'.repeat(2000)), true);
+  assert.equal(foldsPastedText(''), false);
+  assert.equal(pastedLineCount('a\r\nb\rc\nd'), 4);
+  assert.equal(pastedLineCount('one\n'), 1);
+  assert.equal(pastedFirstLine('\n\n   first real line  \nsecond'), 'first real line');
+  assert.equal(pastedFirstLine('y'.repeat(100), 10), `${'y'.repeat(9)}…`);
+});
+
+test('a folded paste leaves a numbered reference and composes back byte for byte', () => {
+  const pasted = `${linesOf(30, 'log')}\r\n\ttabs  and  spaces  \n[图片 1] and [粘贴文本 1 · 3 行] inside\n`;
+  const first = insertTextBlock('请看 ', 3, 3, [], nextBlock(pasted), zhLabels);
+  assert.equal(first.blocks.length, 1);
+  assert.equal(first.blocks[0].index, 1);
+  assert.equal(first.blocks[0].lines, 32);
+  assert.equal(first.text, '请看 [粘贴文本 1 · 32 行] ');
+  assert.equal(first.caret, first.text.length);
+  assert.deepEqual(findTextBlockReferences(first.text).map((span) => span.index), [1]);
+  // The expansion never reads the pasted text again: references inside it stay as pasted.
+  const expanded = expandTextBlocks(first.text, first.blocks);
+  assert.equal(expanded, `请看 ${pasted} `);
+  // Through the one place a send, a queued prompt and a retry compose their text.
+  const items = [{ id: 'ctx', type: 'context', kind: 'terminal', name: 't', label: 't', content: 'out', truncated: false }];
+  const composed = composePromptWithContexts(submittedImageText(expanded.trim(), []), items, { zh: true });
+  assert.ok(composed.includes(pasted.trim()), 'the pasted text arrives whole');
+  assert.ok(composed.endsWith(`请看 ${pasted.trimEnd()}`));
+  // A selection is replaced by the reference.
+  const replaced = insertTextBlock('keep THIS text', 5, 9, [], nextBlock('x'.repeat(2500)), enLabels);
+  assert.equal(replaced.text, 'keep [Pasted text 1 · 1 line] text');
+  // A reference to no held block stays as typed.
+  assert.equal(expandTextBlocks('[粘贴文本 9 · 2 行] hi', first.blocks), '[粘贴文本 9 · 2 行] hi');
+  // Both languages' references are found and marked under the draft.
+  const tokens = draftTokens('[Pasted text 2 · 40 lines] and [粘贴文本 1 · 3 行]', [], [], ['粘贴文本']);
+  assert.deepEqual(tokens.map((token) => token.kind), ['text', 'text']);
+});
+
+test('several blocks are numbered in order, and removing or expanding one renumbers the rest', () => {
+  let state = { text: '', caret: 0, blocks: [] };
+  const contents = [linesOf(21, 'a'), linesOf(22, 'b'), linesOf(23, 'c')];
+  for (const content of contents) {
+    const at = state.text.length;
+    state = insertTextBlock(state.text, at, at, state.blocks, nextBlock(content), zhLabels);
+  }
+  assert.equal(state.text, '[粘贴文本 1 · 21 行] [粘贴文本 2 · 22 行] [粘贴文本 3 · 23 行] ');
+  assert.deepEqual(state.blocks.map((block) => block.index), [1, 2, 3]);
+  // Removing the first: its reference goes, 2 and 3 become 1 and 2 with their texts.
+  const removed = removeTextBlock(state.text, state.blocks, 1, zhLabels);
+  assert.equal(removed.text, '[粘贴文本 1 · 22 行] [粘贴文本 2 · 23 行] ');
+  assert.deepEqual(removed.blocks.map((block) => [block.index, block.content]), [[1, contents[1]], [2, contents[2]]]);
+  assert.equal(removed.caret, 0);
+  assert.equal(expandTextBlocks(removed.text, removed.blocks), `${contents[1]} ${contents[2]} `);
+  // Expanding the (new) first one: it becomes ordinary text, the other is number 1.
+  const expanded = expandTextBlock(removed.text, removed.blocks, 1, zhLabels);
+  assert.equal(expanded.text, `${contents[1]} [粘贴文本 1 · 23 行] `);
+  assert.equal(expanded.caret, contents[1].length);
+  assert.deepEqual(expanded.blocks.map((block) => [block.index, block.content]), [[1, contents[2]]]);
+  assert.equal(expandTextBlocks(expanded.text, expanded.blocks), `${contents[1]} ${contents[2]} `);
+  // A new block after a removal takes the next number.
+  const added = insertTextBlock(removed.text, removed.text.length, removed.text.length, removed.blocks, nextBlock(linesOf(20)), zhLabels);
+  assert.equal(added.blocks.at(-1).index, 3);
+  // A block whose reference the person deleted by hand is not sent.
+  assert.equal(expandTextBlocks('just text', state.blocks), 'just text');
+});
+
+test('a draft is saved with its folded pastes expanded, up to the prompt bound', () => {
+  const memory = new Map();
+  globalThis.window = { localStorage: { getItem: (key) => memory.get(key) ?? null, setItem: (key, value) => memory.set(key, value), removeItem: (key) => memory.delete(key) } };
+  try {
+    assert.equal(ACP_DRAFT_MAX_CHARS, 200_000);
+    const pasted = linesOf(4000, 'long');
+    const draft = insertTextBlock('前缀 ', 3, 3, [], nextBlock(pasted), zhLabels);
+    writeAcpDraft('s-paste', expandTextBlocks(draft.text, draft.blocks));
+    assert.equal(readAcpDraft('s-paste'), `前缀 ${pasted} `);
+    assert.ok(!JSON.parse(memory.get(ACP_DRAFT_STORAGE_KEY))['s-paste'].includes('[粘贴文本'), 'no reference is saved');
+  } finally {
+    delete globalThis.window;
+  }
+});
+
+test('a draft keeps its pictures and files for the host, and a missing file comes back marked', () => {
+  const items = [
+    { id: 'i', type: 'image', name: '图片 1', mimeType: 'image/png', dataBase64: 'AAAA', size: 3, index: 1, dataUrl: 'data:image/png;base64,AAAA' },
+    { id: 'f', type: 'file', name: 'a.md', path: 'C:/work/a.md' },
+    { id: 'm', type: 'file', name: 'b.md', path: 'src/b.md', fromMention: true },
+    { id: 'c', type: 'context', kind: 'terminal', name: 't', label: 't', content: 'x', truncated: false },
+  ];
+  const kept = draftAttachmentsOf(items);
+  assert.deepEqual(kept, [
+    { type: 'image', name: '图片 1', mimeType: 'image/png', dataBase64: 'AAAA', size: 3, index: 1 },
+    { type: 'file', name: 'a.md', path: 'C:/work/a.md' },
+    { type: 'file', name: 'b.md', path: 'src/b.md', fromMention: true },
+  ], 'no data URL, no context chip');
+  let seq = 0;
+  const restored = composerAttachmentsFromDraft([...kept.slice(0, 2), { ...kept[1], path: 'C:/gone.md', missing: true }], () => `r-${(seq += 1)}`);
+  assert.equal(restored.length, 3);
+  assert.equal(restored[0].dataUrl, 'data:image/png;base64,AAAA');
+  assert.equal(restored[0].index, 1);
+  assert.equal(restored[1].missing, undefined);
+  assert.equal(restored[2].missing, true);
+  assert.deepEqual(restored.map((item) => item.id), ['r-1', 'r-2', 'r-3']);
 });

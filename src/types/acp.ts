@@ -56,6 +56,13 @@ export type AcpAttachment =
  *  could not be sent (empty, too long, attachments the agent does not accept). */
 export type AcpForkPrompt = { text: string; attachments: AcpAttachment[] };
 
+/** A picture or file waiting in a conversation's draft, kept locally across a restart
+ *  (ADR-6; never exported or synced). `missing` comes back from the host when an
+ *  absolute file path no longer exists; it is never stored. */
+export type AcpDraftAttachment =
+  | { type: 'image'; name: string; mimeType: string; dataBase64: string; size: number; index?: number; source?: string }
+  | { type: 'file'; name: string; path: string; fromMention?: boolean; missing?: boolean };
+
 /** One field of an elicitation form: the restricted JSON Schema primitives. */
 export type AcpElicitationField = {
   type: 'string' | 'number' | 'integer' | 'boolean' | 'array';

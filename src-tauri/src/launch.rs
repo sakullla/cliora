@@ -2016,6 +2016,17 @@ fn apply_acp_yolo(mut command: AcpCommand, mode: LaunchMode) -> Result<AcpComman
     }
 }
 
+/// The longest first prompt a launch carries. On the command line it is an
+/// argument; a conversation sends it over the protocol after the session is
+/// ready, like any later turn, so it is held to the conversation's limit (an
+/// edited or regenerated prompt forks with the message it came from).
+fn initial_prompt_limit(interaction: InteractionMode) -> usize {
+    match interaction {
+        InteractionMode::Acp => crate::acp::MAX_PROMPT_CHARS,
+        InteractionMode::Terminal => 20_000,
+    }
+}
+
 fn plan_with_stage_at(
     db: &Database,
     registry: &Registry,
@@ -2196,7 +2207,7 @@ fn plan_with_stage_at(
                 "桌面应用启动尚无已验证的初始提示词契约".into(),
             ));
         }
-        if prompt.chars().count() > 20_000 {
+        if prompt.chars().count() > initial_prompt_limit(interaction) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "提示词过长，请先缩短后再启动。".into()));
         }
     }
@@ -2377,7 +2388,7 @@ fn plan_with_stage_at(
                 "桌面应用启动尚无已验证的初始提示词契约".into(),
             ));
         }
-        if prompt.chars().count() > 20_000 {
+        if prompt.chars().count() > initial_prompt_limit(interaction) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "提示词过长，请先缩短后再启动。".into()));
         }
         if interaction == InteractionMode::Acp {
@@ -4505,5 +4516,39 @@ b".into()),
             let error = plan_envelope(&db, &registry, temp.path(), request).unwrap_err();
             assert!(error.message.contains("acpInitialSettings"), "{}", error.message);
         }
+    }
+
+    #[test]
+    fn a_conversation_first_prompt_is_held_to_the_conversation_limit_not_the_argument_limit() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation("open_code", "1.18.33");
+        let work = temp.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let long = "长".repeat(20_001);
+        // A fork that sends an edited long prompt once it is resumed.
+        let mut fork = envelope();
+        fork.request.tool_id = "open_code".into();
+        fork.request.directory = Some(work.display().to_string());
+        fork.request.interaction = Some(InteractionMode::Acp);
+        fork.request.initial_prompt = Some(long.clone());
+        fork.resume_native_id = Some("forked-1".into());
+        fork.worktree_intent = WorktreeIntent::Given;
+        let plan = plan_envelope(&db, &registry, temp.path(), fork.clone()).unwrap();
+        assert_eq!(plan.interaction, InteractionMode::Acp);
+        assert_eq!(plan.initial_prompt.as_deref(), Some(long.as_str()), "the prompt travels whole");
+        let at_limit = "x".repeat(crate::acp::MAX_PROMPT_CHARS);
+        let mut largest = fork.clone();
+        largest.request.initial_prompt = Some(at_limit.clone());
+        assert_eq!(plan_envelope(&db, &registry, temp.path(), largest).unwrap().initial_prompt, Some(at_limit));
+        let mut beyond = fork.clone();
+        beyond.request.initial_prompt = Some("x".repeat(crate::acp::MAX_PROMPT_CHARS + 1));
+        assert!(plan_envelope(&db, &registry, temp.path(), beyond).is_err(), "beyond the conversation limit");
+        // A command-line argument keeps the argument limit.
+        let mut terminal = fork;
+        terminal.resume_native_id = None;
+        terminal.request.interaction = Some(InteractionMode::Terminal);
+        let error = plan_envelope(&db, &registry, temp.path(), terminal).unwrap_err();
+        assert!(error.message.contains("提示词过长"), "{}", error.message);
     }
 }

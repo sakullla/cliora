@@ -89,6 +89,10 @@
   background: color-mix(in srgb, var(--info) 14%, transparent);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--info) 32%, transparent);
 }
+.draftMark[data-kind='text'] {
+  background: color-mix(in srgb, var(--text-3) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text-3) 30%, transparent);
+}
 .input::placeholder { color: var(--text-3); }
 .input:disabled { color: var(--text-3); opacity: 1; }
 
@@ -586,6 +590,32 @@
   background: color-mix(in srgb, var(--warning) 14%, transparent);
   color: var(--warning); font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.45; white-space: nowrap;
 }
+
+/* A folded long paste (ADR-6): its label and first line, the line count, and an
+   "expand" action that turns it back into ordinary text. */
+.trayItem[data-attachment='text'] {
+  padding: var(--space-0_5) var(--space-0_75) var(--space-0_5) var(--space-2);
+  border-color: color-mix(in srgb, var(--line-strong) 60%, var(--line));
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 64%, var(--acp-canvas));
+}
+.trayItem[data-attachment='text'] > svg { color: var(--text-3); }
+.trayItem[data-attachment='text'] .trayName { display: inline-flex; gap: var(--space-1_5); max-width: 36ch; font-family: inherit; }
+.trayTextLabel { flex: none; color: var(--text); font-weight: var(--fw-medium); }
+.trayTextFirst { min-width: 0; overflow: hidden; color: var(--text-3); font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
+.trayTextLines { flex: none; color: var(--text-3); white-space: nowrap; }
+.trayTextExpand {
+  appearance: none; box-shadow: none;
+  flex: none; min-height: var(--space-6); padding: 0 var(--space-1_5);
+  border: 1px solid transparent; border-radius: var(--radius-xs);
+  background: transparent; color: var(--accent); font-size: var(--fs-micro); cursor: pointer;
+}
+.trayTextExpand:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: none; }
+.trayTextExpand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A file a restored draft kept that no longer exists: shown, marked, removable. */
+.trayItem[data-missing] { border-color: color-mix(in srgb, var(--warning) 45%, var(--line)); }
+.trayItem[data-missing] > svg { color: var(--warning); }
+.trayItem[data-missing] .trayName { color: var(--text-3); text-decoration: line-through; }
 
 /* Follow-up prompt suggestions bar above the composer card (R5, R8): whisper-light chips. */
 .suggestionsBar {

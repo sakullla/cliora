@@ -4365,11 +4365,17 @@ pub async fn acp_fork_session(
 /// conversation did not start.
 const FORK_START_FAILED: &str = "acp_fork_start_failed";
 
+/// A refused fork prompt keeps its stable code (`acp_fork_prompt_*`) so the
+/// view can word it in the user's language.
 fn fork_error(error: crate::acp::ForkError) -> ApiError {
-    let started = matches!(error, crate::acp::ForkError::Start(_));
     let mut api = native_error(error.message().to_owned());
-    if started {
-        api.code = FORK_START_FAILED;
+    match error {
+        crate::acp::ForkError::Start(_) => api.code = FORK_START_FAILED,
+        crate::acp::ForkError::Prompt(code) => {
+            api.code = code;
+            api.action = "修改提示词后重试。";
+        }
+        crate::acp::ForkError::Fork(_) => {}
     }
     api
 }
@@ -4378,6 +4384,43 @@ fn fork_error(error: crate::acp::ForkError) -> ApiError {
 #[tauri::command]
 pub async fn acp_export_markdown(destination: String, content: String) -> Result<(), ApiError> {
     blocking(move || crate::acp::export_markdown(&destination, &content).map_err(native_error)).await
+}
+
+/// The pictures and files a conversation's draft keeps across a restart
+/// (ADR-6); a file that no longer exists comes back marked `missing`. Local
+/// only: never exported or synced.
+#[tauri::command]
+pub async fn acp_draft_attachments_get(app: AppHandle, draft_key: String) -> Result<Vec<crate::acp::AcpDraftAttachment>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::drafts::get(db, &draft_key).map_err(native_error))
+    })
+    .await
+}
+
+/// Replace what a draft keeps; an empty list forgets it, a list beyond the
+/// 24 MiB bound is refused and the old one stays.
+#[tauri::command]
+pub async fn acp_draft_attachments_set(
+    app: AppHandle,
+    draft_key: String,
+    attachments: Vec<crate::acp::AcpDraftAttachment>,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::drafts::set(db, &draft_key, attachments).map_err(native_error))
+    })
+    .await
+}
+
+/// Forget what a draft keeps (sent, cleared, or its conversation forgotten).
+#[tauri::command]
+pub async fn acp_draft_attachments_delete(app: AppHandle, draft_key: String) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::drafts::delete(db, &draft_key).map_err(native_error))
+    })
+    .await
 }
 
 #[tauri::command]

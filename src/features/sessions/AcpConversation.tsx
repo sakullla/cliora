@@ -1062,9 +1062,13 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       await handleForkSession(snapshotRef.current.nativeSessionId, messageId, { initialPrompt: { text, attachments } });
       return { ok: true as const };
     } catch (value) {
-      const detail = String((value as { message?: string })?.message ?? value ?? '').trim();
+      const code = (value as { code?: string })?.code;
+      // A refused prompt comes back as a stable code, worded here.
+      const detail = code === 'acp_fork_prompt_empty' ? t('sessions.acpForkPromptEmpty')
+        : code === 'acp_fork_prompt_too_long' ? t('sessions.acpForkPromptTooLong')
+        : String((value as { message?: string })?.message ?? value ?? '').trim();
       const message = detail ? t('sessions.acpBranchFailed', { reason: detail }) : t('sessions.acpForkFailed');
-      return { ok: false as const, message, started: (value as { code?: string })?.code === 'acp_fork_start_failed' };
+      return { ok: false as const, message, started: code === 'acp_fork_start_failed' };
     }
   }, [handleForkSession, t]);
   const forkBlocked = () => {

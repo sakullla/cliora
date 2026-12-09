@@ -198,7 +198,7 @@ test('every ACP command exists in the host, its registration, the IPC wrapper, t
     'acp_list_files', 'acp_read_image', 'acp_read_workspace_image', 'acp_native_sessions', 'acp_delete_native_session',
     'acp_worktree_changes', 'acp_worktree_file_diff', 'acp_checkpoints', 'acp_preview_revert',
     'acp_revert_checkpoint', 'acp_review_file_diff', 'acp_revert_hunk', 'acp_undo_revert', 'acp_fork_session',
-    'acp_export_markdown']) assert.ok(rustCommands.includes(name), `missing ${name}`);
+    'acp_export_markdown', 'acp_draft_attachments_get', 'acp_draft_attachments_set', 'acp_draft_attachments_delete']) assert.ok(rustCommands.includes(name), `missing ${name}`);
   assert.deepEqual(registered, rustCommands, 'lib.rs registration differs from commands.rs');
   assert.deepEqual(wrapped, rustCommands, 'src/lib/native.ts differs from commands.rs');
   assert.deepEqual(mocked, rustCommands, 'tests/ui/acpMock.ts differs from commands.rs');
@@ -241,6 +241,46 @@ test('a fork carries an optional first prompt and reports a start failure by cod
   // A timeline message says whether the agent named its id; omitted when it did not.
   assert.match(block(rust, 'pub struct AcpMessage {'), /#\[serde\(skip_serializing_if = "std::ops::Not::not"\)\]\s*pub protocol_bound: bool/);
   assert.match(block(typesTs, 'export type AcpMessage = {'), /protocolBound\?: boolean;/);
+});
+
+test('a refused fork prompt reports a stable code the view words in both languages', () => {
+  const codes = [...rust.matchAll(/pub const FORK_PROMPT_\w+: &str = "([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual(sorted(codes), ['acp_fork_prompt_empty', 'acp_fork_prompt_too_long']);
+  // The command keeps the code; the host never words it in one language.
+  assert.match(commandsRs, /crate::acp::ForkError::Prompt\(code\) => \{\s*api\.code = code;/);
+  assert.doesNotMatch(block(rust, 'pub(crate) fn fork_session_prepare('), /提示词/);
+  const conversation = read('src/features/sessions/AcpConversation.tsx');
+  const zh = read('src/i18n/locales/zh/sessions.ts');
+  const en = read('src/i18n/locales/en/sessions.ts');
+  for (const [code, key] of [['acp_fork_prompt_empty', 'acpForkPromptEmpty'], ['acp_fork_prompt_too_long', 'acpForkPromptTooLong']]) {
+    assert.ok(conversation.includes(`'${code}' ? t('sessions.${key}')`), `the view maps ${code}`);
+    assert.match(zh, new RegExp(`\\n  ${key}: '`), `zh lacks ${key}`);
+    assert.match(en, new RegExp(`\\n  ${key}: '`), `en lacks ${key}`);
+  }
+  // A fork's first prompt is held to the conversation's limit, the same as a timeline message.
+  assert.match(rust, /pub const MAX_PROMPT_CHARS: usize = timeline::MAX_MESSAGE_CHARS;/);
+  assert.match(read('src-tauri/src/launch.rs'), /InteractionMode::Acp => crate::acp::MAX_PROMPT_CHARS,/);
+});
+
+test('a draft attachment has the same variants and fields on both sides (ADR-6)', () => {
+  const drafts = read('src-tauri/src/acp/drafts.rs');
+  const body = block(drafts, 'pub enum AcpDraftAttachment {');
+  const rustVariants = new Map();
+  for (const match of body.matchAll(/^    (\w+) \{([^}]*)\}/gm)) {
+    rustVariants.set(match[1].toLowerCase(), sorted([...match[2].matchAll(/^\s*(\w+):/gm)].map((field) => camel(field[1]))));
+  }
+  assert.match(drafts, /#\[serde\(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase"\)\]\s*pub enum AcpDraftAttachment/);
+  const at = typesTs.indexOf('export type AcpDraftAttachment =');
+  assert.notEqual(at, -1, 'missing TS AcpDraftAttachment');
+  const source = typesTs.slice(at, typesTs.indexOf(';\n', at) + 1);
+  const tsVariants = new Map([...source.matchAll(/\| \{ type: '(\w+)';([^}]*)\}/g)]
+    .map((match) => [match[1], sorted([...match[2].matchAll(/(\w+)\??:/g)].map((field) => field[1]))]));
+  assert.deepEqual(sorted(tsVariants.keys()), ['file', 'image']);
+  assert.deepEqual(sorted(rustVariants.keys()), ['file', 'image']);
+  for (const [type, fields] of rustVariants) assert.deepEqual(tsVariants.get(type), fields, `draft attachment ${type} fields differ`);
+  // The rows are local: the key prefix is the one the export and sync tests exclude.
+  assert.match(drafts, /pub const KEY_PREFIX: &str = "acp_draft_attachments_v1:";/);
+  assert.match(drafts, /pub const MAX_BYTES: usize = 24 \* 1024 \* 1024;/);
 });
 
 test('the launch request carries resumeNativeId in Rust and TypeScript', () => {

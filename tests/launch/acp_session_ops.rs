@@ -1899,6 +1899,51 @@ fn a_fork_with_an_edited_prompt_sends_it_with_its_pictures_once_the_fork_is_resu
 }
 
 #[test]
+fn a_long_edited_prompt_beyond_the_argument_limit_forks_and_is_sent_whole() {
+    // A long pasted block makes prompts past the 20 000-character argument limit
+    // common; a fork sends them like any turn, up to the conversation limit.
+    let directory = temp_dir();
+    let (parent, worker) = fork_parent(directory.path(), vec![Ok("forked-long-1")]);
+    let long = format!("开头\n{}\n结尾", "行".repeat(60_000));
+    assert!(long.chars().count() > 20_000 && long.chars().count() <= MAX_PROMPT_CHARS);
+    let edited = AcpForkPrompt { text: long.clone(), attachments: Vec::new() };
+    let envelope = match fork_session_prepare(&parent, None, Some("u-3"), Some(edited)).unwrap() {
+        ForkTarget::Launch(envelope) => envelope,
+        ForkTarget::Endpoint(_) => panic!("本地会话应返回启动请求"),
+    };
+    assert_eq!(envelope.request.initial_prompt.as_deref(), Some(long.as_str()));
+    close(&parent).unwrap();
+    worker.join().unwrap();
+
+    let child_directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize(
+            &mut agent,
+            json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "fork": {}, "resume": {} } } }),
+        );
+        let resume = agent.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        reply(&agent, &resume, json!({}));
+        let prompt = agent.next_line();
+        assert_eq!(prompt["method"], "session/prompt");
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+        prompt
+    });
+    let mut start = spec(child_directory.path());
+    start.resume_native_id = envelope.resume_native_id.clone();
+    start.initial_prompt = envelope.request.initial_prompt.clone();
+    let child = open(start, io).unwrap();
+    wait_until_idle(&child.id, Duration::from_secs(8)).unwrap();
+    let user = messages(&snapshot_of(&child.id)).into_iter().find(|message| message.role == "user").unwrap();
+    assert_eq!(user.text, long, "时间线保留全文");
+    close(&child.id).unwrap();
+    let prompt = worker.join().unwrap();
+    assert_eq!(prompt["params"]["prompt"][0], json!({ "type": "text", "text": long }), "首条提示逐字发送");
+}
+
+#[test]
 fn a_fork_whose_session_does_not_resume_never_sends_the_edited_prompt() {
     let directory = temp_dir();
     let (parent, worker) = fork_parent(directory.path(), vec![Ok("forked-edit-2")]);
@@ -1938,16 +1983,20 @@ fn a_refused_fork_or_prompt_starts_nothing_and_keeps_nothing() {
     let directory = temp_dir();
     let (parent, worker) = fork_parent(directory.path(), vec![Err("fork exploded")]);
     // A prompt the fork could not send is refused before anything is forked.
-    for refused in [
-        AcpForkPrompt { text: "   ".into(), attachments: Vec::new() },
-        AcpForkPrompt { text: "图".into(), attachments: vec![image("image/bmp", png())] },
-        AcpForkPrompt { text: "长".repeat(20_001), attachments: Vec::new() },
+    for (refused, code) in [
+        (AcpForkPrompt { text: "   ".into(), attachments: Vec::new() }, Some(FORK_PROMPT_EMPTY)),
+        (AcpForkPrompt { text: "图".into(), attachments: vec![image("image/bmp", png())] }, None),
+        (AcpForkPrompt { text: "长".repeat(MAX_PROMPT_CHARS + 1), attachments: Vec::new() }, Some(FORK_PROMPT_TOO_LONG)),
     ] {
         let error = match fork_session_prepare(&parent, None, Some("u-1"), Some(refused)) {
             Err(error) => error,
             Ok(_) => panic!("无法发送的提示不能分叉"),
         };
-        assert!(matches!(error, ForkError::Fork(_)), "{error:?}");
+        match code {
+            // The view words a refused prompt by its stable code.
+            Some(code) => assert!(matches!(error, ForkError::Prompt(found) if found == code), "{error:?}"),
+            None => assert!(matches!(error, ForkError::Fork(_)), "{error:?}"),
+        }
     }
     // The agent refuses the fork itself: nothing to launch, nothing staged.
     let edited = AcpForkPrompt { text: "改过".into(), attachments: vec![image("image/png", png())] };

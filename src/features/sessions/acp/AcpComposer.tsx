@@ -19,7 +19,7 @@ import { AcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
 import { AcpSettings } from './AcpSettings';
 import { AcpTelemetryMeter } from './AcpTelemetryMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
-import { clearAcpDraft, readAcpDraft, writeAcpDraft } from './acpDraftStorage';
+import { ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, clearAcpDraft, readAcpDraft, writeAcpDraft } from './acpDraftStorage';
 import { resolveRetryDegradation } from './acpSummary';
 import {
   beginAcpSend, composerAttachments, endAcpSend, queueOf, queuePreview, queuedLabels,
@@ -34,10 +34,10 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
   return acp.queue(sessionId, op);
 }
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, INLINE_PILL_WIDTH, MORE_BUTTON_WIDTH, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerPlaceholder, draftReferences, draftTokens, filesUnavailableKey,
-  formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, inlineSettingBudget, insertImageReference, insertMention, isImagePath, matchCommands,
-  mentionQuery, nextImageIndex, nextRateFits, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, slashQuery, stripImageReferences, withImageDataUrl,
-  type ComposerAttachment, type MentionCategory, type MentionOption,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, INLINE_PILL_WIDTH, MORE_BUTTON_WIDTH, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerPlaceholder, draftAttachmentsOf, draftReferences, draftTokens, expandTextBlock, expandTextBlocks, filesUnavailableKey, foldsPastedText,
+  formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, inlineSettingBudget, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
+  mentionQuery, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
+  type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
 } from './composerModel';
 import { acpRunPhase } from './acpView';
 import styles from './acpComposer.module.css';
@@ -286,6 +286,26 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
+  /** Long pastes folded into the tray; the draft holds their references (ADR-6). */
+  const [textBlocks, setTextBlocksState] = useState<PastedTextBlock[]>([]);
+  const textBlocksRef = useRef(textBlocks);
+  textBlocksRef.current = textBlocks;
+  function setTextBlocks(next: PastedTextBlock[]) {
+    textBlocksRef.current = next;
+    setTextBlocksState(next);
+  }
+  const textBlockLabels: TextBlockLabels = {
+    prefix: t('sessions.acpPastedTextPrefix'),
+    lines: (count) => t('sessions.acpPastedTextLines', { count }),
+  };
+  const textBlockPrefixes = [textBlockLabels.prefix];
+  /** The draft as it is sent and saved: each folded paste in its reference's place. */
+  function expandedDraft(text = draftRef.current): string {
+    return expandTextBlocks(text, textBlocksRef.current, textBlockPrefixes);
+  }
+  /** The session whose saved attachments have been read back, so nothing is saved
+   *  over them before they are (ADR-6). */
+  const [attachmentsLoadedFor, setAttachmentsLoadedFor] = useState<string | null>(null);
   const [reading, setReading] = useState<ReadingImage[]>([]);
   const readingRef = useRef<ReadingImage[]>([]);
   /** Pasted images this composer is still reading and validating: they show in the
@@ -365,9 +385,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   useEffect(() => {
     if (draftSessionRef.current === sessionId) return;
     if (draftDirtyRef.current && draftRef.current.trim()) {
-      writeAcpDraft(draftSessionRef.current, draftRef.current);
+      writeAcpDraft(draftSessionRef.current, expandedDraft());
       draftDirtyRef.current = false;
     }
+    // The restored draft is saved expanded: its blocks are ordinary text now.
+    setTextBlocks([]);
     draftSessionRef.current = sessionId;
     draftRestoringRef.current = true;
     const restored = readAcpDraft(sessionId);
@@ -381,7 +403,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const flushIfDirty = () => {
       if (!draftDirtyRef.current) return;
       draftDirtyRef.current = false;
-      if (draftRef.current.trim()) writeAcpDraft(sessionIdRef.current, draftRef.current);
+      if (draftRef.current.trim()) writeAcpDraft(sessionIdRef.current, expandedDraft());
       else clearAcpDraft(sessionIdRef.current);
     };
     window.addEventListener('pagehide', flushIfDirty);
@@ -407,13 +429,79 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     draftDirtyRef.current = true;
     const timer = window.setTimeout(() => {
       draftDirtyRef.current = false;
-      if (draftRef.current.trim()) writeAcpDraft(sessionId, draftRef.current);
+      if (draftRef.current.trim()) writeAcpDraft(sessionId, expandedDraft());
       else clearAcpDraft(sessionId);
     }, 180);
     return () => {
       window.clearTimeout(timer);
     };
   }, [sessionId, draft]);
+
+  // The pictures and files the draft carries come back from the host after a restart
+  // (ADR-6), into a tray that holds none yet. A restored conversation's attachments may
+  // arrive under its new id after this input opened; they are read again then.
+  const [attachmentsReload, setAttachmentsReload] = useState(0);
+  useEffect(() => {
+    const moved = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === sessionIdRef.current) setAttachmentsReload((value) => value + 1);
+    };
+    window.addEventListener(ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, moved);
+    return () => window.removeEventListener(ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, moved);
+  }, []);
+  useEffect(() => {
+    let cancelled = false;
+    setAttachmentsLoadedFor(null);
+    acp.draftAttachments(sessionId).then((saved) => {
+      if (cancelled) return;
+      if (!saved.length) {
+        savedAttachmentsRef.current = { sessionId, signature: '' };
+        return;
+      }
+      if (attachmentsRef.current.some((item) => item.type === 'image' || item.type === 'file')) return;
+      const restored = composerAttachmentsFromDraft(saved, nextAttachmentId);
+      if (!restored.length) return;
+      const next = [...attachmentsRef.current, ...restored];
+      attachmentsRef.current = next;
+      setAttachments(next);
+      savedAttachmentsRef.current = { sessionId, signature: keptSignature(next) };
+      imageSeqRef.current = Math.max(imageSeqRef.current, nextImageIndex(next, 0) - 1);
+    }).catch(() => {}).finally(() => {
+      if (!cancelled) setAttachmentsLoadedFor(sessionId);
+    });
+    return () => { cancelled = true; };
+  }, [sessionId, attachmentsReload]);
+
+  /** What was last kept for this draft, so an unchanged tray is not written again. */
+  const savedAttachmentsRef = useRef<{ sessionId: string; signature: string } | null>(null);
+  function keptSignature(items: readonly ComposerAttachment[]): string {
+    const ids = items.filter((item) => item.type === 'image' || item.type === 'file').map((item) => item.id);
+    return ids.length ? ids.join('\n') : '';
+  }
+  const pendingAttachmentsRef = useRef<(() => void) | null>(null);
+  useEffect(() => {
+    if (attachmentsLoadedFor !== sessionId) return undefined;
+    const kept = draftAttachmentsOf(attachments);
+    const signature = keptSignature(attachments);
+    const saved = savedAttachmentsRef.current;
+    if (saved && saved.sessionId === sessionId && saved.signature === signature) return undefined;
+    const save = () => {
+      pendingAttachmentsRef.current = null;
+      savedAttachmentsRef.current = { sessionId, signature };
+      if (!kept.length) {
+        void acp.deleteDraftAttachments(sessionId).catch(() => {});
+        return;
+      }
+      // Refused (beyond 24 MiB), the old row must not come back after a restart.
+      void acp.setDraftAttachments(sessionId, kept).catch(() => acp.deleteDraftAttachments(sessionId).catch(() => {}));
+    };
+    pendingAttachmentsRef.current = save;
+    const timer = window.setTimeout(save, 200);
+    return () => {
+      window.clearTimeout(timer);
+    };
+  }, [sessionId, attachments, attachmentsLoadedFor]);
+  // A change still waiting when the input goes away is kept at once.
+  useEffect(() => () => { pendingAttachmentsRef.current?.(); }, []);
   /** The waiting prompts, as the host (or the remote session kernel) holds them. */
   const queue = queueOf(snapshot);
   /** A send of this session waits for the host. Kept outside this view, so a pane
@@ -475,7 +563,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The marked spans under the draft: a recognized `/command`, `@` files, `[图片 N]`. */
   const commandNames = useMemo(() => commands.map((item) => item.name), [commands]);
   const imagePrefix = t('sessions.acpImagePrefix');
-  const tokens = useMemo(() => draftTokens(draft, commandNames, [imagePrefix]), [draft, commandNames, imagePrefix]);
+  const textPrefix = t('sessions.acpPastedTextPrefix');
+  const tokens = useMemo(() => draftTokens(draft, commandNames, [imagePrefix], [textPrefix]), [draft, commandNames, imagePrefix, textPrefix]);
   const backdropRef = useRef<HTMLDivElement | null>(null);
   /** Keeps the backdrop on the same lines as the input: its width without the
    *  scrollbar, its height and its scroll position. */
@@ -876,6 +965,30 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     resetImageSeqIfEmpty(remaining);
   }
 
+  /** A long paste becomes a block in the tray; its reference takes the selection's place. */
+  function foldPaste(content: string, start: number, end: number) {
+    const next = insertTextBlock(draftRef.current, start, end, textBlocksRef.current, { id: nextAttachmentId(), content }, textBlockLabels);
+    setTextBlocks(next.blocks);
+    setDismissed(null);
+    setError('');
+    setBlocked(null);
+    setText(next.text, next.caret);
+  }
+
+  /** "Expand": the block's text goes into the draft as ordinary text. */
+  function expandBlock(block: PastedTextBlock) {
+    const next = expandTextBlock(draftRef.current, textBlocksRef.current, block.index, textBlockLabels);
+    setTextBlocks(next.blocks);
+    setText(next.text, next.caret);
+  }
+
+  /** "×": the block and its reference leave the draft. */
+  function removeBlock(block: PastedTextBlock) {
+    const next = removeTextBlock(draftRef.current, textBlocksRef.current, block.index, textBlockLabels);
+    setTextBlocks(next.blocks);
+    setText(next.text, next.caret);
+  }
+
   function adjustInFlightImages(delta: number) {
     const next = Math.max(0, inFlightImagesRef.current + delta);
     inFlightImagesRef.current = next;
@@ -1268,10 +1381,24 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   }
 
-  /** Send, then clear only what was sent: text typed meanwhile stays. */
-  async function send(text: string, fromDraft: boolean, now = false) {
+  /** A file the restored draft kept that no longer exists is not sent: the person
+   *  removes it first, and is told so. */
+  function missingAttachment(items: readonly ComposerAttachment[]): string | null {
+    const missing = items.find((item) => item.type === 'file' && item.missing);
+    return missing ? t('sessions.acpDraftAttachmentMissingSend', { name: missing.name }) : null;
+  }
+
+  /** Send, then clear only what was sent: text typed meanwhile stays. A draft's folded
+   *  pastes go out as the text they stand for. */
+  async function send(draftText: string, fromDraft: boolean, now = false) {
     const items = attachmentsRef.current;
+    const text = fromDraft ? expandedDraft(draftText) : draftText;
     if (!text && !items.length && !imagesBusyNow()) return;
+    const missing = missingAttachment(items);
+    if (missing) {
+      if (fromDraft) { setError(missing); return; }
+      throw new Error(missing);
+    }
     // A picture still being read or decoded would silently miss the prompt.
     if (imagesBusyNow()) {
       if (fromDraft) return;
@@ -1300,6 +1427,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           draftRef.current = '';
           draftDirtyRef.current = false;
           clearAcpDraft(sessionId);
+          setTextBlocks([]);
         }
         setDraft((current) => (current === sentDraft ? '' : current));
       }
@@ -1408,7 +1536,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Queues a prompt with the tray's attachments while a turn runs; sent now, it goes
    *  first and the running turn is stopped. The host keeps the queue and sends its head
    *  when the turn ends; only what was queued leaves the input and tray. */
-  async function enqueue(text: string, fromDraft: boolean, immediate: boolean) {
+  async function enqueue(draftText: string, fromDraft: boolean, immediate: boolean) {
     if (imagesBusyNow()) {
       if (fromDraft) { setBlocked('reading'); return; }
       throw new Error(t('sessions.acpImageReadingBusy'));
@@ -1418,11 +1546,18 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       throw new Error(t('sessions.acpSendBusy'));
     }
     const items = attachmentsRef.current;
+    const text = fromDraft ? expandedDraft(draftText) : draftText;
     if (!text && !items.length) return;
+    const missing = missingAttachment(items);
+    if (missing) {
+      if (fromDraft) { setError(missing); return; }
+      throw new Error(missing);
+    }
     const sentDraft = draftRef.current;
     const submittedText = composePromptWithContexts(submittedImageText(text, items), items, { zh: isZh });
     const imageItems = items.filter((item): item is Extract<ComposerAttachment, { type: 'image' }> => item.type === 'image');
-    const fileItems = items.filter((item) => item.type !== 'context');
+    // Labels line up with the attachments `attachmentPayload` sends: pictures and files.
+    const fileItems = items.filter((item) => item.type === 'image' || item.type === 'file');
     const fileCount = items.length - imageItems.length;
     const totalBytes = imageItems.reduce((sum, item) => sum + (item.size > 0 ? item.size : 0), 0);
     enqueuingRef.current = true;
@@ -1464,6 +1599,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         draftRef.current = '';
         draftDirtyRef.current = false;
         clearAcpDraft(sessionId);
+        setTextBlocks([]);
         setCaret(0);
       }
       setDraft((current) => (current === sentDraft ? '' : current));
@@ -1539,6 +1675,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setDismissed(null);
     setError('');
     setBlocked(null);
+    // The draft is replaced, and with it the references of any folded paste.
+    setTextBlocks([]);
     if (!live || hidden) {
       draftRef.current = text;
       caretRef.current = text.length;
@@ -1702,7 +1840,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     quoteIntoDraft,
     triggerPrefix,
     openPromptPicker: () => { promptPickerRef.current?.open(); },
-    draftText: () => draftRef.current,
+    draftText: () => expandedDraft(),
     focus: () => inputRef.current?.focus(),
   }));
 
@@ -1978,7 +2116,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   };
 
-  const hasContextChips = attachments.length > 0 || reading.length > 0 || pendingImages.length > 0 || looseReferences.length > 0;
+  const hasContextChips = attachments.length > 0 || textBlocks.length > 0 || reading.length > 0 || pendingImages.length > 0 || looseReferences.length > 0;
   const terminalCount = snapshot.terminals?.length ?? 0;
   const gitChangeCount = effectiveWorktree?.available ? effectiveWorktree.files.length : 0;
 
@@ -2140,6 +2278,27 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         data-acp-references={looseReferences.length > 0 ? '' : undefined}
         aria-busy={reading.length > 0 || pendingImages.length > 0 || undefined}
       >
+        {textBlocks.map((block) => {
+          const label = t('sessions.acpPastedTextNumbered', { index: block.index });
+          const linesLabel = textBlockLabels.lines(block.lines);
+          return <li key={block.id} className={styles.trayItem} data-attachment="text" data-text-block={block.index}>
+            <Icon name="file" size={12} />
+            <span className={styles.trayName} title={`${label} · ${linesLabel}`}>
+              <span className={styles.trayTextLabel}>{label}</span>
+              <span className={styles.trayTextFirst}>{pastedFirstLine(block.content)}</span>
+            </span>
+            <span className={styles.trayTextLines}>{linesLabel}</span>
+            <button type="button" className={styles.trayTextExpand} data-acp-text-expand={block.index}
+              aria-label={t('sessions.acpPastedTextExpand', { name: label })} title={t('sessions.acpPastedTextExpand', { name: label })}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => expandBlock(block)}>
+              {t('sessions.acpPastedTextExpandShort')}
+            </button>
+            <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: label })} title={t('sessions.acpAttachmentRemove', { name: label })} onClick={() => removeBlock(block)}>
+              <Icon name="close" size={10} />
+            </button>
+          </li>;
+        })}
         {attachments.map((item) => {
           if (item.type === 'image') {
             const indexLabel = item.index != null
@@ -2206,9 +2365,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               </button>
             </li>;
           }
-          return <li key={item.id} className={styles.trayItem} data-attachment={item.type}>
-            <Icon name="file" size={12} />
+          return <li key={item.id} className={styles.trayItem} data-attachment={item.type} data-missing={item.missing || undefined}
+            title={item.missing ? t('sessions.acpDraftAttachmentMissing', { path: displayPath(item.path) }) : undefined}>
+            <Icon name={item.missing ? 'alert' : 'file'} size={12} />
             <span className={styles.trayName} title={displayPath(item.path)}>{item.name}</span>
+            {item.missing && <span className={styles.trayContextTag} data-acp-attachment-missing="">{t('sessions.acpDraftAttachmentMissingTag')}</span>}
             <button type="button" className={styles.trayRemove} aria-label={t('sessions.acpAttachmentRemove', { name: item.name })} title={t('sessions.acpAttachmentRemove', { name: item.name })} onClick={() => removeAttachment(item)}>
               <Icon name="close" size={10} />
             </button>
@@ -2329,7 +2490,16 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             void addFiles(imageFiles);
             return;
           }
-          if (data.getData('text/plain')) return;
+          const pasted = data.getData('text/plain');
+          if (pasted) {
+            // A long paste folds into a block; a short one is typed text as usual.
+            if (foldsPastedText(pasted)) {
+              event.preventDefault();
+              const node = event.currentTarget;
+              foldPaste(pasted, node.selectionStart ?? caretRef.current, node.selectionEnd ?? node.selectionStart ?? caretRef.current);
+            }
+            return;
+          }
           if (!files.length) return;
           event.preventDefault();
           void addFiles(files);

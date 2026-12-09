@@ -2,11 +2,17 @@
  * Pure-frontend plain-text draft persistence for ACP sessions (R9, ADR-1).
  * Keyed by sessionId in `localStorage` with bounded entry count and character length,
  * silently falling back to an in-memory map when storage is unavailable or full.
- * Never persists binary/base64 image attachments.
+ * Never persists binary/base64 image attachments: the pictures and files a draft carries
+ * are kept by the host (`acp.setDraftAttachments`, ADR-6). A long pasted block is saved
+ * here expanded, as the text it stands for, so a draft is bounded like a prompt.
  */
 
 export const ACP_DRAFT_STORAGE_KEY = 'cliora:acp-drafts';
-export const ACP_DRAFT_MAX_CHARS = 50_000;
+/** Dispatched on `window` with the new session id once a restored conversation's draft
+ *  attachments were moved to it, so an input already showing it reads them again. */
+export const ACP_DRAFT_ATTACHMENTS_MOVED_EVENT = 'cliora:acp-draft-attachments-moved';
+/** The same bound as a conversation prompt (`MAX_PROMPT_CHARS` in the host). */
+export const ACP_DRAFT_MAX_CHARS = 200_000;
 export const ACP_DRAFT_MAX_ENTRIES = 40;
 
 const memoryDrafts = new Map<string, string>();
@@ -56,11 +62,23 @@ function writeAll(entries: Record<string, string>) {
   try {
     if (keys.length === 0) {
       store.removeItem(ACP_DRAFT_STORAGE_KEY);
-    } else {
-      store.setItem(ACP_DRAFT_STORAGE_KEY, JSON.stringify(entries));
+      return;
     }
   } catch {
-    // Storage quota exceeded or blocked: keep in-memory fallback silently.
+    return;
+  }
+  // Over the storage quota, the oldest drafts give way to the newest one; the
+  // in-memory copy keeps them all for this run.
+  const stored = { ...entries };
+  for (;;) {
+    try {
+      store.setItem(ACP_DRAFT_STORAGE_KEY, JSON.stringify(stored));
+      return;
+    } catch {
+      const oldest = Object.keys(stored)[0];
+      if (oldest === undefined || Object.keys(stored).length <= 1) return;
+      delete stored[oldest];
+    }
   }
 }
 
