@@ -215,6 +215,12 @@ pub fn record_native_id(db: &Database, id: &str, native: &str) -> Result<(), Str
     update_saved(db, id, |saved| saved.native_id = Some(native.to_owned()))
 }
 
+/// Keep the auto-approval a conversation switched to while running (ADR-9),
+/// so a restore continues with it. Only an existing record is updated.
+pub fn record_mode(db: &Database, id: &str, mode: LaunchMode) -> Result<(), String> {
+    update_saved(db, id, |saved| saved.mode = mode)
+}
+
 pub(crate) fn record_program_resume(db: &Database, id: &str, hint: &crate::terminal_program_resume::Hint) -> Result<(), String> {
     use crate::terminal_program_resume::Hint;
     update_saved(db, id, |saved| match hint {
@@ -879,6 +885,34 @@ fn restore_conversation_items(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_approval_switched_while_running_is_kept_for_a_restore() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("restore.db")).unwrap();
+        let saved = SavedSession { id: "acp-mode".into(), tool_id: "claude_code".into(),
+            project_id: None, directory: temp.path().display().to_string(), mode: LaunchMode::Normal,
+            started_at: 0, stopped_at: None, native_id: Some("native-1".into()), account_id: None, context_id: None,
+            interaction: crate::launch::InteractionMode::Acp,
+            ssh_owner: None, program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
+        };
+        save(&db, &saved).unwrap();
+        record_mode(&db, "acp-mode", LaunchMode::Yolo).unwrap();
+        let restored = list(&db).unwrap().into_iter().find(|item| item.id == "acp-mode").unwrap();
+        assert_eq!(restored.mode, LaunchMode::Yolo);
+        assert_eq!(restored.native_id.as_deref(), Some("native-1"));
+        record_mode(&db, "acp-mode", LaunchMode::Normal).unwrap();
+        assert_eq!(list(&db).unwrap().into_iter().find(|item| item.id == "acp-mode").unwrap().mode, LaunchMode::Normal);
+        // A tab closed meanwhile stays forgotten.
+        forget(&db, "acp-mode").unwrap();
+        record_mode(&db, "acp-mode", LaunchMode::Yolo).unwrap();
+        assert!(list(&db).unwrap().iter().all(|item| item.id != "acp-mode"));
+    }
+
     #[test]
     fn git_baseline_survives_database_reopen_and_repeated_session_id_changes() {
         use crate::session_baseline as baseline;

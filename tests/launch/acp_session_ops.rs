@@ -2074,3 +2074,251 @@ fn only_a_prompt_the_agent_named_itself_is_protocol_bound() {
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }
+
+// ---- Auto-approval switched while running and "always allow" rules (ADR-9) ----
+
+/// One authorization request with the usual allow-once / allow-always / reject options.
+fn ask_permission(agent: &Agent, id: u64, call_id: &str, kind: &str, raw: Value) {
+    agent.send(json!({
+        "jsonrpc": "2.0", "id": id, "method": "session/request_permission",
+        "params": {
+            "sessionId": "session-1",
+            "toolCall": { "toolCallId": call_id, "kind": kind, "title": format!("run {call_id}"), "rawInput": raw },
+            "options": [
+                { "optionId": "allow-once", "kind": "allow_once", "name": "允许一次" },
+                { "optionId": "allow-always", "kind": "allow_always", "name": "总是允许" },
+                { "optionId": "reject-once", "kind": "reject_once", "name": "拒绝" },
+            ],
+        },
+    }));
+}
+
+fn selected(reply: &Value) -> &str {
+    reply["result"]["outcome"]["optionId"].as_str().unwrap_or("")
+}
+
+fn wait_pending(id: &str, request: &str) -> AcpSessionSnapshot {
+    wait_for(|| { let s = snapshot_of(id); s.pending.iter().any(|p| p == request).then_some(s) }, "等待授权卡")
+}
+
+fn permission_of(snapshot: &AcpSessionSnapshot, request: &str) -> AcpPermissionRequest {
+    super::tests::tools(snapshot)
+        .into_iter()
+        .find_map(|call| call.permission.filter(|permission| permission.request_id == request))
+        .expect("授权卡挂在工具调用上")
+}
+
+fn client_yolo_spec(directory: &Path) -> AcpStart {
+    let mut start = spec(directory);
+    start.command.yolo = Some(crate::adapters::AcpYolo::Client);
+    start
+}
+
+#[test]
+fn auto_approval_switched_while_running_decides_the_next_request() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (go_tx, go_rx) = channel::<()>();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        ask_permission(&agent, 101, "call-1", "execute", json!({ "command": "cargo build" }));
+        let first = agent.next_line();
+        assert_eq!((first["id"].as_u64(), selected(&first)), (Some(101), "reject-once"), "关闭时由用户回答");
+        go_rx.recv().unwrap();
+        ask_permission(&agent, 102, "call-2", "execute", json!({ "command": "cargo build" }));
+        let second = agent.next_line();
+        assert_eq!((second["id"].as_u64(), selected(&second)), (Some(102), "allow-once"), "开启后下一条自动允许一次");
+        go_rx.recv().unwrap();
+        ask_permission(&agent, 103, "call-3", "execute", json!({ "command": "cargo build" }));
+        let third = agent.next_line();
+        assert_eq!((third["id"].as_u64(), selected(&third)), (Some(103), "reject-once"), "关闭后恢复逐项审批");
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(client_yolo_spec(directory.path()), io).unwrap();
+    assert!(snapshot.auto_approve_toggle && !snapshot.auto_approve);
+    assert_eq!(snapshot.mode, LaunchMode::Normal);
+    let id = snapshot.id.clone();
+    prompt(&id, "构建").unwrap();
+
+    wait_pending(&id, "101");
+    respond_permission(&id, "101", Some("reject-once")).unwrap();
+
+    assert_eq!(set_auto_approve(&id, true).unwrap(), LaunchMode::Yolo);
+    let on = snapshot_of(&id);
+    assert!(on.auto_approve);
+    assert_eq!(on.mode, LaunchMode::Yolo, "快照与分叉沿用当前模式");
+    go_tx.send(()).unwrap();
+    wait_for(|| notices(&snapshot_of(&id)).contains(&"yolo_allowed").then_some(()), "自动允许记录");
+
+    assert_eq!(set_auto_approve(&id, false).unwrap(), LaunchMode::Normal);
+    assert!(!snapshot_of(&id).auto_approve);
+    go_tx.send(()).unwrap();
+    wait_pending(&id, "103");
+    respond_permission(&id, "103", Some("reject-once")).unwrap();
+    wait_until_idle(&id, Duration::from_secs(8)).unwrap();
+    close(&id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn auto_approval_cannot_be_switched_without_a_client_side_yolo() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        agent.stay_connected();
+    });
+    // The fixture entry declares no YOLO form, so the registry offers no switch.
+    let snapshot = open(spec(directory.path()), io).unwrap();
+    assert!(!snapshot.auto_approve_toggle && !snapshot.auto_approve);
+    assert!(set_auto_approve(&snapshot.id, true).is_err());
+    assert!(!snapshot_of(&snapshot.id).auto_approve);
+    let serialized = serde_json::to_value(snapshot_of(&snapshot.id)).unwrap();
+    assert_eq!(serialized["autoApproveToggle"], false);
+    assert_eq!(serialized["autoApprove"], false);
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn saved_rules_allow_matching_requests_once_and_never_outside_access() {
+    let workspace = temp_dir();
+    let directory = workspace.path().join("project");
+    std::fs::create_dir_all(&directory).unwrap();
+    let outside = workspace.path().join("outside.txt");
+    std::fs::write(&outside, "outside").unwrap();
+    let outside_text = outside.display().to_string();
+    let key = permission_rules::project_key(None, &directory);
+    let db = std::sync::Arc::new(crate::database::Database::open(&workspace.path().join("app.db")).unwrap());
+    permission_rules::set_test_database(&key, Some(db.clone()));
+    let execute = |prefix: &str| permission_rules::AcpRuleCandidate {
+        tool_kind: "execute".into(),
+        command_prefix: Some(prefix.into()),
+        label: prefix.into(),
+    };
+    let cargo_test = permission_rules::insert(&db, &key, "fixture-agent", &execute("cargo test")).unwrap();
+    // A read rule exists too: it must not answer an out-of-directory read.
+    permission_rules::insert(&db, &key, "fixture-agent", &permission_rules::AcpRuleCandidate {
+        tool_kind: "read".into(), command_prefix: None, label: "read".into(),
+    }).unwrap();
+    // The same rule for another agent and another project never applies.
+    permission_rules::insert(&db, &key, "other-agent", &execute("npm run")).unwrap();
+    permission_rules::insert(&db, "another-project", "fixture-agent", &execute("npm run")).unwrap();
+
+    let (io, mut agent) = pair();
+    let (go_tx, go_rx) = channel::<()>();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        ask_permission(&agent, 201, "call-1", "execute", json!({ "command": "cargo test -p core" }));
+        let ruled = agent.next_line();
+        assert_eq!((ruled["id"].as_u64(), selected(&ruled)), (Some(201), "allow-once"), "规则匹配后自动允许一次，从不选 always");
+        ask_permission(&agent, 202, "call-2", "execute", json!({ "command": "cargo build --release" }));
+        let saved = agent.next_line();
+        assert_eq!((saved["id"].as_u64(), selected(&saved)), (Some(202), "allow-once"), "保存规则同时允许本次");
+        ask_permission(&agent, 203, "call-3", "execute", json!({ "command": ["cargo", "build"] }));
+        let by_new_rule = agent.next_line();
+        assert_eq!((by_new_rule["id"].as_u64(), selected(&by_new_rule)), (Some(203), "allow-once"));
+        ask_permission(&agent, 204, "call-4", "execute", json!({ "command": "npm run lint" }));
+        let other = agent.next_line();
+        assert_eq!((other["id"].as_u64(), selected(&other)), (Some(204), "reject-once"), "其他项目或 agent 的规则不生效");
+        go_rx.recv().unwrap();
+        ask_permission(&agent, 205, "call-5", "execute", json!({ "command": "cargo test" }));
+        let deleted = agent.next_line();
+        assert_eq!((deleted["id"].as_u64(), selected(&deleted)), (Some(205), "reject-once"), "删除后恢复询问");
+        let read = json!({ "sessionId": "session-1", "path": outside_text });
+        agent.send(json!({ "jsonrpc": "2.0", "id": 206, "method": "fs/read_text_file", "params": read }));
+        let denied = agent.next_line();
+        assert_eq!(denied["id"], 206);
+        assert!(denied.get("error").is_some(), "目录外访问不经规则：{denied}");
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(spec(&directory), io).unwrap();
+    let id = snapshot.id.clone();
+    prompt(&id, "跑测试").unwrap();
+
+    // 201 was allowed by the saved rule, and the timeline says by which.
+    let ruled = wait_for(
+        || {
+            snapshot_of(&id).timeline.into_iter().find_map(|item| match item {
+                AcpTimelineItem::Notice(notice) if notice.code == "rule_allowed" => Some(notice),
+                _ => None,
+            })
+        },
+        "规则自动允许记录",
+    );
+    let basis = ruled.rule.expect("记录带规则依据");
+    assert_eq!((basis.rule_id.as_str(), basis.label.as_str()), (cargo_test.id.as_str(), "cargo test"));
+    assert!(ruled.text.starts_with("已自动允许："), "{}", ruled.text);
+
+    // 202 offers "cargo build"; saving it answers this request once.
+    let waiting = wait_pending(&id, "202");
+    let candidate = permission_of(&waiting, "202").rule_candidate.expect("可识别的命令提供候选");
+    assert_eq!(candidate.command_prefix.as_deref(), Some("cargo build"));
+    let draft = permission_rule_draft(&id, "202").unwrap();
+    assert_eq!((draft.project_key.as_str(), draft.tool_id.as_str(), draft.option_id.as_str()), (key.as_str(), "fixture-agent", "allow-once"));
+    permission_rules::insert(&db, &draft.project_key, &draft.tool_id, &draft.candidate).unwrap();
+    respond_permission(&id, "202", Some(&draft.option_id)).unwrap();
+
+    wait_pending(&id, "204");
+    respond_permission(&id, "204", Some("reject-once")).unwrap();
+    permission_rules::delete(&db, &cargo_test.id).unwrap();
+    go_tx.send(()).unwrap();
+    wait_pending(&id, "205");
+    respond_permission(&id, "205", Some("reject-once")).unwrap();
+
+    // The out-of-directory read asks on its own card, whatever rules exist.
+    let card = wait_for(
+        || {
+            let current = snapshot_of(&id);
+            current.timeline.iter().find_map(|item| match item {
+                AcpTimelineItem::Access(access) if access.decision == "pending" => access.request_id.clone(),
+                _ => None,
+            }).filter(|request| current.pending.contains(request))
+        },
+        "目录外访问的审批卡",
+    );
+    respond_access(&id, &card, "deny").unwrap();
+    wait_until_idle(&id, Duration::from_secs(8)).unwrap();
+    let rule_notices = notices(&snapshot_of(&id)).into_iter().filter(|code| *code == "rule_allowed").count();
+    assert_eq!(rule_notices, 2, "201 与 203 由规则允许");
+    close(&id).unwrap();
+    worker.join().unwrap();
+    permission_rules::set_test_database(&key, None);
+}
+
+#[test]
+fn requests_without_a_reliable_scope_offer_no_rule() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        ask_permission(&agent, 301, "call-1", "execute", json!({ "command": "cd src && rm -rf ." }));
+        let _ = agent.next_line();
+        ask_permission(&agent, 302, "call-2", "other", json!({ "anything": true }));
+        let _ = agent.next_line();
+        ask_permission(&agent, 303, "call-3", "edit", json!({ "path": "a.txt" }));
+        let _ = agent.next_line();
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let snapshot = open(spec(directory.path()), io).unwrap();
+    let id = snapshot.id.clone();
+    prompt(&id, "整理").unwrap();
+    for (request, expected) in [("301", None), ("302", None), ("303", Some("edit"))] {
+        let waiting = wait_pending(&id, request);
+        let candidate = permission_of(&waiting, request).rule_candidate;
+        assert_eq!(candidate.as_ref().map(|candidate| candidate.label.as_str()), expected, "{request}");
+        if expected.is_none() {
+            assert!(permission_rule_draft(&id, request).is_err());
+        }
+        respond_permission(&id, request, Some("reject-once")).unwrap();
+    }
+    wait_until_idle(&id, Duration::from_secs(8)).unwrap();
+    close(&id).unwrap();
+    worker.join().unwrap();
+}

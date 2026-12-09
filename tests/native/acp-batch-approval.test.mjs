@@ -258,3 +258,33 @@ test('AcpAskUserDock batch buttons never bind single-key shortcuts and mountedRe
     'mountedRef must reset to true in mount effect for React StrictMode remount compatibility',
   );
 });
+
+test('a rule candidate never changes what a batch approves (ADR-9)', () => {
+  const candidate = { ruleCandidate: { toolKind: 'execute', commandPrefix: 'cargo test', label: 'cargo test' } };
+  const withRules = collectBatchablePermissions([
+    toolPermission('t1', 'req-1', STANDARD_OPTIONS, candidate),
+    toolPermission('t2', 'req-2', STANDARD_OPTIONS, candidate),
+  ]);
+  const withoutRules = collectBatchablePermissions([
+    toolPermission('t1', 'req-1', STANDARD_OPTIONS),
+    toolPermission('t2', 'req-2', STANDARD_OPTIONS),
+  ]);
+  assert.deepEqual(withRules.allowOnce.map((entry) => entry.optionId), withoutRules.allowOnce.map((entry) => entry.optionId));
+  // A batch answers allow-once; it never saves a rule.
+  assert.ok(withRules.allowOnce.every((entry) => entry.optionId === 'opt-allow-once'));
+  const batchSource = readFileSync(new URL('../../src/features/sessions/acp/acpBatchApproval.ts', import.meta.url), 'utf8');
+  assert.doesNotMatch(batchSource, /ruleCandidate|addPermissionRule|onAllowAlways/);
+});
+
+test('the "always allow" rule entry is a secondary menu item with no single-key shortcut (ADR-9)', () => {
+  const cardSource = readFileSync(new URL('../../src/features/sessions/acp/AcpPermissionCard.tsx', import.meta.url), 'utf8');
+  const item = cardSource.match(/<button[\s\S]*?data-permission-always-rule=""[\s\S]*?>/);
+  const more = cardSource.match(/<button[\s\S]*?data-permission-more=""[\s\S]*?>/);
+  assert.ok(item && more, 'the card renders the ⋯ trigger and the rule item');
+  for (const snippet of [item[0], more[0]]) {
+    assert.equal(/aria-keyshortcuts|data-shortcut/.test(snippet), false, 'the rule entry must not bind a single key');
+  }
+  assert.match(item[0], /role="menuitem"/);
+  // Only a request the host offered a rule for shows the menu.
+  assert.match(cardSource, /const ruleMenu = request\.ruleCandidate && onAllowAlways/);
+});

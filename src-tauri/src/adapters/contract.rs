@@ -324,6 +324,15 @@ pub enum AcpYolo {
     Mode { mode_id: &'static str },
 }
 
+impl AcpYolo {
+    /// Whether a running conversation may switch auto-approval on and off.
+    /// Only the host's own approval (`Client`) can: launch arguments and a
+    /// session mode put the agent itself into YOLO, which the host cannot undo.
+    pub fn toggles_at_runtime(self) -> bool {
+        matches!(self, Self::Client)
+    }
+}
+
 /// The reason shown when an ACP entry declares no YOLO form.
 pub const ACP_YOLO_UNDECLARED: &str = "此 CLI 的 ACP 入口没有声明 YOLO 方式，请改用普通模式或终端启动";
 

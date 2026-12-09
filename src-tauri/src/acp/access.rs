@@ -224,7 +224,7 @@ impl Session {
     ) -> Result<String, String> {
         let by_user = user_path.is_some();
         let user_path = user_path.map(ToOwned::to_owned);
-        let automatic = if self.yolo {
+        let automatic = if self.yolo() {
             Some("yolo")
         } else if guard(&self.grants).has(kind) {
             Some("granted")

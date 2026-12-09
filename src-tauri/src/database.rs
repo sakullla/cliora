@@ -19,7 +19,7 @@ pub struct Database {
     read_path: Option<std::path::PathBuf>,
 }
 
-pub(crate) const LATEST_VERSION: u32 = 41;
+pub(crate) const LATEST_VERSION: u32 = 42;
 
 impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
@@ -879,6 +879,26 @@ impl Database {
             tx.execute_batch("PRAGMA user_version = 41;")?;
             tx.commit()?;
         }
+        if version < 42 {
+            // "Always allow" rules for an agent's permission requests (ADR-9).
+            // Local only: nothing queues them for sync, so they never leave this machine.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS acp_permission_rules (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   project_key TEXT NOT NULL,
+                   tool_id TEXT NOT NULL,
+                   tool_kind TEXT NOT NULL,
+                   command_prefix TEXT,
+                   label TEXT NOT NULL,
+                   created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_acp_permission_rules_scope
+                   ON acp_permission_rules(project_key, tool_id, tool_kind);
+                 PRAGMA user_version = 42;",
+            )?;
+            tx.commit()?;
+        }
         crate::secrets::audit::prune(&connection, crate::prompts::timestamp())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -967,6 +987,9 @@ impl Database {
 /// strict CREATE TABLE checks and never repair a contradictory user_version.
 #[cfg(test)]
 pub(crate) fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if target_version < 42 {
+        conn.execute_batch("DROP TABLE IF EXISTS acp_permission_rules;")?;
+    }
     if target_version < 41 {
         conn.execute_batch("DROP TABLE IF EXISTS acp_launch_presets;")?;
     }

@@ -38,6 +38,7 @@ import { acpWheelOffset } from './acp/acpDisplay';
 import type { AccessAnswer } from './acp/AcpAccessCard';
 import { AcpActionDock, pendingActionDockItems } from './acp/AcpAskUserDock';
 import { AcpAuthPanel } from './acp/AcpAuthPanel';
+import { AcpAutoApproveContext, type AcpAutoApproveControl } from './acp/AcpAutoApproval';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
 import { AcpContextNotice } from './acp/AcpContextNotice';
 import { AcpCopyButton } from './acp/AcpCopyButton';
@@ -164,6 +165,10 @@ export type AcpConversationHandle = AcpComposerHandle & {
   revealMatch: (match: AcpFindMatch | null, options?: { repeat?: boolean; suspend?: boolean }) => void;
   /** Jumps to the next pending approval or focuses/expands the live Action Dock. */
   locatePendingOrAsk: () => boolean;
+  /** Opens the session settings popover with its auto-approval switch (ADR-9). False
+   *  when this conversation has no such popover now; the caller then offers the switch
+   *  where it always lives (the More menu). */
+  openAutoApproval: () => boolean;
 };
 
 /**
@@ -193,6 +198,10 @@ export type AcpConversationBridge = {
   openTwiglane: (sessionId: string) => Promise<void>;
   setMode: (sessionId: string, modeId: string) => Promise<void>;
   setConfig: (sessionId: string, configId: string, value: string | boolean) => Promise<void>;
+  /** Switch auto-approval of a running conversation that offers `autoApproveToggle` (ADR-9). */
+  setAutoApprove: (sessionId: string, enabled: boolean) => Promise<void>;
+  /** Save the "always allow" rule a waiting request offered and allow it once (ADR-9). */
+  addPermissionRule: (sessionId: string, requestId: string) => Promise<void>;
   authenticate: (sessionId: string, methodId: string) => Promise<void>;
   loginTerminal: (sessionId: string) => Promise<void>;
   openTerminal: (sessionId: string) => Promise<void>;
@@ -420,6 +429,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const onOpenTwiglane = useMemo(() => (canOpenTwiglane ? () => bridge.current.openTwiglane(sessionId) : undefined), [canOpenTwiglane, bridge, sessionId]);
   const onSetMode = useCallback((modeId: string) => bridge.current.setMode(sessionId, modeId), [bridge, sessionId]);
   const onSetConfig = useCallback((configId: string, value: string | boolean) => bridge.current.setConfig(sessionId, configId, value), [bridge, sessionId]);
+  const onSetAutoApprove = useCallback((enabled: boolean) => bridge.current.setAutoApprove(sessionId, enabled), [bridge, sessionId]);
+  const onAddPermissionRule = useCallback((requestId: string) => bridge.current.addPermissionRule(sessionId, requestId), [bridge, sessionId]);
   const onAuthenticate = useCallback((methodId: string) => bridge.current.authenticate(sessionId, methodId), [bridge, sessionId]);
   const onLoginTerminal = useCallback(() => bridge.current.loginTerminal(sessionId), [bridge, sessionId]);
   const onOpenTerminal = useCallback(() => bridge.current.openTerminal(sessionId), [bridge, sessionId]);
@@ -535,6 +546,23 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     () => getTerminalPreferences().scrollSpeed,
   );
   const live = acpIsLive(snapshot);
+  // ADR-9: the auto-approval switch, only for a live conversation that can change it.
+  // The settings popover registers its opener so the stage bar badge can open it.
+  const autoApproveOpener = useRef<(() => void) | null>(null);
+  const registerAutoApproveOpener = useCallback((open: (() => void) | null) => { autoApproveOpener.current = open; }, []);
+  const [autoApproveBusy, setAutoApproveBusy] = useState(false);
+  const autoApproveEnabled = !!snapshot.autoApprove;
+  const autoApproveAvailable = live && !peeking && !!snapshot.autoApproveToggle;
+  const autoApproveControl = useMemo<AcpAutoApproveControl | null>(() => (autoApproveAvailable ? {
+    enabled: autoApproveEnabled,
+    busy: autoApproveBusy,
+    toggle: async (enabled: boolean) => {
+      setAutoApproveBusy(true);
+      try { await onSetAutoApprove(enabled); } finally { setAutoApproveBusy(false); }
+    },
+    registerOpener: registerAutoApproveOpener,
+  } : null), [autoApproveAvailable, autoApproveEnabled, autoApproveBusy, onSetAutoApprove, registerAutoApproveOpener]);
+  useEffect(() => { if (!autoApproveAvailable) autoApproveOpener.current = null; }, [autoApproveAvailable]);
   const resumableId = snapshot.transport?.target !== 'endpoint' &&
     (snapshot.agent.sessionCapabilities.resume || (snapshot.connection?.version !== 2 && snapshot.agent.loadSession))
     ? snapshot.nativeSessionId : null;
@@ -1331,6 +1359,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
+    openAutoApproval: () => {
+      const open = autoApproveOpener.current;
+      if (!open) return false;
+      open();
+      return true;
+    },
   }), [onSend, setInspectorPreference, readOnly, suspendInput, handleForkSession, openSummaryNewForTurn]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);
@@ -1390,6 +1424,23 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       await onAnswer(requestId, optionId);
     } catch (value) {
       setError(String((value as { message?: string })?.message ?? value));
+      throw value;
+    } finally {
+      pendingRef.current = '';
+      setPending('');
+    }
+  }
+
+  /** "Always allow this kind of action": saves the request's rule and allows it once. */
+  async function allowDockedAlways(requestId: string) {
+    if (pendingRef.current) throw new Error('busy');
+    pendingRef.current = requestId;
+    setPending(requestId);
+    setError('');
+    try {
+      await onAddPermissionRule(requestId);
+    } catch (value) {
+      setError(t('sessions.acpPermissionRuleFailed', { reason: String((value as { message?: string })?.message ?? value) }));
       throw value;
     } finally {
       pendingRef.current = '';
@@ -1661,6 +1712,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           busyKey={pending}
           dockApprovals={dockedApprovals}
           onAnswerPermission={answerDockedPermission}
+          onAllowAlways={allowDockedAlways}
           onAnswerAccess={answerDockedAccess}
           onRespondElicitation={onRespondElicitation}
           onRespondUrlElicitation={onRespondUrlElicitation}
@@ -1680,6 +1732,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         />}
         {/* Hidden rather than removed while a login stands in for it or the conversation has
             ended, so the draft (and a prompt a failed turn gave back) is still there afterwards. */}
+        <AcpAutoApproveContext.Provider value={autoApproveControl}>
         <AcpComposer
           ref={composerRef}
           hidden={login || !live || readOnly}
@@ -1708,6 +1761,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onLoadWorktreeDiff={loadWorktreeFileDiff}
           onRefreshWorktreeChanges={refreshWorktreeChanges}
         />
+        </AcpAutoApproveContext.Provider>
         {!live && <>
           <AcpUnsentQueue queue={queueOf(snapshot)} />
           {!readOnly && <AcpEndedBar

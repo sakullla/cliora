@@ -337,3 +337,22 @@
   transition: transform var(--fast) var(--ease);
 }
 .advanced[open] .advancedChevron { transform: rotate(180deg); }
+
+/* Always-allow rules (ADR-9): grouped by project and agent, each with its own delete. */
+.rules { align-items: flex-start; flex-wrap: wrap; }
+.rulesBody { display: grid; gap: var(--space-2); flex: 1 1 320px; min-width: 0; }
+.rulesEmpty { margin: 0; color: var(--text-3); font-size: var(--fs-caption); }
+.rulesGroup { display: grid; gap: var(--space-1); min-width: 0; }
+.rulesGroupHead {
+  display: flex; gap: var(--space-1); min-width: 0; margin: 0;
+  color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium);
+}
+.rulesGroupHead > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rulesList { display: grid; gap: var(--space-0_5); margin: 0; padding: 0; list-style: none; }
+.rulesItem {
+  display: flex; align-items: center; gap: var(--space-2); min-width: 0;
+  padding: var(--space-1) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius);
+  color: var(--text-2);
+}
+.rulesItem > svg { flex: none; }
+.rulesScope { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }

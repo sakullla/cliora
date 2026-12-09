@@ -1603,4 +1603,18 @@ export default {
   acpContextCompact: 'Compact context',
   acpContextSummaryHint: 'Start a new conversation with a redacted summary; this one stays',
   acpContextNoticeDismiss: 'Dismiss',
+  // R9: auto-approval switched while running and "always allow" rules
+  acpAutoApprove: 'Auto-approve',
+  acpAutoApproveHint: 'Cliora approves this session\u2019s agent requests and out-of-directory access (never Cliora\u2019s own data); turn off to approve each request again',
+  acpAutoApproveBadgeTitle: 'Auto-approve is on. Click to change',
+  acpAutoApproveFailed: 'Could not switch auto-approve: {{reason}}',
+  acpAutoApproveFailedTitle: 'Could not switch auto-approve',
+  acpPermissionMore: 'More approval options',
+  acpPermissionAlwaysRule: 'Always allow this kind of action ({{scope}})',
+  acpPermissionAlwaysRuleHint: 'Saves a rule for this project and agent and allows this request. Out-of-directory access is not affected. Remove it under Settings \u2192 Advanced',
+  acpPermissionRuleFailed: 'Could not save the rule: {{reason}}',
+  acpRuleScopeCommand: 'commands starting with {{prefix}}',
+  acpRuleScopeKind: '{{kind}} actions',
+  acpRuleAllowedBadge: 'Allowed by rule',
+  acpRuleAllowedBasis: 'Reason: always-allow rule \u00b7 {{scope}}',
 };

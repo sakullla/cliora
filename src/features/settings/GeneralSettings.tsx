@@ -11,13 +11,15 @@ import { ToolIcon } from '../../components/ToolIcon';
 import { ToolIconActions } from './ToolIconSettings';
 import { TraySettings } from './TerminalSettings';
 import { navigateChoices } from '../../lib/choiceNavigation';
-import { native, nativeAvailable } from '../../lib/native';
+import { acp, native, nativeAvailable } from '../../lib/native';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { useToastContext } from '../../lib/toast';
 import { setUpdateOffer, useUpdateOffer, type UpdateOffer } from '../../lib/appUpdate';
 import brandIcon from '../../../src-tauri/icons/128x128@2x.png';
 import { setLanguage, supportedLanguages, type AppLanguage } from '../../i18n';
 import type { Theme } from '../../types/domain';
+import type { AcpPermissionRule } from '../../types/acp';
+import { ruleScopeText } from '../sessions/acp/AcpAutoApproval';
 import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences, type NotificationStatus } from '../../types/attention';
 import { RemoteHosts } from './RemoteHosts';
 import { AcpEndpoints } from './AcpEndpoints';
@@ -371,14 +373,116 @@ function NotificationSettings({ value, disabled, onChange }: {
   </section>;
 }
 
+/** One group of rules: a project (or folder) and an agent. */
+type RuleGroup = { key: string; project: string; tool: string; rules: AcpPermissionRule[] };
+
+/** Rules grouped by project, then agent, in a stable order. */
+export function groupPermissionRules(
+  rules: readonly AcpPermissionRule[],
+  projectName: (key: string) => string,
+  toolName: (id: string) => string,
+): RuleGroup[] {
+  const groups = new Map<string, RuleGroup>();
+  for (const rule of rules) {
+    const key = `${rule.projectKey}\u0000${rule.toolId}`;
+    let group = groups.get(key);
+    if (!group) {
+      group = { key, project: projectName(rule.projectKey), tool: toolName(rule.toolId), rules: [] };
+      groups.set(key, group);
+    }
+    group.rules.push(rule);
+  }
+  return [...groups.values()].sort((a, b) => a.project.localeCompare(b.project) || a.tool.localeCompare(b.tool));
+}
+
+/**
+ * The "always allow" rules saved from approval cards (ADR-9), listed by project and
+ * agent with a delete each. Read when the Advanced section opens, so a closed section
+ * costs nothing; a deleted rule stops matching at once (the host reads the table on
+ * every request).
+ */
+function PermissionRules({ open, tools }: { open: boolean; tools: readonly ToolItem[] }) {
+  const { t } = useTranslation();
+  const [rules, setRules] = useState<AcpPermissionRule[] | null>(null);
+  const [projects, setProjects] = useState<Record<string, string>>({});
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [deleting, setDeleting] = useState('');
+  const [deleteFailed, setDeleteFailed] = useState(false);
+  const [reload, setReload] = useState(0);
+
+  useEffect(() => {
+    if (!open) return undefined;
+    let live = true;
+    setLoadFailed(false);
+    void acp.permissionRules()
+      .then((items) => { if (live) setRules(Array.isArray(items) ? items : []); })
+      .catch(() => { if (live) setLoadFailed(true); });
+    void native.listProjects()
+      .then((items) => { if (live) setProjects(Object.fromEntries((Array.isArray(items) ? items : []).map((item) => [item.id, item.name]))); })
+      .catch(() => {});
+    return () => { live = false; };
+  }, [open, reload]);
+
+  async function remove(rule: AcpPermissionRule) {
+    setDeleting(rule.id);
+    setDeleteFailed(false);
+    try {
+      await acp.deletePermissionRule(rule.id);
+      setRules((current) => (current ?? []).filter((item) => item.id !== rule.id));
+    } catch {
+      setDeleteFailed(true);
+    } finally {
+      setDeleting('');
+    }
+  }
+
+  const groups = groupPermissionRules(
+    rules ?? [],
+    (key) => projects[key] ?? t('settings.advanced.ruleProjectDirectory', { path: key }),
+    (id) => tools.find((tool) => tool.id === id)?.name ?? id,
+  );
+  return <div className={`setting-row ${styles.rules}`} data-permission-rules="">
+    <span><strong>{t('settings.advanced.rulesTitle')}</strong><small>{t('settings.advanced.rulesHint')}</small></span>
+    <div className={styles.rulesBody}>
+      {loadFailed && <p className={styles.iconAlert} role="alert">
+        <Icon name="alert" size={14} /><span>{t('settings.advanced.rulesLoadFailed')}</span>
+        <Button size="sm" onClick={() => setReload((value) => value + 1)}>{t('settings.advanced.rulesRetry')}</Button>
+      </p>}
+      {deleteFailed && <p className={styles.iconAlert} role="alert"><Icon name="alert" size={14} /><span>{t('settings.advanced.ruleDeleteFailed')}</span></p>}
+      {rules && !rules.length && !loadFailed && <p className={styles.rulesEmpty} data-permission-rules-empty="">{t('settings.advanced.rulesEmpty')}</p>}
+      {groups.map((group) => <section key={group.key} className={styles.rulesGroup} data-permission-rule-group="" aria-label={`${group.project} · ${group.tool}`}>
+        <p className={styles.rulesGroupHead}><span title={group.project}>{group.project}</span><span aria-hidden="true">·</span><span>{group.tool}</span></p>
+        <ul className={styles.rulesList}>
+          {group.rules.map((rule) => {
+            const scope = ruleScopeText(t, { toolKind: rule.toolKind, commandPrefix: rule.commandPrefix ?? undefined, label: rule.label });
+            return <li key={rule.id} className={styles.rulesItem} data-permission-rule={rule.id}>
+              <Icon name="shield" size={13} />
+              <span className={styles.rulesScope} title={scope}>{scope}</span>
+              <Button
+                size="sm"
+                variant="ghost"
+                aria-label={t('settings.advanced.ruleDeleteLabel', { scope })}
+                disabled={!!deleting}
+                onClick={() => void remove(rule)}
+              >{t('settings.advanced.ruleDelete')}</Button>
+            </li>;
+          })}
+        </ul>
+      </section>)}
+    </div>
+  </div>;
+}
+
 /**
  * Settings → General → Advanced (ADR-8): collapsed until opened, or until the
  * settings search points at it. Reads and writes its preference itself, like
- * the tray row; only this section shows the value.
+ * the tray row; only this section shows the value. It also lists the "always
+ * allow" rules (ADR-9), read only once the section is open.
  */
-export function AdvancedSettings() {
+export function AdvancedSettings({ tools = [] }: { tools?: readonly ToolItem[] }) {
   const { t } = useTranslation();
   const detailsRef = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
   const [keepAwake, setKeepAwake] = useState<boolean | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -416,7 +520,7 @@ export function AdvancedSettings() {
     }
   }
 
-  return <details ref={detailsRef} className={`settings-group ${styles.advanced}`} id="settings-advanced">
+  return <details ref={detailsRef} className={`settings-group ${styles.advanced}`} id="settings-advanced" onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary className={`setting-intro ${styles.advancedSummary}`}>
       <span>
         <h2>{t('settings.advanced.title')}</h2>
@@ -434,6 +538,7 @@ export function AdvancedSettings() {
         onChange={(checked) => void saveKeepAwake(checked)}
       />
     </div>
+    <PermissionRules open={open} tools={tools} />
   </details>;
 }
 
@@ -629,6 +734,6 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
         <Button onClick={onReopenOnboarding}>{t('settings.onboarding.action')}</Button>
       </div>
     </section>
-    {nativeAvailable && <AdvancedSettings />}
+    {nativeAvailable && <AdvancedSettings tools={tools} />}
   </div>;
 }

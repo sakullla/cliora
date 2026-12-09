@@ -107,6 +107,9 @@ export type StageMoreMenuLabels = {
   /** The conversation's "show detailed process" switch (ADR-5). */
   acpDetailView?: string;
   acpDetailViewHint?: string;
+  /** The conversation's auto-approval switch (ADR-9). */
+  acpAutoApprove?: string;
+  acpAutoApproveHint?: string;
   acpEndTurn: string;
   acpEndTurnHint: string;
   closeLabel: string;
@@ -134,6 +137,7 @@ export type StageMoreMenuCallbacks = {
   onAppearance?: () => void;
   onShortcuts?: () => void;
   onToggleDetailView?: () => void;
+  onToggleAutoApprove?: () => void;
   onEndTurn?: () => void;
   onClose?: () => void;
 };
@@ -162,6 +166,9 @@ export type StageMoreMenuContext = {
   /** Whether the conversation shows its detailed process; absent outside a conversation
    *  view, which then offers no switch. */
   detailView?: boolean;
+  /** Whether the live conversation approves without asking; absent when it cannot be
+   *  switched while running (ADR-9), which then offers no switch. */
+  autoApprove?: boolean;
   labels: StageMoreMenuLabels;
   callbacks?: StageMoreMenuCallbacks;
 };
@@ -169,6 +176,7 @@ export type StageMoreMenuContext = {
 export type SessionRowMenuLabels = Omit<
   StageMoreMenuLabels,
   'groupOrganizeAndView' | 'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'acpDetailView' | 'acpDetailViewHint'
+  | 'acpAutoApprove' | 'acpAutoApproveHint'
 > & {
   peekSession: string;
   openBeside?: string;
@@ -176,7 +184,7 @@ export type SessionRowMenuLabels = Omit<
 
 export type SessionRowMenuCallbacks = Omit<
   StageMoreMenuCallbacks,
-  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleDetailView'
+  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleDetailView' | 'onToggleAutoApprove'
 > & {
   onPeek?: () => void;
   onOpenBeside?: () => void;
@@ -184,7 +192,7 @@ export type SessionRowMenuCallbacks = Omit<
 
 export type SessionRowMenuContext = Omit<
   StageMoreMenuContext,
-  'reviewBusy' | 'labels' | 'callbacks' | 'detailView'
+  'reviewBusy' | 'labels' | 'callbacks' | 'detailView' | 'autoApprove'
 > & {
   canPeek: boolean;
   canOpenBeside: boolean;
@@ -343,6 +351,20 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
   });
 
   const sessionAndDiagnosticsItems: WorkbenchMenuNode[] = [];
+  // A checkable switch, only where the conversation can change it while running (ADR-9).
+  if (ctx.isAcp && ctx.acpIsLive && ctx.autoApprove !== undefined && labels.acpAutoApprove) {
+    sessionAndDiagnosticsItems.push({
+      kind: 'action',
+      id: 'acp-auto-approve',
+      label: labels.acpAutoApprove,
+      icon: 'shield',
+      checked: ctx.autoApprove,
+      ariaPressed: ctx.autoApprove,
+      ariaDescription: labels.acpAutoApproveHint,
+      dataAttrs: { 'data-acp-menu-auto-approve': '' },
+      onSelect: callbacks?.onToggleAutoApprove,
+    });
+  }
   if (ctx.isAcp) {
     sessionAndDiagnosticsItems.push({
       kind: 'action',

@@ -14,7 +14,7 @@ import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpDraftAttachment, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpDraftAttachment, AcpPermissionRule, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
@@ -997,6 +997,16 @@ export const acp = {
   setDraftAttachments: (draftKey: string, attachments: AcpDraftAttachment[]) =>
     command<void>('acp_draft_attachments_set', { draftKey, attachments }),
   deleteDraftAttachments: (draftKey: string) => command<void>('acp_draft_attachments_delete', { draftKey }),
+  /** Switch auto-approval of a running conversation whose snapshot offers `autoApproveToggle`
+   *  (ADR-9). The next request is decided by the new value; the restore record keeps it. */
+  setAutoApprove: (sessionId: string, enabled: boolean) => command<void>('acp_set_auto_approve', { sessionId, enabled }),
+  /** Save the rule a waiting request offered (`ruleCandidate`) and allow that request once. */
+  addPermissionRule: (sessionId: string, requestId: string) =>
+    command<AcpPermissionRule>('acp_add_permission_rule', { sessionId, requestId }),
+  /** Every saved "always allow" rule on this machine (local only, never synced). */
+  permissionRules: () => command<AcpPermissionRule[]>('acp_permission_rules_list'),
+  /** Remove one rule; the next matching request asks again. */
+  deletePermissionRule: (id: string) => command<void>('acp_permission_rule_delete', { id }),
   /** Reusable ACP launch presets (credentials are stripped before persistence). */
   listLaunchPresets: () => command<AcpLaunchPreset[]>('list_acp_launch_presets'),
   saveLaunchPreset: (draft: AcpLaunchPresetDraft) => command<AcpLaunchPreset>('save_acp_launch_preset', { draft }),

@@ -86,6 +86,14 @@ export function buildSettingsSearchEntries(
         'advanced keep awake sleep idle power generating caffeinate 高级 阻止休眠 防止睡眠 休眠 睡眠 电源 生成 保持唤醒',
       ),
       item(
+        'general-advanced-permission-rules',
+        'general',
+        t('settings.advanced.rulesTitle'),
+        `${t('settings.advanced.title')} · ${t('settings.advanced.rulesHint')}`,
+        'settings-advanced',
+        'advanced always allow rule rules permission approval auto approve 高级 始终允许 规则 审批 授权 权限 自动允许',
+      ),
+      item(
         'general-tray',
         'general',
         t('settings.terminal.tray'),

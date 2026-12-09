@@ -11,7 +11,7 @@ import { AcpInboundImages } from './AcpImagePreview';
 import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
-import { stepSummaryShown, type ProcessItem } from './timelineModel';
+import { isAutoApprovalCode, stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpInputStreaming, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
@@ -164,7 +164,7 @@ export const AcpStep = memo(function AcpStep({
   const findState = findActive ? 'active' : undefined;
 
   if (item.kind === 'notice') {
-    if (item.code === 'yolo_allowed') {
+    if (isAutoApprovalCode(item.code)) {
       return <AcpAutoApproval
         item={item}
         embedded

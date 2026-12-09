@@ -2,7 +2,8 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { buildNumberedDiffRows } from '../../../lib/textDiff';
-import type { AcpPermissionRequest, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../../types/acp';
+import type { AcpPermissionRequest, AcpRuleCandidate, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../../types/acp';
+import { ruleScopeText } from './AcpAutoApproval';
 import { displayPath, visibleControls } from './acpView';
 import cardStyles from './acp.module.css';
 import styles from './acpComposer.module.css';
@@ -145,6 +146,81 @@ export function digitShortcuts(options: AcpPermissionRequest['options']): Array<
 }
 
 /**
+ * The card's secondary "⋯" menu (ADR-9): "always allow this kind of action" saves a rule
+ * for this project and agent and allows the request once. It exists only when the host
+ * offered a rule for this request, binds no single key, and keeps Esc to itself.
+ */
+function PermissionRuleMenu({ candidate, busy, onSelect }: {
+  candidate: AcpRuleCandidate;
+  busy: boolean;
+  onSelect: () => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLSpanElement | null>(null);
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const itemRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!open) return undefined;
+    itemRef.current?.focus({ preventScroll: true });
+    const close = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', close, true);
+    return () => document.removeEventListener('pointerdown', close, true);
+  }, [open]);
+  useEffect(() => { if (busy) setOpen(false); }, [busy]);
+  const scope = ruleScopeText(t, candidate);
+  return <span ref={rootRef} className={cardStyles.permRuleMenuWrap}>
+    <button
+      ref={buttonRef}
+      type="button"
+      className={cardStyles.action}
+      data-variant="quiet"
+      data-permission-more=""
+      aria-label={t('sessions.acpPermissionMore')}
+      title={t('sessions.acpPermissionMore')}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      disabled={busy}
+      onClick={() => setOpen((value) => !value)}
+    ><Icon name="more" size={14} /></button>
+    {open && <div
+      role="menu"
+      className={cardStyles.permRuleMenu}
+      aria-label={t('sessions.acpPermissionMore')}
+      onKeyDown={(event) => {
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setOpen(false);
+          buttonRef.current?.focus();
+        }
+      }}
+    >
+      <button
+        ref={itemRef}
+        type="button"
+        role="menuitem"
+        className={cardStyles.permRuleMenuItem}
+        data-permission-always-rule=""
+        data-rule-kind={candidate.toolKind}
+        disabled={busy}
+        title={t('sessions.acpPermissionAlwaysRuleHint')}
+        onKeyDown={(event) => { if (/^[1-9]$/.test(event.key)) event.stopPropagation(); }}
+        onClick={() => {
+          setOpen(false);
+          onSelect();
+        }}
+      >
+        <Icon name="shield" size={12} />
+        <span>{t('sessions.acpPermissionAlwaysRule', { scope })}</span>
+      </button>
+    </div>}
+  </span>;
+}
+
+/**
  * An open authorization request (on the tool call that asked) or a userQuestion
  * prompt (docked in AcpAskUserDock or rendered inline). It answers exactly its own
  * request id; every option is disabled while an answer is in flight, so a double
@@ -162,6 +238,7 @@ export function AcpPermissionCard({
   content,
   directory,
   onAnswer,
+  onAllowAlways,
 }: {
   title: string;
   request: AcpPermissionRequest;
@@ -175,6 +252,8 @@ export function AcpPermissionCard({
   content?: AcpToolContent[];
   directory?: string;
   onAnswer: (requestId: string, optionId: string | null) => void | Promise<void>;
+  /** Saves the request's "always allow" rule and allows it once (ADR-9). */
+  onAllowAlways?: (requestId: string) => void | Promise<void>;
 }) {
   const { t } = useTranslation();
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -301,6 +380,13 @@ export function AcpPermissionCard({
   }
 
   const digits = digitShortcuts(request.options);
+  const ruleMenu = request.ruleCandidate && onAllowAlways
+    ? <PermissionRuleMenu
+      candidate={request.ruleCandidate}
+      busy={busy}
+      onSelect={() => { void Promise.resolve(onAllowAlways(request.requestId)).catch(() => {}); }}
+    />
+    : null;
 
   // Keys act only while focus is inside this card: no global listener, so typing a
   // digit in the input never answers an approval. When docked inside AcpActionDock,
@@ -420,6 +506,7 @@ export function AcpPermissionCard({
             onClick={() => onAnswer(request.requestId, null)}
             onKeyDown={(event) => handlePermActionKeyDown(event, request.options.length, request.options.length + 1)}
           >{t('sessions.acpPermissionDismiss')}</button>
+          {ruleMenu}
         </div>
         <span className={styles.askShortcutHint}>{t('sessions.acpActionDockShortcutHint', { defaultValue: '数字键快速响应 · Esc 最小化' })}</span>
       </div>
@@ -458,6 +545,7 @@ export function AcpPermissionCard({
         aria-keyshortcuts="Escape"
         onKeyDown={(event) => handlePermActionKeyDown(event, request.options.length, request.options.length + 1)}
       >{t('sessions.acpPermissionDismiss')}<kbd className={cardStyles.actionKbd} aria-hidden="true">Esc</kbd></button>
+      {ruleMenu}
     </div>
   </section>;
 }

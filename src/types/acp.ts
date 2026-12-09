@@ -169,6 +169,39 @@ export type AcpPermissionRequest = {
   description?: string;
   /** v2's `subject`: the object the request names. */
   subject?: string;
+  /** The "always allow" rule this request could be covered by from now on (ADR-9).
+   *  Present only when its scope reads reliably and it has exactly one allow-once option. */
+  ruleCandidate?: AcpRuleCandidate;
+};
+
+/** A rule a waiting request offers: an `execute` request names a command prefix of at
+ *  most two tokens; read/edit/delete/move/search/fetch name only the kind. */
+export type AcpRuleCandidate = {
+  toolKind: string;
+  commandPrefix?: string;
+  /** The prefix or the kind, as stored. */
+  label: string;
+};
+
+/** One saved "always allow" rule. Local to this machine: never exported or synced. */
+export type AcpPermissionRule = {
+  id: string;
+  /** The project id, or the normalized directory of a conversation outside a project. */
+  projectKey: string;
+  toolId: string;
+  toolKind: string;
+  commandPrefix: string | null;
+  label: string;
+  /** Seconds since the epoch. */
+  createdAt: number;
+};
+
+/** The rule a `rule_allowed` notice was allowed by. */
+export type AcpRuleBasis = {
+  ruleId: string;
+  toolKind: string;
+  commandPrefix?: string;
+  label: string;
 };
 
 export type AcpToolKind = 'read' | 'edit' | 'delete' | 'move' | 'search' | 'execute' | 'think' | 'fetch' | 'switch_mode' | 'other';
@@ -214,6 +247,8 @@ export type AcpNotice = {
   turnId: string;
   source: 'agent' | 'host';
   subagent: string | null;
+  /** On a `rule_allowed` notice: the saved rule that allowed the request. */
+  rule?: AcpRuleBasis;
 };
 
 export type AcpTurnReason = 'end_turn' | 'limit' | 'refusal' | 'cancelled' | 'disconnected' | 'failed' | 'unknown';
@@ -752,6 +787,10 @@ export type AcpSessionSnapshot = {
   queue: AcpQueue;
   /** Follow-up prompt suggestions from `prompt_suggestions_update`. */
   suggestions: AcpPromptSuggestion[];
+  /** Whether the host approves the agent's requests without asking right now. */
+  autoApprove?: boolean;
+  /** Whether `autoApprove` may be switched while running (the entry's YOLO is the host's own). */
+  autoApproveToggle?: boolean;
 };
 
 /** One waiting prompt's attachment, as the queue shows it. */

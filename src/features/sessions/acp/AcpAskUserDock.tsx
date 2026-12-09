@@ -30,6 +30,9 @@ export type AcpActionDockProps = {
    */
   dockApprovals?: boolean;
   onAnswerPermission: (requestId: string, optionId: string | null) => void | Promise<void>;
+  /** "Always allow this kind of action" from a card's secondary menu (ADR-9): saves the
+   *  request's rule and allows it once. Offered only on cards that carry a rule. */
+  onAllowAlways?: (requestId: string) => Promise<void>;
   /** Answers a pending host file/directory/command access approval. */
   onAnswerAccess?: (accessId: string, decision: AccessAnswer) => void | Promise<void>;
   onRespondElicitation: (requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) => Promise<void>;
@@ -185,6 +188,7 @@ export function AcpActionDock({
   busyKey = '',
   dockApprovals = true,
   onAnswerPermission,
+  onAllowAlways,
   onAnswerAccess,
   onRespondElicitation,
   onRespondUrlElicitation,
@@ -351,6 +355,17 @@ export function AcpActionDock({
     } catch {
       submittedRef.current.delete(requestId);
     }
+  }
+
+  function trackAllowAlways(requestId: string) {
+    if (batchRunningRef.current || !onAllowAlways) return Promise.resolve();
+    submittedRef.current.add(requestId);
+    setExpiredNotice('');
+    setBatchResult(null);
+    return onAllowAlways(requestId).catch((reason) => {
+      submittedRef.current.delete(requestId);
+      throw reason;
+    });
   }
 
   function trackAnswerAccess(requestId: string, decision: AccessAnswer) {
@@ -849,6 +864,7 @@ export function AcpActionDock({
         busy={batchRunning || busyKey === activeId}
         docked
         onAnswer={trackAnswerPermission}
+        onAllowAlways={onAllowAlways ? trackAllowAlways : undefined}
       /> : null}
     </div>
   </section>;

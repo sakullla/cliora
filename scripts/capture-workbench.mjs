@@ -574,6 +574,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
       queue: { items: [], paused: false, error: '' },
       suggestions: [],
+      autoApprove: false,
+      autoApproveToggle: false,
     }, ...(acpMode === 'split' ? [{
       id: 'acp2', toolId: 'claude_code', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'yolo', interaction: 'acp',
       state: 'ready', nativeSessionId: 'native-acp-2', resume: 'none', authError: null,
@@ -595,6 +597,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
       queue: { items: [], paused: false, error: '' },
       suggestions: [],
+      autoApprove: true,
+      autoApproveToggle: false,
     }] : []), ...(acpPerf ? ['acp2', 'acp3'].map((id, index) => ({
       id, toolId: index ? 'claude_code' : 'pi', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'normal', interaction: 'acp',
       state: 'running', nativeSessionId: 'native-' + id, resume: 'none', authError: null,
@@ -617,6 +621,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
       queue: { items: [], paused: false, error: '' },
       suggestions: [],
+      autoApprove: false,
+      autoApproveToggle: false,
     })) : [])] : null;
     if (acpMode) {
       localStorage.setItem('cliora:workbench-selected', acpPerf ? 'acp2' : 'acp1');
@@ -867,6 +873,10 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'acp_draft_attachments_get') return [];
           if (command === 'acp_draft_attachments_set') return null;
           if (command === 'acp_draft_attachments_delete') return null;
+          if (command === 'acp_set_auto_approve') return null;
+          if (command === 'acp_add_permission_rule') return null;
+          if (command === 'acp_permission_rules_list') return [];
+          if (command === 'acp_permission_rule_delete') return null;
           // A history read that can be held, failed and answered later: the dialog's own
           // reading, cancelled and failed states (R21) come from this one answer.
           if (command === 'acp_native_sessions') {

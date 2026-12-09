@@ -4089,6 +4089,63 @@ pub async fn acp_set_config(session_id: String, config_id: String, value: serde_
     blocking(move || crate::acp::set_config(&session_id, &config_id, &value).map_err(native_error)).await
 }
 
+/// Switch auto-approval of a running conversation (ADR-9). The restore record
+/// keeps the new mode, so a restored conversation continues with it; a
+/// conversation without a record (a remote one) is switched all the same.
+#[tauri::command]
+pub async fn acp_set_auto_approve(app: AppHandle, session_id: String, enabled: bool) -> Result<(), ApiError> {
+    blocking(move || {
+        let mode = crate::acp::set_auto_approve(&session_id, enabled).map_err(native_error)?;
+        let db = app.state::<AppState>().database(&app)?;
+        crate::workbench_restore::record_mode(&db, &session_id, mode).map_err(native_error)
+    })
+    .await
+}
+
+/// Save the "always allow" rule a waiting request offered and allow that
+/// request once. A rule that could not answer its request is removed again.
+#[tauri::command]
+pub async fn acp_add_permission_rule(
+    app: AppHandle,
+    session_id: String,
+    request_id: String,
+) -> Result<crate::acp::permission_rules::AcpPermissionRule, ApiError> {
+    blocking(move || {
+        let draft = crate::acp::permission_rule_draft(&session_id, &request_id).map_err(native_error)?;
+        let db = app.state::<AppState>().database(&app)?;
+        let before = crate::acp::permission_rules::list(&db).map_err(native_error)?;
+        let rule = crate::acp::permission_rules::insert(&db, &draft.project_key, &draft.tool_id, &draft.candidate).map_err(native_error)?;
+        if let Err(error) = crate::acp::respond_permission(&session_id, &request_id, Some(&draft.option_id)) {
+            if !before.iter().any(|existing| existing.id == rule.id) {
+                let _ = crate::acp::permission_rules::delete(&db, &rule.id);
+            }
+            return Err(native_error(error));
+        }
+        Ok(rule)
+    })
+    .await
+}
+
+/// Every saved "always allow" rule on this machine. Rules are local only.
+#[tauri::command]
+pub async fn acp_permission_rules_list(app: AppHandle) -> Result<Vec<crate::acp::permission_rules::AcpPermissionRule>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::permission_rules::list(db).map_err(native_error))
+    })
+    .await
+}
+
+/// Remove one rule; the next matching request asks again.
+#[tauri::command]
+pub async fn acp_permission_rule_delete(app: AppHandle, id: String) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::permission_rules::delete(db, &id).map_err(native_error))
+    })
+    .await
+}
+
 /// Close a conversation for good: the agent ends and its restore record is
 /// forgotten, so a restart does not bring back a tab the user closed.
 #[tauri::command]

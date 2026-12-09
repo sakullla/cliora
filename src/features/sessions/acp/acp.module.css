@@ -1911,6 +1911,26 @@ details[open] > summary > .disclosure,
 }
 .permPreviewToggle:hover:not(:disabled) { background: var(--row-hover); box-shadow: none; }
 .permPreviewToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* The approval card's secondary menu (ADR-9): one quiet "⋯" beside "Not now". */
+.permRuleMenuWrap { position: relative; display: inline-flex; }
+.permRuleMenuWrap > .action { min-width: 32px; padding: 0 var(--space-2); }
+.permRuleMenu {
+  position: absolute; right: 0; bottom: calc(100% + var(--space-1)); z-index: 5;
+  min-width: 220px; max-width: min(360px, 80vw); padding: var(--space-1);
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--acp-surface); box-shadow: 0 8px 24px -8px color-mix(in srgb, var(--acp-shadow) 60%, transparent);
+}
+.permRuleMenuItem {
+  display: flex; align-items: center; gap: var(--space-1_5); width: 100%;
+  padding: var(--space-1_5) var(--space-2); border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: var(--text); font-size: var(--fs-caption); text-align: start; cursor: pointer;
+  box-shadow: none;
+}
+.permRuleMenuItem > span { min-width: 0; overflow-wrap: anywhere; }
+.permRuleMenuItem > svg { flex: none; color: var(--text-2); }
+.permRuleMenuItem:hover:not(:disabled) { background: var(--row-hover); box-shadow: none; }
+.permRuleMenuItem:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.permRuleMenuItem:disabled { cursor: not-allowed; opacity: .45; }
 .permPreviewDetails {
   display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0;
   padding-top: var(--space-1_5); border-top: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
@@ -2052,6 +2072,11 @@ button.autoApproveRow:hover .autoApproveSubject,
   scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
 .autoApproveCopy { position: absolute; top: var(--space-1); right: var(--space-1); }
+/* The saved rule a `rule_allowed` row was allowed by (ADR-9). */
+.autoApproveBasis {
+  margin: 0 0 var(--space-1); padding-right: var(--space-6);
+  color: var(--text-2); font-size: var(--fs-micro); line-height: 1.5;
+}
 /* A turn that ended other than normally says why, with an icon; a normal end says nothing. */
 .turn { display: flex; align-items: flex-start; gap: var(--space-1_5); margin: 0; padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm); color: var(--text-3); font-size: var(--fs-micro); line-height: 1.5; }
 .turn > svg { flex: none; margin-top: var(--space-0_5); }

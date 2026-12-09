@@ -16,6 +16,10 @@ export type AcpSummary = Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'projectId' 
    *  snapshot here so the rail and stage bar never judge a moment differently from
    *  the timeline and the input. */
   phase: Pick<AcpRunPhase, 'phase' | 'labelKey' | 'action'>;
+  /** Whether the host approves without asking right now (ADR-9). */
+  autoApprove: boolean;
+  /** Whether the conversation may switch `autoApprove` while it runs. */
+  autoApproveToggle: boolean;
 };
 
 /** Runs `flush` once, later; the returned function cancels it. */
@@ -105,6 +109,8 @@ export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
     pendingCount: acpPendingCount(snapshot),
     title: snapshot.info?.title ?? null,
     phase: { phase: phase.phase, labelKey: phase.labelKey, action: phase.action },
+    autoApprove: !!snapshot.autoApprove,
+    autoApproveToggle: !!snapshot.autoApproveToggle,
   };
 }
 
@@ -113,7 +119,8 @@ function sameSummary(a: AcpSummary | undefined, b: AcpSummary): boolean {
   return a.id === b.id && a.toolId === b.toolId && a.projectId === b.projectId && a.directory === b.directory
     && a.mode === b.mode && a.state === b.state && a.hasSshOwner === b.hasSshOwner && a.endReason === b.endReason
     && a.pendingCount === b.pendingCount && a.title === b.title
-    && a.phase.phase === b.phase.phase && a.phase.labelKey === b.phase.labelKey && a.phase.action === b.phase.action;
+    && a.phase.phase === b.phase.phase && a.phase.labelKey === b.phase.labelKey && a.phase.action === b.phase.action
+    && a.autoApprove === b.autoApprove && a.autoApproveToggle === b.autoApproveToggle;
 }
 
 export function createAcpStore(options: {

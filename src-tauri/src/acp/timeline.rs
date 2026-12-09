@@ -226,6 +226,11 @@ pub struct AcpPermissionRequest {
     /// v2's `subject`: the object the request names, as the agent described it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub subject: Option<String>,
+    /// The "always allow" rule this request could be covered by from now on
+    /// (ADR-9). Present only when its scope reads reliably and it has exactly
+    /// one allow-once option.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule_candidate: Option<super::permission_rules::AcpRuleCandidate>,
 }
 
 /// One tool call, merged by its call id within its session.
@@ -286,6 +291,9 @@ pub struct AcpNotice {
     pub source: &'static str,
     /// The child session that announced it, when one did.
     pub subagent: Option<String>,
+    /// The stored rule a `rule_allowed` notice was allowed by.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rule: Option<super::permission_rules::AcpRuleBasis>,
 }
 
 /// The end of one turn and its reason, from the closed set the host reports.
@@ -2136,6 +2144,7 @@ impl Timeline {
             turn_id: String::new(),
             source: "host",
             subagent: None,
+            rule: None,
         });
         if let Some(position) = self.position(TRIMMED_NOTICE_ID) {
             self.weight = self.weight.saturating_sub(self.items[position].weight());

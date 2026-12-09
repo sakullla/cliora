@@ -9,7 +9,7 @@ import { test } from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
-const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media', 'worktree_diff', 'checkpoint']
+const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media', 'worktree_diff', 'checkpoint', 'permission_rules']
   .map((name) => read(`src-tauri/src/acp/${name}.rs`)).join('\n');
 const commandsRs = read('src-tauri/src/commands.rs');
 const libRs = read('src-tauri/src/lib.rs');
@@ -198,7 +198,8 @@ test('every ACP command exists in the host, its registration, the IPC wrapper, t
     'acp_list_files', 'acp_read_image', 'acp_read_workspace_image', 'acp_native_sessions', 'acp_delete_native_session',
     'acp_worktree_changes', 'acp_worktree_file_diff', 'acp_checkpoints', 'acp_preview_revert',
     'acp_revert_checkpoint', 'acp_review_file_diff', 'acp_revert_hunk', 'acp_undo_revert', 'acp_fork_session',
-    'acp_export_markdown', 'acp_draft_attachments_get', 'acp_draft_attachments_set', 'acp_draft_attachments_delete']) assert.ok(rustCommands.includes(name), `missing ${name}`);
+    'acp_export_markdown', 'acp_draft_attachments_get', 'acp_draft_attachments_set', 'acp_draft_attachments_delete',
+    'acp_set_auto_approve', 'acp_add_permission_rule', 'acp_permission_rules_list', 'acp_permission_rule_delete']) assert.ok(rustCommands.includes(name), `missing ${name}`);
   assert.deepEqual(registered, rustCommands, 'lib.rs registration differs from commands.rs');
   assert.deepEqual(wrapped, rustCommands, 'src/lib/native.ts differs from commands.rs');
   assert.deepEqual(mocked, rustCommands, 'tests/ui/acpMock.ts differs from commands.rs');
@@ -299,6 +300,39 @@ test('the keep-awake preference and its command match on both sides, and the hos
   // Every published state reaches the hold, and a removed session leaves it.
   assert.match(block(rust, 'fn emit(event: AcpEvent) {'), /report_power\(&event\);/);
   assert.match(block(rust, 'pub(crate) fn detach(id: &str) {'), /crate::power::forget\(id\);/);
+});
+
+test('auto-approval switches while running and "always allow" rules stay local and host-decided (ADR-9)', () => {
+  const rules = read('src-tauri/src/acp/permission_rules.rs');
+  const database = read('src-tauri/src/database.rs');
+  // Migration 42 creates the table and no sync trigger: rules never leave this machine.
+  assert.match(database, /pub\(crate\) const LATEST_VERSION: u32 = 42;/);
+  const migration = database.slice(database.indexOf('if version < 42 {'), database.indexOf('PRAGMA user_version = 42;'));
+  assert.match(migration, /CREATE TABLE IF NOT EXISTS acp_permission_rules \(/);
+  for (const column of ['id TEXT PRIMARY KEY', 'project_key TEXT NOT NULL', 'tool_id TEXT NOT NULL', 'tool_kind TEXT NOT NULL', 'command_prefix TEXT', 'label TEXT NOT NULL', 'created_at INTEGER NOT NULL']) {
+    assert.ok(migration.includes(column), `missing column ${column}`);
+  }
+  assert.doesNotMatch(migration, /TRIGGER|sync_outbox/);
+  assert.doesNotMatch(database, /TRIGGER[^;]*acp_permission_rules/);
+  // The switch is derived from the registry's YOLO form, never from a CLI id.
+  assert.match(read('src-tauri/src/adapters/contract.rs'), /pub fn toggles_at_runtime\(self\) -> bool \{\s*matches!\(self, Self::Client\)/);
+  assert.match(block(rust, 'fn auto_approve_toggle(spec: &AcpStart) -> bool {'), /toggles_at_runtime\(\)/);
+  assert.doesNotMatch(block(rust, 'fn auto_approve_toggle(spec: &AcpStart) -> bool {'), /"(claude|codex|kimi)/);
+  // The snapshot carries both fields on both sides.
+  assert.match(block(typesTs, 'export type AcpSessionSnapshot = {'), /autoApprove\?: boolean;[\s\S]*autoApproveToggle\?: boolean;/);
+  // The host matches rules after YOLO and before a card; out-of-directory access never reads them.
+  const open = block(rust, 'fn open_permission(&self, id: Value, params: Value) {');
+  assert.ok(open.indexOf('if self.yolo() && !user_question') < open.indexOf('permission_rules::lookup('), 'rules come after YOLO');
+  assert.ok(open.indexOf('permission_rules::lookup(') < open.indexOf('timeline.set_permission('), 'rules come before the card');
+  assert.match(open, /"rule_allowed"/);
+  assert.doesNotMatch(read('src-tauri/src/acp/access.rs'), /permission_rules/);
+  // The candidate rides on the card; the notice names its rule.
+  assert.match(block(typesTs, 'export type AcpPermissionRequest = {'), /ruleCandidate\?: AcpRuleCandidate;/);
+  assert.match(block(typesTs, 'export type AcpNotice = {'), /rule\?: AcpRuleBasis;/);
+  assert.match(rules, /pub const RULE_KINDS: &\[&str\] = &\["execute", "read", "edit", "delete", "move", "search", "fetch"\];/);
+  // The view renders both auto-approval codes with the same row.
+  const model = read('src/features/sessions/acp/timelineModel.ts');
+  assert.match(model, /return code === 'yolo_allowed' \|\| code === 'rule_allowed';/);
 });
 
 test('the launch request carries resumeNativeId in Rust and TypeScript', () => {

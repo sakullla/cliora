@@ -1603,4 +1603,18 @@ export default {
   acpContextCompact: '压缩上下文',
   acpContextSummaryHint: '携带脱敏的上下文摘要开启新对话，当前会话保留',
   acpContextNoticeDismiss: '关闭提示',
+  // R9: auto-approval switched while running and "always allow" rules
+  acpAutoApprove: '自动批准',
+  acpAutoApproveHint: '由栖点自动允许本会话 agent 的授权请求和目录外访问（栖点自身数据除外）；关闭后恢复逐项审批',
+  acpAutoApproveBadgeTitle: '自动批准已开启，点击调整',
+  acpAutoApproveFailed: '无法切换自动批准：{{reason}}',
+  acpAutoApproveFailedTitle: '无法切换自动批准',
+  acpPermissionMore: '更多审批选项',
+  acpPermissionAlwaysRule: '以后对此类操作都允许（{{scope}}）',
+  acpPermissionAlwaysRuleHint: '保存为本项目与此 agent 的规则并允许本次；目录外访问不受影响，可在设置的“高级”中撤销',
+  acpPermissionRuleFailed: '无法保存规则：{{reason}}',
+  acpRuleScopeCommand: '以 {{prefix}} 开头的命令',
+  acpRuleScopeKind: '{{kind}}类操作',
+  acpRuleAllowedBadge: '按规则允许',
+  acpRuleAllowedBasis: '依据：始终允许规则 · {{scope}}',
 };

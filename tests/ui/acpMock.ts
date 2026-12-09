@@ -102,6 +102,9 @@ type Config = {
   /** The saved keep-awake preference (ADR-8); absent means the default (on). Kept in
    *  sessionStorage like the host's preferences, so a reload reads back what was saved. */
   keepAwakeWhileGenerating?: boolean;
+  /** Saved "always allow" rules the host already keeps (ADR-9). Kept in sessionStorage
+   *  like the host's table, so a reload reads them back. */
+  permissionRules?: Array<Record<string, unknown>>;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -231,6 +234,14 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       saveDialogs: [] as Array<Record<string, unknown>>,
       /** acp_draft_attachments_set/delete calls, in order: [key, attachments | null]. */
       draftAttachmentWrites: [] as Array<[string, unknown[] | null]>,
+      /** acp_set_auto_approve calls: [session, enabled] (ADR-9). */
+      autoApproveChanges: [] as Array<[string, boolean]>,
+      /** Requests the host decided without a card: [session, requestId, code]. */
+      autoDecisions: [] as Array<[string, string, string]>,
+      /** acp_add_permission_rule calls: [session, requestId]. */
+      ruleAdds: [] as Array<[string, string]>,
+      /** acp_permission_rule_delete calls: rule ids. */
+      ruleDeletes: [] as string[],
     };
     // What the host publishes before the workbench has subscribed waits for the
     // subscription, in order: a test that pushes an event right after the first render
@@ -275,6 +286,29 @@ export async function installAcpMock(page: Page, config: Config = {}) {
     const POWER_STORE = 'cliora:mock-keep-awake';
     if (sessionStorage.getItem(POWER_STORE) === null && config.keepAwakeWhileGenerating !== undefined) sessionStorage.setItem(POWER_STORE, String(config.keepAwakeWhileGenerating));
     const keepAwake = () => sessionStorage.getItem(POWER_STORE) !== 'false';
+    // The host's "always allow" rules table (ADR-9), kept across a reload.
+    const RULE_STORE = 'cliora:mock-acp-permission-rules';
+    if (sessionStorage.getItem(RULE_STORE) === null) sessionStorage.setItem(RULE_STORE, JSON.stringify(config.permissionRules ?? []));
+    const ruleStore = (): any[] => JSON.parse(sessionStorage.getItem(RULE_STORE) ?? '[]');
+    const saveRules = (rules: any[]) => sessionStorage.setItem(RULE_STORE, JSON.stringify(rules));
+    let ruleSeq = 0;
+    /* The host's own decision for one authorization request (src-tauri/src/acp/mod.rs
+       open_permission and permission_rules.rs): auto-approval first, then a saved rule of
+       this project and agent, otherwise a card that may offer a rule candidate. */
+    const RULE_KINDS = ['execute', 'read', 'edit', 'delete', 'move', 'search', 'fetch'];
+    const commandTokens = (command: unknown): string[] | null => {
+      if (typeof command !== 'string' || /[\n\r;&|`$<>()]/.test(command)) return null;
+      const tokens = command.trim().split(/\s+/).filter(Boolean);
+      return tokens.length ? tokens : null;
+    };
+    const requestScope = (call: Record<string, any>) => {
+      const kind = String(call.toolKind ?? '');
+      if (!RULE_KINDS.includes(kind)) return null;
+      if (kind !== 'execute') return { toolKind: kind, tokens: null as string[] | null };
+      const tokens = commandTokens(call.command);
+      return tokens ? { toolKind: kind, tokens } : null;
+    };
+    const ruleProjectKey = (snapshot: any) => snapshot.projectId ?? snapshot.directory;
     const preferences = () => ({ schema_version: 1, managed_tools: ['codex'], theme: config.theme ?? 'light', remote_ssh_enabled: !!config.remoteHost, keep_awake_while_generating: keepAwake() });
     const codexSummary = { id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' };
     /* The host's queue (src-tauri/src/acp/queue.rs): it lives with the session and sends
@@ -433,6 +467,45 @@ export async function installAcpMock(page: Page, config: Config = {}) {
         if (snapshot) Object.assign(snapshot, patch);
         emit('cliora:acp-event', { sessionId: id, seq: Number(patch.seq ?? snapshot?.seq ?? 1), kind: 'snapshot', snapshot: snapshot && { ...snapshot, queue: view(queueOf(id)) } });
         if (snapshot) setTimeout(() => stepQueue(id), 0);
+      },
+      /** The agent asks for authorization (ADR-9): the mock decides it like the host —
+       *  auto-approval, then a saved rule, otherwise a card (with a rule candidate when
+       *  the request's scope reads reliably). `command` is the execute request's command. */
+      __acpAskPermission: (sessionId: string, call: { callId: string; title: string; toolKind: string; command?: string; requestId: string; turnId?: string }) => {
+        const snapshot = find(sessionId) as any;
+        if (!snapshot) return;
+        const turnId = call.turnId ?? 'turn-1';
+        const options = [
+          { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
+          { optionId: 'allow-always', name: '总是允许', kind: 'allow_always' },
+          { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
+        ];
+        const tool: any = {
+          kind: 'tool', id: `tool:${call.callId}`, callId: call.callId, title: call.title, toolKind: call.toolKind, status: 'pending',
+          content: [], locations: [], rawInput: call.command ? JSON.stringify({ command: call.command }) : null, capabilities: [], turnId, subagent: null, permission: null,
+        };
+        const scope = requestScope(call);
+        const notice = (code: string, rule?: any) => ({
+          kind: 'notice', id: `notice-${call.requestId}`, level: 'info', code, text: `已自动允许：${call.title}（允许一次）`, turnId, source: 'host', subagent: null,
+          ...(rule ? { rule: { ruleId: rule.id, toolKind: rule.toolKind, ...(rule.commandPrefix ? { commandPrefix: rule.commandPrefix } : {}), label: rule.label } } : {}),
+        });
+        const rule = scope && ruleStore().find((item) => item.projectKey === ruleProjectKey(snapshot) && item.toolId === snapshot.toolId && item.toolKind === scope.toolKind
+          && (scope.tokens
+            ? !!item.commandPrefix && item.commandPrefix.split(/\s+/).every((token: string, index: number) => scope.tokens![index] === token)
+            : !item.commandPrefix));
+        if (snapshot.autoApprove || rule) {
+          const code = snapshot.autoApprove ? 'yolo_allowed' : 'rule_allowed';
+          state.autoDecisions.push([sessionId, call.requestId, code]);
+          snapshot.timeline = [...snapshot.timeline, { ...tool, status: 'in_progress' }, notice(code, snapshot.autoApprove ? undefined : rule)];
+        } else {
+          const candidate = scope ? { toolKind: scope.toolKind, ...(scope.tokens ? { commandPrefix: scope.tokens.slice(0, 2).join(' ') } : {}), label: scope.tokens ? scope.tokens.slice(0, 2).join(' ') : scope.toolKind } : null;
+          tool.permission = { userQuestion: false, requestId: call.requestId, turnId, options, ...(candidate ? { ruleCandidate: candidate } : {}) };
+          snapshot.timeline = [...snapshot.timeline, tool];
+          snapshot.pending = [...snapshot.pending, call.requestId];
+          snapshot.state = 'waiting_permission';
+        }
+        snapshot.seq = Number(snapshot.seq ?? 1) + 1;
+        emit('cliora:acp-event', { sessionId, seq: snapshot.seq, kind: 'snapshot', snapshot: { ...snapshot, queue: view(queueOf(sessionId)) } });
       },
       /** An edit made outside Cliora to a reviewed file (the next review sees it). */
       __acpEditReviewFile: (path: string, text: string | null) => {
@@ -951,6 +1024,46 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             conversations.unshift(forked);
             return forked;
           }
+          if (command === 'acp_set_auto_approve') {
+            state.autoApproveChanges.push([args.sessionId, Boolean(args.enabled)]);
+            const snapshot = find(args.sessionId) as any;
+            if (!snapshot?.autoApproveToggle) throw { message: '此会话不支持运行中切换自动批准' };
+            snapshot.autoApprove = Boolean(args.enabled);
+            snapshot.mode = args.enabled ? 'yolo' : 'normal';
+            snapshot.seq = Number(snapshot.seq ?? 1) + 1;
+            emit('cliora:acp-event', { sessionId: snapshot.id, seq: snapshot.seq, kind: 'snapshot', snapshot: { ...snapshot, queue: view(queueOf(snapshot.id)) } });
+            return null;
+          }
+          if (command === 'acp_add_permission_rule') {
+            state.ruleAdds.push([args.sessionId, args.requestId]);
+            const snapshot = find(args.sessionId) as any;
+            const tool = (snapshot?.timeline ?? []).find((item: any) => item.kind === 'tool' && item.permission?.requestId === args.requestId);
+            const candidate = tool?.permission?.ruleCandidate;
+            if (!snapshot || !tool || !snapshot.pending.includes(args.requestId)) throw { message: '该授权请求已结束' };
+            if (!candidate) throw { message: '此请求无法保存为规则' };
+            const once = tool.permission.options.filter((option: any) => option.kind === 'allow_once');
+            const rules = ruleStore();
+            const existing = rules.find((rule) => rule.projectKey === ruleProjectKey(snapshot) && rule.toolId === snapshot.toolId
+              && rule.toolKind === candidate.toolKind && (rule.commandPrefix ?? null) === (candidate.commandPrefix ?? null));
+            const rule = existing ?? {
+              id: `rule-${Date.now()}-${++ruleSeq}`, projectKey: ruleProjectKey(snapshot), toolId: snapshot.toolId,
+              toolKind: candidate.toolKind, commandPrefix: candidate.commandPrefix ?? null, label: candidate.label, createdAt: Math.floor(Date.now() / 1000),
+            };
+            if (!existing) saveRules([...rules, rule]);
+            state.answers.push([args.sessionId, args.requestId, once[0]?.optionId ?? null]);
+            Object.assign(tool, { permission: null, status: 'in_progress' });
+            snapshot.pending = snapshot.pending.filter((id: string) => id !== args.requestId);
+            if (snapshot.state === 'waiting_permission' && !snapshot.pending.length) snapshot.state = 'running';
+            snapshot.seq = Number(snapshot.seq ?? 1) + 1;
+            emit('cliora:acp-event', { sessionId: snapshot.id, seq: snapshot.seq, kind: 'snapshot', snapshot: { ...snapshot, queue: view(queueOf(snapshot.id)) } });
+            return rule;
+          }
+          if (command === 'acp_permission_rules_list') return ruleStore();
+          if (command === 'acp_permission_rule_delete') {
+            state.ruleDeletes.push(args.id);
+            saveRules(ruleStore().filter((rule) => rule.id !== args.id));
+            return null;
+          }
           if (command === 'acp_draft_attachments_get') {
             const kept = draftStore()[args.draftKey] ?? [];
             const missing = new Set(config.missingPaths ?? []);
@@ -1061,6 +1174,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
                 : { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
               queue: { items: [], paused: false, error: '' },
               suggestions: [],
+              autoApprove: request.mode === 'yolo',
+              autoApproveToggle: false,
             };
             if (!find(id)) conversations.push(snapshot);
             return { toolId: request.toolId, projectId: request.projectId ?? null, mode: snapshot.mode, terminal: 'workbench', interaction: 'acp', status: 'acp_started', sessionId: id };
@@ -1099,6 +1214,8 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
     queue: { items: [], paused: false, error: '' },
     suggestions: [],
+    autoApprove: false,
+    autoApproveToggle: false,
     ...overrides,
   };
 }

@@ -31,7 +31,7 @@ import { pendingApprovalItems, previewText, visibleControls } from './acpView';
 
 export { acpRetryTarget, type AcpRetryTarget };
 import type { ChangedFileEntry } from './changedFilesModel';
-import { agentHeadIds, createSegmentBuilder, groupIdByItem, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
+import { agentHeadIds, createSegmentBuilder, isAutoApprovalCode, groupIdByItem, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
 
 const MarkdownView = lazy(() => import('../../../components/MarkdownView').then((module) => ({ default: memo(module.default) })));
@@ -553,7 +553,7 @@ const SegmentRow = memo(function SegmentRow({
           located={isLocated}
         />;
       case 'notice': {
-        if (item.code === 'yolo_allowed') {
+        if (isAutoApprovalCode(item.code)) {
           return <AcpAutoApproval
             item={item}
             forceOpen={isFindActive || isLocated}

@@ -109,6 +109,8 @@ test('only the subscribers of an updated session are notified', () => {
     hasSshOwner: undefined, endReason: '',
     // The summary carries the one phase every surface words the same way (R21).
     phase: { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send' },
+    // Whether the conversation approves without asking, and may switch it (ADR-9).
+    autoApprove: false, autoApproveToggle: false,
   });
   assert.equal(store.summaries().get('a1'), before.get('a1'), '其他会话的摘要对象沿用');
 });

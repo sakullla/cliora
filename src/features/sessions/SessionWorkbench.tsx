@@ -2173,6 +2173,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     openTwiglane: async (id) => { const row = acpSessionRow(id); if (row) await startReview(row, true); },
     setMode: (id, modeId) => acp.setMode(id, modeId),
     setConfig: (id, configId, value) => acp.setConfig(id, configId, value),
+    setAutoApprove: (id, enabled) => acp.setAutoApprove(id, enabled),
+    addPermissionRule: async (id, requestId) => { await acp.addPermissionRule(id, requestId); },
     authenticate: (id, methodId) => acp.authenticate(id, methodId),
     loginTerminal: async (id) => { const row = acpSessionRow(id); if (row) await launchInDirectory(row, 'terminal', true); },
     openTerminal: async (id) => { const row = acpSessionRow(id); if (row) await launchInDirectory(row, 'terminal'); },
@@ -5997,7 +5999,29 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         </div>
                       </div>, document.body)}
                     </span> : <button type="button" className={styles.pathChip} title={current.directory ? displayPath(current.directory) + ' · ' + t('sessions.copyPath') : placeOf(current)} onClick={() => void copySessionPath(current)}><Icon name={copiedState === 'path' ? 'check' : 'folder'} size={12} /><span>{copiedState === 'path' ? t('sessions.pathCopied') : <PathLabel text={stagePlace} />}</span></button>}
-                    {current.mode === 'yolo' && <span className={styles.modeChip} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(current.mode)}</span>}
+                    {(() => {
+                      // ADR-9: a conversation that can switch auto-approval while running shows a
+                      // small warning badge only while it is on; it opens the switch where it is.
+                      const summary = conversationOf(current.id);
+                      if (summary?.autoApproveToggle && acpIsLive(summary)) {
+                        return summary.autoApprove ? <button
+                          type="button"
+                          className={`${styles.modeChip} ${styles.autoApproveChip}`}
+                          data-mode="yolo"
+                          data-acp-auto-approve-badge=""
+                          title={t('sessions.acpAutoApproveBadgeTitle')}
+                          onClick={(event) => {
+                            if (acpHandles.current.get(current.id)?.openAutoApproval()) return;
+                            // No popover now: open the session's More menu, where the switch always is,
+                            // from its own button so it keeps that menu's place and focus return.
+                            const more = event.currentTarget.closest('header')?.querySelector<HTMLElement>('[data-tool="more"]') ?? event.currentTarget;
+                            const rect = more.getBoundingClientRect();
+                            openTerminalMenu(current, rect.right, rect.bottom + 6, more);
+                          }}
+                        ><Icon name="shield" size={10} />{t('sessions.acpAutoApprove')}</button> : null;
+                      }
+                      return current.mode === 'yolo' && <span className={styles.modeChip} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(current.mode)}</span>;
+                    })()}
                     {!current.running && current.exitCode != null && current.exitCode !== 0 && !remoteSessionMayExist(current) && <span className={styles.exitCode} data-failed>{t('sessions.exitCode', { code: current.exitCode })}</span>}
                     {sshAbnormal && <span className={styles.sshTag} data-tone={current.connectionState === 'disconnected' || current.connectionState === 'unknown' ? 'warning' : 'neutral'} title={[current.exitReason === 'connection_lost' ? t('sessions.sshConnectionLostHint') : t('sessions.sshRemoteSession'), current.connectionState === 'unknown' ? t('sessions.sshUnknown') : '', current.remoteSessionId ? t('sessions.sshRemoteSessionId', { id: current.remoteSessionId }) : ''].filter(Boolean).join('\n')}>SSH · {t(current.connectionState === 'connecting' ? 'sessions.sshConnecting' : current.connectionState === 'disconnected' ? 'sessions.sshDisconnectedReattachable' : current.connectionState === 'remote_ended' ? 'sessions.sshEnded' : 'sessions.sshUnknownShort')}</span>}
                   </div>
@@ -6670,6 +6694,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           collapsed,
           // A read-only peek offers no view switch of its own.
           detailView: conversation && peekSessionId !== session.id ? readAcpDetail(session.id) : undefined,
+          // ADR-9: offered only where the conversation can switch it while running.
+          autoApprove: conversation?.autoApproveToggle && peekSessionId !== session.id ? conversation.autoApprove : undefined,
           labels: {
             groupNewAndBranch: t('sessions.menuGroupNewAndBranch'),
             groupSessionAndDiagnostics: t('sessions.menuGroupSessionAndDiagnostics'),
@@ -6677,6 +6703,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             groupOrganizeAndView: t('sessions.menuGroupOrganizeAndView'),
             acpDetailView: t('sessions.acpDetailView'),
             acpDetailViewHint: t('sessions.acpDetailViewHint'),
+            acpAutoApprove: t('sessions.acpAutoApprove'),
+            acpAutoApproveHint: t('sessions.acpAutoApproveHint'),
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
             acpForkConversation: t('sessions.acpForkConversation'),
             acpForkConversationHint: t('sessions.acpForkConversationHint'),
@@ -6741,6 +6769,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               setShortcutsOpen(true);
             },
             onToggleDetailView: () => { toggleAcpDetail(session.id); },
+            onToggleAutoApprove: () => {
+              if (!conversation) return;
+              void acp.setAutoApprove(session.id, !conversation.autoApprove)
+                .catch((value) => setActionError(formatFailure(value, t('sessions.acpAutoApproveFailedTitle'), t('sessions.failureHint'))));
+            },
             onEndTurn: () => { void stopConversation(session.id); },
             onClose: () => { void endSession(session); },
           },

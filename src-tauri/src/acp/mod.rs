@@ -67,6 +67,7 @@ pub mod endpoints;
 pub mod files;
 pub mod history;
 pub mod media;
+pub mod permission_rules;
 pub mod prompt;
 pub mod protocol;
 pub mod queue;
@@ -545,6 +546,12 @@ pub struct AcpSessionSnapshot {    pub id: String,
     pub queue: queue::AcpQueue,
     /// Follow-up prompt suggestions published by `prompt_suggestions_update`.
     pub suggestions: Vec<AcpPromptSuggestion>,
+    /// Whether the host approves the agent's requests without asking right now
+    /// (YOLO, from the launch or switched while running).
+    pub auto_approve: bool,
+    /// Whether `auto_approve` may be switched while the conversation runs: the
+    /// entry's YOLO is the host's own approval (`AcpYolo::Client`).
+    pub auto_approve_toggle: bool,
 }
 
 /// What a `status` event replaces: the fields of the snapshot that a
@@ -762,6 +769,8 @@ struct PendingPermission {
     item_id: String,
     turn_id: String,
     options: Vec<AcpPermissionOption>,
+    /// The rule the card's secondary menu may save for it (ADR-9).
+    rule_candidate: Option<permission_rules::AcpRuleCandidate>,
 }
 
 /// One request this client sent and the agent has not answered yet.
@@ -992,9 +1001,15 @@ pub(crate) struct Session {
     /// The local secret-broker approval scope. Keeping this guard alive is what
     /// makes a secret reference usable for exactly this session.
     secret_session: Mutex<Option<crate::secrets::session::LocalSession>>,
-    /// A YOLO launch: out-of-directory access and the agent's authorization
-    /// requests are approved by the host.
-    yolo: bool,
+    /// Auto-approval (YOLO): out-of-directory access and the agent's
+    /// authorization requests are approved by the host. Starts from the launch
+    /// mode; a session whose entry approves on the client side may switch it
+    /// while it runs (ADR-9), and the next request reads the new value.
+    yolo: AtomicBool,
+    /// Whether this conversation may switch auto-approval while it runs: only
+    /// an entry whose YOLO is the host's own (`AcpYolo::Client`), from the
+    /// registry, never from the CLI's name.
+    auto_approve_toggle: bool,
     /// Categories allowed for the rest of this session.
     grants: Mutex<access::Grants>,
     /// Out-of-directory approval cards still waiting for an answer.
@@ -1178,7 +1193,8 @@ impl Session {
             prompt_echo_aliases: Mutex::new(HashMap::new()),
             timeout: spec.timeout,
             secret_session: Mutex::new(secret_session),
-            yolo: spec.mode == LaunchMode::Yolo,
+            yolo: AtomicBool::new(spec.mode == LaunchMode::Yolo),
+            auto_approve_toggle: auto_approve_toggle(spec),
             grants: Mutex::new(access::Grants::default()),
             accesses: Mutex::new(Vec::new()),
             terminals: Mutex::new(terminal::Terminals::default()),
@@ -1300,7 +1316,7 @@ impl Session {
             tool_id: self.tool_id.clone(),
             project_id: self.project_id.clone(),
             directory: self.directory.display().to_string(),
-            mode: self.mode,
+            mode: self.current_mode(),
             interaction: "acp",
             state: *guard(&self.state),
             native_session_id: guard(&self.native_session_id).clone(),
@@ -1331,7 +1347,28 @@ impl Session {
             transport: guard(&self.transport_status).clone(),
             queue: self.queue_view(),
             suggestions: guard(&self.suggestions).clone(),
+            auto_approve: self.yolo(),
+            auto_approve_toggle: self.auto_approve_toggle,
         }
+    }
+
+    /// Whether the host approves on the agent's behalf right now.
+    pub(super) fn yolo(&self) -> bool {
+        self.yolo.load(Ordering::SeqCst)
+    }
+
+    /// The mode this conversation runs in now: its launch mode, or the one the
+    /// user switched to. A fork and the restore record carry it.
+    fn current_mode(&self) -> LaunchMode {
+        if !self.auto_approve_toggle {
+            return self.mode;
+        }
+        if self.yolo() { LaunchMode::Yolo } else { LaunchMode::Normal }
+    }
+
+    /// The project an "always allow" rule of this conversation belongs to.
+    fn rule_project_key(&self) -> String {
+        permission_rules::project_key(self.project_id.as_deref(), &self.directory)
     }
 
     fn current_turn_id(&self) -> String {
@@ -1449,6 +1486,21 @@ impl Session {
     /// One notice explicitly bound to `turn_id` (used when an async reply settles
     /// after `self.turn` was already cleared by an ACP v2 `state_update`).
     fn push_notice_for_turn(&self, source: &'static str, level: &'static str, code: &'static str, text: String, turn_id: String, subagent: Option<&str>) -> AcpTimelineItem {
+        self.push_notice_with_rule(source, level, code, text, turn_id, subagent, None)
+    }
+
+    /// One notice that may carry the rule it reports (`rule_allowed`).
+    #[allow(clippy::too_many_arguments)]
+    fn push_notice_with_rule(
+        &self,
+        source: &'static str,
+        level: &'static str,
+        code: &'static str,
+        text: String,
+        turn_id: String,
+        subagent: Option<&str>,
+        rule: Option<permission_rules::AcpRuleBasis>,
+    ) -> AcpTimelineItem {
         let _order = self.order();
         let item = {
             let mut timeline = guard(&self.timeline);
@@ -1461,6 +1513,7 @@ impl Session {
                 turn_id,
                 source,
                 subagent: subagent.map(ToOwned::to_owned),
+                rule,
             });
             timeline.upsert(item.clone());
             item
@@ -1867,8 +1920,13 @@ impl Session {
             // The title and wire options already carry everything the user needs.
             if let Some(call) = tool.as_object_mut() { call.remove("rawInput"); }
         }
-        if self.yolo && !user_question {
-            if let Some(option) = Self::yolo_option(&options).cloned() {
+        let allow_once = Self::yolo_option(&options).cloned();
+        // The rule this request could be covered by: only a request with one
+        // allow-once option whose scope reads reliably (never a question).
+        let scope = (!user_question && allow_once.is_some()).then(|| permission_rules::scope(&tool)).flatten();
+        let rule_candidate = scope.as_ref().and_then(permission_rules::candidate);
+        if self.yolo() && !user_question {
+            if let Some(option) = allow_once.clone() {
                 let call = {
                     let _order = self.order();
                     let call = guard(&self.timeline).upsert_tool(subagent.as_deref(), &turn_id, &tool, "工具调用");
@@ -1880,6 +1938,33 @@ impl Session {
                 let _ = self.answer_permission(&id, json!({ "outcome": "selected", "optionId": option.option_id }));
                 let title = call.map(|call| call.title).unwrap_or_else(|| "工具调用".to_owned());
                 self.notice("info", "yolo_allowed", format!("已自动允许：{title}（{}）", option.name));
+                return;
+            }
+        }
+        // A saved "always allow" rule of this project and agent answers the
+        // request with its allow-once option and leaves the rule as the reason.
+        // Read from the database each time, so a deleted rule stops at once.
+        if let (Some(option), Some(scope)) = (allow_once.as_ref(), scope.as_ref()) {
+            if let Some(rule) = permission_rules::lookup(&self.rule_project_key(), &self.tool_id, scope) {
+                let call = {
+                    let _order = self.order();
+                    let call = guard(&self.timeline).upsert_tool(subagent.as_deref(), &turn_id, &tool, "工具调用");
+                    if let Some(call) = &call {
+                        self.emit_update(AcpUpdate::Tool { call: call.clone() });
+                    }
+                    call
+                };
+                let _ = self.answer_permission(&id, json!({ "outcome": "selected", "optionId": option.option_id }));
+                let title = call.map(|call| call.title).unwrap_or_else(|| "工具调用".to_owned());
+                self.push_notice_with_rule(
+                    "host",
+                    "info",
+                    "rule_allowed",
+                    format!("已自动允许：{title}（{}）", option.name),
+                    self.current_turn_id(),
+                    None,
+                    Some(permission_rules::AcpRuleBasis::from(&rule)),
+                );
                 return;
             }
         }
@@ -1904,6 +1989,7 @@ impl Session {
                             options: options.clone(),
                             description: description.clone(),
                             subject: subject.clone(),
+                            rule_candidate: rule_candidate.clone(),
                         }),
                     )
                 })
@@ -1920,6 +2006,7 @@ impl Session {
             item_id: call.id.clone(),
             turn_id,
             options,
+            rule_candidate,
         });
         self.emit_update(AcpUpdate::Tool { call });
         self.emit_pending();
@@ -4605,6 +4692,16 @@ fn report_power(event: &AcpEvent) {
     crate::power::report(&event.session_id, state);
 }
 
+/// Whether a conversation of this launch may switch auto-approval while it
+/// runs: the entry approves on the client side. Read from the resolved command
+/// or, when the command no longer carries it, from the registry descriptor.
+fn auto_approve_toggle(spec: &AcpStart) -> bool {
+    let yolo = spec.command.yolo.or_else(|| {
+        crate::adapters::Registry::builtins().get(&spec.tool_id).and_then(|adapter| adapter.acp().entry).and_then(|entry| entry.yolo)
+    });
+    yolo.is_some_and(|yolo| yolo.toggles_at_runtime())
+}
+
 pub fn install(app: AppHandle) {
     use tauri::Manager;
     // Cliora's own data (database, credentials, sessions) is never served to
@@ -4975,7 +5072,8 @@ pub(crate) fn fork_session_prepare(
     if let Some(link) = session.endpoint.clone() {
         let mut spec = endpoint_spec();
         spec.protocol = preference;
-        spec.mode = session.mode;
+        // A fork continues with auto-approval as it is now, not as it launched.
+        spec.mode = session.current_mode();
         spec.resume_native_id = Some(forked_native_id.clone());
         spec.session_environment = session.environment.clone();
         spec.initial_prompt = initial_prompt;
@@ -4997,7 +5095,7 @@ pub(crate) fn fork_session_prepare(
             session_id: None,
             directory,
             initial_prompt,
-            mode: session.mode,
+            mode: session.current_mode(),
             resume_latest: false,
             agent: None,
             session_options: None,
@@ -5077,6 +5175,48 @@ pub fn revoke_grants(id: &str, kinds: &[String]) -> Result<(), String> {
 /// readable; the agent sees the exit like any other.
 pub fn kill_terminal(id: &str, terminal_id: &str) -> Result<(), String> {
     lookup(id)?.kill_terminal(terminal_id)
+}
+
+/// Switch auto-approval of a running conversation (ADR-9). Only a conversation
+/// whose entry approves on the client side may; the next request is decided by
+/// the new value. Returns the mode the restore record should keep.
+pub fn set_auto_approve(id: &str, enabled: bool) -> Result<LaunchMode, String> {
+    let session = lookup(id)?;
+    if !session.auto_approve_toggle {
+        return Err("此会话不支持运行中切换自动批准".into());
+    }
+    if matches!(*guard(&session.state), "closed" | "failed") {
+        return Err("会话已结束，无法切换自动批准".into());
+    }
+    let changed = session.yolo.swap(enabled, Ordering::SeqCst) != enabled;
+    if changed {
+        session.publish();
+    }
+    Ok(session.current_mode())
+}
+
+/// What saving an "always allow" rule for a waiting request needs: the
+/// project and agent it belongs to, the rule itself and the allow-once option
+/// that answers this request. Only a request that offered a candidate has one.
+pub(crate) struct RuleDraft {
+    pub project_key: String,
+    pub tool_id: String,
+    pub candidate: permission_rules::AcpRuleCandidate,
+    pub option_id: String,
+}
+
+pub(crate) fn permission_rule_draft(id: &str, request_id: &str) -> Result<RuleDraft, String> {
+    let session = lookup(id)?;
+    let permissions = guard(&session.permissions);
+    let pending = permissions.iter().find(|pending| pending.request_id == request_id).ok_or("该授权请求已结束")?;
+    let candidate = pending.rule_candidate.clone().ok_or("此请求无法保存为规则")?;
+    let option = Session::yolo_option(&pending.options).ok_or("此请求无法保存为规则")?;
+    Ok(RuleDraft {
+        project_key: session.rule_project_key(),
+        tool_id: session.tool_id.clone(),
+        candidate,
+        option_id: option.option_id.clone(),
+    })
 }
 
 /// Switch the session mode to one the agent declared.
@@ -7689,6 +7829,8 @@ mod refinement_tests {
                     transport: TransportStatus::stdio(false, 1),
                     queue: queue::AcpQueue::default(),
                     suggestions: Vec::new(),
+                    auto_approve: false,
+                    auto_approve_toggle: false,
                 }),
             },
         });

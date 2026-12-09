@@ -365,7 +365,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
         if (nestedChild.has(index)) continue;
         const item = timeline[index];
         const trailingThought = member(item) && item.kind === 'message' && item.role === 'thought';
-        const trailingAutoApproval = item.kind === 'notice' && item.code === 'yolo_allowed'
+        const trailingAutoApproval = item.kind === 'notice' && isAutoApprovalCode(item.code)
           && ownSubagent(item) == null && (item.turnId === turnId || item.turnId === '');
         if (!trailingThought && !trailingAutoApproval) break;
         processEnd = index;
@@ -598,6 +598,13 @@ export type AutoApprovalSummary = {
 };
 
 const AUTO_APPROVE_EXPAND_LENGTH = 72;
+
+/** Host notices that record a request allowed without asking: by auto-approval
+ *  (`yolo_allowed`) or by a saved "always allow" rule (`rule_allowed`, ADR-9). Both
+ *  render as the same quiet audit row. */
+export function isAutoApprovalCode(code: string): boolean {
+  return code === 'yolo_allowed' || code === 'rule_allowed';
+}
 
 /**
  * Parse a `yolo_allowed` notice (`已自动允许：{title}（{option}）`) into structured

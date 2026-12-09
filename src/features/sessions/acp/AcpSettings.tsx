@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionConfig } from '../../../types/acp';
@@ -8,6 +8,7 @@ import {
   settingTriggerLabel, typeaheadRow,
   type AcpSetting, type SettingRow,
 } from './composerModel';
+import { AcpAutoApproveContext } from './AcpAutoApproval';
 import styles from './acpComposer.module.css';
 
 function errorText(value: unknown): string {
@@ -92,6 +93,20 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
   // A config the host published replaces every value shown optimistically.
   useEffect(() => { setShown({}); }, [config]);
   useEffect(() => { if (!hasPopover) setMenuOpen(false); }, [hasPopover]);
+  // The running conversation's auto-approval switch (ADR-9) sits at the top of this
+  // popover. While the popover exists, the stage bar's badge opens it through here.
+  const autoApprove = useContext(AcpAutoApproveContext);
+  const registerOpener = autoApprove?.registerOpener;
+  const popoverReachable = hasPopover && popoverSettings.length > 0;
+  useEffect(() => {
+    if (!registerOpener || !popoverReachable) return undefined;
+    registerOpener(() => {
+      setOpen(null);
+      setMenuOpen(true);
+      requestAnimationFrame(() => menuRef.current?.querySelector<HTMLInputElement>('[data-acp-auto-approve-switch] input')?.focus({ preventScroll: true }));
+    });
+    return () => registerOpener(null);
+  }, [registerOpener, popoverReachable]);
   useEffect(() => {
     if (!menuOpen) {
       setMenuFilter('');
@@ -590,6 +605,38 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
           </button>}
         </div>
       </div>}
+      {autoApprove && <label
+        className={styles.customSwitchRow}
+        data-acp-auto-approve-switch=""
+        data-checked={autoApprove.enabled || undefined}
+        title={t('sessions.acpAutoApproveHint')}
+      >
+        <span className={styles.settingRowCopy}>
+          <span className={styles.settingRowTitle}>{t('sessions.acpAutoApprove')}</span>
+          <span className={styles.settingRowDesc}>{t('sessions.acpAutoApproveHint')}</span>
+        </span>
+        <span className={styles.customSwitchControl}>
+          <span className={styles.customSwitchState}>{t(autoApprove.enabled ? 'sessions.acpSettingOn' : 'sessions.acpSettingOff')}</span>
+          <input
+            type="checkbox"
+            role="switch"
+            className={styles.settingSwitch}
+            checked={autoApprove.enabled}
+            aria-label={t('sessions.acpAutoApprove')}
+            aria-busy={autoApprove.busy || undefined}
+            aria-disabled={autoApprove.busy || undefined}
+            onChange={(event) => {
+              if (autoApprove.busy) {
+                event.preventDefault();
+                return;
+              }
+              void autoApprove.toggle(event.currentTarget.checked).catch((reason) => {
+                reportError(t('sessions.acpAutoApproveFailed', { reason: errorText(reason) }));
+              });
+            }}
+          />
+        </span>
+      </label>}
       <div className={styles.settingsMenuBody}>
         {(() => {
           const query = menuFilter.trim().toLowerCase();
