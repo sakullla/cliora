@@ -2136,6 +2136,13 @@ pub trait CliAdapter: Sync {
         })
     }
     fn launch_args(&self, session: Option<&str>, mode: LaunchMode) -> Result<Vec<String>, String>;
+    /// Command-line form of a terminal launch's initial prompt. Most CLIs read
+    /// a trailing positional argument as the first interactive turn; a CLI that
+    /// rejects positional prompts names its own flag here. ACP launches never
+    /// use this: their first turn goes over the protocol.
+    fn initial_prompt_args(&self, prompt: &str) -> Vec<String> {
+        vec![prompt.to_owned()]
+    }
     /// Correlates a local tool subprocess with host-supplied MCP call metadata.
     /// The subprocess claim alone cannot authorize a read.
     fn secret_shell_identity_environment(&self) -> Option<&'static str> {
