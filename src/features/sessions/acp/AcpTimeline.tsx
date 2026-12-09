@@ -24,7 +24,8 @@ import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
 import { readTimelineAnchor, writeTimelineAnchor, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { acpRetryTarget, type AcpRetryTarget } from './acpSummary';
+import { acpRegenerateTarget, acpRetryTarget, type AcpRegenerateTarget, type AcpRetryTarget } from './acpSummary';
+import type { AcpMessageEdit } from './AcpMessage';
 import { pendingApprovalItems, previewText, visibleControls } from './acpView';
 
 export { acpRetryTarget, type AcpRetryTarget };
@@ -289,9 +290,14 @@ type RowHandlers = {
   onOpenUrlElicitation: (elicitationId: string) => Promise<void>;
   onReuseMessage: (text: string) => void;
   onBranchMessage: (message: AcpMessageItem) => void;
+  onEditResend: (message: AcpMessageItem) => void;
+  onEditSubmit: (message: AcpMessageItem, text: string) => void;
+  onEditCancel: () => void;
   onQuoteMessage: (text: string) => void;
   /** Sends the prompt of the last turn again (R9). */
   onRetryTurn: (target: AcpRetryTarget) => void;
+  /** Generates the last normally ended turn again on a fork at its prompt (ADR-4). */
+  onRegenerateTurn: (target: AcpRegenerateTarget) => void;
   /** Brings one item into view and highlights it: a work-process summary jump (R18). */
   onLocateItem: (id: string) => void;
   /** Focuses and expands the bottom Action Dock on a specific pending requestId. */
@@ -302,6 +308,10 @@ type SegmentRowProps = {
   segment: TimelineSegment;
   /** Set on the segment of a retryable last turn while a prompt can be sent. */
   retry?: AcpRetryTarget | null;
+  /** Set on the segment of the last normally ended turn while it can be generated again. */
+  regenerate?: AcpRegenerateTarget | null;
+  /** Set on the segment of the user message being edited in place. */
+  editing?: AcpMessageEdit | null;
   /** Companion `prompt_failed` notice merged into a failed turn card, when present. */
   pairedNotice?: AcpNoticeItem;
   /** The agent's name opens the round here. */
@@ -318,6 +328,9 @@ type SegmentRowProps = {
   canBranch: boolean;
   branchDisabled: boolean;
   branchTitle?: string;
+  /** The conversation can fork, so a prompt the agent named offers edit and resend. */
+  editResend: boolean;
+  editResendTitle?: string;
   dockedAskUser: boolean;
   dockedApprovals: boolean;
   canFocusActionDock: boolean;
@@ -358,6 +371,8 @@ const showsImages = (item: AcpTimelineItem, media: readonly AcpMediaRecord[]) =>
 const SegmentRow = memo(function SegmentRow({
   segment,
   retry = null,
+  regenerate = null,
+  editing = null,
   pairedNotice,
   head,
   toolName,
@@ -371,6 +386,8 @@ const SegmentRow = memo(function SegmentRow({
   canBranch,
   branchDisabled,
   branchTitle,
+  editResend,
+  editResendTitle,
   dockedAskUser,
   dockedApprovals,
   canFocusActionDock,
@@ -408,6 +425,12 @@ const SegmentRow = memo(function SegmentRow({
           branchDisabled={branchDisabled}
           branchTitle={branchTitle}
           onBranch={canBranch ? handlers.onBranchMessage : undefined}
+          editResend={editResend}
+          editResendTitle={editResendTitle}
+          onEditResend={editResend ? handlers.onEditResend : undefined}
+          editing={editing}
+          onEditSubmit={handlers.onEditSubmit}
+          onEditCancel={handlers.onEditCancel}
           onQuote={canReuse ? handlers.onQuoteMessage : undefined}
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
@@ -520,8 +543,25 @@ const SegmentRow = memo(function SegmentRow({
           </div>
           : null;
         // A normal end says nothing: the reply already ended the turn. The node keeps
-        // the entry's place for locate and unread counts.
-        if (item.reason === 'end_turn') return <span className={styles.srOnly} data-item-id={item.id} data-reason={item.reason} aria-hidden="true" />;
+        // the entry's place for locate and unread counts. The latest one offers to
+        // generate the reply again, shown on hover or focus only (ADR-4, R11).
+        if (item.reason === 'end_turn') {
+          if (regenerate && regenerate.turnItemId === item.id) {
+            return <div className={styles.turnRegenerate} data-item-id={item.id} data-reason={item.reason}>
+              <button
+                type="button"
+                className={styles.turnRegenerateAction}
+                data-acp-regenerate=""
+                title={t('sessions.acpRegenerateHint')}
+                onClick={() => handlers.onRegenerateTurn(regenerate)}
+              >
+                <Icon name="refresh" size={12} />
+                <span>{t('sessions.acpRegenerate')}</span>
+              </button>
+            </div>;
+          }
+          return <span className={styles.srOnly} data-item-id={item.id} data-reason={item.reason} aria-hidden="true" />;
+        }
         // A stop the person asked for: a quiet mark, no rule across the column.
         if (item.reason === 'cancelled') {
           return <p className={styles.turnStopped} data-item-id={item.id} data-reason={item.reason}>
@@ -843,6 +883,18 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   branchDisabled?: boolean;
   /** Tooltip explaining the branch action or why it is currently unavailable. */
   branchTitle?: string;
+  /** Opens the in-place editor of a prompt the agent named, to resend it on a fork
+   *  (ADR-4); absent when the conversation cannot fork. */
+  onEditResendMessage?: (message: AcpMessageItem) => void;
+  /** Tooltip of the edit-and-resend action, or why it is unavailable now. */
+  editResendTitle?: string;
+  /** The prompt being edited in place, if any. */
+  editingMessage?: AcpMessageEdit | null;
+  onEditResendSubmit?: (message: AcpMessageItem, text: string) => void;
+  onEditResendCancel?: () => void;
+  /** Generates the last normally ended turn again on a fork; absent while nothing can
+   *  be sent or the conversation cannot fork. */
+  onRegenerateTurn?: (target: AcpRegenerateTarget) => void;
   /** Quotes an agent reply directly into the composer draft (live sessions only). */
   onQuoteMessage?: (text: string) => void;
   /** Sends the last turn's prompt again; absent while nothing can be sent (a turn runs,
@@ -893,6 +945,12 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onBranchMessage,
   branchDisabled = false,
   branchTitle,
+  onEditResendMessage,
+  editResendTitle,
+  editingMessage = null,
+  onEditResendSubmit,
+  onEditResendCancel,
+  onRegenerateTurn,
   onQuoteMessage,
   onRetryTurn,
   onQuickTrigger,
@@ -1002,6 +1060,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     },
   }), [timeline, attachmentImageLabel, attachmentAudioLabel, attachmentFileLabel]);
   const canRetry = canReuse && !!onRetryTurn && snapshot.state === 'ready';
+  const editResend = !!onEditResendMessage;
+  const regenerateTarget = useMemo(() => acpRegenerateTarget(timeline), [timeline]);
+  const canRegenerate = canReuse && !!onRegenerateTurn && snapshot.state === 'ready' && !editingMessage;
   const pendingList = snapshot.pending;
   const [buildSegments] = useState(createSegmentBuilder);
   const rawSegments = useMemo(
@@ -1059,6 +1120,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onOpenUrlElicitation,
     onReuseMessage,
     onBranchMessage,
+    onEditResendMessage,
+    onEditResendSubmit,
+    onEditResendCancel,
+    onRegenerateTurn,
     onQuoteMessage,
     onRetryTurn,
     onFocusActionDock,
@@ -1076,6 +1141,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onOpenUrlElicitation,
     onReuseMessage,
     onBranchMessage,
+    onEditResendMessage,
+    onEditResendSubmit,
+    onEditResendCancel,
+    onRegenerateTurn,
     onQuoteMessage,
     onRetryTurn,
     onFocusActionDock,
@@ -1097,6 +1166,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onOpenUrlElicitation: (elicitationId) => handlersRef.current.onOpenUrlElicitation?.(elicitationId) ?? Promise.reject(new Error('该视图不能打开链接')),
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
     onBranchMessage: (message) => handlersRef.current.onBranchMessage?.(message),
+    onEditResend: (message) => handlersRef.current.onEditResendMessage?.(message),
+    onEditSubmit: (message, text) => handlersRef.current.onEditResendSubmit?.(message, text),
+    onEditCancel: () => handlersRef.current.onEditResendCancel?.(),
+    onRegenerateTurn: (target) => handlersRef.current.onRegenerateTurn?.(target),
     onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
     onRetryTurn: (target) => handlersRef.current.onRetryTurn?.(target),
     onLocateItem: (id) => locateItemRef.current(id),
@@ -2160,6 +2233,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
             <SegmentRow
               segment={segment}
               retry={canRetry && retryTarget && segment.kind === 'item' && segment.item.id === retryTarget.turnItemId ? retryTarget : null}
+              regenerate={canRegenerate && regenerateTarget && segment.kind === 'item' && segment.item.id === regenerateTarget.turnItemId ? regenerateTarget : null}
+              editing={editingMessage && segment.kind === 'item' && segment.item.id === editingMessage.messageId ? editingMessage : null}
               pairedNotice={segment.kind === 'item' && segment.item.kind === 'turn' ? noticeByTurnItemId.get(segment.item.id) : undefined}
               head={heads.has(key)}
               toolName={toolName}
@@ -2173,6 +2248,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
               canBranch={canBranch}
               branchDisabled={branchDisabled}
               branchTitle={branchTitle}
+              editResend={editResend}
+              editResendTitle={editResendTitle}
               dockedAskUser={dockedAskUser}
               dockedApprovals={dockedApprovals}
               canFocusActionDock={!!onFocusActionDock}

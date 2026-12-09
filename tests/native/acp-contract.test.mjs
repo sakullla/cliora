@@ -226,6 +226,23 @@ test('a prompt attachment has the same variants and fields on both sides', () =>
   for (const [type, fields] of rustVariants) assert.deepEqual(tsVariants.get(type), fields, `attachment ${type} fields differ`);
 });
 
+test('a fork carries an optional first prompt and reports a start failure by code (ADR-4)', () => {
+  // The prompt is read from the view only, so it is a Deserialize struct.
+  const rustFields = sorted([...block(rust, 'pub struct AcpForkPrompt {').matchAll(/pub (\w+):/g)].map((match) => camel(match[1])));
+  assert.deepEqual(rustFields, ['attachments', 'text']);
+  assert.match(typesTs, /export type AcpForkPrompt = \{ text: string; attachments: AcpAttachment\[\] \};/);
+  assert.match(commandsRs, /pub async fn acp_fork_session\([^)]*initial_prompt: Option<crate::acp::AcpForkPrompt>/);
+  assert.match(nativeTs, /initialPrompt: AcpForkPrompt \| null = null\) =>\s*command<AcpSessionSnapshot>\('acp_fork_session'/);
+  // The code the view reads to give the edit back is the one the command sets.
+  const code = commandsRs.match(/const FORK_START_FAILED: &str = "([^"]+)"/)[1];
+  assert.equal(code, 'acp_fork_start_failed');
+  assert.ok(read('src/features/sessions/AcpConversation.tsx').includes(`'${code}'`), 'AcpConversation reads the start failure code');
+  assert.ok(mockTs.includes(`code: '${code}'`), 'the mock rejects a start failure with the same code');
+  // A timeline message says whether the agent named its id; omitted when it did not.
+  assert.match(block(rust, 'pub struct AcpMessage {'), /#\[serde\(skip_serializing_if = "std::ops::Not::not"\)\]\s*pub protocol_bound: bool/);
+  assert.match(block(typesTs, 'export type AcpMessage = {'), /protocolBound\?: boolean;/);
+});
+
 test('the launch request carries resumeNativeId in Rust and TypeScript', () => {
   const launchRs = read('src-tauri/src/launch.rs');
   const launchTs = read('src/types/launch.ts');

@@ -79,6 +79,9 @@ type Config = {
   reviewFiles?: Record<string, { baseText: string | null; currentText: string | null }>;
   /** acp_fork_session rejects with this reason while set. */
   failFork?: string | null;
+  /** acp_fork_session forks, then rejects with `acp_fork_start_failed` and this reason
+   *  while set: the new conversation did not start (ADR-4). */
+  failForkStart?: string | null;
   /** acp_export_markdown rejects with this reason while set. */
   failExport?: string | null;
   /** Destination path returned by `plugin:dialog|save` for Markdown export (null simulates cancel). */
@@ -207,9 +210,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       undoRecord: null as null | { id: string; files: Array<{ path: string; before: string | null; after: string | null }> },
       undoSeq: 0,
       forks: [] as Array<[string, string | null, string | null]>,
+      /** The prompt each fork was asked to send once resumed, in fork order (ADR-4). */
+      forkPrompts: [] as Array<{ text: string; attachments: unknown[] } | null>,
       exports: [] as Array<[string, string]>,
       failRevert: config.failRevert ?? null,
       failFork: config.failFork ?? null,
+      failForkStart: config.failForkStart ?? null,
       failExport: config.failExport ?? null,
       exportDestination: config.exportDestination ?? null as string | null,
       saveDialogs: [] as Array<Record<string, unknown>>,
@@ -888,12 +894,15 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_fork_session') {
             state.forks.push([args.sessionId, args.sourceNativeId ?? null, args.messageId ?? null]);
+            const initialPrompt = (args.initialPrompt ?? null) as { text: string; attachments: unknown[] } | null;
+            state.forkPrompts.push(initialPrompt ? JSON.parse(JSON.stringify(initialPrompt)) : null);
             if (state.failFork) throw { message: state.failFork };
             const source = find(args.sessionId);
             if (!source) throw { message: 'ACP 会话不存在或已结束' };
             if (!source.agent?.sessionCapabilities?.fork) {
               throw { message: '该 agent 没有声明会话分叉能力（sessionCapabilities.fork），无法执行协议分叉' };
             }
+            if (state.failForkStart) throw { code: 'acp_fork_start_failed', message: state.failForkStart };
             const forked: Snapshot = {
               ...JSON.parse(JSON.stringify(source)),
               id: `fork-${conversations.length + 1}`,
@@ -901,6 +910,17 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               state: 'ready',
               seq: 1,
             };
+            if (initialPrompt) {
+              // Like the host: the fork holds the history before the message it was
+              // asked to branch at, then sends the prompt once resumed.
+              const at = forked.timeline.findIndex((item) => item.id === args.messageId);
+              const kept = at >= 0 ? forked.timeline.slice(0, at) : forked.timeline;
+              forked.timeline = [...kept, {
+                kind: 'message', id: `${forked.id}-turn-1-user`, role: 'user', text: initialPrompt.text.trim(),
+                truncated: false, turnId: `${forked.id}-turn-1`, subagent: null,
+              }] as Snapshot['timeline'];
+              state.prompts.push([forked.id, initialPrompt.text.trim()]);
+            }
             conversations.unshift(forked);
             return forked;
           }

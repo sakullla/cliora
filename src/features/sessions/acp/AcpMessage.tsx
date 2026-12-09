@@ -15,6 +15,7 @@ import { AcpSessionContext, AcpToolContext, imageFileName } from './acpImageCach
 import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
+import { acpCanForkAt } from './acpSummary';
 import { classifyAcpMessage, inlineRuns, previewText, visibleControls, visibleMessageText } from './acpView';
 import styles from './acp.module.css';
 
@@ -187,6 +188,75 @@ function resolveAcpMarkdownPath(target: string, source: 'link' | 'code' = 'link'
     : undefined;
 }
 
+/** A user message being edited in place before it is resent on a fork (ADR-4). The
+ *  conversation owns it so a find, a scroll or a failed fork never loses the text:
+ *  `draft` follows every keystroke without re-rendering the timeline. */
+export type AcpMessageEdit = {
+  messageId: string;
+  /** The text the editor opened with. */
+  text: string;
+  /** What will not be sent again (lost attachments), told before sending. */
+  notice: string;
+  /** Why the last fork failed; the edited text stays. */
+  error: string;
+  busy: boolean;
+  draft: { current: string };
+};
+
+/** The in-place editor of a user message: Enter forks and sends, Shift+Enter breaks the
+ *  line, Esc cancels (ADR-4). */
+function AcpMessageEditor({ edit, onSubmit, onCancel }: {
+  edit: AcpMessageEdit;
+  onSubmit: (text: string) => void;
+  onCancel: () => void;
+}) {
+  const { t } = useTranslation();
+  const [value, setValue] = useState(() => edit.draft.current || edit.text);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const hintId = useId();
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus({ preventScroll: true });
+    input.setSelectionRange(input.value.length, input.value.length);
+  }, []);
+  return <div className={styles.messageEditor} data-acp-edit-resend-editor="" data-busy={edit.busy || undefined}>
+    <textarea
+      ref={inputRef}
+      className={styles.messageEditorInput}
+      data-acp-edit-input=""
+      aria-label={t('sessions.acpEditResendInput')}
+      aria-describedby={hintId}
+      aria-busy={edit.busy || undefined}
+      readOnly={edit.busy}
+      value={value}
+      rows={2}
+      onChange={(event) => {
+        setValue(event.target.value);
+        edit.draft.current = event.target.value;
+      }}
+      onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          if (!edit.busy) onCancel();
+          return;
+        }
+        if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+          event.preventDefault();
+          if (!edit.busy && value.trim()) onSubmit(value);
+        }
+      }}
+    />
+    {edit.notice && <p className={styles.messageEditorNotice} data-acp-edit-notice="">{edit.notice}</p>}
+    {edit.error && <p className={styles.error} role="alert" data-acp-edit-error="">{edit.error}</p>}
+    <span id={hintId} className={styles.messageEditorHint}>
+      {edit.busy ? t('sessions.acpEditResendSending') : t('sessions.acpEditResendKeys')}
+    </span>
+  </div>;
+}
+
 /**
  * One message of the timeline (R1, R4, R6, R9, R10).
  * - Agent replies render clean flat Markdown with bottom hover actions (never overlapping
@@ -209,6 +279,12 @@ export const AcpMessage = memo(function AcpMessage({
   branchDisabled = false,
   branchTitle,
   onBranch,
+  editResend = false,
+  editResendTitle,
+  onEditResend,
+  editing = null,
+  onEditSubmit,
+  onEditCancel,
   onQuote,
   onOpenPath,
   onOpenExternal,
@@ -237,6 +313,16 @@ export const AcpMessage = memo(function AcpMessage({
   /** Tooltip explaining the branch action or why it is currently disabled. */
   branchTitle?: string;
   onBranch?: (message: Message) => void;
+  /** The conversation can fork: a prompt the agent named itself offers "edit and resend"
+   *  in the branch slot instead of "branch" (ADR-4). */
+  editResend?: boolean;
+  /** Tooltip of the edit-and-resend action, or why it is unavailable now. */
+  editResendTitle?: string;
+  onEditResend?: (message: Message) => void;
+  /** This message is being edited in place. */
+  editing?: AcpMessageEdit | null;
+  onEditSubmit?: (message: Message, text: string) => void;
+  onEditCancel?: () => void;
   /** Quote an agent reply directly into the composer draft. */
   onQuote?: (text: string) => void;
   /** Open a local file link or inline-code path in the reply, similar to terminal links. */
@@ -443,6 +529,30 @@ export const AcpMessage = memo(function AcpMessage({
     </details>;
   }
 
+  // In-place edit of a prompt about to be resent on a fork (ADR-4): the bubble holds the
+  // editor, whatever card the message would otherwise read as.
+  if (role === 'user' && editing && editing.messageId === message.id && onEditSubmit && onEditCancel) {
+    return <div className={styles.message} data-item-id={message.id} data-role={role} data-editing="" data-located={located || undefined}>
+      <div className={`${styles.userBubble} ${styles.userBubbleEditing}`}>
+        <span className={styles.srOnly}>{roleLabel}</span>
+        <AcpMessageEditor edit={editing} onSubmit={(text) => onEditSubmit(storedMessage, text)} onCancel={onEditCancel} />
+      </div>
+    </div>;
+  }
+  // "Edit and resend" takes the branch slot on a prompt a fork can branch at.
+  const forkable = role === 'user' && editResend && !!onEditResend && acpCanForkAt(message);
+  const editResendButton = (className: string) => <button
+    type="button"
+    className={className}
+    data-acp-edit-resend=""
+    disabled={branchDisabled}
+    aria-label={t('sessions.acpEditResend')}
+    title={editResendTitle || t('sessions.acpEditResend')}
+    onClick={() => onEditResend?.(storedMessage)}
+  >
+    <Icon name="branch" size={12} />
+  </button>;
+
   // Structured collapsible card for `role === 'session'` dispatches or long command/skill envelopes (R6).
   if (classification.category === 'session' || (classification.collapsible && (classification.category === 'command' || classification.category === 'skill'))) {
     const isSession = classification.category === 'session';
@@ -459,7 +569,7 @@ export const AcpMessage = memo(function AcpMessage({
           ? t('sessions.acpMessageTo', { recipient: classification.recipient })
           : '';
     const showReuse = role === 'user' && canReuse && !!onReuse && message.text.trim().length > 0;
-    const showBranch = role === 'user' && !message.subagent && canBranch && !!onBranch;
+    const showBranch = role === 'user' && !message.subagent && canBranch && !!onBranch && !forkable;
     const imageAttachments = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type === 'image') ?? []) : [];
     const imageCount = imageAttachments.length;
     const userMediaRecords = role === 'user' ? media.filter((record) => record.kind === 'image' && record.messageId === message.id) : [];
@@ -519,6 +629,7 @@ export const AcpMessage = memo(function AcpMessage({
           >
             <Icon name="branch" size={12} />
           </button>}
+          {forkable && editResendButton(styles.iconAction)}
           {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} />}
         </div>
       </div>
@@ -553,7 +664,7 @@ export const AcpMessage = memo(function AcpMessage({
 
   if (role === 'user') {
     const showReuse = canReuse && !!onReuse && message.text.trim().length > 0;
-    const showBranch = !message.subagent && canBranch && !!onBranch;
+    const showBranch = !message.subagent && canBranch && !!onBranch && !forkable;
     const longMessage = userFoldCandidate && userOverflows;
     const userTextId = `${structuredBodyId}-user`;
     const imageAttachments = message.attachments?.filter((attachment) => attachment.type === 'image') ?? [];
@@ -609,7 +720,7 @@ export const AcpMessage = memo(function AcpMessage({
           </li>)}
         </ul>}
       </div>
-      {(copy || showReuse || showBranch) && <div className={styles.messageTools}>
+      {(copy || showReuse || showBranch || forkable) && <div className={styles.messageTools}>
         {showReuse && <button
           type="button"
           className={`${styles.iconAction} ${styles.messageAction}`}
@@ -631,6 +742,7 @@ export const AcpMessage = memo(function AcpMessage({
         >
           <Icon name="branch" size={12} />
         </button>}
+        {forkable && editResendButton(`${styles.iconAction} ${styles.messageAction}`)}
         {copy}
       </div>}
     </div>;

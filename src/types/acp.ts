@@ -24,6 +24,9 @@ export type AcpMessage = {
   sender?: string | null;
   /** The session a session-to-session message was addressed to. */
   recipient?: string | null;
+  /** A root user message whose id the agent itself named (sent or confirmed), so it can
+   *  be handed back as a `session/fork` point; absent for a host-made id (ADR-4). */
+  protocolBound?: boolean;
 };
 
 /** One attachment of a user prompt as the timeline shows it. Image and audio data
@@ -47,6 +50,11 @@ export type AcpAttachment =
   | { type: 'image'; mimeType: string; dataBase64: string }
   | { type: 'audio'; mimeType: string; dataBase64: string }
   | { type: 'file'; path: string };
+
+/** The prompt a fork sends first once the forked session has been resumed: an edited
+ *  message, or the original one again (ADR-4). Refused before anything is forked when it
+ *  could not be sent (empty, too long, attachments the agent does not accept). */
+export type AcpForkPrompt = { text: string; attachments: AcpAttachment[] };
 
 /** One field of an elicitation form: the restricted JSON Schema primitives. */
 export type AcpElicitationField = {

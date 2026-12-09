@@ -436,3 +436,73 @@ export function resolveRetryDegradation(input: {
   }
   return { action: 'send' };
 }
+
+/** The message a fork can resend (ADR-4): a root user prompt whose id the agent named
+ *  itself (`protocolBound`), so `session/fork` can branch at it. A host-made id would
+ *  name nothing the agent knows. */
+export function acpCanForkAt(message: Pick<AcpMessage, 'role' | 'subagent' | 'protocolBound' | 'id'>): boolean {
+  return message.role === 'user' && !message.subagent && message.protocolBound === true && !!message.id;
+}
+
+/** The last turn of the conversation when it ended normally, with the prompt that opened
+ *  it, so the reply can be generated again on a fork at that prompt (ADR-4). A turn that
+ *  failed, hit a limit or ended for an unknown reason keeps the retry instead. */
+export type AcpRegenerateTarget = {
+  turnItemId: string;
+  messageId: string;
+  text: string;
+  /** The labels of what the prompt carried; the timeline holds no attachment data. */
+  attachments: readonly AcpAttachmentLabel[];
+};
+
+/** The regenerate target of a timeline: its last turn end when it is `end_turn`, and the
+ *  nearest root user prompt of that turn, when the agent named that prompt itself. */
+export function acpRegenerateTarget(timeline: readonly AcpTimelineItem[]): AcpRegenerateTarget | null {
+  let turnIndex = -1;
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    if (timeline[index].kind === 'turn') { turnIndex = index; break; }
+  }
+  const turn = turnIndex >= 0 ? timeline[turnIndex] : null;
+  if (!turn || turn.kind !== 'turn' || turn.reason !== 'end_turn') return null;
+  for (let index = turnIndex - 1; index >= 0; index -= 1) {
+    const item = timeline[index];
+    if (item.kind === 'turn') return null;
+    if (item.kind !== 'message' || item.role !== 'user' || item.subagent) continue;
+    if (!acpCanForkAt(item)) return null;
+    if (!item.text.trim()) return null;
+    return { turnItemId: turn.id, messageId: item.id, text: item.text, attachments: item.attachments ?? [] };
+  }
+  return null;
+}
+
+/** What of a sent prompt's attachments a resend can carry again: files by their path, and
+ *  the pictures and recordings the host still holds for that message (`held`, in order).
+ *  Anything else is named as lost so the person sees it before sending (ADR-4). */
+export type ResendAttachmentPlan = {
+  /** Paths of the files to attach again. */
+  files: string[];
+  /** How many of the held pictures to send, in order. */
+  images: number;
+  /** How many of the held recordings to send, in order. */
+  audio: number;
+  /** Readable names of what cannot be sent again. */
+  lost: string[];
+};
+
+export function planResendAttachments(
+  labels: readonly AcpAttachmentLabel[] | undefined,
+  held: { image: number; audio: number },
+  typeLabels: RetryAttachmentTypeLabels = DEFAULT_ATTACHMENT_TYPE_LABELS,
+): ResendAttachmentPlan {
+  const files: string[] = [];
+  const lost: string[] = [];
+  let images = 0;
+  let audio = 0;
+  for (const label of labels ?? []) {
+    if (label.type === 'file' && label.name.trim()) files.push(label.name);
+    else if (label.type === 'image' && images < held.image) images += 1;
+    else if (label.type === 'audio' && audio < held.audio) audio += 1;
+    else lost.push(collectRetryAttachmentNames([label], typeLabels)[0]);
+  }
+  return { files, images, audio, lost };
+}

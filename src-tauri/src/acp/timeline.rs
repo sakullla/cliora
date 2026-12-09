@@ -106,6 +106,12 @@ pub struct AcpMessage {
     pub sender: Option<String>,
     /// The session it was addressed to.
     pub recipient: Option<String>,
+    /// A root user message whose id the agent itself named (a message id it
+    /// sent or confirmed), so the id may be handed back to it, e.g. as the
+    /// `session/fork` point. A host-made id (`turn-N-user`, a replay order) is
+    /// never one the agent knows. Omitted when false.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub protocol_bound: bool,
 }
 
 /// One attachment of a user prompt, as the timeline shows it.
@@ -1448,6 +1454,7 @@ impl Timeline {
             attachments: Vec::new(),
             sender: None,
             recipient: None,
+            protocol_bound: false,
         }));
         ChunkOutcome {
             id,
@@ -1507,6 +1514,7 @@ impl Timeline {
                     attachments: Vec::new(),
                     sender: clipped(sender),
                     recipient: clipped(recipient),
+                    protocol_bound: false,
                 })
             }
         };
@@ -1528,6 +1536,23 @@ impl Timeline {
             _ => return from.to_owned(),
         }
         to.to_owned()
+    }
+
+    /// Mark the root user message `id` as one the agent named itself (see
+    /// `AcpMessage::protocol_bound`). Returns the message when this changed it,
+    /// so the caller can publish it; nothing for another item, a child
+    /// session's message or a message already marked.
+    pub fn bind_user_message(&mut self, id: &str) -> Option<AcpTimelineItem> {
+        let index = self.position(id)?;
+        match &mut self.items[index] {
+            AcpTimelineItem::Message(message)
+                if message.role == "user" && message.subagent.is_none() && !message.protocol_bound =>
+            {
+                message.protocol_bound = true;
+                Some(self.items[index].clone())
+            }
+            _ => None,
+        }
     }
 
     /// Rename a local root user message `from` to the confirmed protocol id `to`.
@@ -1583,6 +1608,8 @@ impl Timeline {
             attachments,
             sender: local.sender.or(echo.sender),
             recipient: local.recipient.or(echo.recipient),
+            // `to` is the id the agent confirmed.
+            protocol_bound: true,
         });
         let removed = self.items.remove(to_index);
         self.weight = self.weight.saturating_sub(removed.weight());
@@ -2280,6 +2307,7 @@ mod tests {
             attachments: vec![AcpAttachmentLabel { kind: "image", name: "image/png".into(), delivery: None }],
             sender: None,
             recipient: None,
+            protocol_bound: false,
         }));
         timeline.append_chunk("user", Some("u-1"), None, "turn-1", "请看图（回显）");
         assert_eq!(timeline.items().len(), 2);
@@ -2306,6 +2334,7 @@ mod tests {
             attachments: Vec::new(),
             sender: None,
             recipient: None,
+            protocol_bound: false,
         }));
         let (kept, changed) = timeline.rekey_user_message("turn-2-user", "a-1");
         assert_eq!(kept, "turn-2-user");

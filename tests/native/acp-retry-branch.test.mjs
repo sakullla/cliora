@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  acpCanForkAt,
+  acpRegenerateTarget,
   acpRetryTarget,
   buildBranchDraftFromMessage,
   collectRetryAttachmentNames,
+  planResendAttachments,
   resolveRetryDegradation,
 } from '../../src/features/sessions/acp/acpSummary.ts';
 
@@ -350,4 +353,69 @@ test('buildBranchDraftFromMessage includes strictly prior context, avoids duplic
     },
   ]);
   assert.equal(buildBranchDraftFromMessage(subagentOnly, 'sub-msg').found, false);
+});
+
+// ADR-4: edit and resend, and regenerate, fork at a prompt the agent named itself.
+
+const user = (id, text, turnId, extra = {}) => ({ kind: 'message', id, role: 'user', text, truncated: false, turnId, subagent: null, ...extra });
+const agent = (id, text, turnId) => ({ kind: 'message', id, role: 'agent', text, truncated: false, turnId, subagent: null });
+const turnEnd = (id, turnId, reason) => ({ kind: 'turn', id, turnId, reason });
+
+test('only a root user prompt the agent named is a fork point', () => {
+  assert.equal(acpCanForkAt(user('agent-u-1', 'hi', 't1', { protocolBound: true })), true);
+  assert.equal(acpCanForkAt(user('turn-1-user', 'hi', 't1')), false, 'a host-made id is not one the agent knows');
+  assert.equal(acpCanForkAt(user('u', 'hi', 't1', { protocolBound: false })), false);
+  assert.equal(acpCanForkAt(user('u', 'hi', 't1', { protocolBound: true, subagent: 'child' })), false);
+  assert.equal(acpCanForkAt({ ...agent('m', 'reply', 't1'), protocolBound: true }), false);
+});
+
+test('regenerate is offered only for the latest end_turn turn; a failed turn keeps the retry', () => {
+  const ended = [
+    user('u1', '第一轮', 't1', { protocolBound: true }),
+    agent('m1', '答一', 't1'),
+    turnEnd('e1', 't1', 'end_turn'),
+    user('u2', '第二轮', 't2', { protocolBound: true, attachments: [{ type: 'file', name: 'src/a.ts', delivery: 'embedded' }] }),
+    agent('m2', '答二', 't2'),
+    turnEnd('e2', 't2', 'end_turn'),
+  ];
+  assert.deepEqual(acpRegenerateTarget(ended), {
+    turnItemId: 'e2',
+    messageId: 'u2',
+    text: '第二轮',
+    attachments: [{ type: 'file', name: 'src/a.ts', delivery: 'embedded' }],
+  });
+  assert.equal(acpRetryTarget(ended), null, 'a normal end is not retried');
+
+  for (const reason of ['failed', 'limit', 'unknown', 'cancelled', 'refusal']) {
+    const timeline = [...ended.slice(0, -1), turnEnd('e2', 't2', reason)];
+    assert.equal(acpRegenerateTarget(timeline), null, `${reason} 不提供重新生成`);
+  }
+  const failed = [...ended.slice(0, -1), turnEnd('e2', 't2', 'failed')];
+  assert.equal(acpRetryTarget(failed)?.turnItemId, 'e2', '失败轮仍走重试');
+
+  // Only the latest turn: an earlier normal end is never a target.
+  assert.equal(acpRegenerateTarget([...ended, user('u3', '第三轮', 't3', { protocolBound: true })])?.turnItemId, 'e2');
+  // The prompt must be one the agent named, of this turn, with text.
+  const local = ended.map((item) => (item.id === 'u2' ? { ...item, protocolBound: undefined } : item));
+  assert.equal(acpRegenerateTarget(local), null, '未经协议确认的消息不能作为分叉点');
+  assert.equal(acpRegenerateTarget([turnEnd('e0', 't0', 'end_turn'), agent('m', 'x', 't1'), turnEnd('e1', 't1', 'end_turn')]), null);
+  const blank = ended.map((item) => (item.id === 'u2' ? { ...item, text: '  ' } : item));
+  assert.equal(acpRegenerateTarget(blank), null);
+  assert.equal(acpRegenerateTarget([]), null);
+});
+
+test('a resend carries files and the media the host still holds, and names what is lost', () => {
+  const labels = [
+    { type: 'image', name: 'shot.png', delivery: null },
+    { type: 'file', name: 'src/app.ts', delivery: 'embedded' },
+    { type: 'image', name: 'image/png', delivery: null },
+    { type: 'audio', name: 'audio/wav', delivery: null },
+  ];
+  const typeLabels = { image: '图片', audio: '音频', file: '文件' };
+  assert.deepEqual(planResendAttachments(labels, { image: 2, audio: 1 }, typeLabels), { files: ['src/app.ts'], images: 2, audio: 1, lost: [] });
+  assert.deepEqual(planResendAttachments(labels, { image: 1, audio: 0 }, typeLabels), { files: ['src/app.ts'], images: 1, audio: 0, lost: ['image/png', 'audio/wav'] });
+  assert.deepEqual(planResendAttachments(labels, { image: 0, audio: 0 }, typeLabels), { files: ['src/app.ts'], images: 0, audio: 0, lost: ['shot.png', 'image/png', 'audio/wav'] });
+  assert.deepEqual(planResendAttachments(undefined, { image: 3, audio: 3 }), { files: [], images: 0, audio: 0, lost: [] });
+  // An unnamed attachment is named by its type.
+  assert.deepEqual(planResendAttachments([{ type: 'image', name: '', delivery: null }], { image: 0, audio: 0 }, typeLabels).lost, ['图片']);
 });

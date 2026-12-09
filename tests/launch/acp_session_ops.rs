@@ -1798,3 +1798,230 @@ fn a_yolo_entry_that_switches_modes_keeps_its_mode_over_the_chosen_one() {
     let rest = worker.join().unwrap();
     assert!(rest.iter().all(|frame| frame["method"] != "session/set_mode"), "所选模式不覆盖 YOLO 模式：{rest:?}");
 }
+
+// ---------------------------------------------------------------- edit and resend (ADR-4)
+
+fn user_update(session: &str, message: Option<&str>, text: &str) -> Value {
+    let mut update = json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": text } });
+    if let Some(message) = message {
+        update["messageId"] = json!(message);
+    }
+    json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } })
+}
+
+/// A v1 parent that declares fork, resume and images, answering the forks
+/// `answers` names in order: `Ok(id)` forks to `id`, `Err(message)` refuses.
+fn fork_parent(
+    directory: &Path,
+    answers: Vec<Result<&'static str, &'static str>>,
+) -> (String, std::thread::JoinHandle<Vec<Value>>) {
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize(
+            &mut agent,
+            json!({ "protocolVersion": 1, "agentCapabilities": {
+                "promptCapabilities": { "image": true },
+                "sessionCapabilities": { "fork": {}, "resume": {} },
+            } }),
+        );
+        create(&mut agent, "parent-1");
+        for answer in answers {
+            let fork = agent.next_line();
+            assert_eq!(fork["method"], "session/fork", "{fork}");
+            match answer {
+                Ok(forked) => reply(&agent, &fork, json!({ "sessionId": forked })),
+                Err(message) => refuse(&agent, &fork, -32603, message),
+            }
+        }
+        drain(&mut agent)
+    });
+    let id = open(spec(directory), io).unwrap().id;
+    (id, worker)
+}
+
+#[test]
+fn a_fork_with_an_edited_prompt_sends_it_with_its_pictures_once_the_fork_is_resumed() {
+    let directory = temp_dir();
+    let (parent, worker) = fork_parent(directory.path(), vec![Ok("forked-edit-1")]);
+    let edited = AcpForkPrompt { text: "  改过的问题  ".into(), attachments: vec![image("image/png", png())] };
+    let envelope = match fork_session_prepare(&parent, None, Some("u-7"), Some(edited)).unwrap() {
+        ForkTarget::Launch(envelope) => envelope,
+        ForkTarget::Endpoint(_) => panic!("本地会话应返回启动请求"),
+    };
+    assert_eq!(envelope.resume_native_id.as_deref(), Some("forked-edit-1"));
+    assert_eq!(envelope.request.initial_prompt.as_deref(), Some("改过的问题"), "编辑后的文本作为首条提示");
+    assert!(
+        !format!("{envelope:?}").contains(&png()),
+        "图片不进入启动请求"
+    );
+    close(&parent).unwrap();
+    let frames = worker.join().unwrap();
+    assert!(frames.iter().all(|frame| frame["method"] != "session/prompt"), "原会话不发送提示");
+
+    // The conversation continuing the fork resumes it, then sends the prompt
+    // with the staged picture.
+    let child_directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize(
+            &mut agent,
+            json!({ "protocolVersion": 1, "agentCapabilities": {
+                "promptCapabilities": { "image": true },
+                "sessionCapabilities": { "fork": {}, "resume": {} },
+            } }),
+        );
+        let resume = agent.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        assert_eq!(resume["params"]["sessionId"], "forked-edit-1");
+        reply(&agent, &resume, json!({}));
+        let prompt = agent.next_line();
+        assert_eq!(prompt["method"], "session/prompt");
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+        prompt
+    });
+    let mut start = spec(child_directory.path());
+    start.resume_native_id = envelope.resume_native_id.clone();
+    start.initial_prompt = envelope.request.initial_prompt.clone();
+    let child = open(start, io).unwrap();
+    assert_eq!(child.resume, "resumed");
+    wait_until_idle(&child.id, Duration::from_secs(8)).unwrap();
+    let user = messages(&snapshot_of(&child.id)).into_iter().find(|message| message.role == "user").unwrap();
+    assert_eq!(user.text, "改过的问题");
+    assert_eq!(user.attachments.len(), 1);
+    close(&child.id).unwrap();
+    let prompt = worker.join().unwrap();
+    let blocks = prompt["params"]["prompt"].as_array().unwrap();
+    assert_eq!(prompt["params"]["sessionId"], "forked-edit-1");
+    assert_eq!(blocks[0], json!({ "type": "text", "text": "改过的问题" }));
+    assert_eq!(blocks[1], json!({ "type": "image", "mimeType": "image/png", "data": png() }));
+    assert!(take_fork_attachments("forked-edit-1").is_empty(), "暂存的图片只取一次");
+}
+
+#[test]
+fn a_fork_whose_session_does_not_resume_never_sends_the_edited_prompt() {
+    let directory = temp_dir();
+    let (parent, worker) = fork_parent(directory.path(), vec![Ok("forked-edit-2")]);
+    let edited = AcpForkPrompt { text: "不要发到别处".into(), attachments: vec![image("image/png", png())] };
+    let envelope = match fork_session_prepare(&parent, None, Some("u-1"), Some(edited)).unwrap() {
+        ForkTarget::Launch(envelope) => envelope,
+        ForkTarget::Endpoint(_) => panic!("本地会话应返回启动请求"),
+    };
+    close(&parent).unwrap();
+    worker.join().unwrap();
+
+    let child_directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize(
+            &mut agent,
+            json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "resume": {} } } }),
+        );
+        let resume = agent.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        refuse(&agent, &resume, -32002, "unknown session");
+        drain(&mut agent)
+    });
+    let mut start = spec(child_directory.path());
+    start.resume_native_id = envelope.resume_native_id.clone();
+    start.initial_prompt = envelope.request.initial_prompt.clone();
+    let error = open(start, io).expect_err("分叉会话没有恢复时启动失败");
+    assert!(error.contains("unknown session"), "{error}");
+    let rest = worker.join().unwrap();
+    assert!(rest.iter().all(|frame| frame["method"] != "session/prompt"), "没有恢复就不发送编辑后的提示");
+    assert!(rest.iter().all(|frame| frame["method"] != "session/new"), "不自动新建会话");
+    assert!(take_fork_attachments("forked-edit-2").is_empty(), "失败的启动也不留下暂存图片");
+}
+
+#[test]
+fn a_refused_fork_or_prompt_starts_nothing_and_keeps_nothing() {
+    let directory = temp_dir();
+    let (parent, worker) = fork_parent(directory.path(), vec![Err("fork exploded")]);
+    // A prompt the fork could not send is refused before anything is forked.
+    for refused in [
+        AcpForkPrompt { text: "   ".into(), attachments: Vec::new() },
+        AcpForkPrompt { text: "图".into(), attachments: vec![image("image/bmp", png())] },
+        AcpForkPrompt { text: "长".repeat(20_001), attachments: Vec::new() },
+    ] {
+        let error = match fork_session_prepare(&parent, None, Some("u-1"), Some(refused)) {
+            Err(error) => error,
+            Ok(_) => panic!("无法发送的提示不能分叉"),
+        };
+        assert!(matches!(error, ForkError::Fork(_)), "{error:?}");
+    }
+    // The agent refuses the fork itself: nothing to launch, nothing staged.
+    let edited = AcpForkPrompt { text: "改过".into(), attachments: vec![image("image/png", png())] };
+    let error = match fork_session_prepare(&parent, None, Some("u-1"), Some(edited)) {
+        Err(error) => error,
+        Ok(_) => panic!("分叉失败时不能启动新会话"),
+    };
+    assert!(matches!(error, ForkError::Fork(_)), "{error:?}");
+    assert!(error.message().contains("fork exploded"), "{error:?}");
+    assert_eq!(snapshot_of(&parent).state, "ready", "原会话不受影响");
+    close(&parent).unwrap();
+    let frames = worker.join().unwrap();
+    let forks = frames.iter().filter(|frame| frame["method"] == "session/fork").count();
+    assert_eq!(forks, 0, "被拒绝的提示没有发出额外的 session/fork：{frames:?}");
+}
+
+#[test]
+fn only_a_prompt_the_agent_named_itself_is_protocol_bound() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize(&mut agent, json!({ "protocolVersion": 1, "agentCapabilities": { "loadSession": true } }));
+        let load = agent.next_line();
+        assert_eq!(load["method"], "session/load");
+        // History: one prompt under the agent's id, one without any.
+        agent.send(user_update("previous-1", Some("agent-u-1"), "带编号的历史"));
+        agent.send(user_update("previous-1", None, "没有编号的历史"));
+        reply(&agent, &load, json!({}));
+        // A live prompt the agent does not name, then one it echoes under its id.
+        let first = agent.next_line();
+        reply(&agent, &first, json!({ "stopReason": "end_turn" }));
+        let second = agent.next_line();
+        agent.send(user_update("previous-1", Some("agent-u-2"), "第二条"));
+        reply(&agent, &second, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let mut start = spec(directory.path());
+    start.resume_native_id = Some("previous-1".into());
+    let snapshot = open(start, io).unwrap();
+    prompt(&snapshot.id, "第一条").unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    prompt(&snapshot.id, "第二条").unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let bound: Vec<(String, String, bool)> = messages(&snapshot_of(&snapshot.id))
+        .into_iter()
+        .filter(|message| message.role == "user")
+        .map(|message| (message.text.clone(), message.id.clone(), message.protocol_bound))
+        .collect();
+    assert_eq!(bound.len(), 4, "{bound:?}");
+    assert_eq!((bound[0].1.as_str(), bound[0].2), ("agent-u-1", true), "agent 命名的历史消息可以作为分叉点");
+    assert!(!bound[1].2, "回放顺序编号不是 agent 的编号：{bound:?}");
+    assert!(!bound[2].2 && bound[2].1.ends_with("-user"), "本地编号未经协议确认：{bound:?}");
+    assert_eq!((bound[3].1.as_str(), bound[3].2), ("agent-u-2", true), "回显确认后可以作为分叉点：{bound:?}");
+    let serialized = serde_json::to_value(snapshot_of(&snapshot.id)).unwrap();
+    let flags: Vec<Value> = serialized["timeline"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["role"] == "user")
+        .map(|item| item.get("protocolBound").cloned().unwrap_or(Value::Null))
+        .collect();
+    assert_eq!(flags, [json!(true), Value::Null, Value::Null, json!(true)], "未确认时省略该字段");
+    // A view that only applies events learns the binding too.
+    let carries = |item: &AcpTimelineItem, id: &str| matches!(item, AcpTimelineItem::Message(message) if message.id == id && message.protocol_bound);
+    for id in ["agent-u-1", "agent-u-2"] {
+        assert!(
+            events_of(&snapshot.id).iter().any(|event| match &event.update {
+                AcpUpdate::Item { item } => carries(item, id),
+                AcpUpdate::Snapshot { snapshot } => snapshot.timeline.iter().any(|item| carries(item, id)),
+                _ => false,
+            }),
+            "{id} 的绑定通过事件发出"
+        );
+    }
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}

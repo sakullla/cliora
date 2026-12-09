@@ -600,7 +600,7 @@ details[open] > summary > .disclosure,
   color: var(--text); font-size: var(--fs-micro); font-weight: var(--fw-semibold); letter-spacing: .01em; line-height: 24px;
 }
 @media (hover: none) {
-  .messageCopy, .messageAction, .messageTools .iconAction, .thoughtCopy, .stepThoughtCopy, .toolPreCopy { opacity: 1; }
+  .messageCopy, .messageAction, .messageTools .iconAction, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .turnRegenerateAction { opacity: 1; }
   .messageFooterTools { position: static; align-self: flex-end; pointer-events: auto; }
 }
 .cursor {
@@ -2092,6 +2092,36 @@ button.autoApproveRow:hover .autoApproveSubject,
 .turnRetry { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .turnFailed > .turnRetry { padding-left: calc(var(--space-3) + var(--space-1_5)); }
 .turnRetry > .action { min-height: 26px; padding: 0 var(--space-2_5); font-size: var(--fs-micro); }
+/* The last normally ended turn can be generated again on a fork (ADR-4). The node keeps
+   no height of its own: the action sits in the gap below the reply and shows only while
+   the reply or the action is hovered or focused, so the default view is unchanged (R11). */
+.turnRegenerate { position: relative; height: 0; }
+.turnRegenerateAction {
+  appearance: none; position: absolute; top: 50%; left: 0; z-index: 2; transform: translateY(-50%);
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  min-height: 22px; padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm);
+  background: transparent; color: var(--text-2); box-shadow: none;
+  font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1; white-space: nowrap; cursor: pointer;
+  opacity: 0; transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.turnRegenerateAction:hover, .turnRegenerateAction:focus-visible,
+.segmentRow:hover + .segmentRow .turnRegenerateAction { opacity: 1; border-color: var(--line); background: var(--acp-surface); }
+.turnRegenerateAction:hover { color: var(--accent); }
+.turnRegenerateAction:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* A prompt edited in place before it is resent on a fork (ADR-4). */
+.userBubbleEditing { width: min(82%, 68ch); }
+.messageEditor { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
+.messageEditorInput {
+  box-sizing: border-box; width: 100%; min-height: 4.5em; max-height: 18em; field-sizing: content;
+  padding: var(--space-2) var(--space-2_5); resize: none;
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--acp-surface); color: var(--text);
+  font: inherit; line-height: 1.5; overflow-wrap: anywhere;
+}
+.messageEditorInput:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.messageEditorInput[readonly] { opacity: .7; }
+.messageEditorNotice { margin: 0; color: var(--warning); font-size: var(--fs-micro); overflow-wrap: anywhere; }
+.messageEditorHint { color: var(--text-3); font-size: var(--fs-micro); }
 /* Real-time nested Subagent execution card (R6). */
 .subagent { display: flex; flex-direction: column; min-width: 0; }
 .subagentToggle {
@@ -2495,7 +2525,7 @@ button.autoApproveRow:hover .autoApproveSubject,
   .cursor > span { opacity: .65; }
   .agentBody[data-typing] > [data-tone='chat'] > p:last-child::after { animation: none; opacity: .65; }
   .emptyAction:hover:not(:disabled) { transform: none; }
-  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processFilesLink, .processFilesLink > svg:last-child, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .userMessageExpand, .userMessageChevron, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction, .dockReceiptAction { transition: none; }
+  .disclosure, .action, .iconAction, [data-acp-raw-input] > .linkAction, .plan, .planMeter > span, .planList li, .thought, .thoughtCopy, .stepThoughtCopy, .toolPreCopy, .stepChevron, .stepToggle, .tool, .toolTitle, .toolGroupToggle, .startupToggle, .processToggle, .processFilesLink, .processFilesLink > svg:last-child, .processEarlier, .processJump, .processFilesFilterBox, .processFileMain, .processFileLocate, .processFilesMore, .locationLink, .codeToggle, .pendingLocate, .emptyAction, .emptyActionIcon, .emptyDir, .emptyDirCopy, .jumpLatest, .step, .imageThumb, .imagePreviewBtn, .messageHeadTools, .messageTools, .messageFooterTools, .messageCopy, .messageAction, .messageTools .iconAction, .collapseRail::after, .changedFileChip, .changedFileOpenIcon, .changedFilesMoreToggle, .changedFilesReviewBtn, .diffDrawerActionBtn, .diffDrawerFileItem, .diffDrawerFileHoverActions, .diffDrawerResizer::after, .diffDrawerCopyPath, .diffTwiglaneBtn, .subagentToggle, .structuredMessageToggle, .userMessageExpand, .userMessageChevron, .codeFoldChevron, .autoApproveRow, .autoApproveChevron, .selectionAction, .dockReceiptAction, .turnRegenerateAction { transition: none; }
 }
 /* A reasoning heading the agent wrote as **bold** reads as a quiet heading, not as asterisks. */
 .thoughtBody strong, .stepThought strong { color: var(--text); font-weight: var(--fw-semibold); }

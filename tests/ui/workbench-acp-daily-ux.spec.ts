@@ -218,7 +218,7 @@ test('R2: find panel searches across all open ACP conversations, jumps and highl
   await expect(page.getByRole('heading', { name: '记录', level: 1 })).toBeVisible();
 });
 
-test('R3: branching from a historical user message prefills protocol fork or degraded prior-context summary without auto-sending', async ({ page }) => {
+test('R3: a confirmed prompt is edited in place and resent on a fork; an unconfirmed one or a non-fork agent keeps the prior-context summary without auto-sending', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 820 });
   const forkAgent = {
     ...snapshot({ id: 'x' }).agent,
@@ -237,10 +237,11 @@ test('R3: branching from a historical user message prefills protocol fork or deg
         directory: 'C:/work/app',
         agent: forkAgent,
         timeline: [
+          // u1 keeps a host-made id; the agent named u2 itself (ADR-4).
           userMessage('u1', '第一轮背景：初始化路由', 'turn-1'),
           agentMessage('m1', '已完成路由初始化。', { turnId: 'turn-1' }),
           turnEnd('t1-end', 'turn-1'),
-          userMessage('u2', '第二轮需求：加上灰度开关', 'turn-2'),
+          userMessage('u2', '第二轮需求：加上灰度开关', 'turn-2', { protocolBound: true }),
           agentMessage('m2', '已加上灰度开关。', { turnId: 'turn-2' }),
           turnEnd('t2-end', 'turn-2'),
         ] as never,
@@ -265,38 +266,60 @@ test('R3: branching from a historical user message prefills protocol fork or deg
   const forkPanel = panelOf(page, 'c-fork');
   await expect(forkPanel).toBeVisible();
 
-  // Agent replies must NOT expose branch-from-here; historical user messages do.
+  // Agent replies expose neither action.
   await expect(forkPanel.locator('[data-item-id="m2"] [data-acp-branch]')).toHaveCount(0);
+  await expect(forkPanel.locator('[data-item-id="m2"] [data-acp-edit-resend]')).toHaveCount(0);
+
+  // A prompt the agent never named cannot be a fork point: it keeps the summary continuation.
+  const u1 = forkPanel.locator('[data-item-id="u1"]');
+  await u1.hover();
+  await expect(u1.locator('[data-acp-branch]')).toHaveAttribute('title', /附前置摘要创建新对话/);
+  await expect(u1.locator('[data-acp-edit-resend]')).toHaveCount(0);
+
+  // A confirmed prompt offers "edit and resend" in the branch slot, edited in place.
   const u2 = forkPanel.locator('[data-item-id="u2"]');
   await u2.hover();
-  const branchBtn = u2.locator('[data-acp-branch]');
-  await expect(branchBtn).toBeVisible();
-  await branchBtn.click();
+  await expect(u2.locator('[data-acp-branch]')).toHaveCount(0);
+  const editBtn = u2.locator('[data-acp-edit-resend]');
+  await expect(editBtn).toBeVisible();
+  await editBtn.click();
+  const editor = u2.locator('[data-acp-edit-input]');
+  await expect(editor).toHaveValue('第二轮需求：加上灰度开关');
+  await editor.fill('第二轮需求：改为按用户比例灰度');
+  await editor.press('Enter');
 
-  // Protocol fork path: passes messageId anchor, switches to forked session, prefills draft, NEVER sends.
+  // Enter forks at the message and the new branch sends the edit; no confirmation dialog.
   await expect.poll(async () => (await testState(page)).forks).toEqual([['c-fork', 'native-main', 'u2']]);
+  expect((await testState(page)).forkPrompts).toEqual([{ text: '第二轮需求：改为按用户比例灰度', attachments: [] }]);
+  await expect(page.getByRole('dialog')).toHaveCount(0);
   const forkedPanel = panelOf(page, 'fork-3');
   await expect(forkedPanel).toBeVisible();
-  await expect(inputOf(forkedPanel)).toHaveValue('第二轮需求：加上灰度开关');
-  await expect(inputOf(forkedPanel)).toBeFocused();
-  expect((await testState(page)).prompts).toEqual([]);
+  await expect(forkedPanel.locator('[data-role="user"]').last()).toContainText('第二轮需求：改为按用户比例灰度');
+  await expect(inputOf(forkedPanel)).toHaveValue('');
 
   // Original conversation remains untouched and has no polluted draft.
   await page.locator('[role="tab"][data-session-id="c-fork"]').click();
+  await expect(forkPanel.locator('[data-acp-edit-input]')).toHaveCount(0);
+  await expect(u2).toContainText('第二轮需求：加上灰度开关');
   await expect(inputOf(forkPanel)).toHaveValue('');
 
-  // Fork failure path (R3 AC3): shows explicit error notice, keeps active session on c-fork,
-  // and preserves both original messages and any unsent draft verbatim.
+  // Fork failure path (R3 AC3): the editor keeps the edit with the reason, the active
+  // session stays c-fork, and the original messages and any unsent draft are preserved.
   await inputOf(forkPanel).fill('未发送的原会话草稿内容');
   await page.evaluate(() => { (window as any).__acpTest.failFork = '远端分叉服务不可用'; });
   await u2.hover();
-  await branchBtn.click();
-  await expect(page.getByRole('alert').or(page.getByRole('status')).filter({ hasText: '远端分叉服务不可用' }).first()).toBeVisible();
+  await editBtn.click();
+  await editor.fill('分叉失败也要保留的编辑');
+  await editor.press('Enter');
+  await expect(u2.locator('[data-acp-edit-error]')).toContainText('远端分叉服务不可用');
+  await expect(editor).toHaveValue('分叉失败也要保留的编辑');
   await expect(forkPanel).toBeVisible();
   await expect(page.locator('[role="tab"][data-session-id="c-fork"]')).toHaveAttribute('aria-selected', 'true');
   await expect(forkPanel.locator('[data-item-id="u1"]')).toContainText('第一轮背景：初始化路由');
   await expect(forkPanel.locator('[data-item-id="m2"]')).toContainText('已加上灰度开关。');
   await expect(inputOf(forkPanel)).toHaveValue('未发送的原会话草稿内容');
+  await editor.press('Escape');
+  await expect(forkPanel.locator('[data-acp-edit-input]')).toHaveCount(0);
   await page.evaluate(() => { (window as any).__acpTest.failFork = null; });
 
   // Degraded path (fork === false): launches fresh conversation with prior-only summary + original message, no auto-send.
@@ -321,7 +344,8 @@ test('R3: branching from a historical user message prefills protocol fork or deg
   // Original message appears once as the editable tail rather than duplicated inside the prior summary.
   expect(prefilled.split(SECRET_TOKEN_B).length - 1).toBe(1);
   await expect(page.getByRole('status').filter({ hasText: '不支持协议分叉' }).first()).toBeVisible();
-  expect((await testState(page)).prompts).toEqual([]);
+  // Only the edited prompt the fork sent; the summary continuation sends nothing.
+  expect((await testState(page)).prompts).toEqual([['fork-3', '第二轮需求：改为按用户比例灰度']]);
 });
 
 test('R4: retrying a failed turn with lost attachments refills text with missing names and blocks empty send for attachment-only turns', async ({ page }) => {

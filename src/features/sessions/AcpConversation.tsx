@@ -12,6 +12,7 @@ import type {
   AcpAttachment,
   AcpCheckpointList,
   AcpFileList,
+  AcpForkPrompt,
   AcpHunkRange,
   AcpHunkRevertResult,
   AcpImageFile,
@@ -51,8 +52,9 @@ import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
+import type { AcpMessageEdit } from './acp/AcpMessage';
 import { readAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
-import { buildAcpConversationSummary, buildBranchDraftFromMessage } from './acp/acpSummary';
+import { acpCanForkAt, buildAcpConversationSummary, buildBranchDraftFromMessage, planResendAttachments, type AcpRegenerateTarget } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { acpRunPhase, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
@@ -80,6 +82,13 @@ import workbenchStyles from './SessionWorkbench.module.css';
 import styles from './AcpConversation.module.css';
 
 export type { AcpFindMatch } from './acp/acpSearch';
+
+/** The pictures and recordings the host still holds for one of the person's prompts,
+ *  in the order they were sent: what a resend can carry again (ADR-4). */
+function heldPromptMedia(snapshot: AcpSessionSnapshot, messageId: string) {
+  return (snapshot.media ?? []).filter((record) => record.messageId === messageId && record.source === 'user'
+    && record.available && (record.kind === 'image' || record.kind === 'audio'));
+}
 
 /** A card or form that belongs to a turn waits for an answer. The host never
  *  counts the user's own card (a dropped image) toward waiting_permission: a turn
@@ -212,7 +221,7 @@ export type AcpConversationBridge = {
     sessionId: string,
     sourceNativeId: string | null,
     messageId: string | null,
-    options?: { prefillDraft?: string; notice?: string },
+    options?: { prefillDraft?: string; notice?: string; initialPrompt?: AcpForkPrompt },
   ) => Promise<void>;
   newConversationWithSummary: (
     sessionId: string,
@@ -967,7 +976,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     (
       sourceNativeId: string | null = snapshotRef.current.nativeSessionId,
       messageId: string | null = null,
-      options?: { prefillDraft?: string; notice?: string },
+      options?: { prefillDraft?: string; notice?: string; initialPrompt?: AcpForkPrompt },
     ) => bridge.current.forkSession(sessionId, sourceNativeId, messageId, options),
     [bridge, sessionId],
   );
@@ -995,9 +1004,155 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       ? t('sessions.acpBranchDisabledNotReady')
       : (turnBusy || Boolean(pending))
         ? t('sessions.acpBranchDisabledBusy')
-        : canProtocolForkNow
-          ? t('sessions.acpBranchFromHereHint')
-          : t('sessions.acpBranchSummaryHint');
+        : t('sessions.acpBranchSummaryHint');
+  // ADR-4: a fork-capable conversation edits a prompt the agent named in place and
+  // resends it on a fork; the same reasons keep it unavailable as branching.
+  const editResendTitle = branchDisabled ? branchTitle : t('sessions.acpEditResendHint');
+  const [editing, setEditing] = useState<AcpMessageEdit | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  useEffect(() => {
+    if (readOnly || !live || login) setEditing(null);
+  }, [readOnly, live, login]);
+  const resendTypeLabels = useMemo(() => ({
+    image: t('sessions.acpAttachmentTypeImage'),
+    audio: t('sessions.acpAttachmentTypeAudio'),
+    file: t('sessions.acpAttachmentTypeFile'),
+  }), [t]);
+  const resendPlanOf = useCallback((message: Pick<AcpMessage, 'id' | 'attachments'>) => {
+    const held = heldPromptMedia(snapshotRef.current, message.id);
+    return planResendAttachments(message.attachments, {
+      image: held.filter((record) => record.kind === 'image').length,
+      audio: held.filter((record) => record.kind === 'audio').length,
+    }, resendTypeLabels);
+  }, [resendTypeLabels]);
+  const lostNotice = useCallback((lost: readonly string[]) => {
+    if (!lost.length) return '';
+    const names = new Intl.ListFormat(i18n.language, { style: 'narrow', type: 'unit' }).format(lost.filter(Boolean));
+    return names ? t('sessions.acpEditResendAttachmentsLostWithNames', { names }) : t('sessions.acpEditResendAttachmentsLost');
+  }, [i18n.language, t]);
+  /** The attachments a resend carries again, in the order the prompt had them: the files
+   *  by path, and the pictures and recordings read back from the host. */
+  const resendAttachments = useCallback(async (message: Pick<AcpMessage, 'id' | 'attachments'>): Promise<AcpAttachment[]> => {
+    const held = heldPromptMedia(snapshotRef.current, message.id);
+    const queues = { image: held.filter((record) => record.kind === 'image'), audio: held.filter((record) => record.kind === 'audio') };
+    const attachments: AcpAttachment[] = [];
+    for (const label of message.attachments ?? []) {
+      if (label.type === 'file') {
+        if (label.name.trim()) attachments.push({ type: 'file', path: label.name });
+        continue;
+      }
+      const record = queues[label.type].shift();
+      if (!record) continue;
+      const blob = await acp.media(sessionId, record.id);
+      attachments.push({ type: label.type, mimeType: blob.mimeType, dataBase64: blob.dataBase64 });
+    }
+    return attachments;
+  }, [sessionId]);
+  /** Forks at `messageId` and sends `text` there. Resolves to whether the edit is done:
+   *  a fork that failed before anything was forked keeps the editor; one whose new
+   *  conversation did not start gives the text back to this composer (ADR-4). */
+  const forkAndSend = useCallback(async (messageId: string, text: string, attachments: AcpAttachment[]) => {
+    try {
+      await handleForkSession(snapshotRef.current.nativeSessionId, messageId, { initialPrompt: { text, attachments } });
+      return { ok: true as const };
+    } catch (value) {
+      const detail = String((value as { message?: string })?.message ?? value ?? '').trim();
+      const message = detail ? t('sessions.acpBranchFailed', { reason: detail }) : t('sessions.acpForkFailed');
+      return { ok: false as const, message, started: (value as { code?: string })?.code === 'acp_fork_start_failed' };
+    }
+  }, [handleForkSession, t]);
+  const forkBlocked = () => {
+    const snap = snapshotRef.current;
+    return readOnly || !acpIsLive(snap) || acpNeedsLogin(snap) || snap.state === 'starting'
+      || acpTurnActive(snap) || turnWaiting(snap) || Boolean(pendingRef.current)
+      || !snap.agent?.sessionCapabilities?.fork || !snap.nativeSessionId;
+  };
+  const handleEditResendStart = useCallback((message: AcpMessage) => {
+    if (forkBlocked() || !acpCanForkAt(message)) return;
+    setError('');
+    setEditing({
+      messageId: message.id,
+      text: visibleMessageText(message),
+      notice: lostNotice(resendPlanOf(message).lost),
+      error: '',
+      busy: false,
+      draft: { current: '' },
+    });
+  }, [lostNotice, resendPlanOf, readOnly]);
+  const handleEditResendCancel = useCallback(() => {
+    if (editingRef.current?.busy) return;
+    setEditing(null);
+  }, []);
+  async function submitEditResend(message: AcpMessage, text: string) {
+    const current = editingRef.current;
+    if (!current || current.messageId !== message.id || current.busy || !text.trim()) return;
+    if (forkBlocked()) return;
+    pendingRef.current = `edit:${message.id}`;
+    setPending(pendingRef.current);
+    setError('');
+    const busy = { ...current, busy: true, error: '' };
+    busy.draft.current = text;
+    setEditing(busy);
+    try {
+      let attachments: AcpAttachment[];
+      try {
+        attachments = await resendAttachments(message);
+      } catch (value) {
+        setEditing({ ...busy, busy: false, error: t('sessions.acpBranchFailed', { reason: String((value as { message?: string })?.message ?? value) }) });
+        return;
+      }
+      const result = await forkAndSend(message.id, text, attachments);
+      if (result.ok) {
+        setEditing(null);
+        return;
+      }
+      if (result.started) {
+        // The fork exists but its conversation did not start: the edit goes back to
+        // this composer, with the reason.
+        setEditing(null);
+        composerRef.current?.fillDraft(text);
+        setError(result.message);
+        return;
+      }
+      setEditing({ ...busy, busy: false, error: result.message });
+    } finally {
+      pendingRef.current = '';
+      setPending('');
+    }
+  }
+  const submitEditResendRef = useRef(submitEditResend);
+  submitEditResendRef.current = submitEditResend;
+  const handleEditResendSubmit = useCallback((message: AcpMessage, text: string) => {
+    void submitEditResendRef.current(message, text);
+  }, []);
+  /** Generates the last normally ended turn again on a fork at its prompt. Attachments it
+   *  can no longer carry open the editor with their names instead of sending text alone. */
+  async function regenerateTurn(target: AcpRegenerateTarget) {
+    if (forkBlocked()) return;
+    const message = snapshotRef.current.timeline.find((item): item is AcpMessage & { kind: 'message' } => item.kind === 'message' && item.id === target.messageId);
+    if (!message || !acpCanForkAt(message)) return;
+    const plan = resendPlanOf(message);
+    if (plan.lost.length) {
+      setError('');
+      setEditing({ messageId: message.id, text: visibleMessageText(message), notice: lostNotice(plan.lost), error: '', busy: false, draft: { current: '' } });
+      timelineRef.current?.scrollToItem(message.id);
+      return;
+    }
+    const text = visibleMessageText(message);
+    await run(`regenerate:${message.id}`, async () => {
+      const attachments = await resendAttachments(message);
+      const result = await forkAndSend(message.id, text, attachments);
+      if (result.ok) return;
+      if (result.started) composerRef.current?.fillDraft(text);
+      throw new Error(result.message);
+    });
+  }
+  const regenerateTurnRef = useRef(regenerateTurn);
+  regenerateTurnRef.current = regenerateTurn;
+  const handleRegenerateTurn = useCallback((target: AcpRegenerateTarget) => {
+    void regenerateTurnRef.current(target);
+  }, []);
   const handleBranchFromMessage = useCallback((message: AcpMessage) => {
     if (readOnly) return;
     const snap = snapshotRef.current;
@@ -1012,10 +1167,13 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     const originalText = branchDraft.found
       ? branchDraft.messageText
       : visibleControls(visibleMessageText(message)).trim();
+    // A protocol fork from a message needs an id the agent named (ADR-4); such a
+    // message offers edit and resend instead, so this path forks only when asked for
+    // a message the agent knows.
     const canProtocolFork = Boolean(
       snap.agent?.sessionCapabilities?.fork
       && snap.nativeSessionId
-      && message.id,
+      && acpCanForkAt(message),
     );
 
     if (canProtocolFork) {
@@ -1374,6 +1532,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onBranchMessage={handleBranchFromMessage}
           branchDisabled={branchDisabled}
           branchTitle={branchTitle}
+          onEditResendMessage={canProtocolForkNow && !readOnly ? handleEditResendStart : undefined}
+          editResendTitle={editResendTitle}
+          editingMessage={editing}
+          onEditResendSubmit={handleEditResendSubmit}
+          onEditResendCancel={handleEditResendCancel}
+          onRegenerateTurn={canSend && !turnBusy && canProtocolForkNow ? handleRegenerateTurn : undefined}
           onQuoteMessage={canSend ? (text) => composerRef.current?.quoteIntoDraft(text) : undefined}
           onRetryTurn={canSend && !turnBusy ? (target) => { void composerRef.current?.retry(target); } : undefined}
           onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}

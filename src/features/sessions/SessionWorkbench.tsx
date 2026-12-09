@@ -2196,9 +2196,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     revertHunk: (id, scope, path, baseRef, expectedHash, hunk) => acp.revertHunk(id, scope, path, baseRef, expectedHash, hunk),
     undoRevert: (id, undoId) => acp.undoRevert(id, undoId),
     forkSession: async (id, sourceNativeId, messageId, options) => {
-      const forked = await acp.forkSession(id, sourceNativeId, messageId);
+      // An edited prompt is sent by the new conversation once the fork is resumed
+      // (ADR-4); nothing is prefilled then.
+      const forked = await acp.forkSession(id, sourceNativeId, messageId, options?.initialPrompt ?? null);
       if (forked) {
-        const prefill = options?.prefillDraft ?? '';
+        const prefill = options?.initialPrompt ? '' : options?.prefillDraft ?? '';
         if (prefill.trim()) writeAcpDraft(forked.id, prefill);
         registerConversation(forked);
         onFailure(null);

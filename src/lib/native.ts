@@ -14,7 +14,7 @@ import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
 import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
@@ -982,9 +982,11 @@ export const acp = {
     command<AcpHunkRevertResult>('acp_revert_hunk', { sessionId, scope, path, baseRef, expectedHash, hunk }),
   /** Undo the latest revert when none of its files changed since. */
   undoRevert: (sessionId: string, undoId: string) => command<AcpUndoResult>('acp_undo_revert', { sessionId, undoId }),
-  /** Fork a session via declared `session/fork` capability and open a new independent conversation (R6). */
-  forkSession: (sessionId: string, sourceNativeId: string | null = null, messageId: string | null = null) =>
-    command<AcpSessionSnapshot>('acp_fork_session', { sessionId, sourceNativeId, messageId }),
+  /** Fork a session via declared `session/fork` capability and open a new independent conversation (R6).
+   *  With `initialPrompt` the new conversation sends it once the fork is resumed (ADR-4); a
+   *  failure after the agent forked carries the code `acp_fork_start_failed`. */
+  forkSession: (sessionId: string, sourceNativeId: string | null = null, messageId: string | null = null, initialPrompt: AcpForkPrompt | null = null) =>
+    command<AcpSessionSnapshot>('acp_fork_session', { sessionId, sourceNativeId, messageId, initialPrompt }),
   /** Safely write sanitized conversation Markdown to a user-selected file path (R9). */
   exportMarkdown: (destination: string, content: string) => command<void>('acp_export_markdown', { destination, content }),
   /** Reusable ACP launch presets (credentials are stripped before persistence). */

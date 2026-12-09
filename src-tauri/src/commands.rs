@@ -4328,29 +4328,50 @@ pub async fn acp_undo_revert(session_id: String, undo_id: String) -> Result<crat
 }
 
 /// Fork an ACP session using declared `session/fork` capability and open the
-/// resulting independent conversation.
+/// resulting independent conversation. With `initial_prompt` the new
+/// conversation sends it once the forked session has been resumed (ADR-4).
+/// A failure after the agent forked is reported as `acp_fork_start_failed`, so
+/// the view gives the prompt back instead of keeping it in the editor.
 #[tauri::command]
 pub async fn acp_fork_session(
     app: AppHandle,
     session_id: String,
     source_native_id: Option<String>,
     message_id: Option<String>,
+    initial_prompt: Option<crate::acp::AcpForkPrompt>,
 ) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
     blocking(move || {
-        match crate::acp::fork_session_prepare(&session_id, source_native_id.as_deref(), message_id.as_deref())
-            .map_err(native_error)?
-        {
+        let target = crate::acp::fork_session_prepare(&session_id, source_native_id.as_deref(), message_id.as_deref(), initial_prompt)
+            .map_err(fork_error)?;
+        match target {
             crate::acp::ForkTarget::Endpoint(snapshot) => Ok(*snapshot),
             crate::acp::ForkTarget::Launch(envelope) => {
-                let launched = launch_now(&app, *envelope)?;
-                let new_id = launched
+                let forked = envelope.resume_native_id.clone().unwrap_or_default();
+                let launched = launch_now(&app, *envelope);
+                // Taken by the new conversation, or left by a launch that failed.
+                crate::acp::take_fork_attachments(&forked);
+                let started = launched.map_err(|error| ApiError { code: FORK_START_FAILED, ..error })?;
+                let new_id = started
                     .session_id
-                    .ok_or_else(|| native_error("分叉会话已创建但未返回会话编号".into()))?;
+                    .ok_or_else(|| fork_error(crate::acp::ForkError::Start("分叉会话已创建但未返回会话编号".into())))?;
                 crate::acp::snapshot(&new_id).map_err(native_error)
             }
         }
     })
     .await
+}
+
+/// The error code of a fork whose agent-side session exists but whose new
+/// conversation did not start.
+const FORK_START_FAILED: &str = "acp_fork_start_failed";
+
+fn fork_error(error: crate::acp::ForkError) -> ApiError {
+    let started = matches!(error, crate::acp::ForkError::Start(_));
+    let mut api = native_error(error.message().to_owned());
+    if started {
+        api.code = FORK_START_FAILED;
+    }
+    api
 }
 
 /// Safely write sanitized conversation Markdown to a user-selected file path.

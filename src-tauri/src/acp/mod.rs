@@ -250,6 +250,18 @@ enum SetupError {
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static SESSIONS: LazyLock<Mutex<HashMap<String, Arc<Session>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+/// The attachments of an edited prompt a fork sends first (ADR-4), keyed by
+/// the forked native session id until the conversation continuing it is
+/// created. The launch envelope carries the text only; the pictures never
+/// enter a launch plan or a restore record.
+static FORK_ATTACHMENTS: LazyLock<Mutex<HashMap<String, Vec<AcpAttachment>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// The attachments a fork staged for the conversation continuing `native`.
+/// Taken once: a later conversation of the same session never sends them.
+pub(crate) fn take_fork_attachments(native: &str) -> Vec<AcpAttachment> {
+    guard(&FORK_ATTACHMENTS).remove(native).unwrap_or_default()
+}
 
 /// Where an ACP conversation starts.
 #[derive(Clone, Debug)]
@@ -931,6 +943,9 @@ pub(crate) struct Session {
     /// The launch's first prompt until it has been submitted (or dropped
     /// because the requested resume did not happen).
     initial_prompt: Mutex<Option<String>>,
+    /// The attachments sent with that first prompt: an edited prompt a fork
+    /// resends (ADR-4). Dropped together with it.
+    initial_attachments: Mutex<Vec<AcpAttachment>>,
     /// The mode, model and thought level the launch chose, until they have been
     /// applied once the session is ready (ADR-3). Taken, so a reconnect never
     /// applies them again over a later change.
@@ -1142,6 +1157,7 @@ impl Session {
             auth_error: Mutex::new(None),
             resume_target: spec.resume_native_id.clone(),
             initial_prompt: Mutex::new(spec.initial_prompt.clone()),
+            initial_attachments: Mutex::new(spec.resume_native_id.as_deref().map(take_fork_attachments).unwrap_or_default()),
             initial_settings: Mutex::new(spec.session_environment.initial_settings.clone()),
             yolo_mode: spec.yolo_mode.clone(),
             replaying: AtomicBool::new(false),
@@ -2292,7 +2308,15 @@ impl Session {
         };
 
         if let Some((local_id, target_id)) = rekey_plan {
-            let renamed = guard(&self.timeline).rekey(&local_id, &target_id);
+            let renamed = {
+                let mut timeline = guard(&self.timeline);
+                let renamed = timeline.rekey(&local_id, &target_id);
+                if renamed == target_id {
+                    // The agent named this prompt itself (ADR-4).
+                    timeline.bind_user_message(&target_id);
+                }
+                renamed
+            };
             if renamed == target_id {
                 guard(&self.media).rebind_message(&local_id, &target_id);
                 {
@@ -2361,7 +2385,12 @@ impl Session {
                 _ => Some(blocks.iter().filter_map(|block| timeline::block_text(block)).collect::<Vec<_>>().join("\n")),
             };
             let turn_id = self.current_turn_id();
-            let item = guard(&self.timeline).set_message("user", message_id, subagent, &turn_id, text.as_deref(), None, None);
+            let item = {
+                let mut timeline = guard(&self.timeline);
+                let item = timeline.set_message("user", message_id, subagent, &turn_id, text.as_deref(), None, None);
+                let bound = if subagent.is_none() { timeline.bind_user_message(message_id) } else { None };
+                bound.unwrap_or(item)
+            };
             self.emit_update(AcpUpdate::Item { item });
             self.trim_timeline();
             return;
@@ -2402,7 +2431,7 @@ impl Session {
             text.push_str(&kinds.join("、"));
         }
         let turn_id = self.current_turn_id();
-        let (outcome, refreshed_subagent) = {
+        let (outcome, refreshed_subagent, bound_message) = {
             let mut timeline = guard(&self.timeline);
             // History replayed by session/load arrives without turns. A replayed
             // block without a message id is one history message: it gets an id
@@ -2413,14 +2442,22 @@ impl Session {
                 None if self.replaying.load(Ordering::SeqCst) => Some(timeline.auto_id(&format!("replay-{role}"))),
                 None => None,
             };
-            let message_id = update.get("messageId").and_then(Value::as_str).or(replayed.as_deref());
+            let named = update.get("messageId").and_then(Value::as_str);
+            let message_id = named.or(replayed.as_deref());
             let outcome = timeline.append_chunk(role, message_id, subagent, &turn_id, &text);
+            // A root prompt filed under the id the agent sent may be named back
+            // to it (ADR-4); a replay-order id never is.
+            let bound = if role == "user" && subagent.is_none() && !outcome.id.is_empty() && named == Some(outcome.id.as_str()) {
+                timeline.bind_user_message(&outcome.id)
+            } else {
+                None
+            };
             let refreshed = if role == "agent" {
                 subagent.and_then(|child| timeline.refresh_subagent_summary(child))
             } else {
                 None
             };
-            (outcome, refreshed)
+            (outcome, refreshed, bound)
         };
         let has_media = !inbound.is_empty();
         for (kind, mime, data) in inbound {
@@ -2449,6 +2486,10 @@ impl Session {
                 turn_id: outcome.turn_id,
                 subagent: outcome.subagent,
             });
+        }
+        // The chunk made the message; the whole item carries its binding.
+        if let Some(item) = bound_message.filter(|_| !outcome.collapsed_duplicate) {
+            self.emit_update(AcpUpdate::Item { item });
         }
         if let Some(entry) = refreshed_subagent {
             self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
@@ -3444,6 +3485,7 @@ impl Session {
                 attachments: labels,
                 sender: None,
                 recipient: None,
+                protocol_bound: false,
             })
         };
         let provisional: Vec<AcpAttachmentLabel> = attachments
@@ -3659,6 +3701,7 @@ impl Session {
         let mut needs_snapshot = false;
         let mut renamed_pair: Option<(String, String)> = None;
         let mut media_rebound = false;
+        let mut bound_item: Option<AcpTimelineItem> = None;
         let rebound = message_id.as_deref().and_then(|id| {
             let current_id = {
                 guard(&self.prompt_echo)
@@ -3677,6 +3720,10 @@ impl Session {
                     timeline.get(id),
                     Some(AcpTimelineItem::Message(message)) if message.role == "user" && message.subagent.is_none()
                 );
+                if final_id == id || target_is_user {
+                    // The agent confirmed this id: it may be named back (ADR-4).
+                    bound_item = timeline.bind_user_message(id);
+                }
                 (final_id, changed, merged, target_is_user)
             };
             if final_id == id || target_is_user {
@@ -3734,6 +3781,9 @@ impl Session {
         } else {
             if let Some((from, to)) = renamed_pair {
                 self.emit_update(AcpUpdate::Rekey { from, to });
+            }
+            if let Some(item) = bound_item {
+                self.emit_update(AcpUpdate::Item { item });
             }
             if media_rebound {
                 self.publish_media();
@@ -4833,24 +4883,82 @@ pub(crate) enum ForkTarget {
     Launch(Box<crate::launch::LaunchEnvelope>),
 }
 
+/// The prompt a fork sends first once the forked session has been resumed:
+/// an edited message, or the original one again (ADR-4).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AcpForkPrompt {
+    pub text: String,
+    pub attachments: Vec<AcpAttachment>,
+}
+
+/// The longest first prompt a launch carries (the launch planner's limit),
+/// checked before anything is forked.
+const MAX_FORK_PROMPT_CHARS: usize = 20_000;
+
+/// Why a fork did not open its conversation: nothing was forked (`Fork`), or
+/// the agent forked the session but the conversation continuing it could not
+/// start (`Start`), so the prompt it was to send is still the user's.
+#[derive(Debug)]
+pub(crate) enum ForkError {
+    Fork(String),
+    Start(String),
+}
+
+impl ForkError {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Fork(message) | Self::Start(message) => message,
+        }
+    }
+}
+
 /// Call `session/fork` (strictly gated on `sessionCapabilities.fork`) and
 /// prepare the independent child conversation launch targeting the forked
-/// native session id.
+/// native session id. With `initial`, the child sends that prompt once the
+/// forked session has been resumed (never when it was not); a prompt the
+/// child could not send is refused before anything is forked.
 pub(crate) fn fork_session_prepare(
     id: &str,
     source_native_id: Option<&str>,
     message_id: Option<&str>,
-) -> Result<ForkTarget, String> {
-    let session = lookup(id)?;
-    let forked_native_id = session.fork_native_session(source_native_id, message_id)?;
+    initial: Option<AcpForkPrompt>,
+) -> Result<ForkTarget, ForkError> {
+    let session = lookup(id).map_err(ForkError::Fork)?;
+    let initial = match initial {
+        Some(prompt) => {
+            let text = prompt.text.trim().to_owned();
+            if text.is_empty() {
+                return Err(ForkError::Fork("编辑后的提示词为空".into()));
+            }
+            if text.chars().count() > MAX_FORK_PROMPT_CHARS {
+                return Err(ForkError::Fork("提示词过长，请先缩短后再启动。".into()));
+            }
+            session.check_attachments(&prompt.attachments).map_err(ForkError::Fork)?;
+            Some(AcpForkPrompt { text, attachments: prompt.attachments })
+        }
+        None => None,
+    };
+    let forked_native_id = session.fork_native_session(source_native_id, message_id).map_err(ForkError::Fork)?;
+    let (initial_prompt, attachments) = match initial {
+        Some(prompt) => (Some(prompt.text), prompt.attachments),
+        None => (None, Vec::new()),
+    };
+    if !attachments.is_empty() {
+        guard(&FORK_ATTACHMENTS).insert(forked_native_id.clone(), attachments);
+    }
     let preference = guard(&session.connection).preference;
     if let Some(link) = session.endpoint.clone() {
         let mut spec = endpoint_spec();
         spec.protocol = preference;
         spec.mode = session.mode;
-        spec.resume_native_id = Some(forked_native_id);
+        spec.resume_native_id = Some(forked_native_id.clone());
         spec.session_environment = session.environment.clone();
-        let snapshot = start_endpoint(spec, link, None)?;
+        spec.initial_prompt = initial_prompt;
+        let started = start_endpoint(spec, link, None);
+        // Taken by the new conversation, or left by a start that failed.
+        take_fork_attachments(&forked_native_id);
+        let snapshot = started.map_err(ForkError::Start)?;
         return Ok(ForkTarget::Endpoint(Box::new(snapshot)));
     }
     let directory = if session.directory.as_os_str().is_empty() {
@@ -4864,7 +4972,7 @@ pub(crate) fn fork_session_prepare(
             project_id: session.project_id.clone(),
             session_id: None,
             directory,
-            initial_prompt: None,
+            initial_prompt,
             mode: session.mode,
             resume_latest: false,
             agent: None,
@@ -5296,12 +5404,18 @@ fn open_negotiating(
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
     let requested = WireVersion::requested(spec.protocol);
+    // The attempt's session takes a fork's staged attachments; a retried attempt
+    // gets them again (ADR-4).
+    let staged = spec.resume_native_id.as_deref().and_then(|native| guard(&FORK_ATTACHMENTS).get(native).cloned());
     let first = connect(1)?;
     match open_attempt(spec, first, restored.clone(), requested, 1, None) {
         Ok(snapshot) => Ok(snapshot),
         Err(OpenFailure::Retry(rejection)) => {
             if spec.protocol != ProtocolPreference::Auto || requested != WireVersion::V2 || !may_retry_v1(&rejection) {
                 return Err(no_common_version_message(&rejection));
+            }
+            if let (Some(native), Some(attachments)) = (spec.resume_native_id.as_ref(), staged) {
+                guard(&FORK_ATTACHMENTS).insert(native.clone(), attachments);
             }
             // A fresh transport and process: the failed attempt is gone and
             // nothing was created on it.
@@ -5802,12 +5916,13 @@ impl Session {
         if !settings.is_empty() {
             self.apply_initial_settings(&settings);
         }
+        let attachments = std::mem::take(&mut *guard(&self.initial_attachments));
         let Some(prompt) = guard(&self.initial_prompt).take() else { return Ok(()) };
         if self.resume_target.is_some() && !resumed {
             self.notice("info", "prompt_not_sent", "原会话没有恢复，首条提示没有发送");
             return Ok(());
         }
-        self.begin_turn(&prompt, &[], None)
+        self.begin_turn(&prompt, &attachments, None)
     }
 
     /// Where one initial setting goes in the configuration the agent declared
@@ -7700,11 +7815,12 @@ mod refinement_tests {
         });
         let snap1 = open(v2_spec(dir1.path()), io1).unwrap();
         assert!(!snap1.agent.session_capabilities.fork);
-        let err = match fork_session_prepare(&snap1.id, None, None) {
+        let err = match fork_session_prepare(&snap1.id, None, None, None) {
             Ok(_) => panic!("未声明 fork 时必须拒绝"),
             Err(err) => err,
         };
-        assert!(err.contains("sessionCapabilities.fork"), "{err}");
+        assert!(matches!(err, ForkError::Fork(_)), "{err:?}");
+        assert!(err.message().contains("sessionCapabilities.fork"), "{err:?}");
         close(&snap1.id).unwrap();
         worker1.join().unwrap();
 
@@ -7733,7 +7849,7 @@ mod refinement_tests {
         });
         let snap2 = open(v2_spec(dir2.path()), io2).unwrap();
         assert!(snap2.agent.session_capabilities.fork);
-        match fork_session_prepare(&snap2.id, None, Some("msg-42")).unwrap() {
+        match fork_session_prepare(&snap2.id, None, Some("msg-42"), None).unwrap() {
             ForkTarget::Launch(envelope) => {
                 assert_eq!(envelope.resume_native_id.as_deref(), Some("v2-forked-1"));
                 assert_eq!(envelope.request.interaction, Some(crate::launch::InteractionMode::Acp));
