@@ -257,6 +257,69 @@ test('buildStageMoreMenu promotes single-item groups and prunes empty groups for
   assert.ok(!remoteActions.some((action) => action.id === 'acp-fork'));
 });
 
+test('R5 buildStageMoreMenu offers the detailed process as a checkable view entry with Ctrl+O, only for a conversation view', () => {
+  const base = {
+    isAcp: true,
+    acpIsLive: true,
+    declaredList: true,
+    declaredFork: true,
+    canDeleteHistory: false,
+    turnInFlight: false,
+    diagnosticsCount: 0,
+    running: true,
+    busy: false,
+    reviewBusy: false,
+    hasDirectory: true,
+    hasLocalProject: true,
+    isRemote: false,
+    worktreeCount: 0,
+    pinned: false,
+    reviewMarked: false,
+    collapsed: false,
+  };
+  let toggled = 0;
+  const labels = { ...STAGE_LABELS, acpDetailView: '显示详细过程', acpDetailViewHint: '展开工具调用、思考和中间步骤' };
+  const build = (extra) => buildStageMoreMenu({ ...base, labels, callbacks: { onToggleDetailView: () => { toggled += 1; } }, ...extra });
+
+  for (const detailView of [false, true]) {
+    const nodes = build({ detailView });
+    // No new top-level entry: it sits in "整理与视图" beside the other view entries.
+    assert.equal(countTopLevelEntries(nodes), 6);
+    assert.ok(!nodes.some((node) => node.id === 'acp-detail-view'));
+    const organize = nodes.find((node) => node.id === 'organize-and-view');
+    const ids = organize.items.map((node) => node.id);
+    assert.deepEqual(ids.slice(ids.indexOf('organize-divider')), ['organize-divider', 'acp-detail-view', 'appearance', 'shortcuts']);
+    const entry = organize.items.find((node) => node.id === 'acp-detail-view');
+    assert.equal(entry.label, '显示详细过程');
+    assert.equal(entry.checked, detailView);
+    assert.equal(entry.ariaPressed, detailView);
+    assert.equal(entry.shortcut, 'Ctrl+O');
+    assert.equal(entry.ariaDescription, '展开工具调用、思考和中间步骤');
+    assert.equal(entry.dataAttrs['data-acp-menu-detail'], '');
+    entry.onSelect();
+  }
+  assert.equal(toggled, 2);
+
+  // A terminal, or a view that offers no switch (a peek), has no entry.
+  const without = (extra) => !flattenMenuActions(build(extra)).some((action) => action.id === 'acp-detail-view');
+  assert.ok(without({ isAcp: false, detailView: false }));
+  assert.ok(without({ detailView: undefined }));
+  assert.ok(without({ detailView: false, labels: STAGE_LABELS }));
+  // The session row menu never carries it.
+  const row = buildSessionRowMenu({ ...base, canPeek: false, canOpenBeside: false, labels: ROW_LABELS });
+  assert.ok(!flattenMenuActions(row).some((action) => action.id === 'acp-detail-view'));
+});
+
+test('R5 the shortcut panel and the workbench key handler both carry Ctrl+O for the detailed process', () => {
+  const workbenchSrc = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
+  const shortcutsSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchShortcuts.tsx', import.meta.url), 'utf8');
+  assert.match(shortcutsSrc, /\{ keys: \[\['Ctrl', 'O'\]\], label: t\('sessions\.kbAcpDetailView'\) \}/);
+  assert.match(workbenchSrc, /event\.ctrlKey && !event\.metaKey && !event\.shiftKey && !event\.altKey && \(event\.key\.toLowerCase\(\) === 'o'/);
+  assert.match(workbenchSrc, /closest\('\.xterm'\)/);
+  assert.match(workbenchSrc, /toggleAcpDetail\(/);
+  assert.match(workbenchSrc, /onToggleDetailView: \(\) => \{ toggleAcpDetail\(session\.id\); \}/);
+});
+
 test('pruneMenuNodes strips redundant dividers and recursively promotes single-item submenus', () => {
   const pruned = pruneMenuNodes([
     { kind: 'divider', id: 'd0' },

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
@@ -8,6 +8,7 @@ import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDuration } from './AcpDuration';
 import { AcpInboundImages } from './AcpImagePreview';
+import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { stepSummaryShown, type ProcessItem } from './timelineModel';
@@ -149,6 +150,8 @@ export const AcpStep = memo(function AcpStep({
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const [override, setOverride] = useViewMemory<boolean | null>(`step:${item.id}`, null);
+  // The detailed process (ADR-5) opens thoughts, long interim text and tool steps.
+  const detail = useContext(AcpDetailContext);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
   // Starts unforced, so a step that mounts already targeted opens too, and repeated locateNonce re-opens.
@@ -191,7 +194,7 @@ export const AcpStep = memo(function AcpStep({
   if (item.kind === 'message' && item.role !== 'thought') {
     // Interim text reads whole as plain text; only a long one folds to a few lines.
     const long = item.text.length > LONG_NOTE || item.text.split('\n').length > LONG_NOTE_LINES;
-    const all = override ?? false;
+    const all = override ?? detail;
     return <div
       className={styles.stepNoteRow}
       data-item-id={item.id}
@@ -215,7 +218,7 @@ export const AcpStep = memo(function AcpStep({
   }
 
   if (item.kind === 'message') {
-    const open = override ?? false;
+    const open = override ?? detail;
     const preview = previewText(item.text);
     return <div
       className={styles.step}
@@ -255,7 +258,7 @@ export const AcpStep = memo(function AcpStep({
   const status: StepStatus = ended && (call.status === 'pending' || call.status === 'in_progress') ? 'interrupted' : call.status;
   const answerable = !!call.permission && acpCardAnswerable(snapshot, call.permission.requestId);
   // Failed tool steps stay compact and folded by default unless carrying a live approval/question (R4).
-  const open = override ?? answerable;
+  const open = override ?? (answerable || detail);
   const title = call.title || call.callId;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
   const baseSummary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));

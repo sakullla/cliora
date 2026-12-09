@@ -39,7 +39,9 @@ import type { AccessAnswer } from './acp/AcpAccessCard';
 import { AcpActionDock, pendingActionDockItems } from './acp/AcpAskUserDock';
 import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
+import { AcpContextNotice } from './acp/AcpContextNotice';
 import { AcpCopyButton } from './acp/AcpCopyButton';
+import { AcpDetailContext, useAcpDetail } from './acp/acpDetailContext';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
@@ -51,13 +53,14 @@ import { AcpPlan } from './acp/AcpPlan';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
+import { ViewMemoryEpochContext } from './acp/acpRenderCache';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import type { AcpMessageEdit } from './acp/AcpMessage';
 import { readAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
 import { acpCanForkAt, buildAcpConversationSummary, buildBranchDraftFromMessage, planResendAttachments, type AcpRegenerateTarget } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
-import { acpRunPhase, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
+import { acpRunPhase, hasCompactCommand, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
 import { createChangedFilesExtractor, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
 import {
   AcpDiffCommentsContext,
@@ -391,6 +394,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 }, ref) {
   const { t, i18n } = useTranslation();
   const snapshot = conversation.snapshot;
+  // R5: this conversation's "show detailed process" switch (ADR-5).
+  const detailView = useAcpDetail(snapshot.id);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const lastSnapshotRef = useRef({ id: snapshot.id, seq: snapshot.seq });
@@ -1457,14 +1462,25 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const diagnosticsText = useMemo(() => live ? '' : snapshot.diagnostics.join('\n'), [live, snapshot.diagnostics]);
   // A running conversation keeps them in the pane menu; once it ends they help explain why.
   const showDiagnostics = !live && snapshot.diagnostics.length > 0;
+  // ADR-7: `/compact` is offered only where the agent declared it, sent like any prompt
+  // (queued while a turn runs).
+  const canCompact = hasCompactCommand(snapshot.commands);
+  const compactContext = useCallback(() => {
+    setError('');
+    void composerRef.current?.submitPlainText?.('/compact').catch((value: unknown) => {
+      setError(String((value as { message?: string })?.message ?? value));
+    });
+  }, []);
+  const summaryFromNotice = useCallback(() => openSummaryNewForTurn(null), [openSummaryNewForTurn]);
 
-  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><AcpDiffCommentsContext.Provider value={diffCommentsContextValue}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-peeking={peeking || undefined} data-acp-peeking={peeking || undefined} data-focused={(active && focused && !suspendInput) || undefined} data-running={live || undefined}>
+  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><ViewMemoryEpochContext.Provider value={detailView.epoch}><AcpDetailContext.Provider value={detailView.detail}><AcpDiffCommentsContext.Provider value={diffCommentsContextValue}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-peeking={peeking || undefined} data-acp-peeking={peeking || undefined} data-focused={(active && focused && !suspendInput) || undefined} data-running={live || undefined}>
     {!peeking && header}
     <div
       ref={bodyRef}
       className={styles.acpBody}
       data-acp-body={snapshot.id}
       data-peeking={peeking || undefined}
+      data-acp-detail={detailView.detail ? '' : undefined}
       data-inspector-open={inspectorEffectiveOpen ? '' : undefined}
       data-diff-open={inspectorShowingDiff ? '' : undefined}
       data-drop-active={showDropOverlay || undefined}
@@ -1650,6 +1666,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           focusNonce={dockFocus.nonce}
           onExpandedChange={setActionDockExpanded}
         />}
+        {live && !login && !readOnly && <AcpContextNotice
+          sessionId={snapshot.id}
+          usage={snapshot.info?.usage}
+          canCompact={canCompact}
+          busy={!!pending}
+          onCompact={compactContext}
+          onSummary={summaryFromNotice}
+        />}
         {/* Hidden rather than removed while a login stands in for it or the conversation has
             ended, so the draft (and a prompt a failed turn gave back) is still there afterwards. */}
         <AcpComposer
@@ -1747,5 +1771,5 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
     {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} onFork={supportsFork ? (sourceNativeId) => handleForkSession(sourceNativeId, null) : undefined} onNewWithSummary={(summaryPrompt) => handleNewWithSummary(summaryPrompt)} />, document.body)}
     {exportOpen && createPortal(<AcpExportDialog open={exportOpen} snapshot={snapshot} toolName={toolName} branch={worktreeChanges?.branch ?? null} onClose={() => setExportOpen(false)} onExportFile={onExportMarkdownFile} />, document.body)}
-  </div></AcpDiffCommentsContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
+  </div></AcpDiffCommentsContext.Provider></AcpDetailContext.Provider></ViewMemoryEpochContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
 });

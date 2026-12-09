@@ -1583,4 +1583,12 @@ export default {
   acpRevertUndoBusy: 'A turn is running; undo after it ends',
   acpRevertUndoUnavailable: 'Reverts cannot be undone in this session',
   acpRevertUndoFailed: 'Undo failed: {{reason}}',
+  // R5 / R7: detailed process view and the near-limit context notice
+  acpDetailView: 'Show detailed process',
+  acpDetailViewHint: 'Expand tool calls, thoughts and interim steps (this session only)',
+  kbAcpDetailView: 'Show or hide the detailed process',
+  acpContextNotice: 'Context {{percent}}% used, near the limit',
+  acpContextCompact: 'Compact context',
+  acpContextSummaryHint: 'Start a new conversation with a redacted summary; this one stays',
+  acpContextNoticeDismiss: 'Dismiss',
 };

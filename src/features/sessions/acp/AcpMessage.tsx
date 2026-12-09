@@ -11,6 +11,7 @@ import { AcpCodeBlock } from './AcpCodeBlock';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
+import { AcpDetailContext } from './acpDetailContext';
 import { AcpSessionContext, AcpToolContext, imageFileName } from './acpImageCache';
 import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { useRevealOnce, useViewMemory } from './acpRenderCache';
@@ -353,7 +354,10 @@ export const AcpMessage = memo(function AcpMessage({
   const messageRef = useRef<HTMLDivElement | null>(null);
   const thoughtSummaryRef = useRef<HTMLElement | null>(null);
   const structuredHeadRef = useRef<HTMLButtonElement | null>(null);
-  const [thoughtOpen, setThoughtOpen] = useViewMemory(`thought:${message.id}`, false);
+  // A thought folds unless the detailed process is shown (ADR-5) or the reader chose.
+  const detail = useContext(AcpDetailContext);
+  const [thoughtChoice, setThoughtOpen] = useViewMemory<boolean | null>(`thought:${message.id}`, null);
+  const thoughtOpen = thoughtChoice ?? detail;
   const [structuredOpen, setStructuredOpen] = useViewMemory(`msg-fold:${message.id}`, false);
   const [userOpen, setUserOpen] = useViewMemory(`user-fold:${message.id}`, false);
   const [openError, setOpenError] = useState('');

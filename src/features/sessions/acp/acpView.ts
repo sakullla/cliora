@@ -692,6 +692,34 @@ export function usageLevel(used: number, size: number): { ratio: number | null; 
   return { ratio, high: ratio >= USAGE_HIGH };
 }
 
+/** After the reader dismissed the near-limit notice, usage has to fall below this share
+ *  before crossing USAGE_HIGH can show it again (ADR-7): a reading that hovers around
+ *  the threshold does not bring a closed notice back. */
+export const USAGE_NOTICE_REARM = 0.6;
+
+/** What a conversation remembers about its near-limit notice. */
+export type ContextNoticeMemory = { dismissed: boolean };
+
+/**
+ * Whether the near-limit notice above the input shows for this usage, and what to
+ * remember (R7). Without a reported usage or a known window size nothing shows and
+ * nothing changes. A dismissal holds until usage falls below USAGE_NOTICE_REARM.
+ */
+export function contextNoticeState(
+  memory: ContextNoticeMemory,
+  usage: { used: number; size: number } | null | undefined,
+): { show: boolean; ratio: number | null; memory: ContextNoticeMemory } {
+  const ratio = usage ? usageLevel(usage.used, usage.size).ratio : null;
+  if (ratio === null) return { show: false, ratio, memory };
+  const next = memory.dismissed && ratio < USAGE_NOTICE_REARM ? { dismissed: false } : memory;
+  return { show: !next.dismissed && ratio >= USAGE_HIGH, ratio, memory: next };
+}
+
+/** Whether the agent declared a `/compact` command the notice can offer. */
+export function hasCompactCommand(commands: readonly { name: string }[] | null | undefined): boolean {
+  return (commands ?? []).some((command) => command.name.replace(/^\//, '').trim().toLowerCase() === 'compact');
+}
+
 /** Lines past which a code block offers to fold itself away. */
 export const CODE_FOLD_MIN_LINES = 12;
 

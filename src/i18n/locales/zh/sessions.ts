@@ -1583,4 +1583,12 @@ export default {
   acpRevertUndoBusy: '轮次运行中，结束后再撤销',
   acpRevertUndoUnavailable: '当前会话无法撤销回退',
   acpRevertUndoFailed: '撤销失败：{{reason}}',
+  // R5 / R7: detailed process view and the near-limit context notice
+  acpDetailView: '显示详细过程',
+  acpDetailViewHint: '展开工具调用、思考和中间步骤（仅本会话）',
+  kbAcpDetailView: '显示/隐藏详细过程',
+  acpContextNotice: '上下文已用 {{percent}}%，接近上限',
+  acpContextCompact: '压缩上下文',
+  acpContextSummaryHint: '携带脱敏的上下文摘要开启新对话，当前会话保留',
+  acpContextNoticeDismiss: '关闭提示',
 };

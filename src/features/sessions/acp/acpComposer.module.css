@@ -289,6 +289,37 @@
 .settingSelect:focus:not(:focus-visible), .usage:focus:not(:focus-visible) { outline: none; box-shadow: none; }
 .settingSelect:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; box-shadow: none; }
 
+/* The near-limit notice (R7): one quiet line in the reading column right above the
+   input, amber like the meter's own "near the limit", with its actions inline. */
+.contextNotice {
+  display: flex; flex: none; align-items: center; gap: var(--space-2);
+  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
+  padding: var(--space-1) var(--space-1_5) var(--space-1) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--line));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--warning) 7%, var(--acp-surface-subtle));
+  color: var(--text-2); font-size: var(--fs-micro); line-height: 1.35;
+}
+.contextNoticeIcon { flex: none; color: var(--warning); }
+.contextNoticeText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contextNoticeActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); }
+.contextNoticeAction {
+  display: inline-flex; align-items: center; min-height: 22px; padding: 0 var(--space-2);
+  border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent;
+  color: var(--accent); font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+.contextNoticeAction:hover:not(:disabled) { border-color: var(--line); background: var(--row-hover); }
+.contextNoticeAction:disabled { cursor: not-allowed; opacity: .45; }
+.contextNoticeAction:focus-visible, .contextNoticeDismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.contextNoticeDismiss {
+  display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0;
+  padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent;
+  color: var(--text-3); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.contextNoticeDismiss:hover { background: var(--row-hover); color: var(--text); }
+
 /* Context usage: crisp pill telemetry with a small ring and K/M/B figures. */
 .usage {
   position: relative; display: inline-flex; flex: none; align-items: center; gap: var(--space-1_25);

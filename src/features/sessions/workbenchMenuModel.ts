@@ -104,6 +104,9 @@ export type StageMoreMenuLabels = {
   collapseHint?: string;
   menuAppearance: string;
   menuShortcuts: string;
+  /** The conversation's "show detailed process" switch (ADR-5). */
+  acpDetailView?: string;
+  acpDetailViewHint?: string;
   acpEndTurn: string;
   acpEndTurnHint: string;
   closeLabel: string;
@@ -130,9 +133,13 @@ export type StageMoreMenuCallbacks = {
   onToggleCollapse?: () => void;
   onAppearance?: () => void;
   onShortcuts?: () => void;
+  onToggleDetailView?: () => void;
   onEndTurn?: () => void;
   onClose?: () => void;
 };
+
+/** The key that switches the detailed process, the same on every platform (ADR-5). */
+export const ACP_DETAIL_VIEW_SHORTCUT = 'Ctrl+O';
 
 export type StageMoreMenuContext = {
   isAcp: boolean;
@@ -152,13 +159,16 @@ export type StageMoreMenuContext = {
   pinned: boolean;
   reviewMarked: boolean;
   collapsed: boolean;
+  /** Whether the conversation shows its detailed process; absent outside a conversation
+   *  view, which then offers no switch. */
+  detailView?: boolean;
   labels: StageMoreMenuLabels;
   callbacks?: StageMoreMenuCallbacks;
 };
 
 export type SessionRowMenuLabels = Omit<
   StageMoreMenuLabels,
-  'groupOrganizeAndView' | 'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts'
+  'groupOrganizeAndView' | 'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'acpDetailView' | 'acpDetailViewHint'
 > & {
   peekSession: string;
   openBeside?: string;
@@ -166,7 +176,7 @@ export type SessionRowMenuLabels = Omit<
 
 export type SessionRowMenuCallbacks = Omit<
   StageMoreMenuCallbacks,
-  'onTaskChanges' | 'onAppearance' | 'onShortcuts'
+  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleDetailView'
 > & {
   onPeek?: () => void;
   onOpenBeside?: () => void;
@@ -174,7 +184,7 @@ export type SessionRowMenuCallbacks = Omit<
 
 export type SessionRowMenuContext = Omit<
   StageMoreMenuContext,
-  'reviewBusy' | 'labels' | 'callbacks'
+  'reviewBusy' | 'labels' | 'callbacks' | 'detailView'
 > & {
   canPeek: boolean;
   canOpenBeside: boolean;
@@ -463,6 +473,19 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
         onSelect: callbacks?.onToggleCollapse,
       },
       { kind: 'divider', id: 'organize-divider' },
+      // A checkable view switch of the conversation (ADR-5), beside the other view entries.
+      ...(ctx.isAcp && ctx.detailView !== undefined && labels.acpDetailView ? [{
+        kind: 'action' as const,
+        id: 'acp-detail-view',
+        label: labels.acpDetailView,
+        icon: 'list' as const,
+        checked: ctx.detailView,
+        ariaPressed: ctx.detailView,
+        ariaDescription: labels.acpDetailViewHint,
+        shortcut: ACP_DETAIL_VIEW_SHORTCUT,
+        dataAttrs: { 'data-acp-menu-detail': '' },
+        onSelect: callbacks?.onToggleDetailView,
+      }] : []),
       {
         kind: 'action',
         id: 'appearance',

@@ -57,6 +57,7 @@ import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
 import { clearAcpDraft, remapAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
 import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
+import { readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import { searchOpenAcpSessions, type CrossSessionAcpMatch, type OpenAcpSearchSessionInput } from './acp/acpSearch';
 import { WorkbenchMenu } from './WorkbenchMenu';
@@ -5193,6 +5194,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         toggleSplit();
         return;
       }
+      // ADR-5: Ctrl+O (every platform) shows or hides the conversation's detailed process
+      // while a conversation is on stage. A terminal keeps the key: a focused terminal
+      // pane of a split, or any xterm, sends it to its CLI instead.
+      if (event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && (event.key.toLowerCase() === 'o' || event.code === 'KeyO')
+        && !peekSessionIdRef.current && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+        const target = event.target instanceof Element ? event.target : null;
+        const pane = target?.closest<HTMLElement>('[data-pane-session]');
+        if (!target?.closest('.xterm') && (!pane || pane.dataset.acp === 'true')) {
+          event.preventDefault();
+          toggleAcpDetail(pane?.dataset.paneSession ?? selectedIdRef.current);
+          return;
+        }
+      }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
         event.preventDefault();
         toggleRail();
@@ -6631,11 +6645,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           pinned,
           reviewMarked,
           collapsed,
+          // A read-only peek offers no view switch of its own.
+          detailView: conversation && peekSessionId !== session.id ? readAcpDetail(session.id) : undefined,
           labels: {
             groupNewAndBranch: t('sessions.menuGroupNewAndBranch'),
             groupSessionAndDiagnostics: t('sessions.menuGroupSessionAndDiagnostics'),
             groupDirectoryAndCode: t('sessions.menuGroupDirectoryAndCode'),
             groupOrganizeAndView: t('sessions.menuGroupOrganizeAndView'),
+            acpDetailView: t('sessions.acpDetailView'),
+            acpDetailViewHint: t('sessions.acpDetailViewHint'),
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
             acpForkConversation: t('sessions.acpForkConversation'),
             acpForkConversationHint: t('sessions.acpForkConversationHint'),
@@ -6699,6 +6717,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               setAppearanceOpen(false);
               setShortcutsOpen(true);
             },
+            onToggleDetailView: () => { toggleAcpDetail(session.id); },
             onEndTurn: () => { void stopConversation(session.id); },
             onClose: () => { void endSession(session); },
           },

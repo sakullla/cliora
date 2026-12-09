@@ -1,4 +1,4 @@
-import { memo, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import {
@@ -8,6 +8,7 @@ import {
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpDuration } from './AcpDuration';
 import { AcpStep } from './AcpStep';
+import { AcpDetailContext } from './acpDetailContext';
 import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { toolKindView } from './acpView';
 import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
@@ -74,6 +75,8 @@ export const AcpProcess = memo(function AcpProcess({
   const { t } = useTranslation();
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
+  // The detailed process (ADR-5) opens an ended process too and shows every step loaded.
+  const detail = useContext(AcpDetailContext);
   const [choice, setChoice] = useViewMemory<boolean | null>(segment.id, null);
   // Starts unforced, so a process that mounts already targeted opens too, and repeated locateNonce re-opens.
   const forceKey = forceOpen ? `open:${locateNonce}` : '';
@@ -91,7 +94,7 @@ export const AcpProcess = memo(function AcpProcess({
   const pendingEarlier = useRef<{ id: string; top: number } | null>(null);
 
   const { items, summary, ended, interrupted } = segment;
-  const open = choice ?? (!ended || interrupted);
+  const open = choice ?? (detail || !ended || interrupted);
   const targeted = (id: string) => id === activeFindItemId || id === locatedId;
   const running = !ended;
   const latestId = running ? items[items.length - 1]?.id ?? null : null;
@@ -137,7 +140,9 @@ export const AcpProcess = memo(function AcpProcess({
   // once opened; huge turns stay windowed to PROCESS_STEP_PAGE rows at a time.
   const defaultStart = effectiveFilter
     ? (effectiveItems.length > PROCESS_STEP_PAGE ? effectiveItems.length - PROCESS_STEP_PAGE : 0)
-    : running
+    : detail
+      ? 0
+      : running
       ? (effectiveItems.length > PROCESS_RECENT ? effectiveItems.length - PROCESS_RECENT : 0)
       : (effectiveItems.length > PROCESS_STEP_PAGE ? effectiveItems.length - PROCESS_STEP_PAGE : 0);
   let start = stepWindow ? Math.max(0, Math.min(stepWindow.start, effectiveItems.length)) : defaultStart;

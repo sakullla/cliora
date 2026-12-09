@@ -1,8 +1,9 @@
-import { memo, useId, useRef, useState } from 'react';
+import { memo, useContext, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpToolCard } from './AcpToolCard';
+import { AcpDetailContext } from './acpDetailContext';
 import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import type { AcpToolItem, ToolGroupKindCount } from './timelineModel';
 import { toolKindView } from './acpView';
@@ -14,7 +15,7 @@ import styles from './acp.module.css';
  * summary of step count and tool-kind breakdown; expands on click or when find
  * / locate targets an item inside the group, preserving each original tool card.
  * The reader's choice is kept in the view memory, so it survives the group leaving the
- * rendered range.
+ * rendered range. With the detailed process shown (ADR-5) it starts open.
  */
 export const AcpToolGroup = memo(function AcpToolGroup({
   id,
@@ -50,7 +51,9 @@ export const AcpToolGroup = memo(function AcpToolGroup({
   const { t } = useTranslation();
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
-  const [open, setOpen] = useViewMemory(id, false);
+  const detail = useContext(AcpDetailContext);
+  const [choice, setOpen] = useViewMemory<boolean | null>(id, null);
+  const open = choice ?? detail;
   const [prevForceOpen, setPrevForceOpen] = useState(false);
   if (forceOpen !== prevForceOpen) {
     setPrevForceOpen(forceOpen);

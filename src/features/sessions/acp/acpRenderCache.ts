@@ -1,4 +1,4 @@
-import { useCallback, useContext, useState } from 'react';
+import { createContext, useCallback, useContext, useState } from 'react';
 import type { AcpSessionSnapshot, AcpToolCall } from '../../../types/acp';
 import { acpIsLive, acpTerminal } from '../acpSession.ts';
 import type { HighlightRun } from './acpHighlight';
@@ -22,6 +22,10 @@ export type TimelineAnchor = { following: boolean; key: string | null; offset: n
 type SessionCache = {
   /** Open/fold choices by a prefixed item or segment id. */
   memory: Map<string, unknown>;
+  /** View-wide settings of the conversation (`view:` keys: the detailed-process switch,
+   *  the context notice). Few and long-lived, so they never compete with the fold
+   *  choices for the memory's bound. */
+  settings: Map<string, unknown>;
   /** Highlighted runs by language and source, oldest first. */
   highlights: Map<string, HighlightRun[]>;
   anchor: TimelineAnchor | null;
@@ -38,9 +42,34 @@ const sessions = new Map<string, SessionCache>();
 
 function cacheOf(sessionId: string): SessionCache {
   let cache = sessions.get(sessionId);
-  if (!cache) sessions.set(sessionId, cache = { memory: new Map(), highlights: new Map(), anchor: null });
+  if (!cache) sessions.set(sessionId, cache = { memory: new Map(), settings: new Map(), highlights: new Map(), anchor: null });
   return cache;
 }
+
+export function readViewSetting<T>(sessionId: string, key: string): T | undefined {
+  return sessions.get(sessionId)?.settings.get(key) as T | undefined;
+}
+
+export function writeViewSetting(sessionId: string, key: string, value: unknown) {
+  cacheOf(sessionId).settings.set(key, value);
+}
+
+/** Forgets the open/fold choices whose key starts with one of `prefixes`, so their
+ *  views fall back to their defaults; every other choice stays. */
+export function clearViewMemory(sessionId: string, prefixes: readonly string[]) {
+  const memory = sessions.get(sessionId)?.memory;
+  if (!memory) return;
+  for (const key of [...memory.keys()]) {
+    if (prefixes.some((prefix) => key.startsWith(prefix))) memory.delete(key);
+  }
+}
+
+/**
+ * Bumped when the remembered choices of a conversation were reset from outside the
+ * views holding them (the detailed-process switch, ADR-5): every mounted view reads its
+ * remembered value again, so a forgotten choice gives way to the default at once.
+ */
+export const ViewMemoryEpochContext = createContext(0);
 
 export function readViewMemory<T>(sessionId: string, key: string): T | undefined {
   return sessions.get(sessionId)?.memory.get(key) as T | undefined;
@@ -168,13 +197,21 @@ export function useRevealOnce(key: string, forceKey: string, revisioned: boolean
 
 export function useViewMemory<T>(key: string, fallback: T): [T, (value: T) => void] {
   const sessionId = useContext(AcpSessionContext);
-  const [value, setValue] = useState<T>(() => {
-    const remembered = readViewMemory<T>(sessionId, key);
-    return remembered === undefined ? fallback : remembered;
-  });
+  const epoch = useContext(ViewMemoryEpochContext);
+  const remembered = () => {
+    const value = readViewMemory<T>(sessionId, key);
+    return value === undefined ? fallback : value;
+  };
+  const [state, setState] = useState<{ epoch: number; value: T }>(() => ({ epoch, value: remembered() }));
+  let value = state.value;
+  if (state.epoch !== epoch) {
+    // The choices were reset elsewhere: what is remembered now is the value.
+    value = remembered();
+    setState({ epoch, value });
+  }
   const set = useCallback((next: T) => {
     writeViewMemory(sessionId, key, next);
-    setValue(next);
+    setState((current) => ({ epoch: current.epoch, value: next }));
   }, [sessionId, key]);
   return [value, set];
 }
