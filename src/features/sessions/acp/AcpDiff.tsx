@@ -1,5 +1,6 @@
 import {
   Fragment,
+  type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
   useCallback,
   useContext,
@@ -47,6 +48,12 @@ import {
   type AcpDiffCommentSide,
   type AcpDiffViewMode,
 } from './diffCommentsModel';
+import {
+  buildSplitHunkRowMap,
+  computeRowLimitForHunk,
+  extractDiffHunks,
+  stepHunkIndex,
+} from './diffHunksModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
 
@@ -224,6 +231,14 @@ function commentTargetForSplitCell(cell: SplitDiffCell | null, side: AcpDiffComm
   return { side, line, lineKind, codeExcerpt: cell.text };
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
+  return Boolean(target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]'));
+}
+
 /**
  * A file change: its path (clickable when inside the session directory), added
  * and removed line counts, Unified/Split dual-pane toggle with narrow-screen
@@ -307,6 +322,10 @@ export function AcpDiff({
   }
   const [rowLimit, setRowLimit] = useState(ROW_LIMIT);
   const [expandedSkips, setExpandedSkips] = useState<Record<string, number>>({});
+  const [activeHunkIndex, setActiveHunkIndex] = useState(0);
+  const [highlightedHunkIndex, setHighlightedHunkIndex] = useState<number | null>(null);
+  const [pendingScrollHunk, setPendingScrollHunk] = useState<{ index: number; nonce: number } | null>(null);
+  const lastScrolledNonceRef = useRef(-1);
   const [wrap, setWrap] = useState(true);
   const [openError, setOpenError] = useState('');
   const [patchResult, setPatchResult] = useState<'' | 'copied' | 'failed'>('');
@@ -426,6 +445,10 @@ export function AcpDiff({
   useEffect(() => {
     setRowLimit(ROW_LIMIT);
     setExpandedSkips({});
+    setActiveHunkIndex(0);
+    setHighlightedHunkIndex(null);
+    setPendingScrollHunk(null);
+    lastScrolledNonceRef.current = -1;
   }, [path, oldText, newText]);
 
   const canExpandSkip = oldText != null && !partial && !previousOmitted;
@@ -485,6 +508,67 @@ export function AcpDiff({
     () => (effectiveViewMode === 'split' ? buildSplitDiffRows(shown) : []),
     [effectiveViewMode, shown],
   );
+
+  const hunks = useMemo(() => extractDiffHunks(displayRows), [displayRows]);
+  const safeActiveHunkIndex = hunks.length > 0
+    ? Math.min(Math.max(activeHunkIndex, 0), hunks.length - 1)
+    : -1;
+
+  const unifiedHunkLookup = useMemo(() => {
+    const startByRow = new Map<number, number>();
+    const endByRow = new Map<number, number>();
+    const hunkByRow = new Map<number, number>();
+    for (const hunk of hunks) {
+      startByRow.set(hunk.startRowIndex, hunk.index);
+      endByRow.set(hunk.endRowIndex, hunk.index);
+      for (let r = hunk.startRowIndex; r <= hunk.endRowIndex; r += 1) {
+        hunkByRow.set(r, hunk.index);
+      }
+    }
+    return { startByRow, endByRow, hunkByRow };
+  }, [hunks]);
+
+  const splitHunkLookup = useMemo(
+    () => (effectiveViewMode === 'split' ? buildSplitHunkRowMap(splitRows) : null),
+    [effectiveViewMode, splitRows],
+  );
+
+  const jumpToHunk = useCallback((targetIndex: number) => {
+    if (!hunks.length) return;
+    const clamped = ((targetIndex % hunks.length) + hunks.length) % hunks.length;
+    const target = hunks[clamped];
+    if (!target) return;
+    setActiveHunkIndex(clamped);
+    setHighlightedHunkIndex(clamped);
+    const nextLimit = computeRowLimitForHunk(target, effectiveLimit, ROW_LIMIT);
+    if (nextLimit > rowLimit) {
+      setRowLimit(nextLimit);
+    }
+    setPendingScrollHunk((prev) => ({ index: clamped, nonce: (prev?.nonce ?? 0) + 1 }));
+  }, [hunks, effectiveLimit, rowLimit]);
+
+  const stepHunk = useCallback((delta: -1 | 1) => {
+    if (!hunks.length) return;
+    const next = stepHunkIndex(safeActiveHunkIndex, hunks.length, delta);
+    if (next >= 0) jumpToHunk(next);
+  }, [hunks.length, safeActiveHunkIndex, jumpToHunk]);
+
+  useEffect(() => {
+    if (!pendingScrollHunk || !expanded) return;
+    if (pendingScrollHunk.nonce === lastScrolledNonceRef.current) return;
+    const root = rootRef.current;
+    if (!root) return;
+    const target = root.querySelector<HTMLElement>(`[data-diff-hunk-index="${pendingScrollHunk.index}"]`);
+    if (!target) return;
+    lastScrolledNonceRef.current = pendingScrollHunk.nonce;
+    const reducedMotion = typeof window !== 'undefined'
+      && typeof window.matchMedia === 'function'
+      && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    target.scrollIntoView({
+      block: 'nearest',
+      behavior: reducedMotion ? 'auto' : 'smooth',
+    });
+  }, [pendingScrollHunk, expanded, effectiveLimit, effectiveViewMode]);
 
   const language = useMemo(() => languageFromPath(path), [path]);
   const syntaxEligible = Boolean(
@@ -557,6 +641,63 @@ export function AcpDiff({
     </>;
 
   const canWrapToggle = expanded && !!diff && !diff.tooLarge && diff.rows.length > 0;
+  const canNavigateHunks = canWrapToggle && hunks.length > 0;
+
+  function handleDiffKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (!canNavigateHunks || event.defaultPrevented || event.nativeEvent.isComposing) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    if (isEditableTarget(event.target)) return;
+
+    if (event.key === ']' || (event.key === 'F7' && !event.shiftKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      stepHunk(1);
+      return;
+    }
+    if (event.key === '[' || (event.key === 'F7' && event.shiftKey)) {
+      event.preventDefault();
+      event.stopPropagation();
+      stepHunk(-1);
+    }
+  }
+
+  const hunkNav = canNavigateHunks ? <span
+    className={inspectorStyles.diffHunkNav}
+    role="group"
+    aria-label={isZh ? '改动块导航' : 'Diff hunk navigation'}
+    data-diff-hunk-nav=""
+  >
+    <button
+      type="button"
+      className={inspectorStyles.diffHunkBtn}
+      data-diff-hunk-prev=""
+      aria-label={isZh ? '上一处改动 ([ / Shift+F7)' : 'Previous change ([ / Shift+F7)'}
+      title={isZh ? '上一处改动 ([ / Shift+F7)' : 'Previous change ([ / Shift+F7)'}
+      onClick={() => stepHunk(-1)}
+    >
+      <Icon name="arrowUp" size={11} />
+    </button>
+    <span
+      className={inspectorStyles.diffHunkCounter}
+      data-diff-hunk-counter=""
+      data-active-hunk={safeActiveHunkIndex + 1}
+      data-total-hunks={hunks.length}
+      aria-live="polite"
+    >
+      {`${safeActiveHunkIndex + 1} / ${hunks.length}`}
+    </span>
+    <button
+      type="button"
+      className={inspectorStyles.diffHunkBtn}
+      data-diff-hunk-next=""
+      aria-label={isZh ? '下一处改动 (] / F7)' : 'Next change (] / F7)'}
+      title={isZh ? '下一处改动 (] / F7)' : 'Next change (] / F7)'}
+      onClick={() => stepHunk(1)}
+    >
+      <Icon name="arrowDown" size={11} />
+    </button>
+  </span> : null;
+
   const viewModeToggle = canWrapToggle ? <span
     className={styles.diffViewModeGroup}
     role="group"
@@ -810,13 +951,15 @@ export function AcpDiff({
     data-open={expanded || undefined}
     data-embedded={embedded || undefined}
     data-view-mode={effectiveViewMode}
+    tabIndex={canNavigateHunks ? -1 : undefined}
+    onKeyDown={handleDiffKeyDown}
   >
     {embedded
       ? <div className={`${styles.diffHeadEmbedded} ${inspectorStyles.diffCardHeadRefined}`}>
         <span className={styles.diffPath} title={label || path}>
           <span className={label ? styles.diffPieceTitle : styles.diffPathName}>{label ?? shownPath}</span>
         </span>
-        <span className={styles.diffHeadTools}>
+        <span className={`${styles.diffHeadTools} ${inspectorStyles.diffHeadToolsRefined}`}>
           {fileComments.length > 0 && <span className={styles.diffCommentBadge} data-diff-comment-count={fileComments.length}>
             <Icon name="chat" size={10} />
             {fileComments.length}
@@ -825,6 +968,7 @@ export function AcpDiff({
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}
+          {hunkNav}
           {viewModeToggle}
           {wrapButton}
           {copyPatchButton}
@@ -846,7 +990,7 @@ export function AcpDiff({
             {headingView}
           </span>
         </button>
-        <span className={styles.diffHeadTools}>
+        <span className={`${styles.diffHeadTools} ${inspectorStyles.diffHeadToolsRefined}`}>
           {badge}
           {fileComments.length > 0 && <span className={styles.diffCommentBadge} data-diff-comment-count={fileComments.length}>
             <Icon name="chat" size={10} />
@@ -856,6 +1000,7 @@ export function AcpDiff({
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}
+          {hunkNav}
           {viewModeToggle}
           {wrapButton}
           {copyPatchButton}
@@ -943,9 +1088,21 @@ export function AcpDiff({
                   draftTarget && rightTarget && draftTarget.side === 'new' && draftTarget.line === rightTarget.line,
                 );
                 const activeRowDraft = draftOnLeft || draftOnRight ? draftTarget : null;
+                const splitHunkStart = splitHunkLookup?.startByRow.get(index);
+                const splitRowHunk = splitHunkLookup?.hunkByRow.get(index);
+                const splitHunkEnd = splitHunkLookup?.endByRow.get(index) !== undefined;
+                const isSplitHunkActive = splitRowHunk !== undefined && highlightedHunkIndex === splitRowHunk;
 
                 return <Fragment key={`split:${index}`}>
-                  <div className={styles.diffSplitRow} role="row">
+                  <div
+                    className={`${styles.diffSplitRow} ${inspectorStyles.diffSplitRowRefined}`}
+                    data-diff-hunk-index={splitHunkStart !== undefined ? splitHunkStart : undefined}
+                    data-diff-hunk-member={splitRowHunk !== undefined ? splitRowHunk : undefined}
+                    data-diff-hunk-active={isSplitHunkActive ? 'true' : undefined}
+                    data-diff-hunk-start={isSplitHunkActive && splitHunkStart !== undefined ? 'true' : undefined}
+                    data-diff-hunk-end={isSplitHunkActive && splitHunkEnd ? 'true' : undefined}
+                    role="row"
+                  >
                     {row.left
                       ? <div className={`${styles.diffSplitCell} ${inspectorStyles.diffRowRefined}`} data-side="old" data-op={row.left.kind} role="cell">
                         <span className={`${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`} aria-label={t('sessions.acpDiffOldLine')}>
@@ -1038,8 +1195,21 @@ export function AcpDiff({
                 const showDraft = Boolean(
                   draftTarget && target && draftTarget.side === target.side && draftTarget.line === target.line,
                 );
+                const unifiedHunkStart = unifiedHunkLookup.startByRow.get(index);
+                const unifiedRowHunk = unifiedHunkLookup.hunkByRow.get(index);
+                const unifiedHunkEnd = unifiedHunkLookup.endByRow.get(index) !== undefined;
+                const isUnifiedHunkActive = unifiedRowHunk !== undefined && highlightedHunkIndex === unifiedRowHunk;
                 return <Fragment key={index}>
-                  <div className={`${styles.diffRow} ${inspectorStyles.diffRowRefined}`} data-op={row.kind} role="row">
+                  <div
+                    className={`${styles.diffRow} ${inspectorStyles.diffRowRefined}`}
+                    data-op={row.kind}
+                    data-diff-hunk-index={unifiedHunkStart !== undefined ? unifiedHunkStart : undefined}
+                    data-diff-hunk-member={unifiedRowHunk !== undefined ? unifiedRowHunk : undefined}
+                    data-diff-hunk-active={isUnifiedHunkActive ? 'true' : undefined}
+                    data-diff-hunk-start={isUnifiedHunkActive && unifiedHunkStart !== undefined ? 'true' : undefined}
+                    data-diff-hunk-end={isUnifiedHunkActive && unifiedHunkEnd ? 'true' : undefined}
+                    role="row"
+                  >
                     <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
                     <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
                     {target && <span className={styles.diffCommentGutter} role="cell">

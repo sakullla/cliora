@@ -310,6 +310,33 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         event.preventDefault();
         stepFile(event.key === 'ArrowUp' ? -1 : 1);
       }
+      return;
+    }
+    if (!event.defaultPrevented && !event.nativeEvent.isComposing && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      const target = event.target as HTMLElement | null;
+      const isEditable = Boolean(
+        target
+        && (target.isContentEditable
+          || target.tagName === 'INPUT'
+          || target.tagName === 'TEXTAREA'
+          || target.tagName === 'SELECT'
+          || target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')),
+      );
+      if (isEditable || target?.closest('[data-content="diff"]')) return;
+      const hunkDelta: -1 | 1 | 0 = event.key === ']' || (event.key === 'F7' && !event.shiftKey)
+        ? 1
+        : event.key === '[' || (event.key === 'F7' && event.shiftKey)
+          ? -1
+          : 0;
+      if (hunkDelta !== 0) {
+        const selector = hunkDelta > 0 ? '[data-diff-hunk-next]' : '[data-diff-hunk-prev]';
+        const button = drawerRef.current?.querySelector<HTMLButtonElement>(selector);
+        if (button && !button.disabled) {
+          event.preventDefault();
+          event.stopPropagation();
+          button.click();
+        }
+      }
     }
   }
 

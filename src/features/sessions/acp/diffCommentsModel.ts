@@ -15,6 +15,10 @@ export const ACP_DIFF_COMMENTS_MAX = 64;
 export const ACP_DIFF_COMMENT_BODY_MAX = 4_000;
 /** Maximum character length for a single line's code excerpt (ADR-4). */
 export const ACP_DIFF_COMMENT_EXCERPT_MAX = 240;
+/** localStorage key persisting session-scoped line-level diff review comments (R6, ADR-6). */
+export const ACP_DIFF_COMMENTS_STORAGE_KEY = 'cliora:acp-diff-comments';
+/** Maximum number of sessions retained in localStorage using LRU eviction (R6, ADR-6). */
+export const ACP_DIFF_COMMENTS_MAX_SESSIONS = 40;
 
 /** localStorage key persisting Unified vs Split diff presentation preference (ADR-3). */
 export const ACP_DIFF_VIEW_MODE_STORAGE_KEY = 'cliora.acp.diffViewMode';
@@ -142,10 +146,192 @@ export function resolveEffectiveDiffViewMode(
 const EMPTY_COMMENTS: readonly AcpDiffComment[] = Object.freeze([]);
 const commentsBySession = new Map<string, readonly AcpDiffComment[]>();
 const commentListeners = new Set<() => void>();
+const COMMENT_ID_RE = /^diff-comment-(\d+)$/;
 let commentSeq = 0;
+let hydratedStorage: Storage | null = null;
 
 function notifyCommentListeners() {
   for (const listener of [...commentListeners]) listener();
+}
+
+function advanceCommentSeqFromId(id: string) {
+  const match = COMMENT_ID_RE.exec(id);
+  if (!match) return;
+  const parsed = Number(match[1]);
+  if (Number.isSafeInteger(parsed) && parsed > commentSeq) {
+    commentSeq = parsed;
+  }
+}
+
+function nextCommentId(existing: readonly AcpDiffComment[]): string {
+  let candidate = `diff-comment-${++commentSeq}`;
+  while (existing.some((item) => item.id === candidate)) {
+    candidate = `diff-comment-${++commentSeq}`;
+  }
+  return candidate;
+}
+
+function sanitizeStoredComment(
+  raw: unknown,
+  seenIds: Set<string>,
+): AcpDiffComment | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const record = raw as Record<string, unknown>;
+  if (typeof record.path !== 'string') return null;
+  const path = record.path.trim();
+  if (!path) return null;
+  if (typeof record.line !== 'number' || !Number.isFinite(record.line) || record.line < 1) return null;
+  if (typeof record.body !== 'string') return null;
+  const body = sanitizeCommentBody(record.body);
+  if (!body) return null;
+
+  const side: AcpDiffCommentSide = record.side === 'old' ? 'old' : 'new';
+  const lineKind: AcpDiffCommentLineKind = record.lineKind === 'add' || record.lineKind === 'delete'
+    ? record.lineKind
+    : 'context';
+  const codeExcerpt = typeof record.codeExcerpt === 'string'
+    ? sanitizeCommentExcerpt(record.codeExcerpt)
+    : '';
+  const createdAt = typeof record.createdAt === 'number' && Number.isFinite(record.createdAt) && record.createdAt >= 0
+    ? Math.floor(record.createdAt)
+    : Date.now();
+
+  let id = typeof record.id === 'string' ? record.id.trim() : '';
+  if (id && !seenIds.has(id)) {
+    advanceCommentSeqFromId(id);
+  } else {
+    do {
+      id = `diff-comment-${++commentSeq}`;
+    } while (seenIds.has(id));
+  }
+  seenIds.add(id);
+
+  return {
+    id,
+    path,
+    side,
+    line: Math.floor(record.line),
+    lineKind,
+    codeExcerpt,
+    body,
+    createdAt,
+  };
+}
+
+function trimSessionsToLruLimit() {
+  while (commentsBySession.size > ACP_DIFF_COMMENTS_MAX_SESSIONS) {
+    const oldest = commentsBySession.keys().next().value;
+    if (oldest === undefined) break;
+    commentsBySession.delete(oldest);
+  }
+}
+
+function setSessionCommentsLru(sessionId: string, list: readonly AcpDiffComment[]) {
+  if (commentsBySession.has(sessionId)) {
+    commentsBySession.delete(sessionId);
+  }
+  if (list.length > 0) {
+    commentsBySession.set(sessionId, Object.freeze(list.slice(0, ACP_DIFF_COMMENTS_MAX)));
+    trimSessionsToLruLimit();
+  }
+}
+
+function hydrateFromStorage(storage: Storage, replaceOnEmpty: boolean): void {
+  let raw: string | null;
+  try {
+    raw = storage.getItem(ACP_DIFF_COMMENTS_STORAGE_KEY);
+  } catch {
+    hydratedStorage = storage;
+    return;
+  }
+
+  hydratedStorage = storage;
+  if (!raw) {
+    if (replaceOnEmpty) commentsBySession.clear();
+    return;
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    if (replaceOnEmpty) commentsBySession.clear();
+    return;
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    if (replaceOnEmpty) commentsBySession.clear();
+    return;
+  }
+
+  const seenIds = new Set<string>();
+  const restored = new Map<string, readonly AcpDiffComment[]>();
+  for (const [rawSessionId, rawList] of Object.entries(parsed as Record<string, unknown>)) {
+    const sessionId = rawSessionId.trim();
+    if (!sessionId || !Array.isArray(rawList)) continue;
+    const clean: AcpDiffComment[] = [];
+    for (const entry of rawList) {
+      if (clean.length >= ACP_DIFF_COMMENTS_MAX) break;
+      const item = sanitizeStoredComment(entry, seenIds);
+      if (item) clean.push(item);
+    }
+    if (clean.length > 0) {
+      restored.set(sessionId, Object.freeze(clean));
+    }
+  }
+
+  while (restored.size > ACP_DIFF_COMMENTS_MAX_SESSIONS) {
+    const oldest = restored.keys().next().value;
+    if (oldest === undefined) break;
+    restored.delete(oldest);
+  }
+
+  commentsBySession.clear();
+  for (const [sessionId, list] of restored.entries()) {
+    commentsBySession.set(sessionId, list);
+  }
+}
+
+function ensureHydrated(): void {
+  const storage = storageHandle();
+  if (!storage || storage === hydratedStorage) return;
+  const switchingStorage = hydratedStorage !== null;
+  hydrateFromStorage(storage, switchingStorage);
+}
+
+function persistComments(): void {
+  trimSessionsToLruLimit();
+  const storage = storageHandle();
+  if (!storage) return;
+  try {
+    if (commentsBySession.size === 0) {
+      storage.removeItem(ACP_DIFF_COMMENTS_STORAGE_KEY);
+      return;
+    }
+    const payload: Record<string, readonly AcpDiffComment[]> = {};
+    for (const [sessionId, list] of commentsBySession.entries()) {
+      if (list.length > 0) payload[sessionId] = list;
+    }
+    if (Object.keys(payload).length === 0) {
+      storage.removeItem(ACP_DIFF_COMMENTS_STORAGE_KEY);
+    } else {
+      storage.setItem(ACP_DIFF_COMMENTS_STORAGE_KEY, JSON.stringify(payload));
+    }
+  } catch {
+    // Quota exceeded or restricted storage: stay functional in memory silently.
+  }
+}
+
+/**
+ * Forces a fresh hydration from `localStorage` when available (e.g. after external storage
+ * mutation or reload simulation in tests) and notifies subscribers.
+ */
+export function reloadDiffCommentsFromStorage(): void {
+  const storage = storageHandle();
+  if (!storage) return;
+  hydratedStorage = null;
+  hydrateFromStorage(storage, true);
+  notifyCommentListeners();
 }
 
 /**
@@ -177,8 +363,10 @@ export function subscribeDiffComments(listener: () => void): () => void {
 }
 
 export function readDiffComments(sessionId: string): readonly AcpDiffComment[] {
-  if (!sessionId) return EMPTY_COMMENTS;
-  return commentsBySession.get(sessionId) ?? EMPTY_COMMENTS;
+  const key = sessionId.trim();
+  if (!key) return EMPTY_COMMENTS;
+  ensureHydrated();
+  return commentsBySession.get(key) ?? EMPTY_COMMENTS;
 }
 
 export function addDiffComment(sessionId: string, input: AcpDiffCommentInput): AcpDiffComment | null {
@@ -187,6 +375,7 @@ export function addDiffComment(sessionId: string, input: AcpDiffCommentInput): A
   if (!key || !path) return null;
   if (!Number.isFinite(input.line) || input.line < 1) return null;
 
+  ensureHydrated();
   const existing = commentsBySession.get(key) ?? EMPTY_COMMENTS;
   if (existing.length >= ACP_DIFF_COMMENTS_MAX) return null;
 
@@ -194,7 +383,7 @@ export function addDiffComment(sessionId: string, input: AcpDiffCommentInput): A
   if (!body) return null;
 
   const comment: AcpDiffComment = {
-    id: `diff-comment-${++commentSeq}`,
+    id: nextCommentId(existing),
     path,
     side: input.side === 'old' ? 'old' : 'new',
     line: Math.floor(input.line),
@@ -204,7 +393,8 @@ export function addDiffComment(sessionId: string, input: AcpDiffCommentInput): A
     createdAt: Date.now(),
   };
 
-  commentsBySession.set(key, Object.freeze([...existing, comment]));
+  setSessionCommentsLru(key, [...existing, comment]);
+  persistComments();
   notifyCommentListeners();
   return comment;
 }
@@ -216,6 +406,7 @@ export function updateDiffComment(
 ): AcpDiffComment | null {
   const key = sessionId.trim();
   if (!key || !commentId) return null;
+  ensureHydrated();
   const existing = commentsBySession.get(key);
   if (!existing?.length) return null;
 
@@ -231,7 +422,8 @@ export function updateDiffComment(
   };
   const next = existing.slice();
   next[index] = updated;
-  commentsBySession.set(key, Object.freeze(next));
+  setSessionCommentsLru(key, next);
+  persistComments();
   notifyCommentListeners();
   return updated;
 }
@@ -239,22 +431,27 @@ export function updateDiffComment(
 export function removeDiffComment(sessionId: string, commentId: string): boolean {
   const key = sessionId.trim();
   if (!key || !commentId) return false;
+  ensureHydrated();
   const existing = commentsBySession.get(key);
   if (!existing?.length) return false;
 
   const next = existing.filter((item) => item.id !== commentId);
   if (next.length === existing.length) return false;
 
-  if (next.length > 0) commentsBySession.set(key, Object.freeze(next));
+  if (next.length > 0) setSessionCommentsLru(key, next);
   else commentsBySession.delete(key);
+  persistComments();
   notifyCommentListeners();
   return true;
 }
 
 export function clearDiffComments(sessionId: string): void {
   const key = sessionId.trim();
-  if (!key || !commentsBySession.has(key)) return;
+  if (!key) return;
+  ensureHydrated();
+  if (!commentsBySession.has(key)) return;
   commentsBySession.delete(key);
+  persistComments();
   notifyCommentListeners();
 }
 
@@ -262,12 +459,14 @@ export function remapDiffComments(fromSessionId: string, toSessionId: string): v
   const from = fromSessionId.trim();
   const to = toSessionId.trim();
   if (!from || !to || from === to) return;
+  ensureHydrated();
   const existing = commentsBySession.get(from);
   if (!existing?.length) return;
   commentsBySession.delete(from);
   const target = commentsBySession.get(to) ?? EMPTY_COMMENTS;
   const merged = [...target, ...existing].slice(0, ACP_DIFF_COMMENTS_MAX);
-  commentsBySession.set(to, Object.freeze(merged));
+  setSessionCommentsLru(to, merged);
+  persistComments();
   notifyCommentListeners();
 }
 

@@ -6,6 +6,8 @@ import {
 } from '../../src/lib/textDiff.ts';
 import {
   ACP_DIFF_COMMENTS_MAX,
+  ACP_DIFF_COMMENTS_MAX_SESSIONS,
+  ACP_DIFF_COMMENTS_STORAGE_KEY,
   ACP_DIFF_COMMENT_BODY_MAX,
   ACP_DIFF_COMMENT_EXCERPT_MAX,
   ACP_DIFF_SPLIT_MIN_WIDTH,
@@ -18,6 +20,7 @@ import {
   formatDiffReviewComments,
   readDiffComments,
   readDiffViewMode,
+  reloadDiffCommentsFromStorage,
   remapDiffComments,
   removeDiffComment,
   resolveCheckpointForFile,
@@ -27,6 +30,13 @@ import {
   worktreeChangesToEntries,
   writeDiffViewMode,
 } from '../../src/features/sessions/acp/diffCommentsModel.ts';
+import {
+  buildSplitHunkRowMap,
+  computeRowLimitForHunk,
+  extractDiffHunks,
+  findSplitRowIndexForHunk,
+  stepHunkIndex,
+} from '../../src/features/sessions/acp/diffHunksModel.ts';
 
 test('buildSplitDiffRows aligns skips/equals, pairs interleaved and grouped edits with word pieces, and pads unbalanced hunks', () => {
   const before = [
@@ -458,4 +468,252 @@ test('worktreeChangesToEntries and findCheckpointForFile map worktree changes an
   assert.equal(fileUrlUnlisted?.revertPath, '/repo/packages/app/src/unlisted.ts');
 
   assert.equal(resolveCheckpointForFile({ available: false, reason: 'not_git_repo', items: [] }, './src/a.ts', '/repo'), null);
+});
+
+test('diffHunksModel extracts contiguous hunks, maps them to Split rows, and computes expanded row limits', () => {
+  assert.deepEqual(extractDiffHunks([]), []);
+  assert.deepEqual(extractDiffHunks([
+    { kind: 'skip', count: 5, oldStart: 1, oldEnd: 5, newStart: 1, newEnd: 5 },
+    { kind: 'equal', text: 'same', oldLine: 6, newLine: 6 },
+  ]), []);
+
+  // Multi-hunk file with unbalanced delete/insert counts and intervening skip blocks
+  const beforeLines = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
+  const afterLines = [...beforeLines];
+  // Hunk 0: delete 3 lines (4,5,6) and insert 1 line -> 4 unified rows, 3 split rows
+  afterLines.splice(3, 3, 'replaced-4-6');
+  // Hunk 1: pure insertion near line 18 (index 15 after -2 shift)
+  afterLines.splice(15, 0, 'inserted-a', 'inserted-b');
+  // Hunk 2: pure deletion near the end (line 28 original -> index 27)
+  afterLines.splice(27, 1);
+
+  const numbered = buildNumberedDiffRows(beforeLines.join('\n'), afterLines.join('\n'), { context: 1 });
+  const hunks = extractDiffHunks(numbered.rows);
+  assert.equal(hunks.length, 3);
+
+  assert.equal(hunks[0].index, 0);
+  assert.equal(hunks[0].removed, 3);
+  assert.equal(hunks[0].added, 1);
+  assert.equal(hunks[0].firstLine, 4);
+  assert.equal(hunks[0].endRowIndex - hunks[0].startRowIndex + 1, 4);
+
+  assert.equal(hunks[1].index, 1);
+  assert.equal(hunks[1].removed, 0);
+  assert.equal(hunks[1].added, 2);
+  assert.equal(hunks[1].firstLine, 16);
+
+  assert.equal(hunks[2].index, 2);
+  assert.equal(hunks[2].removed, 1);
+  assert.equal(hunks[2].added, 0);
+  assert.equal(hunks[2].firstLine, 28);
+
+  // Full Split view mapping agrees with buildSplitHunkRowMap on every hunk
+  const splitRows = buildSplitDiffRows(numbered.rows);
+  const splitMap = buildSplitHunkRowMap(splitRows);
+  for (const hunk of hunks) {
+    const splitIndex = findSplitRowIndexForHunk(splitRows, numbered.rows, hunk);
+    assert.ok(splitIndex >= 0, `hunk ${hunk.index} should map into splitRows`);
+    assert.equal(splitMap.startByRow.get(splitIndex), hunk.index);
+    assert.equal(splitMap.hunkByRow.get(splitIndex), hunk.index);
+  }
+  // Hunk 0 had 3 deletes + 1 insert = 3 split rows (compressed from 4 unified rows)
+  const hunk0SplitStart = findSplitRowIndexForHunk(splitRows, numbered.rows, hunks[0]);
+  assert.equal(splitMap.hunkByRow.get(hunk0SplitStart), 0);
+  assert.equal(splitMap.hunkByRow.get(hunk0SplitStart + 1), 0);
+  assert.equal(splitMap.hunkByRow.get(hunk0SplitStart + 2), 0);
+  assert.equal(splitMap.endByRow.get(hunk0SplitStart + 2), 0);
+
+  // Truncated prefix slice: hunks beyond shown prefix return -1
+  const prefixRows = numbered.rows.slice(0, hunks[1].startRowIndex);
+  const prefixSplit = buildSplitDiffRows(prefixRows);
+  assert.equal(findSplitRowIndexForHunk(prefixSplit, numbered.rows, hunks[0]), hunk0SplitStart);
+  assert.equal(findSplitRowIndexForHunk(prefixSplit, numbered.rows, hunks[1]), -1);
+  assert.equal(findSplitRowIndexForHunk(prefixSplit, numbered.rows, hunks[2]), -1);
+
+  // New file (pure inserts) yields a single hunk starting at row 0, line 1
+  const newFileDiff = buildNumberedDiffRows(null, 'a\nb\nc\n');
+  const newFileHunks = extractDiffHunks(newFileDiff.rows);
+  assert.equal(newFileHunks.length, 1);
+  assert.deepEqual(newFileHunks[0], {
+    index: 0,
+    startRowIndex: 0,
+    endRowIndex: 2,
+    firstLine: 1,
+    added: 3,
+    removed: 0,
+  });
+
+  // Row limit expansion past ROW_LIMIT (400)
+  assert.equal(computeRowLimitForHunk({ startRowIndex: 0 }, 400, 400), 400);
+  assert.equal(computeRowLimitForHunk({ startRowIndex: 399 }, 400, 400), 400);
+  assert.equal(computeRowLimitForHunk({ startRowIndex: 400 }, 400, 400), 800);
+  assert.equal(computeRowLimitForHunk({ startRowIndex: 805 }, 400, 400), 1200);
+  assert.equal(computeRowLimitForHunk({ startRowIndex: 120 }, 1200, 400), 1200);
+
+  // Wrap-around index stepping
+  assert.equal(stepHunkIndex(0, 0, 1), -1);
+  assert.equal(stepHunkIndex(0, 1, 1), 0);
+  assert.equal(stepHunkIndex(0, 1, -1), 0);
+  assert.equal(stepHunkIndex(0, 3, 1), 1);
+  assert.equal(stepHunkIndex(2, 3, 1), 0);
+  assert.equal(stepHunkIndex(0, 3, -1), 2);
+});
+
+test('diff comments persist to localStorage, hydrate safely without ID collisions, enforce 40-session LRU, and remove on clear', () => {
+  const store = new Map();
+  let removeCalls = 0;
+  const makeStorage = () => ({
+    getItem: (key) => (store.has(key) ? store.get(key) : null),
+    setItem: (key, value) => { store.set(key, String(value)); },
+    removeItem: (key) => { removeCalls += 1; store.delete(key); },
+  });
+
+  const prevWindow = globalThis.window;
+  const secretToken = '{{cliora-secret:550e8400-e29b-41d4-a716-446655440000}}';
+  globalThis.window = { localStorage: makeStorage() };
+
+  try {
+    reloadDiffCommentsFromStorage();
+
+    // Seed pre-existing persisted comments including high sequence ID, oversized fields, invalid entry, and secret placeholder
+    store.set(ACP_DIFF_COMMENTS_STORAGE_KEY, JSON.stringify({
+      'sess-hydrate': [
+        {
+          id: 'diff-comment-500',
+          path: 'src/auth.ts',
+          side: 'new',
+          line: 14,
+          lineKind: 'add',
+          codeExcerpt: `const key = "${secretToken}"; ${'x'.repeat(300)}`,
+          body: `Keep ${secretToken} masked.\r\n${'y'.repeat(ACP_DIFF_COMMENT_BODY_MAX + 50)}`,
+          createdAt: 123456,
+        },
+        { id: 'bad-empty-body', path: 'src/auth.ts', side: 'new', line: 15, lineKind: 'add', codeExcerpt: 'x', body: '   ' },
+        { id: 'bad-line', path: 'src/auth.ts', side: 'new', line: 0, lineKind: 'add', codeExcerpt: 'x', body: 'nope' },
+      ],
+    }));
+
+    // Simulate reload with a fresh Storage handle referencing the same backing store
+    globalThis.window = { localStorage: makeStorage() };
+    const restored = readDiffComments('sess-hydrate');
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].id, 'diff-comment-500');
+    assert.equal(restored[0].codeExcerpt.length, ACP_DIFF_COMMENT_EXCERPT_MAX);
+    assert.ok(restored[0].codeExcerpt.includes(secretToken));
+    assert.equal(restored[0].body.length, ACP_DIFF_COMMENT_BODY_MAX);
+    assert.ok(restored[0].body.includes(secretToken));
+    // Stable reference for useSyncExternalStore
+    assert.equal(Object.is(restored, readDiffComments('sess-hydrate')), true);
+
+    // Next comment ID must advance past diff-comment-500 without collision
+    const nextComment = addDiffComment('sess-hydrate', {
+      path: 'src/auth.ts',
+      side: 'new',
+      line: 20,
+      lineKind: 'add',
+      codeExcerpt: 'return true;',
+      body: 'Second note after reload',
+    });
+    assert.ok(nextComment);
+    assert.notEqual(nextComment.id, 'diff-comment-500');
+    assert.equal(nextComment.id, 'diff-comment-501');
+
+    // Persisted payload contains both comments under the dedicated key
+    const savedAfterAdd = JSON.parse(store.get(ACP_DIFF_COMMENTS_STORAGE_KEY));
+    assert.equal(savedAfterAdd['sess-hydrate'].length, 2);
+
+    // Clearing the session when empty removes the localStorage key completely
+    clearDiffComments('sess-hydrate');
+    assert.equal(readDiffComments('sess-hydrate').length, 0);
+    assert.equal(store.has(ACP_DIFF_COMMENTS_STORAGE_KEY), false);
+    assert.ok(removeCalls >= 1);
+
+    // Enforce 40-session LRU bound; touching session-0 refreshes its recency
+    for (let i = 0; i < ACP_DIFF_COMMENTS_MAX_SESSIONS; i += 1) {
+      assert.ok(addDiffComment(`lru-${i}`, {
+        path: 'src/file.ts',
+        side: 'new',
+        line: i + 1,
+        lineKind: 'add',
+        codeExcerpt: `line ${i}`,
+        body: `note ${i}`,
+      }));
+    }
+    const touchedId = readDiffComments('lru-0')[0].id;
+    assert.ok(updateDiffComment('lru-0', touchedId, 'refreshed note 0'));
+
+    // Adding 2 more sessions evicts lru-1 and lru-2 while retaining refreshed lru-0
+    assert.ok(addDiffComment('lru-extra-1', {
+      path: 'src/file.ts',
+      side: 'new',
+      line: 100,
+      lineKind: 'add',
+      codeExcerpt: 'extra 1',
+      body: 'extra note 1',
+    }));
+    assert.ok(addDiffComment('lru-extra-2', {
+      path: 'src/file.ts',
+      side: 'new',
+      line: 101,
+      lineKind: 'add',
+      codeExcerpt: 'extra 2',
+      body: 'extra note 2',
+    }));
+
+    const persistedLru = JSON.parse(store.get(ACP_DIFF_COMMENTS_STORAGE_KEY));
+    assert.equal(Object.keys(persistedLru).length, ACP_DIFF_COMMENTS_MAX_SESSIONS);
+    assert.ok(Object.hasOwn(persistedLru, 'lru-0'));
+    assert.equal(Object.hasOwn(persistedLru, 'lru-1'), false);
+    assert.equal(Object.hasOwn(persistedLru, 'lru-2'), false);
+    assert.ok(Object.hasOwn(persistedLru, 'lru-extra-2'));
+
+    // Clear all remaining sessions to clean up storage
+    for (const id of Object.keys(persistedLru)) clearDiffComments(id);
+    assert.equal(store.has(ACP_DIFF_COMMENTS_STORAGE_KEY), false);
+
+    // Corrupted JSON in storage degrades cleanly without throwing
+    store.set(ACP_DIFF_COMMENTS_STORAGE_KEY, '{corrupt-json');
+    reloadDiffCommentsFromStorage();
+    assert.equal(readDiffComments('lru-0').length, 0);
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});
+
+test('diff comments silently fall back to in-memory state when localStorage throws quota or access errors', () => {
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: () => { throw new Error('SecurityError'); },
+      setItem: () => { throw new Error('QuotaExceededError'); },
+      removeItem: () => { throw new Error('SecurityError'); },
+    },
+  };
+
+  try {
+    const sid = 'sess-storage-blocked';
+    const created = addDiffComment(sid, {
+      path: 'src/app.ts',
+      side: 'new',
+      line: 7,
+      lineKind: 'add',
+      codeExcerpt: 'const ok = true;',
+      body: 'Still works in memory',
+    });
+    assert.ok(created);
+    const snap1 = readDiffComments(sid);
+    const snap2 = readDiffComments(sid);
+    assert.equal(snap1.length, 1);
+    assert.equal(snap1[0].body, 'Still works in memory');
+    assert.equal(Object.is(snap1, snap2), true);
+
+    assert.ok(updateDiffComment(sid, created.id, 'Updated in memory'));
+    assert.equal(readDiffComments(sid)[0].body, 'Updated in memory');
+
+    assert.equal(removeDiffComment(sid, created.id), true);
+    assert.equal(readDiffComments(sid).length, 0);
+  } finally {
+    clearDiffComments('sess-storage-blocked');
+    globalThis.window = prevWindow;
+  }
 });
