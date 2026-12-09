@@ -240,10 +240,12 @@ fn review_unavailable(path: &str, reason: &'static str) -> AcpReviewFileDiff {
 
 /// Replace the `new` lines of `hunk` in `current` with the `old` lines of
 /// `base`, keeping every line terminator byte for byte (`split_inclusive`
-/// counts lines exactly like the view's `splitLines`). When the hunk reaches
-/// the end of both files, the result ends with a newline exactly when the base
-/// does, so reverting the last hunk also restores a missing final newline.
-/// `None` when the hunk does not fit the two texts.
+/// counts lines exactly like the view's `splitLines`). Only the last line of a
+/// text can lack a terminator; when another line follows it in the result, it
+/// gets the file's own line ending so the two lines are never merged. When the
+/// hunk reaches the end of both files, the result ends with a newline exactly
+/// when the base does, so reverting the last hunk also restores a missing
+/// final newline. `None` when the hunk does not fit the two texts.
 pub(crate) fn splice_hunk(base: &[u8], current: &[u8], hunk: AcpHunkRange) -> Option<Vec<u8>> {
     if hunk.old_start == 0 || hunk.new_start == 0 || (hunk.old_count == 0 && hunk.new_count == 0) {
         return None;
@@ -257,8 +259,12 @@ pub(crate) fn splice_hunk(base: &[u8], current: &[u8], hunk: AcpHunkRange) -> Op
     if old_to > base_lines.len() || new_to > current_lines.len() {
         return None;
     }
-    let mut out = Vec::with_capacity(current.len() + base.len());
+    let terminator = line_terminator(current, base);
+    let mut out = Vec::with_capacity(current.len() + base.len() + terminator.len());
     for line in current_lines[..new_from].iter().chain(&base_lines[old_from..old_to]).chain(&current_lines[new_to..]) {
+        if out.last().is_some_and(|byte| *byte != b'\n') {
+            out.extend_from_slice(terminator);
+        }
         out.extend_from_slice(line);
     }
     if old_to == base_lines.len() && new_to == current_lines.len() && !base.is_empty() && !out.is_empty() {
@@ -271,6 +277,17 @@ pub(crate) fn splice_hunk(base: &[u8], current: &[u8], hunk: AcpHunkRange) -> Op
         }
     }
     Some(out)
+}
+
+/// The line ending a text uses: that of its first terminated line, looking at
+/// `current` before `base`, and LF when neither has one.
+fn line_terminator<'a>(current: &[u8], base: &[u8]) -> &'a [u8] {
+    for text in [current, base] {
+        if let Some(index) = text.iter().position(|byte| *byte == b'\n') {
+            return if index > 0 && text[index - 1] == b'\r' { b"\r\n" } else { b"\n" };
+        }
+    }
+    b"\n"
 }
 
 /// A checkpoint blob is stored the way Git keeps it, which for a repository
@@ -308,8 +325,19 @@ fn align_line_endings(base: Vec<u8>, current: Option<&[u8]>) -> Vec<u8> {
     out
 }
 
-/// Resolve `raw` (absolute, or relative to the session directory) to a path
-/// inside both the session directory and the Git root, returning its
+/// How a relative path given to a review or a hunk revert is read.
+#[derive(Clone, Copy)]
+enum RelativeTo {
+    /// The path a tool reported: relative to the session directory, where the
+    /// agent works.
+    Session,
+    /// The path a review returned: relative to the Git root, like every path
+    /// the checkpoints keep.
+    Repo,
+}
+
+/// Resolve `raw` (absolute, or relative as `relative` says) to a path inside
+/// both the session directory and the Git root, returning its
 /// repository-relative form and absolute location.
 fn locate_review_path(
     root: &Path,
@@ -317,15 +345,23 @@ fn locate_review_path(
     canonical_dir: &Path,
     prefix: &str,
     raw: &str,
+    relative: RelativeTo,
 ) -> Result<(String, PathBuf), &'static str> {
     let raw = raw.trim();
     if raw.is_empty() {
         return Err("outside");
     }
-    // Join with the session directory as given: its canonical form may be a
-    // verbatim path, which the safe file primitives refuse by design.
+    // Join with the session directory or Git root as given: a canonical form
+    // may be a verbatim path, which the safe file primitives refuse by design.
     let candidate = Path::new(raw);
-    let candidate = if candidate.is_absolute() { candidate.to_path_buf() } else { directory.join(candidate) };
+    let candidate = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        match relative {
+            RelativeTo::Session => directory.join(candidate),
+            RelativeTo::Repo => root.join(candidate),
+        }
+    };
     if std::fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.file_type().is_symlink()) {
         return Err("symlink");
     }
@@ -958,7 +994,13 @@ impl CheckpointStore {
 
     /// Read both sides of one file's net diff for `scope` (`turn`: the latest
     /// checkpoint, `all`: the earliest one still kept).
-    fn load_review(&self, directory: &Path, scope: &str, raw_path: &str) -> Result<LoadedReview, &'static str> {
+    fn load_review(
+        &self,
+        directory: &Path,
+        scope: &str,
+        raw_path: &str,
+        relative: RelativeTo,
+    ) -> Result<LoadedReview, &'static str> {
         let root = local_git_root(directory)?;
         let canonical_dir = safe_fs::canonical_root(directory).map_err(|_| "not_git_repo")?;
         let prefix = session_prefix(&root, &canonical_dir).ok_or("not_git_repo")?;
@@ -968,7 +1010,7 @@ impl CheckpointStore {
             _ => return Err("unsupported_scope"),
         }
         .ok_or("no_checkpoint")?;
-        let (repo_rel, abs) = locate_review_path(&root, directory, &canonical_dir, &prefix, raw_path)?;
+        let (repo_rel, abs) = locate_review_path(&root, directory, &canonical_dir, &prefix, raw_path, relative)?;
         let base_oid = checkpoint.before_blobs.get(&repo_rel).cloned();
         let base = match &base_oid {
             Some(oid) => {
@@ -1002,7 +1044,7 @@ impl CheckpointStore {
     }
 
     pub(crate) fn review_local(&self, directory: &Path, scope: &str, raw_path: &str) -> AcpReviewFileDiff {
-        match self.load_review(directory, scope, raw_path) {
+        match self.load_review(directory, scope, raw_path, RelativeTo::Session) {
             Ok(loaded) => AcpReviewFileDiff {
                 available: true,
                 reason: None,
@@ -1033,7 +1075,7 @@ impl CheckpointStore {
             path: path.to_owned(),
             undo_id: None,
         };
-        let loaded = match self.load_review(directory, scope, raw_path) {
+        let loaded = match self.load_review(directory, scope, raw_path, RelativeTo::Repo) {
             Ok(loaded) => loaded,
             Err(reason) => return Ok(outcome("unavailable", Some(reason), raw_path)),
         };
@@ -1051,18 +1093,28 @@ impl CheckpointStore {
         };
         let abs = check_writable(&loaded.root, &loaded.canonical_dir, &path)?;
         debug_assert_eq!(abs, loaded.abs);
-        safe_fs::write_bytes_atomic(&abs, &next)?;
-        if let Some(known) = self.known_after.as_mut() {
-            if let Ok(oids) = git_status::hash_paths(&loaded.root, std::slice::from_ref(&path)) {
-                if let Some(oid) = oids.into_iter().next() {
-                    known.insert(path.clone(), oid);
+        // A file the scope created and whose last hunk is rejected did not
+        // exist before: it is removed rather than left behind empty.
+        let remove = loaded.base_oid.is_none() && next.is_empty();
+        if remove {
+            safe_fs::remove_file_safe(&abs)?;
+            if let Some(known) = self.known_after.as_mut() {
+                known.remove(&path);
+            }
+        } else {
+            safe_fs::write_bytes_atomic(&abs, &next)?;
+            if let Some(known) = self.known_after.as_mut() {
+                if let Ok(oids) = git_status::hash_paths(&loaded.root, std::slice::from_ref(&path)) {
+                    if let Some(oid) = oids.into_iter().next() {
+                        known.insert(path.clone(), oid);
+                    }
                 }
             }
         }
         let undo_id = self.store_undo(vec![UndoFile {
             path: path.clone(),
             before: loaded.current,
-            after_hash: Some(content_hash(&next)),
+            after_hash: (!remove).then(|| content_hash(&next)),
         }]);
         Ok(AcpHunkRevertResult { status: "reverted", reason: None, path, undo_id: Some(undo_id) })
     }
@@ -1182,20 +1234,35 @@ impl Session {
         }
     }
 
-    /// True while a turn is running, stopping or waiting for an answer.
+    /// True while a turn exists or the session is running, stopping or waiting
+    /// for an answer.
     fn revert_blocked(&self) -> bool {
+        if guard(&self.turn).is_some() {
+            return true;
+        }
         let state: &str = *guard(&self.state);
         turn_active(state)
     }
 
+    /// Run a write on the checkpoint store unless a turn is active. The check
+    /// is made while the store is locked: a new turn takes the same lock to
+    /// capture its checkpoint before its prompt is written, so a revert that
+    /// passed the check finishes before that prompt leaves, and a turn that
+    /// already exists refuses the revert. Lock order: checkpoints, then the
+    /// turn and state, each held only for the check.
+    fn with_idle_checkpoints<R>(&self, write: impl FnOnce(&mut CheckpointStore) -> R) -> Option<R> {
+        let mut store = guard(&self.checkpoints);
+        if self.revert_blocked() {
+            return None;
+        }
+        Some(write(&mut store))
+    }
+
     pub(super) fn revert_checkpoint(&self, turn_id: &str, path: Option<&str>) -> Result<AcpRevertResult, String> {
         let result = match self.target() {
-            TargetKind::Local => {
-                if self.revert_blocked() {
-                    return Err(TURN_BUSY_MESSAGE.into());
-                }
-                guard(&self.checkpoints).revert_local(&self.directory, turn_id, path)?
-            }
+            TargetKind::Local => self
+                .with_idle_checkpoints(|store| store.revert_local(&self.directory, turn_id, path))
+                .ok_or_else(|| TURN_BUSY_MESSAGE.to_string())??,
             TargetKind::Ssh => return Err("远程 SSH 会话暂不支持本地 Checkpoint 回退".into()),
             TargetKind::Endpoint => return Err("HTTP/WebSocket 端点会话不支持 Checkpoint 回退".into()),
         };
@@ -1247,20 +1314,20 @@ impl Session {
         if let Some(reason) = target_unavailable(self.target()) {
             return Ok(refused("unavailable", Some(reason)));
         }
-        if self.revert_blocked() {
-            return Ok(refused("turn_busy", None));
-        }
-        guard(&self.checkpoints).revert_hunk_local(&self.directory, scope, path, base_ref, expected_hash, hunk)
+        self.with_idle_checkpoints(|store| {
+            store.revert_hunk_local(&self.directory, scope, path, base_ref, expected_hash, hunk)
+        })
+        .unwrap_or_else(|| Ok(refused("turn_busy", None)))
     }
 
     pub(super) fn undo_revert(&self, undo_id: &str) -> Result<AcpUndoResult, String> {
         if let Some(reason) = target_unavailable(self.target()) {
             return Ok(AcpUndoResult { status: "unavailable", reason: Some(reason), paths: Vec::new() });
         }
-        if self.revert_blocked() {
+        let Some(result) = self.with_idle_checkpoints(|store| store.undo_local(&self.directory, undo_id)) else {
             return Ok(AcpUndoResult { status: "turn_busy", reason: None, paths: Vec::new() });
-        }
-        let result = guard(&self.checkpoints).undo_local(&self.directory, undo_id)?;
+        };
+        let result = result?;
         if result.status == "restored" {
             self.notice(
                 "info",
@@ -1491,6 +1558,25 @@ mod tests {
     }
 
     #[test]
+    fn base_lines_put_after_an_unterminated_last_line_stay_separate_lines() {
+        // A trailing deletion: the file on disk lost its final newline with the line.
+        assert_eq!(splice("e\nc\na", "e\nc", hunk(3, 1, 3, 0)), "e\nc\na");
+        assert_eq!(splice("e\nc\na\n", "e\nc", hunk(3, 1, 3, 0)), "e\nc\na\n");
+        // A multi-line deletion after a file with no final newline.
+        assert_eq!(splice("a\nb\nc\nd", "a\nb", hunk(3, 2, 3, 0)), "a\nb\nc\nd");
+        assert_eq!(splice("a\nb\nc\nd\n", "a\nb", hunk(3, 2, 3, 0)), "a\nb\nc\nd\n");
+        // The added line break follows the file's convention.
+        assert_eq!(splice("a\r\nb\r\nc\r\n", "a\r\nb", hunk(3, 1, 3, 0)), "a\r\nb\r\nc\r\n");
+        // A base slice ending without a terminator, followed by current lines.
+        assert_eq!(splice("a\nx", "a\ny\nz\n", hunk(2, 1, 2, 1)), "a\nx\nz\n");
+        // Hunks reverted from the last to the first give back the base lines.
+        let base = "b\nd\nc\ne\na\nc\n";
+        let step = splice(base, "a", hunk(6, 1, 2, 0));
+        assert_eq!(step, "a\nc\n");
+        assert_eq!(splice(base, &step, hunk(1, 4, 1, 0)), base);
+    }
+
+    #[test]
     fn a_normalized_lf_base_is_read_in_the_crlf_convention_of_the_file() {
         let aligned = align_line_endings(b"a\nb\n".to_vec(), Some(b"a\r\nB\r\n"));
         assert_eq!(aligned, b"a\r\nb\r\n");
@@ -1566,6 +1652,71 @@ mod tests {
         assert_eq!(std::fs::read(repo.path().join("m.txt")).unwrap(), before_revert);
         // An undo is consumed.
         assert_eq!(store.undo_local(repo.path(), &undo_id).unwrap().status, "expired");
+    }
+
+    #[test]
+    fn a_subdirectory_session_reviews_reverts_and_undoes_a_hunk() {
+        let repo = init_repo();
+        let sub = repo.path().join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        write(&sub, "m.txt", "1\n2\n3\n4\n5\n");
+        git(repo.path(), &["add", "."]);
+        git(repo.path(), &["commit", "-m", "sub"]);
+        let mut store = CheckpointStore::default();
+        store.capture_before_turn(&sub, "turn-1", "edit sub/m");
+        write(&sub, "m.txt", "one\n2\n3\n4\nfive\n");
+        store.record_after_turn(&sub, "turn-1");
+
+        // A tool reports the path relative to the session or absolute; the
+        // review answers with the repository-relative path.
+        let review = store.review_local(&sub, "turn", "m.txt");
+        assert!(review.available, "{review:?}");
+        assert_eq!(review.path, "sub/m.txt");
+        let absolute = sub.join("m.txt").display().to_string();
+        assert_eq!(store.review_local(&sub, "turn", &absolute).path, "sub/m.txt");
+        let before_revert = std::fs::read(sub.join("m.txt")).unwrap();
+
+        // The revert takes the path the review returned.
+        let reverted = store
+            .revert_hunk_local(&sub, "turn", &review.path, &review.base_ref, &review.current_hash, hunk(5, 1, 5, 1))
+            .unwrap();
+        assert_eq!(reverted.status, "reverted", "{reverted:?}");
+        assert_eq!(reverted.path, "sub/m.txt");
+        assert_eq!(read(&sub, "m.txt"), "one\n2\n3\n4\n5\n");
+        let undone = store.undo_local(&sub, reverted.undo_id.as_deref().unwrap()).unwrap();
+        assert_eq!(undone.status, "restored");
+        assert_eq!(undone.paths, vec!["sub/m.txt"]);
+        assert_eq!(std::fs::read(sub.join("m.txt")).unwrap(), before_revert);
+
+        // A repository-relative path outside the session directory is refused.
+        let outside = store
+            .revert_hunk_local(&sub, "turn", "a.txt", ABSENT, ABSENT, hunk(1, 1, 1, 1))
+            .unwrap();
+        assert_eq!(outside.status, "unavailable");
+        assert_eq!(outside.reason, Some("outside"));
+        assert_eq!(read(repo.path(), "a.txt"), "v0\n");
+    }
+
+    #[test]
+    fn rejecting_the_only_hunk_of_a_created_file_removes_it_and_undo_recreates_it() {
+        let repo = init_repo();
+        let mut store = CheckpointStore::default();
+        store.capture_before_turn(repo.path(), "turn-1", "add n");
+        write(repo.path(), "n.txt", "new\nfile\n");
+        store.record_after_turn(repo.path(), "turn-1");
+        let review = store.review_local(repo.path(), "turn", "n.txt");
+        assert_eq!(review.base_ref, ABSENT);
+        let reverted = store
+            .revert_hunk_local(repo.path(), "turn", &review.path, &review.base_ref, &review.current_hash, hunk(1, 0, 1, 2))
+            .unwrap();
+        assert_eq!(reverted.status, "reverted");
+        assert!(!repo.path().join("n.txt").exists(), "the created file is removed, not left empty");
+        // The removal is the known state: a whole-turn preview sees no external edit.
+        assert!(!store.preview_local(repo.path(), "turn-1", None).unwrap().has_external_conflicts);
+
+        let undone = store.undo_local(repo.path(), reverted.undo_id.as_deref().unwrap()).unwrap();
+        assert_eq!(undone.status, "restored");
+        assert_eq!(read(repo.path(), "n.txt"), "new\nfile\n");
     }
 
     #[test]
