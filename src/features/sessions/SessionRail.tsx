@@ -570,7 +570,8 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
       {!isRenaming && <div className={styles.rowActions}>
         <IconButton size="sm" className={styles.rowMenuBtn} aria-label={t('sessions.sessionMenu', { name: item.name })} title={t('sessions.moreActions')} icon={<Icon name="more" size={16} />} onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
-          onOpenMenu(session, rect.left, rect.bottom + 5, event.currentTarget);
+          // Closing a row menu hands focus back to the row's tab via fallbackFocusSelector.
+          onOpenMenu(session, rect.left, rect.bottom + 5, null);
         }} />
         {showRemove && <IconButton size="sm" className={styles.rowRemove} aria-label={session.running ? t('sessions.end') : t('sessions.removeSessionLabel', { name: item.name })} title={session.running ? t('sessions.end') : t('sessions.removeSession')} disabled={busy} onClick={() => onRemove(session)} icon={<Icon name="close" size={12} />} />}
       </div>}
