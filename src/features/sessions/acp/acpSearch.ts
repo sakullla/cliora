@@ -1,4 +1,4 @@
-import type { AcpAccess, AcpElicitation, AcpSessionSnapshot, AcpTerminal, AcpTimelineItem, AcpToolCall } from '../../../types/acp';
+import type { AcpAccess, AcpElicitation, AcpRole, AcpSessionSnapshot, AcpTerminal, AcpTimelineItem, AcpToolCall } from '../../../types/acp';
 import { buildSegments, groupIdByItem, segmentOptions } from './timelineModel.ts';
 import { locationTarget, terminalText, visibleControls, visibleMessageText } from './acpView.ts';
 
@@ -264,4 +264,260 @@ export function searchAcpTimeline(
   }
 
   return matches;
+}
+
+export const DEFAULT_CROSS_SESSION_MAX_PER_SESSION = 25;
+export const DEFAULT_CROSS_SESSION_MAX_TOTAL = 120;
+export const DEFAULT_CROSS_SESSION_SNIPPET_RADIUS = 48;
+
+const SECRET_PLACEHOLDER_RE = /\{\{cliora-secret:[0-9a-f-]+\}\}/gi;
+
+export type OpenAcpSearchSessionInput = {
+  sessionId: string;
+  title: string;
+  toolId: string;
+  toolName: string;
+  projectId: string | null;
+  directory: string;
+  snapshot: AcpSessionSnapshot;
+  active?: boolean;
+};
+
+export type CrossSessionAcpMatch = {
+  sessionId: string;
+  title: string;
+  toolId: string;
+  toolName: string;
+  projectId: string | null;
+  directory: string;
+  itemId: string;
+  itemKind: AcpTimelineItem['kind'];
+  itemRole?: AcpRole;
+  occurrence: number;
+  groupId?: string;
+  /** Bounded single-line excerpt around the hit, preserving secret placeholders verbatim. */
+  snippet: string;
+  /** Start index of the matched query inside `snippet`. */
+  matchStart: number;
+  /** Length of the matched query inside `snippet`. */
+  matchLength: number;
+};
+
+export type OpenAcpSearchSessionGroup = {
+  sessionId: string;
+  title: string;
+  toolId: string;
+  toolName: string;
+  projectId: string | null;
+  directory: string;
+  active: boolean;
+  totalMatches: number;
+  truncated: boolean;
+  matches: CrossSessionAcpMatch[];
+};
+
+export type OpenAcpSearchResult = {
+  query: string;
+  sessionCount: number;
+  matchedSessionCount: number;
+  totalMatches: number;
+  shownMatches: number;
+  truncated: boolean;
+  groups: OpenAcpSearchSessionGroup[];
+};
+
+export type SearchOpenAcpSessionsOptions = {
+  /** Maximum match snippets kept per session (default 25). */
+  maxMatchesPerSession?: number;
+  /** Maximum match snippets kept across all sessions (default 120). */
+  maxTotalMatches?: number;
+  /** Context characters kept before and after the hit (default 48). */
+  snippetRadius?: number;
+  /** Override docked AskUser visibility (defaults to live && not auth_required per session). */
+  dockedAskUser?: boolean;
+};
+
+/**
+ * Builds a bounded single-line context snippet around `[matchIndex, matchIndex + matchLength)`
+ * without ever slicing through a `{{cliora-secret:<uuid>}}` placeholder.
+ */
+export function buildSearchSnippet(
+  raw: string,
+  matchIndex: number,
+  matchLength: number,
+  radius = DEFAULT_CROSS_SESSION_SNIPPET_RADIUS,
+): { snippet: string; matchStart: number; matchLength: number } {
+  // Replacing each control/newline char with one space keeps character offsets 1:1.
+  const singleLine = raw.replace(/[\r\n\t]/g, ' ');
+  const safeRadius = Math.max(8, Math.floor(radius));
+  const clampedStart = Math.max(0, Math.min(matchIndex, singleLine.length));
+  const clampedLen = Math.max(0, Math.min(matchLength, singleLine.length - clampedStart));
+
+  let start = Math.max(0, clampedStart - safeRadius);
+  let end = Math.min(singleLine.length, clampedStart + clampedLen + safeRadius);
+
+  SECRET_PLACEHOLDER_RE.lastIndex = 0;
+  let token: RegExpExecArray | null;
+  while ((token = SECRET_PLACEHOLDER_RE.exec(singleLine)) !== null) {
+    const tokenStart = token.index;
+    const tokenEnd = tokenStart + token[0].length;
+    if (tokenStart < start && tokenEnd > start) {
+      start = tokenStart;
+    }
+    if (tokenStart < end && tokenEnd > end) {
+      end = tokenEnd;
+    }
+    if (tokenStart >= end) break;
+  }
+
+  const prefix = start > 0 ? '…' : '';
+  const suffix = end < singleLine.length ? '…' : '';
+  const snippet = `${prefix}${singleLine.slice(start, end)}${suffix}`;
+  const matchStart = prefix.length + (clampedStart - start);
+
+  return { snippet, matchStart, matchLength: clampedLen };
+}
+
+/**
+ * Searches across all currently open in-memory ACP conversations using literal
+ * substring matching (no regex compilation, zero secret expansion).
+ * Returns grouped, bounded results with exact `itemId`, `occurrence`, and `groupId`
+ * matching `searchAcpTimeline` so clicking a hit can jump straight to it.
+ */
+export function searchOpenAcpSessions(
+  entries: readonly OpenAcpSearchSessionInput[],
+  query: string,
+  caseSensitive = false,
+  options?: SearchOpenAcpSessionsOptions,
+): OpenAcpSearchResult {
+  const trimmed = query.trim();
+  const needle = caseSensitive ? trimmed : trimmed.toLowerCase();
+  const maxPerSession = Math.max(1, Math.floor(options?.maxMatchesPerSession ?? DEFAULT_CROSS_SESSION_MAX_PER_SESSION));
+  const maxTotal = Math.max(1, Math.floor(options?.maxTotalMatches ?? DEFAULT_CROSS_SESSION_MAX_TOTAL));
+  const snippetRadius = Math.max(8, Math.floor(options?.snippetRadius ?? DEFAULT_CROSS_SESSION_SNIPPET_RADIUS));
+
+  if (!needle || !entries.length) {
+    return {
+      query: trimmed,
+      sessionCount: entries.length,
+      matchedSessionCount: 0,
+      totalMatches: 0,
+      shownMatches: 0,
+      truncated: false,
+      groups: [],
+    };
+  }
+
+  // Keep the active conversation first while preserving caller order for the rest.
+  const ordered = [
+    ...entries.filter((entry) => entry.active),
+    ...entries.filter((entry) => !entry.active),
+  ];
+
+  const groups: OpenAcpSearchSessionGroup[] = [];
+  let totalMatches = 0;
+  let shownMatches = 0;
+  let truncated = false;
+
+  for (const entry of ordered) {
+    const timeline = entry.snapshot.timeline ?? [];
+    if (!timeline.length) continue;
+
+    const groupByItem = groupIdByItem(buildSegments(timeline, segmentOptions(entry.snapshot)));
+    const terminalsById = new Map<string, AcpTerminal>();
+    for (const terminal of entry.snapshot.terminals ?? []) {
+      terminalsById.set(terminal.terminalId, terminal);
+    }
+
+    const live = entry.snapshot.state !== 'closed' && entry.snapshot.state !== 'failed';
+    const visibility: SearchVisibilityContext = {
+      live,
+      pendingSet: new Set(entry.snapshot.pending ?? []),
+      dockedAskUser: options?.dockedAskUser ?? (live && entry.snapshot.state !== 'auth_required'),
+    };
+
+    const sessionMatches: CrossSessionAcpMatch[] = [];
+    let sessionTotal = 0;
+    let sessionTruncated = false;
+
+    for (const item of timeline) {
+      const texts = extractItemSearchTexts(item, terminalsById, visibility);
+      if (!texts.length) continue;
+      const groupId = groupByItem.get(item.id);
+      const itemRole = item.kind === 'message' ? item.role : undefined;
+      let occurrence = 0;
+
+      for (const raw of texts) {
+        const lower = caseSensitive ? raw : raw.toLowerCase();
+        // Guard against rare Unicode case folding changing string length.
+        const sourceText = lower.length === raw.length ? raw : lower;
+        let start = 0;
+        while (start <= lower.length - needle.length) {
+          const index = lower.indexOf(needle, start);
+          if (index < 0) break;
+
+          sessionTotal += 1;
+          if (sessionMatches.length < maxPerSession && shownMatches < maxTotal) {
+            const excerpt = buildSearchSnippet(sourceText, index, needle.length, snippetRadius);
+            sessionMatches.push({
+              sessionId: entry.sessionId,
+              title: entry.title,
+              toolId: entry.toolId,
+              toolName: entry.toolName,
+              projectId: entry.projectId,
+              directory: entry.directory,
+              itemId: item.id,
+              itemKind: item.kind,
+              ...(itemRole ? { itemRole } : {}),
+              occurrence,
+              ...(groupId ? { groupId } : {}),
+              snippet: excerpt.snippet,
+              matchStart: excerpt.matchStart,
+              matchLength: excerpt.matchLength,
+            });
+            shownMatches += 1;
+          } else {
+            sessionTruncated = true;
+            truncated = true;
+          }
+
+          occurrence += 1;
+          start = index + needle.length;
+          if (sessionTotal >= MAX_MATCHES) break;
+        }
+        if (sessionTotal >= MAX_MATCHES) break;
+      }
+      if (sessionTotal >= MAX_MATCHES) {
+        sessionTruncated = true;
+        truncated = true;
+        break;
+      }
+    }
+
+    if (sessionTotal > 0) {
+      totalMatches += sessionTotal;
+      groups.push({
+        sessionId: entry.sessionId,
+        title: entry.title,
+        toolId: entry.toolId,
+        toolName: entry.toolName,
+        projectId: entry.projectId,
+        directory: entry.directory,
+        active: !!entry.active,
+        totalMatches: sessionTotal,
+        truncated: sessionTruncated,
+        matches: sessionMatches,
+      });
+    }
+  }
+
+  return {
+    query: trimmed,
+    sessionCount: entries.length,
+    matchedSessionCount: groups.length,
+    totalMatches,
+    shownMatches,
+    truncated,
+    groups,
+  };
 }

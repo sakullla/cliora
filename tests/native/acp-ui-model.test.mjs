@@ -1973,6 +1973,7 @@ test('T4 component contracts: theme sinking, slim top bar, project-threaded rail
   const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
 
   const wbTsx = read('src/features/sessions/SessionWorkbench.tsx');
+  const wbMenuModelTs = read('src/features/sessions/workbenchMenuModel.ts');
   const wbCss = read('src/features/sessions/SessionWorkbench.module.css');
   const termTsx = read('src/features/sessions/SessionTerminal.tsx');
   const railTsx = read('src/features/sessions/SessionRail.tsx');
@@ -1999,8 +2000,9 @@ test('T4 component contracts: theme sinking, slim top bar, project-threaded rail
   assert.match(wbTsx, /if \(!active \|\| launcherOpen\) setWorktreeMenuOpen\(false\);/);
   assert.match(wbTsx, /function startRenameSession\([\s\S]*?if \(focusMode\) setFocusMode\(false\);/);
   assert.match(wbTsx, /reorderSubsetInPlace\(/);
-  assert.match(wbTsx, /data-workbench-menu-appearance=""/);
-  assert.match(wbTsx, /data-workbench-menu-shortcuts=""/);
+  assert.match(wbTsx, /<WorkbenchMenu\b/);
+  assert.match(wbMenuModelTs, /'data-workbench-menu-appearance': ''/);
+  assert.match(wbMenuModelTs, /'data-workbench-menu-shortcuts': ''/);
   assert.match(wbTsx, /!launcherOpen && captionSlotRef/);
   assert.match(wbTsx, /captionSlotRef=\{launcherOpen \? captionSlotRef : undefined\}/);
   assert.match(termTsx, /\[data-workbench-popover="open"\]/);

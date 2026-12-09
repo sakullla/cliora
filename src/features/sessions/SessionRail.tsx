@@ -263,7 +263,7 @@ export type SessionRailProps = {
   onSearch: (query: string) => void;
   onSelect: (id: string, focusTerminal?: boolean) => void;
   onNewSession: () => void;
-  onOpenMenu: (session: WorkbenchSession, x: number, y: number) => void;
+  onOpenMenu: (session: WorkbenchSession, x: number, y: number, trigger?: HTMLElement | null) => void;
   onRemove: (session: WorkbenchSession) => void;
   onClearEnded: () => void;
   onToggleSlim: () => void;
@@ -529,12 +529,12 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
         // Middle-click closes like a browser tab; a running session still asks before ending.
         onMouseDown={(event) => { if (event.button === 1) event.preventDefault(); }}
         onAuxClick={(event) => { if (event.button === 1 && !busy) { event.preventDefault(); onRemove(session); } }}
-        onContextMenu={(event) => { event.preventDefault(); onOpenMenu(session, event.clientX, event.clientY); }}
+        onContextMenu={(event) => { event.preventDefault(); onOpenMenu(session, event.clientX, event.clientY, event.currentTarget); }}
         onKeyDown={(event) => {
           if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
             event.preventDefault();
             const rect = event.currentTarget.getBoundingClientRect();
-            onOpenMenu(session, rect.left + 24, rect.bottom - 6);
+            onOpenMenu(session, rect.left + 24, rect.bottom - 6, event.currentTarget);
           }
         }}>
         <span className={styles.sessionIconWrap} data-rail-icon="" data-tone={pending ? 'pending' : rowTone}>
@@ -570,7 +570,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
       {!isRenaming && <div className={styles.rowActions}>
         <IconButton size="sm" className={styles.rowMenuBtn} aria-label={t('sessions.sessionMenu', { name: item.name })} title={t('sessions.moreActions')} icon={<Icon name="more" size={16} />} onClick={(event) => {
           const rect = event.currentTarget.getBoundingClientRect();
-          onOpenMenu(session, rect.left, rect.bottom + 5);
+          onOpenMenu(session, rect.left, rect.bottom + 5, event.currentTarget);
         }} />
         {showRemove && <IconButton size="sm" className={styles.rowRemove} aria-label={session.running ? t('sessions.end') : t('sessions.removeSessionLabel', { name: item.name })} title={session.running ? t('sessions.end') : t('sessions.removeSession')} disabled={busy} onClick={() => onRemove(session)} icon={<Icon name="close" size={12} />} />}
       </div>}

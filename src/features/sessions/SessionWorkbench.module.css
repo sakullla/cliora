@@ -1586,9 +1586,10 @@
 .findLayer[data-pane='1'] { left: calc(var(--split-pct, 50%) + 20px); }
 .findPanel {
   display: flex;
-  align-items: center;
-  gap: var(--space-0_5);
+  flex-direction: column;
+  gap: var(--space-1);
   width: min(480px, 100%);
+  max-width: 100%;
   padding: var(--space-1);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
@@ -1597,6 +1598,15 @@
   box-shadow: var(--shadow-lg);
   pointer-events: auto;
   animation: wbFindIn 140ms var(--ease);
+}
+.findPanel[data-find-mode='all'] {
+  width: min(540px, 100%);
+}
+.findBar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  min-width: 0;
 }
 .findField { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; height: 32px; margin-right: var(--space-0_5); padding: 0 var(--space-2_5); border: 1px solid transparent; border-radius: var(--radius); background: var(--surface-2); color: var(--text-3); }
 .findField:focus-within { border-color: var(--accent-line); background: var(--surface); box-shadow: 0 0 0 3px var(--accent-ring); }
@@ -1608,6 +1618,219 @@
 .findPanel .findToggle[data-size] { flex: none; width: var(--control-h-sm); min-height: 0; height: calc(var(--control-h-sm) - var(--space-1)); padding: 0; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
 .findPanel .findToggle[aria-pressed='true'][data-variant] { background: var(--accent-soft); color: var(--accent); }
 .findDivider { width: 1px; height: 16px; margin: 0 var(--space-0_5); background: var(--line); }
+.findScopeBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-1) var(--space-0_5);
+  min-width: 0;
+}
+.findScopeGroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  padding: var(--space-0_5);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  min-width: 0;
+}
+.findScopeBtn {
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.findScopeBtn:hover { color: var(--text); }
+.findScopeBtn[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+.findScopeBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.findScopeMeta {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.findResults {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+  margin: 0 calc(var(--space-1) * -1) calc(var(--space-1) * -1);
+  min-width: 0;
+}
+.findResultsList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  max-height: min(360px, 50vh);
+  padding: var(--space-1_5);
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+.findResultGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  min-width: 0;
+}
+.findResultGroupHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  padding: var(--space-0_5) var(--space-1_5);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  min-width: 0;
+}
+.findResultTool { display: inline-flex; flex: none; align-items: center; }
+.findResultTitle {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.findResultToolName {
+  flex: none;
+  color: var(--text-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.findResultCurrent {
+  flex: none;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 10px;
+  font-weight: var(--fw-semibold);
+  line-height: 16px;
+}
+.findResultGroupCount {
+  flex: none;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  line-height: 16px;
+}
+.findResultItems {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  min-width: 0;
+}
+.findResultItem {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1_5) var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+.findResultItem:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+.findResultItem[data-active='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--text);
+}
+.findResultItem:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.findResultRole {
+  flex: none;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: 10px;
+  font-weight: var(--fw-medium);
+  line-height: 17px;
+  white-space: nowrap;
+}
+.findResultSnippet {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  line-height: 1.45;
+}
+.findResultSnippet mark {
+  padding: 0 var(--space-0_5);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
+}
+.findResultsEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1_5);
+  padding: var(--space-2_5) var(--space-3);
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+.findResultsEmpty p { margin: 0; line-height: 1.5; }
+.findResultsFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5) var(--space-2);
+  padding: var(--space-1_5) var(--space-2_5);
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+  border-radius: 0 0 var(--radius-lg) var(--radius-lg);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+.findRecordsLink {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0_5) var(--space-1_5);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.findRecordsLink:hover { background: var(--accent-soft); }
+.findRecordsLink:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; }
 
 .canvas {
   position: relative;
@@ -2187,12 +2410,23 @@
   overflow: hidden;
 }
 .contextMenu button > svg { flex: none; }
-.contextMenu button > span:not(.menuCheck):not(.menuCount) {
+.contextMenu button > span:not(.menuCheck):not(.menuCount):not(.menuChevron) {
   flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.contextMenu button[data-submenu-open='true'] {
+  background: var(--surface-2);
+}
+.contextMenu button[data-submenu-open='true'] > svg,
+.contextMenu button[data-submenu-open='true'] .menuChevron {
+  color: var(--text-2);
+}
+.submenuPortal {
+  z-index: calc(var(--z-popover) + 1);
+  min-width: 204px;
 }
 .contextMenu button > kbd {
   flex: none;
@@ -2210,11 +2444,13 @@
 }
 .menuEllipsis { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .menuCheck { display: inline-flex; flex: none; margin-left: auto; color: var(--accent); }
+.menuChevron { display: inline-flex; flex: none; align-items: center; margin-left: auto; color: var(--text-3); }
 .menuDivider { display: block; height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--line); }
 .menuCount { margin-left: auto; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-3); font-size: 10px; font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; line-height: 16px; }
 .menuCount[data-tone='accent'] { background: var(--accent-soft); color: var(--accent); }
 .menuCount[data-tone='warning'] { background: var(--warning-soft); color: var(--warning); }
-.menuCount + .menuCheck { margin-left: var(--space-1); }
+.menuCount + .menuCheck,
+.menuCount + .menuChevron { margin-left: var(--space-1); }
 .menuError { margin: 0; padding: var(--space-0_5) var(--space-2_5) var(--space-1); color: var(--danger); font-size: 12px; }
 .menuHint { margin: 0; padding: 0 var(--space-2_5) var(--space-1); color: var(--text-3); font-size: 11px; line-height: 1.4; }
 /* Worktree settings dialog: three sections (preference, setup command, cleanup). */

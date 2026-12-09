@@ -23,7 +23,6 @@ import type { FilterSelectOption } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
-import rowMenuStyles from '../../components/RowMenu.module.css';
 import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import type { LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TwiglaneFeedbackPreview, TwiglaneReviewSignal, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchExit, WorkbenchGitContext, WorkbenchWorktree, WorkbenchOutput, WorkbenchRestoreCandidate, WorkbenchRestoreEvent, WorkbenchRestoreStage, WorkbenchSession, WorktreeBase, WorktreeBasePreview, WorktreeLaunchEvent, WorktreeLaunchIntent, WorktreeLaunchStage, WorktreeLedgerEntry, WorktreeMenuStatus } from '../../types/launch';
 import { preferredLaunchMode } from '../../types/launch';
@@ -58,6 +57,9 @@ import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
 import { clearAcpDraft, remapAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
+import { searchOpenAcpSessions, type CrossSessionAcpMatch, type OpenAcpSearchSessionInput } from './acp/acpSearch';
+import { WorkbenchMenu } from './WorkbenchMenu';
+import { buildSessionRowMenu, buildStageMoreMenu, type WorkbenchMenuNode } from './workbenchMenuModel';
 import type {
   AcpAttachment,
   AcpEndpointSummary,
@@ -542,7 +544,7 @@ type RailHandlers = {
   onSelect: (id: string, focusTerminal?: boolean) => void;
   onNewSession: () => void;
   onNewSessionForProject: (prefill: RailProjectPrefill) => void;
-  onOpenMenu: (session: WorkbenchSession, x: number, y: number) => void;
+  onOpenMenu: (session: WorkbenchSession, x: number, y: number, trigger?: HTMLElement | null) => void;
   onRemove: (session: WorkbenchSession) => void;
   onClearEnded: () => void;
   onToggleSlim: () => void;
@@ -587,7 +589,7 @@ function SessionUploadNotice({ task, progressLabel, progressText, failedTitle, r
   </div>;
 }
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, remoteIntent, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, remoteIntent, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** The native window frame; set, the session title bar is also the window's title bar. */
   windowChrome?: WindowChrome | null;
@@ -622,6 +624,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   failure: WorkbenchFailure | null;
   onFailure: (failure: WorkbenchFailure | null) => void;
   onOpenHome: () => void;
+  onOpenRecords?: () => void;
 }) {
   const { t } = useTranslation();
   const writeRecoveryNeeded = useWriteRecoveryNeeded(remoteTargetId);
@@ -843,7 +846,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // A temporary look covers the current terminal. It is not a selection or a split pane.
   const [peekSessionId, setPeekSessionId] = useState<string | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
   const worktreeMenuRef = useRef<HTMLDivElement>(null);
   const worktreeSwitchRef = useRef<HTMLSpanElement>(null);
   const gitChipRef = useRef<HTMLButtonElement>(null);
@@ -880,7 +882,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [branchDraft, setBranchDraft] = useState('');
   const baseRequest = useRef(0);
   const [worktreeOps, setWorktreeOps] = useState<WorktreeOperation[]>([]);
-  const [menuBox, setMenuBox] = useState<{ top: number; left: number } | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const canvasRef = useRef<HTMLDivElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -891,6 +892,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [splitRoom, setSplitRoom] = useState(true);
 
   const [newDialogOpen, setNewDialogOpen] = useState(false);
+  const dialogPrefillDraftOnly = useRef(false);
   const [launchToolId, setLaunchToolId] = useState(readLastLaunchTool);
   const [workspaceValue, setWorkspaceValue] = useState('__home');
   // The last name each workspace value had while it was still offered, so a vanished choice
@@ -1020,7 +1022,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [active, remoteIntent]);
 
   const [findOpen, setFindOpen] = useState(false);
+  const [findScope, setFindScope] = useState<'current' | 'all'>('current');
   const [findQuery, setFindQuery] = useState('');
+  const [crossFindQuery, setCrossFindQuery] = useState('');
+  const [crossFindRevision, setCrossFindRevision] = useState(0);
+  const [crossActiveHitKey, setCrossActiveHitKey] = useState('');
+  const [pendingCrossFindToken, setPendingCrossFindToken] = useState(0);
   const [findMatches, setFindMatches] = useState<WorkbenchFindMatch[]>([]);
   const [findIndex, setFindIndex] = useState(0);
   const [findRevision, setFindRevision] = useState(0);
@@ -1030,6 +1037,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const findSessionRef = useRef<string | null>(null);
   const findMatchesCountRef = useRef(0);
   const findRefreshTimer = useRef(0);
+  const pendingCrossFindRef = useRef<{
+    sessionId: string;
+    query: string;
+    caseSensitive: boolean;
+    match: AcpFindMatch;
+    attempts: number;
+  } | null>(null);
 
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
@@ -1123,6 +1137,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         return next;
       });
       clearAcpDraft(savedId);
+      clearDiffComments(savedId);
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
     }
@@ -1500,6 +1515,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   findOpenRef.current = findOpen;
   const findQueryRef = useRef(findQuery);
   findQueryRef.current = findQuery;
+  const findScopeRef = useRef(findScope);
+  findScopeRef.current = findScope;
 
   /**
    * 提示音 for conversations (R16), with the terminal's own rules: a finished turn, a
@@ -1948,12 +1965,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   const scheduleFindRefresh = useCallback((id: string) => {
-    if (id !== selectedIdRef.current || !findOpenRef.current || !findQueryRef.current.trim() || findRefreshTimer.current) return;
+    if (!findOpenRef.current || !findQueryRef.current.trim() || findRefreshTimer.current) return;
+    const isCurrent = id === selectedIdRef.current;
+    const isCrossAcp = findScopeRef.current === 'all' && acpStore.has(id);
+    if (!isCurrent && !isCrossAcp) return;
     findRefreshTimer.current = window.setTimeout(() => {
       findRefreshTimer.current = 0;
-      setFindRevision((current) => current + 1);
+      if (isCurrent) setFindRevision((current) => current + 1);
+      if (findScopeRef.current === 'all') setCrossFindRevision((current) => current + 1);
     }, 140);
-  }, []);
+  }, [acpStore]);
 
   function openFind() {
     setAppearanceOpen(false);
@@ -2145,12 +2166,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     checkpoints: (id) => acp.checkpoints(id),
     previewRevert: (id, turnId, path) => acp.previewRevert(id, turnId, path),
     revertCheckpoint: (id, turnId, path) => acp.revertCheckpoint(id, turnId, path),
-    forkSession: async (id, sourceNativeId, messageId) => {
+    forkSession: async (id, sourceNativeId, messageId, options) => {
       const forked = await acp.forkSession(id, sourceNativeId, messageId);
       if (forked) {
+        const prefill = options?.prefillDraft ?? '';
+        if (prefill.trim()) writeAcpDraft(forked.id, prefill);
         registerConversation(forked);
         onFailure(null);
+        if (options?.notice) setNotice(options.notice);
         selectPendingSession(forked.id, forked.projectId);
+        if (prefill.trim()) {
+          requestAnimationFrame(() => {
+            const handle = acpHandles.current.get(forked.id);
+            handle?.fillDraft(prefill);
+            handle?.focus();
+          });
+        }
       }
     },
     newConversationWithSummary: async (id, summaryPrompt, options) => {
@@ -2159,15 +2190,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (options?.openDialog || !row || snap?.transport?.target === 'endpoint' || row.toolId === 'endpoint') {
         const remoteId = row?.projectId?.startsWith('remote:') ? row.projectId.slice('remote:'.length) : undefined;
         const remoteProject = remoteId ? remoteProjects.find((item) => item.id === remoteId) : undefined;
+        if (options?.notice) setNotice(options.notice);
         openNewSessionDialog({
           ...(row && row.toolId !== 'endpoint' ? { toolId: row.toolId } : {}),
           ...(remoteId ? { remoteProjectId: remoteId } : row?.projectId ? { projectId: row.projectId } : row?.directory ? { directory: row.directory } : {}),
           initialPrompt: summaryPrompt,
           interaction: 'acp',
+          prefillDraftOnly: !!options?.prefillDraft,
         }, remoteProject?.targetId);
         return;
       }
-      await launchInDirectory(row, 'acp', false, summaryPrompt);
+      await launchInDirectory(row, 'acp', false, summaryPrompt, {
+        notice: options?.notice,
+        rethrow: !!options?.prefillDraft,
+      });
     },
     exportMarkdown: (destination, content) => acp.exportMarkdown(destination, content),
     searchRevision: scheduleFindRefresh,
@@ -2413,6 +2449,27 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (dialogInteraction === 'acp' && resumeLatest) setResumeLatest(false);
   }, [endpointId, selectedLaunchTool, launchMode, resumeLatest, dialogInteraction, dialogYolo]);
 
+  // Debounce cross-session ACP search (120ms) so fast typing across large open logs stays smooth.
+  useEffect(() => {
+    if (!findOpen || findScope !== 'all') {
+      setCrossFindQuery('');
+      return;
+    }
+    if (!findQuery.trim()) {
+      setCrossFindQuery('');
+      return;
+    }
+    const timer = window.setTimeout(() => setCrossFindQuery(findQuery), 120);
+    return () => window.clearTimeout(timer);
+  }, [findOpen, findScope, findQuery]);
+
+  // Fall back to current-session scope if all open ACP conversations have been closed.
+  useEffect(() => {
+    if (findScope === 'all' && conversationRows.length === 0) {
+      setFindScope('current');
+    }
+  }, [findScope, conversationRows.length]);
+
   useEffect(() => {
     const previousId = findSessionRef.current;
     if (previousId && previousId !== selectedId) {
@@ -2420,6 +2477,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       handles.current.get(previousId)?.revealMatch(null);
       // Paused, not cleared: coming back to the same match must not reopen what the reader folded.
       acpHandles.current.get(previousId)?.revealMatch(null, { suspend: true });
+    }
+    const pendingCross = pendingCrossFindRef.current;
+    if (pendingCross && pendingCross.sessionId !== selectedId && pendingSelectionId.current !== pendingCross.sessionId) {
+      pendingCrossFindRef.current = null;
     }
     if (!findOpen || !selectedId || !findQuery.trim()) {
       setFindMatches([]);
@@ -2438,8 +2499,31 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     findSessionRef.current = selectedId;
     const acpHandle = acpHandles.current.get(selectedId);
     if (acpHandle) {
-      const matches: WorkbenchFindMatch[] = acpHandle.findMatches(findQuery, findCase).map((match) => ({ kind: 'acp', match }));
-      const key = selectedId + '\n' + findQuery + '\n' + findCase;
+      const targetCross = pendingCrossFindRef.current?.sessionId === selectedId ? pendingCrossFindRef.current : null;
+      const effectiveQuery = targetCross ? targetCross.query : findQuery;
+      const effectiveCase = targetCross ? targetCross.caseSensitive : findCase;
+      const matches: WorkbenchFindMatch[] = acpHandle.findMatches(effectiveQuery, effectiveCase).map((match) => ({ kind: 'acp', match }));
+      const key = selectedId + '\n' + effectiveQuery + '\n' + effectiveCase;
+      if (targetCross) {
+        pendingCrossFindRef.current = null;
+        const exactIdx = matches.findIndex((entry) =>
+          entry.kind === 'acp'
+          && entry.match.itemId === targetCross.match.itemId
+          && entry.match.occurrence === targetCross.match.occurrence,
+        );
+        const itemIdx = exactIdx >= 0
+          ? exactIdx
+          : matches.findIndex((entry) => entry.kind === 'acp' && entry.match.itemId === targetCross.match.itemId);
+        const nextIndex = itemIdx >= 0 ? itemIdx : 0;
+        findKeyRef.current = key;
+        findIndexRef.current = nextIndex;
+        findMatchesCountRef.current = matches.length;
+        setFindMatches(matches);
+        setFindIndex(nextIndex);
+        const revealTarget = matches[nextIndex]?.kind === 'acp' ? matches[nextIndex].match : targetCross.match;
+        acpHandle.revealMatch(revealTarget, { repeat: true });
+        return;
+      }
       const nextIndex = key === findKeyRef.current ? Math.min(findIndexRef.current, Math.max(0, matches.length - 1)) : 0;
       findKeyRef.current = key;
       findIndexRef.current = nextIndex;
@@ -2448,6 +2532,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setFindIndex(nextIndex);
       acpHandle.revealMatch(matches[nextIndex]?.kind === 'acp' ? matches[nextIndex].match : null);
       return;
+    }
+    if (pendingCrossFindRef.current?.sessionId === selectedId && conversations.has(selectedId)) {
+      if (pendingCrossFindRef.current.attempts < 12) {
+        pendingCrossFindRef.current.attempts += 1;
+        const frame = requestAnimationFrame(() => setPendingCrossFindToken((value) => value + 1));
+        return () => cancelAnimationFrame(frame);
+      }
+      pendingCrossFindRef.current = null;
     }
     const handle = handles.current.get(selectedId);
     if (!handle) {
@@ -2473,7 +2565,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!sameQuery || !hadMatches || !terminalMatches.length) {
       handle.revealMatch(terminalMatches[nextIndex] ?? null);
     }
-  }, [findOpen, findQuery, findCase, selectedId, findRevision]);
+  }, [findOpen, findQuery, findCase, selectedId, findRevision, pendingCrossFindToken, activeTargetId, conversations]);
 
   useEffect(() => { if (!splitRoom) setSplit(null); }, [splitRoom]);
   useEffect(() => { if (!split) setSplitRatio(0.5); }, [split]);
@@ -3133,10 +3225,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }, [launcherOpen, launchSettings, effectiveLaunchToolId]);
 
-  function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree'; initialPrompt?: string; interaction?: 'terminal' | 'acp' }, targetOverride?: string) {
+  function openNewSessionDialog(prefill?: { toolId?: string; projectId?: string; remoteProjectId?: string; directory?: string; place?: 'worktree'; initialPrompt?: string; interaction?: 'terminal' | 'acp'; prefillDraftOnly?: boolean }, targetOverride?: string) {
     setWorktreeMenuOpen(false);
     setDialogError('');
     setEndpointId('');
+    dialogPrefillDraftOnly.current = !!prefill?.prefillDraftOnly;
     setInitialPrompt(prefill?.initialPrompt ?? '');
     const dialogTarget = targetOverride || activeTargetId;
     const inheritedValue = adoptWorkspaceTarget(dialogTarget);
@@ -3392,9 +3485,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             },
           } : {}),
         };
-        const snapshot = await acp.startEndpoint(endpointId, initialPrompt.trim() || null, endpointOptions);
+        const prefillOnly = dialogPrefillDraftOnly.current;
+        const rawDraft = initialPrompt;
+        const snapshot = await acp.startEndpoint(endpointId, prefillOnly ? null : (rawDraft.trim() || null), endpointOptions);
+        if (prefillOnly && rawDraft.trim()) writeAcpDraft(snapshot.id, rawDraft);
         registerConversation(snapshot);
         onFailure(null);
+        dialogPrefillDraftOnly.current = false;
         setNewDialogOpen(false);
         setInitialPrompt('');
         setEndpointId('');
@@ -3403,6 +3500,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         setActiveTargetId('local');
         pendingSelectionId.current = snapshot.id;
         setSelectedId(snapshot.id);
+        if (prefillOnly && rawDraft.trim()) {
+          requestAnimationFrame(() => {
+            const handle = acpHandles.current.get(snapshot.id);
+            handle?.fillDraft(rawDraft);
+            handle?.focus();
+          });
+        }
       } catch (value) {
         setDialogError(formatFailure(value, t('sessions.acpEndpointLaunchFailed'), t('sessions.failureHint')));
       } finally {
@@ -3455,7 +3559,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
       const directory = !activeRemoteTarget && workspaceValue.startsWith('custom:') ? workspaceValue.slice('custom:'.length) : null;
       // The secondary path opens a terminal with no task: no prompt, no generated title or branch.
-      const promptText = initialPrompt.trim() || null;
+      const prefillOnly = dialogPrefillDraftOnly.current && !fallback && dialogInteraction === 'acp';
+      const rawDraft = initialPrompt;
+      const promptText = prefillOnly ? null : (rawDraft.trim() || null);
       const remoteLaunch = !!projectId?.startsWith('remote:');
       const resume = !remoteLaunch && resumeLatest && !!selectedLaunchTool?.resumeLatestAvailable;
       const taskLine = firstTaskLine(promptText);
@@ -3571,10 +3677,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           prepare,
         }]);
         onFailure(null);
+        dialogPrefillDraftOnly.current = false;
         setNewDialogOpen(false);
         setInitialPrompt('');
         setDialogError('');
         void native.launchCli(tracked).then((result) => {
+          const openedId = workbenchSessionId(result);
+          if (openedId && prefillOnly && rawDraft.trim()) writeAcpDraft(openedId, rawDraft);
           void settleWorktreeOperation(operationId, result, watched);
         }).catch((error) => {
           failWorktreeOperation(operationId, formatFailure(error, t('sessions.worktreeOpCreateFailed'), t('sessions.failureHint')));
@@ -3585,14 +3694,24 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
+        if (prefillOnly && rawDraft.trim()) writeAcpDraft(opened, rawDraft);
+        dialogPrefillDraftOnly.current = false;
         onFailure(null);
         setNewDialogOpen(false);
         setInitialPrompt('');
         selectPendingSession(opened, result.projectId);
+        if (prefillOnly && rawDraft.trim()) {
+          requestAnimationFrame(() => {
+            const handle = acpHandles.current.get(opened);
+            handle?.fillDraft(rawDraft);
+            handle?.focus();
+          });
+        }
         const listed = await native.listWorkbenchSessions().catch(() => sessions);
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
       }
+      dialogPrefillDraftOnly.current = false;
       setNewDialogOpen(false);
       setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
     } catch (value) {
@@ -3791,7 +3910,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    * (a fresh native session, nothing replayed) or an explicit terminal start that reuses
    * the directory and project configuration an earlier attempt created.
    */
-  async function launchInDirectory(session: WorkbenchSession, interaction: 'acp' | 'terminal', login = false, prefillDraft?: string) {
+  async function launchInDirectory(
+    session: WorkbenchSession,
+    interaction: 'acp' | 'terminal',
+    login = false,
+    prefillDraft?: string,
+    options?: { notice?: string; rethrow?: boolean },
+  ) {
     if (busy) return;
     setBusy(session.id);
     setActionError('');
@@ -3826,7 +3951,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           resumeLatest: false,
           interaction,
         });
-      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = workbenchSessionId(result);
       if (opened) {
         if (isAcpLaunch(result)) {
@@ -3840,6 +3964,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           applyListedSessions(listed);
         }
         onFailure(null);
+        const warningText = result.warnings?.length ? result.warnings.join('\n') : '';
+        if (options?.notice) {
+          setNotice(warningText ? `${options.notice}\n${warningText}` : options.notice);
+        } else if (warningText) {
+          setNotice(warningText);
+        }
         selectPendingSession(opened, result.projectId);
         if (prefillDraft?.trim()) {
           requestAnimationFrame(() => {
@@ -3850,8 +3980,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         }
         return;
       }
-      setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      else setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
     } catch (value) {
+      if (options?.rethrow) throw value;
       setActionError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
     } finally { setBusy(''); refreshLedger(); }
   }
@@ -4196,7 +4328,109 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
+  const crossFindResult = useMemo(() => {
+    if (!findOpen || findScope !== 'all') return null;
+    const entries: OpenAcpSearchSessionInput[] = [];
+    for (const row of conversationRows) {
+      if (acpStore.retired(row.id)) continue;
+      const conv = acpStore.get(row.id);
+      if (!conv) continue;
+      const title = taskTitle(row) || conv.snapshot.info?.title || toolName(row);
+      entries.push({
+        sessionId: row.id,
+        title,
+        toolId: row.toolId,
+        toolName: toolName(row),
+        projectId: row.projectId ?? null,
+        directory: row.directory ?? '',
+        snapshot: conv.snapshot,
+        active: row.id === selectedId,
+      });
+    }
+    return searchOpenAcpSessions(entries, crossFindQuery, findCase, {
+      maxMatchesPerSession: 25,
+      maxTotalMatches: 120,
+      snippetRadius: 48,
+    });
+  }, [findOpen, findScope, conversationRows, acpStore, crossFindQuery, findCase, selectedId, crossFindRevision, customSessionNames, titles, projects, remoteProjects, gitContexts, tools]);
+
+  const crossFlatHits = useMemo(
+    () => (crossFindResult ? crossFindResult.groups.flatMap((group) => group.matches) : []),
+    [crossFindResult],
+  );
+
+  function crossFindRoleLabel(hit: CrossSessionAcpMatch): string {
+    if (hit.itemKind === 'message') {
+      if (hit.itemRole === 'user') return t('sessions.acpFindRoleUser');
+      if (hit.itemRole === 'thought') return t('sessions.acpFindRoleThought');
+      return t('sessions.acpFindRoleAgent');
+    }
+    if (hit.itemKind === 'tool' || hit.itemKind === 'subagent') return t('sessions.acpFindRoleTool');
+    if (hit.itemKind === 'plan') return t('sessions.acpFindRolePlan');
+    if (hit.itemKind === 'notice' || hit.itemKind === 'compaction') return t('sessions.acpFindRoleNotice');
+    return t('sessions.acpFindRoleOther');
+  }
+
+  function jumpToCrossMatch(hit: CrossSessionAcpMatch) {
+    const query = findQuery.trim() ? findQuery : crossFindQuery;
+    const targetMatch: AcpFindMatch = hit.groupId
+      ? { itemId: hit.itemId, occurrence: hit.occurrence, groupId: hit.groupId }
+      : { itemId: hit.itemId, occurrence: hit.occurrence };
+    setCrossActiveHitKey(`${hit.sessionId}:${hit.itemId}:${hit.occurrence}`);
+
+    if (hit.sessionId === selectedIdRef.current) {
+      const acpHandle = acpHandles.current.get(hit.sessionId);
+      if (acpHandle) {
+        const matches: WorkbenchFindMatch[] = acpHandle.findMatches(query, findCase).map((match) => ({ kind: 'acp', match }));
+        const matchedIdx = matches.findIndex((entry) =>
+          entry.kind === 'acp'
+          && entry.match.itemId === targetMatch.itemId
+          && entry.match.occurrence === targetMatch.occurrence,
+        );
+        const idx = matchedIdx >= 0
+          ? matchedIdx
+          : matches.findIndex((entry) => entry.kind === 'acp' && entry.match.itemId === targetMatch.itemId);
+        const safeIdx = idx >= 0 ? idx : 0;
+        findKeyRef.current = `${hit.sessionId}\n${query}\n${findCase}`;
+        findIndexRef.current = safeIdx;
+        findMatchesCountRef.current = matches.length;
+        setFindMatches(matches);
+        setFindIndex(safeIdx);
+        const revealTarget = matches[safeIdx]?.kind === 'acp' ? matches[safeIdx].match : targetMatch;
+        acpHandle.revealMatch(revealTarget, { repeat: true });
+        return;
+      }
+    }
+
+    pendingCrossFindRef.current = {
+      sessionId: hit.sessionId,
+      query,
+      caseSensitive: findCase,
+      match: targetMatch,
+      attempts: 0,
+    };
+    setPendingCrossFindToken((value) => value + 1);
+
+    const targetHost = targetIdOfProject(hit.projectId);
+    if (targetHost && targetHost !== activeTargetId) {
+      selectPendingSession(hit.sessionId, hit.projectId);
+    } else {
+      selectSession(hit.sessionId, false);
+    }
+  }
+
   function stepFindMatch(delta: -1 | 1) {
+    if (findScope === 'all' && selectedId && conversations.has(selectedId)) {
+      if (!crossFlatHits.length) return;
+      const currentIdx = crossFlatHits.findIndex(
+        (hit) => `${hit.sessionId}:${hit.itemId}:${hit.occurrence}` === crossActiveHitKey,
+      );
+      const next = currentIdx < 0
+        ? (delta > 0 ? 0 : crossFlatHits.length - 1)
+        : (currentIdx + delta + crossFlatHits.length) % crossFlatHits.length;
+      jumpToCrossMatch(crossFlatHits[next]);
+      return;
+    }
     if (!findMatches.length || !selectedId) return;
     const next = (findIndexRef.current + delta + findMatches.length) % findMatches.length;
     findIndexRef.current = next;
@@ -4218,6 +4452,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function closeFind() {
+    pendingCrossFindRef.current = null;
+    setCrossActiveHitKey('');
     setFindOpen(false);
     focusSession(selectedId);
   }
@@ -4327,74 +4563,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
   }
 
-  useEffect(() => { if (!menu) setMenuBox(null); }, [menu]);
-  // A menu that simply closes would leave focus on the body, one keypress away from nothing.
-  // Hand it back to the control that opened it; an item that moved focus itself (copy, clear,
-  // paste) keeps it.
-  const closedMenuRef = useRef<MenuState | null>(null);
-  if (menu) closedMenuRef.current = menu;
-  useEffect(() => {
-    if (menu) return;
-    const previous = closedMenuRef.current;
-    closedMenuRef.current = null;
-    const active = document.activeElement;
-    const lost = !active || active === document.body || !active.isConnected;
-    if (!lost || !document.hasFocus() || !previous?.trigger?.isConnected) return;
-    previous.trigger.focus({ preventScroll: true });
-  }, [menu]);
-  useLayoutEffect(() => {
-    if (!menu) return;
-    const node = menuRef.current;
-    if (!node) return;
-    const left = Math.max(8, Math.min(menu.x, window.innerWidth - node.offsetWidth - 8));
-    const top = Math.max(8, Math.min(menu.y, window.innerHeight - node.offsetHeight - 8));
-    setMenuBox({ top, left });
-    node.querySelector<HTMLButtonElement>(MENU_ITEM)?.focus({ preventScroll: true });
-  }, [menu]);
-
-  useEffect(() => {
-    if (!menu) return;
-    const dismiss = (event: Event) => {
-      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
-      setMenu(null);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.stopPropagation();
-      const current = menu;
-      setMenu(null);
-      // The control that opened the menu gets the keyboard back; a menu opened from the
-      // terminal itself (a right-click or the ContextMenu key) returns to that session.
-      if (current.trigger?.isConnected) {
-        current.trigger.focus({ preventScroll: true });
-        return;
-      }
-      if (current.kind === 'session') document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(current.sessionId)}"]`)?.focus();
-      else focusSession(current.sessionId);
-    };
-    const close = () => setMenu(null);
-    const onScroll = (event: Event) => {
-      const target = event.target;
-      if (target instanceof Node && menuRef.current?.contains(target)) return;
-      // Ignore unrelated inner scrollers (e.g. a streaming ACP conversation log auto-scrolling)
-      // when the menu is anchored to a trigger outside that scroll container.
-      if (menu.trigger && target instanceof Node && target !== document && !target.contains(menu.trigger)) return;
-      setMenu(null);
-    };
-    document.addEventListener('mousedown', dismiss);
-    document.addEventListener('keydown', onKey, true);
-    window.addEventListener('resize', close);
-    window.addEventListener('blur', close);
-    document.addEventListener('scroll', onScroll, true);
-    return () => {
-      document.removeEventListener('mousedown', dismiss);
-      document.removeEventListener('keydown', onKey, true);
-      window.removeEventListener('resize', close);
-      window.removeEventListener('blur', close);
-      document.removeEventListener('scroll', onScroll, true);
-    };
-  }, [menu]);
-
   function openRowMenu(session: WorkbenchSession, x: number, y: number, trigger: HTMLElement | null = null) {
     const previous = selectedIdRef.current;
     // The row stays unselected. Selecting it would fit its PTY and drop its unread mark.
@@ -4450,17 +4618,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  would otherwise swallow both as CLI input, so the pane handles them in the capture phase. */
   function menuKey(event: ReactKeyboardEvent<HTMLElement>): boolean {
     return event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10');
-  }
-
-  function menuNavigate(event: ReactKeyboardEvent<HTMLDivElement>) {
-    const items = [...menuRef.current?.querySelectorAll<HTMLButtonElement>(MENU_ITEM) ?? []];
-    if (!items.length) return;
-    if (event.key === 'Tab') { event.preventDefault(); setMenu(null); return; }
-    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault();
-    const index = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
-    items[next].focus();
   }
 
   /** Items a menu can move focus between: the same set the other menus use. */
@@ -5437,7 +5594,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const railSelect = useCallback((id: string, focusTerminal?: boolean) => railHandlers.current.onSelect(id, focusTerminal), []);
   const railNewSession = useCallback(() => railHandlers.current.onNewSession(), []);
   const railNewSessionForProject = useCallback((prefill: RailProjectPrefill) => railHandlers.current.onNewSessionForProject(prefill), []);
-  const railOpenMenu = useCallback((session: WorkbenchSession, x: number, y: number) => railHandlers.current.onOpenMenu(session, x, y), []);
+  const railOpenMenu = useCallback((session: WorkbenchSession, x: number, y: number, trigger?: HTMLElement | null) => railHandlers.current.onOpenMenu(session, x, y, trigger ?? null), []);
   const railRemove = useCallback((session: WorkbenchSession) => railHandlers.current.onRemove(session), []);
   const railClearEnded = useCallback(() => railHandlers.current.onClearEnded(), []);
   const railToggleSlim = useCallback(() => railHandlers.current.onToggleSlim(), []);
@@ -5859,19 +6016,80 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   </ol>
                 </section>;
               })()}
-              {current && findOpen && <div className={styles.findLayer} data-split={split ? 'true' : undefined} data-pane={split ? split.indexOf(current.id) : undefined} style={currentInspectorDockedWidth > 0 ? { '--find-right-inset': `${currentInspectorDockedWidth}px` } as CSSProperties : undefined}>
-                <div className={styles.findPanel} role="search">
-                  <div className={styles.findField} data-field-frame=""><Icon name="search" size={14} /><input ref={findInputRef} type="search" value={findQuery} placeholder={t(currentIsAcp ? 'sessions.acpFindPlaceholder' : 'sessions.findPlaceholder')} aria-label={t(currentIsAcp ? 'sessions.acpFindPlaceholder' : 'sessions.findPlaceholder')} onChange={(event) => setFindQuery(event.target.value)} onKeyDown={(event) => {
-                    if (event.key === 'Enter') { event.preventDefault(); stepFindMatch(event.shiftKey ? -1 : 1); }
-                    else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind(); }
-                  }} /><span className={styles.findCount} data-empty={(findQuery.trim() && !findMatches.length) || undefined}>{!findQuery.trim() ? '' : findMatches.length > 0 ? t('sessions.findMatchCount', { current: findIndex + 1, total: findMatches.length }) : t('sessions.findNoMatch')}</span></div>
-                  <Button variant="ghost" size="sm" className={styles.findToggle} aria-pressed={findCase} aria-label={t('sessions.findCase')} title={t('sessions.findCase')} onClick={() => { setFindCase((value) => !value); findInputRef.current?.focus(); }}>Aa</Button>
-                  <span className={styles.findDivider} aria-hidden="true" />
-                  <IconButton size="sm" className={styles.iconBtn} disabled={!findMatches.length} aria-label={t('sessions.findPrev')} title={t('sessions.findPrev') + ' (Shift+Enter)'} onClick={() => stepFindMatch(-1)} icon={<Icon name="arrowUp" size={14} />} />
-                  <IconButton size="sm" className={styles.iconBtn} disabled={!findMatches.length} aria-label={t('sessions.findNext')} title={t('sessions.findNext') + ' (Enter)'} onClick={() => stepFindMatch(1)} icon={<Icon name="arrowDown" size={14} />} />
-                  <IconButton size="sm" className={styles.iconBtn} aria-label={t('common.dialog.close')} title={t('common.dialog.close') + ' (Esc)'} onClick={closeFind} icon={<Icon name="close" size={14} />} />
-                </div>
-              </div>}
+              {current && findOpen && (() => {
+                const showAcpScope = currentIsAcp && conversationRows.length > 0;
+                const crossActive = showAcpScope && findScope === 'all';
+                const navDisabled = crossActive ? !crossFlatHits.length : !findMatches.length;
+                const findPlaceholder = crossActive
+                  ? t('sessions.acpFindAllPlaceholder')
+                  : t(currentIsAcp ? 'sessions.acpFindPlaceholder' : 'sessions.findPlaceholder');
+                const crossQueryReady = crossFindQuery.trim().length > 0;
+                const crossHasQuery = findQuery.trim().length > 0;
+                const crossSummaryText = crossActive && crossQueryReady && crossFindResult
+                  ? (crossFindResult.totalMatches > 0
+                    ? t('sessions.acpFindAllSummary', { sessions: crossFindResult.matchedSessionCount, matches: crossFindResult.totalMatches })
+                    : t('sessions.findNoMatch'))
+                  : '';
+                return <div className={styles.findLayer} data-split={split ? 'true' : undefined} data-pane={split ? split.indexOf(current.id) : undefined} style={currentInspectorDockedWidth > 0 ? { '--find-right-inset': `${currentInspectorDockedWidth}px` } as CSSProperties : undefined}>
+                  <div className={styles.findPanel} role="search" data-find-mode={crossActive ? 'all' : 'current'}>
+                    <div className={styles.findBar}>
+                      <div className={styles.findField} data-field-frame=""><Icon name="search" size={14} /><input ref={findInputRef} type="search" value={findQuery} placeholder={findPlaceholder} aria-label={findPlaceholder} onChange={(event) => setFindQuery(event.target.value)} onKeyDown={(event) => {
+                        if (event.key === 'Enter') { event.preventDefault(); stepFindMatch(event.shiftKey ? -1 : 1); }
+                        else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind(); }
+                      }} /><span className={styles.findCount} data-empty={(crossActive ? (crossQueryReady && crossFindResult && crossFindResult.totalMatches === 0) : (findQuery.trim() && !findMatches.length)) || undefined}>{crossActive ? crossSummaryText : (!findQuery.trim() ? '' : findMatches.length > 0 ? t('sessions.findMatchCount', { current: findIndex + 1, total: findMatches.length }) : t('sessions.findNoMatch'))}</span></div>
+                      <Button variant="ghost" size="sm" className={styles.findToggle} aria-pressed={findCase} aria-label={t('sessions.findCase')} title={t('sessions.findCase')} onClick={() => { setFindCase((value) => !value); findInputRef.current?.focus(); }}>Aa</Button>
+                      <span className={styles.findDivider} aria-hidden="true" />
+                      <IconButton size="sm" className={styles.iconBtn} disabled={navDisabled} aria-label={t('sessions.findPrev')} title={t('sessions.findPrev') + ' (Shift+Enter)'} onClick={() => stepFindMatch(-1)} icon={<Icon name="arrowUp" size={14} />} />
+                      <IconButton size="sm" className={styles.iconBtn} disabled={navDisabled} aria-label={t('sessions.findNext')} title={t('sessions.findNext') + ' (Enter)'} onClick={() => stepFindMatch(1)} icon={<Icon name="arrowDown" size={14} />} />
+                      <IconButton size="sm" className={styles.iconBtn} aria-label={t('common.dialog.close')} title={t('common.dialog.close') + ' (Esc)'} onClick={closeFind} icon={<Icon name="close" size={14} />} />
+                    </div>
+                    {showAcpScope && <div className={styles.findScopeBar} data-find-scope-bar="">
+                      <div className={styles.findScopeGroup} role="group" aria-label={t('sessions.acpFindConversation')}>
+                        <button type="button" className={styles.findScopeBtn} data-find-scope="current" aria-pressed={findScope === 'current'} onClick={() => { setFindScope('current'); findInputRef.current?.focus(); }}>{t('sessions.acpFindScopeCurrent')}</button>
+                        <button type="button" className={styles.findScopeBtn} data-find-scope="all" aria-pressed={findScope === 'all'} onClick={() => { setFindScope('all'); findInputRef.current?.focus(); }}>{t('sessions.acpFindScopeAllCount', { count: conversationRows.length })}</button>
+                      </div>
+                      {crossActive && crossQueryReady && crossFindResult?.truncated && <span className={styles.findScopeMeta}>{t('sessions.acpFindAllTruncated', { shown: crossFindResult.shownMatches, total: crossFindResult.totalMatches })}</span>}
+                    </div>}
+                    {crossActive && <div className={styles.findResults} data-cross-find-results="">
+                      {!crossHasQuery ? <div className={styles.findResultsEmpty}>
+                        <p>{t('sessions.acpFindAllHint', { count: conversationRows.length })}</p>
+                        {onOpenRecords && <button type="button" className={styles.findRecordsLink} data-cross-find-records="" onClick={() => { closeFind(); onOpenRecords(); }}><Icon name="records" size={13} /><span>{t('sessions.acpFindAllOpenRecords')}</span></button>}
+                      </div> : crossQueryReady && crossFindResult && crossFindResult.groups.length === 0 ? <div className={styles.findResultsEmpty} data-cross-find-empty="">
+                        <p>{t('sessions.acpFindAllEmpty', { count: crossFindResult.sessionCount })}</p>
+                        {onOpenRecords && <button type="button" className={styles.findRecordsLink} data-cross-find-records="" onClick={() => { closeFind(); onOpenRecords(); }}><Icon name="records" size={13} /><span>{t('sessions.acpFindAllOpenRecords')}</span></button>}
+                      </div> : crossFindResult && crossFindResult.groups.length > 0 ? <>
+                        <div className={styles.findResultsList}>
+                          {crossFindResult.groups.map((group) => <section key={group.sessionId} className={styles.findResultGroup} data-cross-find-group={group.sessionId}>
+                            <header className={styles.findResultGroupHead}>
+                              <span className={styles.findResultTool}><ToolIcon toolId={group.toolId} size={13} /></span>
+                              <strong className={styles.findResultTitle} title={group.title}>{group.title}</strong>
+                              <span className={styles.findResultToolName}>{group.toolName}</span>
+                              {group.sessionId === selectedId && <span className={styles.findResultCurrent}>{t('sessions.acpFindCurrentBadge')}</span>}
+                              <span className={styles.findResultGroupCount}>{group.truncated ? `${group.matches.length}/${group.totalMatches}` : group.totalMatches}</span>
+                            </header>
+                            <div className={styles.findResultItems}>
+                              {group.matches.map((hit) => {
+                                const hitKey = `${hit.sessionId}:${hit.itemId}:${hit.occurrence}`;
+                                const before = hit.snippet.slice(0, hit.matchStart);
+                                const matched = hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength);
+                                const after = hit.snippet.slice(hit.matchStart + hit.matchLength);
+                                return <button key={hitKey} type="button" className={styles.findResultItem} data-cross-find-hit="" data-session-id={hit.sessionId} data-item-id={hit.itemId} data-active={crossActiveHitKey === hitKey ? 'true' : undefined} onClick={() => jumpToCrossMatch(hit)}>
+                                  <span className={styles.findResultRole}>{crossFindRoleLabel(hit)}</span>
+                                  <span className={styles.findResultSnippet}>{before}<mark>{matched}</mark>{after}</span>
+                                </button>;
+                              })}
+                            </div>
+                          </section>)}
+                        </div>
+                        <footer className={styles.findResultsFoot}>
+                          <span>{t('sessions.acpFindAllFooter')}</span>
+                          {onOpenRecords && <button type="button" className={styles.findRecordsLink} data-cross-find-records="" onClick={() => { closeFind(); onOpenRecords(); }}><Icon name="records" size={12} /><span>{t('sessions.acpFindAllOpenRecords')}</span></button>}
+                        </footer>
+                      </> : null}
+                    </div>}
+                  </div>
+                </div>;
+              })()}
 
               <div ref={canvasRef} className={styles.canvas} data-split={split ? 'true' : undefined} data-peek={peekSession ? '' : undefined}
                 onKeyDownCapture={(event) => {
@@ -6144,8 +6362,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const openConversationDialog = (open: (handle: AcpConversationHandle) => void) => {
         if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true });
         selectSession(session.id, false);
-        const handle = acpHandles.current.get(session.id);
-        if (handle) open(handle);
+        const acpHandle = acpHandles.current.get(session.id);
+        if (acpHandle) open(acpHandle);
       };
       // Reading the history and deleting from it are two actions (R23): the host refuses to
       // delete the session in use, so deletion is listed for the agent's other sessions and
@@ -6154,89 +6372,387 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const declared = conversationSnapshot?.agent?.sessionCapabilities;
       const canDeleteHistory = !!conversationSnapshot && acpIsLive(conversationSnapshot) && !!declared?.list && !!declared?.delete;
       const turnInFlight = !!conversationSnapshot && (acpTurnActive(conversationSnapshot) || conversationSnapshot.state === 'waiting_permission');
-      const conversationItems = conversation && <>
-        {(acpIsLive(conversation) || !!declared?.list) && <button role="menuitem" data-acp-menu-history="" onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="clock" size={14} /><span>{t('sessions.acpHistoryOpen')}</span></button>}
-        {acpIsLive(conversation) && !!declared?.fork
-          ? <button role="menuitem" data-acp-menu-fork="" disabled={!!busy} title={t('sessions.acpForkConversationHint')} onClick={() => openConversationDialog((handle) => { void handle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint')))); })}><Icon name="branch" size={14} /><span>{t('sessions.acpForkConversation')}</span></button>
-          : <button role="menuitem" data-acp-menu-summary="" disabled={!!busy} title={t('sessions.acpNewWithSummaryHint')} onClick={() => openConversationDialog((handle) => handle.openNewWithSummary())}><Icon name="branch" size={14} /><span>{t('sessions.acpNewWithSummary')}</span></button>}
-        <button role="menuitem" data-acp-menu-export="" onClick={() => openConversationDialog((handle) => handle.openExport())}><Icon name="download" size={14} /><span>{t('sessions.acpExportMarkdown')}</span></button>
-        <button role="menuitem" data-acp-menu-diagnostics="" onClick={() => openConversationDialog((handle) => handle.openDiagnostics())}><Icon name="info" size={14} /><span>{diagnosticsCount > 0 ? t('sessions.acpDiagnostics', { count: diagnosticsCount }) : t('sessions.acpDiagnosticsMenuTitle')}</span></button>
-      </>;
-      return createPortal(<div ref={menuRef} className={`${rowMenuStyles.rowMenuList} ${styles.contextMenu}`} role="menu" aria-label={menu.kind === 'session' ? t('sessions.sessionMenu', { name }) : menu.kind === 'conversation' ? t('sessions.acpTextMenu') : t('sessions.terminalMenu')} style={menuBox ?? { top: 0, left: -10000 }} onKeyDown={menuNavigate} onContextMenu={(event) => event.preventDefault()} onClick={() => setMenu(null)}>
-        {menu.kind === 'conversation' ? <>
-          {/* Right-click on a conversation: what acts on the text in view, then the session menu. */}
-          {menu.selection ? <>
-            <button role="menuitem" data-acp-menu-copy="" onClick={() => void writeClipboard(menu.selection).then((ok) => { if (!ok) setActionError(t('sessions.acpCopyFailed')); })}><Icon name="copy" size={14} /><span>{t('sessions.copySelection')}</span><kbd>{modLabel}+C</kbd></button>
-            {acpLive(session.id) && <button role="menuitem" data-acp-menu-quote="" onClick={() => { selectSession(session.id, false); acpHandles.current.get(session.id)?.quoteIntoDraft(menu.selection); }}><Icon name="quote" size={14} /><span>{t('sessions.acpQuoteSelection')}</span></button>}
-            <button role="menuitem" onClick={() => { setFindQuery(menu.selection.replace(/\s+/g, ' ').trim().slice(0, 120)); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: findSelectionPreview(menu.selection) })}</span></button>
-          </> : <>
-            <button role="menuitem" onClick={openFind}><Icon name="search" size={14} /><span>{t('sessions.acpFindConversation')}</span><kbd>{modLabel}+Shift+F</kbd></button>
-            {acpLive(session.id) && <button role="menuitem" onClick={() => { selectSession(session.id, false); acpHandles.current.get(session.id)?.openPromptPicker(); }}><Icon name="library" size={14} /><span>{t('sessions.acpQuickPrompts')}</span></button>}
-          </>}
-          {session.directory && <button role="menuitem" onClick={() => void copySessionPath(session)}><Icon name="folder" size={14} /><span>{t('sessions.copyPath')}</span></button>}
-          <span className={styles.menuDivider} role="separator" />
-          <button role="menuitem" onClick={(event) => { event.stopPropagation(); refreshLedger(); setMenu({ kind: 'stage', sessionId: session.id, x: menu.x, y: menu.y, trigger: null }); }}><Icon name="more" size={14} /><span>{t('sessions.moreSessionActions')}</span></button>
-        </> : menu.kind === 'terminal' && menu.surface ? <>
-          {/* Right-click on the terminal: only what acts on its text. Session actions stay on the
-              title-bar menu, so a click while selecting can never end, restart or move the session. */}
-          {menu.selection ? <>
-            <button role="menuitem" onClick={() => { handle?.copySelection(); handle?.focus(); }}><Icon name="copy" size={14} /><span>{t('sessions.copySelection')}</span><kbd>{modLabel}+C</kbd></button>
-            <button role="menuitem" onClick={() => { setFindQuery(menu.findSelection || menu.selection); openFind(); }}><Icon name="search" size={14} /><span className={styles.menuEllipsis}>{t('sessions.findSelection', { text: findSelectionPreview(menu.findSelection || menu.selection) })}</span></button>
-            {session.running && <button role="menuitem" onClick={() => { const text = menu.selection; handle?.clearSelection(); setComposerDrafts((current) => ({ ...current, [session.id]: current[session.id] ? `${current[session.id]}\n${text}` : text })); toggleComposer(true); }}><Icon name="pencil" size={14} /><span>{t('sessions.quoteSelection')}</span></button>}
-          </> : <button role="menuitem" onClick={() => handle?.selectAll()}><Icon name="check" size={14} /><span>{t('sessions.selectAll')}</span></button>}
-          {session.running && <button role="menuitem" onClick={() => void pasteIntoSession(session)}><Icon name="clipboard" size={14} /><span>{t('sessions.pasteClipboard')}</span><kbd>{modLabel}+V</kbd></button>}
-          <span className={styles.menuDivider} role="separator" />
-          {!menu.selection && <button role="menuitem" onClick={openFind}><Icon name="search" size={14} /><span>{t('sessions.findOutput')}</span><kbd>{modLabel}+Shift+F</kbd></button>}
-          <button role="menuitem" onClick={() => void copyTerminalOutput(session)}><Icon name="clipboard" size={14} /><span>{t('sessions.copyOutput')}</span></button>
-          <button role="menuitem" aria-description={t('sessions.clearViewHint')} onClick={() => { handle?.clear(); handle?.focus(); }}><Icon name="trash" size={14} /><span>{t('sessions.clearView')}</span></button>
-          <span className={styles.menuDivider} role="separator" />
-          <button role="menuitem" onClick={(event) => { event.stopPropagation(); refreshLedger(); setMenu({ kind: 'stage', sessionId: session.id, x: menu.x, y: menu.y, trigger: null }); }}><Icon name="more" size={14} /><span>{t('sessions.moreSessionActions')}</span></button>
-        </> : menu.kind === 'stage' || menu.kind === 'terminal' ? <>
-          {/* Unified top-bar ⋯ menu: conversation/session tools, organization, display/shortcuts, and lifecycle. */}
-          {conversationItems}
-          {conversation
-            ? <button role="menuitem" disabled={!!busy} onClick={() => void launchInDirectory(session, 'acp')}><Icon name="refresh" size={14} /><span>{t('sessions.acpNewConversation')}</span></button>
-            : <button role="menuitem" disabled={!!busy} aria-description={!session.running ? t('sessions.restartHint') : undefined} onClick={() => void restartOrCloneSession(session, !session.running)}><Icon name={session.running ? 'plus' : 'refresh'} size={14} /><span>{session.running ? t('sessions.cloneSession') : t('sessions.restartSession')}</span></button>}
-          {conversation && <button role="menuitem" disabled={!!busy} onClick={() => void launchInDirectory(session, 'terminal')}><Icon name="terminal" size={14} /><span>{t('sessions.acpFallbackTerminal')}</span></button>}
-          {session.directory && <button role="menuitem" disabled={!!reviewBusy || !!busy} aria-description={t('sessions.reviewHint')} onClick={() => { selectSession(session.id, false); void startReview(session); }}><Icon name="branch" size={14} /><span>{t('sessions.taskChanges')}</span></button>}
-          {session.projectId && !session.projectId.startsWith('remote:') && <button role="menuitem" onClick={() => void native.openProjectDirectory(session.projectId!).catch(() => {})}><Icon name="arrowUpRight" size={14} /><span>{t('sessions.openFolder')}</span></button>}
-          {session.directory && <button role="menuitem" onClick={() => void copySessionPath(session)}><Icon name="folder" size={14} /><span>{t('sessions.copyPath')}</span></button>}
-          {!session.projectId?.startsWith('remote:') && <button role="menuitem" onClick={() => openWorktreeSetup(setupDirectoryOf(session))}><Icon name="gitWorktree" size={14} /><span>{t('sessions.worktreeSetupOpen')}</span>{ledger.length > 0 && <span className={styles.menuCount}>{ledger.length}</span>}</button>}
-          <span className={styles.menuDivider} role="separator" />
-          <button role="menuitem" data-session-menu-rename="" onClick={() => startRenameSession(session.id)}><Icon name="pencil" size={14} /><span>{t('sessions.renameSession')}</span></button>
-          <button role="menuitem" aria-pressed={pinnedIds.has(session.id)} onClick={() => togglePinSession(session.id)}><Icon name="pin" size={14} /><span>{pinnedIds.has(session.id) ? t('sessions.unpinSession') : t('sessions.pinSession')}</span>{pinnedIds.has(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
-          <button role="menuitem" aria-pressed={arrangement.reviewMarks.includes(session.id)} aria-description={arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint')} onClick={() => toggleReviewMark(session.id)}><Icon name="eye" size={14} /><span>{arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReview') : t('sessions.taskMarkReview')}</span>{arrangement.reviewMarks.includes(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
-          <button role="menuitem" aria-description={isSessionCollapsed(session) ? undefined : t('sessions.taskCollapseHint')} onClick={() => toggleCollapseSession(session.id)}><Icon name="archive" size={14} /><span>{isSessionCollapsed(session) ? t('sessions.taskRestore') : t('sessions.taskCollapse')}</span></button>
-          <span className={styles.menuDivider} role="separator" />
-          <button role="menuitem" data-workbench-menu-appearance="" onClick={() => { if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true }); setShortcutsOpen(false); setAppearanceOpen(true); }}><Icon name="sliders" size={14} /><span>{t('sessions.menuAppearance')}</span></button>
-          <button role="menuitem" data-workbench-menu-shortcuts="" onClick={() => { if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true }); setAppearanceOpen(false); setShortcutsOpen(true); }}><Icon name="keyboard" size={14} /><span>{t('sessions.menuShortcuts')}</span></button>
-          <span className={styles.menuDivider} role="separator" />
-          {conversation && turnInFlight && <button role="menuitem" data-acp-menu-end-turn="" disabled={!!busy} aria-description={t('sessions.acpEndTurnHint')} onClick={() => void stopConversation(session.id)}><Icon name="square" size={14} /><span>{t('sessions.acpEndTurn')}</span></button>}
-          {conversation && canDeleteHistory && <button role="menuitem" data-acp-menu-delete-history="" aria-description={t('sessions.acpDeleteHistoryHint')} onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="trash" size={14} /><span>{t('sessions.acpDeleteHistory')}</span></button>}
-          <button role="menuitem" data-acp-menu-close="" data-danger="true" disabled={!!busy} aria-description={conversation ? t('sessions.acpCloseHint') : undefined} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.closeTab')}</span></button>
-        </> : <>
-          <button role="menuitem" aria-pressed={pinnedIds.has(session.id)} onClick={() => togglePinSession(session.id)}><Icon name="pin" size={14} /><span>{pinnedIds.has(session.id) ? t('sessions.unpinSession') : t('sessions.pinSession')}</span>{pinnedIds.has(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
-          <button role="menuitem" aria-pressed={arrangement.reviewMarks.includes(session.id)} aria-description={arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint')} onClick={() => toggleReviewMark(session.id)}><Icon name="eye" size={14} /><span>{arrangement.reviewMarks.includes(session.id) ? t('sessions.taskClearReview') : t('sessions.taskMarkReview')}</span>{arrangement.reviewMarks.includes(session.id) && <span className={styles.menuCheck}><Icon name="check" size={14} /></span>}</button>
-          <button role="menuitem" aria-description={isSessionCollapsed(session) ? undefined : t('sessions.taskCollapseHint')} onClick={() => toggleCollapseSession(session.id)}><Icon name="archive" size={14} /><span>{isSessionCollapsed(session) ? t('sessions.taskRestore') : t('sessions.taskCollapse')}</span></button>
-          <button role="menuitem" data-session-menu-rename="" onClick={() => startRenameSession(session.id)}><Icon name="pencil" size={14} /><span>{t('sessions.renameSession')}</span></button>
-          {peekOffered && session.id !== selectedId && <button role="menuitem" onClick={() => openPeek(session.id)}><Icon name="eye" size={14} /><span>{t('sessions.peekSession')}</span></button>}
-          {splitRoom && menu.besideId && scopedSessions.some((item) => item.id === menu.besideId) && <button role="menuitem" onClick={() => { setPeekSessionId(null); setSelectedId(session.id); setSplit([menu.besideId!, session.id]); }}><Icon name="columns" size={14} /><span>{t('sessions.openBeside', { name: toolName(scopedSessions.find((item) => item.id === menu.besideId)!) })}</span></button>}
-          <span className={styles.menuDivider} role="separator" />
-          {conversation
-            ? <button role="menuitem" disabled={!!busy} onClick={() => void launchInDirectory(session, 'acp')}><Icon name="refresh" size={14} /><span>{t('sessions.acpNewConversation')}</span></button>
-            : <button role="menuitem" disabled={!!busy} onClick={() => void restartOrCloneSession(session, !session.running)}><Icon name={session.running ? 'plus' : 'refresh'} size={14} /><span>{session.running ? t('sessions.cloneSession') : t('sessions.restartSession')}</span></button>}
-          {conversation && <button role="menuitem" disabled={!!busy} onClick={() => void launchInDirectory(session, 'terminal')}><Icon name="terminal" size={14} /><span>{t('sessions.acpFallbackTerminal')}</span></button>}
-          {conversationItems}
-          {session.directory && <button role="menuitem" onClick={() => void copySessionPath(session)}><Icon name="folder" size={14} /><span>{t('sessions.copyPath')}</span></button>}
-          {session.projectId && !session.projectId.startsWith('remote:') && <button role="menuitem" onClick={() => void native.openProjectDirectory(session.projectId!).catch(() => {})}><Icon name="arrowUpRight" size={14} /><span>{t('sessions.openFolder')}</span></button>}
-          {/* The short row menu only surfaces worktree settings when there is something to clean up. */}
-          {!session.projectId?.startsWith('remote:') && ledger.length > 0 && <button role="menuitem" onClick={() => openWorktreeSetup(setupDirectoryOf(session))}><Icon name="gitWorktree" size={14} /><span>{t('sessions.worktreeSetupOpen')}</span>{ledger.length > 0 && <span className={styles.menuCount}>{ledger.length}</span>}</button>}
-          <span className={styles.menuDivider} role="separator" />
-          {conversation && turnInFlight && <button role="menuitem" data-acp-menu-end-turn="" disabled={!!busy} aria-description={t('sessions.acpEndTurnHint')} onClick={() => void stopConversation(session.id)}><Icon name="square" size={14} /><span>{t('sessions.acpEndTurn')}</span></button>}
-          {conversation && canDeleteHistory && <button role="menuitem" data-acp-menu-delete-history="" aria-description={t('sessions.acpDeleteHistoryHint')} onClick={() => openConversationDialog((handle) => handle.openHistory())}><Icon name="trash" size={14} /><span>{t('sessions.acpDeleteHistory')}</span></button>}
-          <button role="menuitem" data-acp-menu-close="" data-danger="true" disabled={!!busy} aria-description={conversation ? t('sessions.acpCloseHint') : undefined} onClick={() => void endSession(session)}><Icon name="close" size={14} /><span>{conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.removeSession')}</span></button>
-        </>}
-      </div>, document.body);
+      const isRemote = !!session.projectId?.startsWith('remote:');
+      const pinned = pinnedIds.has(session.id);
+      const reviewMarked = arrangement.reviewMarks.includes(session.id);
+      const collapsed = isSessionCollapsed(session);
+      const diagnosticsLabel = diagnosticsCount > 0 ? t('sessions.acpDiagnostics', { count: diagnosticsCount }) : t('sessions.acpDiagnosticsMenuTitle');
+      const diagnosticsBadge = diagnosticsCount > 0 ? t('sessions.menuDiagnosticsBadge', { count: diagnosticsCount }) : undefined;
+
+      let nodes: WorkbenchMenuNode[];
+      if (menu.kind === 'conversation') {
+        nodes = [];
+        if (menu.selection) {
+          nodes.push({
+            kind: 'action',
+            id: 'conv-copy',
+            label: t('sessions.copySelection'),
+            icon: 'copy',
+            shortcut: `${modLabel}+C`,
+            dataAttrs: { 'data-acp-menu-copy': '' },
+            onSelect: () => {
+              void writeClipboard(menu.selection).then((ok) => {
+                if (!ok) setActionError(t('sessions.acpCopyFailed'));
+              });
+            },
+          });
+          if (acpLive(session.id)) {
+            nodes.push({
+              kind: 'action',
+              id: 'conv-quote',
+              label: t('sessions.acpQuoteSelection'),
+              icon: 'quote',
+              dataAttrs: { 'data-acp-menu-quote': '' },
+              onSelect: () => {
+                selectSession(session.id, false);
+                acpHandles.current.get(session.id)?.quoteIntoDraft(menu.selection);
+              },
+            });
+          }
+          nodes.push({
+            kind: 'action',
+            id: 'conv-find-selection',
+            label: t('sessions.findSelection', { text: findSelectionPreview(menu.selection) }),
+            icon: 'search',
+            ellipsis: true,
+            onSelect: () => {
+              setFindQuery(menu.selection.replace(/\s+/g, ' ').trim().slice(0, 120));
+              openFind();
+            },
+          });
+        } else {
+          nodes.push({
+            kind: 'action',
+            id: 'conv-find',
+            label: t('sessions.acpFindConversation'),
+            icon: 'search',
+            shortcut: `${modLabel}+Shift+F`,
+            onSelect: openFind,
+          });
+          if (acpLive(session.id)) {
+            nodes.push({
+              kind: 'action',
+              id: 'conv-prompts',
+              label: t('sessions.acpQuickPrompts'),
+              icon: 'library',
+              onSelect: () => {
+                selectSession(session.id, false);
+                acpHandles.current.get(session.id)?.openPromptPicker();
+              },
+            });
+          }
+        }
+        if (session.directory) {
+          nodes.push({
+            kind: 'action',
+            id: 'conv-copy-path',
+            label: t('sessions.copyPath'),
+            icon: 'folder',
+            onSelect: () => { void copySessionPath(session); },
+          });
+        }
+        nodes.push({ kind: 'divider', id: 'conv-more-divider' });
+        nodes.push({
+          kind: 'action',
+          id: 'conv-more-actions',
+          label: t('sessions.moreSessionActions'),
+          icon: 'more',
+          keepOpen: true,
+          onSelect: () => {
+            refreshLedger();
+            setMenu({ kind: 'stage', sessionId: session.id, x: menu.x, y: menu.y, trigger: null });
+          },
+        });
+      } else if (menu.kind === 'terminal' && menu.surface) {
+        nodes = [];
+        if (menu.selection) {
+          nodes.push({
+            kind: 'action',
+            id: 'term-copy',
+            label: t('sessions.copySelection'),
+            icon: 'copy',
+            shortcut: `${modLabel}+C`,
+            onSelect: () => { handle?.copySelection(); handle?.focus(); },
+          });
+          nodes.push({
+            kind: 'action',
+            id: 'term-find-selection',
+            label: t('sessions.findSelection', { text: findSelectionPreview(menu.findSelection || menu.selection) }),
+            icon: 'search',
+            ellipsis: true,
+            onSelect: () => {
+              setFindQuery(menu.findSelection || menu.selection);
+              openFind();
+            },
+          });
+          if (session.running) {
+            nodes.push({
+              kind: 'action',
+              id: 'term-quote',
+              label: t('sessions.quoteSelection'),
+              icon: 'pencil',
+              onSelect: () => {
+                const text = menu.selection;
+                handle?.clearSelection();
+                setComposerDrafts((current) => ({ ...current, [session.id]: current[session.id] ? `${current[session.id]}\n${text}` : text }));
+                toggleComposer(true);
+              },
+            });
+          }
+        } else {
+          nodes.push({
+            kind: 'action',
+            id: 'term-select-all',
+            label: t('sessions.selectAll'),
+            icon: 'check',
+            onSelect: () => handle?.selectAll(),
+          });
+        }
+        if (session.running) {
+          nodes.push({
+            kind: 'action',
+            id: 'term-paste',
+            label: t('sessions.pasteClipboard'),
+            icon: 'clipboard',
+            shortcut: `${modLabel}+V`,
+            onSelect: () => { void pasteIntoSession(session); },
+          });
+        }
+        nodes.push({ kind: 'divider', id: 'term-ops-divider' });
+        if (!menu.selection) {
+          nodes.push({
+            kind: 'action',
+            id: 'term-find',
+            label: t('sessions.findOutput'),
+            icon: 'search',
+            shortcut: `${modLabel}+Shift+F`,
+            onSelect: openFind,
+          });
+        }
+        nodes.push({
+          kind: 'action',
+          id: 'term-copy-output',
+          label: t('sessions.copyOutput'),
+          icon: 'clipboard',
+          onSelect: () => { void copyTerminalOutput(session); },
+        });
+        nodes.push({
+          kind: 'action',
+          id: 'term-clear-view',
+          label: t('sessions.clearView'),
+          icon: 'trash',
+          ariaDescription: t('sessions.clearViewHint'),
+          onSelect: () => { handle?.clear(); handle?.focus(); },
+        });
+        nodes.push({ kind: 'divider', id: 'term-more-divider' });
+        nodes.push({
+          kind: 'action',
+          id: 'term-more-actions',
+          label: t('sessions.moreSessionActions'),
+          icon: 'more',
+          keepOpen: true,
+          onSelect: () => {
+            refreshLedger();
+            setMenu({ kind: 'stage', sessionId: session.id, x: menu.x, y: menu.y, trigger: null });
+          },
+        });
+      } else if (menu.kind === 'stage' || menu.kind === 'terminal') {
+        nodes = buildStageMoreMenu({
+          isAcp: !!conversation,
+          acpIsLive: !!conversation && acpIsLive(conversation),
+          declaredList: !!declared?.list,
+          declaredFork: !!declared?.fork,
+          canDeleteHistory,
+          turnInFlight,
+          diagnosticsCount,
+          running: session.running,
+          busy: !!busy,
+          reviewBusy: !!reviewBusy,
+          hasDirectory: !!session.directory,
+          hasLocalProject: !!session.projectId && !isRemote,
+          isRemote,
+          worktreeCount: ledger.length,
+          pinned,
+          reviewMarked,
+          collapsed,
+          labels: {
+            groupNewAndBranch: t('sessions.menuGroupNewAndBranch'),
+            groupSessionAndDiagnostics: t('sessions.menuGroupSessionAndDiagnostics'),
+            groupDirectoryAndCode: t('sessions.menuGroupDirectoryAndCode'),
+            groupOrganizeAndView: t('sessions.menuGroupOrganizeAndView'),
+            acpHistoryOpen: t('sessions.acpHistoryOpen'),
+            acpForkConversation: t('sessions.acpForkConversation'),
+            acpForkConversationHint: t('sessions.acpForkConversationHint'),
+            acpNewWithSummary: t('sessions.acpNewWithSummary'),
+            acpNewWithSummaryHint: t('sessions.acpNewWithSummaryHint'),
+            acpNewConversation: t('sessions.acpNewConversation'),
+            cloneSession: t('sessions.cloneSession'),
+            restartSession: t('sessions.restartSession'),
+            restartHint: t('sessions.restartHint'),
+            acpFallbackTerminal: t('sessions.acpFallbackTerminal'),
+            acpExportMarkdown: t('sessions.acpExportMarkdown'),
+            acpDiagnosticsLabel: diagnosticsLabel,
+            acpDiagnosticsBadge: diagnosticsBadge,
+            acpDeleteHistory: t('sessions.acpDeleteHistory'),
+            acpDeleteHistoryHint: t('sessions.acpDeleteHistoryHint'),
+            taskChanges: t('sessions.taskChanges'),
+            reviewHint: t('sessions.reviewHint'),
+            openFolder: t('sessions.openFolder'),
+            copyPath: t('sessions.copyPath'),
+            worktreeSetupOpen: t('sessions.worktreeSetupOpen'),
+            renameSession: t('sessions.renameSession'),
+            pinLabel: pinned ? t('sessions.unpinSession') : t('sessions.pinSession'),
+            reviewMarkLabel: reviewMarked ? t('sessions.taskClearReview') : t('sessions.taskMarkReview'),
+            reviewMarkHint: reviewMarked ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint'),
+            collapseLabel: collapsed ? t('sessions.taskRestore') : t('sessions.taskCollapse'),
+            collapseHint: t('sessions.taskCollapseHint'),
+            menuAppearance: t('sessions.menuAppearance'),
+            menuShortcuts: t('sessions.menuShortcuts'),
+            acpEndTurn: t('sessions.acpEndTurn'),
+            acpEndTurnHint: t('sessions.acpEndTurnHint'),
+            closeLabel: conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.closeTab'),
+            closeHint: conversation ? t('sessions.acpCloseHint') : undefined,
+          },
+          callbacks: {
+            onHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
+            onFork: () => openConversationDialog((acpHandle) => {
+              void acpHandle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint'))));
+            }),
+            onSummary: () => openConversationDialog((acpHandle) => acpHandle.openNewWithSummary()),
+            onNewConversation: () => { void launchInDirectory(session, 'acp'); },
+            onCloneOrRestart: () => { void restartOrCloneSession(session, !session.running); },
+            onFallbackTerminal: () => { void launchInDirectory(session, 'terminal'); },
+            onExportMarkdown: () => openConversationDialog((acpHandle) => acpHandle.openExport()),
+            onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),
+            onDeleteHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
+            onTaskChanges: () => { selectSession(session.id, false); void startReview(session); },
+            onOpenFolder: () => { void native.openProjectDirectory(session.projectId!).catch(() => {}); },
+            onCopyPath: () => { void copySessionPath(session); },
+            onWorktreeSetup: () => openWorktreeSetup(setupDirectoryOf(session)),
+            onRename: () => startRenameSession(session.id),
+            onTogglePin: () => togglePinSession(session.id),
+            onToggleReviewMark: () => toggleReviewMark(session.id),
+            onToggleCollapse: () => toggleCollapseSession(session.id),
+            onAppearance: () => {
+              if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true });
+              setShortcutsOpen(false);
+              setAppearanceOpen(true);
+            },
+            onShortcuts: () => {
+              if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true });
+              setAppearanceOpen(false);
+              setShortcutsOpen(true);
+            },
+            onEndTurn: () => { void stopConversation(session.id); },
+            onClose: () => { void endSession(session); },
+          },
+        });
+      } else {
+        const besideTarget = splitRoom && menu.besideId
+          ? scopedSessions.find((item) => item.id === menu.besideId) ?? null
+          : null;
+        nodes = buildSessionRowMenu({
+          isAcp: !!conversation,
+          acpIsLive: !!conversation && acpIsLive(conversation),
+          declaredList: !!declared?.list,
+          declaredFork: !!declared?.fork,
+          canDeleteHistory,
+          turnInFlight,
+          diagnosticsCount,
+          running: session.running,
+          busy: !!busy,
+          hasDirectory: !!session.directory,
+          hasLocalProject: !!session.projectId && !isRemote,
+          isRemote,
+          worktreeCount: ledger.length,
+          pinned,
+          reviewMarked,
+          collapsed,
+          canPeek: peekOffered && session.id !== selectedId,
+          canOpenBeside: !!besideTarget,
+          labels: {
+            groupNewAndBranch: t('sessions.menuGroupNewAndBranch'),
+            groupSessionAndDiagnostics: t('sessions.menuGroupSessionAndDiagnostics'),
+            groupDirectoryAndCode: t('sessions.menuGroupDirectoryAndCode'),
+            acpHistoryOpen: t('sessions.acpHistoryOpen'),
+            acpForkConversation: t('sessions.acpForkConversation'),
+            acpForkConversationHint: t('sessions.acpForkConversationHint'),
+            acpNewWithSummary: t('sessions.acpNewWithSummary'),
+            acpNewWithSummaryHint: t('sessions.acpNewWithSummaryHint'),
+            acpNewConversation: t('sessions.acpNewConversation'),
+            cloneSession: t('sessions.cloneSession'),
+            restartSession: t('sessions.restartSession'),
+            restartHint: t('sessions.restartHint'),
+            acpFallbackTerminal: t('sessions.acpFallbackTerminal'),
+            acpExportMarkdown: t('sessions.acpExportMarkdown'),
+            acpDiagnosticsLabel: diagnosticsLabel,
+            acpDiagnosticsBadge: diagnosticsBadge,
+            acpDeleteHistory: t('sessions.acpDeleteHistory'),
+            acpDeleteHistoryHint: t('sessions.acpDeleteHistoryHint'),
+            openFolder: t('sessions.openFolder'),
+            copyPath: t('sessions.copyPath'),
+            worktreeSetupOpen: t('sessions.worktreeSetupOpen'),
+            renameSession: t('sessions.renameSession'),
+            pinLabel: pinned ? t('sessions.unpinSession') : t('sessions.pinSession'),
+            reviewMarkLabel: reviewMarked ? t('sessions.taskClearReview') : t('sessions.taskMarkReview'),
+            reviewMarkHint: reviewMarked ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint'),
+            collapseLabel: collapsed ? t('sessions.taskRestore') : t('sessions.taskCollapse'),
+            collapseHint: t('sessions.taskCollapseHint'),
+            peekSession: t('sessions.peekSession'),
+            openBeside: besideTarget ? t('sessions.openBeside', { name: toolName(besideTarget) }) : undefined,
+            acpEndTurn: t('sessions.acpEndTurn'),
+            acpEndTurnHint: t('sessions.acpEndTurnHint'),
+            closeLabel: conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.removeSession'),
+            closeHint: conversation ? t('sessions.acpCloseHint') : undefined,
+          },
+          callbacks: {
+            onTogglePin: () => togglePinSession(session.id),
+            onToggleReviewMark: () => toggleReviewMark(session.id),
+            onToggleCollapse: () => toggleCollapseSession(session.id),
+            onRename: () => startRenameSession(session.id),
+            onPeek: () => openPeek(session.id),
+            onOpenBeside: () => {
+              if (!besideTarget) return;
+              setPeekSessionId(null);
+              setSelectedId(session.id);
+              setSplit([besideTarget.id, session.id]);
+            },
+            onFork: () => openConversationDialog((acpHandle) => {
+              void acpHandle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint'))));
+            }),
+            onSummary: () => openConversationDialog((acpHandle) => acpHandle.openNewWithSummary()),
+            onNewConversation: () => { void launchInDirectory(session, 'acp'); },
+            onCloneOrRestart: () => { void restartOrCloneSession(session, !session.running); },
+            onFallbackTerminal: () => { void launchInDirectory(session, 'terminal'); },
+            onHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
+            onExportMarkdown: () => openConversationDialog((acpHandle) => acpHandle.openExport()),
+            onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),
+            onDeleteHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
+            onCopyPath: () => { void copySessionPath(session); },
+            onOpenFolder: () => { void native.openProjectDirectory(session.projectId!).catch(() => {}); },
+            onWorktreeSetup: () => openWorktreeSetup(setupDirectoryOf(session)),
+            onEndTurn: () => { void stopConversation(session.id); },
+            onClose: () => { void endSession(session); },
+          },
+        });
+      }
+
+      const menuAriaLabel = menu.kind === 'session'
+        ? t('sessions.sessionMenu', { name })
+        : menu.kind === 'conversation'
+          ? t('sessions.acpTextMenu')
+          : t('sessions.terminalMenu');
+
+      return <WorkbenchMenu
+        menuKey={`${menu.kind}:${menu.sessionId}:${Math.round(menu.x)}:${Math.round(menu.y)}`}
+        nodes={nodes}
+        anchor={{ x: menu.x, y: menu.y }}
+        ariaLabel={menuAriaLabel}
+        trigger={menu.trigger}
+        fallbackFocusSelector={menu.kind === 'session' ? `[data-session-id="${CSS.escape(menu.sessionId)}"]` : undefined}
+        onFallbackFocus={menu.kind === 'session' ? undefined : () => focusSession(menu.sessionId)}
+        onClose={() => setMenu(null)}
+      />;
     })()}
 
     <GuideDialog open={!!restoreChoice} title={t('sessions.restoreChoiceTitle')} hint={t('sessions.restoreChoiceHint')} closeDisabled={restoring} onClose={() => { setRestoreChoice(null); setRestoreChoiceError(''); }}>
