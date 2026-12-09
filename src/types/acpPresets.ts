@@ -1,4 +1,5 @@
 import type {
+  AcpInitialSetting,
   AcpMcpServer,
   AcpProtocolPreference,
   AcpSystemPrompt,
@@ -6,6 +7,7 @@ import type {
 } from './acp';
 
 export type {
+  AcpInitialSetting,
   AcpMcpServer,
   AcpProtocolPreference,
   AcpSystemPrompt,
@@ -25,6 +27,8 @@ export interface AcpLaunchPreset {
   systemPrompt: AcpSystemPrompt | null;
   mcpServers: AcpMcpServer[];
   endpointId: string | null;
+  /** Mode, model and thought level chosen before launch. Absent on a preset saved before the field existed: read as empty. */
+  initialSettings?: AcpInitialSetting[];
   /** Unix epoch timestamp in milliseconds. */
   updatedAt: number;
 }
@@ -41,4 +45,6 @@ export interface AcpLaunchPresetDraft {
   systemPrompt: AcpSystemPrompt | null;
   mcpServers: AcpMcpServer[];
   endpointId: string | null;
+  /** Mode, model and thought level; omitted or empty saves none. */
+  initialSettings?: AcpInitialSetting[];
 }

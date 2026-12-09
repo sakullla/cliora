@@ -5675,6 +5675,7 @@ fn launch_now_reported(
                     additional_directories: envelope.additional_directories,
                     system_prompt: envelope.system_prompt,
                     mcp_servers: envelope.mcp_servers,
+                    acp_initial_settings: envelope.acp_initial_settings,
                 },
                 &mut progress,
             ))

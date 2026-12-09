@@ -55,6 +55,7 @@ import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
 import { clearAcpDraft, remapAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
+import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import { searchOpenAcpSessions, type CrossSessionAcpMatch, type OpenAcpSearchSessionInput } from './acp/acpSearch';
@@ -64,6 +65,7 @@ import type {
   AcpAttachment,
   AcpEndpointSummary,
   AcpEvent,
+  AcpInitialSetting,
   AcpMcpServer,
   AcpProtocolPreference,
   AcpSessionSnapshot,
@@ -922,6 +924,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [acpPrompt, setAcpPrompt] = useState('');
   const [acpPromptMode, setAcpPromptMode] = useState<AcpSystemPromptMode>('append');
   const [acpServers, setAcpServers] = useState<AcpServerDraft[]>([]);
+  // Mode, model and thought level of the next conversation (ADR-3). Empty keeps
+  // every agent default; the launcher only offers it once the tool has a catalog.
+  const [acpInitialSettings, setAcpInitialSettings] = useState<AcpInitialSetting[]>([]);
   const [inspectorPrefs, setInspectorPrefs] = useState<Record<string, boolean | null>>({});
   const [inspectorStates, setInspectorStates] = useState<Record<string, AcpInspectorSummary>>({});
   const [launchingNew, setLaunchingNew] = useState(false);
@@ -3319,6 +3324,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpPrompt('');
     setAcpPromptMode('append');
     setAcpServers([]);
+    setAcpInitialSettings([]);
     setInteractionChoice(prefill?.interaction ?? null);
     setNewDialogOpen(true);
   }
@@ -3662,6 +3668,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           ...(acpDirectories.length ? { additionalDirectories: acpDirectories } : {}),
           ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
           ...(acpServerSpecs().length ? { mcpServers: acpServerSpecs() } : {}),
+          ...(() => {
+            // Only what the launcher's entry shows for this tool is sent.
+            const settings = launchInitialSettings(acpInitialSettings, readAcpConfigCatalog(effectiveLaunchToolId, acpProtocol));
+            return settings.length ? { acpInitialSettings: settings } : {};
+          })(),
         } : {}),
       };
       // An explicit creation runs in the background: the dialog closes at once,
@@ -6359,6 +6370,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           endpointRows={endpointRows}
           endpointId={endpointId}
           onChangeEndpointId={(next) => { setEndpointId(next); setDialogError(''); }}
+          acpInitialSettings={acpInitialSettings}
+          onSetAcpInitialSettings={setAcpInitialSettings}
           onReplaceAcpState={(state) => {
             acpProtocolTouched.current = true;
             setAcpProtocol(state.protocol);
@@ -6367,6 +6380,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             setAcpPromptMode(state.systemPromptMode);
             setAcpServers(state.mcpServers);
             setEndpointId(state.endpointId);
+            setAcpInitialSettings(state.initialSettings);
             setDialogError('');
           }}
           onPickAdditionalFolder={pickAdditionalAcpFolder}

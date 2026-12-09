@@ -1632,3 +1632,169 @@ fn terminal_output_falls_back_to_the_console_code_page_first() {
     assert_eq!(terminal::pick_code_page(0, 65001, 936), None);
     assert_eq!(terminal::pick_code_page(0, 0, 0), None);
 }
+
+// ---------------------------------------------------------- initial settings
+
+fn initial(selector: InitialSettingSelector, config_id: Option<&str>, value: &str) -> AcpInitialSetting {
+    AcpInitialSetting { selector, config_id: config_id.map(Into::into), value: value.into() }
+}
+
+fn notice_texts(snapshot: &AcpSessionSnapshot, code: &str) -> Vec<String> {
+    snapshot
+        .timeline
+        .iter()
+        .filter_map(|item| match item {
+            AcpTimelineItem::Notice(notice) if notice.code == code => Some(notice.text.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn declared_initial_settings_are_applied_once_ready_and_before_the_first_prompt() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize(&mut agent, json!({ "protocolVersion": 1, "agentCapabilities": {} }));
+        let new = agent.next_line();
+        assert_eq!(new["method"], "session/new");
+        reply(&agent, &new, json!({
+            "sessionId": "session-1",
+            "modes": { "currentModeId": "ask", "availableModes": [{ "id": "ask", "name": "询问" }, { "id": "code", "name": "编码" }] },
+            "configOptions": [
+                { "id": "model-pick", "type": "select", "category": "model", "name": "Model", "currentValue": "m1",
+                  "options": [{ "value": "m1", "name": "M1" }, { "value": "m2", "name": "M2" }] },
+                { "id": "effort", "type": "select", "category": "thought_level", "name": "Effort", "currentValue": "high",
+                  "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }] },
+            ],
+        }));
+        // The chosen mode first, then the model by its category (the remembered
+        // id is stale); the thought level is already current and costs nothing.
+        let mode = agent.next_line();
+        assert_eq!(mode["method"], "session/set_mode", "{mode}");
+        assert_eq!(mode["params"], json!({ "sessionId": "session-1", "modeId": "code" }));
+        reply(&agent, &mode, json!({}));
+        let model = agent.next_line();
+        assert_eq!(model["method"], "session/set_config_option", "{model}");
+        assert_eq!(model["params"]["configId"], "model-pick");
+        assert_eq!(model["params"]["value"], "m2");
+        reply(&agent, &model, json!({}));
+        // Only then the launch's first prompt.
+        let prompt = agent.next_line();
+        assert_eq!(prompt["method"], "session/prompt", "设置应用完成后才发送首条提示：{prompt}");
+        assert_eq!(prompt["params"]["prompt"][0]["text"], "开工");
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        let rest = drain(&mut agent);
+        assert!(
+            rest.iter().all(|frame| frame["method"] != "session/set_mode" && frame["method"] != "session/set_config_option"),
+            "启动设置只应用一次：{rest:?}"
+        );
+    });
+    let mut start = spec(directory.path());
+    start.initial_prompt = Some("开工".into());
+    start.session_environment.initial_settings = vec![
+        initial(InitialSettingSelector::Mode, None, "code"),
+        initial(InitialSettingSelector::Model, Some("stale-model"), "m2"),
+        initial(InitialSettingSelector::ThoughtLevel, Some("effort"), "high"),
+    ];
+    let snapshot = open(start, io).unwrap();
+    wait_for(|| (snapshot_of(&snapshot.id).last_turn_reason == "end_turn").then_some(()), "首轮结束");
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let ready = snapshot_of(&snapshot.id);
+    assert_eq!(ready.state, "ready");
+    assert_eq!(ready.config.modes.as_ref().unwrap().current_mode_id, "code");
+    assert_eq!(ready.config.options[0].current_value, json!("m2"));
+    assert_eq!(ready.config.options[1].current_value, json!("high"));
+    assert!(notice_texts(&ready, "initial_settings_skipped").is_empty(), "全部应用时没有提示");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn undeclared_or_refused_initial_settings_keep_the_default_with_one_merged_notice() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize(&mut agent, json!({ "protocolVersion": 1, "agentCapabilities": {} }));
+        let new = agent.next_line();
+        assert_eq!(new["method"], "session/new");
+        // No modes and no thought level; only the legacy model list.
+        reply(&agent, &new, json!({
+            "sessionId": "session-1",
+            "models": { "currentModelId": "a", "availableModels": [{ "modelId": "a", "name": "A" }, { "modelId": "b", "name": "B" }] },
+        }));
+        // The declared model is tried and refused by the agent.
+        let model = agent.next_line();
+        assert_eq!(model["method"], "session/set_model", "{model}");
+        assert_eq!(model["params"], json!({ "sessionId": "session-1", "modelId": "b" }));
+        refuse(&agent, &model, -32603, "model unavailable");
+        let prompt = agent.next_line();
+        assert_eq!(prompt["method"], "session/prompt", "失败不阻止首条提示：{prompt}");
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let mut start = spec(directory.path());
+    start.initial_prompt = Some("照常开工".into());
+    start.session_environment.initial_settings = vec![
+        initial(InitialSettingSelector::Mode, None, "code"),
+        initial(InitialSettingSelector::Model, Some(LEGACY_MODEL_CONFIG_ID), "b"),
+        initial(InitialSettingSelector::ThoughtLevel, Some("effort"), "max"),
+    ];
+    let snapshot = open(start, io).unwrap();
+    wait_for(|| (snapshot_of(&snapshot.id).last_turn_reason == "end_turn").then_some(()), "首轮结束");
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let ready = snapshot_of(&snapshot.id);
+    assert_eq!(ready.state, "ready", "会话照常就绪");
+    assert_eq!(ready.config.models.as_ref().unwrap().current_model_id, "a", "沿用 agent 默认值");
+    let skipped = notice_texts(&ready, "initial_settings_skipped");
+    assert_eq!(skipped.len(), 1, "合并为一条提示：{skipped:?}");
+    for part in ["已沿用 agent 默认值", "模式（code）", "模型（b）", "思考强度（max）"] {
+        assert!(skipped[0].contains(part), "{part} 不在提示中：{}", skipped[0]);
+    }
+    let notice = ready
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            AcpTimelineItem::Notice(notice) if notice.code == "initial_settings_skipped" => Some(notice.level),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(notice, "info");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn a_yolo_entry_that_switches_modes_keeps_its_mode_over_the_chosen_one() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize(&mut agent, json!({ "protocolVersion": 1, "agentCapabilities": {} }));
+        let new = agent.next_line();
+        reply(&agent, &new, json!({
+            "sessionId": "session-1",
+            "modes": { "currentModeId": "ask", "availableModes": [
+                { "id": "ask", "name": "询问" }, { "id": "code", "name": "编码" }, { "id": "bypass", "name": "免审批" },
+            ] },
+        }));
+        let yolo = agent.next_line();
+        assert_eq!(yolo["method"], "session/set_mode");
+        assert_eq!(yolo["params"]["modeId"], "bypass");
+        reply(&agent, &yolo, json!({}));
+        drain(&mut agent)
+    });
+    let mut start = spec(directory.path());
+    start.mode = LaunchMode::Yolo;
+    start.yolo_mode = Some("bypass".into());
+    start.session_environment.initial_settings = vec![initial(InitialSettingSelector::Mode, None, "code")];
+    let snapshot = open(start, io).unwrap();
+    wait_for(
+        || (snapshot_of(&snapshot.id).config.modes.as_ref().map(|modes| modes.current_mode_id.clone()) == Some("bypass".into())).then_some(()),
+        "YOLO 模式",
+    );
+    let current = snapshot_of(&snapshot.id);
+    assert!(notice_texts(&current, "initial_settings_skipped").is_empty());
+    close(&snapshot.id).unwrap();
+    let rest = worker.join().unwrap();
+    assert!(rest.iter().all(|frame| frame["method"] != "session/set_mode"), "所选模式不覆盖 YOLO 模式：{rest:?}");
+}

@@ -122,6 +122,7 @@ test('preset roundtrip and dirty comparison normalize whitespace and empty entri
     systemPrompt: { mode: 'override', text: '只用中文回答' },
     mcpServers: [{ name: 'docs', transport: 'stdio', command: 'mcp-docs', args: ['--root', '/work'] }],
     endpointId: 'endpoint-1',
+    initialSettings: [],
   });
 
   const saved = { ...draft, id: 'preset-1', updatedAt: 1700000000000 };
@@ -336,6 +337,60 @@ test('localStorageAcpPresetStore performs CRUD and never persists credentials', 
 
     await localStorageAcpPresetStore.deletePreset(created.id);
     assert.deepEqual(await localStorageAcpPresetStore.loadPresets(), []);
+  } finally {
+    if (prev === undefined) delete globalThis.localStorage;
+    else globalThis.localStorage = prev;
+  }
+});
+
+test('initial settings ride with a preset: saved, restored, compared, and absent on an older preset', async () => {
+  assert.deepEqual(defaultAdvancedState('v1').initialSettings, []);
+  const state = {
+    ...defaultAdvancedState('auto'),
+    initialSettings: [
+      { selector: 'model', configId: 'model', value: ' opus ' },
+      { selector: 'thought_level', configId: 'effort', value: 'high' },
+      { selector: 'model', value: 'duplicate-is-dropped' },
+      { selector: 'temperature', value: 'unknown-selector-is-dropped' },
+      { selector: 'mode', value: '' },
+    ],
+  };
+  const draft = stateToPresetDraft(state, 'Deep work');
+  assert.deepEqual(draft.initialSettings, [
+    { selector: 'model', configId: 'model', value: 'opus' },
+    { selector: 'thought_level', configId: 'effort', value: 'high' },
+  ]);
+  const saved = { ...draft, id: 'preset-2', updatedAt: 1 };
+  assert.equal(presetsStateEqual(state, saved), true);
+  const hydrated = presetToAdvancedState(saved);
+  assert.deepEqual(hydrated.initialSettings, draft.initialSettings, 'using the preset brings the choice back');
+  assert.equal(presetsStateEqual({ ...hydrated, initialSettings: [] }, saved), false, 'clearing a choice makes the preset dirty');
+  assert.equal(
+    presetsStateEqual({ ...hydrated, initialSettings: [{ selector: 'model', configId: 'other-id', value: 'opus' }, hydrated.initialSettings[1]] }, saved),
+    true,
+    'the option id follows the catalog and is not a difference',
+  );
+
+  // A preset saved before the field existed reads with no choices.
+  const older = { id: 'old', name: 'Old', protocol: 'v1', additionalDirectories: [], systemPrompt: null, mcpServers: [], endpointId: null, updatedAt: 1 };
+  assert.deepEqual(presetToAdvancedState(older).initialSettings, []);
+  assert.equal(presetsStateEqual(defaultAdvancedState('v1'), older), true);
+
+  const memory = new Map();
+  const prev = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: (key) => (memory.has(key) ? memory.get(key) : null),
+    setItem: (key, value) => { memory.set(key, String(value)); },
+    removeItem: (key) => { memory.delete(key); },
+    clear: () => { memory.clear(); },
+  };
+  try {
+    const stored = await localStorageAcpPresetStore.savePreset(draft);
+    assert.deepEqual(stored.initialSettings, draft.initialSettings);
+    memory.set(ACP_PRESETS_STORAGE_KEY, JSON.stringify([...JSON.parse(memory.get(ACP_PRESETS_STORAGE_KEY)), older]));
+    const listed = await localStorageAcpPresetStore.loadPresets();
+    assert.deepEqual(listed.find((item) => item.id === stored.id).initialSettings, draft.initialSettings);
+    assert.deepEqual(listed.find((item) => item.id === 'old').initialSettings, []);
   } finally {
     if (prev === undefined) delete globalThis.localStorage;
     else globalThis.localStorage = prev;

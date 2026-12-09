@@ -804,6 +804,7 @@ fn restore_conversation_items(
                 additional_directories: session.additional_directories.clone(),
                 system_prompt: session.system_prompt.clone(),
                 mcp_servers: session.mcp_servers.iter().map(SavedMcpServer::to_spec).collect(),
+                initial_settings: Vec::new(),
             };
             let result = launch::spawn_with_baseline(db, plan, Some(saved_baseline(db, &session.id)?))?;
             let id = result.session_id.ok_or("未创建恢复会话")?;

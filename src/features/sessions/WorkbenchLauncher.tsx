@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
@@ -10,6 +10,8 @@ import { Button, IconButton } from '../../components/ui';
 import type { WindowChrome } from '../../components/WindowControls';
 import type {
   AcpEndpointSummary,
+  AcpInitialSetting,
+  AcpInitialSettingSelector,
   AcpProtocolPreference,
   AcpSystemPromptMode,
 } from '../../types/acp';
@@ -32,6 +34,15 @@ import {
   type AcpPresetStore,
   type AcpServerDraft,
 } from './acpPresetModel';
+import {
+  acpConfigCatalogVersion,
+  initialSettingsSummary,
+  launchInitialSettings,
+  readAcpConfigCatalog,
+  subscribeAcpConfigCatalog,
+  withInitialSetting,
+  type AcpConfigCatalog,
+} from './acp/acpConfigCatalog';
 import styles from './WorkbenchLauncher.module.css';
 
 export type LaunchAcpState = {
@@ -159,6 +170,10 @@ export type WorkbenchLauncherProps = {
   endpointRows: AcpEndpointSummary[];
   endpointId: string;
   onChangeEndpointId: (endpointId: string) => void;
+  /** Mode, model and thought level chosen before launch (ADR-3). The compact entry only
+   *  appears once this tool has a remembered option catalog. */
+  acpInitialSettings?: AcpInitialSetting[];
+  onSetAcpInitialSettings?: (settings: AcpInitialSetting[]) => void;
 
   // Optional extension hooks
   onReplaceAcpState?: (state: AcpAdvancedState) => void;
@@ -267,6 +282,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     endpointRows,
     endpointId,
     onChangeEndpointId,
+    acpInitialSettings = EMPTY_SETTINGS,
+    onSetAcpInitialSettings,
     onReplaceAcpState,
     onPickAdditionalFolder,
     presetStore,
@@ -322,6 +339,15 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   const toolLabel = selectedTool?.name ?? '';
   const activeEndpoint = endpointId ? endpointRows.find((item) => item.id === endpointId) ?? null : null;
   const toolDefaultProtocol = defaultAcpProtocol(selectedTool);
+  // The tool's remembered selectors decide whether the "Default" entry exists at all:
+  // without a catalog the launcher looks and behaves exactly as before.
+  const catalogVersion = useSyncExternalStore(subscribeAcpConfigCatalog, acpConfigCatalogVersion, acpConfigCatalogVersion);
+  const settingsCatalog = useMemo(
+    () => (open && selectedToolId ? readAcpConfigCatalog(selectedToolId, acpProtocol) : null),
+    // catalogVersion re-reads after a session records a new catalog in this window.
+    [open, selectedToolId, acpProtocol, catalogVersion],
+  );
+  const showSettingsEntry = conversation && launchAcp.usable && !!settingsCatalog && !!onSetAcpInitialSettings;
 
   const advancedSections = useMemo(
     () => [
@@ -862,6 +888,15 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       </button>
                     </div>
                   )}
+
+                  {/* Mode / model / thought level: one compact entry, only once this tool has a catalog */}
+                  {showSettingsEntry && settingsCatalog && onSetAcpInitialSettings && (
+                    <LaunchSettingsEntry
+                      catalog={settingsCatalog}
+                      settings={acpInitialSettings}
+                      onChange={onSetAcpInitialSettings}
+                    />
+                  )}
                 </div>
 
                 {/* On-demand Advanced drawer trigger */}
@@ -1003,6 +1038,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 endpointRows={endpointRows}
                 endpointId={endpointId}
                 onChangeEndpointId={onChangeEndpointId}
+                acpInitialSettings={acpInitialSettings}
+                onSetAcpInitialSettings={onSetAcpInitialSettings}
                 onReplaceAcpState={onReplaceAcpState}
                 presetStore={presetStore}
                 loadMcpDefinitions={loadMcpDefinitions}
@@ -1011,6 +1048,104 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
               />
             </div>
           </aside>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const EMPTY_SETTINGS: AcpInitialSetting[] = [];
+
+const SELECTOR_LABEL: Record<AcpInitialSettingSelector, string> = {
+  mode: 'sessions.acpModeLabel',
+  model: 'sessions.acpModelLabel',
+  thought_level: 'sessions.acpThoughtLabel',
+};
+
+/**
+ * The launcher's compact "Default" entry (ADR-3): one pill that names the chosen values
+ * (or "Default") and, only when opened, up to three selects for the selectors the tool's
+ * catalog remembers. Leaving it closed keeps the launch exactly as before.
+ */
+function LaunchSettingsEntry({ catalog, settings, onChange }: {
+  catalog: AcpConfigCatalog;
+  settings: AcpInitialSetting[];
+  onChange: (settings: AcpInitialSetting[]) => void;
+}) {
+  const { t } = useTranslation();
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
+  const summary = initialSettingsSummary(settings, catalog);
+  const shown = launchInitialSettings(settings, catalog);
+  const label = summary.length ? summary.join(' · ') : t('sessions.launcherSettingsDefault');
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointer = (event: PointerEvent) => {
+      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointer, true);
+    return () => document.removeEventListener('pointerdown', onPointer, true);
+  }, [open]);
+
+  return (
+    <div
+      ref={rootRef}
+      className={styles.settingsEntry}
+      data-launcher-settings=""
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !open || event.nativeEvent.isComposing) return;
+        // Esc closes this panel first; the launcher's own Escape handling sees defaultPrevented.
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        triggerRef.current?.focus();
+      }}
+    >
+      <button
+        ref={triggerRef}
+        type="button"
+        className={styles.settingsTrigger}
+        data-launcher-settings-trigger=""
+        data-customized={summary.length > 0 ? '' : undefined}
+        aria-expanded={open}
+        aria-controls={open ? panelId : undefined}
+        aria-label={summary.length ? t('sessions.launcherSettingsSummary', { summary: label }) : `${t('sessions.launcherSettingsLabel')}: ${label}`}
+        title={t('sessions.launcherSettingsLabel')}
+        onClick={() => setOpen((value) => !value)}
+      >
+        <Icon name="sparkle" size={12} />
+        <span className={styles.settingsTriggerText}>{label}</span>
+        <Icon name="chevronDown" size={11} />
+      </button>
+      {open && (
+        <div id={panelId} className={styles.settingsPanel} role="group" aria-label={t('sessions.launcherSettingsLabel')} data-launcher-settings-panel="">
+          {catalog.selectors.map((entry) => {
+            const current = shown.find((item) => item.selector === entry.selector)?.value ?? '';
+            const known = !current || entry.options.some((choice) => choice.value === current);
+            return (
+              <label key={entry.selector} className={styles.settingsField}>
+                <span>{t(SELECTOR_LABEL[entry.selector])}</span>
+                <select
+                  data-launcher-setting={entry.selector}
+                  value={current}
+                  onChange={(event) => onChange(withInitialSetting(settings, entry.selector, event.target.value, entry.configId))}
+                >
+                  <option value="">{t('sessions.launcherSettingsDefault')}</option>
+                  {!known && <option value={current}>{current}</option>}
+                  {entry.options.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
+                </select>
+              </label>
+            );
+          })}
+          <p className={styles.settingsHint}>{t('sessions.launcherSettingsHint')}</p>
+          {shown.length > 0 && (
+            <button type="button" className={styles.settingsReset} onClick={() => onChange([])}>
+              {t('sessions.launcherSettingsReset')}
+            </button>
+          )}
         </div>
       )}
     </div>

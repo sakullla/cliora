@@ -1,5 +1,5 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
-import type { AcpMcpServer, AcpMcpTransport, AcpProtocolPreference, AcpSystemPrompt } from '../types/acp';
+import { normalizeAcpInitialSettings, type AcpMcpServer, type AcpMcpTransport, type AcpProtocolPreference, type AcpSystemPrompt } from '../types/acp.ts';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 
 export const ACP_LAUNCH_PRESETS_STORAGE_KEY = 'cliora:acp-launch-presets';
@@ -210,6 +210,7 @@ function sanitizeDraftToPreset(draft: AcpLaunchPresetDraft): AcpLaunchPreset {
     systemPrompt: sanitizeSystemPrompt(draft.systemPrompt),
     mcpServers: sanitizeMcpServers(draft.mcpServers),
     endpointId: sanitizeEndpointId(draft.endpointId),
+    initialSettings: normalizeAcpInitialSettings(draft.initialSettings),
     updatedAt: Date.now(),
   };
 }
@@ -246,6 +247,7 @@ function readLocalPresets(): AcpLaunchPreset[] {
           systemPrompt: candidate.systemPrompt ?? null,
           mcpServers: Array.isArray(candidate.mcpServers) ? candidate.mcpServers : [],
           endpointId: candidate.endpointId ?? null,
+          initialSettings: normalizeAcpInitialSettings(candidate.initialSettings),
         });
         sanitized.updatedAt =
           typeof candidate.updatedAt === 'number' && Number.isFinite(candidate.updatedAt) && candidate.updatedAt >= 0

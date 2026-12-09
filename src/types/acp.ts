@@ -854,11 +854,58 @@ export type AcpMcpServer = {
   headers?: Record<string, string>;
 };
 
+/** The primary selectors a launch may preselect: the protocol's `mode`, `model` and `thought_level` categories. */
+export type AcpInitialSettingSelector = 'mode' | 'model' | 'thought_level';
+
+/**
+ * One value chosen before a conversation starts. The host applies it once the session is
+ * ready and before the first prompt, only when the agent declares it; otherwise the agent's
+ * default stays and one merged notice says so. `configId` names the option the agent declared
+ * last time (or the legacy model selector); absent for a v1 session mode.
+ * Mirrors `crate::acp::AcpInitialSetting`.
+ */
+export type AcpInitialSetting = {
+  selector: AcpInitialSettingSelector;
+  configId?: string | null;
+  value: string;
+};
+
+const INITIAL_SETTING_SELECTORS: readonly AcpInitialSettingSelector[] = ['mode', 'model', 'thought_level'];
+const MAX_INITIAL_SETTING_CHARS = 512;
+
+function initialSettingText(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  return text && [...text].length <= MAX_INITIAL_SETTING_CHARS && !/[\u0000-\u001f\u007f-\u009f]/.test(text) ? text : null;
+}
+
+/**
+ * Read initial settings from any stored or received shape: an unknown selector, an empty or
+ * multi-line value and a repeated selector are dropped (the first one wins), so an older preset
+ * or a damaged entry reads as fewer choices rather than failing. Order follows the input.
+ */
+export function normalizeAcpInitialSettings(value: unknown): AcpInitialSetting[] {
+  if (!Array.isArray(value)) return [];
+  const out: AcpInitialSetting[] = [];
+  for (const item of value) {
+    if (!item || typeof item !== 'object') continue;
+    const raw = item as Record<string, unknown>;
+    const selector = INITIAL_SETTING_SELECTORS.find((entry) => entry === raw.selector);
+    const settingValue = initialSettingText(raw.value);
+    if (!selector || !settingValue || out.some((entry) => entry.selector === selector)) continue;
+    const configId = initialSettingText(raw.configId);
+    out.push(configId ? { selector, configId, value: settingValue } : { selector, value: settingValue });
+  }
+  return out;
+}
+
 /** Session environment forwarded on launch or endpoint start. */
 export type AcpSessionEnvironment = {
   additionalDirectories?: string[];
   systemPrompt?: AcpSystemPrompt | null;
   mcpServers?: AcpMcpServer[];
+  /** Mode, model and thought level chosen before start; applied once ready. */
+  initialSettings?: AcpInitialSetting[];
 };
 
 /** Optional parameters forwarded to `acp_start_endpoint`. */

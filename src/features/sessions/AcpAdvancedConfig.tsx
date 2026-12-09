@@ -9,6 +9,7 @@ import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
 import type {
   AcpEndpointSummary,
+  AcpInitialSetting,
   AcpMcpTransport,
   AcpProtocolPreference,
   AcpSystemPromptMode,
@@ -131,6 +132,9 @@ export type AcpAdvancedConfigProps = {
   endpointRows: AcpEndpointSummary[];
   endpointId: string;
   onChangeEndpointId: (endpointId: string) => void;
+  /** The launcher's mode, model and thought level choices; saved with a preset and restored by it. */
+  acpInitialSettings?: AcpInitialSetting[];
+  onSetAcpInitialSettings?: (settings: AcpInitialSetting[]) => void;
 
   // Optional preset & MCP library adapters
   onReplaceAcpState?: (state: AcpAdvancedState) => void;
@@ -240,6 +244,8 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
     endpointRows,
     endpointId,
     onChangeEndpointId,
+    acpInitialSettings,
+    onSetAcpInitialSettings,
     onReplaceAcpState,
     presetStore = localStorageAcpPresetStore,
     loadMcpDefinitions,
@@ -338,7 +344,8 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
     systemPromptMode: acpPromptMode,
     mcpServers: acpServers,
     endpointId,
-  }), [acpProtocol, acpDirectories, acpPrompt, acpPromptMode, acpServers, endpointId]);
+    initialSettings: acpInitialSettings ?? [],
+  }), [acpProtocol, acpDirectories, acpPrompt, acpPromptMode, acpServers, endpointId, acpInitialSettings]);
 
   const selectedPreset = useMemo(
     () => presets.find((item) => item.id === selectedPresetId) ?? null,
@@ -354,6 +361,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
       && currentAdvancedState.systemPromptMode === 'append'
       && currentAdvancedState.mcpServers.length === 0
       && !currentAdvancedState.endpointId
+      && currentAdvancedState.initialSettings.length === 0
     );
   }, [currentAdvancedState, defaultProtocol]);
 
@@ -381,6 +389,7 @@ export function AcpAdvancedConfig(props: AcpAdvancedConfigProps) {
     if (!next.endpointId || endpointRows.some((row) => row.id === next.endpointId)) {
       onChangeEndpointId(next.endpointId);
     }
+    onSetAcpInitialSettings?.(next.initialSettings);
   }
 
   function handleSelectPreset(id: string) {

@@ -108,8 +108,8 @@ pub use files::AcpFileList;
 pub use history::{AcpNativeSession, AcpNativeSessionPage};
 pub use media::{AcpMediaBlob, AcpMediaRecord};
 pub use protocol::{
-    AcpConnectionDescriptor, AcpDowngradeReason, McpServerSpec, McpTransportKind, ProtocolPreference, SessionEnvironment,
-    SystemPromptMode, SystemPromptSpec, WireVersion,
+    sanitize_initial_settings, AcpConnectionDescriptor, AcpDowngradeReason, AcpInitialSetting, InitialSettingSelector, McpServerSpec,
+    McpTransportKind, ProtocolPreference, SessionEnvironment, SystemPromptMode, SystemPromptSpec, WireVersion,
 };
 pub use prompt::{AcpAttachment, AcpImageFile};
 pub use services::AcpClientServices;
@@ -295,6 +295,13 @@ pub struct AcpStart {
     pub remote_target: Option<crate::remote::RemoteTarget>,
     /// Private remote process owner and whether this connection is reattaching.
     pub(crate) ssh_owner: Option<(uuid::Uuid, bool)>,
+}
+
+/// Where an initial setting is applied: a v1 session mode or a declared
+/// configuration option (including the legacy model selector).
+enum InitialTarget {
+    Mode,
+    Config(String),
 }
 
 pub(crate) fn remote_project(project_id: Option<&str>) -> bool {
@@ -924,6 +931,10 @@ pub(crate) struct Session {
     /// The launch's first prompt until it has been submitted (or dropped
     /// because the requested resume did not happen).
     initial_prompt: Mutex<Option<String>>,
+    /// The mode, model and thought level the launch chose, until they have been
+    /// applied once the session is ready (ADR-3). Taken, so a reconnect never
+    /// applies them again over a later change.
+    initial_settings: Mutex<Vec<AcpInitialSetting>>,
     /// A session mode to switch to once the session exists (YOLO entries).
     yolo_mode: Option<String>,
     /// A session/load is replaying history: chunks without a message id are
@@ -1114,7 +1125,7 @@ impl Session {
                 target.key(),
                 downgrade,
             )),
-            environment: spec.session_environment.clone(),
+            environment: SessionEnvironment { initial_settings: Vec::new(), ..spec.session_environment.clone() },
             environment_support: Mutex::new(protocol::EnvironmentSupport::default()),
             children: Mutex::new(HashMap::new()),
             diagnostics: Mutex::new(Vec::new()),
@@ -1131,6 +1142,7 @@ impl Session {
             auth_error: Mutex::new(None),
             resume_target: spec.resume_native_id.clone(),
             initial_prompt: Mutex::new(spec.initial_prompt.clone()),
+            initial_settings: Mutex::new(spec.session_environment.initial_settings.clone()),
             yolo_mode: spec.yolo_mode.clone(),
             replaying: AtomicBool::new(false),
             foreground: Mutex::new(AcpForeground::default()),
@@ -4869,6 +4881,8 @@ pub(crate) fn fork_session_prepare(
         additional_directories: session.environment.additional_directories.clone(),
         system_prompt: session.environment.system_prompt.clone(),
         mcp_servers: session.environment.mcp_servers.clone(),
+        // A fork continues the source's current settings, not its launch choice.
+        acp_initial_settings: Vec::new(),
     };
     Ok(ForkTarget::Launch(Box::new(envelope)))
 }
@@ -5101,7 +5115,10 @@ pub fn start_stored_endpoint(
     }
     let link = transport::EndpointLink::new(plan, credential.map(transport::EndpointCredential));
     let mut spec = endpoint_spec();
-    if let Some(options) = options {
+    if let Some(mut options) = options {
+        if let Some(environment) = options.session_environment.as_mut() {
+            environment.initial_settings = sanitize_initial_settings(&environment.initial_settings)?;
+        }
         apply_endpoint_options(&mut spec, options);
     }
     start_endpoint(spec, link, None)
@@ -5779,12 +5796,73 @@ impl Session {
                 self.notice("warning", "yolo_mode_failed", format!("未能切换到 YOLO 模式：{error}"));
             }
         }
+        // The mode, model and thought level chosen before launch, after the
+        // YOLO switch and before the first prompt (ADR-3). Taken once.
+        let settings = std::mem::take(&mut *guard(&self.initial_settings));
+        if !settings.is_empty() {
+            self.apply_initial_settings(&settings);
+        }
         let Some(prompt) = guard(&self.initial_prompt).take() else { return Ok(()) };
         if self.resume_target.is_some() && !resumed {
             self.notice("info", "prompt_not_sent", "原会话没有恢复，首条提示没有发送");
             return Ok(());
         }
         self.begin_turn(&prompt, &[], None)
+    }
+
+    /// Where one initial setting goes in the configuration the agent declared
+    /// for this session: a declared option holding the value (the remembered
+    /// id first, then the option of the same category), else under v1 the
+    /// session modes or the legacy model list. `None` when the value is not
+    /// declared here. The flag says the value is already the current one.
+    fn initial_setting_target(&self, setting: &AcpInitialSetting) -> Option<(InitialTarget, bool)> {
+        let config = guard(&self.config);
+        let value = setting.value.as_str();
+        let holds = |option: &&AcpConfigOption| option.kind != "boolean" && option.options.iter().any(|choice| choice.value == value);
+        let by_id = setting.config_id.as_deref().and_then(|id| config.options.iter().find(|option| option.id == id)).filter(holds);
+        let by_category = || config.options.iter().filter(|option| option.category.as_deref() == Some(setting.selector.category())).find(holds);
+        if let Some(option) = by_id.or_else(by_category) {
+            let current = option.current_value.as_str() == Some(value);
+            return Some((InitialTarget::Config(option.id.clone()), current));
+        }
+        if self.version() != WireVersion::V1 || config.options.iter().any(|option| option.category.as_deref() == Some(setting.selector.category())) {
+            return None;
+        }
+        match setting.selector {
+            InitialSettingSelector::Mode => config.modes.as_ref()
+                .filter(|modes| modes.available_modes.iter().any(|mode| mode.id == value))
+                .map(|modes| (InitialTarget::Mode, modes.current_mode_id == value)),
+            InitialSettingSelector::Model => config.models.as_ref()
+                .filter(|models| models.available_models.iter().any(|model| model.model_id == value))
+                .map(|models| (InitialTarget::Config(LEGACY_MODEL_CONFIG_ID.to_owned()), models.current_model_id == value)),
+            InitialSettingSelector::ThoughtLevel => None,
+        }
+    }
+
+    /// Apply the launch's initial settings through the same checked paths a
+    /// view uses. A value the agent did not declare, or a switch it refused, is
+    /// skipped: the session keeps the agent's default and one merged notice
+    /// names what was kept. A YOLO entry that switches modes keeps its own mode.
+    fn apply_initial_settings(&self, settings: &[AcpInitialSetting]) {
+        let mut kept = Vec::new();
+        for setting in settings {
+            if setting.selector == InitialSettingSelector::Mode && self.yolo_mode.is_some() {
+                continue;
+            }
+            let outcome = match self.initial_setting_target(setting) {
+                Some((_, true)) => Ok(()),
+                Some((InitialTarget::Mode, false)) => self.set_mode(&setting.value),
+                Some((InitialTarget::Config(id), false)) => self.set_config(&id, &Value::String(setting.value.clone())),
+                None => Err("agent 没有声明这个取值".to_owned()),
+            };
+            if let Err(error) = outcome {
+                self.diagnostic(&format!("启动设置{}「{}」未应用：{error}", setting.selector.label(), setting.value));
+                kept.push(format!("{}（{}）", setting.selector.label(), setting.value));
+            }
+        }
+        if !kept.is_empty() {
+            self.notice("info", "initial_settings_skipped", format!("已沿用 agent 默认值：{}", kept.join("、")));
+        }
     }
 
     /// Wait for a login. The snapshot lists the agent's methods; the reason is
@@ -7496,6 +7574,7 @@ mod refinement_tests {
                         mode: SystemPromptMode::Append,
                     }),
                     mcp_servers: Vec::new(),
+                    initial_settings: Vec::new(),
                 }
                 .into(),
                 initial_prompt: Some("  hello endpoint  ".into()),

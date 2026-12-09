@@ -176,6 +176,10 @@ pub struct PortableAcpLaunchPreset {
     pub mcp_servers: Vec<crate::acp_presets::AcpPresetMcpServer>,
     #[serde(default)]
     pub endpoint_id: Option<String>,
+    /// Mode, model and thought level chosen before launch; omitted when empty
+    /// so a preset without them keeps its earlier shape.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_settings: Vec<crate::acp::AcpInitialSetting>,
     #[serde(default)]
     pub updated_at: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -224,6 +228,7 @@ impl From<crate::acp_presets::AcpLaunchPreset> for PortableAcpLaunchPreset {
             system_prompt: preset.system_prompt.map(Into::into),
             mcp_servers,
             endpoint_id: preset.endpoint_id,
+            initial_settings: preset.initial_settings,
             updated_at: preset.updated_at,
             pending_fields,
         }

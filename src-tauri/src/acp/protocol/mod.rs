@@ -269,12 +269,86 @@ pub struct SessionEnvironment {
     pub additional_directories: Vec<String>,
     pub system_prompt: Option<SystemPromptSpec>,
     pub mcp_servers: Vec<McpServerSpec>,
+    /// The mode, model and thought level the launch chose before the session
+    /// existed. Applied once, after the session is ready and before the first
+    /// prompt; a restore or a fork never carries them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub initial_settings: Vec<AcpInitialSetting>,
 }
 
 impl SessionEnvironment {
+    /// Whether the protocol-level environment (directories, system prompt and
+    /// MCP collection) is empty. The initial settings are checked apart.
     pub fn is_empty(&self) -> bool {
         self.additional_directories.is_empty() && self.system_prompt.is_none() && self.mcp_servers.is_empty()
     }
+}
+
+/// Which primary selector an initial setting addresses: the protocol's
+/// `mode`, `model` and `thought_level` categories.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Ord, PartialOrd)]
+#[serde(rename_all = "snake_case")]
+pub enum InitialSettingSelector {
+    Mode,
+    Model,
+    ThoughtLevel,
+}
+
+impl InitialSettingSelector {
+    /// The protocol category name a configuration option declares.
+    pub fn category(self) -> &'static str {
+        match self {
+            Self::Mode => "mode",
+            Self::Model => "model",
+            Self::ThoughtLevel => "thought_level",
+        }
+    }
+
+    /// The name a merged notice uses.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mode => "模式",
+            Self::Model => "模型",
+            Self::ThoughtLevel => "思考强度",
+        }
+    }
+}
+
+/// One value chosen before launch. `config_id` names the configuration option
+/// the agent declared last time (or the legacy model selector); absent under a
+/// v1 mode, which is switched through `session/set_mode`.
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AcpInitialSetting {
+    pub selector: InitialSettingSelector,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_id: Option<String>,
+    pub value: String,
+}
+
+const MAX_INITIAL_SETTING_CHARS: usize = 512;
+
+/// Check a launch's or a preset's initial settings: at most one per selector,
+/// each value a short single-line string. Returns the trimmed list.
+pub fn sanitize_initial_settings(settings: &[AcpInitialSetting]) -> Result<Vec<AcpInitialSetting>, String> {
+    let mut clean: Vec<AcpInitialSetting> = Vec::with_capacity(settings.len());
+    let valid = |text: &str| !text.is_empty() && text.chars().count() <= MAX_INITIAL_SETTING_CHARS && !text.chars().any(char::is_control);
+    for setting in settings {
+        let value = setting.value.trim();
+        if !valid(value) {
+            return Err("acpInitialSettings：取值为空、过长或包含控制字符".into());
+        }
+        let config_id = match setting.config_id.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(id) if valid(id) => Some(id.to_owned()),
+            Some(_) => return Err("acpInitialSettings：配置项编号无效".into()),
+        };
+        if clean.iter().any(|item| item.selector == setting.selector) {
+            return Err("acpInitialSettings：同一类设置只能选择一次".into());
+        }
+        clean.push(AcpInitialSetting { selector: setting.selector, config_id, value: value.to_owned() });
+    }
+    Ok(clean)
 }
 
 /// Which system prompt modes the agent published.
@@ -799,7 +873,7 @@ mod tests {
     }
 
     fn env() -> SessionEnvironment {
-        SessionEnvironment { additional_directories: Vec::new(), system_prompt: None, mcp_servers: Vec::new() }
+        SessionEnvironment { additional_directories: Vec::new(), system_prompt: None, mcp_servers: Vec::new(), initial_settings: Vec::new() }
     }
 
     fn stdio(name: &str) -> McpServerSpec {

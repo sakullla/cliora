@@ -13,7 +13,10 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
-use crate::acp::{McpServerSpec, McpTransportKind, ProtocolPreference, SystemPromptMode, SystemPromptSpec};
+use crate::acp::{
+    sanitize_initial_settings, AcpInitialSetting, McpServerSpec, McpTransportKind, ProtocolPreference, SystemPromptMode,
+    SystemPromptSpec,
+};
 use crate::database::Database;
 use crate::portable::PortableAcpLaunchPreset;
 
@@ -75,6 +78,10 @@ pub struct AcpLaunchPreset {
     pub system_prompt: Option<SystemPromptSpec>,
     pub mcp_servers: Vec<AcpPresetMcpServer>,
     pub endpoint_id: Option<String>,
+    /// Mode, model and thought level chosen before launch. Absent in a preset
+    /// saved before the field existed, which reads as empty.
+    #[serde(default)]
+    pub initial_settings: Vec<AcpInitialSetting>,
     pub updated_at: u64,
 }
 
@@ -95,6 +102,8 @@ pub struct AcpLaunchPresetDraft {
     pub mcp_servers: Vec<McpServerSpec>,
     #[serde(default)]
     pub endpoint_id: Option<String>,
+    #[serde(default)]
+    pub initial_settings: Vec<AcpInitialSetting>,
 }
 
 /// JSON body persisted in `acp_launch_presets.data_json`.
@@ -109,6 +118,8 @@ struct PresetBody {
     mcp_servers: Vec<AcpPresetMcpServer>,
     #[serde(default)]
     endpoint_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    initial_settings: Vec<AcpInitialSetting>,
 }
 
 fn now_millis() -> u64 {
@@ -349,6 +360,7 @@ fn row_to_preset(
         system_prompt: body.system_prompt,
         mcp_servers: body.mcp_servers,
         endpoint_id: body.endpoint_id,
+        initial_settings: body.initial_settings,
         updated_at: updated_at.max(0) as u64,
     })
 }
@@ -424,6 +436,7 @@ pub fn save(db: &Database, draft: AcpLaunchPresetDraft) -> Result<AcpLaunchPrese
     let system_prompt = sanitize_system_prompt(draft.system_prompt)?;
     let mcp_servers = sanitize_mcp_specs(&draft.mcp_servers)?;
     let endpoint_id = sanitize_endpoint_id(draft.endpoint_id.as_deref())?;
+    let initial_settings = sanitize_initial_settings(&draft.initial_settings)?;
     let updated_at = now_millis();
 
     let body = PresetBody {
@@ -431,6 +444,7 @@ pub fn save(db: &Database, draft: AcpLaunchPresetDraft) -> Result<AcpLaunchPrese
         system_prompt: system_prompt.clone(),
         mcp_servers: mcp_servers.clone(),
         endpoint_id: endpoint_id.clone(),
+        initial_settings: initial_settings.clone(),
     };
     let data_json = serde_json::to_string(&body).map_err(|_| "无法整理预设配置".to_string())?;
     let protocol = draft.protocol;
@@ -466,6 +480,7 @@ pub fn save(db: &Database, draft: AcpLaunchPresetDraft) -> Result<AcpLaunchPrese
         system_prompt,
         mcp_servers,
         endpoint_id,
+        initial_settings,
         updated_at,
     })
 }
@@ -493,6 +508,7 @@ pub(crate) fn validate_portable_preset(value: &PortableAcpLaunchPreset) -> Resul
     sanitize_system_prompt(value.system_prompt.clone().map(Into::into))?;
     sanitize_preset_mcp_servers(&value.mcp_servers)?;
     sanitize_endpoint_id(value.endpoint_id.as_deref())?;
+    sanitize_initial_settings(&value.initial_settings)?;
     Ok(())
 }
 
@@ -505,11 +521,13 @@ pub(crate) fn restore_on(conn: &Connection, value: &PortableAcpLaunchPreset) -> 
     let system_prompt = sanitize_system_prompt(value.system_prompt.clone().map(Into::into))?;
     let mcp_servers = sanitize_preset_mcp_servers(&value.mcp_servers)?;
     let endpoint_id = sanitize_endpoint_id(value.endpoint_id.as_deref())?;
+    let initial_settings = sanitize_initial_settings(&value.initial_settings)?;
     let body = PresetBody {
         additional_directories,
         system_prompt,
         mcp_servers,
         endpoint_id,
+        initial_settings,
     };
     let data_json = serde_json::to_string(&body).map_err(|_| "无法整理迁移预设配置".to_string())?;
     conn.execute(
@@ -538,6 +556,7 @@ mod tests {
     use std::sync::Mutex;
 
     use super::*;
+    use crate::acp::InitialSettingSelector;
     use crate::adapters::Registry;
     use crate::credentials::CredentialStore;
     use crate::portable::{
@@ -603,6 +622,10 @@ mod tests {
                 },
             ],
             endpoint_id: Some("endpoint-main".into()),
+            initial_settings: vec![
+                AcpInitialSetting { selector: InitialSettingSelector::Model, config_id: Some("model".into()), value: " opus ".into() },
+                AcpInitialSetting { selector: InitialSettingSelector::ThoughtLevel, config_id: Some("effort".into()), value: "high".into() },
+            ],
         }
     }
 
@@ -671,6 +694,8 @@ mod tests {
                 })
             );
             assert_eq!(created.endpoint_id.as_deref(), Some("endpoint-main"));
+            assert_eq!(created.initial_settings.len(), 2);
+            assert_eq!(created.initial_settings[0].value, "opus", "values are trimmed");
             assert!(created.updated_at > 0);
             assert_eq!(created.mcp_servers.len(), 2);
             assert_eq!(created.mcp_servers[0].url, "");
@@ -701,6 +726,10 @@ mod tests {
             assert_eq!(ipc["endpointId"], "endpoint-main");
             assert_eq!(ipc["additionalDirectories"][0], "/srv/shared");
             assert_eq!(ipc["systemPrompt"]["mode"], "append");
+            assert_eq!(ipc["initialSettings"][0]["selector"], "model");
+            assert_eq!(ipc["initialSettings"][0]["configId"], "model");
+            assert_eq!(ipc["initialSettings"][1]["selector"], "thought_level");
+            assert_eq!(ipc["initialSettings"][1]["value"], "high");
             assert!(ipc["updatedAt"].as_u64().unwrap() > 0);
             assert!(ipc["mcpServers"][0].get("environment").is_none());
             assert!(ipc["mcpServers"][1].get("headers").is_none());
@@ -725,6 +754,7 @@ mod tests {
                 }),
                 mcp_servers: vec![],
                 endpoint_id: Some("   ".into()),
+                initial_settings: Vec::new(),
             },
         )
         .unwrap();
@@ -734,6 +764,7 @@ mod tests {
         assert_eq!(updated.additional_directories, vec!["/srv/a", "/srv/b"]);
         assert_eq!(updated.system_prompt, None);
         assert_eq!(updated.endpoint_id, None);
+        assert!(updated.initial_settings.is_empty(), "an update without settings clears them");
         assert!(updated.updated_at >= created.updated_at);
 
         let fetched = get(&db, &created.id).unwrap().unwrap();
@@ -777,8 +808,51 @@ mod tests {
         cred_url.mcp_servers[1].url = "https://user:pass@example.test/mcp".into();
         assert!(save(&db, cred_url).is_err());
 
+        // Initial settings: one per selector, non-empty single-line values
+        let mut twice = sample_draft("Twice");
+        twice.initial_settings[1].selector = InitialSettingSelector::Model;
+        assert!(save(&db, twice).is_err());
+        let mut blank = sample_draft("Blank");
+        blank.initial_settings[0].value = "  ".into();
+        assert!(save(&db, blank).is_err());
+        let mut control = sample_draft("Control");
+        control.initial_settings[0].value = "a\nb".into();
+        assert!(save(&db, control).is_err());
+
         // Empty delete id
         assert!(delete(&db, "   ").is_err());
+    }
+
+    #[test]
+    fn a_preset_saved_before_initial_settings_reads_with_none_and_an_empty_list_is_not_written() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = open_temp_db(dir.path(), "legacy.db");
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO acp_launch_presets (id, name, protocol, data_json, updated_at)
+                 VALUES ('acp-preset-old', 'Old', 'v1', '{\"additionalDirectories\":[\"/srv\"]}', 1)",
+                [],
+            )
+            .map_err(|error| error.to_string())
+            .map(|_| ())
+        })
+        .unwrap();
+        let old = get(&db, "acp-preset-old").unwrap().unwrap();
+        assert!(old.initial_settings.is_empty());
+        assert_eq!(serde_json::to_value(&old).unwrap()["initialSettings"], serde_json::json!([]));
+
+        let mut plain = sample_draft("Plain");
+        plain.initial_settings.clear();
+        let saved = save(&db, plain).unwrap();
+        let raw: String = db
+            .with_read_connection(|conn| {
+                conn.query_row("SELECT data_json FROM acp_launch_presets WHERE id = ?1", [&saved.id], |row| row.get(0))
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        assert!(!raw.contains("initialSettings"), "an empty list keeps the earlier body shape");
+        let portable: PortableAcpLaunchPreset = saved.into();
+        assert!(serde_json::to_value(&portable).unwrap().get("initialSettings").is_none());
     }
 
     #[test]
@@ -803,6 +877,7 @@ mod tests {
                 }),
                 mcp_servers: vec![],
                 endpoint_id: None,
+                initial_settings: Vec::new(),
             },
         )
         .unwrap();
@@ -829,6 +904,7 @@ mod tests {
                 system_prompt: None,
                 mcp_servers: vec![],
                 endpoint_id: None,
+                initial_settings: Vec::new(),
             },
         )
         .unwrap();
@@ -842,6 +918,7 @@ mod tests {
                 system_prompt: None,
                 mcp_servers: vec![],
                 endpoint_id: None,
+                initial_settings: Vec::new(),
             },
         )
         .unwrap();

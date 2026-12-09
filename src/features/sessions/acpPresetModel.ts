@@ -1,9 +1,11 @@
-import type {
-  AcpMcpServer,
-  AcpMcpTransport,
-  AcpProtocolPreference,
-  AcpSystemPromptMode,
-} from '../../types/acp';
+import {
+  normalizeAcpInitialSettings,
+  type AcpInitialSetting,
+  type AcpMcpServer,
+  type AcpMcpTransport,
+  type AcpProtocolPreference,
+  type AcpSystemPromptMode,
+} from '../../types/acp.ts';
 import type { McpDefinition } from '../../types/resources';
 
 /** One MCP server as the new-session dialog edits it; launch and presets sanitize into AcpMcpServer. */
@@ -28,6 +30,8 @@ export type AcpLaunchPreset = {
   systemPrompt: { mode: AcpSystemPromptMode; text: string } | null;
   mcpServers: AcpMcpServer[];
   endpointId: string | null;
+  /** Mode, model and thought level chosen before launch; absent on an older preset. */
+  initialSettings?: AcpInitialSetting[];
   updatedAt: number;
 };
 
@@ -40,6 +44,7 @@ export type AcpLaunchPresetDraft = {
   systemPrompt: { mode: AcpSystemPromptMode; text: string } | null;
   mcpServers: AcpMcpServer[];
   endpointId: string | null;
+  initialSettings?: AcpInitialSetting[];
 };
 
 /** Injectable persistence adapter so integration can plug in `acpPresetsApi.ts` directly. */
@@ -57,6 +62,8 @@ export type AcpAdvancedState = {
   systemPromptMode: AcpSystemPromptMode;
   mcpServers: AcpServerDraft[];
   endpointId: string;
+  /** Mode, model and thought level for the launcher's "Default" entry; empty keeps every default. */
+  initialSettings: AcpInitialSetting[];
 };
 
 export type AcpServerValidationCode =
@@ -266,6 +273,7 @@ export function defaultAdvancedState(defaultProtocol: AcpProtocolPreference = 'v
     systemPromptMode: 'append',
     mcpServers: [],
     endpointId: '',
+    initialSettings: [],
   };
 }
 
@@ -292,6 +300,7 @@ export function stateToPresetDraft(
       : null,
     mcpServers,
     endpointId,
+    initialSettings: normalizeAcpInitialSettings(state.initialSettings ?? []),
   };
 }
 
@@ -307,6 +316,7 @@ export function presetToAdvancedState(preset: AcpLaunchPreset): AcpAdvancedState
       .filter((item): item is AcpMcpServer => item !== null)
       .map(serverSpecToDraft),
     endpointId: preset.endpointId ?? '',
+    initialSettings: normalizeAcpInitialSettings(preset.initialSettings ?? []),
   };
 }
 
@@ -323,6 +333,8 @@ function normalizedPresetFingerprint(draft: Omit<AcpLaunchPresetDraft, 'id' | 'n
         : { name: server.name, transport: server.transport, url: server.url ?? '' },
     ),
     endpointId: draft.endpointId ?? null,
+    initialSettings: normalizeAcpInitialSettings(draft.initialSettings ?? [])
+      .map((setting) => [setting.selector, setting.value]),
   });
 }
 
@@ -339,6 +351,7 @@ export function presetsStateEqual(state: AcpAdvancedState, preset: AcpLaunchPres
       .map(sanitizeMcpServerForPreset)
       .filter((item): item is AcpMcpServer => item !== null),
     endpointId: preset.endpointId?.trim() || null,
+    initialSettings: normalizeAcpInitialSettings(preset.initialSettings ?? []),
   };
   return normalizedPresetFingerprint(fromState) === normalizedPresetFingerprint(fromPreset);
 }
@@ -532,6 +545,7 @@ function readPresetsFromStorage(): AcpLaunchPreset[] {
           ? item.mcpServers.map(sanitizeMcpServerForPreset).filter((entry): entry is AcpMcpServer => entry !== null)
           : [],
         endpointId: typeof item.endpointId === 'string' && item.endpointId.trim() ? item.endpointId.trim() : null,
+        initialSettings: normalizeAcpInitialSettings(item.initialSettings),
         updatedAt: typeof item.updatedAt === 'number' && Number.isFinite(item.updatedAt) ? item.updatedAt : Date.now(),
       }))
       .sort((a, b) => b.updatedAt - a.updatedAt);
@@ -578,6 +592,7 @@ export const localStorageAcpPresetStore: AcpPresetStore = {
         .map(sanitizeMcpServerForPreset)
         .filter((entry): entry is AcpMcpServer => entry !== null),
       endpointId: draft.endpointId?.trim() || null,
+      initialSettings: normalizeAcpInitialSettings(draft.initialSettings ?? []),
       updatedAt: Date.now(),
     };
     const next = [saved, ...existing.filter((item) => item.id !== id)];

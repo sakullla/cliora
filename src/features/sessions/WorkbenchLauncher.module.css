@@ -565,6 +565,111 @@
   color: var(--accent);
 }
 
+/* Mode / model / thought level entry: a single pill at the end of the option row. */
+.settingsEntry {
+  position: relative;
+  display: inline-flex;
+  min-width: 0;
+}
+
+.settingsTrigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 30px;
+  min-height: 30px;
+  max-width: 260px;
+  padding: 0 var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  box-shadow: none;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.settingsTrigger:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.settingsTrigger[data-customized] {
+  color: var(--text);
+}
+
+.settingsTrigger[aria-expanded='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.settingsTriggerText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settingsPanel {
+  position: absolute;
+  top: calc(100% + var(--space-1_5));
+  left: 0;
+  z-index: var(--z-popover);
+  display: grid;
+  gap: var(--space-2);
+  width: max-content;
+  min-width: 240px;
+  max-width: min(320px, calc(100vw - 32px));
+  padding: var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-md);
+}
+
+.settingsField {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+}
+
+.settingsField select {
+  width: 100%;
+  min-width: 0;
+}
+
+.settingsHint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+}
+
+.settingsReset {
+  justify-self: start;
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  box-shadow: none;
+}
+
+.settingsReset:hover {
+  background: var(--accent-soft);
+  box-shadow: none;
+}
+
 .advancedDot {
   display: inline-grid;
   place-items: center;

@@ -32,6 +32,7 @@ import type { BusinessWorkspace } from '../../types/workspaces';
 import type { AcpConversation as Conversation } from './acpSession';
 import { acpIsLive, acpNeedsLogin, acpResumeKey, acpStateKey, acpTurnActive } from './acpSession';
 import type { AcpStore } from './acpStore';
+import { recordAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { acpWheelOffset } from './acp/acpDisplay';
 import type { AccessAnswer } from './acp/AcpAccessCard';
 import { AcpActionDock, pendingActionDockItems } from './acp/AcpAskUserDock';
@@ -384,6 +385,15 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const lastSnapshotRef = useRef({ id: snapshot.id, seq: snapshot.seq });
+  // Remember the mode, model and thought level this tool declared, so the next
+  // launch of the same tool and protocol can offer them before a session exists
+  // (ADR-3). An endpoint names an agent, not a tool, and keeps no catalog.
+  const catalogPreference = snapshot.connection?.preference;
+  const catalogTarget = snapshot.connection?.target ?? snapshot.transport?.target;
+  useEffect(() => {
+    if (!catalogPreference || catalogTarget === 'endpoint') return;
+    recordAcpConfigCatalog(snapshot.toolId, catalogPreference, snapshot.config);
+  }, [snapshot.toolId, snapshot.config, catalogPreference, catalogTarget]);
 
   const onSend = useCallback((text: string, attachments: AcpAttachment[]) => bridge.current.send(sessionId, text, attachments), [bridge, sessionId]);
   const onStop = useCallback(() => bridge.current.stop(sessionId), [bridge, sessionId]);

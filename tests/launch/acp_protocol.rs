@@ -103,6 +103,7 @@ fn environment() -> SessionEnvironment {
             server("files", McpTransportKind::Stdio, ""),
             server("search", McpTransportKind::Http, "https://example.test/mcp"),
         ],
+        initial_settings: Vec::new(),
     }
 }
 
@@ -386,6 +387,7 @@ fn an_invalid_environment_stops_before_any_session() {
         additional_directories: vec!["docs".into()],
         system_prompt: None,
         mcp_servers: Vec::new(),
+        initial_settings: Vec::new(),
     };
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -428,6 +430,7 @@ fn a_local_v2_launch_resolves_relative_stdio_mcp_command_and_encodes_env_array()
             url: String::new(),
             headers: Default::default(),
         }],
+        initial_settings: Vec::new(),
     };
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -455,6 +458,7 @@ fn an_undeclared_environment_is_not_sent_and_each_field_says_why() {
         additional_directories: vec!["/work/docs".into()],
         system_prompt: Some(SystemPromptSpec { text: "覆盖".into(), mode: SystemPromptMode::Override }),
         mcp_servers: vec![server("legacy", McpTransportKind::Sse, "https://example.test/sse")],
+        initial_settings: Vec::new(),
     };
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -498,6 +502,7 @@ fn a_v1_environment_keeps_sse_and_sends_no_system_prompt() {
         additional_directories: vec!["/work/docs".into()],
         system_prompt: Some(SystemPromptSpec { text: "只用中文".into(), mode: SystemPromptMode::Append }),
         mcp_servers: vec![server("legacy", McpTransportKind::Sse, "https://example.test/sse")],
+        initial_settings: Vec::new(),
     };
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -671,6 +676,7 @@ fn a_plan_carries_the_version_and_the_environment_into_the_start_specification()
         additional_directories: vec!["/work/docs".into()],
         system_prompt: Some(SystemPromptSpec { text: "只用中文".into(), mode: SystemPromptMode::Override }),
         mcp_servers: Vec::new(),
+        initial_settings: Vec::new(),
     };
     let planned = plan(InteractionMode::Acp, ProtocolPreference::Auto, environment);
     let start = AcpStart::from_plan(&planned, None).unwrap();
@@ -698,6 +704,7 @@ fn a_restore_record_keeps_the_version_and_environment_but_never_mcp_values() {
             url: "https://example.test/mcp".into(),
             headers: [("Authorization".to_string(), "Bearer super-secret-token".to_string())].into_iter().collect(),
         }],
+        initial_settings: Vec::new(),
     };
     let planned = plan(InteractionMode::Acp, ProtocolPreference::Auto, secret_environment);
     let saved = crate::workbench_restore::from_plan(&planned).expect("工作台对话必须有恢复记录");
@@ -767,6 +774,7 @@ fn the_wire_matches_the_official_v2_baseline_fixture() {
                 headers: Default::default(),
             },
         ],
+        initial_settings: Vec::new(),
     };
     let plan = protocol::plan_environment(&environment, WireVersion::V2, std::path::Path::new("/work"), support);
     assert!(!plan.failed() && plan.skipped.is_empty(), "{:?} {:?}", plan.blocking, plan.skipped);
@@ -784,6 +792,7 @@ fn the_wire_matches_the_official_v2_baseline_fixture() {
         additional_directories: vec!["/work/docs".into()],
         system_prompt: None,
         mcp_servers: vec![server("legacy", McpTransportKind::Sse, "https://example.test/sse")],
+        initial_settings: Vec::new(),
     };
     let plan = protocol::plan_environment(&legacy, WireVersion::V1, std::path::Path::new("/work"), EnvironmentSupport::v1());
     assert_eq!(protocol::v1::session_new("/work", &plan.wire), fixture["v1SessionNew"]);

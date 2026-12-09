@@ -282,6 +282,12 @@ pub struct LaunchEnvelope {
     /// every new or resumed session, so a removed entry disappears.
     #[serde(default)]
     pub mcp_servers: Vec<crate::acp::McpServerSpec>,
+    /// The mode, model and thought level this ACP launch chose before the
+    /// session existed. Applied once the session is ready and before the first
+    /// prompt; a value the agent did not declare keeps its default. Only an
+    /// ACP launch may carry them.
+    #[serde(default)]
+    pub acp_initial_settings: Vec<crate::acp::AcpInitialSetting>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -328,6 +334,7 @@ impl From<LaunchRequest> for LaunchEnvelope {
             additional_directories: Vec::new(),
             system_prompt: None,
             mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
         }
     }
 }
@@ -1758,10 +1765,13 @@ pub fn plan_envelope_with_progress(
     // This launch's ACP session options are read before the request is moved:
     // the plan keeps them for the host and for the restore record.
     let requested_protocol = envelope.protocol;
+    let initial_settings = crate::acp::sanitize_initial_settings(&envelope.acp_initial_settings)
+        .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?;
     let session_environment = crate::acp::SessionEnvironment {
         additional_directories: envelope.additional_directories.clone(),
         system_prompt: envelope.system_prompt.clone(),
         mcp_servers: envelope.mcp_servers.clone(),
+        initial_settings,
     };
     let resume = conversation_resume(&mut envelope)?;
     let login = if envelope.acp_terminal_login {
@@ -1813,6 +1823,12 @@ pub fn plan_envelope_with_progress(
             return Err(LaunchPlanError::new(
                 LaunchStage::Tool,
                 "additionalDirectories / systemPrompt / mcpServers：只有 ACP 对话可以使用会话环境".into(),
+            ));
+        }
+        if !session_environment.initial_settings.is_empty() {
+            return Err(LaunchPlanError::new(
+                LaunchStage::Tool,
+                "acpInitialSettings：只有 ACP 对话可以预选模式、模型或思考强度".into(),
             ));
         }
         plan.protocol = crate::acp::ProtocolPreference::V1Only;
@@ -3743,6 +3759,7 @@ mod installed_desktop_launch {
             additional_directories: Vec::new(),
             system_prompt: None,
             mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
         };
         let isolated = plan_envelope(&db, &registry, temp.path(), base(false)).unwrap();
         assert_ne!(isolated.directory, canonical);
@@ -3771,6 +3788,7 @@ mod installed_desktop_launch {
             additional_directories: Vec::new(),
             system_prompt: None,
             mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
         }).unwrap();
         assert_eq!(resumed.directory, canonical);
         assert!(resumed.cli_args.iter().any(|arg| arg == "--continue"));
@@ -3848,6 +3866,7 @@ mod installed_desktop_launch {
             additional_directories: Vec::new(),
             system_prompt: None,
             mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
         };
         let bare = plan_envelope(&db, &registry, temp.path(), envelope(WorktreeIntent::Preference, false)).unwrap();
         assert_ne!(bare.directory, canonical);
@@ -3903,6 +3922,7 @@ mod installed_desktop_launch {
             additional_directories: Vec::new(),
             system_prompt: None,
             mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
         }).unwrap();
         assert_eq!(resumed.directory, canonical);
         assert!(resumed.cli_args.iter().any(|arg| arg == "--continue"));
@@ -3958,6 +3978,7 @@ mod installed_desktop_launch {
             additional_directories: Vec::new(),
             system_prompt: None,
             mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
         };
         let stayed = plan_envelope(&db, &registry, temp.path(), envelope.clone()).unwrap();
         assert_eq!(stayed.directory, canonical);
@@ -4121,6 +4142,7 @@ mod installed_desktop_launch {
             additional_directories: Vec::new(),
             system_prompt: None,
             mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
         }
     }
 
@@ -4287,6 +4309,7 @@ mod conversation_resume_tests {
             additional_directories: Vec::new(),
             system_prompt: None,
             mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
         }
     }
 
@@ -4412,5 +4435,75 @@ b".into()),
         acp_env.protocol = Some(crate::acp::ProtocolPreference::V1Only);
         let explicit_v1 = plan_envelope(&db, &local_registry, temp.path(), acp_env).unwrap();
         assert_eq!(explicit_v1.protocol, crate::acp::ProtocolPreference::V1Only);
+    }
+
+    #[test]
+    fn initial_settings_travel_only_with_a_conversation_and_are_checked_by_field() {
+        use crate::acp::{AcpInitialSetting, InitialSettingSelector};
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        // OpenCode's ACP entry is the CLI itself, so a fixture installation
+        // plans a conversation without a separate bridge program.
+        let registry = Registry::builtins().with_fixture_installation("open_code", "1.18.33");
+        let work = temp.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+        let setting = |selector, config_id: Option<&str>, value: &str| AcpInitialSetting {
+            selector,
+            config_id: config_id.map(Into::into),
+            value: value.into(),
+        };
+
+        // The IPC field is camelCase beside the other envelope fields; absent is empty.
+        let parsed: LaunchEnvelope = serde_json::from_value(serde_json::json!({
+            "toolId": "open_code", "projectId": null, "sessionId": null, "mode": "normal", "interaction": "acp",
+            "acpInitialSettings": [
+                { "selector": "model", "configId": "model", "value": "m2" },
+                { "selector": "thought_level", "value": "high" },
+            ],
+        }))
+        .unwrap();
+        assert_eq!(parsed.acp_initial_settings.len(), 2);
+        assert_eq!(parsed.acp_initial_settings[1].selector, InitialSettingSelector::ThoughtLevel);
+        let plain: LaunchEnvelope = serde_json::from_value(serde_json::json!({
+            "toolId": "open_code", "projectId": null, "sessionId": null, "mode": "normal",
+        }))
+        .unwrap();
+        assert!(plain.acp_initial_settings.is_empty());
+
+        let mut conversation = envelope();
+        conversation.request.tool_id = "open_code".into();
+        conversation.request.directory = Some(work.display().to_string());
+        conversation.request.interaction = Some(InteractionMode::Acp);
+        conversation.acp_initial_settings = vec![
+            setting(InitialSettingSelector::Mode, None, " plan "),
+            setting(InitialSettingSelector::Model, Some("model"), "m2"),
+        ];
+        let plan = plan_envelope(&db, &registry, temp.path(), conversation.clone()).unwrap();
+        assert_eq!(plan.interaction, InteractionMode::Acp);
+        let carried = &plan.session_environment.initial_settings;
+        assert_eq!(carried.len(), 2);
+        assert_eq!(carried[0].value, "plan", "values are trimmed");
+        assert_eq!(carried[1].config_id.as_deref(), Some("model"));
+        let start = crate::acp::AcpStart::from_plan(&plan, None).unwrap();
+        assert_eq!(&start.session_environment.initial_settings, carried, "the host receives them");
+
+        // A terminal launch refuses them by field instead of dropping them.
+        let mut terminal = conversation.clone();
+        terminal.request.interaction = Some(InteractionMode::Terminal);
+        let error = plan_envelope(&db, &registry, temp.path(), terminal).unwrap_err();
+        assert!(error.message.contains("acpInitialSettings"), "{}", error.message);
+
+        // One value per selector, each a non-empty single line.
+        for invalid in [
+            vec![setting(InitialSettingSelector::Model, None, "a"), setting(InitialSettingSelector::Model, None, "b")],
+            vec![setting(InitialSettingSelector::Mode, None, "  ")],
+            vec![setting(InitialSettingSelector::Mode, None, "a\nb")],
+            vec![setting(InitialSettingSelector::Model, Some("bad\u{7}"), "a")],
+        ] {
+            let mut request = conversation.clone();
+            request.acp_initial_settings = invalid;
+            let error = plan_envelope(&db, &registry, temp.path(), request).unwrap_err();
+            assert!(error.message.contains("acpInitialSettings"), "{}", error.message);
+        }
     }
 }
