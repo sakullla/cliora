@@ -1097,13 +1097,12 @@ for (const width of [1280, 720]) {
 
 test('session actions are available from the rail card', async ({ page }) => {
   await openWorkbench(page);
-  const trigger = page.getByRole('button', { name: 'Codex 会话操作', exact: true });
-  await trigger.click();
+  await page.getByRole('button', { name: 'Codex 会话操作', exact: true }).click();
   const menu = page.getByRole('menu', { name: 'Codex 会话操作', exact: true });
   await expect(menu.getByRole('menuitem', { name: '置顶', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
-  await expect(trigger).toBeFocused();
+  await expect(page.getByRole('tab', { name: /Codex/ })).toBeFocused();
 });
 
 for (const split of [false, true]) {
