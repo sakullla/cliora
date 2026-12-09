@@ -124,9 +124,34 @@ export function railPlace(projectName: string | undefined, directory: string | n
 export function normalizeRailDirectoryKey(directory: string | null | undefined): string {
   const raw = (directory ?? '').trim();
   if (!raw) return '';
-  const clean = raw.replace(/\\/g, '/').replace(/\/+$/, '');
+  const unwrapped = raw.startsWith('\\\\?\\UNC\\') ? `\\\\${raw.slice(8)}` : raw.startsWith('\\\\?\\') ? raw.slice(4) : raw;
+  const clean = unwrapped.replace(/\\/g, '/').replace(/\/+$/, '');
   if (!clean) return '/';
   return /^[a-zA-Z]:/.test(clean) ? clean.toLowerCase() : clean;
+}
+
+export type LocalProjectDirectoryRef = {
+  id: string;
+  name: string;
+  path?: string | null;
+  workspaceBacked?: boolean;
+};
+
+/**
+ * Resolve the local project that actually matches `session.directory`.
+ * A session switched to or launched in a sibling worktree (or a terminal that
+ * changed directories) must not inherit a different checkout's project name.
+ */
+export function projectForSessionDirectory<T extends LocalProjectDirectoryRef>(
+  session: { projectId?: string | null; directory?: string | null },
+  projects: readonly T[],
+): T | undefined {
+  if (!session.projectId || session.projectId.startsWith('remote:')) return undefined;
+  const byId = projects.find((item) => item.id === session.projectId);
+  if (!byId) return undefined;
+  const dirKey = normalizeRailDirectoryKey(session.directory);
+  if (!dirKey || !byId.path || normalizeRailDirectoryKey(byId.path) === dirKey) return byId;
+  return projects.find((item) => !item.workspaceBacked && item.path && normalizeRailDirectoryKey(item.path) === dirKey);
 }
 
 /**

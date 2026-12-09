@@ -600,7 +600,7 @@ fn command_line(command: &str, args: &[String]) -> String {
 
 /// Resolve the program a terminal runs: an absolute path as given, a relative
 /// path against the working directory, a bare name on the planned PATH.
-fn resolve_program(command: &str, cwd: &Path) -> Result<PathBuf, String> {
+pub(super) fn resolve_program(command: &str, cwd: &Path) -> Result<PathBuf, String> {
     if command.trim().is_empty() || command.chars().any(char::is_control) {
         return Err("命令为空或包含无效字符".into());
     }

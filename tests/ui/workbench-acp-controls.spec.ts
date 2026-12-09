@@ -1312,3 +1312,29 @@ test('dense More settings popover supports filtering and grouped agent pickers w
   await picker.locator('[data-acp-picker-back]').click();
   await expect(popover).toBeVisible();
 });
+
+test('clicking Stop on a stale running view re-syncs from host ready snapshot without leaving a stuck error', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      timeline: [userMessage('u1', '权限改了'), agentMessage('m1', '已完成。')],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const stopBtn = panel.getByRole('button', { name: '停止', exact: true });
+  await expect(stopBtn).toBeVisible();
+
+  // Simulate the host having already finished the turn without the frontend receiving the transition.
+  await page.evaluate(() => {
+    (window as any).__acpSetHostSnapshot('a1', { state: 'ready', seq: 4, lastTurnReason: 'end_turn' });
+    (window as any).__acpTest.failCancel = '当前没有进行中的轮次';
+  });
+
+  await stopBtn.click();
+  await expect(panel.getByRole('button', { name: '发送', exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '停止', exact: true })).toHaveCount(0);
+  await expect(panel.locator('[role="alert"]')).toHaveCount(0);
+});

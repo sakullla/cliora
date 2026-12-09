@@ -14,14 +14,6 @@ function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
 }
 
-/** The top edge of the input card this control belongs to, when that card is on screen: an
- *  open list or popover stops there instead of covering the draft. A card that is mounted but
- *  hidden (an ended conversation keeps its input) reports an empty rect, so it never counts. */
-function composerCardTop(node: Element | null): number | null {
-  const rect = node?.closest('[data-acp-composer-card]')?.getBoundingClientRect();
-  return rect && rect.height > 0 ? rect.top : null;
-}
-
 /** From this many options on, the open list carries a filter field. */
 const FILTER_FROM = 8;
 /** How tall one compact option row reads, for the initial estimate. */
@@ -149,21 +141,17 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       const preferredWidth = densePopover ? 432 : hasDescribedCustom ? 368 : 332;
       const width = Math.min(preferredWidth, Math.max(220, window.innerWidth - margin * 2));
       const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
+      const aboveRoom = rect.top - margin - gap;
       const belowRoom = window.innerHeight - rect.bottom - margin - gap;
       const capHeight = densePopover ? 520 : 460;
-      // Above the composer the popover stops at the card's top edge, so it never hides the
-      // draft the person is editing while they change a setting.
-      const cardTop = composerCardTop(button);
-      const floorTop = cardTop != null && cardTop < rect.top ? cardTop : rect.top;
-      const floorRoom = floorTop - margin - gap;
-      const next: CSSProperties = (floorRoom >= 160 || floorRoom >= belowRoom)
+      const next: CSSProperties = (aboveRoom >= 160 || aboveRoom >= belowRoom)
         ? {
           position: 'fixed',
           left,
-          bottom: Math.max(margin, window.innerHeight - floorTop + gap),
+          bottom: Math.max(margin, window.innerHeight - rect.top + gap),
           top: 'auto',
           width,
-          maxHeight: Math.min(capHeight, Math.max(120, floorRoom)),
+          maxHeight: Math.min(capHeight, Math.max(120, aboveRoom)),
         }
         : {
           position: 'fixed',
@@ -716,19 +704,19 @@ function SettingListbox({ setting, value, state, anchor, getAnchor, onBack, onFi
           next = { ...next, maxHeight: Math.max(80, belowRoom) };
         }
       }
-      // An open list must never cover the input it belongs to: above the composer it anchors by
-      // its bottom edge against the card's top, so filtering or scrolling never causes drift.
+      // Anchor upward-opening lists by their bottom edge directly above the trigger button,
+      // so filtering or scrolling never causes vertical drift and the menu stays attached.
       if (next.placement === 'above') {
-        const cardTop = composerCardTop(pickerRef.current);
-        const floorTop = cardTop != null && cardTop < liveAnchor.top ? cardTop : liveAnchor.top;
-        const maxHeight = Math.min(height, Math.max(120, floorTop - 14));
+        const gap = 6;
+        const margin = 8;
+        const maxHeight = Math.min(height, Math.max(120, liveAnchor.top - margin - gap));
         next = {
           left: next.left,
           width: next.width,
           placement: 'above',
           maxHeight,
           top: undefined,
-          bottom: Math.max(8, window.innerHeight - floorTop + 6),
+          bottom: Math.max(margin, window.innerHeight - liveAnchor.top + gap),
         };
       } else {
         next = { ...next, bottom: undefined };

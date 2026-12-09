@@ -8,7 +8,7 @@ const host = {
 const project = { id: 'proj-1', targetId: host.id, name: 'project', path: '/srv/project', preferredTool: 'codex', updatedAt: 1 };
 const longRemoteId = 'cliora-11111111-2222-4333-8444-555555555555-aaaaaaaaaaaabbbbccccdddddddddddd';
 
-type Layout = 'local' | 'remote' | 'remote-twins' | 'long-folder';
+type Layout = 'local' | 'remote' | 'remote-twins' | 'long-folder' | 'worktree-mismatch';
 const longFolder = '/Users/me/project/demo-group/demo-app-core-sample-api-fetch';
 
 /**
@@ -27,12 +27,21 @@ async function installDesktop(page: Page, layout: Layout) {
     });
     const sessions = layout === 'long-folder'
       ? [{ id: 'long-1', toolId: 'codex', projectId: null, directory: longFolder, mode: 'normal', running: true, exitCode: null, startedAt, stateRevision: 0 }]
+      : layout === 'worktree-mismatch'
+      ? [{ id: 'wt-1', toolId: 'claude_code', projectId: 'p-wt', directory: '/work/qsyn/e6-ms-tms-base-new', mode: 'yolo', running: true, exitCode: null, startedAt, stateRevision: 0 }]
       : layout === 'local'
       ? [
         { id: 'local-1', toolId: 'codex', projectId: null, directory: 'C:/work/alpha', mode: 'normal', running: true, exitCode: null, startedAt, stateRevision: 0 },
         { id: 'local-old', toolId: 'claude_code', projectId: null, directory: 'C:/work/beta', mode: 'normal', running: false, exitCode: 0, startedAt, stateRevision: 0 },
       ]
       : layout === 'remote' ? [remote('rs1', longRemoteId)] : [remote('rs1', 'cliora-aaaa1111'), remote('rs2', 'cliora-bbbb2222')];
+    const localProjects = layout === 'worktree-mismatch'
+      ? [{
+        id: 'p-wt', name: 'e6-ms-tms-base-new-车辆分类管理', path: '/work/qsyn/e6-ms-tms-base-new-车辆分类管理',
+        available: true, preferredTool: null, lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {},
+      }]
+      : [];
+    const launches: Array<Record<string, unknown>> = [];
     const tools = Object.entries(names).map(([id, name]) => ({ id, name, installation: 'not_checked', configuration: 'not_checked' }));
     const registered = Object.entries(names).map(([id, name]) => ({
       id, name, interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: false, projectModelOverride: false, launchForm: 'terminal',
@@ -43,6 +52,7 @@ async function installDesktop(page: Page, layout: Layout) {
     Object.assign(window, {
       isTauri: true,
       __closedSessions: closed,
+      __launches: launches,
       __emit: (event: string, payload: unknown) => bridge.handlers[bridge.listens[event]]?.({ payload }),
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
@@ -51,6 +61,26 @@ async function installDesktop(page: Page, layout: Layout) {
         invoke: async (command: string, args: Record<string, unknown> = {}) => {
           if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: Object.keys(names), theme: 'light', remote_ssh_enabled: remoteLayout }, tools };
           if (command === 'list_cli_adapters') return { registered, managedIds: Object.keys(names), preservedUnknown: [] };
+          if (command === 'list_projects') return localProjects;
+          if (command === 'workbench_git_context') {
+            return layout === 'worktree-mismatch'
+              ? { branch: 'develop', commit: '5becf79', worktree: null, repository: 'e6-ms-tms-base-new' }
+              : null;
+          }
+          if (command === 'git_worktrees') {
+            return layout === 'worktree-mismatch'
+              ? [
+                { name: 'e6-ms-tms-base-new', branch: 'develop', path: '/work/qsyn/e6-ms-tms-base-new', current: true },
+                { name: 'e6-ms-tms-base-new-mes-fetch', branch: 'mes-fetch', path: '/work/qsyn/e6-ms-tms-base-new-mes-fetch', current: false },
+                { name: 'e6-ms-tms-base-new-车辆分类管理', branch: '车辆分类管理', path: '/work/qsyn/e6-ms-tms-base-new-车辆分类管理', current: false },
+              ]
+              : [];
+          }
+          if (command === 'launch_cli') {
+            const req = (args.request ?? {}) as Record<string, unknown>;
+            launches.push(req);
+            return { toolId: req.toolId ?? 'claude_code', projectId: req.projectId ?? null, mode: req.mode ?? 'normal', terminal: 'workbench', interaction: 'terminal', status: 'session_started', sessionId: 'wt-2', warnings: [] };
+          }
           if (command === 'list_remote_targets') return [host];
           if (command === 'list_remote_projects') return [project];
           if (command === 'list_remote_directories') return { parent: args.parent, items: [], truncated: false };
@@ -239,4 +269,24 @@ test('non-running toolbar collapses, narrow/compact stage bar does not clip, uni
   const runningActions = bar.locator('[class*="runningActions"]');
   await expect.poll(() => runningActions.evaluate((el) => getComputedStyle(el).visibility)).toBe('hidden');
   await expect.poll(() => runningActions.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe('none');
+});
+
+test('a session in another worktree shows its own folder and branch rather than a sibling worktree project name', async ({ page }) => {
+  await installDesktop(page, 'worktree-mismatch');
+  const stage = await openWorkbench(page);
+  const chip = stage.locator('[data-stage-git-chip]');
+  await expect(chip).toBeVisible();
+  await expect(chip).toContainText('e6-ms-tms-base-new');
+  await expect(chip).toContainText('develop');
+  await expect(chip).not.toContainText('车辆分类管理');
+
+  // Switching to another worktree clears the stale projectId instead of carrying it over.
+  await chip.click();
+  const menu = page.getByRole('menu', { name: '在工作树中新开会话' });
+  await menu.getByRole('menuitemradio', { name: /e6-ms-tms-base-new-mes-fetch/ }).click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, unknown>> }).__launches.at(-1))).toMatchObject({
+    directory: '/work/qsyn/e6-ms-tms-base-new-mes-fetch',
+    projectId: null,
+    worktreeIntent: 'given',
+  });
 });

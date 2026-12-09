@@ -25,7 +25,8 @@ import {
   beginAcpSend, composerAttachments, endAcpSend, queueOf, queuePreview, queuedLabels,
   type QueuedPrompt,
 } from './acpQueue.ts';
-import { acp, native } from '../../../lib/native';
+import { acp, localSessionPrompt, native } from '../../../lib/native';
+import { promptSecretTokens } from '../../../lib/secretCommands';
 import type { AcpQueueChange, AcpQueueOp } from '../../../types/acp';
 
 /** One change to the queue, answered with the whole queue (and a removed prompt). */
@@ -636,16 +637,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       const gap = 8;
       const width = Math.min(272, Math.max(220, window.innerWidth - margin * 2));
       const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
-      const cardRect = button.closest('[data-acp-composer-card]')?.getBoundingClientRect();
-      const cardTop = cardRect && cardRect.height > 0 ? cardRect.top : rect.top;
-      const floorTop = cardTop < rect.top ? cardTop : rect.top;
-      const aboveRoom = floorTop - margin - gap;
+      const aboveRoom = rect.top - margin - gap;
       const belowRoom = window.innerHeight - rect.bottom - margin - gap;
       const next: CSSProperties = (aboveRoom >= 140 || aboveRoom >= belowRoom)
         ? {
           position: 'fixed',
           left,
-          bottom: Math.max(margin, window.innerHeight - floorTop + gap),
+          bottom: Math.max(margin, window.innerHeight - rect.top + gap),
           top: 'auto',
           width,
           maxHeight: Math.min(360, Math.max(120, aboveRoom)),
@@ -667,16 +665,20 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         && current.maxHeight === next.maxHeight
       ) ? current : next);
     };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && addMenuRef.current?.contains(event.target)) return;
+      place();
+    };
     place();
     const frame = requestAnimationFrame(() => {
       addMenuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
     });
     window.addEventListener('resize', place);
-    window.addEventListener('scroll', place, true);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
       cancelAnimationFrame(frame);
       window.removeEventListener('resize', place);
-      window.removeEventListener('scroll', place, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
   }, [addMenuOpen]);
 
@@ -1205,6 +1207,17 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     restoreFailedPrompt();
   }
 
+  /** Prepares local `{{cliora-secret:…}}` references for queued/immediate sends the same way
+   *  `promptConversation` does for idle sends: aliases replace references and local broker
+   *  instructions are appended, while remote/endpoint sessions forward text unchanged. */
+  async function prepareQueuedPromptText(text: string): Promise<string> {
+    const snap = snapshotRef.current;
+    const target = snap.transport?.target;
+    const local = target ? target === 'local' : (!snap.hasSshOwner && !snap.projectId?.startsWith('remote:'));
+    if (!local || !snap.toolId || !promptSecretTokens(text).length) return text;
+    return localSessionPrompt(text, snap.toolId);
+  }
+
   /**
    * Sends or enqueues ONLY the passed plain text with empty attachments, without
    * sweeping unrelated pending image/file/context attachments in the composer tray
@@ -1228,9 +1241,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         totalBytes: 0,
       });
       try {
+        const outgoing = await prepareQueuedPromptText(text);
         await changeAcpQueue(sessionId, {
           op: 'add',
-          text,
+          text: outgoing,
           attachments: [],
           labels: [],
           immediate: false,
@@ -1422,8 +1436,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       totalBytes,
     });
     try {
+      const outgoing = await prepareQueuedPromptText(submittedText);
       await changeAcpQueue(sessionId, {
-        op: 'add', text: submittedText, attachments: attachmentPayload(items), labels: queuedLabels(fileItems), immediate,
+        op: 'add', text: outgoing, attachments: attachmentPayload(items), labels: queuedLabels(fileItems), immediate,
       });
     } catch (value) {
       if (fromDraft) { setError(errorText(value)); return; }
@@ -1467,7 +1482,18 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   /** One change to the queue; a refusal is shown above the input. */
   function changeQueue(op: AcpQueueOp) {
-    void changeAcpQueue(sessionId, op).catch((value) => setError(errorText(value)));
+    const run = async () => {
+      if (op.op === 'update') {
+        const prevEntry = queueOf(snapshotRef.current).items.find((item) => item.id === op.id);
+        const prevTokens = new Set(prevEntry ? promptSecretTokens(prevEntry.text) : []);
+        const hasNewSecret = promptSecretTokens(op.text).some((token) => !prevTokens.has(token));
+        const nextText = hasNewSecret ? await prepareQueuedPromptText(op.text) : op.text;
+        await changeAcpQueue(sessionId, { ...op, text: nextText });
+        return;
+      }
+      await changeAcpQueue(sessionId, op);
+    };
+    void run().catch((value) => setError(errorText(value)));
   }
 
   /** A queued prompt goes back into the input (after any text already there). */

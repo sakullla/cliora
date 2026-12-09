@@ -340,10 +340,21 @@ impl EnvironmentSupport {
     }
 }
 
+fn is_windows_absolute(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/')
+}
+
 fn absolute(path: &str, root: &Path) -> bool {
     let path = path.trim();
-    if root.to_string_lossy().starts_with('/') { path.starts_with('/') }
-    else { Path::new(path).is_absolute() }
+    if root.to_string_lossy().starts_with('/') {
+        path.starts_with('/')
+    } else {
+        Path::new(path).is_absolute() || is_windows_absolute(path)
+    }
 }
 
 /// What may go on the wire for one attempt, already in the version's own shape.
@@ -386,6 +397,24 @@ pub fn plan_environment(
     version: WireVersion,
     root: &Path,
     support: EnvironmentSupport,
+) -> EnvironmentPlan {
+    plan_environment_with_resolver(environment, version, root, support, None)
+}
+
+/// Local-host resolver turning a bare or relative stdio MCP command into an
+/// absolute path.
+pub type CommandResolver = dyn Fn(&str, &Path) -> Option<String>;
+
+/// Like [`plan_environment`], with an optional local-host command resolver for
+/// stdio MCP servers. Local targets pass a resolver so bare commands such as
+/// `npx` become the absolute paths ACP v2 requires; remote and endpoint targets
+/// pass `None` so the local filesystem is never consulted for another machine.
+pub fn plan_environment_with_resolver(
+    environment: &SessionEnvironment,
+    version: WireVersion,
+    root: &Path,
+    support: EnvironmentSupport,
+    resolve_command: Option<&CommandResolver>,
 ) -> EnvironmentPlan {
     let mut plan = EnvironmentPlan::default();
     let mut seen: Vec<String> = Vec::new();
@@ -516,7 +545,30 @@ pub fn plan_environment(
             ));
             continue;
         }
-        plan.wire.mcp_servers.push(mcp_server_value(server, version));
+        let command = if server.transport == McpTransportKind::Stdio {
+            let raw = server.command.trim();
+            if absolute(raw, root) {
+                raw.to_owned()
+            } else if let Some(resolved) = resolve_command.and_then(|resolve| resolve(raw, root)) {
+                resolved
+            } else if version == WireVersion::V2 {
+                let message = if resolve_command.is_some() {
+                    format!("v2 协议要求 stdio 服务的可执行程序为绝对路径，且未在本机 PATH 中找到「{raw}」；请填写完整路径")
+                } else {
+                    format!("v2 协议要求 stdio 服务的可执行程序为目标主机上的绝对路径，不能仅填「{raw}」")
+                };
+                plan.blocking.push(EnvironmentIssue::new(format!("{field}.command"), message));
+                continue;
+            } else {
+                raw.to_owned()
+            }
+        } else {
+            String::new()
+        };
+        plan.wire.mcp_servers.push(mcp_server_value(server, &command, version));
+    }
+    if plan.failed() {
+        plan.wire.mcp_servers.clear();
     }
     plan
 }
@@ -530,24 +582,33 @@ pub fn system_prompt_value(prompt: &SystemPromptSpec) -> Value {
     })
 }
 
-fn mcp_server_value(server: &McpServerSpec, version: WireVersion) -> Value {
-    let environment: serde_json::Map<String, Value> =
-        server.environment.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect();
-    let headers: serde_json::Map<String, Value> =
-        server.headers.iter().map(|(key, value)| (key.clone(), Value::String(value.clone()))).collect();
+/// Encode one MCP server into its ACP wire shape. Both v1 and v2 schemas define
+/// `env` as `EnvVariable[]` (`{ name, value }[]`) and `headers` as
+/// `HttpHeader[]` (`{ name, value }[]`), not JSON maps.
+fn mcp_server_value(server: &McpServerSpec, command: &str, version: WireVersion) -> Value {
+    let environment: Vec<Value> = server
+        .environment
+        .iter()
+        .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+        .collect();
+    let headers: Vec<Value> = server
+        .headers
+        .iter()
+        .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+        .collect();
     match server.transport {
         McpTransportKind::Stdio => match version {
             // v1's stdio entry carries no explicit type.
             WireVersion::V1 => serde_json::json!({
                 "name": server.name.trim(),
-                "command": server.command.trim(),
+                "command": command,
                 "args": server.args,
                 "env": environment,
             }),
             WireVersion::V2 => serde_json::json!({
                 "name": server.name.trim(),
                 "type": "stdio",
-                "command": server.command.trim(),
+                "command": command,
                 "args": server.args,
                 "env": environment,
             }),
@@ -817,6 +878,106 @@ mod tests {
         let v1 = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
         assert_eq!(v1.wire.mcp_servers.len(), 1);
         assert_eq!(v1.wire.mcp_servers[0]["type"], "sse");
+        assert_eq!(v1.wire.mcp_servers[0]["headers"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn mcp_env_and_headers_encode_as_name_value_arrays_in_both_versions() {
+        let root = Path::new("/work");
+        let mut environment = env();
+        environment.mcp_servers = vec![
+            McpServerSpec {
+                name: "toolbox".into(),
+                transport: McpTransportKind::Stdio,
+                command: "/usr/local/bin/npx".into(),
+                args: vec!["--registry=https://registry.example".into()],
+                environment: [("A_KEY".into(), "1".into()), ("B_KEY".into(), "two".into())].into_iter().collect(),
+                url: String::new(),
+                headers: BTreeMap::new(),
+            },
+            McpServerSpec {
+                name: "docs".into(),
+                transport: McpTransportKind::Http,
+                command: String::new(),
+                args: Vec::new(),
+                environment: BTreeMap::new(),
+                url: "https://example.test/mcp".into(),
+                headers: [("Authorization".into(), "Bearer tok".into())].into_iter().collect(),
+            },
+        ];
+        let expected_env = serde_json::json!([
+            { "name": "A_KEY", "value": "1" },
+            { "name": "B_KEY", "value": "two" },
+        ]);
+        let expected_headers = serde_json::json!([
+            { "name": "Authorization", "value": "Bearer tok" },
+        ]);
+
+        let v2 = plan_environment(&environment, WireVersion::V2, root, support(false, false, true));
+        assert!(!v2.failed(), "{:?}", v2.blocking);
+        assert_eq!(v2.wire.mcp_servers[0]["type"], "stdio");
+        assert_eq!(v2.wire.mcp_servers[0]["env"], expected_env);
+        assert_eq!(v2.wire.mcp_servers[1]["headers"], expected_headers);
+
+        let v1 = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
+        assert!(!v1.failed(), "{:?}", v1.blocking);
+        assert!(v1.wire.mcp_servers[0].get("type").is_none(), "v1 stdio 不带 type");
+        assert_eq!(v1.wire.mcp_servers[0]["env"], expected_env);
+        assert_eq!(v1.wire.mcp_servers[1]["headers"], expected_headers);
+    }
+
+    #[test]
+    fn v2_resolves_bare_stdio_command_locally_and_blocks_unresolved_relative_commands() {
+        let root = Path::new("/work");
+        let mut environment = env();
+        environment.mcp_servers = vec![McpServerSpec {
+            name: "toolbox".into(),
+            transport: McpTransportKind::Stdio,
+            command: "npx".into(),
+            args: vec!["-y".into(), "pkg".into()],
+            environment: BTreeMap::new(),
+            url: String::new(),
+            headers: BTreeMap::new(),
+        }];
+
+        // Local resolver succeeds -> sends the resolved absolute path on v2.
+        let resolved_fn = |cmd: &str, _: &Path| (cmd == "npx").then(|| "/opt/node/bin/npx".to_owned());
+        let resolved = plan_environment_with_resolver(
+            &environment,
+            WireVersion::V2,
+            root,
+            support(false, false, true),
+            Some(&resolved_fn),
+        );
+        assert!(!resolved.failed(), "{:?}", resolved.blocking);
+        assert_eq!(resolved.wire.mcp_servers[0]["command"], "/opt/node/bin/npx");
+        assert_eq!(resolved.wire.mcp_servers[0]["env"], serde_json::json!([]));
+
+        // Local resolver misses -> blocks on v2 with a clear PATH hint and sends nothing.
+        let missing_fn = |_: &str, _: &Path| None;
+        let missing = plan_environment_with_resolver(
+            &environment,
+            WireVersion::V2,
+            root,
+            support(false, false, true),
+            Some(&missing_fn),
+        );
+        assert!(missing.failed());
+        assert_eq!(missing.blocking[0].field, "mcpServers[0].command");
+        assert!(missing.blocking[0].message.contains("PATH") && missing.blocking[0].message.contains("npx"), "{}", missing.blocking[0].message);
+        assert!(missing.wire.mcp_servers.is_empty());
+
+        // Remote/endpoint target (no local resolver) -> blocks relative command on v2 without touching local fs.
+        let remote = plan_environment(&environment, WireVersion::V2, root, support(false, false, true));
+        assert!(remote.failed());
+        assert_eq!(remote.blocking[0].field, "mcpServers[0].command");
+        assert!(remote.blocking[0].message.contains("目标主机") && remote.blocking[0].message.contains("npx"), "{}", remote.blocking[0].message);
+        assert!(remote.wire.mcp_servers.is_empty());
+
+        // v1 still permits a bare command when not resolved locally.
+        let v1 = plan_environment(&environment, WireVersion::V1, root, EnvironmentSupport::v1());
+        assert!(!v1.failed(), "{:?}", v1.blocking);
+        assert_eq!(v1.wire.mcp_servers[0]["command"], "npx");
     }
 
     #[test]

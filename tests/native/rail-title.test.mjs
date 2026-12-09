@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { disambiguateDirectoryLabels, isShellWindowTitle, normalizeRailDirectoryKey, placeParts, railPlace, railTaskTitle, reorderSubsetInPlace, splitActivityGlyph, stripPlaceSuffix } from '../../src/features/sessions/railTitle.ts';
+import { disambiguateDirectoryLabels, isShellWindowTitle, normalizeRailDirectoryKey, placeParts, projectForSessionDirectory, railPlace, railTaskTitle, reorderSubsetInPlace, splitActivityGlyph, stripPlaceSuffix } from '../../src/features/sessions/railTitle.ts';
 
 test('shell window titles and paths are not task titles', () => {
   for (const title of ['Windows PowerShell', '管理员: Windows PowerShell', 'pwsh', 'PowerShell 7.5', 'cmd.exe', '命令提示符', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', '~/project', '/usr/bin/bash']) {
@@ -86,11 +86,37 @@ test('a long lone folder name folds its head and keeps a readable end', () => {
 
 test('normalizeRailDirectoryKey normalizes separators, trailing slashes and Windows drive casing', () => {
   assert.equal(normalizeRailDirectoryKey('C:\\Users\\Me\\Cliora\\'), 'c:/users/me/cliora');
+  assert.equal(normalizeRailDirectoryKey('\\\\?\\C:\\Users\\Me\\Cliora\\'), 'c:/users/me/cliora');
   assert.equal(normalizeRailDirectoryKey('c:/users/me/cliora///'), 'c:/users/me/cliora');
   assert.equal(normalizeRailDirectoryKey('/srv/project/cliora/'), '/srv/project/cliora');
   assert.equal(normalizeRailDirectoryKey('/'), '/');
   assert.equal(normalizeRailDirectoryKey('   '), '');
   assert.equal(normalizeRailDirectoryKey(null), '');
+});
+
+test('projectForSessionDirectory refuses a sibling worktree project name when session directory moved', () => {
+  const projects = [
+    { id: 'p-wt', name: 'e6-ms-tms-base-new-车辆分类管理', path: '/qsyn/e6-ms-tms-base-new-车辆分类管理' },
+    { id: 'p-main', name: 'e6-ms-tms-base-new', path: '/qsyn/e6-ms-tms-base-new' },
+  ];
+  // Matching directory keeps the bound project.
+  assert.equal(
+    projectForSessionDirectory({ projectId: 'p-wt', directory: '/qsyn/e6-ms-tms-base-new-车辆分类管理' }, projects)?.name,
+    'e6-ms-tms-base-new-车辆分类管理',
+  );
+  // Switched to main checkout while carrying old worktree projectId -> resolves to main checkout project.
+  assert.equal(
+    projectForSessionDirectory({ projectId: 'p-wt', directory: '/qsyn/e6-ms-tms-base-new' }, projects)?.name,
+    'e6-ms-tms-base-new',
+  );
+  // Switched to an unregistered worktree -> returns undefined so callers fall back to session.directory.
+  assert.equal(
+    projectForSessionDirectory({ projectId: 'p-wt', directory: '/qsyn/e6-ms-tms-base-new-mes-fetch' }, projects),
+    undefined,
+  );
+  // Never hijacks a standalone directory session (projectId: null) or remote session.
+  assert.equal(projectForSessionDirectory({ projectId: null, directory: '/qsyn/e6-ms-tms-base-new' }, projects), undefined);
+  assert.equal(projectForSessionDirectory({ projectId: 'remote:p-main', directory: '/qsyn/e6-ms-tms-base-new' }, projects), undefined);
 });
 
 test('disambiguateDirectoryLabels keeps unique basenames short and includes parent for collisions', () => {

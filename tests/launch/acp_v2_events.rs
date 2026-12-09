@@ -1570,3 +1570,48 @@ fn a_background_report_publishes_the_run_state_without_the_history() {
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }
+
+#[test]
+fn v2_idle_with_error_stop_reason_and_idle_cancel_heal_state_cleanly() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-err-1");
+        let sent = agent.next_line();
+        assert_eq!(sent["method"], "session/prompt");
+        reply(&agent, &sent, json!({ "messageId": "u-1" }));
+        update(&agent, "v2-err-1", json!({ "sessionUpdate": "state_update", "state": "running" }));
+        update(&agent, "v2-err-1", json!({
+            "sessionUpdate": "state_update",
+            "state": "idle",
+            "stopReason": "error",
+            "error": { "code": -32603, "message": "API rate limit reached" },
+        }));
+        agent.stay_connected();
+    });
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt_with(&snapshot.id, "排查一下", &[], None).unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+
+    let settled = snapshot_of(&snapshot.id);
+    assert_eq!(settled.state, "ready");
+    assert_eq!(settled.last_turn_reason, "failed", "ACP v2 stopReason=error 映射为 failed 而非 unknown");
+    assert!(
+        settled.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Notice(notice) if notice.code == "prompt_failed" && notice.text.contains("API rate limit reached"))),
+        "error.message 应作为轮次失败提示呈现：{:?}",
+        settled.timeline
+    );
+
+    // Calling cancel when no turn is active still returns the expected error AND
+    // republishes a fresh ready snapshot to heal any stale client view.
+    let seq_before = settled.seq;
+    let err = cancel(&snapshot.id).expect_err("空闲时取消应返回无进行中轮次");
+    assert!(err.contains("当前没有进行中的轮次"), "{err}");
+    let healed = events_of(&snapshot.id).into_iter().any(|event| {
+        event.seq > seq_before
+            && matches!(event.update, AcpUpdate::Snapshot { snapshot } if snapshot.state == "ready")
+    });
+    assert!(healed, "空闲时取消必须重发最新 ready 快照以修复前端状态不同步");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}

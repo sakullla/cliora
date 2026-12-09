@@ -3066,6 +3066,77 @@ test('timeline scrollspy highlights active turn in Inspector and docked overview
   await expect(turn3).not.toHaveAttribute('aria-current', 'location');
 });
 
+test('clicking a turn in the Inspector outline highlights that exact turn instead of the previous turn, even while streaming', async ({ page }) => {
+  const longBlock = (label: string) => Array.from({ length: 14 }, (_, i) => `${label} 第 ${i + 1} 段说明：用于撑高单轮内容以便测试跳转与滚动高亮。`).join('\n\n');
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      timeline: [
+        { ...userMessage('u1', '第 1 轮问题'), turnId: 'turn-1' },
+        { ...agentMessage('m1', longBlock('第一轮回复')), turnId: 'turn-1' },
+        { ...userMessage('u2', '第 2 轮问题'), turnId: 'turn-2' },
+        { ...agentMessage('m2', longBlock('第二轮回复')), turnId: 'turn-2' },
+        { ...userMessage('u3', '第 3 轮问题（MQ + Redis 合并 + 分布式锁）'), turnId: 'turn-3' },
+        { ...agentMessage('m3', longBlock('第三轮长输出')), turnId: 'turn-3' },
+      ] as any,
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  await page.locator('[data-tool="inspector"]').click();
+  const inspector = panel.locator('[data-acp-inspector]');
+  await expect(inspector).toBeVisible();
+  await inspector.locator('[data-acp-inspector-tab="activity"]').click();
+
+  const turn1 = inspector.locator('[data-acp-inspector-turn="turn-1"]');
+  const turn2 = inspector.locator('[data-acp-inspector-turn="turn-2"]');
+  const turn3 = inspector.locator('[data-acp-inspector-turn="turn-3"]');
+
+  // Start scrolled at the top so clicking turn-3 must jump down into a long conversation.
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(turn1).toHaveAttribute('aria-current', 'location');
+
+  // Clicking turn-3 must highlight turn-3 (never turn-2), and land u3 near the top of the timeline.
+  await turn3.click();
+  await expect(turn3).toHaveAttribute('aria-current', 'location');
+  await expect(turn2).not.toHaveAttribute('aria-current', 'location');
+  await expect.poll(async () => {
+    const logBox = (await log.boundingBox())!;
+    const u3Box = (await panel.locator('[data-item-id="u3"]').boundingBox())!;
+    return Math.round(u3Box.y - logBox.y);
+  }).toBeLessThanOrEqual(48);
+
+  // Appending live streaming output to turn-3 must not pull the highlight back to turn-2.
+  await page.evaluate(() => (window as any).__acpEvent({
+    sessionId: 'a1',
+    seq: 2,
+    kind: 'chunk',
+    messageId: 'm3',
+    role: 'agent',
+    text: '\n\n追加流式输出一段内容',
+    truncated: false,
+    turnId: 'turn-3',
+    subagent: null,
+  }));
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(turn3).toHaveAttribute('aria-current', 'location');
+  await expect(turn2).not.toHaveAttribute('aria-current', 'location');
+
+  // Clicking turn-2 must highlight turn-2 (never turn-1).
+  await turn2.click();
+  await expect(turn2).toHaveAttribute('aria-current', 'location');
+  await expect(turn1).not.toHaveAttribute('aria-current', 'location');
+  await expect(turn3).not.toHaveAttribute('aria-current', 'location');
+
+  // Scrolling manually back to the top releases the pinned selection and highlights turn-1.
+  await log.evaluate((node) => { node.scrollTop = 0; node.dispatchEvent(new Event('scroll')); });
+  await expect(turn1).toHaveAttribute('aria-current', 'location');
+  await expect(turn2).not.toHaveAttribute('aria-current', 'location');
+});
+
 test('multi-match find marks only the current occurrence with data-find-current and streaming unread counts anchor growth (R7)', async ({ page }) => {
   const repeated = '第一处 alpha 命中，中间间隔一段说明，第二处 alpha 命中，再间隔一段，第三处 alpha 命中。';
   const filler = Array.from({ length: 22 }, (_, i) => agentMessage(`h${i}`, `历史消息 ${i}：撑满滚动容器。`.repeat(3)));

@@ -87,7 +87,7 @@ fn server(name: &str, transport: McpTransportKind, url: &str) -> McpServerSpec {
     McpServerSpec {
         name: name.into(),
         transport,
-        command: if transport == McpTransportKind::Stdio { format!("{name}-bin") } else { String::new() },
+        command: if transport == McpTransportKind::Stdio { format!("/usr/local/bin/{name}-bin") } else { String::new() },
         args: Vec::new(),
         environment: Default::default(),
         url: url.into(),
@@ -192,8 +192,10 @@ fn an_auto_launch_speaks_v2_and_sends_only_declared_environment_parts() {
         "官方 v2 systemPrompt：mode + 非空 content"
     );
     assert_eq!(params["mcpServers"][0]["type"], "stdio");
-    assert_eq!(params["mcpServers"][0]["command"], "files-bin");
+    assert_eq!(params["mcpServers"][0]["command"], "/usr/local/bin/files-bin");
+    assert_eq!(params["mcpServers"][0]["env"], json!([]));
     assert_eq!(params["mcpServers"][1]["type"], "http");
+    assert_eq!(params["mcpServers"][1]["headers"], json!([]));
     assert!(params.get("replayFrom").is_none(), "新会话不请求回放");
 }
 
@@ -394,6 +396,54 @@ fn an_invalid_environment_stops_before_any_session() {
     assert!(error.contains("additionalDirectories[0]"), "{error}");
     let frames = worker.join().unwrap();
     assert!(frames.iter().all(|frame| frame["method"] != "session/new"), "{frames:?}");
+}
+
+#[test]
+fn a_local_v2_launch_resolves_relative_stdio_mcp_command_and_encodes_env_array() {
+    let directory = temp_dir();
+    let script_dir = directory.path().join("bin");
+    std::fs::create_dir_all(&script_dir).unwrap();
+    #[cfg(windows)]
+    let (relative, executable) = (".\\bin\\mcp-tool.cmd", script_dir.join("mcp-tool.cmd"));
+    #[cfg(not(windows))]
+    let (relative, executable) = ("./bin/mcp-tool", script_dir.join("mcp-tool"));
+    std::fs::write(&executable, "#!/bin/sh\nexit 0\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    let mut start = spec(directory.path());
+    start.protocol = ProtocolPreference::Auto;
+    start.session_environment = SessionEnvironment {
+        additional_directories: Vec::new(),
+        system_prompt: None,
+        mcp_servers: vec![McpServerSpec {
+            name: "local-tool".into(),
+            transport: McpTransportKind::Stdio,
+            command: relative.into(),
+            args: vec!["--flag".into()],
+            environment: [("TOKEN_NAME".into(), "demo".into())].into_iter().collect(),
+            url: String::new(),
+            headers: Default::default(),
+        }],
+    };
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        initialize_v2(&mut agent, full_v2_capabilities());
+        let session = create(&mut agent, "v2-local-mcp", json!({}));
+        let _close = agent.next_line();
+        agent.stay_connected();
+        session
+    });
+    let snapshot = open(start, io).unwrap();
+    close(&snapshot.id).unwrap();
+    let session = worker.join().unwrap();
+    let expected = crate::launch::terminal_path(&executable).unwrap();
+    assert_eq!(session["params"]["mcpServers"][0]["type"], "stdio");
+    assert_eq!(session["params"]["mcpServers"][0]["command"], expected);
+    assert_eq!(session["params"]["mcpServers"][0]["env"], json!([{ "name": "TOKEN_NAME", "value": "demo" }]));
 }
 
 #[test]
@@ -701,7 +751,7 @@ fn the_wire_matches_the_official_v2_baseline_fixture() {
             McpServerSpec {
                 name: "files".into(),
                 transport: McpTransportKind::Stdio,
-                command: "mcp-files".into(),
+                command: "/usr/local/bin/mcp-files".into(),
                 args: vec!["--root".into(), "/work".into()],
                 environment: Default::default(),
                 url: String::new(),

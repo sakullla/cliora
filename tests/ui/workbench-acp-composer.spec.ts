@@ -3027,3 +3027,173 @@ test('prompt_suggestions_update chips render only while idle and Ctrl/Cmd+Click 
   await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'running', seq: 3 }));
   await expect(bar).toHaveCount(0);
 });
+
+test('composer action bar popovers (+ menu, inline picker, and overflow settings) stay anchored to their trigger buttons when the composer grows tall', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  const config = {
+    modes: null,
+    models: null,
+    options: [
+      {
+        id: 'mode', name: '模式', description: null, category: 'mode', type: 'select' as const, currentValue: 'bypass',
+        options: [
+          { value: 'ask', name: 'Ask', description: null, group: null },
+          { value: 'bypass', name: 'Bypass permissions', description: null, group: null },
+        ],
+      },
+      {
+        id: 'model', name: '模型', description: null, category: 'model', type: 'select' as const, currentValue: 'opus-5-5',
+        options: [
+          { value: 'opus-5-5', name: 'Opus 5.5', description: null, group: null },
+          { value: 'sonnet-4-5', name: 'Sonnet 4.5', description: null, group: null },
+        ],
+      },
+      {
+        id: 'effort', name: '思考深度', description: null, category: 'thought_level', type: 'select' as const, currentValue: 'high',
+        options: [
+          { value: 'low', name: 'Low', description: null, group: null },
+          { value: 'high', name: 'High', description: null, group: null },
+        ],
+      },
+      {
+        id: 'fast', name: 'Fast mode', description: null, category: null, type: 'boolean' as const, currentValue: true,
+        options: [],
+      },
+    ],
+  };
+  await installAcpMock(page, {
+    interaction: 'acp',
+    files: ['src/main.ts', 'README.md'],
+    conversations: [snapshot({ id: 'a1', state: 'ready', agent: imageAgent, config })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  // Grow the composer card tall with an image attachment and a multi-line draft.
+  await pasteImages(input, ['shot.png']);
+  await expect(panel.getByRole('img', { name: '图片 图片 1 · shot.png' })).toBeVisible();
+  await input.fill('100057483\n第一行说明\n第二行说明\n\n帮看下这个页面\n第六行\n第七行\n[图片 1]');
+
+  const cardBox = (await panel.locator('[data-acp-composer-card]').boundingBox())!;
+  const addTrigger = panel.locator('[data-acp-add-context]');
+  const addBox = (await addTrigger.boundingBox())!;
+  // Precondition: the composer card is genuinely tall so the old cardTop bug would float >120px away.
+  expect(addBox.y - cardBox.y).toBeGreaterThan(120);
+
+  // 1) `+` context menu anchors right above the `+` button.
+  await addTrigger.click();
+  const contextMenu = panel.locator('[data-acp-context-menu]');
+  await expect(contextMenu).toBeVisible();
+  const menuBox = (await contextMenu.boundingBox())!;
+  expect(addBox.y - (menuBox.y + menuBox.height)).toBeGreaterThanOrEqual(4);
+  expect(addBox.y - (menuBox.y + menuBox.height)).toBeLessThanOrEqual(14);
+  expect(menuBox.y).toBeGreaterThanOrEqual(0);
+  await page.keyboard.press('Escape');
+  await expect(contextMenu).toHaveCount(0);
+
+  // 2) Inline setting listbox anchors right above its trigger pill.
+  const modelTrigger = panel.locator('[data-setting="config:model"]');
+  const modelBox = (await modelTrigger.boundingBox())!;
+  await modelTrigger.click();
+  const modelPicker = panel.locator('[data-acp-picker="config:model"]');
+  await expect(modelPicker).toBeVisible();
+  const pickerBox = (await modelPicker.boundingBox())!;
+  expect(modelBox.y - (pickerBox.y + pickerBox.height)).toBeGreaterThanOrEqual(4);
+  expect(modelBox.y - (pickerBox.y + pickerBox.height)).toBeLessThanOrEqual(14);
+  expect(pickerBox.y).toBeGreaterThanOrEqual(0);
+  await page.keyboard.press('Escape');
+  await expect(modelPicker).toHaveCount(0);
+
+  // 3) Overflow `...` settings popover anchors right above the overflow button.
+  const moreTrigger = panel.locator('[data-acp-settings-more]');
+  const moreBox = (await moreTrigger.boundingBox())!;
+  await moreTrigger.click();
+  const popover = panel.locator('[data-acp-settings-popover]');
+  await expect(popover).toBeVisible();
+  const popoverBox = (await popover.boundingBox())!;
+  expect(moreBox.y - (popoverBox.y + popoverBox.height)).toBeGreaterThanOrEqual(4);
+  expect(moreBox.y - (popoverBox.y + popoverBox.height)).toBeLessThanOrEqual(14);
+  expect(popoverBox.y).toBeGreaterThanOrEqual(0);
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+});
+
+test('queued and send-now prompts prepare local {{cliora-secret:...}} references with aliases and broker instructions, while endpoint sessions keep them untouched', async ({ page }) => {
+  const secretA = 'bb6becee-97b9-4991-a38c-2a3e3a2a1d19';
+  const secretB = '63ccb8cc-c5b9-4156-9837-f824931bac51';
+  const tokenA = `{{cliora-secret:${secretA}}}`;
+  const tokenB = `{{cliora-secret:${secretB}}}`;
+  await installAcpMock(page, {
+    interaction: 'acp',
+    secretAccessOptions: {
+      referenceAliases: { [secretA]: 'Archery 只读账号', [secretB]: 'Archery 只读密码' },
+      installations: [{ id: 'ai-direct', label: 'AI 专用通道', kind: 'cli', targetId: null, revoked: false, directReadOnly: true }],
+      directReads: [
+        { installationId: 'ai-direct', secretId: secretA, alias: 'Archery 只读账号' },
+        { installationId: 'ai-direct', secretId: secretB, alias: 'Archery 只读密码' },
+      ],
+    },
+    conversations: [
+      snapshot({ id: 'a1', state: 'running', timeline: [agentMessage('m1', '正在排查')] }),
+      snapshot({
+        id: 'e1',
+        toolId: 'endpoint',
+        state: 'running',
+        projectId: null,
+        transport: { kind: 'ws', target: 'endpoint', label: 'Remote Agent' },
+        timeline: [agentMessage('em1', '远端运行中')],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page, 'a1');
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  // 1) `+ 加入队列` prepares secret references on a local running session.
+  await input.fill(`查询数据库 ${tokenA} 与 ${tokenB}`);
+  await panel.locator('[data-acp-enqueue]').click();
+  await expect(panel.locator('[data-acp-queue-item]')).toHaveCount(1);
+  const queuedItem = await page.evaluate(() => (window as any).__acpTest.conversations.find((c: any) => c.id === 'a1').queue.items[0]);
+  expect(queuedItem.text).toContain('查询数据库 Archery 只读账号 与 Archery 只读密码');
+  expect(queuedItem.text).not.toContain(tokenA);
+  expect(queuedItem.text).not.toContain(tokenB);
+  expect(queuedItem.text).toContain(`--secret ${secretA} --secret ${secretB}`);
+
+  // 2) `↑ 立即发送` prepares secret references too before placing at queue head.
+  await input.fill(`立即检查 ${tokenA}`);
+  await panel.locator('[data-acp-send-now]').click();
+  await expect(panel.locator('[data-acp-queue-item]')).toHaveCount(2);
+  const immediateItem = await page.evaluate(() => (window as any).__acpTest.conversations.find((c: any) => c.id === 'a1').queue.items[0]);
+  expect(immediateItem.immediate).toBe(true);
+  expect(immediateItem.text).toContain('立即检查 Archery 只读账号');
+  expect(immediateItem.text).not.toContain(tokenA);
+  expect(immediateItem.text).toContain(`--secret ${secretA}`);
+
+  // 3) Inline editing a queued entry with a newly pasted secret prepares it too.
+  await panel.locator('[data-acp-queue-item]').first().locator('[data-acp-queue-edit]').click();
+  const editor = panel.locator('[data-acp-queue-editor] textarea');
+  await expect(editor).toBeVisible();
+  await editor.fill(`改用 ${tokenB} 查询`);
+  await panel.locator('[data-acp-queue-save]').click();
+  await expect(panel.locator('[data-acp-queue-editor]')).toHaveCount(0);
+  const editedItem = await page.evaluate(() => (window as any).__acpTest.conversations.find((c: any) => c.id === 'a1').queue.items[0]);
+  expect(editedItem.text).toContain('改用 Archery 只读密码 查询');
+  expect(editedItem.text).not.toContain(tokenB);
+  expect(editedItem.text).toContain(`--secret ${secretB}`);
+
+  // 4) Endpoint session never queries local secret_access_options and keeps tokens untouched.
+  const queriesBeforeEndpoint = await page.evaluate(() => (window as any).__acpTest.secretAccessQueries.length);
+  await page.locator('[role="tab"][data-session-id="e1"]').click();
+  const epPanel = panelOf(page, 'e1');
+  const epInput = epPanel.getByRole('combobox').or(epPanel.getByRole('textbox')).first();
+  await expect(epInput).toBeVisible();
+  await epInput.fill(`远端校验 ${tokenA}`);
+  await epPanel.locator('[data-acp-enqueue]').click();
+  await expect(epPanel.locator('[data-acp-queue-item]')).toHaveCount(1);
+  const endpointItem = await page.evaluate(() => (window as any).__acpTest.conversations.find((c: any) => c.id === 'e1').queue.items[0]);
+  expect(endpointItem.text).toBe(`远端校验 ${tokenA}`);
+  expect(await page.evaluate(() => (window as any).__acpTest.secretAccessQueries.length)).toBe(queriesBeforeEndpoint);
+});

@@ -70,7 +70,7 @@ const USER_SCROLL_WINDOW_MS = 400;
 
 export type AcpTimelineHandle = {
   /** Bring one item into view, briefly highlight it, and optionally focus its first answer button. */
-  scrollToItem: (id: string, options?: { focus?: boolean; groupId?: string }) => void;
+  scrollToItem: (id: string, options?: { focus?: boolean; groupId?: string; align?: 'center' | 'start' }) => void;
   /** Jump straight to the latest output and resume auto-follow. */
   jumpToLatest: () => void;
   /** Step to the previous (-1) or next (+1) user turn relative to the current viewport position. Returns true when a turn jump occurred. */
@@ -1518,136 +1518,6 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     checkPendingVisibility();
   }, [pendingWatch, segments, active, checkPendingVisibility]);
 
-  /**
-   * Brings one item into view and then runs `run` on it. A row outside the rendered
-   * range is scrolled to first; the item (inside a group that opens on the next
-   * render, possibly) is then looked for over the following frames.
-   */
-  const reveal = useCallback((id: string, segmentId: string | null, run: (item: HTMLElement) => void) => {
-    const node = logRef.current;
-    if (!node) return;
-    stopPin();
-    if (revealRef.current) window.cancelAnimationFrame(revealRef.current.frame);
-    // A locate takes over from auto-follow even when the target is already mounted.
-    if (followRef.current) {
-      followRef.current = false;
-      setFollowing(false);
-      const tail = timelineRef.current[timelineRef.current.length - 1];
-      setAnchor(tail ? { id: tail.id, textLength: tail.kind === 'message' ? tail.text.length : 0 } : null);
-    }
-    // Scrolls the row into the rendered range once. Also used when a row that was still
-    // mounted at the start (kept only while it held focus, say) unmounts before the next frame.
-    let scrolled = false;
-    const bringIntoRange = () => {
-      const host = logRef.current;
-      if (scrolled || !host) return;
-      scrolled = true;
-      const index = keyIndex(segmentId ?? id);
-      const target = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
-      if (target) {
-        host.scrollTop = Math.max(0, target.start + target.size / 2 - host.clientHeight / 2);
-        lastTopRef.current = host.scrollTop;
-        lastHeightRef.current = host.scrollHeight;
-      }
-    };
-    if (!findItemNode(node, id)) bringIntoRange();
-    let frames = 0;
-    const attempt = () => {
-      const item = logRef.current && findItemNode(logRef.current, id);
-      if (item) {
-        revealRef.current = null;
-        run(item);
-        return;
-      }
-      bringIntoRange();
-      frames += 1;
-      if (frames > REVEAL_FRAMES) { revealRef.current = null; return; }
-      if (revealRef.current) revealRef.current.frame = window.requestAnimationFrame(attempt);
-    };
-    revealRef.current = { id, frame: window.requestAnimationFrame(attempt), run };
-  }, [keyIndex]);
-
-  const syncCurrentFindMark = useCallback((itemId: string | null, occurrence: number): HTMLElement | null => {
-    const root = logRef.current;
-    if (!root) return null;
-    const prev = root.querySelectorAll<HTMLElement>('mark[data-find-current]');
-    const item = itemId ? findItemNode(root, itemId) : null;
-    const marks = item ? item.querySelectorAll<HTMLElement>('mark') : null;
-    const target = marks && marks.length > 0 ? (marks[occurrence] ?? marks[0]) : null;
-    for (const node of prev) {
-      if (node !== target) node.removeAttribute('data-find-current');
-    }
-    if (target && target.getAttribute('data-find-current') !== 'true') {
-      target.setAttribute('data-find-current', 'true');
-    }
-    return target;
-  }, []);
-
-  // When find navigation targets an item, scroll to the matching mark (or container) once expanded.
-  useEffect(() => {
-    if (!activeFindItemId || !active) {
-      syncCurrentFindMark(null, 0);
-      return;
-    }
-    reveal(activeFindItemId, resolvedFindGroupId, (item) => {
-      const mark = syncCurrentFindMark(activeFindItemId, activeFindOccurrence);
-      (mark ?? item).scrollIntoView({ block: 'center' });
-    });
-  }, [activeFindItemId, activeFindOccurrence, resolvedFindGroupId, searchQuery, searchCase, active, reveal, findRevealRevision, syncCurrentFindMark]);
-
-  /** Brings one item into view and highlights it for a moment (find, locate, a summary jump). */
-  const scrollToItem = useCallback((id: string, options?: { focus?: boolean; groupId?: string }) => {
-    if (!logRef.current) return;
-    const shouldFocus = options?.focus !== false;
-    const groupId = groupIdByItem(segmentsRef.current).get(id) ?? options?.groupId ?? null;
-    setLocatedId(id);
-    setLocatedGroupId(groupId);
-    setLocateNonce((value) => value + 1);
-    window.clearTimeout(locateTimerRef.current);
-    locateTimerRef.current = window.setTimeout(() => {
-      setLocatedId((current) => (current === id ? null : current));
-      setLocatedGroupId((current) => (current === groupId ? null : current));
-    }, LOCATE_HIGHLIGHT_MS);
-    reveal(id, groupId, (item) => {
-      item.scrollIntoView({ block: 'center' });
-      if (shouldFocus) focusItemAction(item);
-    });
-  }, [reveal]);
-
-  locateItemRef.current = (id) => scrollToItem(id);
-
-  /** Stops a jump or scheduled follow write when the reader takes over. */
-  function stopPin() {
-    if (pinFrameRef.current) window.cancelAnimationFrame(pinFrameRef.current);
-    pinFrameRef.current = 0;
-    pinningRef.current = false;
-    if (followRafRef.current) {
-      window.cancelAnimationFrame(followRafRef.current);
-      followRafRef.current = 0;
-    }
-  }
-
-  const jumpToLatest = useCallback(() => {
-    const node = logRef.current;
-    if (!node) return;
-    stopPin();
-    if (revealRef.current) {
-      window.cancelAnimationFrame(revealRef.current.frame);
-      revealRef.current = null;
-    }
-    scrollbarDragRef.current = false;
-    upIntentRef.current = -Infinity;
-    setFocusedKey(null);
-    if (innerRef.current?.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
-      document.activeElement.blur();
-    }
-    pinningRef.current = true;
-    followRef.current = true;
-    setFollowing(true);
-    setAnchor(null);
-    pinToBottom();
-  }, [scrollToBottomNow]);
-
   const visibleTurnIndex = useCallback(() => {
     if (!userTurns.length) return -1;
     const log = logRef.current;
@@ -1686,20 +1556,201 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onActiveTurnChangeRef.current = onActiveTurnChange;
   const activeTurnFrameRef = useRef(0);
   const lastActiveTurnIdRef = useRef<string | null | undefined>(undefined);
+  // Holds an explicitly clicked/jumped turn until the user scrolls away, so short turns near
+  // the bottom or streaming growth never pull the outline highlight back to a neighbour turn.
+  const pinnedActiveTurnRef = useRef<{ itemId: string; settledTop: number | null } | null>(null);
   const scheduleActiveTurnReport = useCallback(() => {
     if (!trackActiveTurn || !active || activeTurnFrameRef.current) return;
     activeTurnFrameRef.current = window.requestAnimationFrame(() => {
       activeTurnFrameRef.current = 0;
       const turns = userTurnsRef.current;
-      const nextId = turns.length > 0
-        ? (turns[visibleTurnIndex()]?.id ?? turns[turns.length - 1].id)
-        : null;
+      const log = logRef.current;
+      const pinned = pinnedActiveTurnRef.current;
+      let nextId: string | null = null;
+      if (pinned) {
+        const stillExists = turns.some((turn) => turn.id === pinned.itemId);
+        const movedAway = pinned.settledTop != null && log != null && Math.abs(log.scrollTop - pinned.settledTop) > 24;
+        if (!stillExists || movedAway) {
+          pinnedActiveTurnRef.current = null;
+        } else {
+          nextId = pinned.itemId;
+        }
+      }
+      if (!nextId) {
+        nextId = turns.length > 0
+          ? (turns[visibleTurnIndex()]?.id ?? turns[turns.length - 1].id)
+          : null;
+      }
       if (nextId !== lastActiveTurnIdRef.current) {
         lastActiveTurnIdRef.current = nextId;
         onActiveTurnChangeRef.current?.(nextId);
       }
     });
   }, [trackActiveTurn, active, visibleTurnIndex]);
+
+  /**
+   * Brings one item into view and then runs `run` on it. A row outside the rendered
+   * range is scrolled to first; the item (inside a group that opens on the next
+   * render, possibly) is then looked for over the following frames.
+   */
+  const reveal = useCallback((id: string, segmentId: string | null, run: (item: HTMLElement) => void, align: 'center' | 'start' = 'center') => {
+    const node = logRef.current;
+    if (!node) return;
+    stopPin();
+    if (revealRef.current) window.cancelAnimationFrame(revealRef.current.frame);
+    // A locate takes over from auto-follow even when the target is already mounted.
+    if (followRef.current) {
+      followRef.current = false;
+      setFollowing(false);
+      const tail = timelineRef.current[timelineRef.current.length - 1];
+      setAnchor(tail ? { id: tail.id, textLength: tail.kind === 'message' ? tail.text.length : 0 } : null);
+    }
+    // Scrolls the row into the rendered range once. Also used when a row that was still
+    // mounted at the start (kept only while it held focus, say) unmounts before the next frame.
+    let scrolled = false;
+    const bringIntoRange = () => {
+      const host = logRef.current;
+      if (scrolled || !host) return;
+      scrolled = true;
+      const index = keyIndex(segmentId ?? id);
+      const target = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
+      if (target) {
+        host.scrollTop = align === 'start'
+          ? Math.max(0, target.start - 16)
+          : Math.max(0, target.start + target.size / 2 - host.clientHeight / 2);
+        lastTopRef.current = host.scrollTop;
+        lastHeightRef.current = host.scrollHeight;
+      }
+    };
+    if (!findItemNode(node, id)) bringIntoRange();
+    let frames = 0;
+    const attempt = () => {
+      const item = logRef.current && findItemNode(logRef.current, id);
+      if (item) {
+        revealRef.current = null;
+        run(item);
+        return;
+      }
+      bringIntoRange();
+      frames += 1;
+      if (frames > REVEAL_FRAMES) {
+        revealRef.current = null;
+        if (pinnedActiveTurnRef.current?.itemId === id) pinnedActiveTurnRef.current = null;
+        return;
+      }
+      if (revealRef.current) revealRef.current.frame = window.requestAnimationFrame(attempt);
+    };
+    revealRef.current = { id, frame: window.requestAnimationFrame(attempt), run };
+  }, [keyIndex]);
+
+  const syncCurrentFindMark = useCallback((itemId: string | null, occurrence: number): HTMLElement | null => {
+    const root = logRef.current;
+    if (!root) return null;
+    const prev = root.querySelectorAll<HTMLElement>('mark[data-find-current]');
+    const item = itemId ? findItemNode(root, itemId) : null;
+    const marks = item ? item.querySelectorAll<HTMLElement>('mark') : null;
+    const target = marks && marks.length > 0 ? (marks[occurrence] ?? marks[0]) : null;
+    for (const node of prev) {
+      if (node !== target) node.removeAttribute('data-find-current');
+    }
+    if (target && target.getAttribute('data-find-current') !== 'true') {
+      target.setAttribute('data-find-current', 'true');
+    }
+    return target;
+  }, []);
+
+  // When find navigation targets an item, scroll to the matching mark (or container) once expanded.
+  useEffect(() => {
+    if (!activeFindItemId || !active) {
+      syncCurrentFindMark(null, 0);
+      return;
+    }
+    reveal(activeFindItemId, resolvedFindGroupId, (item) => {
+      const mark = syncCurrentFindMark(activeFindItemId, activeFindOccurrence);
+      (mark ?? item).scrollIntoView({ block: 'center' });
+    });
+  }, [activeFindItemId, activeFindOccurrence, resolvedFindGroupId, searchQuery, searchCase, active, reveal, findRevealRevision, syncCurrentFindMark]);
+
+  /** Brings one item into view and highlights it for a moment (find, locate, a summary jump). */
+  const scrollToItem = useCallback((id: string, options?: { focus?: boolean; groupId?: string; align?: 'center' | 'start' }) => {
+    if (!logRef.current) return;
+    const shouldFocus = options?.focus !== false;
+    const groupId = groupIdByItem(segmentsRef.current).get(id) ?? options?.groupId ?? null;
+    const isUserTurn = userTurnsRef.current.some((turn) => turn.id === id);
+    const align = options?.align ?? (isUserTurn ? 'start' : 'center');
+    if (isUserTurn) {
+      pinnedActiveTurnRef.current = { itemId: id, settledTop: null };
+      if (trackActiveTurn && active && lastActiveTurnIdRef.current !== id) {
+        lastActiveTurnIdRef.current = id;
+        onActiveTurnChangeRef.current?.(id);
+      }
+    } else {
+      pinnedActiveTurnRef.current = null;
+    }
+    setLocatedId(id);
+    setLocatedGroupId(groupId);
+    setLocateNonce((value) => value + 1);
+    window.clearTimeout(locateTimerRef.current);
+    locateTimerRef.current = window.setTimeout(() => {
+      setLocatedId((current) => (current === id ? null : current));
+      setLocatedGroupId((current) => (current === groupId ? null : current));
+    }, LOCATE_HIGHLIGHT_MS);
+    reveal(id, groupId, (item) => {
+      const host = logRef.current;
+      if (align === 'start' && host) {
+        const delta = item.getBoundingClientRect().top - host.getBoundingClientRect().top - 16;
+        const maxTop = Math.max(0, host.scrollHeight - host.clientHeight);
+        const nextTop = Math.max(0, Math.min(maxTop, host.scrollTop + delta));
+        host.scrollTop = nextTop;
+        lastTopRef.current = nextTop;
+        lastHeightRef.current = host.scrollHeight;
+        rememberPosition(host, maxTop <= FOLLOW_SLACK || maxTop - nextTop <= FOLLOW_SLACK);
+        if (pinnedActiveTurnRef.current?.itemId === id) {
+          pinnedActiveTurnRef.current = { itemId: id, settledTop: host.scrollTop };
+        }
+      } else {
+        item.scrollIntoView({ block: 'center' });
+      }
+      if (shouldFocus) focusItemAction(item);
+      scheduleActiveTurnReport();
+    }, align);
+  }, [reveal, trackActiveTurn, active, rememberPosition, scheduleActiveTurnReport]);
+
+  locateItemRef.current = (id) => scrollToItem(id);
+
+  /** Stops a jump or scheduled follow write when the reader takes over. */
+  function stopPin() {
+    if (pinFrameRef.current) window.cancelAnimationFrame(pinFrameRef.current);
+    pinFrameRef.current = 0;
+    pinningRef.current = false;
+    if (followRafRef.current) {
+      window.cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = 0;
+    }
+  }
+
+  const jumpToLatest = useCallback(() => {
+    const node = logRef.current;
+    if (!node) return;
+    pinnedActiveTurnRef.current = null;
+    stopPin();
+    if (revealRef.current) {
+      window.cancelAnimationFrame(revealRef.current.frame);
+      revealRef.current = null;
+    }
+    scrollbarDragRef.current = false;
+    upIntentRef.current = -Infinity;
+    setFocusedKey(null);
+    if (innerRef.current?.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
+      document.activeElement.blur();
+    }
+    pinningRef.current = true;
+    followRef.current = true;
+    setFollowing(true);
+    setAnchor(null);
+    pinToBottom();
+    scheduleActiveTurnReport();
+  }, [scrollToBottomNow, scheduleActiveTurnReport]);
 
   useEffect(() => {
     if (!trackActiveTurn || !active) {
@@ -1708,6 +1759,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         activeTurnFrameRef.current = 0;
       }
       lastActiveTurnIdRef.current = undefined;
+      pinnedActiveTurnRef.current = null;
       return undefined;
     }
     const logNode = logRef.current;
@@ -1731,13 +1783,15 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
 
   const jumpTurn = useCallback((delta: -1 | 1) => {
     if (userTurns.length < 2) return false;
-    const currentVisible = visibleTurnIndex();
+    const pinnedId = pinnedActiveTurnRef.current?.itemId;
+    const pinnedIndex = pinnedId ? userTurns.findIndex((turn) => turn.id === pinnedId) : -1;
+    const currentVisible = pinnedIndex >= 0 ? pinnedIndex : visibleTurnIndex();
     const base = currentVisible >= 0
       ? currentVisible
       : (lastTurnJumpRef.current ?? (delta < 0 ? userTurns.length : -1));
     const next = Math.max(0, Math.min(userTurns.length - 1, base + delta));
     lastTurnJumpRef.current = next;
-    scrollToItem(userTurns[next].id, { focus: false });
+    scrollToItem(userTurns[next].id, { focus: false, align: 'start' });
     scheduleActiveTurnReport();
     return true;
   }, [userTurns, visibleTurnIndex, scrollToItem, scheduleActiveTurnReport]);
@@ -1961,11 +2015,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           if (innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
             return;
           }
+          pinnedActiveTurnRef.current = null;
           stopPin();
           upIntentRef.current = performance.now();
           return;
         }
         if (event.deltaY > 0 && !innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
+          pinnedActiveTurnRef.current = null;
           upIntentRef.current = -Infinity;
           const node = event.currentTarget;
           if (!followRef.current && !pinningRef.current && node.clientHeight > 0
@@ -1979,6 +2035,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           const rect = event.currentTarget.getBoundingClientRect();
           const nearScrollbar = event.clientX >= rect.right - 22 || event.clientX <= rect.left + 22;
           if (nearScrollbar) {
+            pinnedActiveTurnRef.current = null;
             stopPin();
             scrollbarDragRef.current = true;
           }
@@ -1991,6 +2048,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       onTouchMove={(event) => {
         const startY = touchStartYRef.current;
         const currentY = event.touches[0]?.clientY;
+        if (startY != null && currentY != null && Math.abs(currentY - startY) > 2) {
+          pinnedActiveTurnRef.current = null;
+        }
         if (startY != null && currentY != null && currentY > startY + 2) {
           upIntentRef.current = performance.now();
         }
@@ -2008,11 +2068,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           }
         }
         if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home' || (event.key === ' ' && event.shiftKey)) {
+          pinnedActiveTurnRef.current = null;
           stopPin();
           upIntentRef.current = performance.now();
           return;
         }
         if (event.key === 'ArrowDown' || event.key === 'PageDown' || event.key === 'End' || (event.key === ' ' && !event.shiftKey)) {
+          pinnedActiveTurnRef.current = null;
           upIntentRef.current = -Infinity;
           const node = event.currentTarget;
           if (!followRef.current && !pinningRef.current && node.clientHeight > 0

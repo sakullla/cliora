@@ -86,6 +86,8 @@ type Config = {
   holdPermission?: boolean;
   /** Optional saved prompt fixtures for `query_prompts` / `get_prompt` (R8 `@` Prompt mentions). */
   promptFixtures?: Array<{ id: string; title: string; body: string; version?: number; preview?: string; tags?: string[]; favorite?: boolean }>;
+  /** Optional `secret_access_options` response fixture for local secret prompt preparation tests. */
+  secretAccessOptions?: Record<string, unknown>;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -150,6 +152,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       releaseImage: null as null | (() => void),
       releaseHistory: null as null | ((reason?: string) => void),
       historyQueries: [] as Array<[string, string | null]>,
+      secretAccessQueries: [] as Array<{ references?: string; toolId?: string }>,
       deletions: [] as Array<[string, string]>,
       modes: [] as Array<[string, string]>,
       configs: [] as Array<[string, string, unknown]>,
@@ -159,6 +162,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       releaseSetting: null as null | (() => void),
       /** acp_prompt rejects with this reason while set (tests set it at run time). */
       failPrompt: null as string | null,
+      /** acp_cancel rejects with this reason while set (tests set it at run time). */
+      failCancel: null as string | null,
       /** acp_prompt waits for window.__acpReleasePrompt(reason?) while set. */
       holdPrompt: false,
       cancels: [] as string[],
@@ -374,6 +379,11 @@ export async function installAcpMock(page: Page, config: Config = {}) {
         emit('cliora:acp-event', { sessionId: id, seq: Number(patch.seq ?? snapshot?.seq ?? 1), kind: 'snapshot', snapshot: snapshot && { ...snapshot, queue: view(queueOf(id)) } });
         if (snapshot) setTimeout(() => stepQueue(id), 0);
       },
+      /** Update the mock host's snapshot without emitting an event (simulates a missed transition). */
+      __acpSetHostSnapshot: (id: string, patch: Record<string, unknown>) => {
+        const snapshot = find(id);
+        if (snapshot) Object.assign(snapshot, patch);
+      },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
         metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
@@ -559,6 +569,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'acp_delete_native_session') { state.deletions.push([args.sessionId, args.nativeId]); return null; }
           if (command === 'acp_cancel') {
             state.cancels.push(args.sessionId);
+            if (state.failCancel) throw { message: state.failCancel };
             const turns = turnEnds(args.sessionId);
             (schedules[args.sessionId] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false }).stopped = true;
             return null;
@@ -820,6 +831,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             return state.exportDestination;
           }
           if (command === 'secret_access_options') {
+            state.secretAccessQueries.push({ references: args.references, toolId: args.toolId });
             return {
               referenceAliases: {},
               cli: { executable: 'cliora', entry: '--cliora-internal-secret-cli-v1' },
@@ -828,6 +840,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               grants: [],
               executors: [],
               availablePrograms: [],
+              ...(config.secretAccessOptions ?? {}),
             };
           }
           if (command === 'query_prompts') {

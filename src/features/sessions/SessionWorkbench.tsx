@@ -44,7 +44,7 @@ import { buildAttentionSnapshot, completedTurns } from '../../lib/attention';
 import { notificationPreferences, type NotificationPreferences } from '../../types/attention';
 import { reviewEvidenceVerified, taskBucketFor, taskStateFor, taskStateHintKey, taskStateLabelKey, type TaskEvidence, type TaskState } from './sessionTaskState';
 import { commandHint, type TerminalCommandState } from './terminalCommandState';
-import { disambiguateDirectoryLabels, normalizeRailDirectoryKey, placeParts, railPlace, railTaskTitle, reorderSubsetInPlace } from './railTitle';
+import { disambiguateDirectoryLabels, normalizeRailDirectoryKey, placeParts, projectForSessionDirectory, railPlace, railTaskTitle, reorderSubsetInPlace } from './railTitle';
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
 import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch, type AcpInspectorSummary } from './AcpConversation';
@@ -89,7 +89,7 @@ function subscribeVisibility(notify: () => void): () => void {
 const documentVisible = () => document.visibilityState !== 'hidden';
 
 function sameDirectory(left: string, right: string): boolean {
-  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '');
+  const norm = (value: string) => displayPath(value).replace(/\\/g, '/').replace(/\/+$/, '');
   return norm(left) === norm(right) || norm(left).toLowerCase() === norm(right).toLowerCase();
 }
 
@@ -1379,10 +1379,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     let alive = true;
     let stop: (() => void) | undefined;
     const reading = new Set<string>();
-    void acp.list().then((listed) => {
-      if (!alive || !Array.isArray(listed)) return;
-      for (const snapshot of listed) registerConversation(snapshot);
-    }).catch(() => { /* A missing list read leaves the event stream as the only source. */ });
+    const hydrate = () => {
+      void acp.list().then((listed) => {
+        if (!alive || !Array.isArray(listed)) return;
+        for (const snapshot of listed) registerConversation(snapshot);
+      }).catch(() => { /* A missing list read leaves the event stream as the only source. */ });
+    };
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') hydrate();
+    };
+    // Subscribe BEFORE hydrating so events emitted while acp.list() is in
+    // flight are buffered and folded instead of falling into an unlistened gap.
     void onAcpEvent((event: AcpEvent) => {
       if (!alive || !event || typeof event.sessionId !== 'string') return;
       if (acpStore.retired(event.sessionId) || retiredSessionIds.current.has(event.sessionId)) return;
@@ -1396,8 +1403,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         void acp.session(event.sessionId).then(snapshot => { if (alive) registerConversation(snapshot); })
           .catch(() => {}).finally(() => reading.delete(event.sessionId));
       }
-    }).then((unlisten) => { if (alive) stop = unlisten; else unlisten(); }).catch(() => {});
-    return () => { alive = false; stop?.(); };
+    }).then((unlisten) => {
+      if (!alive) { unlisten(); return; }
+      stop = unlisten;
+      hydrate();
+    }).catch(() => {
+      if (alive) hydrate();
+    });
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      alive = false;
+      document.removeEventListener('visibilitychange', onVisible);
+      stop?.();
+    };
   }, [active]);
   // Each saved record publishes its own stages. A restored record becomes a real session at
   // once; a failed one keeps the record and its retry, and never blocks the others.
@@ -2771,7 +2789,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   function placeOf(session: WorkbenchSession): string {
     // Sessions are named by where they run; business projects are a management grouping only.
-    const project = session.projectId ? projects.find((item) => item.id === session.projectId) : undefined;
+    const project = projectForSessionDirectory(session, projects);
     if (project?.name) return project.name;
     if (session.directory) return shortPath(displayPath(session.directory));
     return t('sessions.placeUnknown');
@@ -2784,7 +2802,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function cliTitle(session: WorkbenchSession): string {
     const custom = customSessionNames[session.id]?.trim();
     if (custom) return custom;
-    const project = session.projectId ? projects.find((item) => item.id === session.projectId) : undefined;
+    const project = projectForSessionDirectory(session, projects);
     // A CLI in a linked worktree may append the repository's name instead of the checkout folder.
     const git = gitContexts.get(session.id);
     // A conversation has no terminal title; its title is the one the agent reported.
@@ -2821,7 +2839,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function railPlaceOf(session: WorkbenchSession): string {
-    const project = session.projectId ? projects.find((item) => item.id === session.projectId) : undefined;
+    const project = projectForSessionDirectory(session, projects);
     return railPlace(project?.name, session.directory) || placeOf(session);
   }
 
@@ -3816,9 +3834,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // inserted from the library, a reused message) gets the same local access instructions
     // the terminal composer adds. The host still forwards the text verbatim and resolves
     // nothing; a remote conversation has no local broker and sends the text unchanged.
-    const session = sessionsRef.current.find((item) => item.id === sessionId);
-    const local = !!session && !session.remoteSessionId && !session.projectId?.startsWith('remote:');
-    const outgoing = local && session && promptSecretTokens(text).length ? await localSessionPrompt(text, session.toolId) : text;
+    const session = acpSessionRow(sessionId);
+    const target = acpStore.get(sessionId)?.snapshot.transport?.target;
+    const local = !!session
+      && !session.remoteSessionId
+      && !session.projectId?.startsWith('remote:')
+      && target !== 'remote'
+      && target !== 'endpoint';
+    const outgoing = local && promptSecretTokens(text).length ? await localSessionPrompt(text, session.toolId) : text;
     await acp.prompt(sessionId, outgoing, attachments);
   }
 
@@ -3864,7 +3887,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** Withdraw the turn: pending authorizations are withdrawn by the host until the turn
    *  reports its own result, so the panel keeps reading "stopping" until then. */
   async function stopConversation(sessionId: string) {
-    await acp.cancel(sessionId);
+    try {
+      await acp.cancel(sessionId);
+    } catch (error) {
+      // If the turn already settled on the host while this view still held a
+      // stale "running" snapshot, re-sync from the authoritative snapshot so
+      // the conversation never stays stuck with a Stop button.
+      const fresh = await acp.session(sessionId).catch(() => null);
+      if (fresh) {
+        registerConversation(fresh);
+        if (!acpTurnActive(fresh) && fresh.state !== 'waiting_permission') return;
+      }
+      throw error;
+    }
   }
 
   /** Answer exactly the request the card was rendered for. */
@@ -4240,9 +4275,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  CLI and folder and "New worktree" chosen, so only the task is left to type. */
   function createWorktreeFrom(session: WorkbenchSession) {
     setWorktreeMenuOpen(false);
-    const project = session.projectId && !session.projectId.startsWith('remote:')
-      ? availableProjects.find((item) => item.id === session.projectId) ?? null
-      : null;
+    const project = projectForSessionDirectory(session, availableProjects) ?? null;
     openNewSessionDialog(project
       ? { toolId: session.toolId, projectId: project.id, place: 'worktree' }
       : { toolId: session.toolId, ...(session.directory ? { directory: session.directory } : {}), place: 'worktree' }, 'local');
@@ -4251,7 +4284,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   async function openInWorktree(session: WorkbenchSession, worktree: WorkbenchWorktree) {
     setWorktreeMenuOpen(false);
     if (worktree.current || !worktree.path) return;
-    await restartOrCloneSession({ ...session, directory: worktree.path }, false, 'given');
+    const targetProject = availableProjects.find((item) => !item.workspaceBacked && item.path && sameDirectory(item.path, worktree.path)) ?? null;
+    await restartOrCloneSession({ ...session, projectId: targetProject?.id ?? null, directory: worktree.path }, false, 'given');
   }
 
   async function submitComposer() {
@@ -5318,7 +5352,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const isEndpoint = snap?.transport?.target === 'endpoint' || session.toolId === 'endpoint';
       if (isEndpoint) continue;
       const isRemoteProj = !!session.projectId?.startsWith('remote:') && remoteProjects.some((p) => `remote:${p.id}` === session.projectId);
-      const isLocalProj = !!session.projectId && !session.projectId.startsWith('remote:') && projects.some((p) => p.id === session.projectId);
+      const isLocalProj = !!projectForSessionDirectory(session, projects);
       if (!isRemoteProj && !isLocalProj && session.directory) standaloneDirs.push(session.directory);
     }
     const dirLabels = disambiguateDirectoryLabels(standaloneDirs);
@@ -5330,9 +5364,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const remoteProj = session.projectId?.startsWith('remote:')
         ? remoteProjects.find((p) => `remote:${p.id}` === session.projectId)
         : undefined;
-      const localProj = !remoteProj && session.projectId && !session.projectId.startsWith('remote:')
-        ? projects.find((p) => p.id === session.projectId)
-        : undefined;
+      const localProj = !remoteProj ? projectForSessionDirectory(session, projects) : undefined;
       let groupKey: string;
       let groupLabel: string;
       let groupKind: 'project' | 'directory' | 'endpoint';
@@ -6560,6 +6592,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           },
         });
       } else if (menu.kind === 'stage' || menu.kind === 'terminal') {
+        const localFolderProjectId = projectForSessionDirectory(session, projects)?.id
+          ?? (session.projectId && !isRemote && !projects.some((item) => item.id === session.projectId) ? session.projectId : null);
         nodes = buildStageMoreMenu({
           isAcp: !!conversation,
           acpIsLive: !!conversation && acpIsLive(conversation),
@@ -6572,7 +6606,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           busy: !!busy,
           reviewBusy: !!reviewBusy,
           hasDirectory: !!session.directory,
-          hasLocalProject: !!session.projectId && !isRemote,
+          hasLocalProject: !!localFolderProjectId,
           isRemote,
           worktreeCount: ledger.length,
           pinned,
@@ -6629,7 +6663,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),
             onDeleteHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
             onTaskChanges: () => { selectSession(session.id, false); void startReview(session); },
-            onOpenFolder: () => { void native.openProjectDirectory(session.projectId!).catch(() => {}); },
+            onOpenFolder: () => { if (localFolderProjectId) void native.openProjectDirectory(localFolderProjectId).catch(() => {}); },
             onCopyPath: () => { void copySessionPath(session); },
             onWorktreeSetup: () => openWorktreeSetup(setupDirectoryOf(session)),
             onRename: () => startRenameSession(session.id),
@@ -6651,6 +6685,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           },
         });
       } else {
+        const localFolderProjectId = projectForSessionDirectory(session, projects)?.id
+          ?? (session.projectId && !isRemote && !projects.some((item) => item.id === session.projectId) ? session.projectId : null);
         const besideTarget = splitRoom && menu.besideId
           ? scopedSessions.find((item) => item.id === menu.besideId) ?? null
           : null;
@@ -6665,7 +6701,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           running: session.running,
           busy: !!busy,
           hasDirectory: !!session.directory,
-          hasLocalProject: !!session.projectId && !isRemote,
+          hasLocalProject: !!localFolderProjectId,
           isRemote,
           worktreeCount: ledger.length,
           pinned,
@@ -6732,7 +6768,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),
             onDeleteHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
             onCopyPath: () => { void copySessionPath(session); },
-            onOpenFolder: () => { void native.openProjectDirectory(session.projectId!).catch(() => {}); },
+            onOpenFolder: () => { if (localFolderProjectId) void native.openProjectDirectory(localFolderProjectId).catch(() => {}); },
             onWorktreeSetup: () => openWorktreeSetup(setupDirectoryOf(session)),
             onEndTurn: () => { void stopConversation(session.id); },
             onClose: () => { void endSession(session); },

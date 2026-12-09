@@ -27,8 +27,8 @@
     "additionalDirectories": ["/work/docs"],
     "systemPrompt": { "mode": "append", "content": [{ "type": "text", "text": "只用中文回答" }] },
     "mcpServers": [
-      { "name": "files", "type": "stdio", "command": "mcp-files", "args": ["--root", "/work"], "env": {} },
-      { "name": "search", "type": "http", "url": "https://example.test/mcp", "headers": {} }
+      { "name": "files", "type": "stdio", "command": "/usr/local/bin/mcp-files", "args": ["--root", "/work"], "env": [] },
+      { "name": "search", "type": "http", "url": "https://example.test/mcp", "headers": [] }
     ]
   },
   "sessionResume": {
@@ -40,7 +40,7 @@
   "v1SessionNew": {
     "cwd": "/work",
     "additionalDirectories": ["/work/docs"],
-    "mcpServers": [{ "name": "legacy", "type": "sse", "url": "https://example.test/sse", "headers": {} }]
+    "mcpServers": [{ "name": "legacy", "type": "sse", "url": "https://example.test/sse", "headers": [] }]
   },
   "v2ConfigOption": {
     "configId": "model",

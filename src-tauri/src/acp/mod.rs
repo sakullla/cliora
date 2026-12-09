@@ -78,7 +78,7 @@ pub mod worktree_diff;
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
@@ -2750,6 +2750,17 @@ impl Session {
                 }
             };
             if let Some(turn_id) = open {
+                if reason == "failed" {
+                    if let Some(error) = update.get("error").filter(|value| value.is_object()) {
+                        let code = error.get("code").and_then(Value::as_i64);
+                        let message = error.get("message").and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty());
+                        if code == Some(AUTH_REQUIRED_CODE) {
+                            self.require_auth(redact(message.unwrap_or("需要重新登录")));
+                        } else if let Some(message) = message {
+                            self.push_notice_for_turn("host", "error", "prompt_failed", format!("agent 未能完成本轮：{}", redact(message)), turn_id.clone(), None);
+                        }
+                    }
+                }
                 self.finish_turn(&turn_id, reason);
                 return;
             }
@@ -3770,6 +3781,10 @@ impl Session {
         let (turn_id, phase) = {
             let mut turn = guard(&self.turn);
             let Some(turn) = turn.as_mut() else {
+                drop(turn);
+                // Heal any client still displaying a stale "running" snapshot
+                // after the turn already settled.
+                self.settle_state();
                 return Err("当前没有进行中的轮次".into());
             };
             turn.cancel_requested = true;
@@ -4334,6 +4349,7 @@ fn stop_reason(reason: Option<&str>) -> &'static str {
         Some("max_tokens") | Some("max_turn_requests") => "limit",
         Some("refusal") => "refusal",
         Some("cancelled") => "cancelled",
+        Some("error") => "failed",
         _ => "unknown",
     }
 }
@@ -4399,9 +4415,10 @@ fn start_emit_pump(app: AppHandle) -> Arc<EmitPump> {
                 }
                 let batch = coalesce_events(std::mem::take(&mut raw));
                 last_flush = Instant::now();
-                if batch.len() == 1 {
-                    let _ = app.emit(EVENT, &batch[0]);
-                } else if !batch.is_empty() {
+                // Always emit on the single ordered batch channel so a 1-event
+                // update on EVENT can never overtake a multi-event batch (such
+                // as TurnEnd + Status: ready) on EVENT_BATCH.
+                if !batch.is_empty() {
                     let _ = app.emit(EVENT_BATCH, &batch);
                 }
             }
@@ -5438,6 +5455,25 @@ struct VersionReply {
     result: Value,
 }
 
+/// Resolve a bare or relative stdio MCP command (e.g. `npx`, `~/bin/mcp`,
+/// `./scripts/mcp.sh`) to an absolute path on the local host without following
+/// symlinks (so shims such as volta/asdf/nvm keep their `argv[0]`).
+fn resolve_local_mcp_command(command: &str, cwd: &Path) -> Option<String> {
+    let expanded = if let Some(rest) = command.strip_prefix("~/").or_else(|| command.strip_prefix("~\\")) {
+        dirs::home_dir()
+            .map(|home| home.join(rest).to_string_lossy().into_owned())
+            .unwrap_or_else(|| command.to_owned())
+    } else {
+        command.to_owned()
+    };
+    let resolved = terminal::resolve_program(&expanded, cwd).ok()?;
+    let cleaned: PathBuf = resolved
+        .components()
+        .filter(|component| !matches!(component, std::path::Component::CurDir))
+        .collect();
+    cleaned.is_absolute().then(|| crate::launch::terminal_path(&cleaned).ok()).flatten()
+}
+
 impl Session {
     /// The protocol version this connection actually speaks.
     pub(super) fn version(&self) -> WireVersion {
@@ -5495,11 +5531,14 @@ impl Session {
     /// agent declared. A value it did not declare is left out and named; an
     /// invalid value keeps the user's input and stops the launch.
     fn environment_plan(&self) -> protocol::EnvironmentPlan {
-        protocol::plan_environment(
+        let local_resolver = |command: &str, cwd: &Path| resolve_local_mcp_command(command, cwd);
+        let resolver = self.is_local().then_some(&local_resolver as &protocol::CommandResolver);
+        protocol::plan_environment_with_resolver(
             &self.environment,
             self.version(),
             &self.directory,
             *guard(&self.environment_support),
+            resolver,
         )
     }
 

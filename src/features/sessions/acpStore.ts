@@ -174,6 +174,14 @@ export function createAcpStore(options: {
   function fold(id: string, whole = false): { folded: boolean; rest: boolean } {
     const events = buffer.get(id);
     if (!events) return { folded: false, rest: false };
+    // Keep buffered events in ascending seq order so an out-of-order later
+    // event can never advance snapshot.seq past an earlier state transition.
+    for (let i = 1; i < events.length; i += 1) {
+      if (events[i].seq < events[i - 1].seq) {
+        events.sort((a, b) => a.seq - b.seq);
+        break;
+      }
+    }
     const current = conversations.get(id);
     let updated: AcpConversation | null = current ?? null;
     let replacedTimeline = false;

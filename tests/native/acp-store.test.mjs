@@ -231,3 +231,28 @@ test('the default scheduler flushes without a frame', async () => {
   assert.equal(store.get('a1').snapshot.timeline[0].text, 'x');
   store.dispose();
 });
+
+test('out-of-order buffered events sort by seq so an earlier ready status is not dropped by a higher seq info event', () => {
+  const frames = manualFrames();
+  const store = createAcpStore({ schedule: frames.schedule });
+  store.register(snapshot('a1', { seq: 1, state: 'running' }));
+  // Higher-seq info arrives before lower-seq status(ready) within the same frame.
+  store.push({ sessionId: 'a1', seq: 4, kind: 'info', info: { title: '任务标题', updatedAt: null, usage: null } });
+  store.push({
+    sessionId: 'a1',
+    seq: 3,
+    kind: 'status',
+    status: {
+      state: 'ready',
+      foreground: { state: 'idle', stopReason: 'end_turn', insertion: { state: 'confirmed', messageId: 'm1', idempotencyKey: null } },
+      background: { known: false, items: [] },
+      pending: [],
+      lastTurnReason: 'end_turn',
+      endReason: '',
+    },
+  });
+  frames.frame();
+  assert.equal(store.get('a1').snapshot.state, 'ready');
+  assert.equal(store.get('a1').snapshot.info.title, '任务标题');
+  assert.equal(store.get('a1').snapshot.seq, 4);
+});
