@@ -1,4 +1,4 @@
-import type { AcpMessage, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
+import type { AcpAttachmentLabel, AcpMessage, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { displayPath, previewText, visibleControls, visibleMessageText } from './acpView.ts';
 import { extractChangedFiles } from './changedFilesModel.ts';
 
@@ -95,31 +95,30 @@ function collectMainTurns(items: readonly AcpTimelineItem[]): TurnBucket[] {
   return buckets;
 }
 
-/**
- * Generates a structured, bounded, editable continuation summary from an ACP session
- * snapshot (R6 / ADR-6). Consumes only main timeline messages and changed files;
- * strictly preserves `{{cliora-secret:<uuid>}}` placeholders verbatim and never
- * reads diagnostics, credentials, or raw media bytes.
- */
-export function buildAcpConversationSummary(
-  snapshot: Pick<AcpSessionSnapshot, 'directory' | 'timeline' | 'info'>,
-  options: AcpSummaryOptions = {},
+function buildSummaryBodyFromItems(
+  snapshot: Pick<AcpSessionSnapshot, 'directory' | 'info'>,
+  items: readonly AcpTimelineItem[],
+  options: AcpSummaryOptions,
+  mode: 'continuation' | 'branch',
 ): string {
   const isZh = (options.locale ?? 'en').toLowerCase().startsWith('zh');
-  const maxChars = Math.min(
-    ACP_SUMMARY_MAX_CHARS,
-    Math.max(200, Math.floor(options.maxChars ?? ACP_SUMMARY_MAX_CHARS)),
-  );
-  const sliced = sliceUpTo(snapshot.timeline ?? [], options.upToTurnId);
-  const turns = collectMainTurns(sliced);
-  const changedFiles = extractChangedFiles(sliced);
+  const turns = collectMainTurns(items);
+  const changedFiles = extractChangedFiles(items);
 
   const lines: string[] = [];
-  lines.push(
-    isZh
-      ? '以下是上一轮会话的上下文摘要，请基于这些信息在当前新会话中继续：'
-      : 'Here is a summary from the previous conversation. Please continue from this context:',
-  );
+  if (mode === 'branch') {
+    lines.push(
+      isZh
+        ? '以下是该分支节点之前的上下文摘要，请基于这些背景继续处理下方提问：'
+        : 'Here is the context summary prior to this branch point. Please use it as background for the prompt below:',
+    );
+  } else {
+    lines.push(
+      isZh
+        ? '以下是上一轮会话的上下文摘要，请基于这些信息在当前新会话中继续：'
+        : 'Here is a summary from the previous conversation. Please continue from this context:',
+    );
+  }
 
   const meta: string[] = [];
   const title = snapshot.info?.title ? previewText(snapshot.info.title) : '';
@@ -164,7 +163,7 @@ export function buildAcpConversationSummary(
         lines.push(`### ${isZh ? `第 ${num} 轮` : `Turn ${num}`}`, ...parts, '');
       }
     }
-  } else {
+  } else if (mode === 'continuation') {
     lines.push(
       '',
       isZh ? '（原会话暂无已记录的对话消息。）' : '(No recorded conversation messages in the previous session.)',
@@ -189,17 +188,251 @@ export function buildAcpConversationSummary(
     }
   }
 
-  lines.push(
-    '',
-    isZh
-      ? '请确认以上上下文，并继续处理下一步需求：'
-      : 'Please acknowledge this context and continue with the next steps:',
-  );
+  if (mode === 'continuation') {
+    lines.push(
+      '',
+      isZh
+        ? '请确认以上上下文，并继续处理下一步需求：'
+        : 'Please acknowledge this context and continue with the next steps:',
+    );
+  }
 
-  const raw = lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+  return lines.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
+/**
+ * Generates a structured, bounded, editable continuation summary from an ACP session
+ * snapshot (R6 / ADR-6). Consumes only main timeline messages and changed files;
+ * strictly preserves `{{cliora-secret:<uuid>}}` placeholders verbatim and never
+ * reads diagnostics, credentials, or raw media bytes.
+ */
+export function buildAcpConversationSummary(
+  snapshot: Pick<AcpSessionSnapshot, 'directory' | 'timeline' | 'info'>,
+  options: AcpSummaryOptions = {},
+): string {
+  const isZh = (options.locale ?? 'en').toLowerCase().startsWith('zh');
+  const maxChars = Math.min(
+    ACP_SUMMARY_MAX_CHARS,
+    Math.max(200, Math.floor(options.maxChars ?? ACP_SUMMARY_MAX_CHARS)),
+  );
+  const sliced = sliceUpTo(snapshot.timeline ?? [], options.upToTurnId);
+  const raw = buildSummaryBodyFromItems(snapshot, sliced, options, 'continuation');
   const truncationNote = isZh ? '\n\n…（摘要已按长度上限截断）' : '\n\n... (summary truncated to length limit)';
   return safeTruncatePreservingSecrets(raw, maxChars, truncationNote);
 }
 
 /** Alias matching ADR-6 naming. */
 export const buildSessionSummaryPrompt = buildAcpConversationSummary;
+
+export type AcpBranchDraftOptions = Omit<AcpSummaryOptions, 'upToTurnId'>;
+
+export type AcpBranchDraftResult = {
+  /** Whether the targeted main-conversation user message was located in `snapshot.timeline`. */
+  found: boolean;
+  /** Whether any preceding conversation turns or file changes existed before the target message. */
+  hasPriorContext: boolean;
+  /** Cleaned original text of the targeted user message (preserving secret placeholders). */
+  messageText: string;
+  /** Context summary built strictly from items BEFORE the target message; empty when none exists. */
+  contextSummary: string;
+  /** Editable draft ready to prefill into the new conversation composer (never auto-sent). */
+  draft: string;
+};
+
+function findMainUserMessageIndex(items: readonly AcpTimelineItem[], messageId: string | null | undefined): number {
+  const target = (messageId ?? '').trim();
+  if (!target) return -1;
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item.kind === 'message' && item.role === 'user' && !item.subagent && item.id === target) {
+      return index;
+    }
+  }
+  // Fallback: allow passing a turnId to locate that turn's first main user message.
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index];
+    if (item.kind === 'message' && item.role === 'user' && !item.subagent && item.turnId === target) {
+      return index;
+    }
+  }
+  return -1;
+}
+
+/**
+ * Builds an editable branch draft for a historical main-conversation user message (R3 / ADR-3).
+ * Strictly slices timeline items BEFORE the target message so the message is never duplicated
+ * in both the prior context summary and the editable prompt tail. When the message is the
+ * first turn (no prior context), returns only the original message text without wrapper boilerplate.
+ */
+export function buildBranchDraftFromMessage(
+  snapshot: Pick<AcpSessionSnapshot, 'directory' | 'timeline' | 'info'>,
+  messageId: string | null | undefined,
+  options: AcpBranchDraftOptions = {},
+): AcpBranchDraftResult {
+  const items = snapshot.timeline ?? [];
+  const targetIndex = findMainUserMessageIndex(items, messageId);
+  if (targetIndex < 0) {
+    return {
+      found: false,
+      hasPriorContext: false,
+      messageText: '',
+      contextSummary: '',
+      draft: '',
+    };
+  }
+
+  const isZh = (options.locale ?? 'en').toLowerCase().startsWith('zh');
+  const maxChars = Math.min(
+    ACP_SUMMARY_MAX_CHARS,
+    Math.max(200, Math.floor(options.maxChars ?? ACP_SUMMARY_MAX_CHARS)),
+  );
+  const targetMessage = items[targetIndex] as AcpMessage;
+  const messageText = visibleControls(visibleMessageText(targetMessage)).trim();
+  const priorItems = items.slice(0, targetIndex);
+  const priorTurns = collectMainTurns(priorItems);
+  const priorChangedFiles = extractChangedFiles(priorItems);
+  const hasPriorContext = priorTurns.length > 0 || priorChangedFiles.length > 0;
+
+  if (!hasPriorContext) {
+    const truncationNote = isZh ? '…' : '...';
+    const bounded = safeTruncatePreservingSecrets(messageText, maxChars, truncationNote);
+    return {
+      found: true,
+      hasPriorContext: false,
+      messageText,
+      contextSummary: '',
+      draft: bounded,
+    };
+  }
+
+  const rawPriorSummary = buildSummaryBodyFromItems(snapshot, priorItems, options, 'branch');
+  const truncationNote = isZh ? '\n\n…（摘要已按长度上限截断）' : '\n\n... (summary truncated to length limit)';
+
+  if (!messageText) {
+    const boundedSummary = safeTruncatePreservingSecrets(rawPriorSummary, maxChars, truncationNote);
+    return {
+      found: true,
+      hasPriorContext: true,
+      messageText: '',
+      contextSummary: boundedSummary,
+      draft: boundedSummary,
+    };
+  }
+
+  const promptHeading = isZh ? '\n\n## 待继续/修改的提问\n' : '\n\n## Prompt to branch from\n';
+  const reservedForPrompt = Math.min(messageText.length, Math.max(120, Math.floor(maxChars * 0.6)));
+  const boundedMessage = safeTruncatePreservingSecrets(messageText, reservedForPrompt, '…');
+  const summaryBudget = Math.max(0, maxChars - promptHeading.length - boundedMessage.length);
+  const contextSummary = summaryBudget >= 80
+    ? safeTruncatePreservingSecrets(rawPriorSummary, summaryBudget, truncationNote)
+    : '';
+  const draft = contextSummary
+    ? `${contextSummary}${promptHeading}${boundedMessage}`
+    : safeTruncatePreservingSecrets(messageText, maxChars, '…');
+
+  return {
+    found: true,
+    hasPriorContext: true,
+    messageText,
+    contextSummary,
+    draft,
+  };
+}
+
+/** The last turn of the conversation, when it ended so that sending its prompt again
+ *  makes sense (failed, a limit, an unknown reason), with the prompt that opened it. */
+export type AcpRetryTarget = {
+  turnItemId: string;
+  text: string;
+  /** The prompt carried attachments; the timeline knows only their labels. */
+  hasAttachments: boolean;
+  /** Readable attachment names collected from `item.attachments`, falling back by type when unnamed. */
+  attachmentNames: string[];
+};
+
+export type RetryAttachmentTypeLabels = {
+  image: string;
+  audio: string;
+  file: string;
+};
+
+const DEFAULT_ATTACHMENT_TYPE_LABELS: RetryAttachmentTypeLabels = {
+  image: 'Image',
+  audio: 'Audio',
+  file: 'File',
+};
+
+const RETRYABLE_TURN_REASONS: ReadonlySet<string> = new Set(['failed', 'limit', 'unknown']);
+
+/** Collects human-readable attachment names from a user message's attachment labels. */
+export function collectRetryAttachmentNames(
+  attachments: readonly AcpAttachmentLabel[] | undefined,
+  typeLabels: RetryAttachmentTypeLabels = DEFAULT_ATTACHMENT_TYPE_LABELS,
+): string[] {
+  if (!attachments?.length) return [];
+  return attachments.map((attachment) => {
+    const clean = visibleControls(attachment.name ?? '').trim();
+    if (clean) return clean;
+    return typeLabels[attachment.type] || attachment.type;
+  });
+}
+
+/** The retry target of a timeline: its last turn end, when retryable, and the nearest
+ *  user prompt of the conversation itself before it (never one of an earlier turn). */
+export function acpRetryTarget(
+  timeline: readonly AcpTimelineItem[],
+  options?: { typeLabels?: RetryAttachmentTypeLabels },
+): AcpRetryTarget | null {
+  let turnIndex = -1;
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    if (timeline[index].kind === 'turn') { turnIndex = index; break; }
+  }
+  const turn = turnIndex >= 0 ? timeline[turnIndex] : null;
+  if (!turn || turn.kind !== 'turn' || !RETRYABLE_TURN_REASONS.has(turn.reason)) return null;
+  for (let index = turnIndex - 1; index >= 0; index -= 1) {
+    const item = timeline[index];
+    if (item.kind === 'turn') return null;
+    if (item.kind !== 'message' || item.role !== 'user' || item.subagent) continue;
+    const attachmentNames = collectRetryAttachmentNames(item.attachments, options?.typeLabels);
+    const hasAttachments = attachmentNames.length > 0;
+    if (!item.text.trim() && !hasAttachments) return null;
+    return { turnItemId: turn.id, text: item.text, hasAttachments, attachmentNames };
+  }
+  return null;
+}
+
+export type RetryDegradationPlan =
+  | { action: 'send' }
+  | { action: 'refill_and_warn'; text: string; lostAttachmentNames: string[] }
+  | { action: 'warn_only'; lostAttachmentNames: string[] }
+  | { action: 'noop' };
+
+/**
+ * Pure safety decision for retrying a failed turn (R4 / ADR-4):
+ * - When attachments are lost (`hasAttachments && keptRecordItemCount === 0`), NEVER auto-send
+ *   partial text; refill text & warn with lost attachment names (or warn-only for attachment-only turns).
+ * - When no attachments were lost, send directly if text or remaining attachments are non-empty.
+ */
+export function resolveRetryDegradation(input: {
+  text: string;
+  hasAttachments: boolean;
+  keptRecordItemCount: number;
+  sendItemCount: number;
+  attachmentNames?: readonly string[];
+}): RetryDegradationPlan {
+  const lost = input.hasAttachments && input.keptRecordItemCount === 0;
+  const trimmed = input.text.trim();
+  const lostAttachmentNames = (input.attachmentNames ?? [])
+    .map((name) => visibleControls(name).trim())
+    .filter(Boolean);
+  if (lost) {
+    if (trimmed) {
+      return { action: 'refill_and_warn', text: input.text, lostAttachmentNames };
+    }
+    return { action: 'warn_only', lostAttachmentNames };
+  }
+  if (!trimmed && input.sendItemCount === 0) {
+    return { action: 'noop' };
+  }
+  return { action: 'send' };
+}

@@ -12,6 +12,7 @@ import type {
   AcpCheckpointList,
   AcpFileList,
   AcpImageFile,
+  AcpMessage,
   AcpNativeSessionPage,
   AcpRevertPreview,
   AcpRevertResult,
@@ -44,10 +45,10 @@ import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import { readAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
-import { buildAcpConversationSummary } from './acp/acpSummary';
+import { buildAcpConversationSummary, buildBranchDraftFromMessage } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
-import { acpRunPhase, pendingApprovalItems, pendingRequest } from './acp/acpView';
+import { acpRunPhase, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
 import { createChangedFilesExtractor, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
 import {
   AcpDiffCommentsContext,
@@ -131,7 +132,7 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openHistory: () => void;
   openDiagnostics: () => void;
   openExport: () => void;
-  forkCurrent: (messageId?: string | null) => Promise<void>;
+  forkCurrent: (messageId?: string | null, options?: { prefillDraft?: string; notice?: string }) => Promise<void>;
   openNewWithSummary: (upToTurnId?: string | null) => void;
   openInspector: (section?: InspectorSectionId | InspectorTabId) => void;
   toggleInspector: () => void;
@@ -197,8 +198,17 @@ export type AcpConversationBridge = {
   checkpoints: (sessionId: string) => Promise<AcpCheckpointList>;
   previewRevert: (sessionId: string, turnId: string, path: string | null) => Promise<AcpRevertPreview>;
   revertCheckpoint: (sessionId: string, turnId: string, path: string | null) => Promise<AcpRevertResult>;
-  forkSession: (sessionId: string, sourceNativeId: string | null, messageId: string | null) => Promise<void>;
-  newConversationWithSummary: (sessionId: string, summaryPrompt: string, options?: { openDialog?: boolean }) => Promise<void>;
+  forkSession: (
+    sessionId: string,
+    sourceNativeId: string | null,
+    messageId: string | null,
+    options?: { prefillDraft?: string; notice?: string },
+  ) => Promise<void>;
+  newConversationWithSummary: (
+    sessionId: string,
+    summaryPrompt: string,
+    options?: { openDialog?: boolean; prefillDraft?: boolean; notice?: string },
+  ) => Promise<void>;
   exportMarkdown: (destination: string, content: string) => Promise<void>;
   searchRevision: (sessionId: string) => void;
   inspectorState?: (sessionId: string, state: AcpInspectorSummary) => void;
@@ -398,6 +408,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const onExportMarkdownFile = useCallback((destination: string, content: string) => bridge.current.exportMarkdown(destination, content), [bridge]);
 
   const [pending, setPending] = useState('');
+  const pendingRef = useRef('');
   const [error, setError] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
@@ -868,16 +879,21 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     endpointGeneration,
   ]);
 
-  // R6: Protocol-gated fork & editable-summary continuation handlers.
+  // R3 / R6: Protocol-gated fork & editable-summary continuation handlers.
   const supportsFork = !!snapshot.agent?.sessionCapabilities?.fork;
   const handleForkSession = useCallback(
-    (sourceNativeId: string | null = snapshotRef.current.nativeSessionId, messageId: string | null = null) =>
-      bridge.current.forkSession(sessionId, sourceNativeId, messageId),
+    (
+      sourceNativeId: string | null = snapshotRef.current.nativeSessionId,
+      messageId: string | null = null,
+      options?: { prefillDraft?: string; notice?: string },
+    ) => bridge.current.forkSession(sessionId, sourceNativeId, messageId, options),
     [bridge, sessionId],
   );
   const handleNewWithSummary = useCallback(
-    (summaryPrompt: string, options?: { openDialog?: boolean }) =>
-      bridge.current.newConversationWithSummary(sessionId, summaryPrompt, options),
+    (
+      summaryPrompt: string,
+      options?: { openDialog?: boolean; prefillDraft?: boolean; notice?: string },
+    ) => bridge.current.newConversationWithSummary(sessionId, summaryPrompt, options),
     [bridge, sessionId],
   );
   const openSummaryNewForTurn = useCallback((upToTurnId: string | null = null) => {
@@ -889,6 +905,65 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     });
     void handleNewWithSummary(summary, { openDialog: true });
   }, [toolName, i18n.language, handleNewWithSummary]);
+  const branchDisabled = readOnly || !live || login || snapshot.state === 'starting' || turnBusy || Boolean(pending);
+  const branchTitle = readOnly
+    ? t('sessions.acpBranchDisabledReadOnly')
+    : (!live || login || snapshot.state === 'starting')
+      ? t('sessions.acpBranchDisabledNotReady')
+      : (turnBusy || Boolean(pending))
+        ? t('sessions.acpBranchDisabledBusy')
+        : supportsFork
+          ? t('sessions.acpBranchFromHereHint')
+          : t('sessions.acpBranchSummaryHint');
+  const handleBranchFromMessage = useCallback((message: AcpMessage) => {
+    if (readOnly) return;
+    const snap = snapshotRef.current;
+    if (!acpIsLive(snap) || acpNeedsLogin(snap) || snap.state === 'starting') return;
+    if (acpTurnActive(snap) || pendingRef.current) return;
+
+    const branchDraft = buildBranchDraftFromMessage(snap, message.id, {
+      toolName,
+      branch: worktreeBranchRef.current,
+      locale: i18n.language,
+    });
+    const originalText = branchDraft.found
+      ? branchDraft.messageText
+      : visibleControls(visibleMessageText(message)).trim();
+    const canProtocolFork = Boolean(
+      snap.agent?.sessionCapabilities?.fork
+      && snap.nativeSessionId
+      && message.id,
+    );
+
+    if (canProtocolFork) {
+      void run(`branch:${message.id}`, async () => {
+        try {
+          await handleForkSession(snap.nativeSessionId, message.id, {
+            prefillDraft: originalText,
+          });
+        } catch (value) {
+          const detail = String((value as { message?: string })?.message ?? value ?? '').trim();
+          throw new Error(detail ? t('sessions.acpBranchFailed', { reason: detail }) : t('sessions.acpForkFailed'));
+        }
+      });
+      return;
+    }
+
+    const fallbackDraft = branchDraft.found ? branchDraft.draft : originalText;
+    const degradeNotice = t('sessions.acpBranchDegradedNotice');
+    void run(`branch:${message.id}`, async () => {
+      try {
+        await handleNewWithSummary(fallbackDraft, {
+          openDialog: false,
+          prefillDraft: true,
+          notice: degradeNotice,
+        });
+      } catch (value) {
+        const detail = String((value as { message?: string })?.message ?? value ?? '').trim();
+        throw new Error(detail ? t('sessions.acpBranchFailed', { reason: detail }) : t('sessions.acpForkFailed'));
+      }
+    });
+  }, [readOnly, toolName, i18n.language, handleForkSession, handleNewWithSummary, t]);
 
   useEffect(() => {
     if (!live || login || !viewActive || readOnly || suspendInput) setDragOver(false);
@@ -953,7 +1028,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     openHistory: () => setHistoryOpen(true),
     openDiagnostics: () => setDiagnosticsOpen(true),
     openExport: () => setExportOpen(true),
-    forkCurrent: (messageId = null) => handleForkSession(snapshotRef.current.nativeSessionId, messageId),
+    forkCurrent: (messageId = null, options) => handleForkSession(snapshotRef.current.nativeSessionId, messageId, options),
     openNewWithSummary: (upToTurnId = null) => openSummaryNewForTurn(upToTurnId),
     openInspector: (section) => {
       setDiffState(null);
@@ -1042,18 +1117,23 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   };
 
   async function run(key: string, action: () => Promise<void>) {
-    if (pending) return;
+    if (pendingRef.current) return;
+    pendingRef.current = key;
     setPending(key);
     setError('');
     try {
       await action();
     } catch (value) {
       setError(String((value as { message?: string })?.message ?? value));
-    } finally { setPending(''); }
+    } finally {
+      pendingRef.current = '';
+      setPending('');
+    }
   }
 
   async function answerDockedPermission(requestId: string, optionId: string | null) {
-    if (pending) throw new Error('busy');
+    if (pendingRef.current) throw new Error('busy');
+    pendingRef.current = requestId;
     setPending(requestId);
     setError('');
     try {
@@ -1061,11 +1141,15 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     } catch (value) {
       setError(String((value as { message?: string })?.message ?? value));
       throw value;
-    } finally { setPending(''); }
+    } finally {
+      pendingRef.current = '';
+      setPending('');
+    }
   }
 
   async function answerDockedAccess(accessId: string, decision: AccessAnswer) {
-    if (pending) throw new Error('busy');
+    if (pendingRef.current) throw new Error('busy');
+    pendingRef.current = accessId;
     setPending(accessId);
     setError('');
     try {
@@ -1073,7 +1157,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     } catch (value) {
       setError(String((value as { message?: string })?.message ?? value));
       throw value;
-    } finally { setPending(''); }
+    } finally {
+      pendingRef.current = '';
+      setPending('');
+    }
   }
 
   const focusActionDock = useCallback((requestId: string) => {
@@ -1201,6 +1288,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onRespondUrlElicitation={readOnly ? undefined : onRespondUrlElicitation}
           onOpenUrlElicitation={readOnly ? undefined : onOpenUrlElicitation}
           onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
+          onBranchMessage={handleBranchFromMessage}
+          branchDisabled={branchDisabled}
+          branchTitle={branchTitle}
           onQuoteMessage={canSend ? (text) => composerRef.current?.quoteIntoDraft(text) : undefined}
           onRetryTurn={canSend && !turnBusy ? (target) => { void composerRef.current?.retry(target); } : undefined}
           onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}

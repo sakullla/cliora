@@ -6,7 +6,7 @@ import { ToolIcon } from '../../../components/ToolIcon';
 import { writeClipboard } from '../../../lib/clipboard';
 import { displayPath } from '../../../lib/paths';
 import { isEditableTarget } from '../../../lib/shortcut';
-import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
+import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpMessage as AcpMessageItem, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpAutoApproval } from './AcpAutoApproval';
@@ -24,7 +24,10 @@ import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
 import { readTimelineAnchor, writeTimelineAnchor, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
+import { acpRetryTarget, type AcpRetryTarget } from './acpSummary';
 import { pendingApprovalItems, previewText, visibleControls } from './acpView';
+
+export { acpRetryTarget, type AcpRetryTarget };
 import type { ChangedFileEntry } from './changedFilesModel';
 import { agentHeadIds, createSegmentBuilder, groupIdByItem, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
@@ -285,6 +288,7 @@ type RowHandlers = {
   /** Tries opening an accepted url request again after the browser refused it. */
   onOpenUrlElicitation: (elicitationId: string) => Promise<void>;
   onReuseMessage: (text: string) => void;
+  onBranchMessage: (message: AcpMessageItem) => void;
   onQuoteMessage: (text: string) => void;
   /** Sends the prompt of the last turn again (R9). */
   onRetryTurn: (target: AcpRetryTarget) => void;
@@ -293,37 +297,6 @@ type RowHandlers = {
   /** Focuses and expands the bottom Action Dock on a specific pending requestId. */
   onFocusActionDock?: (requestId: string) => void;
 };
-
-/** The last turn of the conversation, when it ended so that sending its prompt again
- *  makes sense (failed, a limit, an unknown reason), with the prompt that opened it. */
-export type AcpRetryTarget = {
-  turnItemId: string;
-  text: string;
-  /** The prompt carried attachments; the timeline knows only their labels. */
-  hasAttachments: boolean;
-};
-
-const RETRYABLE_TURN_REASONS: ReadonlySet<string> = new Set(['failed', 'limit', 'unknown']);
-
-/** The retry target of a timeline: its last turn end, when retryable, and the nearest
- *  user prompt of the conversation itself before it (never one of an earlier turn). */
-export function acpRetryTarget(timeline: readonly AcpTimelineItem[]): AcpRetryTarget | null {
-  let turnIndex = -1;
-  for (let index = timeline.length - 1; index >= 0; index -= 1) {
-    if (timeline[index].kind === 'turn') { turnIndex = index; break; }
-  }
-  const turn = turnIndex >= 0 ? timeline[turnIndex] : null;
-  if (!turn || turn.kind !== 'turn' || !RETRYABLE_TURN_REASONS.has(turn.reason)) return null;
-  for (let index = turnIndex - 1; index >= 0; index -= 1) {
-    const item = timeline[index];
-    if (item.kind === 'turn') return null;
-    if (item.kind !== 'message' || item.role !== 'user' || item.subagent) continue;
-    const hasAttachments = !!item.attachments?.length;
-    if (!item.text.trim() && !hasAttachments) return null;
-    return { turnItemId: turn.id, text: item.text, hasAttachments };
-  }
-  return null;
-}
 
 type SegmentRowProps = {
   segment: TimelineSegment;
@@ -342,6 +315,9 @@ type SegmentRowProps = {
   canOpenExternal: boolean;
   resolveImage?: (src: string) => string | null;
   canReuse: boolean;
+  canBranch: boolean;
+  branchDisabled: boolean;
+  branchTitle?: string;
   dockedAskUser: boolean;
   dockedApprovals: boolean;
   canFocusActionDock: boolean;
@@ -392,6 +368,9 @@ const SegmentRow = memo(function SegmentRow({
   canOpenExternal,
   resolveImage,
   canReuse,
+  canBranch,
+  branchDisabled,
+  branchTitle,
   dockedAskUser,
   dockedApprovals,
   canFocusActionDock,
@@ -425,6 +404,10 @@ const SegmentRow = memo(function SegmentRow({
           streaming={streamingId === item.id && item.role !== 'user'}
           canReuse={canReuse}
           onReuse={canReuse ? handlers.onReuseMessage : undefined}
+          canBranch={canBranch}
+          branchDisabled={branchDisabled}
+          branchTitle={branchTitle}
+          onBranch={canBranch ? handlers.onBranchMessage : undefined}
           onQuote={canReuse ? handlers.onQuoteMessage : undefined}
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
@@ -854,6 +837,12 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onFocusActionDock?: (requestId: string) => void;
   /** Reuses a previous user message in the composer draft (live sessions only). */
   onReuseMessage?: (text: string) => void;
+  /** Branches a new conversation from a historical main-conversation user message (R3). */
+  onBranchMessage?: (message: AcpMessageItem) => void;
+  /** Disables the historical-message branch button while keeping its reason tooltip visible. */
+  branchDisabled?: boolean;
+  /** Tooltip explaining the branch action or why it is currently unavailable. */
+  branchTitle?: string;
   /** Quotes an agent reply directly into the composer draft (live sessions only). */
   onQuoteMessage?: (text: string) => void;
   /** Sends the last turn's prompt again; absent while nothing can be sent (a turn runs,
@@ -901,6 +890,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   dockedApprovals = false,
   onFocusActionDock,
   onReuseMessage,
+  onBranchMessage,
+  branchDisabled = false,
+  branchTitle,
   onQuoteMessage,
   onRetryTurn,
   onQuickTrigger,
@@ -998,7 +990,17 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const live = acpIsLive(snapshot);
   const login = acpNeedsLogin(snapshot);
   const canReuse = live && !login && snapshot.state !== 'starting' && !!onReuseMessage;
-  const retryTarget = useMemo(() => acpRetryTarget(timeline), [timeline]);
+  const canBranch = !!onBranchMessage;
+  const attachmentImageLabel = t('sessions.acpAttachmentTypeImage');
+  const attachmentAudioLabel = t('sessions.acpAttachmentTypeAudio');
+  const attachmentFileLabel = t('sessions.acpAttachmentTypeFile');
+  const retryTarget = useMemo(() => acpRetryTarget(timeline, {
+    typeLabels: {
+      image: attachmentImageLabel,
+      audio: attachmentAudioLabel,
+      file: attachmentFileLabel,
+    },
+  }), [timeline, attachmentImageLabel, attachmentAudioLabel, attachmentFileLabel]);
   const canRetry = canReuse && !!onRetryTurn && snapshot.state === 'ready';
   const pendingList = snapshot.pending;
   const [buildSegments] = useState(createSegmentBuilder);
@@ -1056,6 +1058,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onRespondUrlElicitation,
     onOpenUrlElicitation,
     onReuseMessage,
+    onBranchMessage,
     onQuoteMessage,
     onRetryTurn,
     onFocusActionDock,
@@ -1072,6 +1075,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onRespondUrlElicitation,
     onOpenUrlElicitation,
     onReuseMessage,
+    onBranchMessage,
     onQuoteMessage,
     onRetryTurn,
     onFocusActionDock,
@@ -1092,6 +1096,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onRespondUrlElicitation: (requestId, action) => handlersRef.current.onRespondUrlElicitation?.(requestId, action) ?? Promise.reject(new Error('该视图不能回答链接提问')),
     onOpenUrlElicitation: (elicitationId) => handlersRef.current.onOpenUrlElicitation?.(elicitationId) ?? Promise.reject(new Error('该视图不能打开链接')),
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
+    onBranchMessage: (message) => handlersRef.current.onBranchMessage?.(message),
     onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
     onRetryTurn: (target) => handlersRef.current.onRetryTurn?.(target),
     onLocateItem: (id) => locateItemRef.current(id),
@@ -2103,6 +2108,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
               canOpenExternal={!!onOpenExternal}
               resolveImage={resolveImage}
               canReuse={canReuse}
+              canBranch={canBranch}
+              branchDisabled={branchDisabled}
+              branchTitle={branchTitle}
               dockedAskUser={dockedAskUser}
               dockedApprovals={dockedApprovals}
               canFocusActionDock={!!onFocusActionDock}

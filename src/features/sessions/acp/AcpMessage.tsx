@@ -205,6 +205,10 @@ export const AcpMessage = memo(function AcpMessage({
   renderMarkdown,
   canReuse = false,
   onReuse,
+  canBranch = false,
+  branchDisabled = false,
+  branchTitle,
+  onBranch,
   onQuote,
   onOpenPath,
   onOpenExternal,
@@ -226,6 +230,13 @@ export const AcpMessage = memo(function AcpMessage({
   /** Whether the conversation is live and accepts refilling user messages into the composer. */
   canReuse?: boolean;
   onReuse?: (text: string) => void;
+  /** Whether main-conversation user messages expose the "Branch from here" action (R3). */
+  canBranch?: boolean;
+  /** Disables the "Branch from here" button while keeping it visible with a reason tooltip. */
+  branchDisabled?: boolean;
+  /** Tooltip explaining the branch action or why it is currently disabled. */
+  branchTitle?: string;
+  onBranch?: (message: Message) => void;
   /** Quote an agent reply directly into the composer draft. */
   onQuote?: (text: string) => void;
   /** Open a local file link or inline-code path in the reply, similar to terminal links. */
@@ -448,6 +459,7 @@ export const AcpMessage = memo(function AcpMessage({
           ? t('sessions.acpMessageTo', { recipient: classification.recipient })
           : '';
     const showReuse = role === 'user' && canReuse && !!onReuse && message.text.trim().length > 0;
+    const showBranch = role === 'user' && !message.subagent && canBranch && !!onBranch;
     const imageAttachments = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type === 'image') ?? []) : [];
     const imageCount = imageAttachments.length;
     const userMediaRecords = role === 'user' ? media.filter((record) => record.kind === 'image' && record.messageId === message.id) : [];
@@ -496,6 +508,17 @@ export const AcpMessage = memo(function AcpMessage({
           >
             <Icon name="pencil" size={12} />
           </button>}
+          {showBranch && <button
+            type="button"
+            className={styles.iconAction}
+            data-acp-branch=""
+            disabled={branchDisabled}
+            aria-label={t('sessions.acpBranchFromHere')}
+            title={branchTitle || t('sessions.acpBranchFromHere')}
+            onClick={() => onBranch(message)}
+          >
+            <Icon name="branch" size={12} />
+          </button>}
           {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} />}
         </div>
       </div>
@@ -530,6 +553,7 @@ export const AcpMessage = memo(function AcpMessage({
 
   if (role === 'user') {
     const showReuse = canReuse && !!onReuse && message.text.trim().length > 0;
+    const showBranch = !message.subagent && canBranch && !!onBranch;
     const longMessage = userFoldCandidate && userOverflows;
     const userTextId = `${structuredBodyId}-user`;
     const imageAttachments = message.attachments?.filter((attachment) => attachment.type === 'image') ?? [];
@@ -585,7 +609,7 @@ export const AcpMessage = memo(function AcpMessage({
           </li>)}
         </ul>}
       </div>
-      {(copy || showReuse) && <div className={styles.messageTools}>
+      {(copy || showReuse || showBranch) && <div className={styles.messageTools}>
         {showReuse && <button
           type="button"
           className={`${styles.iconAction} ${styles.messageAction}`}
@@ -595,6 +619,17 @@ export const AcpMessage = memo(function AcpMessage({
           onClick={() => onReuse(message.text)}
         >
           <Icon name="pencil" size={12} />
+        </button>}
+        {showBranch && <button
+          type="button"
+          className={`${styles.iconAction} ${styles.messageAction}`}
+          data-acp-branch=""
+          disabled={branchDisabled}
+          aria-label={t('sessions.acpBranchFromHere')}
+          title={branchTitle || t('sessions.acpBranchFromHere')}
+          onClick={() => onBranch(message)}
+        >
+          <Icon name="branch" size={12} />
         </button>}
         {copy}
       </div>}

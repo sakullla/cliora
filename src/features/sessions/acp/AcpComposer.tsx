@@ -20,6 +20,7 @@ import { AcpSettings } from './AcpSettings';
 import { AcpTelemetryMeter } from './AcpTelemetryMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
 import { clearAcpDraft, readAcpDraft, writeAcpDraft } from './acpDraftStorage';
+import { resolveRetryDegradation } from './acpSummary';
 import {
   beginAcpSend, composerAttachments, endAcpSend, queueOf, queuePreview, queuedLabels,
   type QueuedPrompt,
@@ -98,10 +99,10 @@ export type AcpComposerHandle = {
    *  persists the draft even while hidden for ended (`!live`) or login-pending sessions
    *  without attempting to focus the hidden textarea. */
   fillDraft: (text: string, options?: { allowHidden?: boolean }) => boolean;
-  /** Send the prompt of the last turn again (R9). The attachments it carried go along
-   *  while this input still holds them from that send; otherwise only the text goes and
-   *  a notice says the attachments were not sent again. */
-  retry: (target: { turnItemId: string; text: string; hasAttachments: boolean }) => Promise<void>;
+  /** Send the prompt of the last turn again (R4/R9). The attachments it carried go along
+   *  while this input still holds them from that send; if attachments are no longer available,
+   *  the prompt is restored to the input with a missing-attachment notice instead of sending silently. */
+  retry: (target: { turnItemId: string; text: string; hasAttachments: boolean; attachmentNames?: string[] }) => Promise<void>;
   /** Quote text (a selection from the conversation) at the end of the draft, as a
    *  Markdown block quote followed by an empty line to type into; nothing is sent. */
   quoteIntoDraft: (text: string) => void;
@@ -1297,10 +1298,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   }
 
-  /** Sends the last turn's prompt again. What this input kept of that send is sent
-   *  as it was; a prompt it no longer holds goes as text only, with a notice when it
-   *  carried attachments. A draft that is just the restored prompt is cleared. */
-  async function retry(target: { turnItemId: string; text: string; hasAttachments: boolean }) {
+  /** Sends the last turn's prompt again (R4/R9). What this input kept of that send is sent
+   *  as it was; when attachments are no longer available, it never silently sends partial text—
+   *  instead it restores the prompt to the input (when non-empty), focuses the composer, and lists
+   *  the missing attachment names. A draft that is just the restored prompt is cleared on send. */
+  async function retry(target: { turnItemId: string; text: string; hasAttachments: boolean; attachmentNames?: string[] }) {
     if (!canSend || turnBusy || !live || hidden) return;
     if (imagesBusyNow()) { setBlocked('reading'); return; }
     // Kept only when it is the same turn and the same prompt the timeline shows
@@ -1323,9 +1325,37 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         text = removeImageReference(text, item.index, prefixes).text;
       }
     }
-    const lost = target.hasAttachments && !kept?.items.length;
-    if (!text && !items.length) {
-      if (lost) setNotices([t('sessions.acpRetryAttachmentsLost')]);
+    const plan = resolveRetryDegradation({
+      text,
+      hasAttachments: target.hasAttachments,
+      keptRecordItemCount: kept?.items.length ?? 0,
+      sendItemCount: items.length,
+      attachmentNames: target.attachmentNames,
+    });
+    if (plan.action === 'noop') return;
+    if (plan.action === 'refill_and_warn') {
+      const names = plan.lostAttachmentNames.join(isZh ? '、' : ', ');
+      setDismissed(null);
+      setError('');
+      setBlocked(null);
+      setText(plan.text, plan.text.length);
+      setNotices([
+        names
+          ? t('sessions.acpRetryAttachmentsLostWithNames', { names })
+          : t('sessions.acpRetryAttachmentsLost'),
+      ]);
+      return;
+    }
+    if (plan.action === 'warn_only') {
+      const names = plan.lostAttachmentNames.join(isZh ? '、' : ', ');
+      setError('');
+      setBlocked(null);
+      setNotices([
+        names
+          ? t('sessions.acpRetryAttachmentsLostOnlyWithNames', { names })
+          : t('sessions.acpRetryAttachmentsLostOnly'),
+      ]);
+      requestAnimationFrame(() => { inputRef.current?.focus(); });
       return;
     }
     if (!beginAcpSend(sessionId)) { setError(t('sessions.acpSendBusy')); return; }
@@ -1344,7 +1374,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         setBrokenImages({});
         resetImageSeqIfEmpty(remaining);
       }
-      setNotices(lost ? [t('sessions.acpRetryAttachmentsLost')] : []);
+      setNotices([]);
       if (draftRef.current.trim() === text.trim()) {
         draftRef.current = '';
         draftDirtyRef.current = false;

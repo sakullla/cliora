@@ -7,7 +7,9 @@ import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
 import { AcpPermissionCard, digitShortcuts } from './AcpPermissionCard';
 import { initialFormValues, normalizeElicitationCopy, type FormValue } from './composerModel';
+import { collectBatchablePermissions, runBatchApproval, type BatchApprovalResult } from './acpBatchApproval';
 import { accessTitleKey, displayPath, isAskUserItem, pendingRequest, previewText, visibleControls } from './acpView';
+import acpStyles from './acp.module.css';
 import styles from './acpComposer.module.css';
 
 export type AcpAskUserItem = Extract<AcpTimelineItem, { kind: 'elicitation' | 'tool' }>;
@@ -216,13 +218,22 @@ export function AcpActionDock({
   }, []);
   const [drafts, setDrafts] = useState<Record<string, Record<string, FormValue>>>({});
   const [expiredNotice, setExpiredNotice] = useState('');
+  const [batchRunning, setBatchRunning] = useState(false);
+  const [batchResult, setBatchResult] = useState<{ summary: string; result: BatchApprovalResult } | null>(null);
 
+  const snapshotRef = useRef(snapshot);
+  snapshotRef.current = snapshot;
+  const mountedRef = useRef(true);
+  useEffect(() => () => { mountedRef.current = false; }, []);
+  const batchRunningRef = useRef(false);
   const prevLiveIdsRef = useRef<string[]>(liveIds);
   const submittedRef = useRef(new Set<string>());
   const dockRef = useRef<HTMLElement | null>(null);
   // One id prefix per dock, so two split panes never claim the same tab/panel pair.
   const dockId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+
+  const batchPlan = useMemo(() => collectBatchablePermissions(liveItems), [liveItems]);
 
   // Sync active request, clean expired drafts, and detect asynchronous withdrawals/expirations.
   useEffect(() => {
@@ -251,7 +262,7 @@ export function AcpActionDock({
         }
         return changed ? next : current;
       });
-      if (anyAsyncExpired) {
+      if (anyAsyncExpired && !batchRunningRef.current) {
         setExpiredNotice(t('sessions.acpAskDockExpired'));
       }
     }
@@ -260,6 +271,7 @@ export function AcpActionDock({
       // Fresh wave of pending actions opens expanded so the user sees it right away.
       setMinimized(false);
       setExpiredNotice('');
+      setBatchResult(null);
     }
 
     setActiveRequestId((current) => {
@@ -275,6 +287,13 @@ export function AcpActionDock({
     const timer = window.setTimeout(() => setExpiredNotice(''), 4500);
     return () => window.clearTimeout(timer);
   }, [expiredNotice, liveIds.length]);
+
+  // Auto-dismiss standalone batch completion summary when no live items remain.
+  useEffect(() => {
+    if (!batchResult || liveIds.length > 0) return undefined;
+    const timer = window.setTimeout(() => setBatchResult(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [batchResult, liveIds.length]);
 
   // External focus trigger: expands and focuses the requested live item.
   useEffect(() => {
@@ -315,8 +334,10 @@ export function AcpActionDock({
   };
 
   function trackAnswerPermission(requestId: string, optionId: string | null) {
+    if (batchRunningRef.current) return;
     submittedRef.current.add(requestId);
     setExpiredNotice('');
+    setBatchResult(null);
     try {
       const result = shortcutCtxRef.current.onAnswerPermission(requestId, optionId);
       if (result && typeof (result as Promise<void>).catch === 'function') {
@@ -330,10 +351,12 @@ export function AcpActionDock({
   }
 
   function trackAnswerAccess(requestId: string, decision: AccessAnswer) {
+    if (batchRunningRef.current) return;
     const handler = shortcutCtxRef.current.onAnswerAccess;
     if (!handler) return;
     submittedRef.current.add(requestId);
     setExpiredNotice('');
+    setBatchResult(null);
     try {
       const result = handler(requestId, decision);
       if (result && typeof (result as Promise<void>).catch === 'function') {
@@ -343,6 +366,43 @@ export function AcpActionDock({
       }
     } catch {
       submittedRef.current.delete(requestId);
+    }
+  }
+
+  function formatBatchResultSummary(result: BatchApprovalResult): string {
+    const parts: string[] = [];
+    if (result.succeeded > 0) parts.push(t('sessions.acpBatchResultSucceeded', { count: result.succeeded }));
+    if (result.expired > 0) parts.push(t('sessions.acpBatchResultExpired', { count: result.expired }));
+    if (result.failed > 0) parts.push(t('sessions.acpBatchResultFailed', { count: result.failed }));
+    if (!parts.length) parts.push(t('sessions.acpBatchResultSucceeded', { count: 0 }));
+    return `${t('sessions.acpBatchResultPrefix')}${parts.join(' · ')}`;
+  }
+
+  async function handleBatchApproval(mode: 'allow' | 'reject') {
+    if (batchRunningRef.current || shortcutCtxRef.current.busyKey) return;
+    const plan = mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce;
+    if (plan.length < 2) return;
+    batchRunningRef.current = true;
+    setBatchRunning(true);
+    setExpiredNotice('');
+    setBatchResult(null);
+    try {
+      const result = await runBatchApproval(plan, {
+        isStillPending: (requestId) => snapshotRef.current.pending.includes(requestId),
+        isCancelled: () => !mountedRef.current,
+        onBeforeSubmit: (requestId) => { submittedRef.current.add(requestId); },
+        onSubmitFailed: (requestId) => { submittedRef.current.delete(requestId); },
+        answer: (requestId, optionId) => shortcutCtxRef.current.onAnswerPermission(requestId, optionId),
+      });
+      if (mountedRef.current) {
+        setExpiredNotice('');
+        setBatchResult({ summary: formatBatchResultSummary(result), result });
+      }
+    } finally {
+      batchRunningRef.current = false;
+      if (mountedRef.current) {
+        setBatchRunning(false);
+      }
     }
   }
 
@@ -363,7 +423,7 @@ export function AcpActionDock({
       if (pane && !pane.hasAttribute('data-focused') && (!target || !dock.contains(target))) return;
 
       const { activeItem: item, activeId: reqId, activeKind: kind, activeAnswerable: canAnswer, busyKey: busy } = shortcutCtxRef.current;
-      if (!item || !reqId || !canAnswer || (busy && busy === reqId)) return;
+      if (batchRunningRef.current || !item || !reqId || !canAnswer || (busy && busy === reqId)) return;
 
       const digit = Number(event.key);
       if (kind === 'permission' && item.kind === 'tool' && item.permission && !item.permission.userQuestion) {
@@ -400,6 +460,30 @@ export function AcpActionDock({
   }, [active, minimized, liveItems.length]);
 
   if (!liveItems.length || !activeItem) {
+    if (batchResult) {
+      const hasIssues = batchResult.result.expired > 0 || batchResult.result.failed > 0;
+      return <div
+        className={acpStyles.batchResultBanner}
+        role="status"
+        data-acp-batch-result=""
+        data-has-issues={hasIssues ? 'true' : undefined}
+        data-batch-succeeded={batchResult.result.succeeded}
+        data-batch-expired={batchResult.result.expired}
+        data-batch-failed={batchResult.result.failed}
+      >
+        <Icon name={hasIssues ? 'alert' : 'check'} size={12} />
+        <span>{batchResult.summary}</span>
+        <button
+          type="button"
+          className={styles.trayRemove}
+          aria-label={t('sessions.acpNoticeDismiss')}
+          title={t('sessions.acpNoticeDismiss')}
+          onClick={() => setBatchResult(null)}
+        >
+          <Icon name="close" size={10} />
+        </button>
+      </div>;
+    }
     if (!expiredNotice) return null;
     return <div className={styles.askExpiredBanner} role="status" data-acp-ask-expired="">
       <Icon name="info" size={12} />
@@ -612,6 +696,46 @@ export function AcpActionDock({
       </div>
     </div>
 
+    {(batchPlan.hasBatchActions || batchRunning) && <div
+      className={acpStyles.batchBar}
+      role="group"
+      aria-label={t('sessions.acpBatchApprovalLabel')}
+      data-acp-batch-bar=""
+      data-batch-count={batchPlan.eligibleCount}
+      aria-busy={batchRunning || undefined}
+    >
+      <span className={acpStyles.batchSummary} data-acp-batch-summary="">
+        <Icon name="shield" size={12} />
+        <span>
+          {batchRunning
+            ? t('sessions.acpBatchRunning')
+            : t('sessions.acpBatchApprovalSummary', { count: batchPlan.eligibleCount })}
+        </span>
+      </span>
+      <div className={acpStyles.batchActions}>
+        {batchPlan.canBatchAllow && <button
+          type="button"
+          className={`${acpStyles.action} ${acpStyles.batchButton}`}
+          data-variant="primary"
+          data-acp-batch-allow=""
+          disabled={batchRunning || Boolean(busyKey)}
+          onClick={() => void handleBatchApproval('allow')}
+        >
+          {t('sessions.acpBatchAllowOnce', { count: batchPlan.allowOnce.length })}
+        </button>}
+        {batchPlan.canBatchReject && <button
+          type="button"
+          className={`${acpStyles.action} ${acpStyles.batchButton}`}
+          data-variant="quiet"
+          data-acp-batch-reject=""
+          disabled={batchRunning || Boolean(busyKey)}
+          onClick={() => void handleBatchApproval('reject')}
+        >
+          {t('sessions.acpBatchRejectOnce', { count: batchPlan.rejectOnce.length })}
+        </button>}
+      </div>
+    </div>}
+
     {liveItems.length > 1 && <div className={styles.askTabs} role="tablist" aria-label={dockLabel} onKeyDown={handleTabsKeyDown}>
       {liveItems.map((item, index) => {
         const id = requestIdOf(item);
@@ -643,6 +767,28 @@ export function AcpActionDock({
           {dirty && <span className={styles.askTabDot} aria-hidden="true" />}
         </button>;
       })}
+    </div>}
+
+    {batchResult && <div
+      className={acpStyles.batchResultInline}
+      role="status"
+      data-acp-batch-result=""
+      data-has-issues={batchResult.result.expired > 0 || batchResult.result.failed > 0 ? 'true' : undefined}
+      data-batch-succeeded={batchResult.result.succeeded}
+      data-batch-expired={batchResult.result.expired}
+      data-batch-failed={batchResult.result.failed}
+    >
+      <Icon name={batchResult.result.expired > 0 || batchResult.result.failed > 0 ? 'alert' : 'check'} size={12} />
+      <span>{batchResult.summary}</span>
+      <button
+        type="button"
+        className={styles.trayRemove}
+        aria-label={t('sessions.acpNoticeDismiss')}
+        title={t('sessions.acpNoticeDismiss')}
+        onClick={() => setBatchResult(null)}
+      >
+        <Icon name="close" size={10} />
+      </button>
     </div>}
 
     {expiredNotice && <div className={styles.askExpiredInline} role="status" data-acp-ask-expired="">
@@ -683,7 +829,7 @@ export function AcpActionDock({
         access={activeItem}
         toolName={toolName}
         answerable={activeAnswerable}
-        busy={busyKey === activeId}
+        busy={batchRunning || busyKey === activeId}
         directory={snapshot.directory}
         docked
         onAnswer={trackAnswerAccess}
@@ -697,7 +843,7 @@ export function AcpActionDock({
         rawInput={activeItem.rawInput}
         content={activeItem.content}
         directory={snapshot.directory}
-        busy={busyKey === activeId}
+        busy={batchRunning || busyKey === activeId}
         docked
         onAnswer={trackAnswerPermission}
       /> : null}

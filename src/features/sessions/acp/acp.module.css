@@ -109,6 +109,7 @@ details[open] > summary > .disclosure,
 [data-acp-raw-input] > .linkAction:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .iconAction { display: inline-grid; flex: none; place-items: center; width: 26px; height: 26px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .iconAction:hover:not(:disabled) { border-color: transparent; background: var(--row-hover); color: var(--text); }
+.iconAction:disabled { cursor: not-allowed; opacity: .45; }
 .iconAction[data-copy-result='copied'] { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
 .iconAction[data-copy-result='failed'] { color: var(--danger); }
 
@@ -2510,3 +2511,94 @@ button.autoApproveRow:hover .autoApproveSubject,
 .toolOutput { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .toolOutput[data-error] .fieldLabel { color: var(--danger); }
 .toolOutput[data-error] .toolPre { border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); }
+
+/* Concurrent one-time tool permission batch approval strip inside AcpActionDock (R5). */
+.batchBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5) var(--space-2_5);
+  min-width: 0;
+  padding: var(--space-1_5) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--acp-waiting) 6%, var(--acp-surface-subtle));
+}
+.batchSummary {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  overflow-wrap: anywhere;
+}
+.batchSummary > svg {
+  flex: none;
+  color: var(--acp-waiting);
+}
+.batchActions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  flex: none;
+  max-width: 100%;
+}
+.batchButton {
+  min-height: 26px;
+  padding: 0 var(--space-2_5);
+  font-size: var(--fs-micro);
+  border-radius: var(--radius-sm);
+}
+.batchResultBanner {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: var(--acp-column, 860px);
+  margin: var(--space-1_5) auto 0;
+  padding: var(--space-1_5) var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--acp-surface);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+}
+.batchResultBanner > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.batchResultInline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 84%, var(--acp-canvas));
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+}
+.batchResultInline > span {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.batchResultBanner[data-has-issues='true'],
+.batchResultInline[data-has-issues='true'] {
+  border-color: color-mix(in srgb, var(--warning) 42%, var(--line));
+  color: var(--text);
+}
+.batchResultBanner[data-has-issues='true'] > svg,
+.batchResultInline[data-has-issues='true'] > svg {
+  flex: none;
+  color: var(--warning);
+}
+.batchResultBanner > svg,
+.batchResultInline > svg {
+  flex: none;
+  color: var(--success);
+}
