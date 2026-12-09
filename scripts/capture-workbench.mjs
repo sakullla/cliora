@@ -221,7 +221,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
     const acpLargeRounds = acpMode === 'large' || acpMode === 'large-perf' ? 600 : acpMode === 'large-perf-2x' ? 1200 : 0;
     const acpPerf = acpMode === 'large-perf' || acpMode === 'large-perf-2x' || acpMode === 'large-perf-ref';
     const acpLargeScene = acpLargeRounds > 0 || acpPerf;
-    const acpState = acpMode === 'starting' ? 'starting' : acpMode === 'stopping' ? 'stopping' : acpMode === 'permission' || acpMode === 'form' || acpMode === 'access' ? 'waiting_permission' : acpMode === 'login' ? 'auth_required'
+    const acpState = acpMode === 'starting' ? 'starting' : acpMode === 'stopping' ? 'stopping' : acpMode === 'permission' || acpMode === 'batch-approval' || acpMode === 'form' || acpMode === 'access' ? 'waiting_permission' : acpMode === 'login' ? 'auth_required'
       : acpMode === 'disconnected' ? 'closed' : acpMode === 'tools' || acpMode === 'process' || acpMode === 'queue' || acpMode === 'waited' || acpLargeScene ? 'running' : 'ready';
     const acpNativeId = acpMode === 'login' ? null : 'native-acp-1';
     const acpAuthError = acpMode === 'login' ? 'agent 要求先登录：没有找到有效的凭据' : null;
@@ -407,9 +407,73 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       ],
       models: null,
     };
+    const acpMultiHunkDiff = () => {
+      const oldLines = [
+        '.toolbar {',
+        '  display: flex;',
+        '  padding: 6px 10px;',
+        '  gap: 6px;',
+        '}',
+        '.spacer-1 { min-width: 0; }',
+        '.spacer-2 { min-width: 0; }',
+        '.spacer-3 { min-width: 0; }',
+        '.spacer-4 { min-width: 0; }',
+        '.spacer-5 { min-width: 0; }',
+        '.spacer-6 { min-width: 0; }',
+        '.menuItem {',
+        '  height: 28px;',
+        '  padding: 0 8px;',
+        '}',
+        '.spacer-7 { min-width: 0; }',
+        '.spacer-8 { min-width: 0; }',
+        '.spacer-9 { min-width: 0; }',
+        '.spacer-10 { min-width: 0; }',
+        '.spacer-11 { min-width: 0; }',
+        '.spacer-12 { min-width: 0; }',
+        '.batchBar {',
+        '  border-radius: 4px;',
+        '}',
+      ].join('\n') + '\n';
+      const newLines = oldLines
+        .replace('padding: 6px 10px;\n  gap: 6px;', 'padding: var(--space-1) var(--space-2_5);\n  gap: var(--space-1_5);')
+        .replace('height: 28px;\n  padding: 0 8px;', 'height: var(--control-height-sm);\n  padding: 0 var(--space-2);')
+        .replace('border-radius: 4px;', 'border-radius: var(--radius-sm);');
+      return [
+        acpMessage('m1', 'user', '把工作台样式里的三处像素值改成共享令牌。'),
+        acpTool('dh1', '编辑 SessionWorkbench.module.css', 'edit', 'completed', {
+          locations: [{ path: acpStyles, line: 3 }],
+          content: [{ type: 'diff', path: acpStyles, oldText: oldLines, newText: newLines, truncated: false }],
+        }),
+        acpMessage('m2', 'agent', '已完成三处样式令牌替换，可在 Diff 抽屉按 Hunk 逐处审阅。'),
+        acpEnd('turn-1'),
+      ];
+    };
+    const acpBatchApproval = () => {
+      const options = [
+        { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
+        { optionId: 'allow-always', name: '总是允许', kind: 'allow_always' },
+        { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
+      ];
+      return [
+        acpMessage('m1', 'user', '并发运行样式令牌检查、单元测试和类型构建。'),
+        acpMessage('m2', 'agent', '即将执行 3 条检查命令，等待你的审批。'),
+        acpTool('b1', '运行 node --test tests/native/style-tokens.test.mjs', 'execute', 'pending', {
+          rawInput: '{"command":"node --test tests/native/style-tokens.test.mjs"}',
+          permission: { requestId: 'b1', turnId: 'turn-1', options },
+        }),
+        acpTool('b2', '运行 npm run test:unit', 'execute', 'pending', {
+          rawInput: '{"command":"npm run test:unit"}',
+          permission: { requestId: 'b2', turnId: 'turn-1', options },
+        }),
+        acpTool('b3', '运行 npm run build', 'execute', 'pending', {
+          rawInput: '{"command":"npm run build"}',
+          permission: { requestId: 'b3', turnId: 'turn-1', options },
+        }),
+      ];
+    };
     const acpTimeline = acpMode === 'empty' || acpMode === 'starting' ? [] : acpLargeScene ? acpLarge(acpLargeRounds) : acpMode === 'long' ? acpLong() : acpMode === 'startup' ? acpStartup()
       : acpMode === 'process' || acpMode === 'process-done' || acpMode === 'queue' ? acpProcess(acpMode === 'process-done') : acpMode === 'tools' ? acpTools() : acpMode === 'yolo' ? acpYolo() : acpMode === 'disconnected' ? acpDisconnected() : acpMode === 'access' ? acpAccess()
-        : acpMode === 'images' ? acpImages() : acpMode === 'waited' ? [acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'), acpMessage('m2', 'agent', '我先读工具栏样式和令牌定义，确认间距现在来自哪里。')]
+        : acpMode === 'images' ? acpImages() : acpMode === 'diff-hunk' ? acpMultiHunkDiff() : acpMode === 'batch-approval' ? acpBatchApproval() : acpMode === 'waited' ? [acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'), acpMessage('m2', 'agent', '我先读工具栏样式和令牌定义，确认间距现在来自哪里。')]
           : acpMode === 'resume' ? [acpMessage('m1', 'user', '继续上次的改动。'), acpMessage('m2', 'agent', '上次停在这里：工具栏间距已经改成令牌相加。'), acpEnd('turn-1')] : null;
     // The ternary's other arms stay literal so the contract test can read the fixture's
     // top-level keys; a bare identifier would be parsed as a key of the snapshot.
@@ -450,7 +514,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           } },
         }] : []),
       ],
-      pending: acpMode === 'permission' ? ['r1'] : acpMode === 'form' ? ['q1'] : acpMode === 'access' ? ['access-r1-request'] : [],
+      pending: acpMode === 'permission' ? ['r1'] : acpMode === 'batch-approval' ? ['b1', 'b2', 'b3'] : acpMode === 'form' ? ['q1'] : acpMode === 'access' ? ['access-r1-request'] : [],
       grants: acpMode === 'access' ? ['write'] : [],
       terminals: acpLargeScene ? acpLargeTerminals(acpLargeRounds) : acpTerminals,
       omittedTerminalIds: acpLargeScene ? acpLargeOmitted(acpLargeRounds) : [],
@@ -1464,7 +1528,7 @@ const themes = themeOption === 'all' ? ['light', 'dark'] : [themeOption];
 // R19–R21 (the conversation's controls) are part of that review: each named state they
 // were asked for is one scene, and the pairs (failed/retried, reading/loaded,
 // restored/faded, closed/open) are the reproduction-and-fix evidence R22 asks for.
-const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-tools', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
+const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-tools', 'workbench-acp-more-menu', 'workbench-acp-diff-hunk', 'workbench-acp-batch-approval', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
   'workbench-task-dialog', 'workbench-task-states', 'workbench-restore-mixed',
   'workbench-acp-settings-closed', 'workbench-acp-settings-menu', 'workbench-acp-settings-open', 'workbench-acp-settings-filter',
   'workbench-acp-files-match', 'workbench-acp-files-empty', 'workbench-acp-files-truncated', 'workbench-acp-files-failed', 'workbench-acp-files-retried', 'workbench-acp-reference',
@@ -1783,6 +1847,70 @@ for (const width of widths) {
     await drawer.waitFor();
     await drawer.locator('[data-content="diff"]').first().waitFor();
   }, false, null, null, null, false, null, 'process-done');
+  // R1/R7: expanded two-level stage `···` menu flips left near right edge without viewport clipping or overflow.
+  await shot('workbench-acp-more-menu-' + theme + '-' + width, theme, width, async (page) => {
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
+    const rootMenu = page.locator('[data-workbench-menu="root"]');
+    await rootMenu.waitFor();
+    await expect.poll(async () => ((await rootMenu.boundingBox())?.x ?? -10000)).toBeGreaterThanOrEqual(4);
+    await rootMenu.locator('[data-submenu-id="organize-and-view"]').click();
+    const submenu = page.locator('[data-workbench-menu="submenu"][data-submenu-for="organize-and-view"]');
+    await submenu.waitFor();
+    await expect.poll(async () => ((await submenu.boundingBox())?.x ?? -10000)).toBeGreaterThanOrEqual(4);
+    const rootBox = await rootMenu.boundingBox();
+    const subBox = await submenu.boundingBox();
+    const viewport = page.viewportSize();
+    if (!rootBox || !subBox) throw new Error('Stage two-level menu box unavailable');
+    if (rootBox.x < 4 || rootBox.x + rootBox.width > viewport.width - 4 || subBox.x < 4 || subBox.x + subBox.width > viewport.width - 4) {
+      throw new Error('Stage two-level menu clipped horizontally: ' + JSON.stringify({ rootBox, subBox, viewport }));
+    }
+    if (subBox.y < 4 || subBox.y + subBox.height > viewport.height - 4) {
+      throw new Error('Stage submenu clipped vertically: ' + JSON.stringify({ subBox, viewport }));
+    }
+    return { side: await submenu.getAttribute('data-submenu-side'), rootBox, subBox };
+  }, false, null, null, null, false, null, 'conversation');
+  // R6/R7: multi-hunk Diff drawer with Hunk navigation toolbar unclipped across 720px and 1360px.
+  await shot('workbench-acp-diff-hunk-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    await panel.locator('[data-acp-process-files-link]').first().click();
+    const drawer = panel.locator('[data-acp-diff-drawer]');
+    await drawer.waitFor();
+    const nav = drawer.locator('[data-diff-hunk-nav]');
+    const counter = drawer.locator('[data-diff-hunk-counter]');
+    await nav.waitFor();
+    await expect(counter).toHaveText('1 / 3');
+    await drawer.locator('[data-diff-hunk-next]').click();
+    await expect(counter).toHaveText('2 / 3');
+    const navBox = await nav.boundingBox();
+    const viewport = page.viewportSize();
+    if (!navBox || navBox.x < 0 || navBox.x + navBox.width > viewport.width + 1) {
+      throw new Error('Diff Hunk navigation clipped: ' + JSON.stringify({ navBox, viewport }));
+    }
+    return { counter: (await counter.textContent()).trim(), navBox };
+  }, false, null, null, null, false, null, 'diff-hunk');
+  // R5/R7: concurrent one-time tool permissions batch approval bar unclipped across 720px and 1360px.
+  await shot('workbench-acp-batch-approval-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    const batchBar = panel.locator('[data-acp-batch-bar]');
+    await batchBar.waitFor();
+    await expect(batchBar).toHaveAttribute('data-batch-count', '3');
+    const allowBtn = batchBar.locator('[data-acp-batch-allow]');
+    const rejectBtn = batchBar.locator('[data-acp-batch-reject]');
+    await allowBtn.waitFor();
+    await rejectBtn.waitFor();
+    const barBox = await batchBar.boundingBox();
+    const viewport = page.viewportSize();
+    if (!barBox || barBox.x < 0 || barBox.x + barBox.width > viewport.width + 1) {
+      throw new Error('Batch approval bar clipped: ' + JSON.stringify({ barBox, viewport }));
+    }
+    return {
+      count: await batchBar.getAttribute('data-batch-count'),
+      allow: (await allowBtn.textContent()).trim(),
+      reject: (await rejectBtn.textContent()).trim(),
+      barBox,
+    };
+  }, false, null, null, null, false, null, 'batch-approval');
   // The conversation keeps its composer and message order at the narrowest supported width.
   if (width <= 720) await shot('workbench-acp-narrow-' + theme + '-' + width, theme, width, null, false, null, null, null, false, null, 'conversation');
   // The input and session controls: selectors (folded into "⋯" when narrow), the `/`

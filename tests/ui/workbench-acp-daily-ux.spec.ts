@@ -285,6 +285,20 @@ test('R3: branching from a historical user message prefills protocol fork or deg
   await page.locator('[role="tab"][data-session-id="c-fork"]').click();
   await expect(inputOf(forkPanel)).toHaveValue('');
 
+  // Fork failure path (R3 AC3): shows explicit error notice, keeps active session on c-fork,
+  // and preserves both original messages and any unsent draft verbatim.
+  await inputOf(forkPanel).fill('未发送的原会话草稿内容');
+  await page.evaluate(() => { (window as any).__acpTest.failFork = '远端分叉服务不可用'; });
+  await u2.hover();
+  await branchBtn.click();
+  await expect(page.getByRole('alert').or(page.getByRole('status')).filter({ hasText: '远端分叉服务不可用' }).first()).toBeVisible();
+  await expect(forkPanel).toBeVisible();
+  await expect(page.locator('[role="tab"][data-session-id="c-fork"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(forkPanel.locator('[data-item-id="u1"]')).toContainText('第一轮背景：初始化路由');
+  await expect(forkPanel.locator('[data-item-id="m2"]')).toContainText('已加上灰度开关。');
+  await expect(inputOf(forkPanel)).toHaveValue('未发送的原会话草稿内容');
+  await page.evaluate(() => { (window as any).__acpTest.failFork = null; });
+
   // Degraded path (fork === false): launches fresh conversation with prior-only summary + original message, no auto-send.
   await page.locator('[role="tab"][data-session-id="c-nofork"]').click();
   const noForkPanel = panelOf(page, 'c-nofork');
@@ -624,6 +638,27 @@ for (const theme of ['light', 'dark'] as const) {
         { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
         { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
       ];
+      const multiHunkOld = [
+        '.head { gap: 4px; }',
+        '.row-1 { margin: 0; }',
+        '.row-2 { margin: 0; }',
+        '.row-3 { margin: 0; }',
+        '.row-4 { margin: 0; }',
+        '.row-5 { margin: 0; }',
+        '.row-6 { margin: 0; }',
+        '.body { padding: 6px; }',
+        '.row-7 { margin: 0; }',
+        '.row-8 { margin: 0; }',
+        '.row-9 { margin: 0; }',
+        '.row-10 { margin: 0; }',
+        '.row-11 { margin: 0; }',
+        '.row-12 { margin: 0; }',
+        '.foot { border-radius: 4px; }',
+      ].join('\n') + '\n';
+      const multiHunkNew = multiHunkOld
+        .replace('gap: 4px;', 'gap: var(--space-1);')
+        .replace('padding: 6px;', 'padding: var(--space-1_5);')
+        .replace('border-radius: 4px;', 'border-radius: var(--radius-sm);');
       await installAcpMock(page, {
         theme,
         interaction: 'acp',
@@ -646,6 +681,26 @@ for (const theme of ['light', 'dark'] as const) {
             timeline: [agentMessage('m2', '另一条会话里的关键词布局检测')] as never,
           }),
         ],
+        worktreeChanges: {
+          a1: {
+            available: true,
+            reason: null,
+            branch: 'feat/daily-ux',
+            truncated: false,
+            files: [{ path: 'src/toolbar.css', oldPath: null, status: 'modify', additions: 3, deletions: 3 }],
+          },
+        },
+        worktreeDiffs: {
+          'src/toolbar.css': {
+            path: 'src/toolbar.css',
+            oldPath: null,
+            change: 'modify',
+            oldText: multiHunkOld,
+            newText: multiHunkNew,
+            isBinary: false,
+            truncated: false,
+          },
+        },
       });
       await openWorkbench(page);
       const panel = panelOf(page, 'a1');
@@ -695,6 +750,28 @@ for (const theme of ['light', 'dark'] as const) {
       expect(findBox.x + findBox.width).toBeLessThanOrEqual(width + 1);
       await assertNoOverflow('cross-session find open');
       await page.keyboard.press('Escape');
+
+      // 4. Diff Hunk navigation toolbar stays visible and unclipped at both 720px and 1360px.
+      await page.locator('[data-tool="inspector"]').click();
+      const inspector = panel.locator('[data-acp-inspector]');
+      await expect(inspector).toBeVisible();
+      await inspector.locator('[data-acp-inspector-tab="changes"]').click();
+      await inspector.locator('[data-acp-inspector-file="src/toolbar.css"]').click();
+      const drawer = inspector.locator('[data-acp-diff-drawer]');
+      await expect(drawer).toBeVisible();
+      const hunkNav = drawer.locator('[data-diff-hunk-nav]');
+      const hunkCounter = drawer.locator('[data-diff-hunk-counter]');
+      await expect(hunkNav).toBeVisible();
+      await expect(hunkCounter).toHaveText('1 / 3');
+      const hunkBox = (await hunkNav.boundingBox())!;
+      expect(hunkBox.x, 'hunk nav left').toBeGreaterThanOrEqual(0);
+      expect(hunkBox.x + hunkBox.width, 'hunk nav right').toBeLessThanOrEqual(width + 1);
+      expect(hunkBox.y, 'hunk nav top').toBeGreaterThanOrEqual(0);
+      expect(hunkBox.y + hunkBox.height, 'hunk nav bottom').toBeLessThanOrEqual(820 + 1);
+      await drawer.locator('[data-diff-hunk-next]').click();
+      await expect(hunkCounter).toHaveText('2 / 3');
+      await assertNoOverflow('diff hunk nav open');
+      await drawer.locator('[data-acp-diff-drawer-close]').click();
     });
   }
 }

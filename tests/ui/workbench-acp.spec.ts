@@ -720,15 +720,23 @@ test('the pane opens straight onto the timeline: one row of icon actions, value-
   await expect(dialog).toHaveCount(0);
   await expect(more).toBeFocused();
 
-  // A conversation without diagnostics has no such entry.
+  // A conversation without diagnostics clears the warning count on the submenu group and
+  // reverts the nested item from "诊断信息（N 条）" back to "连接与诊断".
   await page.evaluate(() => (window as any).__acpSessionState('a1', { diagnostics: [], seq: 2 }));
   await expect(panel.locator('[data-acp-state]')).toHaveAttribute('data-acp-state', 'ready');
   await expect.poll(async () => {
     await more.click();
     const visible = await page.getByRole('menuitem', { name: '历史会话…', exact: true }).isVisible();
-    const diagnostics = await page.getByRole('menuitem', { name: /诊断信息/ }).count();
+    const group = page.locator('[data-submenu-id="session-and-diagnostics"]');
+    const groupText = (await group.textContent()) ?? '';
+    await group.click();
+    const submenu = page.locator('[data-workbench-menu="submenu"][data-submenu-for="session-and-diagnostics"]');
+    await submenu.waitFor({ state: 'visible' });
+    const diagnostics = await submenu.getByRole('menuitem', { name: /诊断信息/ }).count();
+    const diagText = ((await submenu.locator('[data-acp-menu-diagnostics]').textContent()) ?? '').trim();
     await page.keyboard.press('Escape');
-    return visible && diagnostics === 0;
+    await page.keyboard.press('Escape');
+    return visible && !/条/.test(groupText) && diagnostics === 0 && diagText.includes('连接与诊断');
   }).toBe(true);
 
   // A 720px window keeps the card on one line without overflow; the settings fold.
