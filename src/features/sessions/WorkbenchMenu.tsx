@@ -52,6 +52,7 @@ export function WorkbenchMenu({
   const restoredOnCloseRef = useRef(false);
   const triggerRef = useRef<HTMLElement | null>(trigger);
   triggerRef.current = trigger;
+  const lastMenuKeyRef = useRef(menuKey);
 
   const [rootBox, setRootBox] = useState<MenuPoint | null>(null);
   const [openSubmenuId, setOpenSubmenuId] = useState<string | null>(null);
@@ -107,15 +108,6 @@ export function WorkbenchMenu({
     setSubmenuBox(null);
   }, [clearHoverTimer, openSubmenuId]);
 
-  // Reset submenu when transitioning between menus (e.g., right-click menu -> stage menu).
-  useEffect(() => {
-    clearHoverTimer();
-    setOpenSubmenuId(null);
-    setSubmenuBox(null);
-    setRootBox(null);
-    restoredOnCloseRef.current = false;
-  }, [menuKey, clearHoverTimer]);
-
   // Clear timer and restore focus on unmount if focus fell to body.
   useEffect(() => {
     return () => {
@@ -131,8 +123,17 @@ export function WorkbenchMenu({
     };
   }, [clearHoverTimer]);
 
-  // Measure and clamp root menu position, and focus first enabled item.
+  // Measure and clamp root menu position, reset submenu on menuKey transitions, and focus first enabled item.
   useLayoutEffect(() => {
+    const keyChanged = lastMenuKeyRef.current !== menuKey;
+    if (keyChanged) {
+      lastMenuKeyRef.current = menuKey;
+      clearHoverTimer();
+      focusSubmenuOnOpenRef.current = false;
+      restoredOnCloseRef.current = false;
+      setOpenSubmenuId(null);
+      setSubmenuBox(null);
+    }
     const node = rootRef.current;
     if (!node) return;
     const next = computeRootMenuPosition(
@@ -140,17 +141,17 @@ export function WorkbenchMenu({
       { width: node.offsetWidth, height: node.offsetHeight },
       { width: window.innerWidth, height: window.innerHeight },
     );
-    setRootBox(next);
+    setRootBox((prev) => (prev && prev.left === next.left && prev.top === next.top ? prev : next));
     const active = document.activeElement;
-    if (!active || (!node.contains(active) && !submenuRef.current?.contains(active))) {
+    if (keyChanged || !active || (!node.contains(active) && !submenuRef.current?.contains(active))) {
       enabledMenuItems(node)[0]?.focus({ preventScroll: true });
     }
-  }, [menuKey, anchor.x, anchor.y, nodes]);
+  }, [menuKey, anchor.x, anchor.y, nodes, clearHoverTimer]);
 
   // Measure and clamp submenu portal position, flipping left when right edge is tight.
   useLayoutEffect(() => {
     if (!openSubmenu) {
-      setSubmenuBox(null);
+      setSubmenuBox((prev) => (prev === null ? prev : null));
       return;
     }
     const rootNode = rootRef.current;
@@ -182,7 +183,7 @@ export function WorkbenchMenu({
         },
       },
     );
-    setSubmenuBox(pos);
+    setSubmenuBox((prev) => (prev && prev.left === pos.left && prev.top === pos.top && prev.side === pos.side ? prev : pos));
     if (focusSubmenuOnOpenRef.current) {
       focusSubmenuOnOpenRef.current = false;
       enabledMenuItems(subNode)[0]?.focus({ preventScroll: true });

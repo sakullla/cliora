@@ -1588,6 +1588,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const showEmpty = !loading && !scopedSessions.length && !restoreRows.length && restorePreviewKnown && !hasOrphanFeedback;
   // Unified direct-chat launcher state: empty workbench and explicit Alt+N share one data pipeline.
   const launcherOpen = (showEmpty && !listError) || newDialogOpen;
+  useEffect(() => {
+    if (!newDialogOpen || !launcherOpen) dialogPrefillDraftOnly.current = false;
+  }, [newDialogOpen, launcherOpen]);
 
   const terminalTools = useMemo(
     // The host switch changes where a CLI runs. It does not change which CLI
@@ -6743,8 +6746,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           ? t('sessions.acpTextMenu')
           : t('sessions.terminalMenu');
 
+      const menuKey = `${menu.kind}:${menu.sessionId}:${Math.round(menu.x)}:${Math.round(menu.y)}`;
       return <WorkbenchMenu
-        menuKey={`${menu.kind}:${menu.sessionId}:${Math.round(menu.x)}:${Math.round(menu.y)}`}
+        key={menuKey}
+        menuKey={menuKey}
         nodes={nodes}
         anchor={{ x: menu.x, y: menu.y }}
         ariaLabel={menuAriaLabel}

@@ -483,11 +483,13 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
 
 test('SessionWorkbench & App wire R1 WorkbenchMenu, R2 onOpenRecords, R3 fork/summary prefill, and R6 forgetRestoreRow cleanup', () => {
   const workbenchSrc = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
+  const menuSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchMenu.tsx', import.meta.url), 'utf8');
   const appSrc = readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
   const zhSrc = readFileSync(new URL('../../src/i18n/locales/zh/sessions.ts', import.meta.url), 'utf8');
   const enSrc = readFileSync(new URL('../../src/i18n/locales/en/sessions.ts', import.meta.url), 'utf8');
 
   assert.match(workbenchSrc, /<WorkbenchMenu\b/);
+  assert.match(workbenchSrc, /key=\{menuKey\}/);
   assert.match(workbenchSrc, /buildStageMoreMenu\(/);
   assert.match(workbenchSrc, /buildSessionRowMenu\(/);
   assert.match(workbenchSrc, /searchOpenAcpSessions\(/);
@@ -495,7 +497,12 @@ test('SessionWorkbench & App wire R1 WorkbenchMenu, R2 onOpenRecords, R3 fork/su
   assert.match(workbenchSrc, /clearAcpDraft\(savedId\);\s*clearDiffComments\(savedId\);/);
   assert.match(workbenchSrc, /forkSession:\s*async\s*\(id,\s*sourceNativeId,\s*messageId,\s*options\)/);
   assert.match(workbenchSrc, /prefillDraftOnly:\s*!!options\?\.prefillDraft/);
+  assert.match(workbenchSrc, /if \(!newDialogOpen \|\| !launcherOpen\) dialogPrefillDraftOnly\.current = false;/);
   assert.match(appSrc, /onOpenRecords=\{\(\)\s*=>\s*\{\s*void go\('records'\);\s*\}\}/);
+
+  // WorkbenchMenu must never reset rootBox to null in a passive useEffect after useLayoutEffect measures it.
+  assert.doesNotMatch(menuSrc, /setRootBox\(\s*null\s*\)/);
+  assert.match(menuSrc, /setRootBox\(\(prev\)\s*=>/);
 
   for (const key of [
     'menuGroupNewAndBranch',
