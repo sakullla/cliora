@@ -283,6 +283,24 @@ test('a draft attachment has the same variants and fields on both sides (ADR-6)'
   assert.match(drafts, /pub const MAX_BYTES: usize = 24 \* 1024 \* 1024;/);
 });
 
+test('the keep-awake preference and its command match on both sides, and the host reports every state (ADR-8)', () => {
+  const domainRs = read('src-tauri/src/domain.rs');
+  const domainTs = read('src/types/domain.ts');
+  // Stored with the preferences, on unless saved off.
+  assert.match(block(domainRs, 'pub struct Preferences {'), /pub keep_awake_while_generating: bool,/);
+  assert.match(block(domainRs, 'struct PreferencesWire {'), /#\[serde\(default = "default_true"\)\]\s*keep_awake_while_generating: bool,/);
+  assert.match(block(domainTs, 'export type Preferences = {'), /keep_awake_while_generating\?: boolean;/);
+  // One command, registered and wrapped with the argument it takes.
+  assert.match(commandsRs, /#\[tauri::command\]\s*pub async fn set_power_settings\(\s*app: AppHandle,\s*keep_awake_while_generating: bool,\s*\)/);
+  assert.match(commandsRs, /crate::power::apply_settings\(&app\);/);
+  assert.match(libRs, /commands::set_power_settings,/);
+  assert.match(nativeTs, /setPowerSettings: \(keepAwakeWhileGenerating: boolean\) => command<Bootstrap>\('set_power_settings', \{ keepAwakeWhileGenerating \}\)/);
+  assert.ok(mockTs.includes(`command === 'set_power_settings'`), 'the mock answers set_power_settings');
+  // Every published state reaches the hold, and a removed session leaves it.
+  assert.match(block(rust, 'fn emit(event: AcpEvent) {'), /report_power\(&event\);/);
+  assert.match(block(rust, 'pub(crate) fn detach(id: &str) {'), /crate::power::forget\(id\);/);
+});
+
 test('the launch request carries resumeNativeId in Rust and TypeScript', () => {
   const launchRs = read('src-tauri/src/launch.rs');
   const launchTs = read('src/types/launch.ts');

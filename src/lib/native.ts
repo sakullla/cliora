@@ -595,6 +595,8 @@ export const native = {
   syncAttentionSnapshot: (snapshot: AttentionSnapshot) => command<NotificationStatus>('sync_attention_snapshot', { snapshot }),
   notifyTurnCompleted: (transition: { sessionId: string; targetId?: string | null; toolName: string; place: string; completedAtMs: number }) => command<void>('notify_turn_completed', transition),
   setNotificationSettings: (settings: NotificationPreferences) => command<Bootstrap>('set_notification_settings', { settings }),
+  /** Keep the system awake while an ACP turn generates (ADR-8); returns the saved preferences. */
+  setPowerSettings: (keepAwakeWhileGenerating: boolean) => command<Bootstrap>('set_power_settings', { keepAwakeWhileGenerating }),
   notificationStatus: () => command<NotificationStatus>('notification_status'),
   requestNotificationPermission: () => command<string>('request_notification_permission'),
   setRemoteSshEnabled: (enabled: boolean) => command<Bootstrap>('set_remote_ssh_enabled', { enabled }),

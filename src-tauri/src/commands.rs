@@ -6349,6 +6349,28 @@ pub async fn set_notification_settings(
     .await
 }
 
+/// Whether a generating ACP turn keeps the system from idle sleep (ADR-8).
+/// The hold follows the saved value at once: off releases one in place.
+#[tauri::command]
+pub async fn set_power_settings(
+    app: AppHandle,
+    keep_awake_while_generating: bool,
+) -> Result<Bootstrap, ApiError> {
+    blocking(move || {
+        let bootstrap = app.state::<AppState>().with_database(&app, |database| {
+            database
+                .update_preferences(|preferences| {
+                    preferences.keep_awake_while_generating = keep_awake_while_generating
+                })
+                .map(Bootstrap::new)
+                .map_err(storage_error)
+        })?;
+        crate::power::apply_settings(&app);
+        Ok(bootstrap)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn notification_status(
     app: AppHandle,

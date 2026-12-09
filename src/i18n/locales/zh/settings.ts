@@ -618,4 +618,12 @@ export default {
     hint: '回看首页的首次使用三步清单',
     action: '重新查看 →',
   },
+  advanced: {
+    title: '高级',
+    description: '不常改动的系统行为，默认收起。',
+    keepAwake: '生成时阻止系统休眠',
+    keepAwakeHint: '对话会话正在生成时，电脑不会因空闲进入睡眠；等待批准或空闲时恢复。不阻止关屏或手动睡眠。',
+    loadFailed: '无法读取当前设置，显示的是默认值。',
+    saveFailed: '没有保存，请重试。',
+  },
 };

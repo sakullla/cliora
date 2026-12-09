@@ -95,6 +95,7 @@ pub mod git_worktree;
 mod macos_tests;
 pub mod native;
 pub mod portable;
+mod power;
 mod process_environment;
 pub mod projects;
 pub mod prompts;
@@ -180,6 +181,10 @@ pub fn run() {
             attention::install(app.handle());
             let attention_handle = app.handle().clone();
             tauri::async_runtime::spawn_blocking(move || attention::apply_settings(&attention_handle));
+            // Generating ACP turns keep the system awake unless the preference is off.
+            power::install();
+            let power_handle = app.handle().clone();
+            tauri::async_runtime::spawn_blocking(move || power::apply_settings(&power_handle));
             // The secret broker serves the CLI (and later MCP) helper for this user
             // session; every request is authorized and audited here.
             commands::start_secret_broker(app.handle());
@@ -401,6 +406,7 @@ pub fn run() {
             commands::sync_attention_snapshot,
             commands::notify_turn_completed,
             commands::set_notification_settings,
+            commands::set_power_settings,
             commands::notification_status,
             commands::request_notification_permission,
             commands::list_cli_adapters,

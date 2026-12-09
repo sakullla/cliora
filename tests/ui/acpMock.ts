@@ -99,6 +99,9 @@ type Config = {
   draftAttachments?: Record<string, unknown[]>;
   /** Absolute file paths that no longer exist: a kept file there comes back `missing`. */
   missingPaths?: string[];
+  /** The saved keep-awake preference (ADR-8); absent means the default (on). Kept in
+   *  sessionStorage like the host's preferences, so a reload reads back what was saved. */
+  keepAwakeWhileGenerating?: boolean;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -119,6 +122,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       releaseRestoreReport: null as (() => void) | null,
       installedOn: [] as string[],
       interactionSaves: [] as string[],
+      /** set_power_settings: each saved keep-awake value (ADR-8). */
+      powerSaves: [] as boolean[],
       launches: [] as Array<Record<string, unknown>>,
       prompts: [] as Array<[string, string]>,
       attachments: [] as Array<[string, unknown[]]>,
@@ -266,6 +271,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
     const DRAFT_STORE = 'cliora:mock-acp-draft-attachments';
     if (sessionStorage.getItem(DRAFT_STORE) === null) sessionStorage.setItem(DRAFT_STORE, JSON.stringify(config.draftAttachments ?? {}));
     const draftStore = (): Record<string, any[]> => JSON.parse(sessionStorage.getItem(DRAFT_STORE) ?? '{}');
+    // The host's saved keep-awake preference (ADR-8), kept across a reload.
+    const POWER_STORE = 'cliora:mock-keep-awake';
+    if (sessionStorage.getItem(POWER_STORE) === null && config.keepAwakeWhileGenerating !== undefined) sessionStorage.setItem(POWER_STORE, String(config.keepAwakeWhileGenerating));
+    const keepAwake = () => sessionStorage.getItem(POWER_STORE) !== 'false';
+    const preferences = () => ({ schema_version: 1, managed_tools: ['codex'], theme: config.theme ?? 'light', remote_ssh_enabled: !!config.remoteHost, keep_awake_while_generating: keepAwake() });
+    const codexSummary = { id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' };
     /* The host's queue (src-tauri/src/acp/queue.rs): it lives with the session and sends
        its head when a turn ends. Tests drive the host's state with __acpSessionState; the
        mock acts on each change the way the host acts on its own turn ends. */
@@ -438,7 +449,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
         metadata: { currentWindow: { label: 'main' }, currentWebview: { label: 'main' } },
         transformCallback: (callback: (event: { payload: unknown }) => void) => { bridge.handlers.push(callback); return bridge.handlers.length - 1; },
         invoke: async (command: string, args: Record<string, any> = {}) => {
-          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: config.theme ?? 'light', remote_ssh_enabled: !!config.remoteHost }, tools: [{ id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' }] };
+          if (command === 'get_bootstrap') return { preferences: preferences(), tools: [codexSummary] };
+          if (command === 'set_power_settings') {
+            state.powerSaves.push(Boolean(args.keepAwakeWhileGenerating));
+            sessionStorage.setItem(POWER_STORE, String(Boolean(args.keepAwakeWhileGenerating)));
+            return { preferences: preferences(), tools: [codexSummary] };
+          }
           if (command === 'list_cli_adapters') return {
             registered: [{
               id: 'codex', name: 'Codex', interfaceFormats: [], yoloAvailable: config.yoloAvailable ?? true, resumeLatestAvailable: false, projectModelOverride: false,

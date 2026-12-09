@@ -317,3 +317,23 @@
   font-size: var(--fs-caption);
 }
 .notifyFailure { color: var(--danger); }
+
+/* ---------- Advanced: one collapsed group, opened on demand (ADR-8) ---------- */
+.advancedSummary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border-radius: 0;
+  font-size: inherit;
+}
+.advancedSummary > span { min-width: 0; }
+.advanced:not([open]) > .advancedSummary { border-bottom: 0; }
+.advancedSummary:hover { background: var(--surface-2); }
+.advancedSummary:focus-visible { outline-offset: -2px; }
+.advancedChevron {
+  flex: none;
+  color: var(--text-2);
+  transition: transform var(--fast) var(--ease);
+}
+.advanced[open] .advancedChevron { transform: rotate(180deg); }

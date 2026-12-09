@@ -78,6 +78,14 @@ export function buildSettingsSearchEntries(
         'update upgrade version release notes check 更新 升级 版本 检查更新 新版本',
       ),
       item(
+        'general-advanced-keep-awake',
+        'general',
+        t('settings.advanced.keepAwake'),
+        `${t('settings.advanced.title')} · ${t('settings.advanced.keepAwakeHint')}`,
+        'settings-advanced',
+        'advanced keep awake sleep idle power generating caffeinate 高级 阻止休眠 防止睡眠 休眠 睡眠 电源 生成 保持唤醒',
+      ),
+      item(
         'general-tray',
         'general',
         t('settings.terminal.tray'),

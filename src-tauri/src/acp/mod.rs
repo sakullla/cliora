@@ -4585,12 +4585,24 @@ fn coalesce_events(events: Vec<AcpEvent>) -> Vec<AcpEvent> {
 fn emit(event: AcpEvent) {
     #[cfg(test)]
     tests::record(&event);
+    report_power(&event);
     if let Some(app) = APP.get() {
         let pump = EMIT_PUMP.get_or_init(|| start_emit_pump(app.clone()));
         let mut queue = guard(&pump.queue);
         queue.push_back(event);
         pump.wake.notify_one();
     }
+}
+
+/// Every published state reaches the keep-awake hold (ADR-8): a status or a
+/// snapshot names the session's state, the other updates do not change it.
+fn report_power(event: &AcpEvent) {
+    let state = match &event.update {
+        AcpUpdate::Status { status } => status.state,
+        AcpUpdate::Snapshot { snapshot } => snapshot.state,
+        _ => return,
+    };
+    crate::power::report(&event.session_id, state);
 }
 
 pub fn install(app: AppHandle) {
@@ -5095,6 +5107,8 @@ pub(crate) fn detach(id: &str) {
         crate::session_baseline::forget(id);
         session.exited(None, "closed");
     }
+    // A silenced attempt publishes no final state; the hold must not wait for it.
+    crate::power::forget(id);
 }
 
 pub fn close(id: &str) -> Result<(), String> {

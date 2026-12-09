@@ -155,6 +155,9 @@ pub struct Preferences {
     /// Out-of-window notifications, badge and tray policy. Defaults keep the
     /// feature on for waiting turns and failures.
     pub notifications: NotificationPreferences,
+    /// Keep the system from idle sleep while an ACP turn is generating
+    /// (`power`). On unless the user turns it off.
+    pub keep_awake_while_generating: bool,
     /// Future/absent adapters remain in the saved setting without entering
     /// the current five-tool UI or being silently dropped by another update.
     unknown_managed_tools: Vec<String>,
@@ -173,6 +176,8 @@ struct PreferencesWire {
     remote_ssh_enabled: bool,
     #[serde(default)]
     notifications: NotificationPreferences,
+    #[serde(default = "default_true")]
+    keep_awake_while_generating: bool,
 }
 
 impl From<PreferencesWire> for Preferences {
@@ -198,6 +203,7 @@ impl From<PreferencesWire> for Preferences {
                 .filter(|value| matches!(value.as_str(), "zh" | "en")),
             remote_ssh_enabled: wire.remote_ssh_enabled,
             notifications: wire.notifications,
+            keep_awake_while_generating: wire.keep_awake_while_generating,
             unknown_managed_tools,
         }
     }
@@ -219,6 +225,7 @@ impl From<Preferences> for PreferencesWire {
             language: preferences.language,
             remote_ssh_enabled: preferences.remote_ssh_enabled,
             notifications: preferences.notifications,
+            keep_awake_while_generating: preferences.keep_awake_while_generating,
         }
     }
 }
@@ -233,6 +240,7 @@ impl Default for Preferences {
             language: None,
             remote_ssh_enabled: false,
             notifications: NotificationPreferences::default(),
+            keep_awake_while_generating: true,
             unknown_managed_tools: Vec::new(),
         }
     }
@@ -427,6 +435,22 @@ mod tests {
         assert!(!old.notifications.completed);
         assert_eq!(old.notifications.shortcut, "CmdOrCtrl+Shift+U");
         assert_eq!(old.notifications.dnd_start, "22:00");
+    }
+
+    #[test]
+    fn keep_awake_while_generating_defaults_on_and_round_trips_off() {
+        let old: Preferences = serde_json::from_str(
+            r#"{"schema_version":1,"managed_tools":["codex"],"theme":"system"}"#,
+        )
+        .unwrap();
+        assert!(old.keep_awake_while_generating);
+        assert!(Preferences::default().keep_awake_while_generating);
+        let mut off = old;
+        off.keep_awake_while_generating = false;
+        let stored = serde_json::to_string(&off).unwrap();
+        assert!(stored.contains(r#""keep_awake_while_generating":false"#), "{stored}");
+        let read: Preferences = serde_json::from_str(&stored).unwrap();
+        assert!(!read.keep_awake_while_generating);
     }
 
     #[test]

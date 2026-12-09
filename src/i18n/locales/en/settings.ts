@@ -618,4 +618,12 @@ export default {
     hint: 'Reopen the three-step getting-started list on Home',
     action: 'View again →',
   },
+  advanced: {
+    title: 'Advanced',
+    description: 'System behavior you rarely change. Collapsed by default.',
+    keepAwake: 'Prevent sleep while generating',
+    keepAwakeHint: 'While a chat session is generating, the computer does not go to sleep when idle; it can again once the session waits for approval or is idle. The display can still turn off, and manual sleep still works.',
+    loadFailed: 'Could not read the current setting; showing the default.',
+    saveFailed: 'Not saved. Try again.',
+  },
 };

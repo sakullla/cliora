@@ -371,6 +371,72 @@ function NotificationSettings({ value, disabled, onChange }: {
   </section>;
 }
 
+/**
+ * Settings → General → Advanced (ADR-8): collapsed until opened, or until the
+ * settings search points at it. Reads and writes its preference itself, like
+ * the tray row; only this section shows the value.
+ */
+export function AdvancedSettings() {
+  const { t } = useTranslation();
+  const detailsRef = useRef<HTMLDetailsElement>(null);
+  const [keepAwake, setKeepAwake] = useState<boolean | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let live = true;
+    void native.getBootstrap()
+      .then((bootstrap) => { if (live) setKeepAwake(bootstrap.preferences.keep_awake_while_generating ?? true); })
+      .catch(() => { if (live) { setKeepAwake(true); setError(t('settings.advanced.loadFailed')); } });
+    return () => { live = false; };
+  }, [t]);
+
+  // The settings search scrolls to the section and marks it; open it so the
+  // setting it found is visible.
+  useEffect(() => {
+    const details = detailsRef.current;
+    if (!details || typeof MutationObserver === 'undefined') return;
+    const openWhenTargeted = () => { if (details.getAttribute('data-flash-anchor') === 'true') details.open = true; };
+    openWhenTargeted();
+    const observer = new MutationObserver(openWhenTargeted);
+    observer.observe(details, { attributes: true, attributeFilter: ['data-flash-anchor'] });
+    return () => observer.disconnect();
+  }, []);
+
+  async function saveKeepAwake(next: boolean) {
+    setError('');
+    setSaving(true);
+    try {
+      const result = await native.setPowerSettings(next);
+      setKeepAwake(result.preferences.keep_awake_while_generating ?? next);
+    } catch {
+      setError(t('settings.advanced.saveFailed'));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return <details ref={detailsRef} className={`settings-group ${styles.advanced}`} id="settings-advanced">
+    <summary className={`setting-intro ${styles.advancedSummary}`}>
+      <span>
+        <h2>{t('settings.advanced.title')}</h2>
+        <p>{t('settings.advanced.description')}</p>
+      </span>
+      <Icon name="chevronDown" size={16} className={styles.advancedChevron} />
+    </summary>
+    {error && <p className={styles.iconAlert} role="alert"><Icon name="alert" size={14} /><span>{error}</span></p>}
+    <div className="setting-row">
+      <span><strong>{t('settings.advanced.keepAwake')}</strong><small>{t('settings.advanced.keepAwakeHint')}</small></span>
+      <Switch
+        aria-label={t('settings.advanced.keepAwake')}
+        checked={keepAwake ?? true}
+        disabled={keepAwake === null || saving}
+        onChange={(checked) => void saveKeepAwake(checked)}
+      />
+    </div>
+  </details>;
+}
+
 /** Settings → General (appearance, updates, tray, help) or Settings → CLI tools, by `pane`. */
 export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons, busy, theme, externalToolQuery, onThemeChange, onManagedChange, onIconChange, onIconError, onOpenShortcutHelp, onReopenOnboarding, notifications, onNotificationsChange }: {
   pane: 'general' | 'tools';
@@ -563,5 +629,6 @@ export function GeneralSettings({ pane, tools, managed, preservedUnknown, icons,
         <Button onClick={onReopenOnboarding}>{t('settings.onboarding.action')}</Button>
       </div>
     </section>
+    {nativeAvailable && <AdvancedSettings />}
   </div>;
 }
