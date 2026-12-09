@@ -468,7 +468,7 @@ test('R7: Mermaid strict rendering, LaTeX with currency guard, extended highligh
   // Mermaid renders sanitized SVG and supports toggling to source view without scripts.
   const mermaid = message.locator('[data-acp-mermaid]');
   await expect(mermaid).toBeVisible();
-  await expect(mermaid.locator('svg')).toBeVisible();
+  await expect(mermaid.locator('[data-mermaid-diagram] svg')).toBeVisible();
   await expect(mermaid.locator('script')).toHaveCount(0);
   await mermaid.locator('[data-mermaid-view="source"]').click();
   await expect(mermaid).toHaveAttribute('data-mermaid-mode', 'source');

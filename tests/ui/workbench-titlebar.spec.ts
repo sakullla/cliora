@@ -223,11 +223,14 @@ test('non-running toolbar collapses, narrow/compact stage bar does not clip, uni
     expect(interruptLabelDisplay).toBe('none');
   }
 
-  // Unified top-bar ⋯ menu exposes Appearance and Shortcuts without a permanent bottom status bar.
+  // Unified top-bar ⋯ menu exposes Appearance and Shortcuts under Organize & view without a permanent bottom status bar.
   await bar.getByRole('button', { name: '更多终端操作', exact: true }).click();
   const moreMenu = page.getByRole('menu', { name: '终端操作' });
-  await expect(moreMenu.getByRole('menuitem', { name: '阅读与终端外观' })).toBeVisible();
-  await expect(moreMenu.getByRole('menuitem', { name: '键盘快捷键' })).toBeVisible();
+  await moreMenu.getByRole('menuitem', { name: '整理与视图', exact: true }).click();
+  const viewSubmenu = page.getByRole('menu', { name: '整理与视图' });
+  await expect(viewSubmenu.getByRole('menuitem', { name: '阅读与终端外观' })).toBeVisible();
+  await expect(viewSubmenu.getByRole('menuitem', { name: '键盘快捷键' })).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
   // Switching to an ended session hides .runningActions without shifting title/chip geometry.

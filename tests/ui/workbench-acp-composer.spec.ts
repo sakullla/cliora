@@ -202,8 +202,7 @@ test('Escape in the input stops a running turn and keeps the draft, but an open 
   expect((await testState(page)).cancels).toEqual(['a1']);
 
   // The workbench's shortcut list (reached via the unified top-bar `⋯` menu) names the conversation's keys.
-  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.getByRole('menu').getByRole('menuitem', { name: '键盘快捷键', exact: true }).click();
+  await openPaneMenuItem(page, '键盘快捷键');
   const shortcuts = page.getByRole('dialog', { name: '键盘快捷键' });
   await expect(shortcuts.getByRole('heading', { name: '对话', exact: true })).toBeVisible();
   await expect(shortcuts).toContainText('停止正在进行的一轮');
@@ -317,6 +316,7 @@ test('/ opens the declared commands with keyboard completion, plain / stays text
   await expect(commands.getByRole('option')).toHaveCount(1);
   await input.press('Tab');
   await expect(input).toHaveValue('/init ');
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   await input.press('ControlOrMeta+a');
   await input.press('Backspace');
   await expect(input).toHaveValue('');
@@ -2321,7 +2321,7 @@ test('retry and edit-and-send show only on the last turn that ended at a limit, 
   await expect(actions).toHaveCount(0);
 });
 
-test('retry resends the pictures this input still holds from the failed send; without them it sends the text and says the attachments were not sent', async ({ page }) => {
+test('retry resends the pictures this input still holds from the failed send; without them it refills the prompt and lists the missing attachments instead of sending silently', async ({ page }) => {
   const imageLabel = { attachments: [{ type: 'image', name: 'image/png', delivery: null }] };
   await installAcpMock(page, { interaction: 'acp', conversations: [
     snapshot({ id: 'a1', agent: imageAgent }),
@@ -2349,15 +2349,24 @@ test('retry resends the pictures this input still holds from the failed send; wi
   await expect(input).toHaveValue('');
   await expect(panel.locator('[data-acp-attach-notice]')).toHaveCount(0);
 
-  // A conversation this input never sent from (restored, reopened) holds no picture:
-  // only the text goes, and the notice says so instead of dropping it silently.
+  // A conversation this input never sent from (restored, reopened) holds no picture (R4):
+  // retry must NOT silently send incomplete text; it refills the prompt, focuses the input,
+  // and lists the lost attachment names until the user explicitly sends.
   await page.locator('[data-session-id="a2"]').first().click();
   const other = panelOf(page, 'a2');
+  const otherInput = inputOf(other);
   await expect(other).toBeVisible();
   await other.locator('[data-acp-turn-retry]').getByRole('button', { name: '重试', exact: true }).click();
+  await expect(otherInput).toHaveValue('看这张图 [图片 1]');
+  await expect(otherInput).toBeFocused();
+  await expect(other.locator('[data-acp-attach-notice]')).toContainText('image/png');
+  await expect(other.locator('[data-acp-attach-notice]')).toContainText('原提示词已回填到输入框');
+  expect((await testState(page)).prompts.length).toBe(2);
+
+  // Only an explicit Send delivers the text-only prompt.
+  await otherInput.press('Enter');
   await expect.poll(async () => (await testState(page)).prompts.at(-1)).toEqual(['a2', '看这张图 [图片 1]']);
   expect((await testState(page)).attachments.at(-1)).toEqual(['a2', []]);
-  await expect(other.locator('[data-acp-attach-notice]')).toContainText('附件未能重新发送');
 });
 
 test('retry leaves out a restored picture the user removed from the tray, and says nothing was lost', async ({ page }) => {

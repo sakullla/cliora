@@ -1,6 +1,6 @@
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import { agentMessage, installAcpMock, openWorkbench, snapshot, toolCall } from './acpMock';
+import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, snapshot, toolCall } from './acpMock';
 
 async function openLauncher(page: Page) {
   const launcher = page.locator('[data-workbench-launcher]');
@@ -706,6 +706,9 @@ test('the pane opens straight onto the timeline: one row of icon actions, value-
   const more = stage.getByRole('button', { name: '更多终端操作', exact: true });
   await more.click();
   await expect(page.getByRole('menuitem', { name: '历史会话…', exact: true })).toBeVisible();
+  const diagGroup = page.locator('[data-submenu-id="session-and-diagnostics"]');
+  await expect(diagGroup).toContainText('1 条');
+  await diagGroup.click();
   await page.getByRole('menuitem', { name: '诊断信息（1 条）', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Codex 的诊断信息' });
   await expect(dialog).toBeVisible();
@@ -926,9 +929,7 @@ test('the diagnostics dialog states the negotiated version, the preference and t
   });
   await page.setViewportSize({ width: 1360, height: 820 });
   await openWorkbench(page);
-  const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '诊断信息（1 条）', exact: true }).click();
+  await openPaneMenuItem(page, '诊断信息（1 条）');
   const dialog = page.getByRole('dialog');
   await expect(dialog.locator('[data-acp-connection]')).toContainText('自动（v2 Preview，兼容 v1）');
   await expect(dialog.locator('[data-acp-connection]')).toContainText('ACP v1');
@@ -1205,16 +1206,14 @@ test('starting a fallback terminal from a YOLO ACP session downgrades to normal 
   const stage = page.getByRole('region', { name: '当前会话' });
 
   // Stage menu fallback terminal downgrades mode to normal instead of requesting unsupported terminal YOLO.
-  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '改用终端在此目录启动', exact: true }).click();
+  await openPaneMenuItem(page, '改用终端在此目录启动');
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(1);
   let launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches[0]).toMatchObject({ interaction: 'terminal', mode: 'normal' });
 
   // Starting a fresh ACP conversation in the same directory keeps YOLO because ACP declares client YOLO.
   await page.getByRole('tab', { name: /YOLO/ }).click();
-  await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.getByRole('menuitem', { name: '新开一个对话', exact: true }).click();
+  await openPaneMenuItem(page, '新开一个对话');
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(2);
   launches = await page.evaluate(() => (window as any).__acpTest.launches);
   expect(launches[1]).toMatchObject({ interaction: 'acp', mode: 'yolo' });
@@ -1269,6 +1268,7 @@ test('ACP rail elevates auth_required to attention, stage bar uses Close label, 
   // R1: Unified top-bar `⋯` menu holds both clear ACP close action and "连接与诊断" even with zero logs.
   await page.getByRole('button', { name: '更多终端操作' }).click();
   await expect(page.locator('[data-acp-menu-close]')).toContainText('关闭会话');
+  await page.locator('[data-submenu-id="session-and-diagnostics"]').click();
   const diagItem = page.locator('[data-acp-menu-diagnostics]');
   await expect(diagItem).toBeVisible();
   await expect(diagItem).toContainText('连接与诊断');

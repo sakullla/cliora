@@ -1,6 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
-import { agentMessage, installAcpMock, openWorkbench, snapshot } from './acpMock';
+import { agentMessage, clickWorkbenchMenuItem, installAcpMock, openWorkbench, snapshot } from './acpMock';
 
 /**
  * A conversation's session menu (R23): the row menu the session list already owns, reached
@@ -156,7 +156,7 @@ test('a new conversation and a terminal in the same directory keep the row’s t
   // The terminal fallback keeps the agent, the workspace and the directory, and never
   // resends the first prompt the conversation was opened with.
   await rowOf(page, 'a2').click({ button: 'right' });
-  await item(page, '改用终端在此目录启动').click();
+  await clickWorkbenchMenuItem(page, '改用终端在此目录启动');
   await expect(menu(page)).toBeHidden();
   await expect.poll(async () => (await testState(page)).launches.length).toBe(1);
   expect((await testState(page)).launches[0]).toMatchObject({
@@ -167,7 +167,7 @@ test('a new conversation and a terminal in the same directory keep the row’s t
   // A new conversation is the same place and the same agent, with nothing replayed: no
   // prompt is sent until the person writes one.
   await rowOf(page, 'a2').click({ button: 'right' });
-  await item(page, '新开一个对话').click();
+  await clickWorkbenchMenuItem(page, '新开一个对话');
   await expect.poll(async () => (await testState(page)).launches.length).toBe(2);
   expect((await testState(page)).launches[1]).toMatchObject({
     toolId: 'codex', projectId: null, directory: 'C:/work/repo', interaction: 'acp', initialPrompt: null, sessionId: null, resumeLatest: false,
@@ -247,7 +247,9 @@ test('a right-click in the conversation acts on the selected text and leads on t
   await expect(page.getByRole('menuitem', { name: /^查找对话内容/ })).toBeVisible();
   await item(page, '会话操作…').click();
   await expect(menu(page)).toHaveAccessibleName('终端操作');
+  await item(page, '整理与视图').click();
   await expect(item(page, '置顶')).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
   // The composer keeps the system edit menu: the pane does not open its own over it.
@@ -307,16 +309,20 @@ test('an action the host never reported stays out of the menu, and a closed one 
   await expect(panelOf(page)).toBeVisible();
 
   await rowOf(page, 'a2').click({ button: 'right' });
-  await expect(item(page, '历史会话…')).toBeVisible();
-  await expect(page.locator('[data-acp-menu-delete-history]')).toHaveCount(0);
   // No turn is in flight, so there is nothing to stop and no entry pretending otherwise.
   await expect(page.locator('[data-acp-menu-end-turn]')).toHaveCount(0);
+  await page.locator('[data-submenu-id="session-and-diagnostics"]').click();
+  await expect(item(page, '历史会话…')).toBeVisible();
+  await expect(page.locator('[data-acp-menu-delete-history]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
   await rowOf(page, 'a3').click({ button: 'right' });
   await expect(item(page, '关闭会话')).toBeVisible();
-  await expect(item(page, '历史会话…')).toHaveCount(0);
   await expect(page.locator('[data-acp-menu-end-turn]')).toHaveCount(0);
+  await page.locator('[data-submenu-id="session-and-diagnostics"]').click();
+  await expect(item(page, '历史会话…')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
   // The same conversation with a turn in flight offers the stop, and deletion appears only
@@ -328,8 +334,10 @@ test('an action the host never reported stays out of the menu, and a closed one 
   }, seq: 9 }));
   await rowOf(page, 'a2').click({ button: 'right' });
   await expect(page.locator('[data-acp-menu-end-turn]')).toBeVisible();
+  await page.locator('[data-submenu-id="session-and-diagnostics"]').click();
   await expect(page.locator('[data-acp-menu-delete-history]')).toBeVisible();
   await expect(item(page, '删除历史会话…')).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 });
 

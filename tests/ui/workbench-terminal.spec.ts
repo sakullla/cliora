@@ -35,13 +35,15 @@ const activeTerminalTheme = (page: Page) => page.locator('[data-pane-session][da
 async function openAppearanceDialog(page: Page, kind: 'terminal' | 'acp' = 'terminal') {
   const stage = page.getByRole('region', { name: '当前会话' });
   await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
+  await page.locator('[data-workbench-menu="root"] [data-submenu-id="organize-and-view"]').click();
+  await page.locator('[data-workbench-menu="submenu"][data-submenu-for="organize-and-view"]').getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
   return page.getByRole('dialog', { name: kind === 'acp' ? '会话显示' : '终端显示' });
 }
 async function openShortcutsDialog(page: Page) {
   const stage = page.getByRole('region', { name: '当前会话' });
   await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '键盘快捷键', exact: true }).click();
+  await page.locator('[data-workbench-menu="root"] [data-submenu-id="organize-and-view"]').click();
+  await page.locator('[data-workbench-menu="submenu"][data-submenu-for="organize-and-view"]').getByRole('menuitem', { name: '键盘快捷键', exact: true }).click();
   return page.getByRole('dialog', { name: '键盘快捷键' });
 }
 // The two WebGL groups below ('product WebGL input integration' and 'session switching with
@@ -1095,12 +1097,13 @@ for (const width of [1280, 720]) {
 
 test('session actions are available from the rail card', async ({ page }) => {
   await openWorkbench(page);
-  await page.getByRole('button', { name: 'Codex 会话操作', exact: true }).click();
+  const trigger = page.getByRole('button', { name: 'Codex 会话操作', exact: true });
+  await trigger.click();
   const menu = page.getByRole('menu', { name: 'Codex 会话操作', exact: true });
   await expect(menu.getByRole('menuitem', { name: '置顶', exact: true })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(menu).toHaveCount(0);
-  await expect(page.getByRole('tab', { name: /Codex/ })).toBeFocused();
+  await expect(trigger).toBeFocused();
 });
 
 for (const split of [false, true]) {
@@ -1219,12 +1222,15 @@ test('right-clicking the terminal offers text actions only, and session actions 
   await expect(menu.getByRole('menuitem', { name: /^查找“/ })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: /全选/ })).toHaveCount(0);
   await menu.getByRole('menuitem', { name: '会话操作…' }).click();
-  await expect(menu.getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: '阅读与终端外观', exact: true })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: '键盘快捷键', exact: true })).toBeVisible();
   await expect(menu.getByRole('menuitem', { name: '结束此会话', exact: true })).toBeVisible();
   // Text-only actions stay on the terminal surface right-click menu.
   await expect(menu.getByRole('menuitem', { name: '复制输出', exact: true })).toHaveCount(0);
+  await menu.locator('[data-submenu-id="directory-and-code"]').click();
+  await expect(page.locator('[data-workbench-menu="submenu"][data-submenu-for="directory-and-code"]').getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true })).toBeVisible();
+  await menu.locator('[data-submenu-id="organize-and-view"]').click();
+  const viewMenu = page.locator('[data-workbench-menu="submenu"][data-submenu-for="organize-and-view"]');
+  await expect(viewMenu.getByRole('menuitem', { name: '阅读与终端外观', exact: true })).toBeVisible();
+  await expect(viewMenu.getByRole('menuitem', { name: '键盘快捷键', exact: true })).toBeVisible();
 });
 
 test('the mouse wheel on the alternate screen never turns into arrow keys', async ({ page }) => {
@@ -3548,7 +3554,11 @@ test('an unprepared worktree carries no environment mark, and only ledger worktr
   // The menu holds one entry; cleanup and the setup command live in the management dialog.
   await expect(menu.getByRole('textbox', { name: '准备命令' })).toHaveCount(0);
   await expect(menu.getByRole('menuitem', { name: /清理/ })).toHaveCount(0);
-  await menu.getByRole('menuitem', { name: /管理工作树/ }).click();
+  await menu.locator('[data-submenu-id="directory-and-code"]').click();
+  const dirMenu = page.locator('[data-workbench-menu="submenu"][data-submenu-for="directory-and-code"]');
+  await expect(dirMenu.getByRole('textbox', { name: '准备命令' })).toHaveCount(0);
+  await expect(dirMenu.getByRole('menuitem', { name: /清理/ })).toHaveCount(0);
+  await dirMenu.getByRole('menuitem', { name: /管理工作树/ }).click();
   const setup = page.getByRole('dialog', { name: '管理工作树' });
   await expect(setup.getByRole('button', { name: /清理 feat-hello/ })).toBeVisible();
   await expect(setup.getByRole('button', { name: /清理 main/ })).toHaveCount(0);
@@ -3563,7 +3573,8 @@ test('an unprepared worktree carries no environment mark, and only ledger worktr
 /** Worktree management (cleanup, setup command) opens as a dialog from the terminal menu. */
 async function openWorktreeSetup(page: Page) {
   await page.getByRole('button', { name: '更多终端操作' }).click();
-  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: /管理工作树/ }).click();
+  await page.locator('[data-workbench-menu="root"] [data-submenu-id="directory-and-code"]').click();
+  await page.locator('[data-workbench-menu="submenu"][data-submenu-for="directory-and-code"]').getByRole('menuitem', { name: /管理工作树/ }).click();
   const setup = page.getByRole('dialog', { name: '管理工作树' });
   await expect(setup).toBeVisible();
   return setup;

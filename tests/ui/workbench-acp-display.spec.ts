@@ -38,7 +38,8 @@ async function openConversation(page: Page, extra: Record<string, unknown> = {})
 
 async function openDisplayPanel(page: Page) {
   await moreMenuButton(page).click();
-  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '整理与视图', exact: true }).click();
+  await page.getByRole('menu', { name: '整理与视图' }).getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '会话显示' });
   await expect(dialog).toBeVisible();
   return dialog;
@@ -241,7 +242,8 @@ test('the panel is keyboard reachable, named, and free of decorative motion', as
   await page.keyboard.press('Enter');
   const menu = page.getByRole('menu', { name: '终端操作' });
   await expect(menu).toBeVisible();
-  await menu.getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
+  await menu.getByRole('menuitem', { name: '整理与视图', exact: true }).click();
+  await page.getByRole('menu', { name: '整理与视图' }).getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '会话显示' });
   await expect(dialog).toBeVisible();
 

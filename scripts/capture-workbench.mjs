@@ -1813,7 +1813,8 @@ for (const width of widths) {
   await shot('workbench-acp-display-' + theme + '-' + width, theme, width, async (page) => {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
     await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
-    await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('阅读与终端外观', 'Reading & terminal display'), exact: true }).click();
+    await page.locator('[data-workbench-menu="root"] [data-submenu-id="organize-and-view"]').click();
+    await page.locator('[data-workbench-menu="submenu"][data-submenu-for="organize-and-view"]').getByRole('menuitem', { name: copy('阅读与终端外观', 'Reading & terminal display'), exact: true }).click();
     await page.getByRole('dialog', { name: copy('会话显示', 'Conversation appearance') }).waitFor();
   }, false, null, null, null, false, null, 'conversation');
   await shot('workbench-acp-slash-' + theme + '-' + width, theme, width, async (page) => {
@@ -2502,7 +2503,8 @@ for (const width of widths) {
   // Worktree management is a dialog: cleanup first, then the repository setup command.
   const openWorktreeSetup = async (page) => {
     await page.getByRole('button', { name: copy('更多终端操作', 'More terminal actions') }).click();
-    await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: new RegExp(copy('管理工作树', 'Manage worktrees')) }).click();
+    await page.locator('[data-workbench-menu="root"] [data-submenu-id="directory-and-code"]').click();
+    await page.locator('[data-workbench-menu="submenu"][data-submenu-for="directory-and-code"]').getByRole('menuitem', { name: new RegExp(copy('管理工作树', 'Manage worktrees')) }).click();
     const setup = page.getByRole('dialog', { name: copy('管理工作树', 'Manage worktrees') });
     await setup.waitFor();
     return setup;
@@ -2762,7 +2764,8 @@ for (const width of widths) {
   await shot('workbench-appearance-' + theme + '-' + width, theme, width, async (page) => {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
     await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
-    await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('阅读与终端外观', 'Reading & terminal display'), exact: true }).click();
+    await page.locator('[data-workbench-menu="root"] [data-submenu-id="organize-and-view"]').click();
+    await page.locator('[data-workbench-menu="submenu"][data-submenu-for="organize-and-view"]').getByRole('menuitem', { name: copy('阅读与终端外观', 'Reading & terminal display'), exact: true }).click();
   });
   await shot('workbench-composer-' + theme + '-' + width, theme, width, async (page) => {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
@@ -2857,7 +2860,8 @@ for (const width of widths) {
   await shot('workbench-shortcuts-' + theme + '-' + width, theme, width, async (page) => {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
     await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
-    await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('键盘快捷键', 'Keyboard shortcuts'), exact: true }).click();
+    await page.locator('[data-workbench-menu="root"] [data-submenu-id="organize-and-view"]').click();
+    await page.locator('[data-workbench-menu="submenu"][data-submenu-for="organize-and-view"]').getByRole('menuitem', { name: copy('键盘快捷键', 'Keyboard shortcuts'), exact: true }).click();
     await page.getByRole('dialog', { name: copy('键盘快捷键', 'Keyboard shortcuts') }).waitFor();
   });
   await shot('workbench-empty-' + theme + '-' + width, theme, width, null, true);

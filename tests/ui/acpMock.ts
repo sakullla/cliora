@@ -80,6 +80,10 @@ type Config = {
   failExport?: string | null;
   /** Destination path returned by `plugin:dialog|save` for Markdown export (null simulates cancel). */
   exportDestination?: string | null;
+  /** acp_respond_permission rejects for listed requestIds with the given message. */
+  failPermissionRequests?: Record<string, string>;
+  /** acp_respond_permission waits for window.__acpReleasePermission() while set. */
+  holdPermission?: boolean;
   /** Optional saved prompt fixtures for `query_prompts` / `get_prompt` (R8 `@` Prompt mentions). */
   promptFixtures?: Array<{ id: string; title: string; body: string; version?: number; preview?: string; tags?: string[]; favorite?: boolean }>;
 };
@@ -159,6 +163,9 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       holdPrompt: false,
       cancels: [] as string[],
       answers: [] as Array<[string, string, string | null]>,
+      failPermissionRequests: { ...(config.failPermissionRequests ?? {}) } as Record<string, string>,
+      holdPermission: Boolean(config.holdPermission),
+      releasePermission: null as null | (() => void),
       accessAnswers: [] as Array<[string, string, string]>,
       revokes: [] as Array<[string, string[]]>,
       /** acp_revoke_grants rejects with this reason while set. */
@@ -345,6 +352,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       __acpReleaseImage: () => { const done = state.releaseImage; state.releaseImage = null; state.holdImage = false; done?.(); },
       __acpReleaseHistory: (reason?: string) => { const done = state.releaseHistory; state.releaseHistory = null; state.holdHistory = false; done?.(reason); },
       __acpReleaseSetting: () => { const done = state.releaseSetting; state.releaseSetting = null; state.holdSetting = false; done?.(); },
+      __acpReleasePermission: () => { const done = state.releasePermission; state.releasePermission = null; state.holdPermission = false; done?.(); },
       __acpEvent: (event: Record<string, unknown>) => {
         // The mock is the host side: what it publishes stays readable afterwards, so a
         // media record announced by an event answers a later acp_media read for it.
@@ -555,7 +563,15 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             (schedules[args.sessionId] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false }).stopped = true;
             return null;
           }
-          if (command === 'acp_respond_permission') { state.answers.push([args.sessionId, args.requestId, args.optionId ?? null]); return null; }
+          if (command === 'acp_respond_permission') {
+            if (state.holdPermission) {
+              await new Promise<void>((resolve) => { state.releasePermission = resolve; });
+            }
+            state.answers.push([args.sessionId, args.requestId, args.optionId ?? null]);
+            const reason = state.failPermissionRequests[args.requestId];
+            if (reason) throw { message: reason };
+            return null;
+          }
           if (command === 'acp_respond_access') { state.accessAnswers.push([args.sessionId, args.accessId, args.decision]); return null; }
           if (command === 'acp_revoke_grants') {
             state.revokes.push([args.sessionId, args.kinds]);
@@ -933,10 +949,44 @@ export function toolCall(callId: string, extra: Record<string, unknown> = {}) {
   return { id: `tool:${callId}`, callId, title: callId, toolKind: 'other', status: 'pending', content: [], locations: [], rawInput: null, capabilities: [], turnId: 'turn-1', subagent: null, permission: null, ...extra };
 }
 
-/** Opens an entry of the selected session's "⋯" menu in the stage bar. */
-export async function openPaneMenuItem(page: Page, name: string) {
+/**
+ * Clicks an item in an already-open WorkbenchMenu, automatically opening
+ * second-level submenus when the target action is nested inside a group.
+ */
+export async function clickWorkbenchMenuItem(page: Page, name: string | RegExp) {
+  const root = page.locator('[data-workbench-menu="root"]');
+  await root.waitFor({ state: 'visible' });
+  const matcher = typeof name === 'string' ? { name, exact: true } : { name };
+  const topLevel = root.getByRole('menuitem', matcher);
+  if (await topLevel.count()) {
+    await topLevel.first().click();
+    return;
+  }
+  const triggers = root.locator('[role="menuitem"][aria-haspopup="menu"]');
+  const count = await triggers.count();
+  for (let index = 0; index < count; index += 1) {
+    const trigger = triggers.nth(index);
+    const submenuId = await trigger.getAttribute('data-submenu-id');
+    if (await trigger.getAttribute('aria-expanded') !== 'true') {
+      await trigger.click();
+    }
+    const submenu = submenuId
+      ? page.locator(`[data-workbench-menu="submenu"][data-submenu-for="${submenuId}"]`)
+      : page.locator('[data-workbench-menu="submenu"]');
+    await submenu.waitFor({ state: 'visible' });
+    const nested = submenu.getByRole('menuitem', matcher);
+    if (await nested.count()) {
+      await nested.first().click();
+      return;
+    }
+  }
+  await page.getByRole('menuitem', matcher).click();
+}
+
+/** Opens an entry of the selected session's "⋯" menu in the stage bar (supports two-level submenus). */
+export async function openPaneMenuItem(page: Page, name: string | RegExp) {
   await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.getByRole('menuitem', { name, exact: true }).click();
+  await clickWorkbenchMenuItem(page, name);
 }
 
 export async function openWorkbench(page: Page) {

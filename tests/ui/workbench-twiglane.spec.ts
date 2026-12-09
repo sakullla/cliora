@@ -876,7 +876,8 @@ test('the task menu opens this session in Twiglane directly instead of an inline
   const starts = () => page.evaluate(() => (window as unknown as { __harness: { calls: string[] } }).__harness.calls
     .filter((name) => name === 'twiglane_start_review').length);
   await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作' }).click();
-  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true }).click();
+  await page.getByRole('menu', { name: '终端操作' }).getByRole('menuitem', { name: '目录与代码', exact: true }).click();
+  await page.getByRole('menu', { name: '目录与代码' }).getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true }).click();
   await expect.poll(starts).toBe(1);
   // Nothing is rendered beside or under the row.
   await expect(row.locator('[data-task-detail]')).toHaveCount(0);
