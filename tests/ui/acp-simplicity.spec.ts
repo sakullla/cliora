@@ -189,7 +189,6 @@ test('R11: default session header, composer tool row, unhovered Diff toolbar, la
       '双栏',
       '自动换行',
       '复制 Patch',
-      '定位到步骤',
       '复制修改后内容',
     ]);
     await drawer.locator('[data-acp-diff-drawer-close]').click();

@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { installAcpMock, snapshot } from './acpMock';
+import { openHome } from './loadApp';
 
 async function dragCounters(page: import('@playwright/test').Page) {
   return page.evaluate(() => {
@@ -35,6 +36,7 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
 
   await page.goto('/');
   await expect(page.locator('html')).toHaveAttribute('data-native', 'windows');
+  await openHome(page);
 
   // Windows DOM must never emit active data-tauri-drag-region (only optional "false" opt-outs),
   // so Tauri's built-in drag.js never touches tao's broken dragging flag.

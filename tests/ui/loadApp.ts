@@ -14,3 +14,8 @@ export async function loadApp(page: Page) {
     return;
   }
 }
+
+/** Navigate from the default Workbench landing page to Home (works in zh and en). */
+export async function openHome(page: Page) {
+  await page.locator('.nav button[aria-label="首页"], .nav button[aria-label="Home"]').click();
+}

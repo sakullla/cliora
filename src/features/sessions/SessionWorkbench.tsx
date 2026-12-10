@@ -1043,6 +1043,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [peekSessionId]);
 
   useEffect(() => { setActiveTargetId(remoteTargetId); }, [remoteTargetId]);
+  useEffect(() => { setQuickError(null); }, [activeTargetId]);
   useEffect(() => {
     const onTarget = (event: Event) => setActiveTargetId((event as CustomEvent<string>).detail || 'local');
     const onManage = () => { setHostManagerOpen(true); };
@@ -5863,6 +5864,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (interaction === 'acp' && !await ensureAcpDependency(tool, targetHost, () => launchSelection.current.open && launchSelection.current.host === activeTargetId)) return;
       const yoloOk = launchYoloSupport(tool, interaction).available;
       const mode = preferredLaunchMode(settings, 'project', yoloOk);
+      const storedAcp = settings ? (!settings.interactionError && settings.interaction === 'acp') : savedInteraction === 'acp';
       const request: LaunchRequest = {
         toolId,
         projectId: project.isRemote ? `remote:${project.id}` : project.id,
@@ -5871,7 +5873,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         mode,
         directory: project.isRemote ? null : project.path,
         worktreeIntent: 'given',
-        ...(interaction === 'acp' || savedInteraction === 'acp' || fallback === 'terminal' ? { interaction } : {}),
+        ...(interaction === 'acp' || storedAcp || fallback === 'terminal' ? { interaction } : {}),
         ...(interaction === 'acp' ? { acpProtocol: defaultAcpProtocol(tool) } : {}),
       };
       const result = await native.launchCli(request);

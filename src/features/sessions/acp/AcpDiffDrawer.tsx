@@ -359,8 +359,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     drawerRef.current?.focus({ preventScroll: true });
   }, [open]);
 
+  const hasActiveEntry = Boolean(activeEntry);
   useEffect(() => {
-    if (!open || embedded || mode === 'overlay') return undefined;
+    if (!open || !hasActiveEntry || embedded || mode === 'overlay') return undefined;
     const parent = drawerRef.current?.parentElement;
     if (!parent) return undefined;
     const measure = () => setParentWidth(parent.clientWidth);
@@ -369,7 +370,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     const observer = new ResizeObserver(measure);
     observer.observe(parent);
     return () => observer.disconnect();
-  }, [open, embedded, mode]);
+  }, [open, hasActiveEntry, embedded, mode]);
 
   const maxDrawerWidth = parentWidth >= 1040
     ? Math.max(360, Math.round(parentWidth * 0.72))

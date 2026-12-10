@@ -88,7 +88,7 @@ kbd { display: inline-block; min-width: 19px; padding: 0 var(--space-1); border:
 /* Entered values inherit `font` from the label, so this rule — not :where — keeps the shared size and body color. */
 input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea { font-size: var(--fs-body); font-weight: var(--fw-regular); color: var(--text); }
 /* One ring, not two: crisp border focus with a restrained outer halo. */
-input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus, select:focus, textarea:focus { outline: 1.5px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
 :where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea):focus { box-shadow: 0 0 0 3px var(--accent-ring); }
 /* A composite field (tags, search with buttons) draws the one focus ring on its frame through
    :focus-within; the control inside stays flat instead of drawing a second ring. */

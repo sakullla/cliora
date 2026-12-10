@@ -1,5 +1,6 @@
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 import { cliSwitcher } from './cli-switcher';
 import { setupConfigurationWorkspace } from './configuration-workspace-fixture';
 
@@ -55,13 +56,14 @@ test('the keyboard alone navigates, launches from the split button, closes a dia
   await page.setViewportSize({ width: 1360, height: 900 });
   await install(page);
   await page.goto('/');
+  await openHome(page);
   const nav = page.getByRole('navigation', { name: '页面' });
   const pagesButton = nav.getByRole('button', { name: '工具', exact: true });
   const card = page.getByRole('region', { name: '项目与启动' }).locator('[data-project-id="demo"]');
   await expect(card).toBeVisible();
 
   // Tab from the start of the page reaches the sidebar page buttons with a visible ring.
-  await page.locator('body').focus();
+  await page.locator('.skip-link').focus();
   let reached = false;
   for (let step = 0; step < 20 && !reached; step += 1) {
     await page.keyboard.press('Tab');
@@ -93,15 +95,15 @@ test('the keyboard alone navigates, launches from the split button, closes a dia
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { name: 'Grok', level: 2 })).toBeVisible();
   await expect(picker).toHaveAccessibleName('Grok，切换 CLI');
-  // Mod+1 returns home, Mod+3 switches to 工具 again, Mod+1 goes back.
-  await page.keyboard.press('ControlOrMeta+1');
+  // Mod+2 returns home, Mod+3 switches to 工具 again, Mod+2 goes back.
+  await page.keyboard.press('ControlOrMeta+2');
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeFocused();
   await page.keyboard.press('ControlOrMeta+3');
   await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeFocused();
   await expect(nav.getByRole('button', { name: '工具', exact: true })).toHaveAttribute('aria-current', 'page');
-  await page.keyboard.press('ControlOrMeta+1');
+  await page.keyboard.press('ControlOrMeta+2');
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeFocused();
 

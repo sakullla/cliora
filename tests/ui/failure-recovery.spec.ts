@@ -1,5 +1,6 @@
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 import { openCli } from './cli-switcher';
 
 // R3: when a capability read fails, the error and its recovery control stay on the page instead of
@@ -42,6 +43,7 @@ async function expectDirect(control: Locator) {
 test('a failed home probe keeps the error, 重新检测 and 编辑配置 on the row', async ({ page }) => {
   await install(page);
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具', { exact: true });
   const row = tools.locator('[data-tool-row]').filter({ hasText: 'Codex' });
   const alert = tools.getByRole('alert');
@@ -121,6 +123,7 @@ const setHome = (page: Page, patch: Partial<HomeState>) => page.evaluate((value)
 test('a failed remote project read is not an empty host, and retry reads the host again', async ({ page }) => {
   await installHomeRemote(page);
   await page.goto('/');
+  await openHome(page);
   const projects = page.getByRole('region', { name: '项目与启动' });
   const alert = projects.locator('[data-remote-read]');
   await expect(alert).toHaveAttribute('data-remote-read', 'failed');
@@ -149,6 +152,7 @@ test('a failed remote refresh keeps the last good list and marks it stale', asyn
   await installHomeRemote(page);
   await page.addInitScript(() => { (window as unknown as { __home: { failRemote: boolean } }).__home.failRemote = false; });
   await page.goto('/');
+  await openHome(page);
   const projects = page.getByRole('region', { name: '项目与启动' });
   await expect(projects.locator('[data-project-id="remote:ra"]')).toBeVisible();
   await setHome(page, { failRemote: true });
@@ -170,6 +174,7 @@ test('opening a directory from the card or the editor shows its failure where it
   await installHomeRemote(page);
   await page.addInitScript(() => localStorage.setItem('cliora:remote-target', 'local'));
   await page.goto('/');
+  await openHome(page);
   const card = page.getByRole('region', { name: '项目与启动' }).locator('[data-project-id="demo"]');
   await card.getByRole('button', { name: 'Demo 的更多操作', exact: true }).click();
   await page.getByRole('menuitem', { name: '打开Demo的目录', exact: true }).click();

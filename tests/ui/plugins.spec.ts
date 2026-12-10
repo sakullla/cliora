@@ -6,7 +6,7 @@ test('plugin views defer unrelated editors and stop account and quota polling', 
   page.on('request', request => { if (request.url().endsWith('.js')) modules.push(request.url()); });
   await setup(page);
   await expect(page.getByText('Fixture plugin', { exact: true })).toBeVisible();
-  expect(modules.some(url => /\/(MemoryWorkspace|AgentsWorkspace|ConfigurationWorkspaceEditor|SessionWorkbench)-/.test(url))).toBe(false);
+  expect(modules.some(url => /\/(MemoryWorkspace|AgentsWorkspace|ConfigurationWorkspaceEditor)-/.test(url))).toBe(false);
   await page.clock.install();
   const reads = () => page.evaluate(() => (window as any).pluginsHarness.calls.filter((call: any) => ['list_accounts', 'account_capabilities', 'list_usage_queries', 'list_usage_cache', 'list_usage_samples', 'usage_presets'].includes(call.command)).length);
   const before = await reads();

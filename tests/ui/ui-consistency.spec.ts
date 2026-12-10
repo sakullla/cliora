@@ -1,6 +1,7 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -133,6 +134,7 @@ test('one state shares its badge across pages and each Toolbar or card has at mo
   await install(page);
   await page.goto('/');
   await expect(page.getByText('正在读取本机设置')).toBeHidden();
+  await openHome(page);
   const nav = page.getByRole('navigation', { name: '页面' });
   const violations: string[] = [];
   const badges: Array<{ page: string; status: string; tone: string; text: string }> = [];
@@ -217,6 +219,7 @@ test('first-screen entry counts at 1360 are not below the pre-redesign baseline'
   await install(page);
   await page.goto('/');
   await expect(page.getByText('正在读取本机设置')).toBeHidden();
+  await openHome(page);
   const nav = page.getByRole('navigation', { name: '页面' });
   const counts: Record<string, number> = {};
   const settle = async () => { await page.mouse.move(0, 0); await page.waitForTimeout(100); };

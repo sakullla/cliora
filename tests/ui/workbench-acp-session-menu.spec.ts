@@ -50,7 +50,9 @@ async function twoConversations(page: Page, extra: Parameters<typeof installAcpM
   });
   await openWorkbench(page);
   await expect(panelOf(page)).toBeVisible();
-  await expect(rowOf(page, 'a2')).toBeVisible();
+  if ((page.viewportSize()?.width ?? 1280) > 760) {
+    await expect(rowOf(page, 'a2')).toBeVisible();
+  }
 }
 
 test('a right-click on another row acts on that row and leaves the selection alone', async ({ page }) => {
@@ -262,6 +264,7 @@ function narrowMenu(theme: 'light' | 'dark') {
   test(`the menu stays inside a 720px window in the ${theme} theme`, async ({ page }) => {
     await page.setViewportSize({ width: 720, height: 900 });
     await twoConversations(page, { theme });
+    await page.locator('[data-narrow-session-trigger]').click();
     const row = rowOf(page, 'a2');
     await expect(row).toBeVisible();
     // A press at the window's bottom-right corner would push the list off it; the menu is

@@ -1,6 +1,7 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -612,6 +613,7 @@ test('remote tool quick launch asks for a folder once, then reuses it and guards
 test('the home tool row launches on a host with the same steps as this computer', async ({ page }) => {
   await installIndependentSessions(page);
   await page.goto('/');
+  await openHome(page);
   const row = page.locator('[data-tool-row]').filter({ hasText: 'Codex' });
   const launch = row.getByRole('button', { name: '启动', exact: true });
   await expect(launch).toBeEnabled();
@@ -640,6 +642,7 @@ test('the home tool row launches on a host with the same steps as this computer'
 test('adding a project on a host picks a folder and saves it like a local project', async ({ page }) => {
   await installIndependentSessions(page);
   await page.goto('/');
+  await openHome(page);
   await page.getByRole('button', { name: '添加项目', exact: true }).click();
   const picker = page.getByRole('dialog', { name: '选择远程文件夹' });
   await picker.getByRole('button', { name: '输入路径' }).click();
@@ -652,6 +655,7 @@ test('adding a project on a host picks a folder and saves it like a local projec
 test('remote project launch sends new intent even when its directory is already running', async ({ page }) => {
   await installIndependentSessions(page);
   await page.goto('/');
+  await openHome(page);
   const card = page.locator('[data-project-id="remote:same-project"]');
   await expect(card).toBeVisible();
   await card.getByRole('button', { name: '启动', exact: true }).click();

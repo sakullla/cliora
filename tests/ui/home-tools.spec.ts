@@ -2,6 +2,7 @@ import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixture
 import { type Locator, type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
 import { cliSwitcher, openCli } from './cli-switcher';
+import { openHome } from './loadApp';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -132,6 +133,7 @@ test('launch names the tool, blocks a second click, and ignores a cancelled dire
   await installHome(page);
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const launch = tools.getByRole('button', { name: '启动', exact: true });
   await expect(launch).toBeEnabled();
@@ -174,6 +176,7 @@ test('launch names the tool, blocks a second click, and ignores a cancelled dire
 test('launch failure names the tool and replaces the previous success', { tag: '@integration' }, async ({ page }) => {
   await installHome(page);
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   await tools.getByRole('button', { name: '启动', exact: true }).click();
   await page.evaluate(() => (window as unknown as { __resolveDialog: (value: string | null) => void }).__resolveDialog('C:/work'));
@@ -197,6 +200,7 @@ test('launch failure names the tool and replaces the previous success', { tag: '
 test('the launch directory is remembered, and right-click picks another', async ({ page }) => {
   await installHome(page);
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const launch = tools.getByRole('button', { name: '启动', exact: true });
   await launch.click();
@@ -245,6 +249,7 @@ test('applying a profile reports the native write, and failure keeps the previou
   await installHome(page);
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const group = tools.getByRole('radiogroup', { name: '切换Codex的配置' });
   const daily = group.getByRole('radio', { name: '日常' });
@@ -300,6 +305,7 @@ test('a home switch that differs from the file opens the comparison', async ({ p
   await installHome(page);
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   await page.evaluate(() => {
     const state = window as unknown as { __applyError: string; __compareResult: unknown; __comparedCalls: unknown[] };
     state.__applyError = '原生文件已有不同的字段值：settings；请确认接管';
@@ -335,6 +341,7 @@ test('an English launch failure with the stable code shows a localized recovery 
   await page.addInitScript(() => { localStorage.setItem('cliora:language', 'en'); });
   await installHome(page);
   await page.goto('/');
+  await openHome(page);
   await page.evaluate(() => {
     // Only the code routes this; the raw message stays Chinese exactly as the backend sends it.
     (window as unknown as { __launchError?: unknown }).__launchError = { code: 'terminal_command_too_long', message: '启动命令超过 CMD 长度限制，请在设置中选择 PowerShell 或 Windows Terminal' };
@@ -352,6 +359,7 @@ test('an English launch failure with the stable code shows a localized recovery 
 test('the onboarding config entry routes to setup while no CLI is managed yet', async ({ page }) => {
   await installFreshState(page);
   await page.goto('/');
+  await openHome(page);
   const card = page.getByRole('region', { name: '首次使用引导' });
   await expect(card).toBeVisible();
   // Without a managed CLI there is no configuration target; the entry guides to step 1
@@ -368,6 +376,7 @@ test('an English takeover error opens the comparison by error code alone', async
   await installHome(page);
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   await page.evaluate(() => {
     const state = window as unknown as { __applyError?: { code?: string; message: string }; __compareResult: unknown; __comparedCalls: unknown[] };
     // Neither legacy marker string appears in the message, so only the code can route this.
@@ -424,6 +433,7 @@ test('project tool keyboard selection keeps failures in the dialog and restores 
     });
   });
   await page.goto('/');
+  await openHome(page);
   const projects = page.getByRole('region', { name: '项目与启动' });
   await projects.getByRole('button', { name: 'Demo 的更多操作', exact: true }).click();
   await page.getByRole('menu', { name: 'Demo 的更多操作' }).getByRole('menuitem', { name: '修改', exact: true }).click();
@@ -513,6 +523,7 @@ const splitCalls = (page: Page) => page.evaluate(() => (window as unknown as { _
 test('the project launch menu saves another tool, then launches it with that tool\'s mode', async ({ page }) => {
   await installSplitLaunch(page);
   await page.goto('/');
+  await openHome(page);
   const card = page.getByRole('region', { name: '项目与启动' }).locator('[data-project-id="demo"]');
   await expect(card.locator('[data-split-variant="secondary"]')).toHaveCount(1);
   const launch = card.getByRole('button', { name: '启动', exact: true });
@@ -546,6 +557,7 @@ test('the project launch menu saves another tool, then launches it with that too
 test('a failed tool save from the launch menu shows the page error and does not launch', async ({ page }) => {
   await installSplitLaunch(page);
   await page.goto('/');
+  await openHome(page);
   await page.evaluate(() => { (window as unknown as { __split: { failSave: boolean } }).__split.failSave = true; });
   const projects = page.getByRole('region', { name: '项目与启动' });
   const card = projects.locator('[data-project-id="demo"]');
@@ -562,6 +574,7 @@ test('a failed tool save from the launch menu shows the page error and does not 
 test('a remote project changes its preferred tool without launching a session', async ({ page }) => {
   await installSplitLaunch(page, { remote: true });
   await page.goto('/');
+  await openHome(page);
   const card = page.getByRole('region', { name: '项目与启动' }).locator('[data-project-id="remote:rp"]');
   const trigger = card.getByRole('button', { name: '远程仓库 的工具' });
   await expect(trigger).toContainText('Codex');
@@ -576,6 +589,7 @@ test('a remote project changes its preferred tool without launching a session', 
 test('a remote project launches another tool from the menu without saving it', async ({ page }) => {
   await installSplitLaunch(page, { remote: true });
   await page.goto('/');
+  await openHome(page);
   const projects = page.getByRole('region', { name: '项目与启动' });
   const card = projects.locator('[data-project-id="remote:rp"]');
   await expect(card).toContainText('远程仓库');
@@ -593,6 +607,7 @@ test('an English remote tool row carries the adapter reason on the switch column
   await page.addInitScript(() => { localStorage.setItem('cliora:language', 'en'); });
   await installSplitLaunch(page, { remote: true });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('Managed tools');
   const row = tools.locator('[data-tool-row]').filter({ hasText: 'Codex' });
   // Profile switching does not run over SSH; the quiet placeholder carries the reason on hover.
@@ -605,6 +620,7 @@ test('detection failure names the tool and points at edit or reread', async ({ p
   await installHome(page, true);
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const alert = tools.getByRole('alert');
   await expect(alert).toHaveText('Codex 检测失败。可重新检测或编辑配置。 找不到 Codex 可执行文件');
@@ -631,6 +647,7 @@ test('a long failure detail wraps onto two clamped lines instead of one clipped 
   });
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const alert = tools.getByRole('alert');
   await expect(alert).toContainText('Codex 检测失败');
@@ -665,6 +682,7 @@ test('many profiles stay in one searchable menu', async ({ page }) => {
   });
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   await expect(tools.getByRole('radiogroup')).toHaveCount(0);
   const menu = tools.getByRole('button', { name: '切换Codex的配置' });
@@ -735,6 +753,7 @@ test('a short profile menu is one line, switches with arrow keys and keeps the m
   });
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const menu = tools.getByRole('button', { name: '切换Codex的配置' });
   await expect(menu).toHaveText('Plan B');
@@ -789,6 +808,7 @@ test('a transient version failure automatically rechecks and enables launch', fr
   await page.clock.install();
   await page.addInitScript(() => { (window as unknown as { __probeMode: string }).__probeMode = 'failed'; });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   await expect(tools).toContainText('版本检测失败');
   await expect(tools.getByRole('button', { name: '启动', exact: true })).toHaveCount(0);
@@ -806,6 +826,7 @@ test('missing installations do not loop and a manual recheck discovers a new ins
   await page.clock.install();
   await page.addInitScript(() => { (window as unknown as { __probeMode: string }).__probeMode = 'absent'; });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   await expect(tools).toContainText('未发现安装');
   await page.clock.fastForward(30_000);
@@ -878,6 +899,7 @@ test('desktop tools launch directly and an uninstalled editor keeps official gui
   });
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const row = (name: string) => tools.locator('[data-tool-row]').filter({ hasText: name });
   const dialogs = () => page.evaluate(() => (window as unknown as { __desktop: { dialogs: unknown[] } }).__desktop.dialogs.length);
@@ -1035,6 +1057,7 @@ async function installFreshState(page: Page) {
 test('the fresh onboarding checklist checks its steps and retires once complete', async ({ page }) => {
   await installFreshState(page);
   await page.goto('/');
+  await openHome(page);
   const card = page.getByRole('region', { name: '首次使用引导' });
   await expect(card).toBeVisible();
   await expect(card.getByRole('listitem')).toHaveCount(3);
@@ -1072,12 +1095,14 @@ test('the fresh onboarding checklist checks its steps and retires once complete'
 test('closing the onboarding checklist keeps it away and settings reopens it', async ({ page }) => {
   await installFreshState(page);
   await page.goto('/');
+  await openHome(page);
   const card = page.getByRole('region', { name: '首次使用引导' });
   await expect(card).toBeVisible();
   await card.getByRole('button', { name: '关闭引导' }).click();
   await expect(card).toHaveCount(0);
   expect(await page.evaluate(() => localStorage.getItem('cliora:onboarding-complete'))).toBe('true');
   await page.reload();
+  await openHome(page);
   await expect(card).toHaveCount(0);
   await expect(page.getByText('尚未管理工具')).toBeVisible();
 
@@ -1091,11 +1116,13 @@ test('closing the onboarding checklist keeps it away and settings reopens it', a
 test('any existing tool, profile, or project keeps the onboarding checklist hidden', async ({ page }) => {
   await installFreshState(page);
   await page.goto('/');
+  await openHome(page);
   const card = page.getByRole('region', { name: '首次使用引导' });
   await expect(card).toBeVisible();
   const seedVariant = async (value: Record<string, unknown>) => {
     await page.evaluate((data) => localStorage.setItem('__fresh-seed', JSON.stringify(data)), value);
     await page.reload();
+    await openHome(page);
     await expect(card).toHaveCount(0);
   };
   await seedVariant({ managed: ['codex'] });
@@ -1142,6 +1169,7 @@ test('workbench launch opens the page, external and desktop launches do not, and
   });
   const setMode = (mode: string) => page.evaluate((value) => { (window as unknown as { __bench: { mode: string } }).__bench.mode = value; }, mode);
   await page.goto('/');
+  await openHome(page);
   const projects = page.getByRole('region', { name: '项目与启动' });
   await projects.getByRole('button', { name: '启动', exact: true }).click();
   await expect(page.getByRole('heading', { name: '工作台', level: 1 })).toBeVisible();
@@ -1286,6 +1314,7 @@ test('home lists the tools in daily use first and folds the rest behind one togg
   });
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const rows = tools.locator('[data-tool-row]');
   // R2: continue working is the first band, tool management follows it.
@@ -1339,6 +1368,7 @@ test('home lists the tools in daily use first and folds the rest behind one togg
   await expect(tools.getByText('其他工具', { exact: true })).toHaveCount(0);
   await expect(tools.getByText('常用工具', { exact: true })).toHaveCount(1);
   await page.reload();
+  await openHome(page);
   await expect(rows).toHaveCount(2);
   await expect(rows.nth(0)).toContainText('Tool C');
   await expect(rows.nth(1)).toContainText('Tool F');
@@ -1354,6 +1384,7 @@ test('home lists the tools in daily use first and folds the rest behind one togg
   await tools.getByRole('button', { name: '收起其他工具', exact: true }).click();
   await expect(rows).toHaveCount(3);
   await page.reload();
+  await openHome(page);
   await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toContainText('Tool H');
   await expect(tools.getByRole('button', { name: '其他 5 个工具', exact: true })).toBeVisible();
@@ -1366,6 +1397,7 @@ test('a failed compared apply explains itself in the dialog and retries with a f
   await installHome(page);
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
+  await openHome(page);
   await page.evaluate(() => {
     const state = window as unknown as { __applyError: string; __compareResult: unknown; __applyComparedError: string };
     state.__applyError = '原生文件已有不同的字段值：settings；请确认接管';
@@ -1432,6 +1464,7 @@ test('continue working leads home and every project keeps one launch entry', asy
   await installContinue(page);
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
+  await openHome(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   const tools = page.getByLabel('受管理工具');
   await expect(launcher.getByRole('heading', { name: '目录配置与快速启动', exact: true })).toBeVisible();
@@ -1451,6 +1484,7 @@ test('continue working leads home and every project keeps one launch entry', asy
 test('an empty project list offers the next step without hiding the tools band', async ({ page }) => {
   await installContinue(page, 'empty');
   await page.goto('/');
+  await openHome(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   await expect(launcher).toContainText('尚未添加独立目录');
   await expect(launcher.getByRole('button', { name: '添加目录', exact: true })).toBeVisible();
@@ -1461,6 +1495,7 @@ test('an empty project list offers the next step without hiding the tools band',
 test('a failed project read keeps its message and reloads the list in place', async ({ page }) => {
   await installContinue(page, 'fail-first');
   await page.goto('/');
+  await openHome(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   const alert = launcher.getByRole('alert');
   // The native failure keeps its own message; the reload action sits beside it in the same band.
@@ -1474,6 +1509,7 @@ test('a failed project read shows the error alone and reports a failed retry', a
   await installContinue(page, 'fail-always');
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
+  await openHome(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   await expect(launcher.getByRole('alert')).toContainText('无法打开本机数据库');
   // R2/R8: an unreadable list is not an empty list, so the empty state and its add action stay absent.
@@ -1524,6 +1560,7 @@ test('recent sessions expose empty and failed reads, then recover to a resumable
     });
   });
   await page.goto('/');
+  await openHome(page);
   const recent = page.getByRole('region', { name: '最近会话', exact: true });
   await expect(recent.getByRole('alert')).toContainText('无法读取最近会话');
   await page.evaluate(() => (window as unknown as { __setRecentMode: (mode: string) => void }).__setRecentMode('empty'));
@@ -1533,6 +1570,7 @@ test('recent sessions expose empty and failed reads, then recover to a resumable
 
   await page.evaluate(() => (window as unknown as { __setRecentMode: (mode: string) => void }).__setRecentMode('ready'));
   await page.reload();
+  await openHome(page);
   await expect(recent.getByRole('listitem')).toHaveCount(2);
   await recent.getByRole('button', { name: /继续会话「一段很长/ }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __recentResumes: unknown[] }).__recentResumes)).toEqual([{ id: 'recent-1', mode: 'normal' }]);
@@ -1567,6 +1605,7 @@ test('continuing a recent session follows the CLI default YOLO mode', async ({ p
     });
   });
   await page.goto('/');
+  await openHome(page);
   const recent = page.getByRole('region', { name: '最近会话', exact: true });
   await recent.getByRole('button', { name: /继续会话「最近会话一/ }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __recentResumes: unknown[] }).__recentResumes)).toEqual([{ id: 'recent-1', mode: 'yolo' }]);
@@ -1614,6 +1653,7 @@ test('remote project details are keyboard readable and copyable, and the same ho
   await installProjectDetails(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/');
+  await openHome(page);
   const projects = page.getByRole('region', { name: '项目与启动' });
   const first = projects.locator('[data-project-id="remote:a"]');
   const second = projects.locator('[data-project-id="remote:b"]');
@@ -1666,6 +1706,7 @@ test('remote project details are keyboard readable and copyable, and the same ho
 test('local project details show the full directory and never launch', async ({ page }) => {
   await installSplitLaunch(page);
   await page.goto('/');
+  await openHome(page);
   const card = page.getByRole('region', { name: '项目与启动' }).locator('[data-project-id="demo"]');
   await card.getByRole('button', { name: 'Demo 的更多操作', exact: true }).click();
   await page.getByRole('menu', { name: 'Demo 的更多操作' }).getByRole('menuitem', { name: '项目信息', exact: true }).click();

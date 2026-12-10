@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 
 async function install(page: Page, revision = 1, mode = 'unknown', session = false) {
   await page.addInitScript(({ revision, mode, session }) => {
@@ -73,7 +74,7 @@ test('write recovery sits beside the resume action and disappears when inspectio
 });
 
 test('closing recovery keeps a no-session fault reachable across pages and restart without affecting another host', async ({ page }) => {
-  await install(page); await page.goto('/');
+  await install(page); await page.goto('/'); await openHome(page);
   const entry = page.getByRole('button', { name: '写入恢复', exact: true });
   await expect(page.locator('.error-banner').getByRole('button', { name: '写入恢复', exact: true })).toBeVisible();
   await entry.click();

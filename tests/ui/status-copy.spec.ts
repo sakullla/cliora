@@ -1,6 +1,7 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -177,6 +178,7 @@ test('terminal errors stay readable in light and dark and can be chosen again', 
 test('project launch success and failure replace each other', async ({ page }) => {
   await install(page, { withProject: true });
   await page.goto('/');
+  await openHome(page);
   const region = page.getByRole('region', { name: '项目与启动' });
   const toastStatus = page.locator('.toast-stack [role="status"]');
   await region.getByRole('button', { name: '启动', exact: true }).click();
@@ -318,6 +320,7 @@ test('library save closes the dialog and copy results stay in the dialog', async
 test('project edit failure stays inside the dialog', async ({ page }) => {
   await install(page, { withProject: true });
   await page.goto('/');
+  await openHome(page);
   const region = page.getByRole('region', { name: '项目与启动' });
   await region.getByRole('button', { name: '示例项目 的更多操作', exact: true }).click();
   await page.getByRole('menu', { name: '示例项目 的更多操作', exact: true }).getByRole('menuitem', { name: '修改', exact: true }).click();
@@ -358,6 +361,7 @@ test('saved price stays visible when the following usage read fails', async ({ p
 test('dialog launch success stays with the list failure after the dialog closes', async ({ page }) => {
   await install(page, { withProject: true });
   await page.goto('/');
+  await openHome(page);
   const region = page.getByRole('region', { name: '项目与启动' });
   await region.getByRole('button', { name: '示例项目 的更多操作', exact: true }).click();
   await page.getByRole('menu', { name: '示例项目 的更多操作', exact: true }).getByRole('menuitem', { name: '修改', exact: true }).click();

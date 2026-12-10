@@ -326,7 +326,7 @@ div > .feedback { margin-bottom: var(--space-3); }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.profileName:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--accent); box-shadow: none; text-decoration: underline; text-underline-offset: 3px; }
+.profileName:hover:not(:disabled) { background: transparent; border-color: transparent; color: var(--text); box-shadow: none; text-decoration: underline; text-underline-offset: 3px; }
 .profileRow strong { overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .profileRow > span small { overflow: hidden; color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 

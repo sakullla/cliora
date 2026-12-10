@@ -1,6 +1,7 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
 
@@ -105,7 +106,7 @@ test('full pages are navigable and browser mode never implies native data', asyn
   await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: /快速前往/ })).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页' })).toBeFocused();
+  await expect(page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台' })).toBeFocused();
   await expect(page.locator('.brandmark')).toBeVisible();
   await expect(page.locator('.brandmark')).toHaveAttribute('src', /128x128/);
   for (const name of ['首页', '工作台', '工具', '资料库', '记录']) {
@@ -216,6 +217,7 @@ test('settings default YOLO mode launches both a CLI and a project', async ({ pa
     });
   });
   await page.goto('/');
+  await openHome(page);
   const tools = page.getByLabel('受管理工具');
   const projects = page.getByRole('region', { name: '项目与启动' });
   await expect(tools.getByRole('button', { name: '启动', exact: true })).toHaveCount(2);
@@ -261,6 +263,7 @@ test('home resumes with native session ID and explicit normal or YOLO mode', asy
     });
   });
   await page.goto('/');
+  await openHome(page);
   await page.getByText('恢复指定会话', { exact: true }).click();
   await expect(page.getByRole('textbox', { name: '恢复会话 ID' })).toBeVisible();
   await page.getByRole('textbox', { name: '恢复会话 ID' }).fill('session-中文 1');
@@ -340,6 +343,7 @@ test('custom tool icons persist across reload, preserve theme and management, an
     } } });
   });
   await page.goto('/');
+  await openHome(page);
   const nav = page.getByRole('navigation', { name: '页面' });
   const logo = page.getByLabel('受管理工具').locator('img').first();
   await expect(logo).toBeVisible();
@@ -359,6 +363,7 @@ test('custom tool icons persist across reload, preserve theme and management, an
   await nav.getByRole('button', { name: '工具' }).click();
   await expect(page.locator('[data-workspace-chrome] h2 img').first()).toHaveAttribute('src', `data:image/png;base64,${base64}`);
   await page.reload();
+  await openHome(page);
   await expect(logo).toHaveAttribute('src', `data:image/png;base64,${base64}`);
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await nav.getByRole('button', { name: '设置', exact: true }).click();
@@ -398,6 +403,7 @@ test('home switches the active configuration from the tool row', async ({ page }
     });
   });
   await page.goto('/');
+  await openHome(page);
   const group = page.getByRole('radiogroup', { name: '切换Codex的配置' });
   await expect(group.getByRole('radio', { name: '日常' })).toHaveAttribute('aria-checked', 'true');
   await group.getByRole('radio', { name: '工作' }).click();
@@ -544,6 +550,7 @@ test('quick jump sits above the page list and leaves the sidebar footer to theme
 
 test('command palette jumps between pages and the sidebar shortcut collapses navigation', async ({ page }) => {
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
   const dialog = page.getByRole('dialog', { name: '快速前往' });
@@ -607,6 +614,7 @@ test('command palette scrolls a filtered project into view', async ({ page }) =>
   await installDesktop(page, projects);
   await page.setViewportSize({ width: 1100, height: 640 });
   await page.goto('/');
+  await openHome(page);
   // Most recent first: p0 (least recently opened) is the last row, below the fold.
   const target = page.locator('[data-project-id="p0"]');
   const search = page.getByRole('textbox', { name: '搜索项目' });
@@ -676,6 +684,7 @@ async function installPaletteData(page: Page) {
 test('command palette lists indexed sessions and library entries without scanning', async ({ page }) => {
   await installPaletteData(page);
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
   const dialog = page.getByRole('dialog', { name: '快速前往' });
@@ -725,6 +734,7 @@ test('new session leads the palette and Alt+N opens it from any page', async ({ 
   const altN = `${process.platform === 'darwin' ? '⌥' : 'Alt'}+N`;
   await installTerminalTool(page);
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
   const palette = page.getByRole('dialog', { name: '快速前往' });
@@ -785,6 +795,7 @@ test('a desktop command-palette resume failure stays on the current page', async
     });
   });
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.getByRole('button', { name: /快速前往/ }).click();
   await page.getByRole('dialog', { name: '快速前往' }).getByRole('option', { name: '桌面会话' }).click();
@@ -800,6 +811,7 @@ test('a desktop command-palette resume failure stays on the current page', async
 test('command palette hides the session and library groups when data is empty', async ({ page }) => {
   await installDesktop(page);
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
   const dialog = page.getByRole('dialog', { name: '快速前往' });
@@ -817,6 +829,7 @@ test('command palette library entry jumps to the library page and opens the item
   page.on('pageerror', error => pageErrors.push(error.message));
   await installPaletteData(page);
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
   const dialog = page.getByRole('dialog', { name: '快速前往' });
@@ -870,6 +883,7 @@ test('command palette preserves local navigation when async sources fail and can
     });
   });
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
   const dialog = page.getByRole('dialog', { name: '快速前往' });
@@ -1011,7 +1025,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
     bridge.handlers[bridge.listens['cliora:session-output']]?.({ payload: { sessionId: 's1', dataBase64: btoa(String.fromCharCode(...bytes)) } });
   });
   await expect(codex.locator('strong')).toHaveText('⠋ 修复登录');
-  await expect(codex.locator('[class*="sessionPlace"]')).toHaveText('Alpha');
+  await expect(codex.locator('[class*="sessionPlace"]')).toHaveText('Codex');
   await expect(stage).toContainText('修复登录');
   // User-facing emoji in an OSC title survives title sanitizing. This is
   // important for remote CLIs that use emoji to indicate the active task.
@@ -1373,6 +1387,7 @@ test('command palette surfaces live workbench sessions and searches deep setting
     });
   });
   await page.goto('/');
+  await openHome(page);
   // Keys pressed before the shell mounts never reach the shortcut listener.
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
@@ -1411,6 +1426,7 @@ test('home uses compact page header and dark theme keeps clear surface and muted
   await page.setViewportSize({ width: 1360, height: 768 });
   await page.goto('/');
   await expect(page.getByText('正在读取本机设置')).toBeHidden();
+  await openHome(page);
 
   const header = page.locator('header.page-head');
   await expect(header).toHaveAttribute('data-compact', 'true');

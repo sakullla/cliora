@@ -1,4 +1,5 @@
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 
 const tools = [['codex', 'Codex', true], ['kimi_code', 'Kimi Code', true], ['mimo_code', 'MiMo Code', false], ['cline', 'Cline', false], ['devin', 'Devin', true]] as const;
 
@@ -20,6 +21,7 @@ test('launch buttons stay in one column whether or not a CLI is installed', asyn
     } } });
   }, tools);
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('button', { name: '去安装 →' })).toHaveCount(2);
   const rows = page.locator('[data-tool-row]');
   await expect(rows.getByRole('button', { name: '启动', exact: true })).toHaveCount(3);
@@ -66,6 +68,7 @@ test('project cards keep one launch action and home never scrolls sideways', asy
 
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
+  await openHome(page);
   const cards = page.locator('[data-project-id]');
   await expect(cards).toHaveCount(2);
   // Continue-working is first for both sighted and sequential keyboard/screen-reader users.
@@ -251,6 +254,7 @@ test('five remote projects with mixed tools and both badges keep names and actio
   await installRemoteFive(page);
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/');
+  await openHome(page);
   const cards = page.locator('[data-project-id^="remote:"]');
   await expect(cards).toHaveCount(5);
   for (const theme of ['light', 'dark']) {
@@ -326,6 +330,7 @@ test('home attaches resume-by-id under directory surface, routes transient feedb
 
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
+  await openHome(page);
   // '恢复指定会话' attaches inside the same directory surface right below the directory list.
   const surface = page.locator('[data-directory-surface]');
   await expect(surface.locator('[data-project-id="desk"]')).toBeVisible();

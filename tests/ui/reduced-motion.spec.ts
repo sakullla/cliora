@@ -1,5 +1,6 @@
 import { type Locator, type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 import { setupConfigurationWorkspace } from './configuration-workspace-fixture';
 
 // R1: with reduced motion requested, dialogs and page switches no longer animate (02 ADR-7).
@@ -60,6 +61,7 @@ test('without a motion preference the dialog and page switch animate', async ({ 
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await install(page);
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   const dialog = await openShortcutHelp(page);
   const opened = await motion(dialog);
@@ -75,6 +77,7 @@ test('reduced motion stops dialog, page and control motion', async ({ page }) =>
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await install(page);
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   const dialog = await openShortcutHelp(page);
   const opened = await motion(dialog);

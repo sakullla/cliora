@@ -43,7 +43,7 @@ const TerminalDisplaySettings = lazy(() => import('./features/settings/TerminalS
 const WorktreeSettings = lazy(() => import('./features/settings/WorktreeSettings').then((module) => ({ default: module.WorktreeSettings })));
 const ToolWorkspacePage = lazy(() => import('./features/tools/ToolWorkspace').then((module) => ({ default: module.ToolWorkspacePage })));
 import type { WorkspaceOpenIntent } from './features/tools/ToolWorkspace';
-import type { LibraryMcpSpotlight } from './features/library/LibraryPage';
+import type { LibraryMcpSpotlight, LibrarySkillSpotlight } from './features/library/LibraryPage';
 import { failedInWorkbench, historyConversationRequest, workbenchSessionId, type WorkbenchFailure } from './features/sessions/workbenchLaunch';
 import sessionStyles from './features/sessions/SessionWorkbench.module.css';
 import { applyStoredLanguage, readStoredLanguage } from './i18n';
@@ -61,7 +61,7 @@ import type { HistorySession } from './types/history';
 import type { Project, TrayRepairTarget, TwiglaneFeedbackPreview, TwiglaneReviewSignal, WorkbenchSession } from './types/launch';
 import { preferredLaunchMode } from './types/launch';
 import type { LibraryTitle, LibraryKind } from './types/library';
-import { launchYoloSupport, preferredYoloAvailable, type AdapterCatalog } from './types/native';
+import { launchYoloSupport, preferredYoloAvailable, type AdapterCatalog, type AdapterDescriptor } from './types/native';
 import type { RemoteTarget } from './types/remote';
 
 type Page = 'home' | 'sessions' | 'connections' | 'library' | 'records';
@@ -76,7 +76,8 @@ function greetingPart(): 'morning' | 'afternoon' | 'evening' | 'night' {
 type Spotlight =
   | { target: 'project'; id: string; token: number }
   | { target: 'library'; kind: LibraryKind; id: string; token: number }
-  | ({ target: 'mcp' } & LibraryMcpSpotlight);
+  | ({ target: 'mcp' } & LibraryMcpSpotlight)
+  | ({ target: 'skill' } & LibrarySkillSpotlight);
 
 const pages: { id: Page; glyph: IconName }[] = [
   { id: 'sessions', glyph: 'terminal' },
@@ -244,6 +245,7 @@ export default function App() {
   activePage.current = page;
   const workspaceDirty = useRef(false);
   const mcpIntentToken = useRef(0);
+  const skillIntentToken = useRef(0);
   const pendingCatalog = useRef<AdapterCatalog | null>(null);
   const refreshSequence = useRef(0);
   const preferenceEdits = useRef({ theme: 0, remote_ssh_enabled: 0, tool_icons: 0, language: 0, notifications: 0 });
@@ -810,6 +812,26 @@ export default function App() {
     if (await go('library')) { pageScroll.cancel(); setScrollIntent(value => value + 1); setSpotlight({ target: 'mcp', id: definitionId, token: ++mcpIntentToken.current, source: 'connections' }); }
   }
 
+  async function openSkillLibrary(packageId?: string) {
+    if (await go('library')) { pageScroll.cancel(); setScrollIntent(value => value + 1); setSpotlight({ target: 'skill', id: packageId ?? '', token: ++skillIntentToken.current, source: 'connections' }); }
+  }
+
+  async function openToolSkills() {
+    if (!await go('connections')) return;
+    const supportsSkills = (item: AdapterDescriptor) => remoteTargetId !== 'local'
+      ? (item.remoteSkillDirectories ? item.remoteSkillDirectories.length > 0 : item.remoteResources ? !!item.remoteResources.skillRoot : item.management?.skills === true)
+      : (item.management?.skills ?? true);
+    const targetTool = visibleDescriptors.find((item) => item.id === selectedTool && supportsSkills(item))?.id
+      ?? visibleDescriptors.find(supportsSkills)?.id
+      ?? selectedTool;
+    setSpotlight(null);
+    if (targetTool) {
+      setTool(targetTool);
+      setToolIntent({ resource: 'skills' });
+      setToolOpenSequence((value) => value + 1);
+    }
+  }
+
   // Same command and confirmation flow as the Records list, with Records' default mode.
   // `host` lets an inbound link name the host the session actually lives on: the focus it sets
   // survives a refused switch, so the batch is still found on the next visit.
@@ -1271,9 +1293,9 @@ export default function App() {
 
         </div>}
         <HostPage key={`connections:${remoteIdentity}`} active={page === 'connections'}>
-          {selectedTool ? nativeAvailable ? <Suspense fallback={<PageSkeleton />}><ToolWorkspacePage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} initialTool={selectedTool} openSequence={toolOpenSequence} openIntent={toolIntent} active={page === 'connections'} repair={trayRepair?.page === 'connections' ? trayRepair : null} onDirtyChange={onWorkspaceDirtyChange} discardSignal={workspaceDiscard} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} onOpenMcpLibrary={definitionId => void openMcpLibrary(definitionId)} onPickTool={openTool} /></Suspense> : <EmptyState title={t('tools.preview.configTitle', { name: selectedToolName })} detail={t('tools.preview.emptyDetail')} /> : <EmptyState title={t('tools.empty.title')} detail={t('tools.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('common.goSettings')}</Button>} />}
+          {selectedTool ? nativeAvailable ? <Suspense fallback={<PageSkeleton />}><ToolWorkspacePage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} initialTool={selectedTool} openSequence={toolOpenSequence} openIntent={toolIntent} active={page === 'connections'} repair={trayRepair?.page === 'connections' ? trayRepair : null} onDirtyChange={onWorkspaceDirtyChange} discardSignal={workspaceDiscard} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} onOpenMcpLibrary={definitionId => void openMcpLibrary(definitionId)} onOpenSkillLibrary={packageId => void openSkillLibrary(packageId)} onPickTool={openTool} /></Suspense> : <EmptyState title={t('tools.preview.configTitle', { name: selectedToolName })} detail={t('tools.preview.emptyDetail')} /> : <EmptyState title={t('tools.empty.title')} detail={t('tools.empty.detail')} action={<Button variant="primary" size="sm" className="empty-state-action" onClick={() => openSettings({ tab: 'tools', anchor: 'settings-managed' })}>{t('common.goSettings')}</Button>} />}
         </HostPage>
-        <HostPage key={`library:${remoteIdentity}`} active={page === 'library'}><Suspense fallback={<PageSkeleton />}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
+        <HostPage key={`library:${remoteIdentity}`} active={page === 'library'}><Suspense fallback={<PageSkeleton />}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<PageSkeleton />}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={() => { void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={() => { void go('home'); }} onOpenRecords={() => { void go('records'); }} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={sidebarCollapsedPref} onToggleRailSlim={toggleNavCollapsed} onRailLayout={onRailLayout} onLiveCountChange={setLiveSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}

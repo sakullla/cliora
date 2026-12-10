@@ -1,4 +1,5 @@
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 
 /** A session launched elsewhere is focused once; later visits keep the user's own choice. */
 test('returning to the workbench keeps the session the user selected', async ({ page }) => {
@@ -41,6 +42,7 @@ test('returning to the workbench keeps the session the user selected', async ({ 
     });
   });
   await page.goto('/');
+  await openHome(page);
   const nav = page.getByRole('navigation', { name: '页面' });
   const launcher = page.getByRole('region', { name: '项目与启动' });
   await launcher.getByRole('button', { name: '启动', exact: true }).click();
@@ -106,8 +108,8 @@ test('the CLI spinner stays in front of the terminal title', async ({ page }) =>
   await emit('\u001b]0;\u2733 develop分支更新\u0007');
   // The CLI spinner is the live activity icon, so it belongs to the title.
   await expect(tab.locator('strong')).toHaveText('✳ develop分支更新');
-  // The task title leads the card; the folder name sits underneath it.
-  await expect(tab.locator('[class*="sessionPlace"]')).toHaveText('home');
+  // The task title leads the card; grouped under its project header "home", the subtitle shows the CLI name without repeating "home" (R4).
+  await expect(tab.locator('[class*="sessionPlace"]')).toHaveText('Claude Code');
   await emit('\u001b]0;\u25d1 \u2736 修复登录\u0007');
   await expect(tab.locator('strong')).toHaveText('◑ ✶ 修复登录');
   // Hover text must not follow the spinner, or the native tooltip restarts on every frame and flickers.
@@ -397,8 +399,9 @@ test('selected rail row keeps metadata visible at rest, docked live keeps accent
   const endedDotColor = await endedIcon.locator('[data-activity-slot="rail"]').evaluate((el) => getComputedStyle(el).color);
   expect(pendingDotColor).not.toBe(endedDotColor);
 
-  // Even in narrow strip mode, pending icon retains its distinct warning tone and non-grayscale styling.
+  // Even in the 720px narrow switcher popover, pending icon retains its distinct warning tone and non-grayscale styling.
   await page.setViewportSize({ width: 720, height: 800 });
+  await page.locator('[data-narrow-session-trigger]').click();
   await expect(pendingIcon).toHaveAttribute('data-tone', 'pending');
   const stripPendingColor = await pendingIcon.locator('[data-activity-slot="rail"]').evaluate((el) => getComputedStyle(el).color);
   const stripEndedColor = await endedIcon.locator('[data-activity-slot="rail"]').evaluate((el) => getComputedStyle(el).color);

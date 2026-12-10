@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 import { installConfigurationWorkspace } from './configuration-workspace-fixture';
 
 type InstallOptions = { nameFailure?: boolean; savedHost?: string; hostRead?: 'reject' | 'pending' };
@@ -63,6 +64,7 @@ async function install(page: Page, options: InstallOptions = {}) {
     };
   }, { nameFailure: false, savedHost: '', hostRead: undefined, ...options });
   await page.goto('/');
+  await openHome(page);
   if (!options.savedHost) await expect(page.locator('[data-project-id]')).toHaveCount(5);
   else await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
 }
@@ -222,7 +224,7 @@ for (const hostRead of ['reject', 'pending'] as const) {
     await nav(page, '工具').click();
     await expect(nav(page, '工具')).toHaveAttribute('aria-current', 'page');
     await page.locator('body').click({ position: { x: 1, y: 1 } });
-    await page.keyboard.press('ControlOrMeta+1');
+    await page.keyboard.press('ControlOrMeta+2');
     await expect(nav(page, '首页')).toHaveAttribute('aria-current', 'page');
     // Page-only moves keep the saved host; nothing was broadcast or persisted.
     expect(await page.evaluate(() => (window as any).navigationFixture.hostChanges)).toEqual([]);

@@ -2003,8 +2003,8 @@ test('T4 component contracts: theme sinking, slim top bar, project-threaded rail
   assert.match(wbTsx, /<WorkbenchMenu\b/);
   assert.match(wbMenuModelTs, /'data-workbench-menu-appearance': ''/);
   assert.match(wbMenuModelTs, /'data-workbench-menu-shortcuts': ''/);
-  assert.match(wbTsx, /!launcherOpen && captionSlotRef/);
-  assert.match(wbTsx, /captionSlotRef=\{launcherOpen \? captionSlotRef : undefined\}/);
+  assert.match(wbTsx, /!launcherOpen && wideShell && captionSlotRef/);
+  assert.match(wbTsx, /captionSlotRef=\{launcherOpen && wideShell \? captionSlotRef : undefined\}/);
   assert.match(termTsx, /\[data-workbench-popover="open"\]/);
   assert.match(appearanceTsx, /const showTerminalColors = kind === 'terminal'/);
   assert.match(appearanceTsx, /hideTrigger/);
@@ -2165,4 +2165,16 @@ test('R7 background usage drop below 0.6 rearms a dismissed context notice for t
   off();
   clearAcpRenderCache(id);
   clearAcpRenderCache(other);
+});
+
+test('R6/T6: AcpDiffDrawer standalone resizer exposes keyboard ARIA contract and guards ResizeObserver on activeEntry', async () => {
+  const { readFileSync } = await import('node:fs');
+  const drawerTsx = readFileSync(new URL('../../src/features/sessions/acp/AcpDiffDrawer.tsx', import.meta.url), 'utf8');
+  const wbTsx = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
+  assert.match(drawerTsx, /const hasActiveEntry = Boolean\(activeEntry\);/);
+  assert.match(drawerTsx, /if \(!open \|\| !hasActiveEntry \|\| embedded \|\| mode === 'overlay'\) return undefined;/);
+  assert.match(drawerTsx, /\[open, hasActiveEntry, embedded, mode\]/);
+  assert.match(drawerTsx, /data-acp-diff-drawer-resizer=""[\s\S]*?role="separator"[\s\S]*?aria-orientation="vertical"[\s\S]*?aria-keyshortcuts="ArrowLeft ArrowRight Home End"[\s\S]*?tabIndex=\{0\}[\s\S]*?onKeyDown=\{resizeWithKeyboard\}/);
+  assert.match(wbTsx, /useEffect\(\(\) => \{ setQuickError\(null\); \}, \[activeTargetId\]\);/);
+  assert.match(wbTsx, /const storedAcp = settings \? \(!settings\.interactionError && settings\.interaction === 'acp'\) : savedInteraction === 'acp';/);
 });

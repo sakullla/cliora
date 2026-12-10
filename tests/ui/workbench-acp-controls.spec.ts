@@ -906,15 +906,14 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   expect(await state()).toBe('running');
 
   // A form is a question, not an approval.
-  // While the Action Dock is expanded, it owns the waiting state without duplicating the status pill (R9);
-  // minimizing the dock reveals the unified waiting status pill.
+  // Both expanded and minimized Action Dock own the waiting state without duplicating AcpRunStatus (R5).
   const form = { kind: 'elicitation', id: 'el1', message: '怎么继续？', requestedSchema: { type: 'object', properties: { note: { type: 'string', title: '备注' } } }, toolCallId: null, decision: 'pending', requestId: 'req-2', turnId: 'turn-1', subagent: null };
   await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { state: 'waiting_permission', pending: ['req-2'], timeline, seq: 6 }), [userMessage('u1', '开始'), form]);
   await expect(panel.locator('[data-acp-ask-dock="expanded"]')).toBeVisible();
   await expect(status).toHaveCount(0);
   await panel.locator('[data-acp-ask-minimize]').click();
-  await expect(status).toHaveAttribute('data-acp-status', 'waiting_answer');
-  await expect(status).toContainText('等待回答');
+  await expect(panel.locator('[data-acp-ask-dock="minimized"]')).toBeVisible();
+  await expect(status).toHaveCount(0);
   await expect(primary).toHaveAttribute('data-phase', 'waiting_answer');
   await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
   await expect(stageIcon).toHaveAttribute('title', /等待回答/);
@@ -922,8 +921,8 @@ test('the phase is one word everywhere: output, waiting for an answer, waiting f
   // A card that authorizes something is an approval.
   const card = toolItem('c1', { title: '写入 a.ts', permission: { requestId: 'req-1', options: [{ optionId: 'once', name: '允许一次', kind: 'allow_once' }] } });
   await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { state: 'waiting_permission', pending: ['req-1'], timeline, seq: 7 }), [userMessage('u1', '开始'), card]);
-  await expect(status).toHaveAttribute('data-acp-status', 'waiting_permission');
-  await expect(status).toContainText('等待批准');
+  await expect(panel.locator('[data-acp-ask-dock="minimized"]')).toBeVisible();
+  await expect(status).toHaveCount(0);
   await expect(primary).toHaveAttribute('data-phase', 'waiting_permission');
   await expect(panel.getByRole('button', { name: '停止', exact: true })).toBeVisible();
   await expect(stageIcon).toHaveAttribute('title', /等待批准/);

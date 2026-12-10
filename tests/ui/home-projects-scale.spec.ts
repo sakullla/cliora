@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 
 /** Hundreds of standalone directories on the home page. */
 async function install(page: Page, count = 300) {
@@ -31,6 +32,7 @@ async function install(page: Page, count = 300) {
   }, count);
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
+  await openHome(page);
 }
 
 test('hundreds of directories render as one compact page, grow on demand and never scroll sideways', async ({ page }) => {
@@ -70,6 +72,7 @@ test('pins lead the list across reloads, name order is one click and attention f
   await expect(rows.first()).toHaveAttribute('data-project-id', 'p11');
   await expect(rows.first()).toHaveAttribute('data-pinned', 'true');
   await page.reload();
+  await openHome(page);
   await expect(rows.first()).toHaveAttribute('data-project-id', 'p11');
   await expect(launcher.getByRole('button', { name: '取消置顶 service-011', exact: true })).toHaveAttribute('aria-pressed', 'true');
   // Name order keeps the pin first, then sorts the rest by name.

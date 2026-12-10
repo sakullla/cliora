@@ -456,24 +456,19 @@ for (const theme of ['light', 'dark'] as const) {
       return result;
     }, [property, value] as const);
     const radius = await resolve('borderTopLeftRadius', 'var(--acp-card-radius)');
-    const dockRadius = await resolve('borderTopLeftRadius', 'var(--radius-xl)');
-    expect(radius).toBe('12px');
-    expect(dockRadius).toBe('16px');
+    expect(radius).toBe('10px');
     expect(`plan:${(await style(surfaces.plan)).radius}`).toBe(`plan:${radius}`);
     expect(`elicitation:${(await style(surfaces.elicitation)).radius}`).toBe(`elicitation:${radius}`);
-    expect(`ask:${(await style(surfaces.ask)).radius}`).toBe(`ask:${dockRadius}`);
+    expect(`ask:${(await style(surfaces.ask)).radius}`).toBe(`ask:${radius}`);
     // Waiting surfaces derive their borders from --acp-waiting: changing the token changes every one of them.
     const waitingLine = await resolve('borderTopColor', 'var(--acp-waiting-line)');
-    const askWaitingLine = await resolve('borderTopColor', 'color-mix(in srgb, var(--acp-waiting) 28%, var(--line))');
     expect(`elicitation:${(await style(surfaces.elicitation)).border}`).toBe(`elicitation:${waitingLine}`);
-    expect(`ask:${(await style(surfaces.ask)).border}`).toBe(`ask:${askWaitingLine}`);
+    expect(`ask:${(await style(surfaces.ask)).border}`).toBe(`ask:${waitingLine}`);
     await page.evaluate(() => document.documentElement.style.setProperty('--acp-waiting', 'rgb(255, 0, 255)'));
     const magentaLine = await resolve('borderTopColor', 'var(--acp-waiting-line)');
-    const magentaAskLine = await resolve('borderTopColor', 'color-mix(in srgb, var(--acp-waiting) 28%, var(--line))');
     expect(magentaLine).not.toBe(waitingLine);
-    expect(magentaAskLine).not.toBe(askWaitingLine);
     await expect.poll(async () => `elicitation:${(await style(surfaces.elicitation)).border}`).toBe(`elicitation:${magentaLine}`);
-    await expect.poll(async () => `ask:${(await style(surfaces.ask)).border}`).toBe(`ask:${magentaAskLine}`);
+    await expect.poll(async () => `ask:${(await style(surfaces.ask)).border}`).toBe(`ask:${magentaLine}`);
     await page.evaluate(() => document.documentElement.style.removeProperty('--acp-waiting'));
 
     // A lost connection ends on a neutral frame with the same card radius.

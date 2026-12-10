@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 import { installWorkspaceFixtures } from '../../scripts/capture-workspace-fixtures.mjs';
 
 async function projectAction(page: Page, name: string) {
@@ -49,6 +50,7 @@ async function install(page: Page, repositories = 48, projectMode: 'normal' | 'y
   });
   await page.addInitScript(installWorkspaceFixtures);
   await page.goto('/');
+  await openHome(page);
   await expect(page.locator('[data-business-workspaces]').first()).toBeVisible();
 }
 
@@ -814,6 +816,7 @@ test('the project fallback and its actions read in English too', async ({ page }
       : original(command, args);
   });
   await page.reload();
+  await openHome(page);
   const project = page.locator('[data-business-workspaces]').first();
   const row = project.locator('[data-repository-id="repo-0"]');
   await expect(project.getByRole('button', { name: 'Select project' })).toBeVisible();

@@ -409,9 +409,10 @@ test('terminal code loads on demand and an opening request survives the first mo
   await page.route('**/SessionWorkbench-*.js', async route => { loads++; await ready; await route.continue(); });
   await page.goto('/');
   await expect(page.getByRole('navigation', { name: '页面' })).toBeVisible();
-  expect(loads).toBe(0);
-  await page.evaluate(() => window.dispatchEvent(new CustomEvent('cliora:open-remote-session-request', { detail: { toolId: 'codex', targetId: 'local' } })));
+  // Default workbench landing starts loading SessionWorkbench once; an opening request queued mid-load survives without a second fetch.
   await expect.poll(() => loads).toBe(1);
+  await page.evaluate(() => window.dispatchEvent(new CustomEvent('cliora:open-remote-session-request', { detail: { toolId: 'codex', targetId: 'local' } })));
+  expect(loads).toBe(1);
   release();
   const launcher = page.locator('[data-workbench-launcher]');
   await expect(launcher).toBeVisible();
@@ -978,17 +979,20 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await expect(workbench.locator('[data-activity-slot="rail"][data-activity-icon="live"]')).toBeVisible();
   await expect(workbench.locator('[data-activity-slot="rail"][data-activity-icon="idle"]')).toBeVisible();
   const compactLive = rail.locator('[data-rail-icon][data-tone="live"]');
-  expect(await compactLive.evaluate(node => getComputedStyle(node, '::after').animationName)).toContain('wbTileRing');
-  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect(compactLive.locator('[data-activity-slot="rail"][data-activity-icon="live"]')).toBeVisible();
+  // R4: collapsed live tile uses one crisp state indicator without a second pulsing ::after ring.
   expect(await compactLive.evaluate(node => getComputedStyle(node, '::after').animationName)).toBe('none');
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
   await page.setViewportSize({ width: 640, height: 760 });
   await expect(root).toHaveAttribute('data-narrow', 'true');
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('narrow output\r\n'));
-  await expect(workbench.locator('[data-activity-slot="rail"][data-activity-icon="live"]')).toHaveCount(1);
-  await expect(workbench.locator('[data-activity-slot="rail"][data-activity-icon="idle"]')).toHaveCount(1);
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'live');
   await expect(stageIcon).toHaveAttribute('title', /正在输出/);
+  await page.locator('[data-narrow-session-trigger]').click();
+  await expect(page.locator('[data-activity-slot="rail"][data-activity-icon="live"]')).toHaveCount(1);
+  await expect(page.locator('[data-activity-slot="rail"][data-activity-icon="idle"]')).toHaveCount(1);
+  await page.keyboard.press('Escape');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('reduced motion output\r\n'));
@@ -1000,7 +1004,7 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await expect(statusIcon.locator('svg')).toHaveCSS('animation-name', /wbActivity/);
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(statusIcon.locator('svg')).toHaveCSS('animation-name', 'none');
-  await page.getByRole('group', { name: '切换主题' }).getByRole('button', { name: '深色主题' }).click();
+  await page.locator('.theme-cycle').click();
   await expect(activeTerminalTheme(page)).toHaveAttribute('data-term-theme', 'dark');
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('dark output\r\n'));
   await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'live');
@@ -1008,12 +1012,15 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'idle');
   await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'idle');
   await page.evaluate(() => (window as unknown as { __output: (text: string, id: string) => void }).__output('\u0007', 's2'));
+  await page.locator('[data-narrow-session-trigger]').click();
   await expect(page.getByRole('tab', { name: /Claude Code/ }).locator('[data-activity-icon="bell"]')).toBeVisible();
+  await page.keyboard.press('Escape');
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'idle');
   await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(1));
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'error');
   await expect(stageIcon).toHaveAttribute('title', /异常/);
 
+  await page.locator('[data-narrow-session-trigger]').click();
   await page.getByRole('tab', { name: /Claude Code/ }).click();
   await page.evaluate(() => (window as unknown as { __exit: (code: number, id: string) => void }).__exit(0, 's2'));
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'ended');
@@ -1097,6 +1104,7 @@ for (const width of [1280, 720]) {
 
 test('session actions are available from the rail card', async ({ page }) => {
   await openWorkbench(page);
+  await page.getByRole('tab', { name: /Codex/ }).hover();
   await page.getByRole('button', { name: 'Codex 会话操作', exact: true }).click();
   const menu = page.getByRole('menu', { name: 'Codex 会话操作', exact: true });
   await expect(menu.getByRole('menuitem', { name: '置顶', exact: true })).toBeVisible();
@@ -1921,8 +1929,10 @@ test('a wrapped terminal URL opens in full and its hint is cleaned up with the s
   await page.mouse.move(point.x + 24, point.y);
   await page.mouse.move(point.x, point.y);
   await expect(page.getByRole('tooltip')).toBeVisible();
+  await page.locator('[data-narrow-session-trigger]').click();
   await page.getByRole('tab', { name: /Claude Code/ }).click();
   await expect(page.getByRole('tooltip')).toHaveCount(0);
+  await page.locator('[data-narrow-session-trigger]').click();
   await page.getByRole('tab', { name: /Codex/ }).click();
   await expect(page.getByRole('tooltip')).toHaveCount(0);
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
@@ -1969,7 +1979,8 @@ test('terminal paths use modifier clicks, the owning session and its latest cwd 
 test('wrapped paths, quoted spaces and OSC file links open intact and surface missing files', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 640, height: 720 });
   await openWorkbench(page);
-  await page.getByRole('group', { name: '切换主题' }).getByRole('button', { name: '深色主题' }).click();
+  await page.locator('.theme-cycle').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   const path = './src/' + 'segment/'.repeat(12) + '中文文件.ts:18';
   const quoted = 'C:\\work space\\中文 file.txt';
   const uri = 'file:///C:/work/a%20b.txt';
@@ -2118,7 +2129,7 @@ test('OSC 8 links reveal their destination and report browser failures', async (
 test('terminal link hint stays within a narrow dark viewport', async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 640, height: 720 });
   await openWorkbench(page);
-  await page.getByRole('group', { name: '切换主题' }).getByRole('button', { name: '深色主题' }).click();
+  await page.locator('.theme-cycle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await expect(activeTerminalTheme(page)).toHaveAttribute('data-term-theme', 'dark');
   const url = 'https://example.test/releases/v0.4.52';
@@ -2753,9 +2764,12 @@ test('saved records show as pending rows before their sessions are restored', as
   expect(overflow.scroll).toBeLessThanOrEqual(overflow.client);
   // The finished record replaces its row; the other record keeps its own row.
   await page.evaluate(() => (window as unknown as { __restoreRelease: () => void }).__restoreRelease());
-  await expect(page.locator('[data-session-id="codex-back"]')).toBeVisible();
   await expect(page.locator('[data-restore-row="old-codex"]')).toHaveCount(0);
   await expect(page.locator('[data-restore-row]')).toHaveCount(1);
+  await expect(page.locator('[data-pane-session="codex-back"]')).toBeVisible();
+  await page.locator('[data-narrow-session-trigger]').click();
+  await expect(page.locator('[data-session-id="codex-back"]')).toBeVisible();
+  await page.keyboard.press('Escape');
 });
 
 test('a slow saved record does not block the ones that are already usable', async ({ page }) => {
@@ -3251,7 +3265,7 @@ test('double-clicks and Mod+Shift+B toggle the rail and focus mode; middle-click
   await expect(codex).toBeVisible();
 });
 
-test('the workbench shares one sidebar: sessions on top, page icons in one row below, and no card around the terminal', async ({ page }) => {
+test('the workbench shares one continuous sidebar: primary nav fixed on top, sessions docked below, and no card around the terminal', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await page.setViewportSize({ width: 1360, height: 860 });
   await openWorkbench(page);
@@ -3260,21 +3274,17 @@ test('the workbench shares one sidebar: sessions on top, page icons in one row b
   const rail = page.getByRole('complementary', { name: '会话列表' });
   const stage = page.getByRole('region', { name: '当前会话' });
 
-  // One column: the session list is docked inside the app sidebar, right under its title row;
-  // the page icons are one row at the foot of the sidebar.
+  // One continuous column (R2): primary navigation stays fixed at the top; the session list docks directly below it.
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toBeVisible();
   await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
   const navBox = (await nav.boundingBox())!;
   const railBox = (await rail.boundingBox())!;
-  expect(navBox.height).toBeLessThan(48);
-  expect(navBox.y).toBeGreaterThan(railBox.y + railBox.height - 1);
-  expect(railBox.y).toBeLessThan(80);
-  // The expanded sidebar has room for every page icon, so nothing is folded into the more menu.
-  for (const name of ['首页', '工作台', '工具', '资料库', '记录', '设置']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
-  await expect(nav.getByRole('button', { name: '工作台', exact: true }).locator('.nav-text')).toBeHidden();
-  const more = nav.getByRole('button', { name: '更多页面' });
-  const moreMenu = page.getByRole('menu', { name: '更多页面' });
-  await expect(more).toHaveCount(0);
+  expect(navBox.y).toBeLessThan(railBox.y);
+  expect(railBox.y).toBeGreaterThanOrEqual(navBox.y + navBox.height - 1);
+  // Every top-level page remains visible in place with labels and without an overflow menu.
+  for (const name of ['工作台', '首页', '工具', '资料库', '记录', '设置']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
+  await expect(nav.getByRole('button', { name: '工作台', exact: true }).locator('.nav-text')).toBeVisible();
+  await expect(nav.getByRole('button', { name: '更多页面' })).toHaveCount(0);
   const navRow = await nav.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
   expect(navRow.scroll).toBeLessThanOrEqual(navRow.client + 1);
   // The terminal fills the canvas: no second frame, and no reserved scrollbar lane beside it.
@@ -3286,7 +3296,7 @@ test('the workbench shares one sidebar: sessions on top, page icons in one row b
   });
   expect(frame).toEqual({ border: '0px', radius: '0px', gap: 0 });
 
-  // The rail edge resizes the whole sidebar and keeps the stored width.
+  // The rail edge resizes the whole sidebar and keeps the stored width without folding top-level navigation.
   const handle = page.getByRole('separator', { name: '拖动调整会话栏宽度，双击还原' });
   const handleBox = (await handle.boundingBox())!;
   await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + 200);
@@ -3295,20 +3305,11 @@ test('the workbench shares one sidebar: sessions on top, page icons in one row b
   await page.mouse.up();
   await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBeGreaterThan(300);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-rail-width'))).not.toBeNull();
-  // Only when the row runs out of room does the overflow fold into the more menu, in page order.
   await handle.focus();
   for (let step = 0; step < 12; step++) await page.keyboard.press('ArrowLeft');
   await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBeLessThan(240);
-  await expect(more).toBeVisible();
-  const shown = await nav.locator('button[aria-current], button:not([aria-haspopup])').evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
-  await more.click();
-  const folded = (await moreMenu.getByRole('menuitem').allTextContents()).map((text) => text.replace(/Ctrl\+.$/, ''));
-  expect([...shown, ...folded]).toEqual(['首页', '工作台', '工具', '资料库', '记录', '设置']);
-  expect(folded.length).toBeGreaterThan(0);
-  await page.keyboard.press('Escape');
-  await expect(moreMenu).toHaveCount(0);
+  for (const name of ['工作台', '首页', '工具', '资料库', '记录', '设置']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
   await page.getByRole('separator', { name: '拖动调整会话栏宽度，双击还原' }).dblclick();
-  await expect(more).toHaveCount(0);
 
   // Ctrl+\ folds the shared sidebar to one icon rail and remembers it as the rail preference.
   await stage.locator('header h2').click();
@@ -3316,11 +3317,8 @@ test('the workbench shares one sidebar: sessions on top, page icons in one row b
   await expect(rail).toHaveAttribute('data-slim', 'true');
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeLessThan(80);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-rail-slim'))).toBe('true');
-  // In the icon rail the more menu opens beside the rail instead of over the sessions.
-  await more.click();
-  const moreRight = await more.evaluate((element) => element.getBoundingClientRect().right);
-  await expect.poll(async () => (await moreMenu.boundingBox())?.x ?? -1).toBeGreaterThan(moreRight);
-  await page.keyboard.press('Escape');
+  // In the collapsed icon rail every top-level page icon stays directly clickable without a "more" menu.
+  for (const name of ['工作台', '首页', '工具', '资料库', '记录', '设置']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
   await page.keyboard.press('Control+Backslash');
   await expect(rail).not.toHaveAttribute('data-slim', 'true');
 
@@ -3334,7 +3332,7 @@ test('the workbench shares one sidebar: sessions on top, page icons in one row b
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-rail-slim'))).toBe('false');
 
   // Any page is one click away; other pages get the labelled list back without the sessions.
-  await expect(more).toHaveCount(0);
+  await expect(nav.getByRole('button', { name: '更多页面' })).toHaveCount(0);
   await nav.getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('heading', { name: '记录', exact: true })).toBeVisible();
   await expect(rail).toHaveCount(0);
@@ -3342,10 +3340,13 @@ test('the workbench shares one sidebar: sessions on top, page icons in one row b
   await nav.getByRole('button', { name: '工作台', exact: true }).click();
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toBeVisible();
 
-  // Narrow windows keep the stacked top bar and show the sessions as a strip above the terminal.
+  // Narrow windows collapse the sidebar to a single top bar and tuck the session list into the stage-bar switcher popover (R7).
   await page.setViewportSize({ width: 640, height: 760 });
-  await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toBeVisible();
+  await expect(page.locator('[data-narrow-session-trigger]')).toBeVisible();
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
+  await page.locator('[data-narrow-session-trigger]').click();
+  await expect(page.locator('[data-narrow-session-popover]').getByRole('tablist', { name: '会话列表' })).toBeVisible();
+  await page.keyboard.press('Escape');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
@@ -4243,20 +4244,22 @@ test('a covered session rail repeats the waiting count on the stage and selects 
   await expect(rail).not.toHaveAttribute('data-slim');
   await backToCodex();
   await armClaude();
-  // The session list leaves the sidebar below the 761px dock and becomes the undocked strip.
+  // Below 761px the persistent rail folds into the compact stage-bar session switcher popover (R7).
   await page.setViewportSize({ width: 720, height: 760 });
-  await expect(rail).toHaveAttribute('data-strip', 'true');
-  await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toBeVisible();
+  await expect(page.locator('[data-narrow-session-trigger]')).toBeVisible();
   await expect(page.getByLabel('主导航').getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
   await expect(railJump).toHaveCount(0);
   await sameJump();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await stageJump.click();
+  await expect(page.locator(`[data-pane-session="${picked}"]`)).toBeVisible();
+  await page.locator('[data-narrow-session-trigger]').click();
   await expect(selected).toHaveAttribute('data-session-id', picked);
   await expect(page.locator(`[data-drag-id="${picked}"]`)).not.toHaveAttribute('data-attention');
+  await page.keyboard.press('Escape');
 
   await page.setViewportSize({ width: 1280, height: 800 });
-  await expect(rail).not.toHaveAttribute('data-strip');
+  await expect(rail).toBeVisible();
   await backToCodex();
   await expect(jumps).toHaveCount(0);
 
@@ -4498,6 +4501,7 @@ test('one session does not offer a temporary look', async ({ page }) => {
   await openWorkbench(page);
   const stage = page.getByRole('region', { name: '当前会话' });
   await expect(page.getByRole('button', { name: '临时查看', exact: true })).toHaveCount(0);
+  await page.getByRole('tab', { name: /Codex/ }).hover();
   await page.getByRole('button', { name: 'Codex 会话操作', exact: true }).click();
   await expect(page.getByRole('menuitem', { name: '临时查看', exact: true })).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -4739,7 +4743,6 @@ test('long session titles at 640px keep the compact waiting jump and every title
   }, longTitle);
   await expect(stage.locator('header h2')).toContainText('（当前）');
   await page.evaluate(() => (window as unknown as { __output: (text: string, sessionId?: string) => void }).__output('\u0007', 's2'));
-  await expect(page.locator('[data-drag-id="s2"]')).toHaveAttribute('data-attention');
   const jump = toolbar.getByRole('button', { name: '1 个会话等你处理' });
   await expect(jump).toBeVisible();
   await expect(toolbar.getByRole('button', { name: '临时查看', exact: true })).toHaveCount(0);
@@ -4753,7 +4756,10 @@ test('long session titles at 640px keep the compact waiting jump and every title
     expect(overlap).toBe(false);
   }
   await jump.click();
+  await expect(page.locator('[data-pane-session="s2"]')).toBeVisible();
+  await page.locator('[data-narrow-session-trigger]').click();
   await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', 's2');
+  await page.keyboard.press('Escape');
   expect(await noSidewaysScroll()).toBe(true);
 });
 
@@ -5998,20 +6004,21 @@ test('rail search auto-expands folded ended/collapsed groups, Ctrl+Tab skips fol
   await expect(rail.locator('[role="tab"][data-session-id="s1"]')).toContainText('发布前验收终端');
   await expect(stage.locator('header h2')).toContainText('发布前验收终端');
 
-  // Narrow 720px strip keeps menu and close buttons visibly clickable on the selected tab.
+  // Narrow 720px switcher popover keeps menu actions clickable on the selected session row (R7).
   await page.setViewportSize({ width: 720, height: 760 });
-  await expect(rail).toHaveAttribute('data-strip', 'true');
-  const selectedStripRow = rail.locator('[data-drag-id="s1"][data-selected]');
-  const stripMenuBtn = selectedStripRow.locator('[class*="rowMenuBtn"]');
-  const stripCloseBtn = selectedStripRow.locator('[class*="rowRemove"]');
-  await expect(stripMenuBtn).toBeVisible();
-  await expect(stripCloseBtn).toBeVisible();
-  await stripMenuBtn.click();
-  await expect(page.getByRole('menu')).toBeVisible();
-  await page.keyboard.press('Escape');
+  await page.locator('[data-narrow-session-trigger]').click();
+  const narrowPopover = page.locator('[data-narrow-session-popover]');
+  await expect(narrowPopover).toBeVisible();
+  const selectedPopoverRow = narrowPopover.locator('[data-drag-id="s1"][data-selected]');
+  await selectedPopoverRow.hover();
+  const popoverMenuBtn = selectedPopoverRow.locator('[class*="rowMenuBtn"]');
+  await expect(popoverMenuBtn).toBeVisible();
+  await popoverMenuBtn.click();
+  const rowMenu = page.getByRole('menu');
+  await expect(rowMenu).toBeVisible();
 
-  // Closing the session via strip close button cleans up its stored custom name.
-  await stripCloseBtn.click();
+  // Ending the session via the popover row menu cleans up its stored custom name.
+  await rowMenu.getByRole('menuitem', { name: '结束此会话', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '结束进程', exact: true }).click();
   await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-session-names') || '{}').s1 ?? null)).toBeNull();
 });

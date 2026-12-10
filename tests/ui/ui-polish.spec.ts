@@ -1,6 +1,7 @@
 import { installPromptFixtureBridge } from '../../scripts/capture-prompt-fixtures.mjs';
 import { type Locator, type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
+import { openHome } from './loadApp';
 import { cliSwitcher } from './cli-switcher';
 
 test.beforeEach(async ({ page }) => { await page.addInitScript(installPromptFixtureBridge); });
@@ -168,6 +169,7 @@ test('long labels, search icon, switcher, and the five pages stay quiet', async 
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
   await expect(page.getByText('正在读取本机设置')).toBeHidden();
+  await openHome(page);
   const nav = page.getByRole('navigation', { name: '页面' });
 
   await expectBodyText(page.locator('.nav button.active .nav-text'));
@@ -289,7 +291,8 @@ test('long labels, search icon, switcher, and the five pages stay quiet', async 
     await expect(rows.getByRole('button', { name: '启动', exact: true }).first()).toBeVisible();
     await expect(codexRow.getByRole('button', { name: 'Codex 的更多操作', exact: true })).toBeVisible();
     await expect(rows.getByRole('button', { name: '去安装 →', exact: true }).first()).toBeVisible();
-    await expect(page.getByRole('group', { name: '切换主题' })).toBeVisible();
+    if (width > 760) await expect(page.getByRole('group', { name: '切换主题' })).toBeVisible();
+    else await expect(page.locator('.theme-cycle')).toBeVisible();
     await expectNoSideScroll(page);
 
     await nav.getByRole('button', { name: '工具' }).click();
@@ -404,6 +407,7 @@ test('shell and shared feedback keep readable ink, three layers, flat controls a
   await page.setViewportSize({ width: 1360, height: 900 });
   await page.goto('/');
   await expect(page.getByText('正在读取本机设置')).toBeHidden();
+  await openHome(page);
   const nav = page.getByRole('navigation', { name: '页面' });
   // Quiet Studio controls are flat; the active page uses a wash and inset marker.
   const quietControls = ['.sidebar-command', '.theme-switch button:not([aria-pressed="true"])', '[data-variant="secondary"]'];
@@ -437,7 +441,7 @@ test('shell and shared feedback keep readable ink, three layers, flat controls a
   const failure = await noticeShape(error);
   expect(failure.radius).toBe(failure.radiusToken);
   expect(failure.image).toBe('none');
-  expect(failure.edge).toBe('3px');
+  expect(failure.edge).toBe('1px');
 
   // Browser preview has no native storage, so the shell adds its environment notice there.
   const previewContext = await browser.newContext({ locale: 'zh-CN', reducedMotion: 'reduce' });

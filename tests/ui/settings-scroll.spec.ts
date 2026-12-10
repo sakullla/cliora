@@ -1,4 +1,5 @@
 import { expect, test } from './sharedPage';
+import { openHome } from './loadApp';
 import { installConfigurationWorkspace } from './configuration-workspace-fixture';
 
 test('settings modal keeps wheel inside the active category, searches across categories, and peels Escape in layers', async ({ page }) => {
@@ -58,6 +59,7 @@ test('settings modal keeps wheel inside the active category, searches across cat
 
   await page.setViewportSize({ width: 1280, height: 820 });
   await page.goto('/');
+  await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
 
   // Mod+, opens the centered modal without replacing the underlying page or title.

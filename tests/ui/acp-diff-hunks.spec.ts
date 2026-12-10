@@ -165,11 +165,13 @@ test('R2: a file reject from the drawer header keeps the existing dialog and end
   await expect(net.locator('[data-diff-hunk-kept]')).toHaveCount(2);
   expect(await reviewText(page)).toBe(CURRENT);
 
-  // File-level actions sit in the diff header and appear on hover.
+  // File-level keep lives in the diff header (appears on hover); file-level revert lives once in the drawer header (R6).
   const head = net.locator('[data-diff-file-actions]');
-  await net.locator('[data-diff-file-actions]').locator('..').hover();
+  await head.locator('..').hover();
   await expect(head).toBeVisible();
-  await head.locator('[data-diff-file-reject]').click();
+  await expect(head.locator('[data-diff-file-keep]')).toBeVisible();
+  await expect(head.locator('[data-diff-file-reject]')).toHaveCount(0);
+  await drawer.locator('[data-acp-diff-drawer-revert-file]').click();
   const dialog = page.locator('[data-acp-checkpoint-dialog]');
   await expect(dialog).toBeVisible();
   await dialog.locator('[data-acp-checkpoint-confirm]').click();

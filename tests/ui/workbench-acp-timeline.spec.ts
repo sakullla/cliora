@@ -1386,11 +1386,12 @@ for (const theme of ['light'] as const) {
     const panel = panelOf(page);
     await expect(panel).toBeVisible();
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
-    // Expanded Action Dock deduplicates the waiting status pill; minimizing restores it (R9).
+    // Both expanded and minimized Action Dock deduplicate the waiting status pill (R5).
     await expect(panel.locator('[data-acp-ask-dock="expanded"]')).toBeVisible();
     await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
     await panel.locator('[data-acp-ask-minimize]').click();
-    await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+    await expect(panel.locator('[data-acp-ask-dock="minimized"]')).toBeVisible();
+    await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
     await panel.locator('[data-acp-ask-expand]').click();
     await noHorizontalOverflow(page);
 
@@ -1879,11 +1880,12 @@ test('a waiting authorization card stays outside the running process and answers
   await expect(panel.locator('[role="log"] [data-item-id="tool:c2"] [data-acp-dock-receipt="r1"]')).toBeVisible();
   const card = panel.locator('[data-acp-ask-dock="expanded"]').getByRole('group', { name: '写入 src/a.ts' });
   await expect(card).toBeVisible();
-  // Expanded Action Dock suppresses the duplicate waiting status pill; minimizing reveals it (R9).
+  // Both expanded and minimized Action Dock suppress the duplicate waiting status pill (R5).
   await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
   await expect(panel.locator('[data-acp-pending]')).toHaveCount(0);
   await panel.locator('[data-acp-ask-minimize]').click();
-  await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+  await expect(panel.locator('[data-acp-ask-dock="minimized"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
   await panel.locator('[data-acp-ask-expand]').click();
   await expect(card).toBeVisible();
   // The keyboard reaches its first answer; Enter answers it.

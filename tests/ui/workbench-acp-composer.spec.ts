@@ -2655,9 +2655,10 @@ test('docked permission card shows target/params/diff preview and deduplicates w
   await expect(details).toContainText('export const backoff = true;');
   await expect(details).toContainText('"strict": true');
 
-  // Minimizing the dock brings back the single waiting status pill.
+  // Minimizing the dock keeps the waiting state in the minimized dock pill without duplicating AcpRunStatus (R5).
   await dock.locator('[data-acp-ask-minimize]').click();
-  await expect(panel.locator('[data-acp-status]')).toHaveAttribute('data-acp-status', 'waiting_permission');
+  await expect(panel.locator('[data-acp-ask-dock="minimized"]')).toBeVisible();
+  await expect(panel.locator('[data-acp-status]')).toHaveCount(0);
 
   // A pending permission with only empty-valued JSON rawInput and no locations/diffs renders no blank preview box.
   const emptyTool = {

@@ -128,17 +128,24 @@
 @media (hover: hover) {
   .secondaryAction:not([data-copied="true"]) { opacity: 0; color: var(--text-3); }
   .favorite:not([aria-pressed="true"]) { opacity: .48; transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
-  .row:hover .secondaryAction,
-  .row:focus-within .secondaryAction,
-  .secondaryAction:focus-visible,
-  .row:hover .favorite,
-  .row:focus-within .favorite,
-  .favorite:focus-visible { opacity: 1; }
-  .row:hover .secondaryAction:not([data-copied="true"]),
-  .row:focus-within .secondaryAction:not([data-copied="true"]) { color: var(--text-2); }
+  .row:hover .secondaryAction:not(:disabled),
+  .row:focus-within .secondaryAction:not(:disabled),
+  .secondaryAction:focus-visible:not(:disabled),
+  .row:hover .favorite:not(:disabled),
+  .row:focus-within .favorite:not(:disabled),
+  .favorite:focus-visible:not(:disabled) { opacity: 1; }
+  .row:hover .secondaryAction:disabled,
+  .row:focus-within .secondaryAction:disabled,
+  .row:hover .favorite:disabled,
+  .row:focus-within .favorite:disabled { opacity: .5; }
+  .row:hover .secondaryAction:not(:disabled):not([data-copied="true"]),
+  .row:focus-within .secondaryAction:not(:disabled):not([data-copied="true"]) { color: var(--text-2); }
   .row .secondaryAction:hover:not(:disabled):not([data-copied="true"]) { color: var(--text); }
 }
-@media (hover: none) { .secondaryAction, .favorite, .rowCheck { opacity: 1; } }
+@media (hover: none) {
+  .secondaryAction:not(:disabled), .favorite:not(:disabled), .rowCheck:not(:disabled) { opacity: 1; }
+  .secondaryAction:disabled, .favorite:disabled { opacity: .5; }
+}
 .selectionBar { position: sticky; bottom: var(--space-4); z-index: 3; display: flex; align-items: center; gap: var(--space-2_5); justify-self: center; width: min(560px, 100%); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3_5); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface-glass); box-shadow: var(--shadow-lg); backdrop-filter: blur(12px); font-size: var(--fs-caption); animation: selection-in var(--medium) var(--ease); }
 .selectionGap { flex: 1; }
 @keyframes selection-in { from { opacity: 0; transform: translateY(6px); } }
