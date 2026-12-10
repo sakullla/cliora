@@ -225,6 +225,14 @@ function onIcon(event: MouseEvent<HTMLElement>): boolean {
   return event.target instanceof Element && !!event.target.closest('[data-rail-icon]');
 }
 
+/** Last non-empty path segment for disambiguating subtitles when a row's place matches its group header. */
+function directoryTail(path: string): string {
+  const trimmed = path.trim().replace(/[\\/]+$/, '');
+  if (!trimmed) return '';
+  const parts = trimmed.split(/[\\/]/).filter(Boolean);
+  return parts[parts.length - 1] ?? '';
+}
+
 export type SessionRailProps = {
   sessions: RailSession[];
   total: number;
@@ -253,6 +261,8 @@ export type SessionRailProps = {
   slim: boolean;
   /** Shown inside the app sidebar, whose own toggle folds it. */
   docked?: boolean;
+  /** Shown inside the narrow-window switcher popover drawer. */
+  drawer?: boolean;
   busy: boolean;
   canLaunch: boolean;
   endedCollapsed: boolean;
@@ -277,7 +287,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, total, kindFilter: controlledKindFilter, onKindFilterChange, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, busy, canLaunch, endedCollapsed, collapsedOpen, collapsedCount, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onToggleCollapsedOpen, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, total, kindFilter: controlledKindFilter, onKindFilterChange, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, collapsedOpen, collapsedCount, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onToggleCollapsedOpen, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
@@ -455,7 +465,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
   // is the selected one when it is on screen, otherwise the first row that is.
   const tabbableId = selectedId != null && renderedIds.includes(selectedId) ? selectedId : renderedIds[0] ?? null;
 
-  const renderSession = (item: RailSession, group: string) => {
+  const renderSession = (item: RailSession, group: string, groupLabel?: string) => {
     const { session } = item;
     const selected = session.id === selectedId;
     const isRenaming = renamingSessionId === session.id && !compact;
@@ -469,6 +479,25 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
     // The command's own wording replaces the task wording, and its icon replaces the task icon.
     const state = pending ? t('sessions.sshNeedsCheck') : command ? command.label : item.taskLabel;
     const rowTone: SessionTone = pending ? 'ended' : command ? command.activityTone : item.tone;
+    // Avoid repeating the parent project group label on every row inside that group (R4).
+    const normalizedGroup = groupLabel?.trim() ?? '';
+    const normalizedPlace = item.place.trim();
+    const duplicateGroupPlace = !!item.title && !!normalizedGroup && !!normalizedPlace && normalizedPlace === normalizedGroup;
+    const subtitleContent = (() => {
+      if (!item.title) return <span className={styles.placeTail}>{item.name}</span>;
+      if (!duplicateGroupPlace) return <PlaceLabel text={item.place} parts={places.get(item.place)} />;
+      const cleanTitle = stableTitle(item.title).trim().toLowerCase();
+      const cleanTool = item.name.trim();
+      if (cleanTool && cleanTool.toLowerCase() !== cleanTitle) {
+        return <span className={styles.placeTail}>{cleanTool}</span>;
+      }
+      const tail = directoryTail(item.directory);
+      if (tail && tail !== normalizedGroup) {
+        return <span className={styles.placeTail}>{tail}</span>;
+      }
+      const fallback = modeHint || state || cleanTool;
+      return <span className={styles.placeTail}>{fallback}</span>;
+    })();
     // A running session that is only waiting for input already reads that way from its tool icon
     // and quiet state dot; repeating the label on every row would spend the room titles need.
     // A command fact is news, so it is never hidden as quiet.
@@ -514,7 +543,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
             {item.kind && <span className={styles.kindTag} data-session-kind={item.kind} title={modeHint} aria-hidden="true">
               <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
             </span>}
-            <span className={styles.sessionPlace}>{item.title ? <PlaceLabel text={item.place} parts={places.get(item.place)} /> : <span className={styles.placeTail}>{item.name}</span>}</span>
+            <span className={styles.sessionPlace}>{subtitleContent}</span>
           </span>
         </span>
       </div> : <button type="button" role="tab" tabIndex={session.id === tabbableId ? 0 : -1} data-session-id={session.id} className={styles.session} aria-selected={selected} aria-haspopup="menu" title={tooltip}
@@ -552,7 +581,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
             {item.kind && <span className={styles.kindTag} data-session-kind={item.kind} title={modeHint} aria-hidden="true">
               <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
             </span>}
-            <span className={styles.sessionPlace}>{item.title ? <PlaceLabel text={item.place} parts={places.get(item.place)} /> : <span className={styles.placeTail}>{item.name}</span>}</span>
+            <span className={styles.sessionPlace}>{subtitleContent}</span>
             {/* YOLO is a launch setting: the title bar says it for the session in front, and the
                 row keeps it in its hover text and spoken name instead of a badge on every row. */}
             {item.pane != null && <span className={styles.paneTag} title={t('sessions.splitView')}><Icon name="columns" size={11} />{item.pane + 1}</span>}
@@ -578,13 +607,13 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
     </div>;
   };
 
-  return <aside className={styles.rail} aria-label={t('sessions.listLabel')} data-slim={compact || undefined} data-strip={narrow || undefined} data-docked={docked || undefined}>
-    <div className={styles.railHead} onDoubleClick={(event) => { if (!narrow && event.target === event.currentTarget) onToggleSlim(); }}>
+  return <aside className={styles.rail} aria-label={t('sessions.listLabel')} data-slim={compact || undefined} data-strip={narrow || undefined} data-docked={docked || undefined} data-drawer={drawer || undefined}>
+    <div className={styles.railHead} onDoubleClick={(event) => { if (!narrow && !drawer && event.target === event.currentTarget) onToggleSlim(); }}>
       <div className={styles.railTitleRow}>
         {/* Docked in the app sidebar, the page icon row already names the page and each group
             label carries its count, so the heading stays for assistive tech only. */}
-        <h1 className={narrow || compact || docked ? styles.srOnly : styles.railTitle} tabIndex={-1}>{t('common.pages.sessions.title')}</h1>
-        {!compact && !narrow && !docked && total > 0 && <span className={styles.railCount} title={t('sessions.summary', { running, ended })}><span className={styles.liveDot} data-live={running > 0 || undefined} aria-hidden="true" />{running > 0 ? t('sessions.runningCount', { count: running }) : t('sessions.railQuiet')}</span>}
+        <h1 className={narrow || compact || docked || drawer ? styles.srOnly : styles.railTitle} tabIndex={-1}>{t('common.pages.sessions.title')}</h1>
+        {!compact && !narrow && !docked && !drawer && total > 0 && <span className={styles.railCount} title={t('sessions.summary', { running, ended })}><span className={styles.liveDot} data-live={running > 0 || undefined} aria-hidden="true" />{running > 0 ? t('sessions.runningCount', { count: running }) : t('sessions.railQuiet')}</span>}
         <span className={styles.railCompactLabel} aria-hidden="true"><Icon name="terminal" size={16} /></span>
         {canLaunch && (compact || narrow) && <IconButton size="sm" variant="primary" className={styles.newSessionBtn} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
       </div>
@@ -649,7 +678,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
             </button>
           )}
         </div>
-        {group.visibleItems.map((item) => renderSession(item, group.key))}
+        {group.visibleItems.map((item) => renderSession(item, group.key, group.label))}
       </div>)}
       {endedSessions.length > 0 && <div className={styles.sessionGroup} role="presentation" data-group="ended">
         <div className={styles.groupLabel} role="presentation">
@@ -674,7 +703,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
       </div>}
     </div>
 
-    {!narrow && !docked && <div className={styles.railFoot}>
+    {!narrow && !docked && !drawer && <div className={styles.railFoot}>
       <IconButton size="sm" className={styles.railIconBtn} aria-label={toggleLabel} title={toggleTitle} onClick={onToggleSlim} icon={<Icon name={compact ? 'sidebarOpen' : 'sidebarClose'} size={16} />} />
       {!compact && <span className={styles.railSummary}>{ended > 0 ? t('sessions.summary', { running, ended }) : t('sessions.totalCount', { count: total })}</span>}
     </div>}

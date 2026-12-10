@@ -1,6 +1,6 @@
-/* Recent work is a compact reading list, with one direct resume action per row. */
+/* Recent work is a compact hairline reading list, with one direct resume action per row. */
 .recent { min-width: 0; container-type: inline-size; }
-.grid { display: grid; gap: 0; margin: 0; padding: var(--space-1); overflow: hidden; border: 1px solid color-mix(in srgb, var(--line) 92%, transparent); border-radius: var(--radius-2xl); background: var(--surface); box-shadow: var(--shadow-card); list-style: none; }
+.grid { display: grid; gap: 0; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: none; list-style: none; }
 .card {
   position: relative;
   display: grid;
@@ -8,15 +8,13 @@
   align-items: center;
   gap: var(--space-3);
   min-width: 0;
-  min-height: 52px;
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-lg);
+  min-height: 46px;
+  padding: var(--space-2) var(--space-3_5);
+  border-radius: 0;
   transition: background-color var(--fast) var(--ease);
-  animation: reveal var(--medium) var(--ease) both;
 }
-.card + .card::before { content: ''; position: absolute; top: 0; right: var(--space-3); left: var(--space-3); height: 1px; background: var(--line); pointer-events: none; transition: opacity var(--fast) var(--ease); }
-.card:hover, .card:focus-within { background: var(--surface-2); }
-.card:hover::before, .card:focus-within::before, .card:hover + .card::before, .card:focus-within + .card::before { opacity: 0; }
+.card + .card::before { content: ''; position: absolute; top: 0; right: 0; left: 0; height: 1px; background: var(--line); pointer-events: none; }
+.card:hover, .card:focus-within { background: var(--row-hover); }
 .open,
 .open:hover:not(:disabled),
 .lead {
@@ -36,7 +34,7 @@
   white-space: normal;
 }
 .open:focus-visible { outline: var(--focus-ring); outline-offset: 4px; }
-.icon { display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); transition: border-color var(--fast) var(--ease); }
+.icon { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); transition: border-color var(--fast) var(--ease); }
 .card:hover .icon { border-color: var(--line-strong); }
 .copy { display: grid; gap: var(--space-0_5); min-width: 0; }
 .copy strong,

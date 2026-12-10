@@ -2,10 +2,12 @@ import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useSta
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
+import { displayPath, shortPath } from '../../lib/paths';
 import { modLabel } from '../../lib/shortcut';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
 import { HostSwitcher } from '../../components/HostSwitcher';
 import { Icon } from '../../components/Icon';
+import { ToolIcon } from '../../components/ToolIcon';
 import { Button, IconButton } from '../../components/ui';
 import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
 import type {
@@ -15,6 +17,7 @@ import type {
   AcpProtocolPreference,
   AcpSystemPromptMode,
 } from '../../types/acp';
+import type { HistorySession } from '../../types/history';
 import type { LaunchMode, WorktreeBase, WorktreeBasePreview } from '../../types/launch';
 import { defaultAcpProtocol, type AcpCapability, type AdapterDescriptor } from '../../types/native';
 import type { PromptContext } from '../../types/prompts';
@@ -52,6 +55,14 @@ export type LaunchAcpState = {
   reason: string;
 };
 
+export type LauncherQuickProject = {
+  id: string;
+  name: string;
+  path: string;
+  toolId?: string | null;
+  isRemote?: boolean;
+};
+
 export type WorkbenchLauncherProps = {
   /** True while the launcher is visible on the main canvas (empty state or Alt+N). */
   open: boolean;
@@ -72,6 +83,14 @@ export type WorkbenchLauncherProps = {
   onTargetChange?: (targetId: string) => void;
   onManageHosts?: () => void;
   onOpenHome?: () => void;
+  onOpenRecords?: () => void;
+
+  // Empty-state quick entries (recent projects & recent sessions)
+  recentProjects?: LauncherQuickProject[];
+  recentSessions?: HistorySession[];
+  quickBusyId?: string | null;
+  onQuickLaunchProject?: (project: LauncherQuickProject) => void;
+  onQuickResumeSession?: (session: HistorySession) => void;
 
   // Launch lifecycle & errors
   launching: boolean;
@@ -198,6 +217,12 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onTargetChange,
     onManageHosts,
     onOpenHome,
+    onOpenRecords,
+    recentProjects = EMPTY_QUICK_PROJECTS,
+    recentSessions = EMPTY_QUICK_SESSIONS,
+    quickBusyId = null,
+    onQuickLaunchProject,
+    onQuickResumeSession,
     launching,
     dialogError,
     onClearDialogError,
@@ -291,9 +316,23 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     initialAdvancedTab,
   } = props;
 
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const [requestedTab, setRequestedTab] = useState<{ tab: AcpAdvancedTab; seq: number } | null>(null);
+  const toolNameById = useMemo(
+    () => new Map(terminalTools.map((item) => [item.id, item.name])),
+    [terminalTools],
+  );
+  const formatRelativeTime = useCallback((stamp: number | null) => {
+    if (!stamp) return null;
+    const relative = new Intl.RelativeTimeFormat(i18n.language || 'zh-CN', { numeric: 'auto' });
+    const minutes = Math.round((stamp - Date.now()) / 60000);
+    const abs = Math.abs(minutes);
+    if (abs < 1) return t('home.recent.justNow');
+    if (abs < 60) return relative.format(minutes, 'minute');
+    if (abs < 1440) return relative.format(Math.round(minutes / 60), 'hour');
+    return relative.format(Math.round(minutes / 1440), 'day');
+  }, [i18n.language, t]);
 
   useEffect(() => {
     if (!open) setRequestedTab(null);
@@ -779,9 +818,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 </div>
               )}
 
-              {/* Single row of direct option pills below the composer card */}
+              {/* Grouped direct option pills below the composer card */}
               <div className={styles.optionsRow}>
-                <div className={styles.optionsLead}>
+                <div className={styles.optionsGroup} data-options-group="runtime" aria-label={t('sessions.launcherGroupRuntime')}>
                   {/* Chat / Terminal segmented pill */}
                   {accessOption && (
                     <div
@@ -888,37 +927,141 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       </button>
                     </div>
                   )}
-
-                  {/* Mode / model / thought level: one compact entry, only once this tool has a catalog */}
-                  {showSettingsEntry && settingsCatalog && onSetAcpInitialSettings && (
-                    <LaunchSettingsEntry
-                      catalog={settingsCatalog}
-                      settings={acpInitialSettings}
-                      onChange={onSetAcpInitialSettings}
-                    />
-                  )}
                 </div>
 
-                {/* On-demand Advanced drawer trigger */}
-                {advancedSections.length > 0 && (
-                  <button
-                    type="button"
-                    className={styles.advancedTrigger}
-                    data-launcher-advanced=""
-                    aria-expanded={advancedOpen}
-                    aria-controls="new-session-advanced"
-                    onClick={onToggleAdvanced}
-                  >
-                    <Icon name="sliders" size={13} />
-                    <span>{t('sessions.launcherAdvancedDrawer')}</span>
-                    {launchSummary.activeCount > 0 && (
-                      <span className={styles.advancedDot} data-advanced-count={launchSummary.activeCount}>
-                        {launchSummary.activeCount}
-                      </span>
+                {/* Session tuning group: mode/model/thought pill + Advanced drawer trigger */}
+                {(showSettingsEntry || advancedSections.length > 0) && (
+                  <div className={styles.optionsGroup} data-options-group="tuning" aria-label={t('sessions.launcherGroupTuning')}>
+                    {showSettingsEntry && settingsCatalog && onSetAcpInitialSettings && (
+                      <LaunchSettingsEntry
+                        catalog={settingsCatalog}
+                        settings={acpInitialSettings}
+                        onChange={onSetAcpInitialSettings}
+                      />
                     )}
-                  </button>
+                    {advancedSections.length > 0 && (
+                      <button
+                        type="button"
+                        className={styles.advancedTrigger}
+                        data-launcher-advanced=""
+                        aria-expanded={advancedOpen}
+                        aria-controls="new-session-advanced"
+                        onClick={onToggleAdvanced}
+                      >
+                        <Icon name="sliders" size={13} />
+                        <span>{t('sessions.launcherAdvancedDrawer')}</span>
+                        {launchSummary.activeCount > 0 && (
+                          <span className={styles.advancedDot} data-advanced-count={launchSummary.activeCount}>
+                            {launchSummary.activeCount}
+                          </span>
+                        )}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
+
+              {/* Empty-state quick access to recent projects & recent sessions */}
+              {!canClose && nativeAvailable && !endpointId && (recentProjects.length > 0 || recentSessions.length > 0) && (
+                <div className={styles.quickArea} data-launcher-quick-entry="">
+                  {recentProjects.length > 0 && (
+                    <section className={styles.quickSection} aria-label={t('sessions.launcherQuickProjects')}>
+                      <div className={styles.quickHead}>
+                        <span className={styles.quickTitle}>
+                          <Icon name="folder" size={12} />
+                          <span>{t('sessions.launcherQuickProjects')}</span>
+                        </span>
+                        {onOpenHome && (
+                          <button type="button" className={styles.quickLink} data-launcher-all-projects="" onClick={onOpenHome}>
+                            <span>{t('sessions.launcherAllProjects')}</span>
+                            <Icon name="arrowRight" size={11} />
+                          </button>
+                        )}
+                      </div>
+                      <div className={styles.quickList}>
+                        {recentProjects.map((project) => {
+                          const busyItem = quickBusyId === `project:${project.id}`;
+                          return (
+                            <button
+                              key={`${project.isRemote ? 'remote:' : 'local:'}${project.id}`}
+                              type="button"
+                              className={styles.quickRow}
+                              data-launcher-quick-project={project.id}
+                              disabled={launching || (!!quickBusyId && !busyItem)}
+                              aria-label={t('sessions.launcherQuickProjectAria', { name: project.name })}
+                              title={`${project.name}\n${displayPath(project.path)}`}
+                              onClick={() => onQuickLaunchProject?.(project)}
+                            >
+                              <span className={styles.quickIcon} aria-hidden="true">
+                                {project.toolId ? <ToolIcon toolId={project.toolId} size={16} /> : <Icon name={project.isRemote ? 'globe' : 'folder'} size={14} />}
+                              </span>
+                              <span className={styles.quickCopy}>
+                                <strong>{project.name}</strong>
+                                <small>{shortPath(displayPath(project.path))}</small>
+                              </span>
+                              <span className={styles.quickAction} aria-hidden="true">
+                                <span>{busyItem ? t('sessions.loading') : t('sessions.launcherQuickLaunch')}</span>
+                                <Icon name="arrowRight" size={12} />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+
+                  {recentSessions.length > 0 && (
+                    <section className={styles.quickSection} aria-label={t('sessions.launcherQuickSessions')}>
+                      <div className={styles.quickHead}>
+                        <span className={styles.quickTitle}>
+                          <Icon name="records" size={12} />
+                          <span>{t('sessions.launcherQuickSessions')}</span>
+                        </span>
+                        {onOpenRecords && (
+                          <button type="button" className={styles.quickLink} data-launcher-all-records="" onClick={onOpenRecords}>
+                            <span>{t('sessions.launcherAllRecords')}</span>
+                            <Icon name="arrowRight" size={11} />
+                          </button>
+                        )}
+                      </div>
+                      <div className={styles.quickList}>
+                        {recentSessions.map((session) => {
+                          const title = session.title.trim() || t('sessions.launcherQuickUntitled');
+                          const time = formatRelativeTime(session.updatedAt);
+                          const toolLabelText = toolNameById.get(session.toolId) ?? session.toolId;
+                          const busyItem = quickBusyId === `session:${session.id}`;
+                          return (
+                            <button
+                              key={session.id}
+                              type="button"
+                              className={styles.quickRow}
+                              data-launcher-quick-session={session.id}
+                              disabled={launching || (!!quickBusyId && !busyItem)}
+                              aria-label={t('sessions.launcherQuickSessionAria', { title })}
+                              title={[title, toolLabelText, session.cwd ? displayPath(session.cwd) : ''].filter(Boolean).join('\n')}
+                              onClick={() => onQuickResumeSession?.(session)}
+                            >
+                              <span className={styles.quickIcon} aria-hidden="true">
+                                <ToolIcon toolId={session.toolId} size={16} />
+                              </span>
+                              <span className={styles.quickCopy}>
+                                <strong>{title}</strong>
+                                <small>
+                                  {[toolLabelText, time, session.cwd ? shortPath(displayPath(session.cwd)) : ''].filter(Boolean).join(' · ')}
+                                </small>
+                              </span>
+                              <span className={styles.quickAction} aria-hidden="true">
+                                <span>{busyItem ? t('sessions.loading') : t('sessions.launcherQuickResume')}</span>
+                                <Icon name="play" size={11} />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </section>
+                  )}
+                </div>
+              )}
 
               {!remoteEnabled && (
                 <footer className={styles.footRow}>
@@ -1055,6 +1198,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 }
 
 const EMPTY_SETTINGS: AcpInitialSetting[] = [];
+const EMPTY_QUICK_PROJECTS: LauncherQuickProject[] = [];
+const EMPTY_QUICK_SESSIONS: HistorySession[] = [];
+const MIN_SETTINGS_SPACE_BELOW = 140;
 
 const SELECTOR_LABEL: Record<AcpInitialSettingSelector, string> = {
   mode: 'sessions.acpModeLabel',
@@ -1089,12 +1235,17 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
       const trigger = triggerRef.current;
       if (!panel || !trigger) return;
       const pad = 12;
+      const gap = 6;
       const tRect = trigger.getBoundingClientRect();
       const panelWidth = panel.offsetWidth;
-      const panelHeight = panel.offsetHeight;
-      const spaceBelow = window.innerHeight - tRect.bottom - pad;
-      const spaceAbove = tRect.top - pad;
-      const above = spaceBelow < panelHeight && spaceAbove > spaceBelow;
+      const spaceBelow = Math.max(0, window.innerHeight - tRect.bottom - pad - gap);
+      const spaceAbove = Math.max(0, tRect.top - pad - gap);
+      // Prefer opening downward so the composer textarea and submit button stay completely unobstructed.
+      // Only flip above when space below is genuinely too small (< 140px).
+      const above = spaceBelow < MIN_SETTINGS_SPACE_BELOW && spaceAbove > spaceBelow;
+      const availableHeight = above ? spaceAbove : spaceBelow;
+      panel.style.maxHeight = `${Math.max(120, Math.floor(availableHeight))}px`;
+
       let shiftX = 0;
       const naturalRight = tRect.left + panelWidth;
       if (naturalRight > window.innerWidth - pad) {
@@ -1103,12 +1254,36 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
       if (tRect.left + shiftX < pad) {
         shiftX = pad - tRect.left;
       }
+
+      // If forced above on a very short viewport, horizontally dodge the primary submit button when room allows.
+      if (above) {
+        const launcher = trigger.closest('[data-workbench-launcher]');
+        const submit = launcher?.querySelector<HTMLElement>('[data-launcher-submit]');
+        if (submit) {
+          const sRect = submit.getBoundingClientRect();
+          const pLeft = tRect.left + shiftX;
+          const pRight = pLeft + panelWidth;
+          const overlapsSubmitX = pRight > sRect.left - 8 && pLeft < sRect.right + 8;
+          if (overlapsSubmitX) {
+            const leftCandidate = (sRect.left - 8 - panelWidth) - tRect.left;
+            if (tRect.left + leftCandidate >= pad) {
+              shiftX = leftCandidate;
+            }
+          }
+        }
+      }
+
       panel.dataset.placement = above ? 'above' : 'below';
       panel.style.setProperty('--panel-shift-x', `${Math.round(shiftX)}px`);
     };
     positionPanel();
+    const scrollParent = triggerRef.current?.closest(`.${styles.stageScroll}`) ?? null;
     window.addEventListener('resize', positionPanel);
-    return () => window.removeEventListener('resize', positionPanel);
+    scrollParent?.addEventListener('scroll', positionPanel, { passive: true });
+    return () => {
+      window.removeEventListener('resize', positionPanel);
+      scrollParent?.removeEventListener('scroll', positionPanel);
+    };
   }, [open, catalog, shown.length, label]);
 
   useEffect(() => {

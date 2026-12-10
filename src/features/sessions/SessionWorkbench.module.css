@@ -674,6 +674,7 @@
 .row:not([data-running]):not([data-pending]) .session:not([aria-selected='true']) .sessionTop strong { color: var(--text-2); }
 .row:not([data-running]):not([data-pending]) .session:not([aria-selected='true']) .sessionIconWrap { filter: grayscale(.5); opacity: .78; }
 .row[data-attention] .session:not([aria-selected='true']) { background: color-mix(in srgb, var(--warning-soft) 72%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warning-line) 68%, transparent); }
+.row[data-task='failed'] .session:not([aria-selected='true']) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger-line) 70%, transparent); }
 .row[data-on-screen] .session:not([aria-selected='true']) { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-line) 78%, transparent); }
 /* A row that is both on screen and waiting keeps both rings: the split-pane mark must not
    replace the one cue that says this session needs a person. */
@@ -717,7 +718,7 @@
 .sessionMeta[data-tone='live'] .sessionState { color: var(--success); }
 .sessionMeta[data-tone='live'] .sessionState::before { content: ''; width: 5px; height: 5px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 20%, transparent); animation: wbLiveDot 2s var(--ease) infinite; }
 .sessionMeta[data-tone='bell'] .sessionState { padding: 0 var(--space-1); border-radius: var(--radius-xs); background: var(--warning-soft); color: var(--warning); font-weight: var(--fw-semibold); }
-.sessionMeta[data-tone='error'] .sessionState { color: var(--danger); }
+.sessionMeta[data-tone='error'] .sessionState { padding: 0 var(--space-1); border-radius: var(--radius-xs); background: var(--danger-soft); color: var(--danger); font-weight: var(--fw-semibold); }
 .sessionMeta[data-tone='warning'] .sessionState { color: var(--warning); }
 .sessionMeta[data-tone='pending'] .sessionState { color: var(--warning); }
 /* Zero-jitter hover: .rowActions floats as a gradient-fade overlay so titles and metadata never shift. */
@@ -841,31 +842,24 @@
 .rail[data-slim] .sessionGroup + .sessionGroup { margin-top: 0; }
 .rail[data-slim] .groupLabel { width: 16px; min-height: 0; height: 1px; margin: var(--space-1) 0; padding: 0; overflow: hidden; background: var(--wb-divider); color: transparent; }
 .rail[data-slim] .sessionGroup:first-child .groupLabel { display: none; }
-/* Each session is one tile: the tool mark, a state badge bottom-right, an unread/bell dot
-   top-right. The tile's ring carries the state: a soft breathing ring while output streams,
-   a steady amber ring when the session waits for you. */
+/* Each session is one clean tile: selection uses a soft neutral elevated surface + single
+   2.5px emerald left bar; live/waiting/error state is expressed solely by the compact
+   bottom-right state dot (no stacked green inner borders or pulsing rings). */
 .rail[data-slim] .row { width: 44px; }
 .rail[data-slim] .session { display: grid; place-items: center; width: 44px; height: 44px; min-height: 44px; padding: 0 !important; border-radius: var(--radius-lg); }
 .rail[data-slim] .session[aria-selected='true'],
 .rail[data-slim] .session[aria-selected='true']:hover:not(:disabled) { background: transparent; box-shadow: none; }
-.rail[data-slim] .session[aria-selected='true']::before { top: 14px; bottom: 14px; left: -8px; }
-.rail[data-slim] .sessionIconWrap { width: 38px; height: 38px; border-radius: var(--radius-lg); background: transparent; box-shadow: none; }
+.rail[data-slim] .session[aria-selected='true']::before { top: 50%; bottom: auto; left: -6px; width: 2.5px; height: 18px; border-radius: var(--radius-pill); background: var(--accent); transform: translateY(-50%); }
+.rail[data-slim] .sessionIconWrap { width: 36px; height: 36px; border-radius: var(--radius); background: transparent; box-shadow: none; }
 .rail[data-slim] .session:hover:not(:disabled) .sessionIconWrap { background: var(--wb-row-hover); transform: none; }
-.rail[data-slim] .session[aria-selected='true'] .sessionIconWrap { background: var(--surface); box-shadow: inset 0 0 0 1px var(--line), var(--shadow-sm); }
-.rail[data-slim] .sessionIconWrap[data-tone='live'] { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--success) 55%, transparent); }
-.rail[data-slim] .session[aria-selected='true'] .sessionIconWrap[data-tone='live'] { box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--success) 70%, transparent), var(--shadow-sm); }
-/* A framed tile reads as the current session. Other streaming sessions keep the wave dot and the
-   soft pulse, so several busy sessions never outweigh the one on screen. */
-.rail[data-slim] .session:not([aria-selected='true']) .sessionIconWrap[data-tone='live'] { box-shadow: none; }
-/* The pulse stays inside the tile: a ring outside it framed every busy session as its own box. */
-.rail[data-slim] .sessionIconWrap[data-tone='live']::after { content: ''; position: absolute; inset: 0; border: 1px solid var(--success); border-radius: inherit; opacity: .15; pointer-events: none; animation: wbTileRing 2.4s var(--ease) infinite; }
-.rail[data-slim] .sessionIconWrap[data-tone='bell'] { box-shadow: inset 0 0 0 1.5px var(--warning); }
-.rail[data-slim] .sessionIconWrap[data-tone='pending'] { background: color-mix(in srgb, var(--warning-soft) 55%, transparent); box-shadow: inset 0 0 0 1.5px var(--warning-line); }
+.rail[data-slim] .session[aria-selected='true'] .sessionIconWrap { background: var(--sidebar-active); box-shadow: var(--sidebar-active-ring); }
+.rail[data-slim] .sessionIconWrap[data-tone='bell'] { box-shadow: inset 0 0 0 1px var(--warning-line); }
+.rail[data-slim] .sessionIconWrap[data-tone='pending'] { background: color-mix(in srgb, var(--warning-soft) 55%, transparent); box-shadow: inset 0 0 0 1px var(--warning-line); }
 .rail[data-slim] .row[data-attention] .session:not([aria-selected='true']) { background: transparent; box-shadow: none; }
-.rail[data-slim] .row[data-attention] .sessionIconWrap { background: color-mix(in srgb, var(--warning-soft) 80%, transparent); }
+.rail[data-slim] .row[data-attention] .sessionIconWrap { background: color-mix(in srgb, var(--warning-soft) 72%, transparent); }
 .rail[data-slim] .row[data-on-screen] .session:not([aria-selected='true']) { box-shadow: none; }
 .rail[data-slim] .row[data-on-screen] .session:not([aria-selected='true']) .sessionIconWrap { box-shadow: inset 0 0 0 1px var(--accent-line); }
-.rail[data-slim] .sessionStateDot { right: -1px; bottom: -1px; width: 13px; height: 13px; }
+.rail[data-slim] .sessionStateDot { right: -2px; bottom: -2px; width: 13px; height: 13px; }
 .rail[data-slim] .session[aria-selected='true'] .sessionStateDot { border-color: var(--wb-rail-bg); background: var(--wb-rail-bg); }
 .rail[data-slim] .slimNotice { top: 1px; right: 1px; }
 .rail[data-slim] .sessionBody,
@@ -1047,7 +1041,7 @@
 .stageIconDot[data-tone='bell'],
 .stageIconDot[data-tone='warning'] { color: var(--warning); }
 .stageIconDot[data-tone='error'] { color: var(--danger); }
-.identityText { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2_5); min-width: 0; overflow: hidden; }
+.identityText { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; overflow: hidden; }
 .stageTitle {
   flex: 0 1 auto;
   min-width: 0;
@@ -1104,8 +1098,7 @@
   box-shadow: none;
 }
 .titleGlyph { display: inline-block; min-width: 1.15em; text-align: center; font-variant-emoji: text; }
-.identityTitleRow { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-2); min-width: min(120px, 100%); transition: none; }
-.identityTitleRow[data-short] { min-width: 0; }
+.identityTitleRow { display: flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; transition: none; }
 .identityTitleRow > h2 {
   flex: 0 1 auto;
   min-width: 0;
@@ -1120,7 +1113,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.identitySub { position: relative; display: flex; flex: 0 1000 auto; align-items: center; gap: var(--space-2); min-width: 0; overflow: hidden; padding-left: var(--space-2_5); color: var(--text-3); font-size: var(--fs-caption); line-height: 18px; white-space: nowrap; }
+.identitySub { position: relative; display: flex; flex: 0 1000 auto; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; padding-left: var(--space-2); color: var(--text-3); font-size: var(--fs-caption); line-height: 18px; white-space: nowrap; }
 .identitySub::before { content: ''; position: absolute; top: 50%; left: 0; width: 1px; height: 12px; background: var(--line-strong); transform: translateY(-50%); }
 .identitySub { flex-wrap: wrap; align-content: flex-start; height: 26px; }
 .identitySub > * { flex: none; height: 26px; }
@@ -1132,7 +1125,7 @@
 .identitySub > .pathChip,
 .identitySub > .worktreeSwitch { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .identitySub > .pathChip > span { max-width: 260px; }
-.identitySub > .identitySubAnchor { width: 0; margin-right: calc(var(--space-2) * -1); }
+.identitySub > .identitySubAnchor { width: 0; margin-right: calc(var(--space-1_5) * -1); }
 
 /* Merged Path / Git Branch light capsule in top bar */
 .stageContextPill {
@@ -2669,6 +2662,7 @@
   .activity > svg,
   .appearancePanel,
   .shortcutsPanel,
+  .narrowRailPopover,
   .toastPill,
   .noticeToast,
   .findPanel,
@@ -2680,7 +2674,6 @@
   .stageAttention,
   .liveDot[data-live],
   .sessionIconWrap,
-  .rail[data-slim] .sessionIconWrap[data-tone='live']::after,
   .sessionMeta .sessionState::before,
   .slimNotice,
   .emptyGlyph,
@@ -2750,10 +2743,138 @@
 .root[data-narrow] .recentsGrid { grid-template-columns: minmax(0, 1fr); }
 .root[data-narrow] .emptyFoot { justify-content: center; }
 
+/* Narrow window (<= 760px): compact 2nd-layer stage bar with embedded session switcher & new button. */
+.root:not([data-rail-docked]) .stageBar {
+  height: 42px;
+  min-height: 42px;
+  gap: var(--space-1_5);
+  padding: 0 var(--space-2);
+}
+
+.narrowSwitcherGroup {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.narrowSwitcherBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 28px;
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: none;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.narrowSwitcherBtn:hover:not(:disabled),
+.narrowSwitcherBtn[aria-expanded='true'] {
+  border-color: var(--line-strong);
+  background: var(--surface-2);
+  color: var(--text);
+  box-shadow: none;
+}
+
+.narrowSwitcherBtn[aria-expanded='true'] {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.narrowSwitcherBtn[data-attention] {
+  border-color: var(--warning-line);
+  background: var(--warning-soft);
+  color: var(--warning);
+}
+
+.narrowSwitcherBtn:focus-visible,
+.narrowNewBtn:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: 1px;
+}
+
+.narrowSwitcherDot {
+  width: 11px;
+  height: 11px;
+}
+
+.narrowSwitcherCount {
+  line-height: 1;
+}
+
+.narrowSwitcherCaret {
+  flex: none;
+  color: var(--text-3);
+}
+
+.narrowNewBtn {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text-2);
+  box-shadow: none;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.narrowNewBtn:hover:not(:disabled) {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: none;
+}
+
+.narrowRailPopover {
+  position: fixed;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  animation: wbDrop 140ms var(--ease);
+}
+
+.rail[data-drawer] {
+  flex: 1 1 auto;
+  min-height: 0;
+  background: var(--surface);
+}
+
+.rail[data-drawer] .railHead {
+  padding: var(--space-2) var(--space-2_5) var(--space-1_5);
+}
+
+.rail[data-drawer] .railTitleRow {
+  display: contents;
+}
+
+.rail[data-drawer] .list {
+  padding: var(--space-1) var(--space-2) var(--space-2);
+}
+
 .root[data-tight] .stageBar { gap: var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-2_5); }
-.root[data-tight] .stageLead { gap: var(--space-2); }
-.root[data-tight] .identityText { gap: var(--space-2); }
-.root[data-tight] .identityTitleRow:not([data-short]) { min-width: min(110px, 100%); }
+.root[data-tight] .stageLead { gap: var(--space-1_5); }
+.root[data-tight] .identityText { gap: var(--space-1_5); }
 .root[data-tight] .identitySub { padding-left: var(--space-2); }
 .root[data-tight] .stageTail { gap: var(--space-1_5); }
 .root[data-tight] .actionGroup + .actionGroup { --group-space: var(--space-1); }
@@ -2772,7 +2893,7 @@
 .root[data-tight] .terminalActions .inspectorToggle[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
 .root[data-tight] .statusButtonLabel { display: none; }
 
-.root[data-compact] .stageBar { min-height: 44px; gap: var(--space-1_5); padding: var(--space-1) var(--space-2); }
+.root[data-compact] .stageBar { min-height: 42px; gap: var(--space-1_5); padding: 0 var(--space-2); }
 .root[data-compact] .stageLead { gap: var(--space-1_5); }
 .root[data-compact] .stageIcon { display: none; }
 .root[data-compact] .identityTitleRow > h2 { font-size: var(--fs-control); }

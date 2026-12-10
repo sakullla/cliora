@@ -6,13 +6,13 @@
   min-width: 0;
   overflow: hidden;
   container-type: inline-size;
-  padding: var(--space-1);
-  border: 1px solid color-mix(in srgb, var(--line) 92%, transparent);
-  border-radius: var(--radius-2xl);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
 }
-/* Compact rows: one line at --row-h unless a notice or a narrow layout adds a second. */
+/* Compact hairline rows: one line at --row-h unless a notice or a narrow layout adds a second. */
 .row {
   position: relative;
   display: grid;
@@ -20,22 +20,14 @@
   grid-template-columns: subgrid;
   align-items: center;
   gap: var(--space-1) var(--space-3);
-  min-height: 46px;
-  padding: var(--space-1) var(--space-2_5) var(--space-1) var(--space-3);
-  border-top: 1px solid transparent;
-  border-radius: var(--radius-lg);
+  min-height: 44px;
+  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-3_5);
+  border-top: 0;
+  border-radius: 0;
   transition: background-color var(--fast) var(--ease);
-  animation: reveal var(--medium) var(--ease) both;
 }
-.row:nth-child(2) { animation-delay: 30ms; }
-.row:nth-child(3) { animation-delay: 60ms; }
-.row:nth-child(4) { animation-delay: 90ms; }
-.row:nth-child(5) { animation-delay: 120ms; }
-.row:first-child { border-top: 0; }
-/* Straight inset hairlines between rows; a shadow on a rounded row would curl at both ends. */
-.row + .row::before { content: ''; position: absolute; top: -1px; right: var(--space-3); left: var(--space-3); height: 1px; background: var(--line); pointer-events: none; transition: opacity var(--fast) var(--ease); }
-.row:hover, .row:focus-within { background: var(--surface-2); }
-.row:hover::before, .row:focus-within::before, .row:hover + .row::before, .row:focus-within + .row::before { opacity: 0; }
+.row + .row::before { content: ''; position: absolute; top: 0; right: 0; left: 0; height: 1px; background: var(--line); pointer-events: none; }
+.row:hover, .row:focus-within { background: var(--row-hover); }
 
 .name { display: flex; align-items: center; gap: var(--space-2_5); min-width: 0; }
 .name strong { min-width: 0; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
@@ -62,16 +54,16 @@
   animation: shimmer 1.4s linear infinite;
 }
 /* Profiles stay on one line; extra chips scroll sideways instead of stacking the row taller. */
-.switch > div[role="radiogroup"] { display: flex; flex-wrap: nowrap; gap: var(--space-0_5); width: fit-content; max-width: 100%; padding: var(--space-0_75); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); scrollbar-width: none; }
+.switch > div[role="radiogroup"] { display: flex; flex-wrap: nowrap; gap: 2px; width: fit-content; max-width: 100%; padding: 2px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); scrollbar-width: none; }
 .switch > div[role="radiogroup"]::-webkit-scrollbar { display: none; }
 .switch > div[role="radiogroup"] > button {
   flex: none;
   max-width: 220px;
   min-height: 24px;
-  padding: 0 var(--space-2_5);
+  padding: 0 var(--space-2);
   overflow: hidden;
   border: 1px solid transparent;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-2);
   font-size: var(--fs-caption);
@@ -83,9 +75,9 @@
 }
 .switch > div[role="radiogroup"] > button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); box-shadow: none; }
 .switch > div[role="radiogroup"] > button.activeConfig,
-.switch > div[role="radiogroup"] > button.activeConfig:hover:not(:disabled) { border-color: color-mix(in srgb, var(--line) 60%, transparent); background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-sm); }
+.switch > div[role="radiogroup"] > button.activeConfig:hover:not(:disabled) { border-color: var(--line); background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
 .switch > div[role="radiogroup"] > button:focus-visible { outline-offset: -2px; }
-.activeConfig::before { content: ''; display: inline-block; width: var(--space-1_5); height: var(--space-1_5); margin-right: var(--space-1_5); border-radius: 50%; background: var(--accent-bright); box-shadow: 0 0 0 3px var(--accent-ring); vertical-align: 1px; }
+.activeConfig::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: var(--space-1_5); border-radius: 50%; background: var(--accent); vertical-align: 1px; }
 
 /* More than four profiles: one quiet select sized to the current name, styled like the chip group. */
 .switcher { display: flex; align-items: center; min-width: 0; max-width: 100%; }
@@ -117,7 +109,7 @@
   text-overflow: ellipsis;
   animation: reveal var(--medium) var(--ease);
 }
-.note[data-tone="ok"] { background: var(--success-soft); color: var(--text); box-shadow: inset 2px 0 0 var(--success); }
+.note[data-tone="ok"] { border: 1px solid var(--success-line); background: var(--success-soft); color: var(--text); }
 /* Failure notices carry the native reason, so they wrap and clamp at two lines — the full
    cause stays readable without a hover; ok/pending notices stay one quiet line. */
 .note[data-tone="error"] {
@@ -142,16 +134,18 @@
   display: flex;
   grid-column: 1 / -1;
   align-items: center;
-  min-height: var(--space-6);
-  padding: var(--space-1) var(--space-4) 0;
+  min-height: 28px;
+  padding: var(--space-1) var(--space-3_5);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-2);
   color: var(--text-3);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   letter-spacing: .04em;
 }
-.groupLabel + .row { border-top: 0; }
+.groupLabel + .row::before { display: none; }
 /* The second heading separates the folded rows from the common ones above them. */
-.groupLabelNext { margin-top: var(--space-2); border-top: 1px solid var(--line); padding-top: var(--space-2); }
+.groupLabelNext { margin-top: 0; border-top: 1px solid var(--line); padding-top: var(--space-1); }
 
 .empty { padding: var(--space-8) var(--space-4); color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); text-align: center; }
 

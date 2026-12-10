@@ -18,7 +18,7 @@ import { writeClipboard } from '../../lib/clipboard';
 import { uiAdapterFor } from '../../adapters';
 import { attachmentPastes } from '../../adapters/attachments';
 import { confirmAction } from '../../lib/confirm';
-import { isEditableTarget, modLabel } from '../../lib/shortcut';
+import { altLabel, isEditableTarget, modLabel } from '../../lib/shortcut';
 import type { FilterSelectOption } from '../../components/FilterSelect';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
@@ -28,7 +28,8 @@ import type { LaunchMode, LaunchRequest, LaunchResult, LaunchSettings, Project, 
 import { preferredLaunchMode } from '../../types/launch';
 import type { PromptContext } from '../../types/prompts';
 import { inferWorkspaceScope } from '../../lib/workspaceScope';
-import { defaultAcpProtocol, launchInteraction, launchYoloSupport, type AdapterDescriptor } from '../../types/native';
+import { defaultAcpProtocol, launchInteraction, launchYoloSupport, preferredYoloAvailable, type AdapterDescriptor } from '../../types/native';
+import type { HistorySession } from '../../types/history';
 import type { TerminalSemantics } from '../../adapters/contract';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
 import { SessionTitle, stableTitle } from './SessionTitle';
@@ -50,7 +51,7 @@ import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch, type AcpInspectorSummary } from './AcpConversation';
 import type { QuickProjectDirectory } from './AcpAdvancedConfig';
 import type { AcpPresetStore, AcpServerDraft } from './acpPresetModel';
-import { WorkbenchLauncher } from './WorkbenchLauncher';
+import { WorkbenchLauncher, type LauncherQuickProject } from './WorkbenchLauncher';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
@@ -87,7 +88,7 @@ import { requestWriteRecovery, useWriteRecoveryNeeded } from '../remote/writeRec
 import { RemoteSshSettings } from '../settings/GeneralSettings';
 import styles from './SessionWorkbench.module.css';
 
-import { isAcpLaunch, workbenchSessionId, type WorkbenchFailure, type RemoteWorkbenchIntent } from './workbenchLaunch';
+import { historyConversationRequest, isAcpLaunch, workbenchSessionId, type WorkbenchFailure, type RemoteWorkbenchIntent } from './workbenchLaunch';
 
 type WorkbenchFindMatch = { kind: 'terminal'; match: TerminalMatch } | { kind: 'acp'; match: AcpFindMatch };
 
@@ -921,6 +922,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [narrowFrame, setNarrowFrame] = useState(false);
   const [compactFrame, setCompactFrame] = useState(false);
   const [tightFrame, setTightFrame] = useState(false);
+  const [wideShell, setWideShell] = useState(() => matchMedia('(min-width: 761px)').matches);
+  useEffect(() => {
+    const media = matchMedia('(min-width: 761px)');
+    const update = () => setWideShell(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+  const stageWindowChrome = windowChrome && wideShell ? windowChrome : null;
+  const [narrowRailOpen, setNarrowRailOpen] = useState(false);
+  const narrowTriggerRef = useRef<HTMLButtonElement>(null);
+  const narrowPopoverRef = useRef<HTMLDivElement>(null);
+  const [narrowPopoverBox, setNarrowPopoverBox] = useState<CSSProperties | null>(null);
+  const [launcherRecentHistory, setLauncherRecentHistory] = useState<HistorySession[]>([]);
+  const [quickBusyId, setQuickBusyId] = useState<string | null>(null);
   const stageRef = useRef<HTMLElement | null>(null);
   const [splitRoom, setSplitRoom] = useState(true);
 
@@ -1630,7 +1645,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const update = () => {
       const width = node.clientWidth + (sidebar ? Math.max(0, sidebar.getBoundingClientRect().width - 60) : 0);
       const stageWidth = stageRef.current?.clientWidth ?? width;
-      const captionReserve = windowChrome === 'windows' ? 146 : windowChrome === 'linux' ? 120 : 0;
+      const captionReserve = stageWindowChrome === 'windows' ? 146 : stageWindowChrome === 'linux' ? 120 : 0;
       const barWidth = Math.max(0, stageWidth - captionReserve);
       setNarrowFrame((current) => current === width <= 720 ? current : width <= 720);
       setCompactFrame((current) => current === width <= 620 ? current : width <= 620);
@@ -1647,7 +1662,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (stageRef.current) observer.observe(stageRef.current);
     if (sidebar) observer.observe(sidebar);
     return () => observer.disconnect();
-  }, [railHost, windowChrome]);
+  }, [railHost, stageWindowChrome]);
 
   // An empty list is the real empty state only once the saved records are known to be empty:
   // otherwise the pending rows (or one line of them) would flash away and come back.
@@ -5698,6 +5713,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
   }
   function selectSession(id: string, focusTerminal = true) {
+    setNarrowRailOpen(false);
     setPeekSessionId(null);
     setWorktreeMenuOpen(false);
     setNewDialogOpen(false);
@@ -5706,6 +5722,183 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // The frame can run after a menu or dialog has taken the keyboard; it must not take it back.
       if (selectedIdRef.current === id && !popupOwnsFocus()) focusSession(id);
     });
+  }
+
+  useEffect(() => {
+    if (railDocked || !showRail || !active || launcherOpen) setNarrowRailOpen(false);
+  }, [railDocked, showRail, active, launcherOpen]);
+
+  useLayoutEffect(() => {
+    if (!narrowRailOpen) return;
+    const positionPopover = () => {
+      const trigger = narrowTriggerRef.current;
+      if (!trigger) return;
+      const rect = trigger.getBoundingClientRect();
+      const pad = 8;
+      const width = Math.min(320, Math.max(240, window.innerWidth - pad * 2));
+      const left = Math.max(pad, Math.min(rect.left, window.innerWidth - width - pad));
+      const top = Math.min(window.innerHeight - 120, rect.bottom + 6);
+      const maxHeight = Math.max(180, Math.min(480, window.innerHeight - top - pad));
+      setNarrowPopoverBox({ top, left, width, maxHeight });
+    };
+    positionPopover();
+    window.addEventListener('resize', positionPopover);
+    return () => window.removeEventListener('resize', positionPopover);
+  }, [narrowRailOpen, scopedSessions.length]);
+
+  useEffect(() => {
+    if (!narrowRailOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (narrowTriggerRef.current?.contains(target) || narrowPopoverRef.current?.contains(target)) return;
+      setNarrowRailOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setNarrowRailOpen(false);
+      narrowTriggerRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [narrowRailOpen]);
+
+  const emptyLauncherVisible = launcherOpen && !(newDialogOpen && scopedSessions.length > 0);
+  const terminalToolKey = useMemo(() => terminalTools.map((item) => item.id).join('|'), [terminalTools]);
+  useEffect(() => {
+    if (!emptyLauncherVisible || !active || !nativeAvailable || activeRemoteTarget) {
+      if (!emptyLauncherVisible || activeRemoteTarget) setLauncherRecentHistory([]);
+      return;
+    }
+    let alive = true;
+    const toolIds = new Set(terminalTools.map((item) => item.id));
+    void native.listHistorySessions({ limit: 16 }).then((result) => {
+      if (!alive || !Array.isArray(result)) return;
+      const items = result
+        .filter((item) => item.nativeId && toolIds.has(item.toolId))
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+        .slice(0, 4);
+      setLauncherRecentHistory(items);
+    }).catch(() => {});
+    return () => { alive = false; };
+  }, [emptyLauncherVisible, active, activeRemoteTarget, terminalToolKey]);
+
+  const launcherRecentProjects = useMemo<LauncherQuickProject[]>(() => {
+    if (activeRemoteTarget) {
+      return availableRemoteProjects.slice(0, 4).map((project) => ({
+        id: project.id,
+        name: project.name,
+        path: project.path,
+        toolId: project.preferredTool ?? null,
+        isRemote: true,
+      }));
+    }
+    return [...availableProjects]
+      .filter((project) => !project.workspaceBacked && !!project.path)
+      .sort((a, b) => (b.lastOpened ?? 0) - (a.lastOpened ?? 0))
+      .slice(0, 4)
+      .map((project) => ({
+        id: project.id,
+        name: project.name,
+        path: project.path!,
+        toolId: project.preferredTool ?? null,
+        isRemote: false,
+      }));
+  }, [activeRemoteTarget, availableRemoteProjects, availableProjects]);
+
+  async function launchQuickProject(project: LauncherQuickProject) {
+    if (launchingNew || newLaunchPending.current || quickBusyId) return;
+    const toolId = (project.toolId && terminalTools.some((item) => item.id === project.toolId))
+      ? project.toolId
+      : effectiveLaunchToolId;
+    const tool = terminalTools.find((item) => item.id === toolId) ?? null;
+    if (!toolId || !tool) return;
+    newLaunchPending.current = true;
+    setQuickBusyId(`project:${project.id}`);
+    setDialogError('');
+    setActionError('');
+    setNotice('');
+    try {
+      let settings = launchSettings;
+      if (settings && settings.selected !== 'workbench') {
+        const updated = await native.setPreferredTerminal('workbench').catch(() => null);
+        if (updated) { setLaunchSettings(updated); settings = updated; }
+      }
+      const interaction: 'acp' | 'terminal' = launchInteraction(tool, settings, { remote: !!project.isRemote });
+      const yoloOk = launchYoloSupport(tool, interaction).available;
+      const mode = preferredLaunchMode(settings, 'project', yoloOk);
+      const request: LaunchRequest = {
+        toolId,
+        projectId: project.isRemote ? `remote:${project.id}` : project.id,
+        sessionId: null,
+        ...(project.isRemote ? { remoteIntent: { kind: 'new' as const } } : {}),
+        mode,
+        directory: project.isRemote ? null : project.path,
+        worktreeIntent: 'given',
+        ...(interaction === 'acp' || savedInteraction === 'acp' ? { interaction } : {}),
+        ...(interaction === 'acp' ? { acpProtocol: defaultAcpProtocol(tool) } : {}),
+      };
+      const result = await native.launchCli(request);
+      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      const opened = await adoptLaunchResult(result);
+      if (opened) {
+        onFailure(null);
+        setNewDialogOpen(false);
+        selectPendingSession(opened, result.projectId);
+        const listed = await native.listWorkbenchSessions().catch(() => sessionsRef.current);
+        if (Array.isArray(listed)) applyListedSessions(listed);
+        return;
+      }
+      setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+    } catch (value) {
+      setDialogError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
+    } finally {
+      newLaunchPending.current = false;
+      setQuickBusyId(null);
+    }
+  }
+
+  async function resumeQuickHistorySession(session: HistorySession) {
+    if (launchingNew || newLaunchPending.current || quickBusyId) return;
+    const descriptor = terminalTools.find((item) => item.id === session.toolId);
+    newLaunchPending.current = true;
+    setQuickBusyId(`session:${session.id}`);
+    setDialogError('');
+    setActionError('');
+    setNotice('');
+    try {
+      let settings = launchSettings ?? await native.getLaunchSettings().catch(() => null);
+      if (settings && settings.selected !== 'workbench') {
+        const updated = await native.setPreferredTerminal('workbench').catch(() => null);
+        if (updated) { setLaunchSettings(updated); settings = updated; }
+      }
+      const conversationMode = preferredLaunchMode(settings, 'cli', launchYoloSupport(descriptor, 'acp').available);
+      const request = historyConversationRequest(descriptor, settings, session, conversationMode);
+      const mode = request ? conversationMode : preferredLaunchMode(settings, 'cli', preferredYoloAvailable(descriptor, settings, { resume: true }));
+      const result = request ? await native.launchCli(request) : await native.resumeHistorySession(session.id, mode);
+      if (result.warnings?.length) setNotice(result.warnings.join('\n'));
+      const opened = await adoptLaunchResult(result);
+      if (opened) {
+        onFailure(null);
+        setNewDialogOpen(false);
+        selectPendingSession(opened, result.projectId);
+        const listed = await native.listWorkbenchSessions().catch(() => sessionsRef.current);
+        if (Array.isArray(listed)) applyListedSessions(listed);
+        return;
+      }
+      setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
+    } catch (value) {
+      setDialogError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
+    } finally {
+      newLaunchPending.current = false;
+      setQuickBusyId(null);
+    }
   }
   /**
    * The rail is memoised, so its handlers must keep their identity: the latest ones live in a
@@ -5728,8 +5921,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   });
   railHandlers.current = {
     onSelect: selectSession,
-    onNewSession: () => openNewSessionDialog(),
-    onNewSessionForProject: (prefill) => openNewSessionDialog(prefill),
+    onNewSession: () => { setNarrowRailOpen(false); openNewSessionDialog(); },
+    onNewSessionForProject: (prefill) => { setNarrowRailOpen(false); openNewSessionDialog(prefill); },
     onOpenMenu: openRowMenu,
     onRemove: (session) => { void endSession(session); },
     onClearEnded: () => { void clearEndedSessions(); },
@@ -5775,7 +5968,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     selectedId,
   }).renderedIds, [railSessions, effectiveKindFilter, endedCollapsed, collapsedOpen, collapsedProjects, railDocked, railSearch, selectedId]);
   switchableSessionIdsRef.current = switchableSessionIds;
-  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} kindFilter={railKindFilter} onKindFilterChange={railKindFilterChange} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={!railDocked} slim={railDocked && railSlim} docked={railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} kindFilter={railKindFilter} onKindFilterChange={railKindFilterChange} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} collapsedOpen={collapsedOpen} collapsedCount={collapsedCount} onToggleCollapsedOpen={railToggleCollapsedOpen}
     onToggleEnded={toggleEndedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
@@ -5783,8 +5976,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     {(focusMode || (showEmpty && !listError)) && <h1 className={styles.srOnly} tabIndex={-1}>{t('common.pages.sessions.title')}</h1>}
     {listError && <div className={styles.banner} role="alert"><div className={styles.bannerCopy}><strong>{t('sessions.listFailed')}</strong><p>{listError}</p></div><Button size="sm" onClick={() => setReload((value) => value + 1)}>{t('sessions.retry')}</Button></div>}
 
-    <div className={styles.layout} data-strip={(!railDocked && showRail) || undefined}>
-      {!railDocked && showRail && rail}
+    <div className={styles.layout}>
 
       {/* One display preference feeds both the terminal and the conversation: the stage
           publishes the size, the reading line height and the wheel speed as inherited
@@ -5938,14 +6130,69 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             '--split-pct': `${(effectiveSplitRatio * 100).toFixed(4)}%`,
           } as CSSProperties : undefined;
           return <div className={styles.window} hidden={launcherOpen || (!current && !feedbackPanelHere)} data-split={split ? 'true' : undefined} data-tone={tone}>
-            {current && <header className={styles.stageBar} data-window-titlebar={windowChrome ?? undefined} {...windowDragRegionProps(windowChrome)} onDoubleClick={(event) => {
+            {current && <header className={styles.stageBar} data-window-titlebar={stageWindowChrome ?? undefined} {...windowDragRegionProps(stageWindowChrome)} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop
               // window this bar is the window's title bar, where a double-click maximizes instead.
-              if (windowChrome) return;
+              if (stageWindowChrome) return;
               if (!(event.target instanceof Element) || event.target.closest('button, a, input, [role="toolbar"], [data-stage-icon]')) return;
               setFocusMode((value) => !value);
             }}>
               <div className={styles.stageLead}>
+                {!railDocked && showRail && (
+                  <div className={styles.narrowSwitcherGroup} data-narrow-session-switcher="">
+                    <button
+                      ref={narrowTriggerRef}
+                      type="button"
+                      className={styles.narrowSwitcherBtn}
+                      data-narrow-session-trigger=""
+                      data-attention={stageAttention.length > 0 || undefined}
+                      aria-haspopup="dialog"
+                      aria-expanded={narrowRailOpen}
+                      aria-label={stageAttention.length > 0
+                        ? t('sessions.narrowSwitcherAttention', { count: scopedSessions.length, attention: stageAttention.length })
+                        : t('sessions.narrowSwitcherLabel', { count: scopedSessions.length })}
+                      title={stageAttention.length > 0
+                        ? t('sessions.narrowSwitcherAttention', { count: scopedSessions.length, attention: stageAttention.length })
+                        : t('sessions.narrowSwitcherLabel', { count: scopedSessions.length })}
+                      onClick={() => setNarrowRailOpen((value) => !value)}
+                    >
+                      <SessionActivityIcon
+                        tone={stageAttention.length > 0 ? 'bell' : (shownCommand ? badgeTone : tone)}
+                        slot="stage"
+                        className={styles.narrowSwitcherDot}
+                      />
+                      <span className={styles.narrowSwitcherCount}>{scopedSessions.length}</span>
+                      <Icon name="chevronDown" size={11} className={styles.narrowSwitcherCaret} />
+                    </button>
+                    {terminalTools.length > 0 && (
+                      <button
+                        type="button"
+                        className={styles.narrowNewBtn}
+                        data-narrow-new-session=""
+                        aria-label={t('sessions.newSession')}
+                        title={`${t('sessions.newSession')} (${altLabel}+N)`}
+                        aria-keyshortcuts="Alt+N"
+                        onClick={() => { setNarrowRailOpen(false); openNewSessionDialog(); }}
+                      >
+                        <Icon name="plus" size={13} />
+                      </button>
+                    )}
+                    {narrowRailOpen && active && !launcherOpen && createPortal(
+                      <div
+                        ref={narrowPopoverRef}
+                        className={styles.narrowRailPopover}
+                        data-narrow-session-popover=""
+                        data-workbench-popover="open"
+                        role="dialog"
+                        aria-label={t('sessions.narrowSwitcherTitle')}
+                        style={narrowPopoverBox ?? { top: 0, left: -10000 }}
+                      >
+                        {rail}
+                      </div>,
+                      document.body,
+                    )}
+                  </div>
+                )}
                 <span className={styles.stageIcon} role="img" aria-label={toolName(current)} data-tone={shownCommand ? badgeTone : tone} data-stage-icon="" data-tauri-drag-region="false" data-window-drag-region="false" title={[toolName(current), currentStateLabel, t('sessions.stageIconHint')].filter(Boolean).join(' · ')} onDoubleClick={(event) => { event.stopPropagation(); toggleRail(); }}><ToolIcon toolId={current.toolId} size={18} /><SessionActivityIcon tone={shownCommand ? badgeTone : tone} slot="stage" className={styles.stageIconDot} /></span>
                 <div className={styles.identityText}>
                   <div className={styles.identityTitleRow} data-short={(title ? stableTitle(title) : toolName(current)).length <= SHORT_STAGE_TITLE || undefined}><h2 className={styles.stageTitle} title={title ? toolName(current) + ' · ' + stableTitle(title) : toolName(current)}>{title ? <><ActivityGlyph sessionId={current.id} /><SessionTitle title={stableTitle(title)} /></> : toolName(current)}</h2></div>
@@ -6128,7 +6375,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   </span>
                 </div>
               </div>
-              {!launcherOpen && captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={windowChrome ?? undefined} />}
+              {!launcherOpen && wideShell && captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={stageWindowChrome ?? undefined} />}
             </header>}
 
             <div className={styles.screen} data-has-progress={currentProgress?.kind} style={splitStyle}>
@@ -6386,8 +6633,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             setInitialPrompt('');
             setDialogError('');
           }}
-          windowChrome={windowChrome}
-          captionSlotRef={launcherOpen ? captionSlotRef : undefined}
+          windowChrome={stageWindowChrome}
+          captionSlotRef={launcherOpen && wideShell ? captionSlotRef : undefined}
           remoteEnabled={remoteSshEnabled}
           remoteTargets={remoteTargets.filter((target) => target.enabled)}
           activeRemoteTarget={activeRemoteTarget}
@@ -6395,6 +6642,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onTargetChange={(targetId) => { setActiveTargetId(targetId); onRemoteTargetChange?.(targetId); }}
           onManageHosts={() => setHostManagerOpen(true)}
           onOpenHome={onOpenHome}
+          onOpenRecords={onOpenRecords}
+          recentProjects={launcherRecentProjects}
+          recentSessions={launcherRecentHistory}
+          quickBusyId={quickBusyId}
+          onQuickLaunchProject={(project) => void launchQuickProject(project)}
+          onQuickResumeSession={(session) => void resumeQuickHistorySession(session)}
           launching={launchingNew}
           dialogError={dialogError}
           onClearDialogError={() => setDialogError('')}
