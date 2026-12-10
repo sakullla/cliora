@@ -1001,7 +1001,7 @@ details[open] > summary > .disclosure,
 .changedFilesLabel > svg { flex: none; color: var(--warning); }
 .changedFilesStats {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
-  font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .changedFilesAdded { color: var(--success); }
 .changedFilesRemoved { color: var(--danger); }
@@ -2293,12 +2293,16 @@ button.autoApproveRow:hover .autoApproveSubject,
   border-bottom: 1px solid var(--line);
   background: var(--acp-surface-subtle);
 }
-.diffDrawerHeading { display: flex; flex: 1 1 14em; align-items: center; gap: var(--space-1_5); min-width: 0; }
+.diffDrawerHeading { display: flex; flex: 1 1 min(100%, 440px); align-items: center; gap: var(--space-1_5); min-width: 0; }
 .diffDrawerGlyph { flex: none; color: var(--warning); }
-.diffDrawerPathGroup { display: flex; align-items: baseline; gap: var(--space-1_5); min-width: 0; overflow: hidden; }
+.diffDrawerPathGroup { display: flex; flex: 0 1 auto; align-items: baseline; gap: var(--space-1_5); min-width: 0; overflow: hidden; }
 .diffDrawerName { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-semibold); white-space: nowrap; }
 .diffDrawerFolder { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); }
-.diffDrawerActions { display: inline-flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-left: auto; }
+.diffDrawerActions { display: inline-flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1); max-width: 100%; margin-left: auto; }
+@media (max-width: 760px) {
+  .diffDrawerHeading { flex: 1 1 100%; }
+  .diffDrawerActions { width: 100%; justify-content: flex-end; margin-left: 0; }
+}
 .diffDrawerActionBtn {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1); min-height: 26px;
   padding: 0 var(--space-2);

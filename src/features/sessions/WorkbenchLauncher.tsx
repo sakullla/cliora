@@ -1266,34 +1266,41 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
   useLayoutEffect(() => {
     if (!open) return;
     const scrollParent = triggerRef.current?.closest<HTMLElement>(`.${styles.stageScroll}`) ?? null;
+    const optionsBar = triggerRef.current?.closest<HTMLElement>(`.${styles.optionsBar}`) ?? null;
     const positionPanel = () => {
       const panel = panelRef.current;
       const trigger = triggerRef.current;
-      if (!panel || !trigger) return;
+      const root = rootRef.current;
+      if (!panel || !trigger || !root) return;
       const pad = 12;
       const gap = 6;
       const tRect = trigger.getBoundingClientRect();
+      const rRect = root.getBoundingClientRect();
       const cRect = scrollParent?.getBoundingClientRect();
       const minTop = Math.max(pad, (cRect?.top ?? 0) + pad);
       const maxBottom = Math.min(window.innerHeight - pad, (cRect?.bottom ?? window.innerHeight) - pad);
       const minLeft = Math.max(pad, (cRect?.left ?? 0) + pad);
       const maxRight = Math.min(window.innerWidth - pad, (cRect?.right ?? window.innerWidth) - pad);
-      const panelWidth = panel.offsetWidth;
       const spaceBelow = Math.max(0, maxBottom - tRect.bottom - gap);
       const spaceAbove = Math.max(0, tRect.top - minTop - gap);
       // Prefer opening downward so the composer textarea and submit button stay completely unobstructed.
       // Only flip above when space below is genuinely too small (< 140px).
       const above = spaceBelow < MIN_SETTINGS_SPACE_BELOW && spaceAbove > spaceBelow;
       const availableHeight = above ? spaceAbove : spaceBelow;
+      // Switch to a compact two-column grid when vertical room is tight so all controls, hint, and reset remain unclipped.
+      const compact = availableHeight < 290 && (maxRight - minLeft) >= 340;
+      if (compact) panel.dataset.compact = 'true';
+      else delete panel.dataset.compact;
       panel.style.maxHeight = `${Math.max(120, Math.floor(availableHeight))}px`;
 
+      const panelWidth = panel.offsetWidth;
       let shiftX = 0;
-      const naturalRight = tRect.left + panelWidth;
+      const naturalRight = rRect.left + panelWidth;
       if (naturalRight > maxRight) {
         shiftX = maxRight - naturalRight;
       }
-      if (tRect.left + shiftX < minLeft) {
-        shiftX = minLeft - tRect.left;
+      if (rRect.left + shiftX < minLeft) {
+        shiftX = minLeft - rRect.left;
       }
 
       // If forced above on a very short viewport, horizontally dodge the primary submit button when room allows.
@@ -1302,12 +1309,12 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
         const submit = launcher?.querySelector<HTMLElement>('[data-launcher-submit]');
         if (submit) {
           const sRect = submit.getBoundingClientRect();
-          const pLeft = tRect.left + shiftX;
+          const pLeft = rRect.left + shiftX;
           const pRight = pLeft + panelWidth;
           const overlapsSubmitX = pRight > sRect.left - 8 && pLeft < sRect.right + 8;
           if (overlapsSubmitX) {
-            const leftCandidate = (sRect.left - 8 - panelWidth) - tRect.left;
-            if (tRect.left + leftCandidate >= minLeft) {
+            const leftCandidate = (sRect.left - 8 - panelWidth) - rRect.left;
+            if (rRect.left + leftCandidate >= minLeft) {
               shiftX = leftCandidate;
             }
           }
@@ -1318,9 +1325,19 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
       panel.style.setProperty('--panel-shift-x', `${Math.round(shiftX)}px`);
     };
     positionPanel();
+    const raf = requestAnimationFrame(positionPanel);
+    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(positionPanel) : null;
+    if (observer) {
+      if (panelRef.current) observer.observe(panelRef.current);
+      if (triggerRef.current) observer.observe(triggerRef.current);
+      if (optionsBar) observer.observe(optionsBar);
+      if (scrollParent) observer.observe(scrollParent);
+    }
     window.addEventListener('resize', positionPanel);
     scrollParent?.addEventListener('scroll', positionPanel, { passive: true });
     return () => {
+      cancelAnimationFrame(raf);
+      observer?.disconnect();
       window.removeEventListener('resize', positionPanel);
       scrollParent?.removeEventListener('scroll', positionPanel);
     };
@@ -1385,12 +1402,14 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
               </label>
             );
           })}
-          <p className={styles.settingsHint}>{t('sessions.launcherSettingsHint')}</p>
-          {shown.length > 0 && (
-            <button type="button" className={styles.settingsReset} onClick={() => onChange([])}>
-              {t('sessions.launcherSettingsReset')}
-            </button>
-          )}
+          <div className={styles.settingsFooter}>
+            <p className={styles.settingsHint}>{t('sessions.launcherSettingsHint')}</p>
+            {shown.length > 0 && (
+              <button type="button" className={styles.settingsReset} onClick={() => onChange([])}>
+                {t('sessions.launcherSettingsReset')}
+              </button>
+            )}
+          </div>
         </div>
       )}
     </div>

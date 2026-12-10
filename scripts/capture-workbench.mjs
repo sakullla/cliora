@@ -2034,7 +2034,11 @@ for (const width of widths) {
     if (overlap && (overlap.hitsInput || overlap.hitsSubmit)) {
       throw new Error('Launcher settings panel occluded composer/submit: ' + JSON.stringify({ overlap, box, viewport }));
     }
-    return { summary: (await trigger.textContent()).trim(), selects: await panel.locator('select').count(), box, overlap };
+    const scrollCheck = await panel.evaluate((node) => ({ scrollHeight: node.scrollHeight, clientHeight: node.clientHeight }));
+    if (scrollCheck.scrollHeight > scrollCheck.clientHeight + 1) {
+      throw new Error('Launcher settings panel clipped internally: ' + JSON.stringify({ scrollCheck, box, viewport }));
+    }
+    return { summary: (await trigger.textContent()).trim(), selects: await panel.locator('select').count(), box, overlap, scrollCheck };
   }, false, null, null, null, false, null, 'launch-settings');
   await shot('workbench-acp-edit-resend-' + theme + '-' + width, theme, width, async (page) => {
     const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
@@ -2895,8 +2899,16 @@ for (const width of widths) {
     await page.evaluate(({ saved, script }) => localStorage.setItem('capture:restore', JSON.stringify({ saved, script })), { saved: savedRestores, script });
     // The fixture is read by the init script, so the reload is what installs it.
     await page.reload();
-    await page.getByRole('navigation', { name: copy('页面', 'Pages') }).getByRole('button', { name: copy('工作台', 'Workbench'), exact: true }).click();
-    await page.locator('[data-restore-row]').first().waitFor();
+    const workbenchNav = page.getByRole('navigation', { name: copy('页面', 'Pages') }).getByRole('button', { name: copy('工作台', 'Workbench'), exact: true });
+    await workbenchNav.waitFor();
+    if (await workbenchNav.getAttribute('aria-current') !== 'page') await workbenchNav.click();
+    const row = page.locator('[data-restore-row]').first();
+    const narrowTrigger = page.locator('[data-narrow-session-trigger]');
+    await row.or(narrowTrigger).first().waitFor();
+    if (!(await row.isVisible().catch(() => false)) && await narrowTrigger.isVisible().catch(() => false)) {
+      await openSessionRail(page);
+    }
+    await row.waitFor();
   };
   // Objective layout evidence for the rows: each row stays inside the stage, its actions keep a
   // real target size, and no copy is clipped by the row.
@@ -2979,6 +2991,7 @@ for (const width of widths) {
       { event: { savedSessionId: 'saved-grok', stage: 'starting' } },
       { hold: true },
     ]);
+    await openSessionRail(page);
     await page.locator('[data-session-id="back-codex"]').waitFor();
     return measureRestoreRows(page);
   }, true);
