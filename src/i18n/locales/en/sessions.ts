@@ -1525,7 +1525,6 @@ export default {
   launcherTitle: 'Start a new thread',
   launcherSubtitle: 'Choose a project and CLI, then type a task to start chatting or open a terminal.',
   launcherPromptPlaceholder: 'Describe what to work on, or leave blank to launch…',
-  launcherEnterSendHint: 'Enter to send · Shift+Enter for newline',
   launcherModEnterHint: '{{shortcut}}+Enter to launch',
   launcherSend: 'Start chat',
   launcherStartTerminal: 'Open terminal',

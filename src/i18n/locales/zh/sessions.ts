@@ -1525,7 +1525,6 @@ export default {
   launcherTitle: '开始新的工作线程',
   launcherSubtitle: '选择项目与工具，直接输入任务即可开启对话或终端。',
   launcherPromptPlaceholder: '描述想做的事，或留空直接启动…',
-  launcherEnterSendHint: 'Enter 发送 · Shift+Enter 换行',
   launcherModEnterHint: '{{shortcut}}+Enter 启动',
   launcherSend: '开始对话',
   launcherStartTerminal: '打开终端',

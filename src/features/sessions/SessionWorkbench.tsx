@@ -2310,7 +2310,29 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // A launch elsewhere asks the workbench to focus its new session once. Returning to the
   // page later must keep whatever the user selected since, not jump back to that launch.
   const appliedFocusToken = useRef<number | null>(null);
-  useEffect(() => { if (focusSessionId) selectPendingSession(focusSessionId); }, [focusSessionId, focusToken]);
+  // A conversation started from another page (Records, Library…) is not in the PTY list,
+  // and this inactive workbench heard none of its events. Read it directly so the terminal
+  // list arriving first cannot drop the pending focus and fall back to an older selection.
+  const focusLookup = useRef<string | null>(null);
+  useEffect(() => {
+    if (!focusSessionId) return;
+    selectPendingSession(focusSessionId);
+    if (!nativeAvailable || acpStore.known(focusSessionId)) return;
+    const id = focusSessionId;
+    focusLookup.current = id;
+    void acp.session(id).then((snapshot) => {
+      if (snapshot && snapshot.id === id) registerConversation(snapshot);
+    }).catch(() => {}).finally(() => {
+      if (focusLookup.current !== id) return;
+      focusLookup.current = null;
+      if (acpStore.known(id) || allSessionsRef.current.some((item) => item.id === id)) return;
+      // Neither a conversation nor a listed terminal: release the pending selection.
+      if (pendingSelectionId.current === id) pendingSelectionId.current = null;
+      setSelectedId((current) => current === id && !allSessionsRef.current.some((item) => item.id === id)
+        ? sessionsRef.current.find((item) => item.running)?.id ?? sessionsRef.current[0]?.id ?? null
+        : current);
+    });
+  }, [focusSessionId, focusToken]);
 
   useEffect(() => {
     if (!selectedId) return;
@@ -2413,7 +2435,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setSelectedId((current) => {
         if (takeFocus) return focusSessionId;
         if (current && (acpStore.known(current) || next.some((item) => item.id === current))) return current;
-        if (current && pendingSelectionId.current === current && (acpStore.known(current) || newLaunchPending.current)) return current;
+        if (current && pendingSelectionId.current === current && (acpStore.known(current) || newLaunchPending.current || focusLookup.current === current)) return current;
         if (current && pendingSelectionId.current === current) pendingSelectionId.current = null;
         // Only the scoped selection effect may choose a fallback. The global
         // list can arrive before remote projects and must not pick another host.

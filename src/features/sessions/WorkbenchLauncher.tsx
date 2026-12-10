@@ -681,11 +681,11 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     />
                   </div>
                   <div className={styles.composerFootTail}>
-                    <span className={styles.composerHint} aria-hidden="true">
-                      {isChatSubmit
-                        ? t('sessions.launcherEnterSendHint')
-                        : t('sessions.launcherModEnterHint', { shortcut: modLabel })}
-                    </span>
+                    {!isChatSubmit && (
+                      <span className={styles.composerHint} aria-hidden="true">
+                        {t('sessions.launcherModEnterHint', { shortcut: modLabel })}
+                      </span>
+                    )}
                     <Button
                       variant="primary"
                       size="sm"
