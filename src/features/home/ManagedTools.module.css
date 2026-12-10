@@ -54,7 +54,7 @@
   animation: shimmer 1.4s linear infinite;
 }
 /* Profiles stay on one line; extra chips scroll sideways instead of stacking the row taller. */
-.switch > div[role="radiogroup"] { display: flex; flex-wrap: nowrap; gap: 2px; width: fit-content; max-width: 100%; padding: 2px; overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); scrollbar-width: none; }
+.switch > div[role="radiogroup"] { display: flex; flex-wrap: nowrap; gap: var(--space-0_5); width: fit-content; max-width: 100%; padding: var(--space-0_5); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); scrollbar-width: none; }
 .switch > div[role="radiogroup"]::-webkit-scrollbar { display: none; }
 .switch > div[role="radiogroup"] > button {
   flex: none;

@@ -89,6 +89,9 @@ export type WorkbenchLauncherProps = {
   recentProjects?: LauncherQuickProject[];
   recentSessions?: HistorySession[];
   quickBusyId?: string | null;
+  quickError?: string;
+  onQuickErrorFallback?: () => void;
+  onClearQuickError?: () => void;
   onQuickLaunchProject?: (project: LauncherQuickProject) => void;
   onQuickResumeSession?: (session: HistorySession) => void;
 
@@ -221,6 +224,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     recentProjects = EMPTY_QUICK_PROJECTS,
     recentSessions = EMPTY_QUICK_SESSIONS,
     quickBusyId = null,
+    quickError = '',
+    onQuickErrorFallback,
+    onClearQuickError,
     onQuickLaunchProject,
     onQuickResumeSession,
     launching,
@@ -962,8 +968,37 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
               </div>
 
               {/* Empty-state quick access to recent projects & recent sessions */}
-              {!canClose && nativeAvailable && !endpointId && (recentProjects.length > 0 || recentSessions.length > 0) && (
+              {!canClose && nativeAvailable && !endpointId && (recentProjects.length > 0 || recentSessions.length > 0 || !!quickError) && (
                 <div className={styles.quickArea} data-launcher-quick-entry="">
+                  {quickError && (
+                    <div className={styles.alertBanner} role="alert" data-launcher-quick-error="">
+                      <Icon name="alert" size={15} />
+                      <div className={styles.alertCopy}>
+                        <p>{quickError}</p>
+                      </div>
+                      <div className={styles.alertActions}>
+                        {onQuickErrorFallback && (
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            disabled={launching || !!quickBusyId}
+                            onClick={onQuickErrorFallback}
+                            icon={<Icon name="terminal" size={13} />}
+                          >
+                            {t('sessions.acpFallbackTerminal')}
+                          </Button>
+                        )}
+                        {onClearQuickError && (
+                          <IconButton
+                            size="sm"
+                            aria-label={t('common.dismissError')}
+                            onClick={onClearQuickError}
+                            icon={<Icon name="close" size={13} />}
+                          />
+                        )}
+                      </div>
+                    </div>
+                  )}
                   {recentProjects.length > 0 && (
                     <section className={styles.quickSection} aria-label={t('sessions.launcherQuickProjects')}>
                       <div className={styles.quickHead}>
@@ -1230,6 +1265,7 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
 
   useLayoutEffect(() => {
     if (!open) return;
+    const scrollParent = triggerRef.current?.closest<HTMLElement>(`.${styles.stageScroll}`) ?? null;
     const positionPanel = () => {
       const panel = panelRef.current;
       const trigger = triggerRef.current;
@@ -1237,9 +1273,14 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
       const pad = 12;
       const gap = 6;
       const tRect = trigger.getBoundingClientRect();
+      const cRect = scrollParent?.getBoundingClientRect();
+      const minTop = Math.max(pad, (cRect?.top ?? 0) + pad);
+      const maxBottom = Math.min(window.innerHeight - pad, (cRect?.bottom ?? window.innerHeight) - pad);
+      const minLeft = Math.max(pad, (cRect?.left ?? 0) + pad);
+      const maxRight = Math.min(window.innerWidth - pad, (cRect?.right ?? window.innerWidth) - pad);
       const panelWidth = panel.offsetWidth;
-      const spaceBelow = Math.max(0, window.innerHeight - tRect.bottom - pad - gap);
-      const spaceAbove = Math.max(0, tRect.top - pad - gap);
+      const spaceBelow = Math.max(0, maxBottom - tRect.bottom - gap);
+      const spaceAbove = Math.max(0, tRect.top - minTop - gap);
       // Prefer opening downward so the composer textarea and submit button stay completely unobstructed.
       // Only flip above when space below is genuinely too small (< 140px).
       const above = spaceBelow < MIN_SETTINGS_SPACE_BELOW && spaceAbove > spaceBelow;
@@ -1248,11 +1289,11 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
 
       let shiftX = 0;
       const naturalRight = tRect.left + panelWidth;
-      if (naturalRight > window.innerWidth - pad) {
-        shiftX = (window.innerWidth - pad) - naturalRight;
+      if (naturalRight > maxRight) {
+        shiftX = maxRight - naturalRight;
       }
-      if (tRect.left + shiftX < pad) {
-        shiftX = pad - tRect.left;
+      if (tRect.left + shiftX < minLeft) {
+        shiftX = minLeft - tRect.left;
       }
 
       // If forced above on a very short viewport, horizontally dodge the primary submit button when room allows.
@@ -1266,7 +1307,7 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
           const overlapsSubmitX = pRight > sRect.left - 8 && pLeft < sRect.right + 8;
           if (overlapsSubmitX) {
             const leftCandidate = (sRect.left - 8 - panelWidth) - tRect.left;
-            if (tRect.left + leftCandidate >= pad) {
+            if (tRect.left + leftCandidate >= minLeft) {
               shiftX = leftCandidate;
             }
           }
@@ -1277,7 +1318,6 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
       panel.style.setProperty('--panel-shift-x', `${Math.round(shiftX)}px`);
     };
     positionPanel();
-    const scrollParent = triggerRef.current?.closest(`.${styles.stageScroll}`) ?? null;
     window.addEventListener('resize', positionPanel);
     scrollParent?.addEventListener('scroll', positionPanel, { passive: true });
     return () => {

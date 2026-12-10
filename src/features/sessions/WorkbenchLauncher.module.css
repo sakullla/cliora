@@ -130,8 +130,8 @@
   gap: var(--space-3_5);
   width: min(740px, 100%);
   margin: 0 auto;
-  padding-top: clamp(20px, 5vh, 52px);
-  padding-bottom: 48px;
+  padding-top: var(--space-10);
+  padding-bottom: var(--space-12);
   min-width: 0;
 }
 
@@ -499,7 +499,7 @@
   display: inline-flex;
   align-items: center;
   gap: 1px;
-  padding: 2px;
+  padding: var(--space-0_5);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-2);
@@ -961,6 +961,12 @@
 @keyframes launcherSlideIn {
   from { transform: translateX(20px); opacity: 0; }
   to { transform: none; opacity: 1; }
+}
+
+@media (max-height: 760px) {
+  .stageInner {
+    padding-top: var(--space-5);
+  }
 }
 
 @media (max-width: 760px) {
