@@ -2677,7 +2677,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffHunkKeptBtn:hover { background: var(--row-hover); color: var(--text); }
 .diffHunkKeptBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .diffHunkKeptStats { display: inline-flex; gap: var(--space-1); margin-left: auto; font-variant-numeric: tabular-nums; }
-.diffFileReviewActions { display: inline-flex; gap: var(--space-1); visibility: hidden; }
-.diffHeadEmbedded:hover .diffFileReviewActions, .diffHeadEmbedded:focus-within .diffFileReviewActions { visibility: visible; }
-.diffScopeReviewActions { display: inline-flex; flex: none; gap: var(--space-1); margin-left: var(--space-1); visibility: hidden; }
-.diffDrawerHead:hover .diffScopeReviewActions, .diffDrawerHead:focus-within .diffScopeReviewActions { visibility: visible; }
+.diffFileReviewActions { display: none; gap: var(--space-1); }
+.diffHeadEmbedded:hover .diffFileReviewActions, .diffHeadEmbedded:focus-within .diffFileReviewActions { display: inline-flex; }
+.diffScopeReviewActions { display: none; flex: none; gap: var(--space-1); margin-left: var(--space-1); }
+.diffDrawerHead:hover .diffScopeReviewActions, .diffDrawerHead:focus-within .diffScopeReviewActions { display: inline-flex; }

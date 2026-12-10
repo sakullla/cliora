@@ -1109,7 +1109,7 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
     positionPanel();
     window.addEventListener('resize', positionPanel);
     return () => window.removeEventListener('resize', positionPanel);
-  }, [open, catalog, shown.length]);
+  }, [open, catalog, shown.length, label]);
 
   useEffect(() => {
     if (!open) return;
