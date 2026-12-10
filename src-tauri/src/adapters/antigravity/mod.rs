@@ -730,6 +730,14 @@ impl CliAdapter for Antigravity {
         }
         Ok(args)
     }
+    /// agy reads prompts only from `-p/--print`, `-i/--prompt-interactive`
+    /// or stdin; a positional argument exits with status 2 (verified on
+    /// 1.5.27, `--prompt-interactive` present since 1.1.12). The attached
+    /// `--flag=value` form keeps a prompt that starts with `-` from being
+    /// read as another flag.
+    fn initial_prompt_args(&self, prompt: &str) -> Vec<String> {
+        vec![format!("--prompt-interactive={prompt}")]
+    }
     fn agents(&self) -> Option<&dyn super::agents::AgentAdapter> {
         Some(self)
     }

@@ -1009,7 +1009,7 @@ fn remote_launch_plan(
     };
     launch_args.extend(agent_args);
     if let Some(prompt) = request.initial_prompt.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-        launch_args.push(prompt.to_owned());
+        launch_args.extend(adapter.initial_prompt_args(prompt));
     }
     let windows = crate::twiglane::remote_review::windows_path(&session_directory);
     let remote_command = if windows {
@@ -2396,7 +2396,7 @@ fn plan_with_stage_at(
             // command line it would be read as an argument.
             plan_prompt = Some(prompt.to_owned());
         } else {
-            cli_args.push(prompt.to_owned());
+            cli_args.extend(adapter.initial_prompt_args(prompt));
         }
     }
     #[cfg(windows)]
@@ -3541,6 +3541,25 @@ mod installed_desktop_launch {
         // CLIs without a verified flag keep history matching.
         let codex = plan(&db, &registry, temp.path(), direct("codex")).unwrap();
         assert!(codex.resume_native_id.is_none());
+    }
+
+    #[test]
+    fn a_terminal_first_prompt_takes_the_form_its_adapter_names() {
+        let (temp, db, _) = fresh();
+        let registry = Registry::builtins()
+            .with_fixture_installation("antigravity", "1.5.27")
+            .with_fixture_installation("codex", "0.165.0");
+        let prompt = "-x 拉取下 https://github.com/sakullla/shellune.git 的代码";
+        let with_prompt = |tool: &str| LaunchRequest { initial_prompt: Some(prompt.into()), ..direct(tool) };
+        // agy rejects a positional prompt (exit 2); it reads the first turn
+        // only from its interactive-prompt flag, attached so a leading `-`
+        // stays part of the prompt.
+        let agy = plan(&db, &registry, temp.path(), with_prompt("antigravity")).unwrap();
+        assert_eq!(agy.cli_args.last().map(String::as_str), Some(format!("--prompt-interactive={prompt}").as_str()));
+        assert!(agy.cli_args.iter().all(|arg| arg != prompt), "no positional prompt");
+        // CLIs that read a trailing positional prompt keep that form.
+        let codex = plan(&db, &registry, temp.path(), with_prompt("codex")).unwrap();
+        assert_eq!(codex.cli_args.last().map(String::as_str), Some(prompt));
     }
 
     #[test]
