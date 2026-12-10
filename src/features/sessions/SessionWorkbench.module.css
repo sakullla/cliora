@@ -1124,7 +1124,7 @@
 .identitySub > * { flex: none; height: 26px; }
 .identitySub > .modeChip[data-mode='yolo'] { height: 16px; margin-block: var(--space-1); }
 /* ADR-9: the auto-approval badge of a running conversation, a button that opens its switch. */
-.autoApproveChip { border: 0; box-shadow: none; cursor: pointer; font-family: inherit; }
+.autoApproveChip { min-height: 0; height: 16px; border: 0; box-shadow: none; cursor: pointer; font-family: inherit; }
 .autoApproveChip:hover { background: color-mix(in srgb, var(--warning) 22%, var(--warning-soft)); box-shadow: none; }
 .autoApproveChip:focus-visible { outline: 2px solid var(--warning); outline-offset: 1px; }
 .identitySub > .pathChip,

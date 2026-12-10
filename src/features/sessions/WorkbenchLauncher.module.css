@@ -618,17 +618,23 @@
   position: absolute;
   top: calc(100% + var(--space-1_5));
   left: 0;
+  transform: translateX(var(--panel-shift-x, 0px));
   z-index: var(--z-popover);
   display: grid;
   gap: var(--space-2);
   width: max-content;
   min-width: 240px;
-  max-width: min(320px, calc(100vw - 32px));
+  max-width: min(320px, calc(100vw - var(--space-6)));
   padding: var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-raised);
   box-shadow: var(--shadow-md);
+}
+
+.settingsPanel[data-placement='above'] {
+  top: auto;
+  bottom: calc(100% + var(--space-1_5));
 }
 
 .settingsField {

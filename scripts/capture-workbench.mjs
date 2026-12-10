@@ -407,47 +407,63 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       ],
       models: null,
     };
-    const acpMultiHunkDiff = () => {
-      const oldLines = [
-        '.toolbar {',
-        '  display: flex;',
-        '  padding: 6px 10px;',
-        '  gap: 6px;',
-        '}',
-        '.spacer-1 { min-width: 0; }',
-        '.spacer-2 { min-width: 0; }',
-        '.spacer-3 { min-width: 0; }',
-        '.spacer-4 { min-width: 0; }',
-        '.spacer-5 { min-width: 0; }',
-        '.spacer-6 { min-width: 0; }',
-        '.menuItem {',
-        '  height: 28px;',
-        '  padding: 0 8px;',
-        '}',
-        '.spacer-7 { min-width: 0; }',
-        '.spacer-8 { min-width: 0; }',
-        '.spacer-9 { min-width: 0; }',
-        '.spacer-10 { min-width: 0; }',
-        '.spacer-11 { min-width: 0; }',
-        '.spacer-12 { min-width: 0; }',
-        '.batchBar {',
-        '  border-radius: 4px;',
-        '}',
-      ].join('\n') + '\n';
-      const newLines = oldLines
-        .replace('padding: 6px 10px;\n  gap: 6px;', 'padding: var(--space-1) var(--space-2_5);\n  gap: var(--space-1_5);')
-        .replace('height: 28px;\n  padding: 0 8px;', 'height: var(--control-height-sm);\n  padding: 0 var(--space-2);')
-        .replace('border-radius: 4px;', 'border-radius: var(--radius-sm);');
-      return [
-        acpMessage('m1', 'user', '把工作台样式里的三处像素值改成共享令牌。'),
-        acpTool('dh1', '编辑 SessionWorkbench.module.css', 'edit', 'completed', {
-          locations: [{ path: acpStyles, line: 3 }],
-          content: [{ type: 'diff', path: acpStyles, oldText: oldLines, newText: newLines, truncated: false }],
-        }),
-        acpMessage('m2', 'agent', '已完成三处样式令牌替换，可在 Diff 抽屉按 Hunk 逐处审阅。'),
-        acpEnd('turn-1'),
-      ];
-    };
+    const acpMultiHunkOld = [
+      '.toolbar {',
+      '  display: flex;',
+      '  padding: 6px 10px;',
+      '  gap: 6px;',
+      '}',
+      '.spacer-1 { min-width: 0; }',
+      '.spacer-2 { min-width: 0; }',
+      '.spacer-3 { min-width: 0; }',
+      '.spacer-4 { min-width: 0; }',
+      '.spacer-5 { min-width: 0; }',
+      '.spacer-6 { min-width: 0; }',
+      '.menuItem {',
+      '  height: 28px;',
+      '  padding: 0 8px;',
+      '}',
+      '.spacer-7 { min-width: 0; }',
+      '.spacer-8 { min-width: 0; }',
+      '.spacer-9 { min-width: 0; }',
+      '.spacer-10 { min-width: 0; }',
+      '.spacer-11 { min-width: 0; }',
+      '.spacer-12 { min-width: 0; }',
+      '.batchBar {',
+      '  border-radius: 4px;',
+      '}',
+    ].join('\n') + '\n';
+    const acpMultiHunkNew = acpMultiHunkOld
+      .replace('padding: 6px 10px;\n  gap: 6px;', 'padding: var(--space-1) var(--space-2_5);\n  gap: var(--space-1_5);')
+      .replace('height: 28px;\n  padding: 0 8px;', 'height: var(--control-height-sm);\n  padding: 0 var(--space-2);')
+      .replace('border-radius: 4px;', 'border-radius: var(--radius-sm);');
+    const acpMultiHunkDiff = () => [
+      acpMessage('m1', 'user', '把工作台样式里的三处像素值改成共享令牌。'),
+      acpTool('dh1', '编辑 SessionWorkbench.module.css', 'edit', 'completed', {
+        locations: [{ path: acpStyles, line: 3 }],
+        content: [{ type: 'diff', path: acpStyles, oldText: acpMultiHunkOld, newText: acpMultiHunkNew, truncated: false }],
+      }),
+      acpMessage('m2', 'agent', '已完成三处样式令牌替换，可在 Diff 抽屉按 Hunk 逐处审阅。'),
+      acpEnd('turn-1'),
+    ];
+    const acpEditResend = () => [
+      { ...acpTurnMessage('u1', 'user', '第一轮：初始化路由与状态存储。', 'turn-1'), protocolBound: true },
+      acpTurnMessage('a1', 'agent', '已完成路由初始化，并建立状态订阅。', 'turn-1'),
+      acpEnd('turn-1'),
+      { ...acpTurnMessage('u2', 'user', '第二轮：为新入口加上灰度开关。', 'turn-2'), protocolBound: true },
+      acpTurnMessage('a2', 'agent', '已加上默认关闭的灰度开关。', 'turn-2'),
+      acpEnd('turn-2'),
+    ];
+    const acpAutoApproveTimeline = () => [
+      acpMessage('m1', 'user', '运行单元测试并检查工作台配置。'),
+      acpMessage('m2', 'agent', '已按已保存的始终允许规则执行 `cargo test --lib`，所有测试通过。'),
+      {
+        kind: 'notice', id: 'n-rule-1', level: 'info', code: 'rule_allowed',
+        text: '已按规则允许：运行 cargo test --lib（允许一次）', turnId: 'turn-1',
+        rule: { id: 'rule-1', toolKind: 'execute', commandPrefix: 'cargo test', label: '以 cargo test 开头的命令' },
+      },
+      acpEnd('turn-1'),
+    ];
     const acpBatchApproval = () => {
       const options = [
         { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
@@ -473,13 +489,13 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
     };
     const acpTimeline = acpMode === 'empty' || acpMode === 'starting' ? [] : acpLargeScene ? acpLarge(acpLargeRounds) : acpMode === 'long' ? acpLong() : acpMode === 'startup' ? acpStartup()
       : acpMode === 'process' || acpMode === 'process-done' || acpMode === 'queue' ? acpProcess(acpMode === 'process-done') : acpMode === 'tools' ? acpTools() : acpMode === 'yolo' ? acpYolo() : acpMode === 'disconnected' ? acpDisconnected() : acpMode === 'access' ? acpAccess()
-        : acpMode === 'images' ? acpImages() : acpMode === 'diff-hunk' ? acpMultiHunkDiff() : acpMode === 'batch-approval' ? acpBatchApproval() : acpMode === 'waited' ? [acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'), acpMessage('m2', 'agent', '我先读工具栏样式和令牌定义，确认间距现在来自哪里。')]
+        : acpMode === 'images' ? acpImages() : acpMode === 'diff-hunk' || acpMode === 'hunk-hover' ? acpMultiHunkDiff() : acpMode === 'edit-resend' ? acpEditResend() : acpMode === 'auto-approve' ? acpAutoApproveTimeline() : acpMode === 'batch-approval' ? acpBatchApproval() : acpMode === 'waited' ? [acpMessage('m1', 'user', '把终端工具栏的间距改成令牌相加，并跑一次样式检查。'), acpMessage('m2', 'agent', '我先读工具栏样式和令牌定义，确认间距现在来自哪里。')]
           : acpMode === 'resume' ? [acpMessage('m1', 'user', '继续上次的改动。'), acpMessage('m2', 'agent', '上次停在这里：工具栏间距已经改成令牌相加。'), acpEnd('turn-1')] : null;
     // The ternary's other arms stay literal so the contract test can read the fixture's
     // top-level keys; a bare identifier would be parsed as a key of the snapshot.
-    const acpConfig = () => acpMode === 'settings' ? acpSettingsConfig : { modes: null, options: [], models: null };
+    const acpConfig = () => acpMode === 'settings' || acpMode === 'auto-approve' ? acpSettingsConfig : { modes: null, options: [], models: null };
     const acpFixture = acpMode ? [{
-      id: 'acp1', toolId: 'codex', projectId: 'cliora', directory: 'C:\\Projects\\cliora', mode: acpMode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp',
+      id: 'acp1', toolId: 'codex', projectId: 'cliora', directory: 'C:\\Projects\\cliora', mode: acpMode === 'yolo' || acpMode === 'auto-approve' ? 'yolo' : 'normal', interaction: 'acp',
       state: acpState,
       nativeSessionId: acpNativeId, hasSshOwner: false, resume: acpMode === 'resume' ? 'loaded' : 'none', authError: acpAuthError,
       timeline: acpTimeline ?? [
@@ -534,7 +550,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
         { content: '把固定像素换成令牌相加', priority: 'high', status: 'completed' },
         { content: '运行样式检查', priority: 'medium', status: acpMode === 'stopping' ? 'in_progress' : 'completed' },
       ],
-      commands: acpMode === 'composer' ? [
+      commands: acpMode === 'composer' || acpMode === 'context-notice' ? [
         { name: 'review', description: '审查当前改动', hint: null },
         { name: 'init', description: '生成 AGENTS.md', hint: '目录' },
         { name: 'compact', description: '压缩上下文，保留要点', hint: null },
@@ -548,11 +564,11 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
         models: { currentModelId: 'gpt-5-codex', availableModels: [{ modelId: 'gpt-5-codex', name: 'GPT-5 Codex', description: null }, { modelId: 'gpt-5-mini', name: 'GPT-5 mini', description: null }] },
       } : acpConfig(),
       info: acpMode === 'empty' ? { title: null, updatedAt: null, usage: null }
-        : { title: '工具栏间距改用令牌', updatedAt: null, usage: acpMode === 'tools' || acpMode === 'long' ? { used: 48200, size: 200000, cost: acpMode === 'tools' ? { amount: 0.0412, currency: 'USD' } : null } : null },
+        : { title: '工具栏间距改用令牌', updatedAt: null, usage: acpMode === 'context-notice' ? { used: 170000, size: 200000, cost: { amount: 0.082, currency: 'USD' } } : acpMode === 'tools' || acpMode === 'long' ? { used: 48200, size: 200000, cost: acpMode === 'tools' ? { amount: 0.0412, currency: 'USD' } : null } : null },
       agent: {
         protocolVersion: 1, agentInfo: { name: 'codex-acp', title: 'Codex', version: '0.1.0' },
         promptCapabilities: { image: acpMode === 'composer' || acpMode === 'images', audio: false, embeddedContext: acpMode === 'composer' },
-        sessionCapabilities: { list: acpMode === 'composer' || acpMode === 'history', resume: acpMode === 'composer' || acpMode === 'history', delete: acpMode === 'composer' || acpMode === 'history', close: false, fork: false }, loadSession: acpMode === 'phases',
+        sessionCapabilities: { list: acpMode === 'composer' || acpMode === 'history', resume: acpMode === 'composer' || acpMode === 'history', delete: acpMode === 'composer' || acpMode === 'history', close: false, fork: acpMode === 'edit-resend' }, loadSession: acpMode === 'phases',
         authMethods: acpMode === 'login' ? [
           { id: 'chatgpt', name: 'ChatGPT 账号', description: '在浏览器里完成登录', type: 'agent' },
           { id: 'api-key', name: 'API 密钥', description: '设置 OPENAI_API_KEY 后重试', type: 'env_var' },
@@ -574,8 +590,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
       queue: { items: [], paused: false, error: '' },
       suggestions: [],
-      autoApprove: false,
-      autoApproveToggle: false,
+      autoApprove: acpMode === 'auto-approve',
+      autoApproveToggle: acpMode === 'auto-approve',
       stoppingSince: null,
     }, ...(acpMode === 'split' ? [{
       id: 'acp2', toolId: 'claude_code', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'yolo', interaction: 'acp',
@@ -630,6 +646,19 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
     if (acpMode) {
       localStorage.setItem('cliora:workbench-selected', acpPerf ? 'acp2' : 'acp1');
       localStorage.setItem('cliora:remote-target', 'local');
+      if (acpMode === 'launch-settings') {
+        const isEn = String(language ?? '').toLowerCase().startsWith('en');
+        localStorage.setItem('cliora:acp-config-catalog', JSON.stringify([{
+          toolId: 'codex',
+          protocol: 'v1',
+          updatedAt: now,
+          selectors: [
+            { selector: 'mode', configId: 'agent-mode', options: [{ value: 'plan', name: isEn ? 'Plan' : '规划' }, { value: 'build', name: isEn ? 'Build' : '构建' }] },
+            { selector: 'model', configId: 'model', options: [{ value: 'opus-5-5', name: 'Claude Opus 5.5' }, { value: 'gpt-5-codex', name: 'GPT-5 Codex' }] },
+            { selector: 'thought_level', configId: 'effort', options: [{ value: 'low', name: isEn ? 'Low' : '低' }, { value: 'medium', name: isEn ? 'Medium' : '中' }, { value: 'high', name: isEn ? 'High' : '高' }] },
+          ],
+        }]));
+      }
     }
     // R20/R21 knobs for the capture scenes, under the same names and meanings the UI
     // mock gives the browser tests (tests/ui/acpMock.ts): a read can be held, failed or
@@ -756,9 +785,9 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
             return { preferences: { schema_version: 1, managed_tools: Object.keys(names), theme: command === 'set_theme' ? args.theme : theme, tool_icons: {}, remote_ssh_enabled: true, language }, tools: [] };
           }
           if (command === 'list_cli_adapters') return {
-            // The start-failure scene declares an ACP entry, so the dialog offers the conversation it then fails to start.
+            // The start-failure and launch-settings scenes declare an ACP entry so the launcher offers ACP mode.
             registered: Object.keys(names).map((id) => ({ id, name: names[id], interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: true, projectModelOverride: false, launchForm: 'terminal', nativeConfig: facet, launch: facet, resume: facet, resources: facet, history: facet,
-              ...(acpMode === 'start-failed' ? { acp: { state: 'supported', evidence: 'interactive', reason: '' } } : {}) })),
+              ...(acpMode === 'start-failed' || acpMode === 'launch-settings' ? { acp: { state: 'supported', evidence: 'interactive', reason: '' } } : {}) })),
             managedIds: Object.keys(names), preservedUnknown: [],
           };
           if (command === 'list_projects') return projects;
@@ -868,10 +897,14 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           if (command === 'acp_resume_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_worktree_changes') return { available: true, reason: null, branch: 'main', files: [], truncated: false };
           if (command === 'acp_worktree_file_diff') return { path: String(args.path ?? ''), oldPath: null, change: 'modify', oldText: '', newText: '', isBinary: false, truncated: false };
-          if (command === 'acp_checkpoints') return { available: true, reason: null, items: [] };
+          if (command === 'acp_checkpoints') return acpMode === 'hunk-hover'
+            ? { available: true, reason: null, items: [{ turnId: 'turn-1', promptPreview: '把工作台样式里的三处像素值改成共享令牌。', createdAtMs: now - 60000, changedFiles: 1, paths: [acpStyles] }] }
+            : { available: true, reason: null, items: [] };
           if (command === 'acp_preview_revert') return { turnId: String(args.turnId ?? ''), path: args.path ?? null, files: [], hasExternalConflicts: false };
           if (command === 'acp_revert_checkpoint') return { turnId: String(args.turnId ?? ''), restored: [], deleted: [], undoId: null };
-          if (command === 'acp_review_file_diff') return { available: false, reason: 'not_found', path: String(args.path ?? ''), baseText: null, currentText: null, baseRef: '', currentHash: '' };
+          if (command === 'acp_review_file_diff') return acpMode === 'hunk-hover'
+            ? { available: true, reason: null, path: String(args.path ?? acpStyles), baseText: acpMultiHunkOld, currentText: acpMultiHunkNew, baseRef: 'cp-turn-1', currentHash: 'sha256:capture-hunk-hover' }
+            : { available: false, reason: 'not_found', path: String(args.path ?? ''), baseText: null, currentText: null, baseRef: '', currentHash: '' };
           if (command === 'acp_revert_hunk') return { status: 'unavailable', reason: 'not_found', path: String(args.path ?? ''), undoId: null };
           if (command === 'acp_undo_revert') return { status: 'expired', reason: null, paths: [] };
           if (command === 'acp_fork_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
@@ -1502,8 +1535,15 @@ async function captureShot(order, name, theme, width, run, empty = false, remote
     await page.goto(previewUrl);
     await page.getByRole('navigation', { name: copy('页面', 'Pages') }).getByRole('button', { name: copy('工作台', 'Workbench'), exact: true }).click();
     if (acpMode) {
+      const targetId = acpMode.startsWith('large-perf') ? 'acp2' : 'acp1';
+      const tab = page.locator(`[role="tab"][data-session-id="${targetId}"]`);
+      await tab.waitFor({ state: 'attached', timeout: 60000 });
+      if (await tab.getAttribute('aria-selected') !== 'true') {
+        if (await tab.isVisible()) await tab.click();
+        else await tab.evaluate((node) => node.click());
+      }
       // A conversation is a native panel, not an xterm: wait for its own content.
-      const panel = page.locator(`[data-acp="true"][data-pane-session="${acpMode.startsWith('large-perf') ? 'acp2' : 'acp1'}"]`);
+      const panel = page.locator(`[data-acp="true"][data-pane-session="${targetId}"]`);
       await panel.waitFor({ timeout: 60000 });
       await panel.locator(acpMode === 'empty' || acpMode === 'starting' ? '[data-acp-empty]' : '[data-role="agent"], [data-acp-process]').first().waitFor({ timeout: 60000 });
       // The input, the login panel, or the ended recovery banner standing in for it.
@@ -1914,6 +1954,92 @@ for (const width of widths) {
     }
     return { counter: (await counter.textContent()).trim(), navBox };
   }, false, null, null, null, false, null, 'diff-hunk');
+  // Gap-closing gallery scenes (R1, R3, R4, R7, R9): hunk hover actions, expanded launcher
+  // settings, inline edit-resend, context near-limit notice, and header auto-approve badge.
+  await shot('workbench-acp-hunk-hover-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    await panel.locator('[data-acp-process-files-link]').first().click();
+    const drawer = panel.locator('[data-acp-diff-drawer]');
+    await drawer.waitFor();
+    const net = drawer.locator('[data-acp-diff-net]');
+    await net.waitFor();
+    const firstHunk = net.locator('[data-diff-hunk-group]').first();
+    await firstHunk.waitFor();
+    await firstHunk.hover();
+    const actions = firstHunk.locator('[data-diff-hunk-actions]');
+    await expect(actions).toBeVisible();
+    const box = await actions.boundingBox();
+    const viewport = page.viewportSize();
+    if (!box || box.x < 0 || box.x + box.width > viewport.width + 1) {
+      throw new Error('Diff hunk hover actions clipped: ' + JSON.stringify({ box, viewport }));
+    }
+    return { hunks: await net.locator('[data-diff-hunk-group]').count(), actionsBox: box };
+  }, false, null, null, null, false, null, 'hunk-hover');
+  await shot('workbench-acp-launch-settings-' + theme + '-' + width, theme, width, async (page) => {
+    const launcher = page.locator('[data-workbench-launcher]');
+    const newBtn = page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first();
+    await launcher.or(newBtn).first().waitFor();
+    if (!(await launcher.isVisible())) await newBtn.click();
+    await launcher.waitFor();
+    const trigger = launcher.locator('[data-launcher-settings-trigger]');
+    await trigger.waitFor();
+    await trigger.click();
+    const panel = launcher.locator('[data-launcher-settings-panel]');
+    await expect(panel).toBeVisible();
+    await panel.locator('[data-launcher-setting="model"]').selectOption('gpt-5-codex');
+    await panel.locator('[data-launcher-setting="thought_level"]').selectOption('high');
+    const box = await panel.boundingBox();
+    const viewport = page.viewportSize();
+    if (!box || box.x < 0 || box.x + box.width > viewport.width + 1 || box.y < 0 || box.y + box.height > viewport.height + 1) {
+      throw new Error('Launcher settings panel clipped: ' + JSON.stringify({ box, viewport }));
+    }
+    return { summary: (await trigger.textContent()).trim(), selects: await panel.locator('select').count(), box };
+  }, false, null, null, null, false, null, 'launch-settings');
+  await shot('workbench-acp-edit-resend-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    const u2 = panel.locator('[data-item-id="u2"]');
+    await u2.waitFor();
+    await u2.hover();
+    await u2.locator('[data-acp-edit-resend]').click();
+    const editor = u2.locator('[data-acp-edit-input]');
+    await expect(editor).toBeVisible();
+    await editor.fill(copy('第二轮：改成按用户比例灰度，并保留总开关。', 'Turn 2: switch to percentage-based rollout and keep the master switch.'));
+    const box = await editor.boundingBox();
+    const viewport = page.viewportSize();
+    if (!box || box.x < 0 || box.x + box.width > viewport.width + 1) {
+      throw new Error('Inline edit-resend input clipped: ' + JSON.stringify({ box, viewport }));
+    }
+    return { regenerateCount: await panel.locator('[data-acp-regenerate]').count(), box };
+  }, false, null, null, null, false, null, 'edit-resend');
+  await shot('workbench-acp-context-notice-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    const notice = panel.locator('[data-acp-context-notice]');
+    await expect(notice).toBeVisible();
+    await expect(notice.locator('[data-acp-context-compact]')).toBeVisible();
+    await expect(notice.locator('[data-acp-context-summary]')).toBeVisible();
+    const box = await notice.boundingBox();
+    const viewport = page.viewportSize();
+    if (!box || box.x < 0 || box.x + box.width > viewport.width + 1) {
+      throw new Error('Context near-limit notice clipped: ' + JSON.stringify({ box, viewport }));
+    }
+    return { text: (await notice.textContent()).replace(/\s+/g, ' ').trim(), box };
+  }, false, null, null, null, false, null, 'context-notice');
+  await shot('workbench-acp-auto-approve-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
+    const badge = stage.locator('[data-acp-auto-approve-badge]');
+    await expect(badge).toBeVisible();
+    const ruleRow = panel.locator('[data-code="rule_allowed"]');
+    await ruleRow.waitFor();
+    await ruleRow.getByRole('button').first().click();
+    await expect(ruleRow.locator('[data-auto-approve-basis]')).toBeVisible();
+    const badgeBox = await badge.boundingBox();
+    const viewport = page.viewportSize();
+    if (!badgeBox || badgeBox.x < 0 || badgeBox.x + badgeBox.width > viewport.width + 1) {
+      throw new Error('Auto-approve header badge clipped: ' + JSON.stringify({ badgeBox, viewport }));
+    }
+    return { badge: (await badge.textContent()).trim(), basis: (await ruleRow.locator('[data-auto-approve-basis]').textContent()).trim(), badgeBox };
+  }, false, null, null, null, false, null, 'auto-approve');
   // R5/R7: concurrent one-time tool permissions batch approval bar unclipped across 720px and 1360px.
   await shot('workbench-acp-batch-approval-' + theme + '-' + width, theme, width, async (page) => {
     const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');

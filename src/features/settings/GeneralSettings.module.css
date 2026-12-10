@@ -327,6 +327,7 @@
   border-radius: 0;
   font-size: inherit;
 }
+.advancedSummary::before { display: none; }
 .advancedSummary > span { min-width: 0; }
 .advanced:not([open]) > .advancedSummary { border-bottom: 0; }
 .advancedSummary:hover { background: var(--surface-2); }

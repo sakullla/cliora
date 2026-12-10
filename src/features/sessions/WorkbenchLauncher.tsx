@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
@@ -1076,10 +1076,40 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const panelId = useId();
   const summary = initialSettingsSummary(settings, catalog);
   const shown = launchInitialSettings(settings, catalog);
   const label = summary.length ? summary.join(' · ') : t('sessions.launcherSettingsDefault');
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const positionPanel = () => {
+      const panel = panelRef.current;
+      const trigger = triggerRef.current;
+      if (!panel || !trigger) return;
+      const pad = 12;
+      const tRect = trigger.getBoundingClientRect();
+      const panelWidth = panel.offsetWidth;
+      const panelHeight = panel.offsetHeight;
+      const spaceBelow = window.innerHeight - tRect.bottom - pad;
+      const spaceAbove = tRect.top - pad;
+      const above = spaceBelow < panelHeight && spaceAbove > spaceBelow;
+      let shiftX = 0;
+      const naturalRight = tRect.left + panelWidth;
+      if (naturalRight > window.innerWidth - pad) {
+        shiftX = (window.innerWidth - pad) - naturalRight;
+      }
+      if (tRect.left + shiftX < pad) {
+        shiftX = pad - tRect.left;
+      }
+      panel.dataset.placement = above ? 'above' : 'below';
+      panel.style.setProperty('--panel-shift-x', `${Math.round(shiftX)}px`);
+    };
+    positionPanel();
+    window.addEventListener('resize', positionPanel);
+    return () => window.removeEventListener('resize', positionPanel);
+  }, [open, catalog, shown.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -1121,7 +1151,7 @@ function LaunchSettingsEntry({ catalog, settings, onChange }: {
         <Icon name="chevronDown" size={11} />
       </button>
       {open && (
-        <div id={panelId} className={styles.settingsPanel} role="group" aria-label={t('sessions.launcherSettingsLabel')} data-launcher-settings-panel="">
+        <div ref={panelRef} id={panelId} className={styles.settingsPanel} role="group" aria-label={t('sessions.launcherSettingsLabel')} data-launcher-settings-panel="">
           {catalog.selectors.map((entry) => {
             const current = shown.find((item) => item.selector === entry.selector)?.value ?? '';
             const known = !current || entry.options.some((choice) => choice.value === current);

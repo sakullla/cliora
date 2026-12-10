@@ -50,7 +50,7 @@ function wantsFeature(name,theme,width){
  const index=historyScenarioNames.includes(name)?0:qoderHistoryScenarioNames.includes(name)?1:visibleConfigurations.findIndex(scene=>scene.name===name);
  return theme===sceneTheme(themes,widths,width,index);
 }
-const namedModes=['prompts','projects','home','write-recovery','remote-hosts','features','sessions','records','connections','skills','mcp','rules','plugins','agents','quota'];
+const namedModes=['prompts','projects','home','write-recovery','remote-hosts','settings-advanced','features','sessions','records','connections','skills','mcp','rules','plugins','agents','quota'];
 const captureMode=namedModes.find(mode=>process.argv.includes(`--${mode}`)||(mode==='features'&&workflowsOnly))??'full';
 const quickCapture=process.argv.includes('--quick')||(captureMode==='full'&&!exhaustive&&!process.argv.includes('--only'));
 const fullCapture=captureMode==='full'&&!quickCapture&&!explicitOnly;
@@ -255,6 +255,39 @@ function annotateCaptureHistoryTools(){
   const result=await invoke(command,args);
   if(command==='get_bootstrap'&&result&&Array.isArray(result.tools))return {...result,tools:result.tools.map(withHistory)};
   if(command==='list_cli_adapters'&&result&&Array.isArray(result.registered))return {...result,registered:result.registered.map(withHistory)};
+  return result;
+ };
+}
+// Settings -> Advanced (R8/R9): provides keep-awake preference and local "always allow" permission rules.
+function installAdvancedSettingsFixtures(language){
+ try{localStorage.setItem('cliora:language',language);}catch{}
+ const invoke=window.__TAURI_INTERNALS__.invoke;
+ let keepAwake=true;
+ const rules=[
+  {id:'rule-1',projectKey:'cliora',toolId:'codex',toolKind:'execute',commandPrefix:'cargo test',label:'cargo test',createdAt:1790758800000},
+  {id:'rule-2',projectKey:'site',toolId:'claude_code',toolKind:'edit',commandPrefix:null,label:'edit',createdAt:1790755200000},
+ ];
+ window.__TAURI_INTERNALS__.invoke=async(command,args={})=>{
+  if(command==='acp_permission_rules_list')return rules.map(rule=>({...rule}));
+  if(command==='acp_permission_rule_delete'){
+   const index=rules.findIndex(rule=>rule.id===args.id);
+   if(index>=0)rules.splice(index,1);
+   return null;
+  }
+  if(command==='set_language'){
+   language=args.language??language;
+   const boot=await invoke('get_bootstrap',{});
+   return {...boot,preferences:{...(boot?.preferences??{}),keep_awake_while_generating:keepAwake,language}};
+  }
+  if(command==='set_power_settings'){
+   keepAwake=Boolean(args.keepAwakeWhileGenerating);
+   const boot=await invoke('get_bootstrap',{});
+   return {...boot,preferences:{...(boot?.preferences??{}),keep_awake_while_generating:keepAwake,language}};
+  }
+  const result=await invoke(command,args);
+  if(command==='get_bootstrap'&&result&&result.preferences){
+   return {...result,preferences:{...result.preferences,keep_awake_while_generating:keepAwake,language}};
+  }
   return result;
  };
 }
@@ -647,8 +680,10 @@ for(const width of widths)for(const theme of themes){
  const projectList=theme===themes[widths.indexOf(width)%themes.length];
  const projectDialogs=width===Math.max(...widths);
  if(captureMode==='projects'&&!projectList&&!projectDialogs)continue;
- const page=await browser.newPage({viewport:{width,height:1000},locale:process.env.CLIORA_CAPTURE_LOCALE??'zh-CN'});page.on('pageerror',e=>failures.push({type:'pageerror',theme,width,message:e.message}));await page.addInitScript(mock,homeCapture?{theme,home:true}:process.argv.includes('--write-recovery')?{theme,remoteHosts:true,writeRecovery:true}:process.argv.includes('--remote-hosts')?{theme,remoteHosts:true}:process.argv.includes('--rules')?{theme,rules:true}:theme);await installCaptureConfigurationProtocol(page);await page.addInitScript(installPromptFixtureBridge);if(process.argv.includes('--projects')||process.argv.includes('--prompts'))await page.addInitScript(installWorkspaceFixtures);if(process.argv.includes('--prompts'))await page.addInitScript(installRichPromptFixtures);
- const nav=page.getByRole('navigation',{name:'页面'});
+ const captureLocale=process.env.CLIORA_CAPTURE_LOCALE??'zh-CN';
+ const captureEnglish=captureLocale.toLowerCase().startsWith('en');
+ const page=await browser.newPage({viewport:{width,height:1000},locale:captureLocale});page.on('pageerror',e=>failures.push({type:'pageerror',theme,width,message:e.message}));await page.addInitScript(mock,homeCapture?{theme,home:true}:process.argv.includes('--write-recovery')?{theme,remoteHosts:true,writeRecovery:true}:process.argv.includes('--remote-hosts')?{theme,remoteHosts:true}:process.argv.includes('--rules')?{theme,rules:true}:theme);await installCaptureConfigurationProtocol(page);await page.addInitScript(installPromptFixtureBridge);if(process.argv.includes('--settings-advanced'))await page.addInitScript(installAdvancedSettingsFixtures,captureEnglish?'en':'zh-CN');if(process.argv.includes('--projects')||process.argv.includes('--prompts'))await page.addInitScript(installWorkspaceFixtures);if(process.argv.includes('--prompts'))await page.addInitScript(installRichPromptFixtures);
+ const nav=page.getByRole('navigation',{name:captureEnglish?'Pages':'页面'});
  let lastCapture='(before home)';
  async function capture(name){
   if(daily){
@@ -660,7 +695,18 @@ for(const width of widths)for(const theme of themes){
  // A failed step is recorded with the last completed capture and the remaining widths/themes still run.
  // Navigation is inside the try so a boot timeout under load is recorded instead of crashing the run.
  try{
- await page.goto(process.env.CLIORA_PREVIEW_URL ?? 'http://127.0.0.1:14736');await page.getByText('正在读取本机设置').waitFor({state:'hidden'});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+ await page.goto(process.env.CLIORA_PREVIEW_URL ?? 'http://127.0.0.1:14736');await page.getByText(captureEnglish?'Loading local settings':'正在读取本机设置').waitFor({state:'hidden'}).catch(()=>{});await page.evaluate(t=>document.documentElement.dataset.theme=t,theme);
+ if(process.argv.includes('--settings-advanced')){
+  await nav.getByRole('button',{name:captureEnglish?'Settings':'设置',exact:true}).click();
+  await page.locator('.skeleton-page').first().waitFor({state:'detached'}).catch(()=>{});
+  const advanced=page.locator('#settings-advanced');
+  await advanced.waitFor();
+  await advanced.locator('summary').click();
+  await advanced.locator('[data-permission-rule-group]').first().waitFor();
+  await advanced.scrollIntoViewIfNeeded();
+  await captureImage(page,'settings-advanced',theme,width,{category:'settings',title:'Settings Advanced (R8/R9)',state:'advanced-expanded-with-rules'});
+  await page.close();continue;
+ }
  if(process.argv.includes('--prompts')){
   await nav.getByRole('button',{name:'资料库',exact:true}).click();
   const panel=page.locator('[data-prompt-library]');
