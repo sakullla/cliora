@@ -921,6 +921,9 @@ pub(crate) struct Session {
     /// Turn ids settled via `force_stop_turn`, so their prompt waiter threads
     /// exit quietly instead of re-settling the turn as `disconnected`.
     force_stopped_turns: Mutex<std::collections::HashSet<String>>,
+    /// Turn ids that have already run `finish_turn`, preventing duplicate
+    /// settlement when an agent reply races with `force_stop_turn`.
+    settled_turns: Mutex<std::collections::HashSet<String>>,
     native_session_id: Mutex<Option<String>>,
     resume: Mutex<&'static str>,
     timeline: Mutex<Timeline>,
@@ -1153,6 +1156,7 @@ impl Session {
             state: Mutex::new("starting"),
             stopping_since: Mutex::new(None),
             force_stopped_turns: Mutex::new(std::collections::HashSet::new()),
+            settled_turns: Mutex::new(std::collections::HashSet::new()),
             native_session_id: Mutex::new(None),
             resume: Mutex::new("none"),
             timeline: Mutex::new(Timeline::default()),
@@ -2103,7 +2107,10 @@ impl Session {
                         });
                     }
                     self.settle_status();
-                } else if let Some(id) = { let turn = guard(&self.turn); turn.as_ref().map(|turn| turn.id.clone()) } {
+                } else if let Some(id) = {
+                    let turn = guard(&self.turn);
+                    turn.as_ref().filter(|turn| !turn.force_stopping).map(|turn| turn.id.clone())
+                } {
                     self.finish_turn(&id, stop_reason(params["stopReason"].as_str()));
                 }
             }
@@ -2919,6 +2926,7 @@ impl Session {
             let open = {
                 let mut turn = guard(&self.turn);
                 match turn.as_mut() {
+                    Some(turn) if turn.force_stopping => None,
                     Some(turn) if turn.phase == TurnPhase::Sent => Some(turn.id.clone()),
                     // The prompt's write has not returned on the turn's own thread
                     // yet, but the agent already read it and ended the turn. The
@@ -3751,17 +3759,25 @@ impl Session {
         test_hooks::pause_after_prompt_write();
         // A stop that arrived while the prompt was being written left the
         // cancel to this thread, so it follows the prompt on the wire.
-        let (stop_requested, ended) = {
+        let (stop_requested, ended, force_stopping) = {
             let mut turn = guard(&self.turn);
             match turn.as_mut() {
                 Some(turn) if turn.id == turn_id => {
                     turn.phase = TurnPhase::Sent;
-                    turn.prompt_request_id = Some(prompt_request_id);
-                    (turn.cancel_requested, turn.ended_while_sending.take())
+                    if turn.force_stopping {
+                        (false, None, true)
+                    } else {
+                        turn.prompt_request_id = Some(prompt_request_id);
+                        (turn.cancel_requested, turn.ended_while_sending.take(), false)
+                    }
                 }
-                _ => (false, None),
+                _ => (false, None, true),
             }
         };
+        if force_stopping {
+            guard(&self.requests).remove(&prompt_request_id);
+            return Ok(());
+        }
         if let Some(reason) = ended {
             // The agent ended the turn before the write returned here: it is
             // over, and no cancel follows it.
@@ -3932,14 +3948,29 @@ impl Session {
     }
 
     fn finish_turn(&self, turn_id: &str, reason: &'static str) {
-        *guard(&self.last_turn_reason) = reason;
-        *guard(&self.stopping_since) = None;
+        self.finish_turn_inner(turn_id, reason, false);
+    }
+
+    fn finish_turn_inner(&self, turn_id: &str, reason: &'static str, forced: bool) {
         {
             let mut turn = guard(&self.turn);
-            if turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
+            if let Some(active) = turn.as_ref().filter(|active| active.id == turn_id) {
+                if !forced && active.force_stopping {
+                    return;
+                }
                 *turn = None;
             }
+            let mut settled = guard(&self.settled_turns);
+            if settled.contains(turn_id) {
+                return;
+            }
+            if settled.len() >= 32 {
+                settled.clear();
+            }
+            settled.insert(turn_id.to_owned());
         }
+        *guard(&self.last_turn_reason) = reason;
+        *guard(&self.stopping_since) = None;
         if self.version() == WireVersion::V1 {
             let mut slot = guard(&self.prompt_echo);
             if slot.as_ref().is_some_and(|echo| echo.turn_id == turn_id) {
@@ -4044,7 +4075,7 @@ impl Session {
             return Ok(());
         }
         let native = guard(&self.native_session_id).clone().unwrap_or_default();
-        let (turn_id, phase, prompt_request_id) = {
+        let (turn_id, phase) = {
             let mut turn = guard(&self.turn);
             let Some(turn) = turn.as_mut() else {
                 drop(turn);
@@ -4056,7 +4087,26 @@ impl Session {
             }
             turn.cancel_requested = true;
             turn.force_stopping = true;
-            (turn.id.clone(), turn.phase, turn.prompt_request_id.take())
+            let turn_id = turn.id.clone();
+            let phase = turn.phase;
+            let prompt_request_id = turn.prompt_request_id.take();
+            // Register this turn as force-stopped and drop its stuck `session/prompt`
+            // waiter BEFORE any agent I/O (`withdraw_*` / `session/cancel`), while
+            // `self.turn` still holds this force-stopping turn so no next turn can
+            // start or have its own waiter touched.
+            {
+                let mut stopped = guard(&self.force_stopped_turns);
+                if stopped.len() >= 16 {
+                    stopped.clear();
+                }
+                stopped.insert(turn_id.clone());
+            }
+            if let Some(id) = prompt_request_id {
+                guard(&self.requests).remove(&id);
+            } else {
+                guard(&self.requests).retain(|_, waiting| waiting.method != "session/prompt");
+            }
+            (turn_id, phase)
         };
         let mut withdrew = self.withdraw_permissions(|_| true);
         withdrew |= self.withdraw_accesses(|_| true);
@@ -4072,18 +4122,6 @@ impl Session {
             };
             let _ = self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
         }
-        {
-            let mut stopped = guard(&self.force_stopped_turns);
-            if stopped.len() >= 16 {
-                stopped.clear();
-            }
-            stopped.insert(turn_id.clone());
-        }
-        if let Some(id) = prompt_request_id {
-            guard(&self.requests).remove(&id);
-        } else {
-            guard(&self.requests).retain(|_, waiting| waiting.method != "session/prompt");
-        }
         self.push_notice_for_turn(
             "host",
             "warning",
@@ -4092,7 +4130,7 @@ impl Session {
             turn_id.clone(),
             None,
         );
-        self.finish_turn(&turn_id, "cancelled");
+        self.finish_turn_inner(&turn_id, "cancelled", true);
         if self.ssh_owner.is_some() {
             let timeout = self.timeout.min(Duration::from_secs(5));
             if let Err(error) = self.request_raw("_cliora/force_stop", json!({}), timeout) {

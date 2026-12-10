@@ -2628,3 +2628,155 @@ fn force_stop_drives_immediate_queued_prompt_and_notifies_remote_ssh_owner() {
         worker.join().unwrap();
     }
 }
+
+#[test]
+fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
+    // Part A (v1): agent replies immediately with end_turn the instant force_stop
+    // withdraws the open permission card (before force_stop reaches finish_turn).
+    {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            agent.handshake(false);
+            let stuck = agent.next_line();
+            assert_eq!(stuck["method"], "session/prompt");
+            ask_permission(&agent, 910, "call-race-1", "read", json!({ "path": "README.md" }));
+            let withdraw = agent.next_line();
+            assert_eq!(withdraw["id"], 910);
+            assert_eq!(withdraw["result"]["outcome"]["outcome"], "cancelled");
+            // Race: agent answers the prompt immediately upon seeing the withdrawn card.
+            reply(&agent, &stuck, json!({ "stopReason": "end_turn" }));
+            let cancel = agent.next_line();
+            assert_eq!(cancel["method"], "session/cancel");
+            agent.stay_connected();
+        });
+        let id = open(spec(directory.path()), io).unwrap().id;
+        prompt(&id, "竞态停止 v1").unwrap();
+        wait_pending(&id, "910");
+        queue(
+            &id,
+            queue::QueueOp::Add {
+                text: "不应被 end_turn 抢发的普通排队".into(),
+                attachments: vec![],
+                labels: vec![],
+                immediate: false,
+            },
+        )
+        .unwrap();
+
+        force_stop(&id).unwrap();
+        let settled = wait_for(
+            || {
+                let snap = snapshot_of(&id);
+                (snap.state == "ready" && snap.queue.paused).then_some(snap)
+            },
+            "v1 竞态 force_stop 单次结算并暂停队列",
+        );
+        std::thread::sleep(Duration::from_millis(60));
+        let final_snap = snapshot_of(&id);
+        assert_eq!(turn_ends(&final_snap), vec!["cancelled"], "不得重复生成 TurnEnd 或被 end_turn 覆盖");
+        assert_eq!(final_snap.last_turn_reason, "cancelled");
+        assert_eq!(
+            notices(&final_snap).iter().filter(|code| **code == "force_stopped").count(),
+            1,
+            "只写入一次 force_stopped 提示"
+        );
+        assert_eq!(final_snap.queue.items.len(), 1);
+        assert!(final_snap.queue.paused);
+        assert_eq!(settled.id, final_snap.id);
+        close(&id).unwrap();
+        worker.join().unwrap();
+    }
+
+    // Part B (v2): agent emits terminal state_update(idle, end_turn) the instant
+    // force_stop resends session/cancel; must not double-settle or corrupt the
+    // immediate queued turn that follows.
+    {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let (next_tx, next_rx) = channel();
+        let worker = std::thread::spawn(move || {
+            initialize(
+                &mut agent,
+                json!({ "protocolVersion": 2, "capabilities": {} }),
+            );
+            create(&mut agent, "v2-session-1");
+            let stuck = agent.next_line();
+            assert_eq!(stuck["method"], "session/prompt");
+            reply(&agent, &stuck, json!({ "messageId": "srv-1" }));
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "v2-session-1",
+                    "update": { "sessionUpdate": "state_update", "state": "running" },
+                }
+            }));
+            let cancel = agent.next_line();
+            assert_eq!(cancel["method"], "session/cancel");
+            // Race: agent immediately sends state_update(idle, end_turn) during force_stop I/O.
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "v2-session-1",
+                    "update": { "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" },
+                }
+            }));
+            // Immediate queued prompt must still be dispatched cleanly once.
+            let next = agent.next_line();
+            assert_eq!(next["method"], "session/prompt");
+            let _ = next_tx.send(next.clone());
+            reply(&agent, &next, json!({ "messageId": "srv-2" }));
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "method": "session/update",
+                "params": {
+                    "sessionId": "v2-session-1",
+                    "update": { "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" },
+                }
+            }));
+            agent.stay_connected();
+        });
+        let mut start = spec(directory.path());
+        start.protocol = ProtocolPreference::Auto;
+        let id = open(start, io).unwrap().id;
+        prompt(&id, "竞态停止 v2").unwrap();
+        wait_for(
+            || {
+                let snap = snapshot_of(&id);
+                (snap.state == "running" && snap.foreground.state == "running").then_some(())
+            },
+            "v2 进入 running",
+        );
+        queue(
+            &id,
+            queue::QueueOp::Add {
+                text: "v2 立即续发".into(),
+                attachments: vec![],
+                labels: vec![],
+                immediate: true,
+            },
+        )
+        .unwrap();
+
+        force_stop(&id).unwrap();
+        let dispatched = next_rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert_eq!(dispatched["params"]["prompt"][0]["text"], "v2 立即续发");
+        wait_for(
+            || {
+                let snap = snapshot_of(&id);
+                (snap.state == "ready" && snap.last_turn_reason == "end_turn" && snap.queue.items.is_empty()).then_some(())
+            },
+            "v2 后续插队轮次正常完成",
+        );
+        let final_snap = snapshot_of(&id);
+        assert_eq!(turn_ends(&final_snap), vec!["cancelled", "end_turn"]);
+        assert_eq!(
+            notices(&final_snap).iter().filter(|code| **code == "force_stopped").count(),
+            1
+        );
+        close(&id).unwrap();
+        worker.join().unwrap();
+    }
+}
