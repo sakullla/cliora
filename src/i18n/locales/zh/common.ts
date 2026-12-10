@@ -303,8 +303,8 @@ export default {
     needProtocol: '选择接口协议后应用',
   },
   nav: {
-    home: '首页',
     sessions: '工作台',
+    home: '首页',
     connections: '工具',
     library: '资料库',
     records: '记录',
@@ -317,7 +317,6 @@ export default {
     manage: '资源',
     settingsGroup: '设置',
     itemTitle: '{{label}}（{{shortcut}}）',
-    more: '更多页面',
   },
   theme: {
     system: '跟随系统主题',

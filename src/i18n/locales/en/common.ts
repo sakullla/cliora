@@ -303,8 +303,8 @@ export default {
     needProtocol: 'Choose a protocol to apply',
   },
   nav: {
-    home: 'Home',
     sessions: 'Workbench',
+    home: 'Home',
     connections: 'Tools',
     library: 'Library',
     records: 'Records',
@@ -317,7 +317,6 @@ export default {
     manage: 'Resources',
     settingsGroup: 'Settings',
     itemTitle: '{{label}} ({{shortcut}})',
-    more: 'More pages',
   },
   theme: {
     system: 'Follow system theme',

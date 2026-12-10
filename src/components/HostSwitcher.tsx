@@ -98,7 +98,7 @@ export function HostSwitcher({ targets, value, onChange, onManage, variant = 'si
     else if (event.key === 'Tab') close(false);
   }
 
-  const glyph = (entry: Entry) => <span className="host-switcher-glyph" data-remote={entry.remote || undefined} aria-hidden="true"><Icon name={entry.remote ? 'server' : 'monitor'} size={variant === 'chip' ? 13 : 15} /></span>;
+  const glyph = (entry: Entry) => <span className="host-switcher-glyph" data-remote={entry.remote || undefined} aria-hidden="true"><Icon name={entry.remote ? 'server' : 'laptop'} size={variant === 'chip' ? 13 : 15} /></span>;
 
   return <>
     <button
