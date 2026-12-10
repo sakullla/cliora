@@ -102,7 +102,6 @@ export function AcpAccessCard({
       data-find-hit={findActive ? 'active' : undefined}
       data-located={located || undefined}
     >
-      <span className={styles.dockReceiptDot} aria-hidden="true" />
       <Icon name="shield" size={12} className={styles.dockReceiptIcon} />
       <span className={styles.dockReceiptTitle}>{t(accessTitleKey(access.accessKind))}</span>
       <code className={styles.dockReceiptPath} title={access.path}>{renderRuns(shownPath, searchQuery, searchCase)}</code>

@@ -165,7 +165,6 @@ export const AcpToolCard = memo(function AcpToolCard({
     {stopError && <p className={styles.error} role="alert">{stopError}</p>}
     {request && answerable && (receiptDocked
       ? <div className={styles.dockReceiptInline} data-acp-dock-receipt={request.requestId} data-request-id={request.requestId}>
-        <span className={styles.dockReceiptDot} aria-hidden="true" />
         <Icon name="shield" size={12} className={styles.dockReceiptIcon} />
         <span className={styles.dockReceiptTag}>
           {t('sessions.acpDockedWaitingPermission', { defaultValue: '等待审批 · 已停靠至底部行动区' })}

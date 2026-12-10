@@ -604,7 +604,6 @@ export function AcpActionDock({
       aria-label={dockLabel}
     >
       <span className={styles.askMinBadge}>
-        <span className={styles.actionDockPulse} aria-hidden="true" />
         <Icon name={kindMeta.icon} size={12} />
         <span>{dockCountLabel}</span>
       </span>

@@ -76,12 +76,12 @@ details[open] > summary > .disclosure,
 .action:disabled { cursor: not-allowed; opacity: .45; }
 .action[data-variant='primary'] {
   border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-semibold);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 38%, transparent);
+  box-shadow: var(--shadow-accent);
 }
 .action[data-variant='primary']:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 88%, var(--text));
-  background: color-mix(in srgb, var(--accent) 88%, var(--text));
-  box-shadow: 0 4px 12px -4px color-mix(in srgb, var(--accent) 45%, transparent);
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  box-shadow: var(--shadow-sm);
 }
 .action[data-variant='secondary'] { border-color: var(--line-strong); background: var(--acp-surface); color: var(--text); }
 .action[data-variant='secondary']:hover:not(:disabled) { border-color: color-mix(in srgb, var(--text) 24%, var(--line-strong)); background: var(--row-hover); }
@@ -152,14 +152,14 @@ details[open] > summary > .disclosure,
 }
 .commandCopy { flex: none; }
 
-/* Plan: sleek mission progress card pinned above the timeline. */
+/* Plan: crisp mission progress bar pinned above the timeline. */
 .plan {
   flex: none; width: 100%; max-width: var(--acp-column, 860px); max-height: 25%; margin-inline: auto; min-width: 0; overflow: auto;
   padding: var(--space-1_5) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--line-strong) 75%, var(--line));
+  border: 1px solid var(--line-strong);
   border-radius: var(--acp-card-radius);
   background: var(--acp-surface);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 24%, transparent), 0 8px 20px -14px var(--acp-shadow);
+  box-shadow: var(--shadow-xs);
   font-size: var(--fs-micro);
   scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
@@ -357,8 +357,8 @@ details[open] > summary > .disclosure,
    spaced like the column itself. A new user message separates rounds with generous air. */
 .segmentRow { display: flex; flex-direction: column; gap: var(--space-2_5); min-width: 0; }
 .segmentRow:not(:first-child):has(> .message[data-role='user'], > .structuredMessage[data-role='user']) {
-  padding-top: var(--space-6);
-  border-top: 1px solid color-mix(in srgb, var(--line) 32%, transparent);
+  padding-top: var(--space-5);
+  border-top: 1px solid color-mix(in srgb, var(--line) 68%, transparent);
 }
 .segmentRow > * { min-width: 0; }
 
@@ -373,9 +373,9 @@ details[open] > summary > .disclosure,
 .emptyCopy { display: flex; flex-direction: column; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .emptyHead > span[aria-hidden] {
   position: relative;
-  width: 60px; height: 60px; border-radius: var(--radius-2xl);
-  border: 1px solid color-mix(in srgb, var(--line-strong) 72%, var(--line));
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 24%, transparent), 0 14px 32px -16px var(--acp-shadow);
+  width: 56px; height: 56px; border-radius: var(--radius-xl);
+  border: 1px solid var(--line-strong);
+  box-shadow: var(--shadow-sm);
 }
 .emptyHead > span[aria-hidden] > svg { width: 24px; height: 24px; }
 .emptySpinner { display: inline-grid; flex: none; place-items: center; background: var(--acp-surface); color: var(--accent); }
@@ -383,12 +383,13 @@ details[open] > summary > .disclosure,
 @keyframes acpSpin { to { transform: rotate(360deg); } }
 .emptyReadyDot {
   display: inline-grid; flex: none; place-items: center;
-  background: radial-gradient(circle at 30% 25%, color-mix(in srgb, var(--accent) 16%, var(--acp-surface)), var(--acp-surface));
+  background: var(--acp-surface);
   color: var(--accent);
 }
 .emptyReadyDot[data-has-tool='true'] {
-  background: radial-gradient(circle at 30% 20%, color-mix(in srgb, var(--accent) 10%, var(--acp-surface)), var(--acp-surface));
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 20%, var(--line)), 0 14px 34px -14px color-mix(in srgb, var(--accent) 22%, var(--acp-shadow));
+  background: var(--acp-surface);
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-sm);
 }
 .emptyReadyDot :global(.tool-logo) { border-radius: var(--radius); box-shadow: none; }
 .emptyStatusBadge {
@@ -428,20 +429,19 @@ details[open] > summary > .disclosure,
 }
 .emptyAction {
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-2_5);
-  min-height: 50px; padding: var(--space-2) var(--space-3_5) var(--space-2) var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--line-strong) 72%, var(--line)); border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--acp-surface) 92%, var(--acp-canvas)); color: var(--text);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 16%, transparent);
+  min-height: 48px; padding: var(--space-2) var(--space-3_5) var(--space-2) var(--space-2_5);
+  border: 1px solid var(--line-strong); border-radius: var(--radius-lg);
+  background: var(--acp-surface); color: var(--text);
+  box-shadow: var(--shadow-xs);
   font-size: var(--fs-caption); font-weight: var(--fw-medium); text-align: left;
   cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--medium) var(--ease), transform var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--medium) var(--ease);
 }
 .emptyAction:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 46%, var(--line));
-  background: color-mix(in srgb, var(--accent) 6%, var(--acp-surface));
+  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent) 5%, var(--acp-surface));
   color: var(--text);
-  box-shadow: 0 12px 26px -14px var(--acp-shadow);
-  transform: translateY(-1px);
+  box-shadow: var(--shadow-card-hover);
 }
 .emptyActionIcon {
   display: inline-grid; flex: none; place-items: center; width: 30px; height: 30px;
@@ -505,11 +505,11 @@ details[open] > summary > .disclosure,
 .message[data-role='user'] { flex-direction: row-reverse; align-items: flex-start; gap: var(--space-2); }
 .userBubble {
   display: flex; flex-direction: column; gap: var(--space-2); max-width: min(82%, 68ch); min-width: 0;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid color-mix(in srgb, var(--acp-user-border) 65%, transparent);
+  padding: var(--space-2_5) var(--space-3_5);
+  border: 1px solid var(--acp-user-border);
   border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
   background: var(--acp-user-bg);
-  box-shadow: 0 1px 3px -1px color-mix(in srgb, var(--acp-shadow) 14%, transparent);
+  box-shadow: var(--shadow-xs);
 }
 .userCommandHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .userMessageText { min-width: 0; }
@@ -536,9 +536,9 @@ details[open] > summary > .disclosure,
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 .message:hover .messageHeadTools, .message:focus-within .messageHeadTools {
-  border-color: color-mix(in srgb, var(--line) 78%, transparent);
-  background: color-mix(in srgb, var(--acp-surface) 92%, transparent);
-  box-shadow: 0 4px 12px -8px var(--acp-shadow);
+  border-color: var(--line);
+  background: var(--acp-surface);
+  box-shadow: var(--shadow-xs);
 }
 .roleLabel {
   display: inline-flex; align-items: center; gap: var(--space-2);
@@ -587,10 +587,9 @@ details[open] > summary > .disclosure,
 .message:hover > .messageFooterTools,
 .message:focus-within > .messageFooterTools,
 .messageFooterTools:has([data-copy-result]) {
-  border-color: var(--line);
-  background: color-mix(in srgb, var(--surface-raised) 94%, transparent);
-  backdrop-filter: blur(8px);
-  box-shadow: 0 6px 16px -8px var(--acp-shadow);
+  border-color: var(--line-strong);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-sm);
   pointer-events: auto;
 }
 /* The agent's name, once per round, above the round's first agent content. */
@@ -723,7 +722,7 @@ details[open] > summary > .disclosure,
 /* Thought: frameless hairline guide block, zero card-in-card plastic chrome (R1, R4). */
 .thought {
   min-width: 0; padding: var(--space-1) var(--space-2) var(--space-1) var(--space-2_5);
-  border-left: 1.5px solid color-mix(in srgb, var(--text-3) 30%, var(--line));
+  border-left: 2px solid color-mix(in srgb, var(--line-strong) 88%, transparent);
   border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
   background: transparent;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
@@ -853,16 +852,16 @@ details[open] > summary > .disclosure,
    (1440p, 4K), so a high screen shows more of a file than a laptop does. */
 /* Code blocks: crisp Linear/IDE-grade surface with subtle language pill, line count, wrap & copy. */
 .codeBlock {
-  margin: var(--space-4) 0; min-width: 0; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
+  margin: var(--space-3_5) 0; min-width: 0; overflow: hidden;
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
   background: var(--acp-code-bg);
-  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--acp-shadow) 12%, transparent);
+  box-shadow: none;
 }
 .codeHead {
-  display: flex; align-items: center; gap: var(--space-2); min-height: 36px;
+  display: flex; align-items: center; gap: var(--space-2); min-height: 34px;
   padding: 0 var(--space-2_5) 0 var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 74%, transparent);
+  border-bottom: 1px solid var(--line);
   background: var(--acp-code-head);
   color: var(--text-3); font-size: var(--fs-micro);
 }
@@ -1331,8 +1330,8 @@ details[open] > summary > .disclosure,
 }
 .tool:hover { background: color-mix(in srgb, var(--row-hover) 52%, transparent); }
 .tool[data-open] {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--acp-surface-subtle) 34%, var(--acp-canvas));
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 52%, var(--acp-canvas));
 }
 .tool[data-dock-waiting] {
   border-color: color-mix(in srgb, var(--acp-waiting) 20%, transparent);
@@ -1509,20 +1508,21 @@ details[open] > summary > .disclosure,
 /* Diffs: crisp code-review card with left-accented insert/delete rows and clean stats. */
 .diff {
   min-width: 0; overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 75%, var(--line));
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg); background: var(--acp-code-bg);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 16%, transparent);
+  box-shadow: none;
 }
 /* The heading reads in words; only the path itself is set in mono. */
 .diffHead,
 .diffHeadEmbedded {
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2);
-  min-width: 0; min-height: 36px;
+  min-width: 0; min-height: 34px;
   padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
   background: var(--acp-code-head, color-mix(in srgb, var(--acp-surface-subtle) 82%, var(--acp-canvas)));
   color: var(--text-2); font-size: var(--fs-micro);
 }
-.diffHeadEmbedded { min-height: 32px; justify-content: space-between; }
+.diffHeadEmbedded { min-height: 30px; justify-content: space-between; }
+.diffHeadEmbedded[data-compact-head] { justify-content: flex-end; padding-left: var(--space-2); }
 .diffToggle { display: flex; flex: 1 1 10em; align-items: center; justify-content: flex-start; gap: var(--space-1_5); min-width: 0; padding: 0; border: 0; border-radius: var(--radius-xs); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .diffGlyph { flex: none; color: var(--warning); opacity: .85; }
 .diffToggle:hover .diffPath { color: var(--text); }
@@ -1823,7 +1823,7 @@ details[open] > summary > .disclosure,
   padding: var(--space-3_5) var(--space-4);
   border: 1px solid var(--line-strong); border-radius: var(--acp-card-radius);
   background: var(--acp-surface);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 32%, transparent), 0 12px 28px -18px var(--acp-shadow);
+  box-shadow: var(--shadow-sm);
   scroll-margin: var(--space-4);
 }
 .cardHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
@@ -2131,7 +2131,7 @@ button.autoApproveRow:hover .autoApproveSubject,
   opacity: 0; transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .turnRegenerateAction:hover, .turnRegenerateAction:focus-visible,
-.segmentRow:hover + .segmentRow .turnRegenerateAction { opacity: 1; border-color: var(--line); background: var(--acp-surface); }
+.segmentRow:hover + .segmentRow .turnRegenerateAction { opacity: 1; border-color: var(--line-strong); background: var(--acp-surface); box-shadow: var(--shadow-xs); }
 .turnRegenerateAction:hover { color: var(--accent); }
 .turnRegenerateAction:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* A prompt edited in place before it is resent on a fork (ADR-4). */
@@ -2262,8 +2262,13 @@ button.autoApproveRow:hover .autoApproveSubject,
   background: transparent; transition: background-color var(--fast) var(--ease);
 }
 .diffDrawerResizer:hover::after,
+.diffDrawerResizer:focus-visible::after,
 .diffDrawer[data-resizing] .diffDrawerResizer::after {
   background: var(--accent);
+}
+.diffDrawerResizer:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .diffDrawer:focus { outline: none; }
 .diffDrawer[data-mode='overlay'] {

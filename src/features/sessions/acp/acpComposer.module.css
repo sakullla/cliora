@@ -20,21 +20,21 @@
   transition: none;
 }
 .composer[hidden] { display: none; }
-/* The input is the one sculpted floating capsule of the pane: generous radius,
-   whisper hairline frame, layered soft shadow, and calm emerald focus halo. */
+/* The input is the one sculpted studio capsule of the pane: restrained radius,
+   crisp hairline frame, light contour shadow, and clean emerald focus halo. */
 .composerCard {
   position: relative; z-index: 1;
   display: flex; flex-direction: column; min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 78%, var(--line));
-  border-radius: var(--radius-2xl);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius-xl);
   background: var(--acp-surface);
-  box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--acp-shadow) 24%, transparent), 0 18px 42px -20px var(--acp-shadow);
+  box-shadow: var(--shadow-card);
   transition: border-color var(--fast) var(--ease), box-shadow var(--medium) var(--ease);
 }
-.composerCard:hover { border-color: color-mix(in srgb, var(--text) 20%, var(--line-strong)); }
+.composerCard:hover { border-color: var(--control-line-hover); }
 .composerCard:focus-within:not(:has(.picker:focus-within, .settingsMenu:focus-within, .contextMenu:focus-within)) {
-  border-color: color-mix(in srgb, var(--accent) 62%, var(--line-strong));
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent), 0 20px 44px -20px var(--acp-shadow);
+  border-color: color-mix(in srgb, var(--accent) 68%, var(--control-line));
+  box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-sm);
 }
 .composer[data-drag] .composerCard { border-color: var(--accent); border-style: dashed; }
 
@@ -42,7 +42,7 @@
 .input:focus {
   display: block; width: 100%; min-height: 0; resize: none;
   padding: var(--space-2_5) var(--space-4) var(--space-1);
-  border: 0; border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  border: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   background: transparent; color: var(--text); caret-color: var(--accent);
   /* The draft reads at the same base size as the reply it answers (R16). */
   font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.58);
@@ -75,7 +75,7 @@
 .inputBackdrop {
   position: absolute; top: 0; left: 0; z-index: 0; overflow: hidden; pointer-events: none;
   padding: var(--space-2_5) var(--space-4) var(--space-1);
-  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  border-radius: var(--radius-xl) var(--radius-xl) 0 0;
   color: transparent; font: inherit; font-size: var(--acp-fs-base, var(--fs-control)); line-height: var(--acp-line-height, 1.58);
   white-space: pre-wrap; overflow-wrap: break-word; word-break: normal;
 }
@@ -164,15 +164,15 @@
 .button:disabled { cursor: not-allowed; opacity: .45; }
 .button[data-variant='primary'] {
   border-color: var(--accent);
-  background: linear-gradient(180deg, color-mix(in srgb, var(--on-accent) 6%, var(--accent)), var(--accent));
+  background: var(--accent);
   color: var(--on-accent);
   font-weight: var(--fw-semibold);
-  box-shadow: 0 2px 8px -2px color-mix(in srgb, var(--accent) 42%, transparent), 0 1px 2px color-mix(in srgb, var(--acp-shadow) 28%, transparent);
+  box-shadow: var(--shadow-accent);
 }
 .button[data-variant='primary']:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 88%, var(--text));
-  background: color-mix(in srgb, var(--accent) 88%, var(--text));
-  box-shadow: 0 6px 16px -4px color-mix(in srgb, var(--accent) 52%, transparent);
+  border-color: var(--accent-hover);
+  background: var(--accent-hover);
+  box-shadow: var(--shadow-sm);
 }
 .button[data-variant='secondary'] {
   border-color: color-mix(in srgb, var(--accent) 34%, var(--line-strong));
@@ -307,11 +307,11 @@
 .contextNotice {
   display: flex; flex: none; align-items: center; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
-  padding: var(--space-1) var(--space-1_5) var(--space-1) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--line));
+  padding: var(--space-1_25) var(--space-1_5) var(--space-1_25) var(--space-3);
+  border: 1px solid var(--warning-line);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--warning) 7%, var(--acp-surface-subtle));
-  color: var(--text-2); font-size: var(--fs-micro); line-height: 1.35;
+  background: var(--warning-soft);
+  color: var(--text); font-size: var(--fs-micro); line-height: 1.4;
 }
 .contextNoticeIcon { flex: none; color: var(--warning); }
 .contextNoticeText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -604,20 +604,21 @@
    "expand" action that turns it back into ordinary text. */
 .trayItem[data-attachment='text'] {
   padding: var(--space-0_5) var(--space-0_75) var(--space-0_5) var(--space-2);
-  border-color: color-mix(in srgb, var(--line-strong) 60%, var(--line));
+  border-color: var(--control-line);
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 64%, var(--acp-canvas));
+  background: var(--acp-surface-subtle);
 }
-.trayItem[data-attachment='text'] > svg { color: var(--text-3); }
+.trayItem[data-attachment='text'] > svg { color: var(--text-2); }
 .trayItem[data-attachment='text'] .trayName { display: inline-flex; gap: var(--space-1_5); max-width: 36ch; font-family: inherit; }
-.trayTextLabel { flex: none; color: var(--text); font-weight: var(--fw-medium); }
+.trayTextLabel { flex: none; color: var(--text); font-weight: var(--fw-semibold); }
 .trayTextFirst { min-width: 0; overflow: hidden; color: var(--text-3); font-family: var(--font-mono); text-overflow: ellipsis; white-space: nowrap; }
-.trayTextLines { flex: none; color: var(--text-3); white-space: nowrap; }
+.trayTextLines { flex: none; color: var(--text-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .trayTextExpand {
   appearance: none; box-shadow: none;
   flex: none; min-height: var(--space-6); padding: 0 var(--space-1_5);
-  border: 1px solid transparent; border-radius: var(--radius-xs);
-  background: transparent; color: var(--accent); font-size: var(--fs-micro); cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent); border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--accent); font-size: var(--fs-micro); font-weight: var(--fw-medium); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 .trayTextExpand:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 36%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, transparent); box-shadow: none; }
 .trayTextExpand:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
@@ -1082,9 +1083,9 @@
   display: flex; flex: none; flex-direction: column; gap: var(--space-3);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-4) var(--space-5);
-  border: 1px solid color-mix(in srgb, var(--acp-waiting) 38%, var(--line-strong)); border-radius: var(--acp-card-radius);
+  border: 1px solid var(--acp-waiting-line); border-radius: var(--acp-card-radius);
   background: var(--acp-surface); color: var(--text);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 32%, transparent), 0 14px 32px -20px var(--acp-shadow);
+  box-shadow: var(--shadow-card);
 }
 .authHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .authTitle { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; font-size: var(--fs-control); font-weight: var(--fw-semibold); letter-spacing: -.01em; overflow-wrap: anywhere; }
@@ -1106,10 +1107,10 @@
 .endedBar {
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
-  padding: var(--space-4) var(--space-4);
-  border: 1px solid color-mix(in srgb, var(--line-strong) 78%, var(--line)); border-radius: var(--acp-card-radius);
+  padding: var(--space-3_5) var(--space-4);
+  border: 1px solid var(--line-strong); border-radius: var(--acp-card-radius);
   background: var(--acp-surface); color: var(--text-2);
-  box-shadow: 0 2px 6px -2px color-mix(in srgb, var(--acp-shadow) 26%, transparent), 0 16px 36px -20px var(--acp-shadow);
+  box-shadow: var(--shadow-card);
 }
 .endedBar[data-failed] {
   border-color: color-mix(in srgb, var(--acp-failed) 38%, var(--line-strong));
@@ -1383,10 +1384,10 @@
 .askDock {
   position: relative; z-index: 4; display: flex; flex: none; flex-direction: column;
   width: 100%; max-width: var(--acp-column, 860px); max-height: min(40%, 340px); margin-inline: auto; min-width: 0;
-  border: 1px solid color-mix(in srgb, var(--acp-waiting) 28%, var(--line));
-  border-radius: var(--radius-xl);
+  border: 1px solid var(--acp-waiting-line);
+  border-radius: var(--radius-lg);
   background: var(--acp-surface); color: var(--text);
-  box-shadow: 0 1px 3px color-mix(in srgb, var(--acp-shadow) 16%, transparent), 0 12px 28px -18px var(--acp-shadow);
+  box-shadow: var(--shadow-sm);
   overflow: hidden;
 }
 .askDockHead {
@@ -1513,9 +1514,9 @@
   position: relative; z-index: 4; display: flex; flex: none; align-items: center; gap: var(--space-2);
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   padding: var(--space-1) var(--space-3);
-  border: 1px solid color-mix(in srgb, var(--acp-waiting) 28%, var(--line)); border-radius: var(--radius-lg);
+  border: 1px solid var(--acp-waiting-line); border-radius: var(--radius-lg);
   background: var(--acp-surface); color: var(--text);
-  box-shadow: 0 2px 8px -6px var(--acp-shadow);
+  box-shadow: var(--shadow-xs);
 }
 .askMinSummary { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .askMinActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }

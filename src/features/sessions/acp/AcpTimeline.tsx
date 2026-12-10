@@ -504,7 +504,6 @@ const SegmentRow = memo(function SegmentRow({
             data-find-hit={isFindActive ? 'active' : undefined}
             data-located={isLocated || undefined}
           >
-            <span className={styles.dockReceiptDot} aria-hidden="true" />
             <Icon name="user" size={12} className={styles.dockReceiptIcon} />
             <span className={styles.askAnchorText}>
               {t('sessions.acpAskAnchorWaiting', { summary: item.title || item.callId })}
@@ -725,7 +724,6 @@ const SegmentRow = memo(function SegmentRow({
             data-find-hit={isFindActive ? 'active' : undefined}
             data-located={isLocated || undefined}
           >
-            <span className={styles.dockReceiptDot} aria-hidden="true" />
             <Icon name={item.mode === 'url' ? 'link' : 'info'} size={12} className={styles.dockReceiptIcon} />
             <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary })}</span>
             {canFocusActionDock && <button

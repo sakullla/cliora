@@ -280,6 +280,8 @@ export function AcpDiff({
   badge,
   open = true,
   embedded = false,
+  hideStats = false,
+  hidePath = false,
   embeddedActions,
   forceOpen = false,
   directory,
@@ -308,6 +310,10 @@ export function AcpDiff({
   open?: boolean;
   /** Slimmer embedded presentation inside AcpDiffDrawer where the drawer header already shows the filename and actions. */
   embedded?: boolean;
+  /** Suppresses the embedded +N -N badge when an outer drawer header already displays the file's delta stats. */
+  hideStats?: boolean;
+  /** Suppresses the embedded file path when an outer drawer header already displays it and no piece label is set. */
+  hidePath?: boolean;
   /** Optional inline actions placed in the slim embedded header (e.g. locate step). */
   embeddedActions?: ReactNode;
   /** Forces the diff open when search or navigation lands inside it. */
@@ -1288,16 +1294,19 @@ export function AcpDiff({
     onKeyDown={handleDiffKeyDown}
   >
     {embedded
-      ? <div className={`${styles.diffHeadEmbedded} ${inspectorStyles.diffCardHeadRefined}`}>
-        <span className={styles.diffPath} title={label || path}>
+      ? <div
+        className={`${styles.diffHeadEmbedded} ${inspectorStyles.diffCardHeadRefined}`}
+        data-compact-head={(!label && hidePath) || undefined}
+      >
+        {(label || !hidePath) && <span className={styles.diffPath} title={label || path}>
           <span className={label ? styles.diffPieceTitle : styles.diffPathName}>{label ?? shownPath}</span>
-        </span>
+        </span>}
         <span className={`${styles.diffHeadTools} ${inspectorStyles.diffHeadToolsRefined}`}>
           {fileComments.length > 0 && <span className={styles.diffCommentBadge} data-diff-comment-count={fileComments.length}>
             <Icon name="chat" size={10} />
             {fileComments.length}
           </span>}
-          {diff && (diff.added > 0 || diff.removed > 0) && <span className={styles.diffStats}>
+          {!hideStats && diff && (diff.added > 0 || diff.removed > 0) && <span className={styles.diffStats}>
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}

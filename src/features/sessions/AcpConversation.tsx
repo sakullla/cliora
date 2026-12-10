@@ -473,7 +473,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [bodyWidth, setBodyWidth] = useState(0);
   const [activeTurnItemId, setActiveTurnItemId] = useState<string | null>(null);
   const [inspectorDockedWidth, setInspectorDockedWidth] = useState(0);
-  const [actionDockExpanded, setActionDockExpanded] = useState(false);
 
   // R3: Real Git worktree changes & lazy per-file diffs (isolated per session).
   const [worktreeChanges, setWorktreeChanges] = useState<AcpWorktreeChanges | null>(null);
@@ -640,8 +639,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     ? inspectorDockedWidth
     : 0;
   const runPhase = acpRunPhase(snapshot);
-  // Hide the duplicate pulsing waiting status pill when the expanded Action Dock is already front-and-center (R9).
-  const hideDuplicateWaitingStatus = live && !login && !readOnly && actionDockExpanded && dockItems.length > 0
+  // Hide the duplicate waiting status pill whenever an approval/question decision surface
+  // (expanded or minimized Action Dock, or inline pending cards / AcpPendingBar) is already shown (R5).
+  const hasVisiblePendingSurface = dockItems.length > 0 || waitingApprovals.length > 0;
+  const hideDuplicateWaitingStatus = live && !login && !readOnly && hasVisiblePendingSurface
     && (runPhase.waitingFor === 'approval' || runPhase.waitingFor === 'answer');
 
   const setInspectorPreference = useCallback((next: boolean) => {
@@ -672,7 +673,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     setDiffState(null);
     setInspectorSectionRequest(null);
     setActiveTurnItemId(null);
-    setActionDockExpanded(false);
     setExportOpen(false);
     setDismissedResumeGen(null);
     worktreeSeqRef.current += 1;
@@ -1724,7 +1724,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onLocateContext={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
           focusRequestId={dockFocus.requestId}
           focusNonce={dockFocus.nonce}
-          onExpandedChange={setActionDockExpanded}
         />}
         {live && !login && !readOnly && <AcpContextNotice
           sessionId={snapshot.id}

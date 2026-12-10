@@ -52,6 +52,9 @@ const SCOPE_KEEP_MAX_FILES = 200;
 
 /** Show file filter box in the drawer when more than this many files changed (R5). */
 const DRAWER_FILTER_THRESHOLD = 12;
+/** Standalone docked drawer width bounds (matches CSS min/default and pointer resize). */
+const DIFF_DRAWER_MIN_WIDTH = 320;
+const DIFF_DRAWER_DEFAULT_MAX_WIDTH = 620;
 
 function changeBadgeKey(change: AcpDiffChange): string {
   switch (change) {
@@ -181,6 +184,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [opening, setOpening] = useState(false);
   const [openingTwiglane, setOpeningTwiglane] = useState(false);
   const [customWidth, setCustomWidth] = useState<number | null>(null);
+  const [parentWidth, setParentWidth] = useState(0);
   const [resizing, setResizing] = useState(false);
   const [commentsPreviewOpen, setCommentsPreviewOpen] = useState(false);
   const [copyCommentsResult, setCopyCommentsResult] = useState<'' | 'copied' | 'failed'>('');
@@ -299,7 +303,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           <Icon name="check" size={10} />
           <span>{t('sessions.acpDiffFileKeep')}</span>
         </button>
-        {review.onRejectFile && <button
+        {!onRevertFile && review.onRejectFile && <button
           type="button"
           className={styles.diffHunkActionBtn}
           data-tone="danger"
@@ -313,7 +317,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </button>}
       </> : undefined,
     };
-  }, [netDiff, review, keptHashes, pendingHash, rejectHunk, activeHunks, sessionId, activeEntry, t]);
+  }, [netDiff, review, keptHashes, pendingHash, rejectHunk, activeHunks, sessionId, activeEntry, onRevertFile, t]);
 
   /** Keep every hunk of every file in the scope: one batch of review marks. */
   const keepScope = useCallback(async () => {
@@ -355,6 +359,29 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     drawerRef.current?.focus({ preventScroll: true });
   }, [open]);
 
+  useEffect(() => {
+    if (!open || embedded || mode === 'overlay') return undefined;
+    const parent = drawerRef.current?.parentElement;
+    if (!parent) return undefined;
+    const measure = () => setParentWidth(parent.clientWidth);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(measure);
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, [open, embedded, mode]);
+
+  const maxDrawerWidth = parentWidth >= 1040
+    ? Math.max(360, Math.round(parentWidth * 0.72))
+    : DIFF_DRAWER_DEFAULT_MAX_WIDTH;
+  const defaultDrawerWidth = parentWidth > 0
+    ? Math.min(Math.round(parentWidth * 0.48), DIFF_DRAWER_DEFAULT_MAX_WIDTH)
+    : DIFF_DRAWER_DEFAULT_MAX_WIDTH;
+  const resolvedDrawerWidth = Math.max(
+    DIFF_DRAWER_MIN_WIDTH,
+    Math.min(maxDrawerWidth, customWidth ?? defaultDrawerWidth),
+  );
+
   function startResize(event: React.PointerEvent<HTMLDivElement>) {
     if (embedded || mode === 'overlay') return;
     const drawer = drawerRef.current;
@@ -366,7 +393,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     const maxW = Math.max(360, Math.round(parent.clientWidth * 0.72));
     setResizing(true);
     const onMove = (moveEvent: PointerEvent) => {
-      const next = Math.max(320, Math.min(maxW, Math.round(startWidth + (startX - moveEvent.clientX))));
+      const next = Math.max(DIFF_DRAWER_MIN_WIDTH, Math.min(maxW, Math.round(startWidth + (startX - moveEvent.clientX))));
       setCustomWidth(next);
     };
     const onUp = () => {
@@ -378,6 +405,25 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+  }
+
+  function resizeWithKeyboard(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (embedded || mode === 'overlay') return;
+    const measured = drawerRef.current ? Math.round(drawerRef.current.getBoundingClientRect().width) : 0;
+    const current = measured > 0 ? measured : resolvedDrawerWidth;
+    const next = event.key === 'ArrowLeft'
+      ? current + 16
+      : event.key === 'ArrowRight'
+        ? current - 16
+        : event.key === 'Home'
+          ? DIFF_DRAWER_MIN_WIDTH
+          : event.key === 'End'
+            ? maxDrawerWidth
+            : null;
+    if (next == null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    setCustomWidth(Math.max(DIFF_DRAWER_MIN_WIDTH, Math.min(maxDrawerWidth, next)));
   }
 
   if (!open || !activeEntry) return null;
@@ -588,7 +634,13 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       aria-orientation="vertical"
       aria-label={t('sessions.acpDiffDrawerResize')}
       title={t('sessions.acpDiffDrawerResize')}
+      aria-valuenow={resolvedDrawerWidth}
+      aria-valuemin={DIFF_DRAWER_MIN_WIDTH}
+      aria-valuemax={maxDrawerWidth}
+      aria-keyshortcuts="ArrowLeft ArrowRight Home End"
+      tabIndex={0}
       onPointerDown={startResize}
+      onKeyDown={resizeWithKeyboard}
       onDoubleClick={() => setCustomWidth(null)}
     />}
     <div className={`${styles.diffDrawerHead} ${inspectorStyles.diffHeadRefined}`}>
@@ -1043,13 +1095,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               label={t(netDiff && reviewScope === 'turn' ? 'sessions.acpDiffNetTurn' : 'sessions.acpDiffNetAll')}
               open
               embedded
-              embeddedActions={canLocateEntry && onLocateStep ? <button
-                type="button"
-                className={styles.linkAction}
-                onClick={() => onLocateStep(activeEntry.lastStepId || activeEntry.stepId)}
-              >
-                {t('sessions.acpDiffDrawerLocate')}
-              </button> : undefined}
+              hideStats
               directory={directory}
               onOpenPath={onOpenPath}
               onOpenTwiglane={onOpenTwiglane ? handleOpenTwiglane : undefined}
@@ -1077,6 +1123,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           ? activeEntry.diffs.map((piece, index) => {
               const noticeKey = diffNoticeKey(piece.change);
               const multi = activeEntry.diffs.length > 1;
+              const hasDistinctSteps = multi && new Set(activeEntry.diffs.map((item) => item.stepId).filter(Boolean)).size > 1;
               return <div key={`${activeEntry.path}:${piece.stepId}:${index}`} className={styles.diffDrawerPiece} data-diff-change={piece.change}>
                 {noticeKey && <p className={styles.fieldLabel} data-diff-label="">
                   {t(noticeKey, { path: piece.path, old: piece.oldPath ?? '' })}
@@ -1116,7 +1163,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     label={multi ? t('sessions.acpDiffDrawerStepHeading', { index: index + 1, title: piece.stepTitle }) : undefined}
                     open
                     embedded
-                    embeddedActions={multi && canLocateEntry && onLocateStep ? <button
+                    hideStats
+                    hidePath={!multi}
+                    embeddedActions={hasDistinctSteps && canLocateEntry && onLocateStep ? <button
                       type="button"
                       className={styles.linkAction}
                       onClick={() => onLocateStep(piece.stepId)}

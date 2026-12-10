@@ -32,8 +32,8 @@
   min-height: 0;
   width: 320px;
   overflow: hidden;
-  border-left: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 78%, var(--acp-canvas));
+  border-left: 1px solid var(--line);
+  background: var(--acp-surface-subtle);
   color: var(--text);
   font-size: var(--fs-caption);
   transition: width var(--slow) var(--ease), background-color var(--fast) var(--ease);
@@ -48,8 +48,7 @@
   max-width: 100%;
   padding: var(--space-3);
   border-left: 0;
-  background: color-mix(in srgb, var(--acp-canvas) 74%, transparent);
-  backdrop-filter: blur(6px);
+  background: var(--overlay);
   box-shadow: none;
 }
 
@@ -64,10 +63,10 @@
   min-height: 0;
   margin-inline: auto;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 82%, transparent);
+  border: 1px solid var(--line-strong);
   border-radius: var(--radius-xl);
   background: var(--acp-canvas);
-  box-shadow: 0 24px 56px -22px var(--acp-shadow);
+  box-shadow: var(--shadow-lg);
 }
 
 .inspector[data-resizing] {
@@ -133,10 +132,10 @@
   justify-content: space-between;
   gap: var(--space-2);
   min-width: 0;
-  min-height: 40px;
-  padding: var(--space-2) var(--space-2_5) var(--space-2) var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 64%, transparent);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 90%, var(--acp-canvas));
+  min-height: 38px;
+  padding: var(--space-1_5) var(--space-2_5) var(--space-1_5) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--acp-surface-subtle);
 }
 
 /* The panel may show the state from before the connection dropped. */
@@ -255,9 +254,9 @@
 
 .tabBar {
   flex: none;
-  padding: var(--space-1_5) var(--space-2_5) var(--space-2);
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 62%, transparent);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 90%, var(--acp-canvas));
+  padding: var(--space-1_5) var(--space-2_5);
+  border-bottom: 1px solid var(--line);
+  background: var(--acp-surface-subtle);
 }
 
 .tabList {
@@ -265,8 +264,9 @@
   align-items: center;
   gap: var(--space-0_5);
   padding: var(--space-0_5);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--line) 24%, var(--acp-surface-subtle));
+  background: color-mix(in srgb, var(--text) 4%, var(--acp-surface-subtle));
 }
 
 .tabBtn {
@@ -278,7 +278,7 @@
   justify-content: center;
   gap: var(--space-1);
   min-width: 0;
-  min-height: 28px;
+  min-height: 26px;
   padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-sm);
@@ -301,7 +301,7 @@
   background: var(--acp-surface);
   color: var(--text);
   font-weight: var(--fw-semibold);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 20%, transparent);
+  box-shadow: var(--shadow-pill-active);
 }
 
 .tabBtn:focus-visible {
@@ -347,12 +347,12 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--space-2_5);
+  gap: var(--space-2);
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: var(--space-2_5) var(--space-2_5) var(--space-4);
+  padding: var(--space-2) var(--space-2_5) var(--space-3);
   scrollbar-width: thin;
   scrollbar-color: var(--acp-thumb) transparent;
 }
@@ -411,9 +411,9 @@
   flex-direction: column;
   gap: var(--space-1_5);
   min-width: 0;
-  padding: 0 0 var(--space-2_5);
+  padding: 0 0 var(--space-2);
   border: 0;
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 56%, transparent);
+  border-bottom: 1px solid var(--line);
   border-radius: 0;
   background: transparent;
   box-shadow: none;
@@ -1055,9 +1055,10 @@
   flex-direction: column;
   gap: var(--space-1_5);
   min-width: 0;
-  padding: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-2);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 68%, var(--acp-canvas));
+  background: var(--acp-surface);
 }
 
 .bgTop {
@@ -1187,21 +1188,25 @@
   display: flex;
   align-items: stretch;
   min-width: 0;
+  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 56%, var(--acp-canvas));
-  transition: background-color var(--fast) var(--ease);
+  background: var(--acp-surface);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 
 .subagentCard:hover {
-  background: var(--row-hover);
+  border-color: var(--line-strong);
+  background: var(--surface-hover);
 }
 
 .subagentCard[data-status='running'] {
-  background: color-mix(in srgb, var(--accent) 7%, var(--acp-canvas));
+  border-color: var(--accent-line);
+  background: color-mix(in srgb, var(--accent) 5%, var(--acp-surface));
 }
 
 .subagentCard[data-status='failed'] {
-  background: color-mix(in srgb, var(--danger) 6%, var(--acp-canvas));
+  border-color: var(--danger-line);
+  background: color-mix(in srgb, var(--danger) 5%, var(--acp-surface));
 }
 
 .subagentCardBtn {
@@ -1445,10 +1450,11 @@
 .quietState {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2_5);
-  padding: var(--space-3);
+  gap: var(--space-2);
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: color-mix(in srgb, var(--acp-canvas) 70%, var(--acp-surface));
+  background: var(--acp-surface);
 }
 
 .quietHead {
@@ -1545,10 +1551,10 @@
 }
 
 .diffHeadRefined {
-  min-height: 44px;
-  padding: var(--space-2) var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 86%, var(--acp-canvas));
+  min-height: 40px;
+  padding: var(--space-1_5) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--acp-surface-subtle);
 }
 
 .diffBackBtn {
@@ -1703,8 +1709,10 @@
 }
 
 .diffCardHeadRefined {
+  min-height: 30px;
+  padding: var(--space-0_75) var(--space-2) var(--space-0_75) var(--space-2_5);
   background: var(--acp-code-head);
-  border-bottom-color: color-mix(in srgb, var(--line) 72%, transparent);
+  border-bottom-color: var(--line);
 }
 
 .diffHeadToolsRefined {

@@ -188,7 +188,6 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         if (answerable) {
           if (dockedAskUser && request.userQuestion) {
             return <p key={child.id} className={`${styles.turn} ${styles.askAnchor}`} data-item-id={child.id} data-acp-ask-anchor={request.requestId} data-located={childLocated || undefined}>
-              <span className={styles.dockReceiptDot} aria-hidden="true" />
               <Icon name="user" size={12} className={styles.dockReceiptIcon} />
               <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary: child.title || child.callId })}</span>
               {onFocusActionDock && <button
@@ -313,7 +312,6 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         if (dockedAskUser && live && child.requestId) {
           const reqId = child.requestId;
           return <p key={child.id} className={`${styles.turn} ${styles.askAnchor}`} data-item-id={child.id} data-acp-ask-anchor={reqId} data-located={childLocated || undefined}>
-            <span className={styles.dockReceiptDot} aria-hidden="true" />
             <Icon name={child.mode === 'url' ? 'link' : 'info'} size={12} className={styles.dockReceiptIcon} />
             <span className={styles.askAnchorText}>{t('sessions.acpAskAnchorWaiting', { summary: previewText(child.message) || t('sessions.acpCardElicitation') })}</span>
             {onFocusActionDock && <button
