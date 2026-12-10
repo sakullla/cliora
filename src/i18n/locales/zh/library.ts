@@ -205,6 +205,8 @@ export default {
     replaceInstall: '替换并安装',
     installedTo: '已安装到 {{where}}{{tool}}。',
     searchSkillPlaceholder: '搜索名称或描述',
+    skillScopeHint: '跨工具资产沉淀与批量分发；单 CLI 生效态与本地 SKILL.md 编辑请前往「工具」',
+    openInTools: '在工具中查看',
     skillListAria: 'Skill 列表',
     fullPackage: '完整资源包',
     noSkillMatch: '没有匹配「{{query}}」的 Skill。',

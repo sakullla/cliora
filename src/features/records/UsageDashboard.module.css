@@ -8,8 +8,8 @@
 .overviewMeta { min-width: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); overflow-wrap: anywhere; }
 .overviewHead > button, .overviewActions { flex: none; }
 .overviewActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
-/* Range, filters and their chips share one filter bar. */
-.header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
+/* Range, filters and their chips share one flat hairline toolbar (no nested frames). */
+.header { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: 0 0 var(--space-3); border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: transparent; }
 /* Range presets take the first line; search and the three selects share the second, so the
    selects never strand half a row below the search at mid widths. */
 .headerFilters { display: flex; flex: 1 1 100%; flex-wrap: wrap; gap: var(--space-1_5); min-width: 0; }
@@ -29,11 +29,11 @@
 
 /* Summary */
 .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
-.primary, .metric { position: relative; display: grid; align-content: start; gap: var(--space-1); min-width: 0; padding: var(--space-3_5) var(--space-4); border: 1px solid color-mix(in srgb, var(--line) 92%, transparent); border-radius: var(--radius-2xl); background: var(--surface); box-shadow: var(--shadow-card); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--medium) var(--ease), transform var(--fast) var(--ease); }
-.primary { border-color: var(--accent-line); background: linear-gradient(180deg, color-mix(in srgb, var(--accent-soft) 72%, var(--surface)), color-mix(in srgb, var(--accent-soft) 45%, var(--surface))); }
+.primary, .metric { position: relative; display: grid; align-content: start; gap: var(--space-1); min-width: 0; padding: var(--space-3_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-xs); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.primary { border-color: var(--accent-line); background: color-mix(in srgb, var(--accent-soft) 52%, var(--surface)); }
 .primary[data-interactive], .metric[data-interactive] { cursor: pointer; user-select: none; -webkit-user-select: none; }
-.metric[data-interactive]:hover:not([data-focus]) { border-color: var(--line-strong); background: var(--surface-hover); box-shadow: var(--shadow-card-hover); transform: translateY(-1px); }
-.primary[data-interactive]:hover:not([data-focus]) { border-color: var(--accent); box-shadow: var(--shadow-card-hover); transform: translateY(-1px); }
+.metric[data-interactive]:hover:not([data-focus]) { border-color: var(--line-strong); background: var(--surface-hover); }
+.primary[data-interactive]:hover:not([data-focus]) { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface)); }
 .primary > small, .metric > small { display: flex; align-items: center; gap: var(--space-1_5); }
 .primary > small { color: var(--accent); }
 .currency { margin-left: auto; font-size: var(--fs-micro); letter-spacing: .5px; }
@@ -77,7 +77,7 @@ button.metricNote:hover:not(:disabled) { background: none; color: var(--text); t
 .dashboard [data-key="cost"] { background: var(--accent); }
 
 /* Data boundaries: unknown, partial and unpriced figures keep their own badges. */
-.boundary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); padding: var(--space-1_5) var(--space-2_5); border: 1px dashed var(--line-strong); border-radius: var(--radius); background: color-mix(in srgb, var(--surface-2) 66%, var(--surface)); color: var(--text-2); font-size: var(--fs-caption); }
+.boundary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); padding: var(--space-1_5) var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); }
 .boundaryLead { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); margin-right: var(--space-1); color: var(--text-3); font-weight: var(--fw-medium); }
 .boundaryChip { display: inline-flex; align-items: center; max-width: 100%; min-height: 22px; padding: 0 var(--space-2); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); box-shadow: none; text-overflow: ellipsis; white-space: nowrap; }
 .boundaryChip[data-tone="warning"] { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning); }
@@ -92,7 +92,7 @@ button.boundaryChip:hover:not(:disabled) { border-color: var(--warning-line); ba
 .staleRead > button { flex: none; margin-left: auto; }
 
 /* Cards */
-.card { display: grid; align-content: start; gap: var(--space-2_5); min-width: 0; padding: var(--space-4); border: 1px solid color-mix(in srgb, var(--line) 92%, transparent); border-radius: var(--radius-2xl); background: var(--surface); box-shadow: var(--shadow-card); }
+.card { display: grid; align-content: start; gap: var(--space-2_5); min-width: 0; padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-xs); }
 .analysisGrid { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: var(--space-3); }
 .cardHint { margin: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
 .cardHead + .cardHint { margin-top: 0; }

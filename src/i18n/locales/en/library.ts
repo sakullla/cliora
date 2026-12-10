@@ -205,6 +205,8 @@ export default {
     replaceInstall: 'Replace and install',
     installedTo: 'Installed to {{where}}{{tool}}.',
     searchSkillPlaceholder: 'Search names or descriptions',
+    skillScopeHint: 'Cross-tool asset curation and batch distribution; manage single-CLI active state and local SKILL.md editing in Tools',
+    openInTools: 'View in Tools',
     skillListAria: 'Skill list',
     fullPackage: 'Full resource package',
     noSkillMatch: 'No Skill matches "{{query}}".',

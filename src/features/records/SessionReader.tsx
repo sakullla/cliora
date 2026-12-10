@@ -50,23 +50,26 @@ const Message = memo(function Message({ item, toolId, toolName, raw, query, curr
     const timer = window.setTimeout(() => setCopied(''), 1800);
     return () => window.clearTimeout(timer);
   }, [copied]);
+  const isUserBubble = user && !context;
   return <article className={styles.message} data-message-id={item.id} data-role={item.role} data-context={!!context || undefined} data-current-match={current || undefined}>
-    {collapsedContext ? <button type="button" className={styles.contextToggle} aria-expanded={false} onClick={() => setExpanded(true)}><Icon name="folder" size={14} /><span>{context}</span><span>{t('records.reader.expand')}</span></button> : <>
-    <div className={styles.avatar}>{user ? t('records.reader.you') : <ToolIcon toolId={toolId} size={22} />}</div>
-    <div className={styles.messageContent}>
-      <header className={styles.messageHead}><strong>{context ?? role}</strong>
+    {collapsedContext ? <button type="button" className={styles.contextToggle} aria-expanded={false} onClick={() => setExpanded(true)}><Icon name="folder" size={14} /><span>{context}</span><span>{t('records.reader.expand')}</span></button> : (
+    <div className={isUserBubble ? styles.userColumn : styles.messageContent}>
+      <header className={styles.messageHead}>
+        {context ? <span className={styles.contextMark} aria-hidden="true"><Icon name="folder" size={13} /></span>
+          : !user && <span className={styles.agentMark} aria-hidden="true">{item.role === 'assistant' ? <ToolIcon toolId={toolId} size={16} /> : <Icon name={item.role === 'tool' ? 'terminal' : 'info'} size={13} />}</span>}
+        <strong>{context ?? role}</strong>
         <time title={item.timestamp === null ? t('records.format.timeUnknown') : `${new Date(item.timestamp).toLocaleString(readerLocale())}${approximate ? ` · ${timeSource}` : ''}`}>{item.timestamp === null ? t('records.format.timeUnknown') : `${approximate ? t('records.reader.approxPrefix') : ''}${new Date(item.timestamp).toLocaleTimeString(readerLocale(), { hour: '2-digit', minute: '2-digit' })}`}</time>
         <button type="button" aria-label={copied || t('records.reader.copy')} title={t('records.reader.copy')} onClick={() => void writeClipboard(item.text).then((ok) => setCopied(ok ? t('records.reader.copied') : t('records.reader.copyFailed')))}>
           <Icon name={copied === t('records.reader.copied') ? 'check' : 'copy'} size={14} />{copied && <span role="status">{copied}</span>}
         </button>
       </header>
-      <div className={`${styles.prose} ${clamped ? styles.clamped : ''}`}>
+      <div className={`${styles.prose} ${isUserBubble ? styles.userBubble : ''} ${context ? styles.contextProse : ''} ${clamped ? styles.clamped : ''}`}>
         {raw || user || query || !renderMarkdown ? <p className={styles.raw}><Highlight text={text} query={query} /></p>
           : <MessageMarkdown text={text} />}
       </div>
       {(context || item.text.length > CLAMP_LENGTH) && !query && !raw && <button type="button" className={styles.expand} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>{expanded ? context ? t('records.reader.collapseContext') : t('records.reader.collapseLong') : t('records.reader.expandFull', { count: item.text.length.toLocaleString() })}</button>}
     </div>
-    </>}
+    )}
   </article>;
 });
 

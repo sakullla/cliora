@@ -7,8 +7,8 @@
   max-height: none;
   margin: auto;
   padding: 0;
-  border: 1px solid color-mix(in srgb, var(--line-strong) 82%, transparent);
-  border-radius: var(--radius-2xl);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xl);
   background: var(--bg);
   color: var(--text);
   box-shadow: var(--shadow-lg);
@@ -29,6 +29,7 @@
   animation: fade-in var(--medium) var(--ease);
 }
 @media (prefers-reduced-motion: reduce) {
+  .modal[open],
   .modal::backdrop {
     animation: none;
   }
@@ -36,7 +37,7 @@
 
 .shell {
   display: grid;
-  grid-template-columns: 236px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   flex: 1;
   min-width: 0;
@@ -47,10 +48,10 @@
 .sidebar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-2_5);
   min-width: 0;
   min-height: 0;
-  padding: var(--space-4) var(--space-3);
+  padding: var(--space-3_5) var(--space-2_5);
   border-right: 1px solid var(--line);
   background: var(--sidebar);
 }
@@ -117,10 +118,10 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  min-height: var(--control-h);
+  min-height: var(--control-h-sm);
   padding: 0 var(--space-2_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
   background: var(--surface);
   color: var(--text-3);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
@@ -130,7 +131,7 @@
 }
 .searchBox:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: 0 0 0 2px var(--accent-ring);
   color: var(--accent);
 }
 .searchBox > svg {
@@ -191,19 +192,19 @@
 }
 .list {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-0_5);
 }
 .item {
   display: flex;
   align-items: center;
-  gap: var(--space-2_5);
+  gap: var(--space-2);
   width: 100%;
   min-width: 0;
   height: auto;
   min-height: 0;
-  padding: var(--space-2) var(--space-2_5);
+  padding: var(--space-1_5) var(--space-2);
   border: 0;
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   background: transparent;
   box-shadow: none;
   color: var(--text-2);
@@ -229,9 +230,9 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 30px;
-  height: 30px;
-  border-radius: var(--radius);
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--text-3);
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
@@ -276,7 +277,7 @@
   justify-content: space-between;
   gap: var(--space-4);
   flex: none;
-  padding: var(--space-4) var(--space-6) var(--space-3);
+  padding: var(--space-3_5) var(--space-5) var(--space-3);
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
@@ -309,13 +310,13 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: var(--space-5) var(--space-6) var(--space-8);
+  padding: var(--space-4) var(--space-5) var(--space-6);
 }
 
 .panel {
   display: grid;
   align-content: start;
-  gap: var(--space-4);
+  gap: var(--space-3_5);
   min-width: 0;
 }
 
@@ -323,7 +324,7 @@
 .subView {
   display: grid;
   align-content: start;
-  gap: var(--space-4);
+  gap: var(--space-3_5);
   min-width: 0;
 }
 .subHead {
@@ -370,9 +371,9 @@
   width: 100%;
   min-width: 0;
   height: auto;
-  padding: var(--space-3) var(--space-4);
+  padding: var(--space-2_5) var(--space-3_5);
   border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--text);
   text-align: left;
@@ -436,15 +437,12 @@
   color: var(--accent);
 }
 .mark {
-  padding: 0;
+  padding: 0 var(--space-0_5);
   border-radius: var(--radius-xs);
-  background: transparent;
+  background: var(--accent-soft);
   color: var(--accent);
   font-weight: var(--fw-semibold);
-  text-decoration: underline;
-  text-decoration-color: var(--accent-line);
-  text-decoration-thickness: 2px;
-  text-underline-offset: 2px;
+  text-decoration: none;
 }
 
 .searchEmpty {

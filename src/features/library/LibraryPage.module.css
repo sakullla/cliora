@@ -21,8 +21,10 @@
 .scopePick { max-width: 320px; }
 .searchBox { position: relative; display: flex; flex: 1 1 240px; align-items: center; min-width: 0; }
 .searchBox > input { width: 100%; }
-.skillToolbar { display: grid; gap: var(--space-2); }
-.skillToolbar .searchBox { width: 100%; }
+.skillHead { display: grid; gap: var(--space-1_5); min-width: 0; }
+.skillToolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
+.skillToolbar .searchBox { flex: 1 1 240px; min-width: 0; }
+.sectionHint { margin: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; }
 /* The result line holds the page's one count plus active filter chips and where these items live. */
 .resultBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
 .quickTag,
@@ -74,7 +76,7 @@
 /* Resource rows: one column, like the MCP list, so a long title keeps its line and
    tags wrap underneath instead of squeezing the card. */
 .layout { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
-.list { display: grid; align-content: start; gap: 0; min-width: 0; padding: var(--space-1); overflow: hidden; border: 1px solid color-mix(in srgb, var(--line) 92%, transparent); border-radius: var(--radius-2xl); background: var(--surface); box-shadow: var(--shadow-card); }
+.list { display: grid; align-content: start; gap: 0; min-width: 0; padding: var(--space-1); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-xs); }
 .list > .card {
   position: relative;
   display: grid;
@@ -92,6 +94,7 @@
 .list > .card:hover { background: var(--surface-2); }
 .list > .card:hover::before, .list > .card:focus-within::before, .list > .card:hover + .card::before, .list > .card:focus-within + .card::before { opacity: 0; }
 .list > .card:focus-within { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--accent); }
+.list > .card[data-spotlight='true'] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
 .list > .card:has(.cardTitle:focus-visible) { outline: var(--focus-ring); outline-offset: -2px; }
 /* Source, tags and time read as one quiet line under the summary. */
 .cardMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); }

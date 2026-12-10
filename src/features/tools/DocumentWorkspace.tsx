@@ -17,6 +17,8 @@ export type DocumentWorkspaceProps = {
   toolbarLabel?: string;
   /** Short list title shown at the top of the list column. Not a heading. */
   heading?: ReactNode;
+  /** Quiet responsibility caption shown directly under the list title. */
+  subtitle?: ReactNode;
   /** Count or summary beside the list title. */
   count?: ReactNode;
   /** Create, import and refresh actions; compact icon buttons fit best. */
@@ -71,7 +73,7 @@ function storedFocus() {
  * Page height is the content area left after the chrome, so the outer page
  * never scrolls the reader away.
  */
-export function DocumentWorkspace({ label, toolbarLabel, heading, count, actions, search, filters, listFooter, listFooterLabel, notices, list, document, documentKey, placeholder, backLabel, onBack, closeLabel, onKeyDown }: DocumentWorkspaceProps) {
+export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, count, actions, search, filters, listFooter, listFooterLabel, notices, list, document, documentKey, placeholder, backLabel, onBack, closeLabel, onKeyDown }: DocumentWorkspaceProps) {
   const { t } = useTranslation();
   const root = useRef<HTMLElement>(null);
   const split = useRef<HTMLDivElement>(null);
@@ -165,7 +167,7 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, count, actions
   const close = document && onBack ? { label: closeLabel ?? t('common.dialog.close'), run: closeDocument } : null;
   const view = document ? 'document' : 'list';
   const single = !document && !placeholder;
-  const hasHead = heading || count || actions || search || filters;
+  const hasHead = heading || subtitle || count || actions || search || filters;
   return <ShellContext value={{ focused: focused && !!document, toggleFocus, close }}>
     <section ref={root} className={styles.page} aria-label={label} data-view={view} data-focus={(focused && !!document) || undefined} data-document-shell="" onKeyDown={onKeyDown}>
       {Children.count(notices) > 0 && <div className={styles.notices}>{notices}</div>}
@@ -177,6 +179,7 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, count, actions
               {count && <span className={styles.count}>{count}</span>}
               {actions && <span className={styles.listActions}>{actions}</span>}
             </div>}
+            {subtitle && <p className={styles.listSubtitle}>{subtitle}</p>}
             {search && <div className={styles.listSearch}>{search}</div>}
             {filters && <div className={styles.listFilters}>{filters}</div>}
           </div>}

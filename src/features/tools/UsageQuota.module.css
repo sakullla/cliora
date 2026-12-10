@@ -15,7 +15,7 @@
 /* Stale data is already flagged by its badge; the refresh button invites the fix in the
    brand tint instead of repeating the warning, and the explanation stays quiet. */
 .query[data-stale="true"] .refresh:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
-.quota .query > small.staleSummary { margin-top: calc(-1 * var(--space-1)); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; overflow-wrap: anywhere; }
+.quota .query > small.staleSummary { margin-top: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; overflow-wrap: anywhere; }
 .summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); align-items: start; }
 @container (min-width: 680px) {
   .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-3) var(--space-5); }
@@ -24,8 +24,8 @@
 .metricMeta { display: grid; gap: 0; min-width: 0; }
 .metricMeta > span { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summaryMetric > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); min-width: 0; }
-.summaryMetric > div > span { min-width: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1.4; }
-.summaryMetric > div > strong { flex: none; white-space: nowrap; color: var(--text); font-size: var(--fs-control); font-variant-numeric: tabular-nums; font-weight: var(--fw-semibold); letter-spacing: 0; line-height: 1.4; }
+.summaryMetric > div > span { min-width: 0; color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); line-height: 1.4; }
+.summaryMetric > div > strong { flex: none; white-space: nowrap; color: var(--text); font-size: var(--fs-body); font-variant-numeric: tabular-nums; font-weight: var(--fw-semibold); letter-spacing: 0; line-height: 1.4; }
 .summaryMetric progress {
   appearance: none;
   width: 100%; height: 6px;
@@ -55,20 +55,21 @@
 .quotaDetails[open] > summary::before { transform: rotate(90deg); }
 .quotaDetails > summary:hover { color: var(--accent); }
 .quotaDetails[open] > summary { margin-bottom: var(--space-2); }
-.quotaDetails > .metrics { color: var(--text); padding: var(--space-0_5) 0 0; border: 0; border-radius: 0; background: transparent; }
-.metadata { display: grid; gap: var(--space-1_5); padding-top: var(--space-3); overflow-wrap: anywhere; }
-.metadata small { font-size: var(--fs-caption); font-weight: var(--fw-regular); }
-.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr)); gap: var(--space-4) var(--space-6); }
-.metric { display: grid; align-content: start; gap: var(--space-1_5); min-width: 0; padding: 0; border: 0; border-radius: 0; background: transparent; }
-.metric .heading strong { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.quotaDetails > .metrics { color: var(--text); grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-3) var(--space-5); padding: var(--space-1_5) 0 0; border: 0; border-radius: 0; background: transparent; }
+.metadata { display: flex; flex-wrap: wrap; gap: var(--space-0_5) var(--space-4); padding-top: var(--space-2_5); color: var(--text-3); overflow-wrap: anywhere; }
+.metadata small { font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
+.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr)); gap: var(--space-3_5) var(--space-5); }
+.metric { display: grid; align-content: start; gap: var(--space-1); min-width: 0; padding: var(--space-2) 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; }
+.metric > .heading { flex-wrap: nowrap; }
+.metric .heading strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); }
 .metric .heading span { font-variant-numeric: tabular-nums; font-weight: var(--fw-semibold); }
 .metric progress { width: 100%; height: 6px; accent-color: var(--accent); appearance: none; border-radius: var(--radius-pill); background: var(--surface-3); }
 .metric progress::-webkit-progress-bar { background: var(--surface-3); border-radius: var(--radius-pill); }
 .metric progress::-webkit-progress-value { background: var(--accent); border-radius: var(--radius-pill); }
 .metric[data-warning="true"] .heading span { color: var(--warning); }
 .metric[data-warning="true"] progress::-webkit-progress-value { background: var(--warning); }
-.values { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); font-size: var(--fs-control); font-weight: var(--fw-regular); }
-.metric > small { font-size: var(--fs-caption); font-weight: var(--fw-regular); }
+.values { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+.metric > small { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .error { color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-regular); white-space: pre-wrap; margin: var(--space-1) 0; }
 .editor { display: grid; gap: var(--space-3); border: 0; padding: 0; min-width: 0; }
 .editor label { display: grid; gap: var(--space-1_5); font-size: var(--fs-body); font-weight: var(--fw-regular); }
@@ -85,18 +86,3 @@ section.quota > small,
 .editor > details > summary { cursor: pointer; color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .editorActions { position: sticky; bottom: -1px; padding: var(--space-3) 0; background: var(--surface); border-top: 1px solid var(--line); z-index: 2; }
 .credential, .target { display: grid; gap: var(--space-2); padding: var(--space-3); margin: var(--space-2) 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
-
-/* ================= Quota redesign =================
-   Summary bars stay visible; "details" adds a compact fact grid below instead of
-   replacing the summary and repeating every bar at double height. */
-.summaryMetric progress { height: 8px; }
-.summaryMetric > div > span { color: var(--text); font-weight: var(--fw-semibold); }
-.summaryMetric > div > strong { font-size: var(--fs-body); }
-.quotaDetails > .metrics { grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: var(--space-3); }
-.quotaDetails .metric { padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); gap: var(--space-1); }
-.quotaDetails .metric > .heading { flex-wrap: nowrap; }
-.quotaDetails .metric .values { gap: 0 var(--space-3); color: var(--text); font-variant-numeric: tabular-nums; }
-.quotaDetails .metric > small { color: var(--text-3); }
-.metadata { display: flex; flex-wrap: wrap; gap: var(--space-0_5) var(--space-4); padding-top: var(--space-2_5); color: var(--text-3); }
-.metadata small { color: var(--text-3); }
-.quota .query > small.staleSummary { margin-top: 0; }

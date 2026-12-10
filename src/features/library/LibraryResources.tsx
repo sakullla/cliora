@@ -21,6 +21,7 @@ import { searchShortcutHint } from '../../lib/shortcut';
 import type { Project } from '../../types/launch';
 import type { AdapterDescriptor, Scope } from '../../types/native';
 import type { NativeSkillEntry, SkillImportPreview, SkillInstallation, SkillPackage } from '../../types/resources';
+import type { LibrarySkillSpotlight } from './LibraryPage';
 import { SkillDistribution } from './SkillDistribution';
 import { SkillManifestView, isSkillManifest } from '../tools/SkillManifestView';
 import i18n from '../../i18n';
@@ -63,7 +64,7 @@ function extractRemoteSkillStores(toolIds: string[], bundle: { stores?: Record<s
 }
 
 /** Skill library section. MCP lives in LibraryMcp. */
-export function LibraryResources({ active, tools, projects, createSignal = 0, onCountChange, remoteTargetId = null }: { active: boolean; tools: AdapterDescriptor[]; projects: Project[]; createSignal?: number; onCountChange?: (count: number) => void; remoteTargetId?: string | null }) {
+export function LibraryResources({ active, tools, projects, createSignal = 0, onCountChange, remoteTargetId = null, spotlight = null, onOpenConnections }: { active: boolean; tools: AdapterDescriptor[]; projects: Project[]; createSignal?: number; onCountChange?: (count: number) => void; remoteTargetId?: string | null; spotlight?: LibrarySkillSpotlight | null; onOpenConnections?: () => void }) {
   const { t, i18n } = useTranslation();
   const contextLabel = useAccountLabels(!!remoteTargetId);
   const remoteTools = tools.filter(tool => tool.remoteSkillDirectories ? tool.remoteSkillDirectories.length > 0 : tool.remoteResources ? !!tool.remoteResources.skillRoot : tool.management?.skills === true);
@@ -189,6 +190,17 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     handledCreate.current = createSignal;
     if (!busy && (!remoteTargetId || remoteWritableTools.length > 0)) { setDialogError(''); setSkillOpen(true); }
   }, [createSignal]);
+
+  const handledSpotlight = useRef<number | null>(null);
+  useEffect(() => {
+    if (!active || !spotlight || handledSpotlight.current === spotlight.token) return;
+    if (!spotlight.id) { handledSpotlight.current = spotlight.token; return; }
+    if (search) { setSearch(''); return; }
+    const item = packages.find(entry => entry.id === spotlight.id && entry.inLibrary !== false);
+    if (!item) return;
+    handledSpotlight.current = spotlight.token;
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-skill-id="' + CSS.escape(item.id) + '"]')?.scrollIntoView({ block: 'center' }));
+  }, [active, spotlight?.id, spotlight?.token, packages, search]);
 
   async function reloadSkills() {
     remoteReads.rebaseWriteAction();
@@ -438,7 +450,13 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
           ? <EmptyState icon="search" title={t('library.resources.noSkillMatch', { query: search.trim() })} action={<Button onClick={() => setSearch('')}>{t('library.resources.clearSearch')}</Button>} />
           : <EmptyState icon="sparkle" title={t('library.resources.emptySkillTitle')} detail={t('library.resources.emptySkillDetail')} action={!remoteTargetId ? <Button icon={<Icon name="plus" size={14} />} disabled={busy} onClick={() => { setDialogError(''); setSkillOpen(true); }}>{t('tools.skills.add')}</Button> : undefined} />;
   return <div className={styles.layout}>{!stale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale && !stale} /><RemoteAgentRecovery error={agentError} onRetry={retryLoad} />
-    <div className={styles.skillToolbar}><SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchSkillPlaceholder')} /></div>
+    <div className={styles.skillHead}>
+      <div className={styles.skillToolbar}>
+        <SearchField className={styles.searchBox} label={t('library.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t('library.resources.searchSkillPlaceholder')} />
+        {onOpenConnections && <Button variant="ghost" icon={<Icon name={spotlight?.source === 'connections' ? 'arrowLeft' : 'connections'} size={14} />} onClick={onOpenConnections}>{spotlight?.source === 'connections' ? t('tools.mcp.returnConnections') : t('library.resources.openInTools')}</Button>}
+      </div>
+      <p className={styles.sectionHint}>{t('library.resources.skillScopeHint')}</p>
+    </div>
     {stale && <StatusBanner tone="warning" action={<Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={loading} onClick={retryLoad}>{t('library.resources.retry')}</Button>}>{t('library.resources.skillStale')}</StatusBanner>}
     {installsUnknown && <StatusBanner tone="warning" action={<Button size="sm" icon={<Icon name="refresh" size={14} />} onClick={retryLoad}>{t('library.resources.retryInstalls')}</Button>}>{installsError ? `${t('library.resources.installsFailed')} ${installsError}` : t('library.resources.installsFailed')}</StatusBanner>}
     {reportRows && <section className={styles.result} data-tone={allOk ? undefined : 'warning'} role="status" aria-label={t('library.resources.resultAria')}>
@@ -448,7 +466,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
     </section>}
     <div className={styles.list} aria-label={t('library.resources.skillListAria')}>
       {emptyView ?? libraryPackages.map((item) => {
-        return <Card className={styles.card} interactive key={item.id} data-skill-id={item.id} data-source={sourceOf(item)}>
+        return <Card className={styles.card} interactive key={item.id} data-skill-id={item.id} data-source={sourceOf(item)} data-spotlight={spotlight?.id === item.id || undefined}>
           <div className={styles.cardHead}>
             <button className={styles.cardTitle} type="button" data-card-title onClick={() => openSkill(item)}>{item.name}</button>
             {(item.issues?.length ?? 0) > 0 && <Badge tone="warning">{t('tools.skills.specIssues')}</Badge>}

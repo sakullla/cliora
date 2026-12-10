@@ -87,7 +87,7 @@ function loadKind(entry: NativeSkillEntry, enabledByPackage: Record<string, bool
   return enabledByPackage[entry.packageId] === false ? 'not_loaded' : 'will_load';
 }
 
-export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteTargetId = null, remoteWritable = true, onDirtyChange, focusPath = null }: { toolId: string; scope: Scope; projectPath: string; contextId?: string | null; remoteTargetId?: string | null; remoteWritable?: boolean; onDirtyChange?: (dirty: boolean) => void; focusPath?: { path: string; token: number } | null }) {
+export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteTargetId = null, remoteWritable = true, onDirtyChange, focusPath = null, onOpenLibrary }: { toolId: string; scope: Scope; projectPath: string; contextId?: string | null; remoteTargetId?: string | null; remoteWritable?: boolean; onDirtyChange?: (dirty: boolean) => void; focusPath?: { path: string; token: number } | null; onOpenLibrary?: (packageId?: string) => void }) {
   const { t } = useTranslation();
   const remoteReads = useRemoteReads(remoteTargetId, JSON.stringify([toolId, scope, projectPath]), true);
   const native = remoteReads.native;
@@ -848,6 +848,7 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         {skillDoc && <ModeSwitch mode={mode} editable={canEditSkill && !openedFile} onChange={setMode} />}
         {selected && canEditSkill && <Toggle checked={skillEnabled} label={t('tools.skills.enableAria')} text={skillEnabled ? t('tools.skills.enabledNote') : t('tools.skills.disabledNote')} disabled={busy || (!installed && !entries.some(item => item.name === selected?.name) && !skillEnabled)} onChange={value => void toggleSkill(value)} />}
         {!selected && canSwitchObserved && <Toggle checked={externalEnabled} label={t('tools.skills.enableAria')} text={externalEnabled ? t('tools.skills.enabledNote') : t('tools.skills.disabledNote')} disabled={busy} onChange={value => void toggleObserved(value)} />}
+        {selected && selected.inLibrary !== false && onOpenLibrary && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.skills.openLibrary')} title={t('tools.skills.openLibrary')} onClick={() => onOpenLibrary(selected.id)} icon={<Icon name="library" size={15} />} />}
         {(skillPath || selected) && <IconButton size="sm" className={doc.iconButton} aria-expanded={infoOpen} aria-label={t('tools.skills.pathToggle')} title={t('tools.skills.pathToggle')} onClick={() => setInfoOpen(value => !value)} icon={<Icon name="info" size={15} />} />}
       </>}
       meta={metaNote || packageMeta ? <>{metaNote && <span>{metaNote}</span>}{packageMeta && <span>{packageMeta}</span>}</> : undefined}
@@ -886,8 +887,12 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
 
   return <DocumentWorkspace documentKey={adding ? 'new' : selectedId} label={t('tools.workspace.view.skills')} toolbarLabel={needsProject ? undefined : t('tools.skills.toolbar')} backLabel={t('tools.skills.back')} onBack={() => { void closeDocument(); }} closeLabel={t('tools.workspace.closeDocument')} onKeyDown={onEditorKey}
     heading={needsProject ? undefined : t('tools.workspace.view.skills')}
+    subtitle={needsProject ? undefined : t('tools.skills.scopeHint')}
     count={needsProject || !entries.length ? undefined : t('tools.skills.count', { filtered: visible.length, total: entries.length })}
-    actions={needsProject || (remoteTargetId && !remoteWritable) ? undefined : <IconButton variant="primary" size="sm" aria-label={t('tools.skills.add')} title={t('tools.skills.add')} disabled={busy} onClick={() => void openAdding()} icon={<Icon name="plus" size={16} />} />}
+    actions={needsProject ? undefined : <>
+      {onOpenLibrary && <IconButton size="sm" className={doc.iconButton} aria-label={t('tools.skills.openLibraryAll')} title={t('tools.skills.openLibraryAll')} onClick={() => onOpenLibrary()} icon={<Icon name="library" size={15} />} />}
+      {(!remoteTargetId || remoteWritable) && <IconButton variant="primary" size="sm" aria-label={t('tools.skills.add')} title={t('tools.skills.add')} disabled={busy} onClick={() => void openAdding()} icon={<Icon name="plus" size={16} />} />}
+    </>}
     search={needsProject || !entries.length ? undefined : <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('tools.skills.searchLabel')} placeholder={t('tools.skills.searchPlaceholder')} value={query} onChange={setQuery} />}
     filters={needsProject || !entries.length ? undefined : <>
       <FilterSelect className={styles.filterSelect} label={t('tools.skills.sourceFilter')} value={source} triggerDetail={false} options={[

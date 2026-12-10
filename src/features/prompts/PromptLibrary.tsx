@@ -336,9 +336,9 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
           {item.favorite && <Icon name="star" size={12} className={styles.starMark} />}
           <span className={styles.cardMeta}><Badge tone={scopeTone(item.scope, workspaces)}>{scopeLabel(item.scope, workspaces, t)}</Badge>{item.tags.map(tag => <span className={styles.tag} key={tag}>{tag}</span>)}</span>
           <div className={styles.rowActions}>
-            <Button size="sm" variant="ghost" aria-label={t('prompts.copy')} title={t('prompts.copy')} data-copied={copiedId === item.id || undefined} disabled={!item.preview} icon={<Icon name={copiedId === item.id ? 'check' : 'copy'} size={13} />} onClick={() => void withBody(item, 'copy')}>{t('prompts.copy')}</Button>
-            <Button size="sm" disabled={!item.preview} icon={<Icon name="play" size={12} />} onClick={() => void withBody(item, 'launch')}>{t('prompts.launch')}</Button>
-            <Button size="sm" variant="ghost" disabled={busy} onClick={() => void edit(item.id, item.version)}>{t('tools.workspace.edit')}</Button>
+            <Button size="sm" variant="ghost" className={styles.secondaryAction} aria-label={t('prompts.copy')} title={t('prompts.copy')} data-copied={copiedId === item.id || undefined} disabled={!item.preview} icon={<Icon name={copiedId === item.id ? 'check' : 'copy'} size={13} />} onClick={() => void withBody(item, 'copy')}>{t('prompts.copy')}</Button>
+            <Button size="sm" variant="ghost" className={styles.secondaryAction} disabled={busy} onClick={() => void edit(item.id, item.version)}>{t('tools.workspace.edit')}</Button>
+            <Button size="sm" className={styles.primaryAction} disabled={!item.preview} icon={<Icon name="play" size={12} />} onClick={() => void withBody(item, 'launch')}>{t('prompts.launch')}</Button>
             <Button size="sm" variant="ghost" className={styles.favorite} aria-label={t(item.favorite ? 'prompts.unfavorite' : 'prompts.favorite')} title={t(item.favorite ? 'prompts.unfavorite' : 'prompts.favorite')} aria-pressed={item.favorite} icon={<Icon name="star" size={13} />} onClick={() => void favorite(item)} />
             <RowMenu label={t('tools.workspace.moreActions')}><button type="button" role="menuitem" disabled={busy} onClick={() => void duplicate(item)}>{t('library.resources.duplicate')}</button><button type="button" role="menuitem" data-danger="true" disabled={busy} onClick={() => void remove(item)}>{t('prompts.remove')}</button></RowMenu>
           </div>

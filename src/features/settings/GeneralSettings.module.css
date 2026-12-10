@@ -1,6 +1,5 @@
 /* One settings category: its groups stacked. */
-.stack { display: grid; gap: var(--space-4); min-width: 0; }
-.stack > :global(.settings-group) { margin-bottom: 0; }
+.stack { display: grid; gap: var(--space-3_5); min-width: 0; }
 
 /* "Saved" only appears after the preference handed back matches what was requested. */
 .saved {

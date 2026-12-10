@@ -99,7 +99,7 @@
 .tagChip[data-active], .tagChip[data-active]:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .tagChip[data-active]:hover:not(:disabled) { border-color: var(--accent); }
 .staleDetail { color: var(--text-2); }
-.libraryList { display: grid; min-width: 0; padding: var(--space-1); overflow-x: clip; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
+.libraryList { display: grid; min-width: 0; padding: var(--space-1); overflow-x: clip; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-xs); }
 .libraryList:not(:has(article)) { padding: 0; border: 0; background: transparent; box-shadow: none; }
 .libraryList > .hint { padding: var(--space-4); }
 .row { position: relative; display: grid; gap: var(--space-1); min-width: 0; padding: var(--space-3) var(--space-3_5); border-radius: var(--radius-lg); transition: background-color var(--fast) var(--ease); }
@@ -119,12 +119,26 @@
 .starMark { flex: none; margin-inline-start: calc(var(--space-1_5) * -1); color: var(--warning); fill: currentColor; }
 .cardMeta { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); flex: 1 1 0; min-width: 0; }
 .cardMeta > * { flex: none; }
-.rowActions { display: flex; flex: none; align-items: center; gap: var(--space-1); margin-inline-start: auto; opacity: 1; transition: opacity var(--fast) var(--ease); }
+.rowActions { display: flex; flex: none; align-items: center; gap: var(--space-1); margin-inline-start: auto; }
+.primaryAction { flex: none; }
+.secondaryAction { transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+.secondaryAction[data-copied="true"] { color: var(--accent); background: var(--accent-soft); }
+/* At rest a prompt row shows its primary launch action, a quiet favorite icon and the overflow menu.
+   Secondary actions (copy & edit) stay in DOM and keyboard tab order, revealing cleanly on hover or focus. */
 @media (hover: hover) {
-  .rowActions { opacity: .72; }
-  .row:hover .rowActions, .row:focus-within .rowActions { opacity: 1; }
+  .secondaryAction:not([data-copied="true"]) { opacity: 0; color: var(--text-3); }
+  .favorite:not([aria-pressed="true"]) { opacity: .48; transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+  .row:hover .secondaryAction,
+  .row:focus-within .secondaryAction,
+  .secondaryAction:focus-visible,
+  .row:hover .favorite,
+  .row:focus-within .favorite,
+  .favorite:focus-visible { opacity: 1; }
+  .row:hover .secondaryAction:not([data-copied="true"]),
+  .row:focus-within .secondaryAction:not([data-copied="true"]) { color: var(--text-2); }
+  .row .secondaryAction:hover:not(:disabled):not([data-copied="true"]) { color: var(--text); }
 }
-@media (hover: none) { .rowActions, .rowCheck { opacity: 1; } }
+@media (hover: none) { .secondaryAction, .favorite, .rowCheck { opacity: 1; } }
 .selectionBar { position: sticky; bottom: var(--space-4); z-index: 3; display: flex; align-items: center; gap: var(--space-2_5); justify-self: center; width: min(560px, 100%); padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3_5); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface-glass); box-shadow: var(--shadow-lg); backdrop-filter: blur(12px); font-size: var(--fs-caption); animation: selection-in var(--medium) var(--ease); }
 .selectionGap { flex: 1; }
 @keyframes selection-in { from { opacity: 0; transform: translateY(6px); } }
@@ -171,5 +185,6 @@
   .browser { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
   .cardHead { flex-wrap: wrap; }
   .cardHead .rowButton { max-width: calc(100% - 140px); }
+  .rowActions { flex-wrap: wrap; }
   .cardMeta { flex-basis: 100%; order: 3; padding-inline-start: calc(var(--space-3) + var(--space-2_5)); }
 }

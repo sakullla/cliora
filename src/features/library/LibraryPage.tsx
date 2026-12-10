@@ -112,8 +112,9 @@ function ruleReportSettled(report: RuleReport) {
 /** Locate request emitted by the command palette; consumed once per token. */
 export type LibrarySpotlight = { kind: LibraryKind; id: string; token: number };
 export type LibraryMcpSpotlight = { id: string; token: number; source: 'connections' };
+export type LibrarySkillSpotlight = { id: string; token: number; source: 'connections' };
 
-export function LibraryPage({ managedTools = [], remoteTargetId = 'local', active = true, spotlight = null, mcpSpotlight = null, sectionIntent = null, onOpenConnections, onWorkbenchSession, onWorkbenchFailure }: { managedTools?: AdapterDescriptor[]; remoteTargetId?: string; active?: boolean; spotlight?: LibrarySpotlight | null; mcpSpotlight?: LibraryMcpSpotlight | null; sectionIntent?: { section: 'mcp' | 'skill'; token: number } | null; onOpenConnections?: () => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
+export function LibraryPage({ managedTools = [], remoteTargetId = 'local', active = true, spotlight = null, mcpSpotlight = null, skillSpotlight = null, sectionIntent = null, onOpenConnections, onOpenToolSkills, onWorkbenchSession, onWorkbenchFailure }: { managedTools?: AdapterDescriptor[]; remoteTargetId?: string; active?: boolean; spotlight?: LibrarySpotlight | null; mcpSpotlight?: LibraryMcpSpotlight | null; skillSpotlight?: LibrarySkillSpotlight | null; sectionIntent?: { section: 'mcp' | 'skill'; token: number } | null; onOpenConnections?: () => void; onOpenToolSkills?: () => void; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
   const { t } = useTranslation();
   const kindName = (value: LibraryKind) => t(value === 'prompt' ? 'library.page.prompt' : 'library.page.ruleShort');
   const [section, setSection] = useState<LibrarySection>('prompt');
@@ -419,6 +420,13 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     if (section !== 'mcp') { void openSection('mcp'); return; }
     revealedMcpSpotlight.current = mcpSpotlight.token;
   }, [active, mcpSpotlight?.token, section]);
+
+  const revealedSkillSpotlight = useRef<number | null>(null);
+  useEffect(() => {
+    if (!active || !skillSpotlight || revealedSkillSpotlight.current === skillSpotlight.token) return;
+    if (section !== 'skill') { void openSection('skill'); return; }
+    revealedSkillSpotlight.current = skillSpotlight.token;
+  }, [active, skillSpotlight?.token, section]);
 
   const revealedSectionIntent = useRef<number | null>(null);
   useEffect(() => {
@@ -850,7 +858,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
       </div>
     </Toolbar>
     {section === 'mcp' && <div id="library-mcp-panel" role="tabpanel" aria-labelledby="library-mcp-tab" className={styles.tabPanel}><LibraryMcp active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'mcp' ? mcpSpotlight : null} onOpenConnections={mcpSpotlight?.source === 'connections' ? onOpenConnections : undefined} createSignal={createSignal} onCountChange={(count) => childCount('mcp', count)} /></div>}
-    {section === 'skill' && <div id="library-skill-panel" role="tabpanel" aria-labelledby="library-skill-tab" className={styles.tabPanel}><LibraryResources active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} createSignal={createSignal} onCountChange={(count) => childCount('skill', count)} /></div>}
+    {section === 'skill' && <div id="library-skill-panel" role="tabpanel" aria-labelledby="library-skill-tab" className={styles.tabPanel}><LibraryResources active={active} tools={scopedTools} projects={projects} remoteTargetId={remoteTargetId === 'local' ? null : remoteTargetId} spotlight={section === 'skill' ? skillSpotlight : null} onOpenConnections={onOpenToolSkills ?? onOpenConnections} createSignal={createSignal} onCountChange={(count) => childCount('skill', count)} /></div>}
     {section === 'prompt' && <div id="library-prompt-panel" role="tabpanel" aria-labelledby="library-prompt-tab" className={styles.tabPanel} ><PromptLibrary context={{ targetId: remoteTargetId === 'local' ? null : remoteTargetId }} active={active && section === 'prompt'} createSignal={createSignal} discardSignal={promptDiscard} spotlight={spotlight?.kind === 'prompt' ? spotlight : null} onDirtyChange={setPromptDirty} onCountChange={count => childCount('prompt', count)} onRetryCounts={() => { setAgentError(null); void reloadRulePlacements(true).catch(() => {}); setCountStamp(value => value + 1); }} onLaunch={openLaunch} /></div>}
     {section === 'rule' && <div id={`library-${section}-panel`} role="tabpanel" aria-labelledby={`library-${section}-tab`} className={styles.tabPanel}>
     {section === 'rule' && bindingFeedback()}
