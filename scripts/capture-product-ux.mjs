@@ -35,6 +35,7 @@ const option = (flag, fallback) => {
 };
 const theme = option('--theme', 'all');
 const size = option('--size', '1360');
+const workbenchOnly = option('--workbench-only', '');
 const jobs = process.env.CLIORA_CAPTURE_JOBS ?? '2';
 if (!/^[1-9]\d*$/.test(jobs)) throw new Error('CLIORA_CAPTURE_JOBS must be a positive integer.');
 fs.mkdirSync(out, { recursive: true });
@@ -66,6 +67,7 @@ async function captureArea(scene) {
   const captureStarted = Date.now();
   const log = fs.createWriteStream(path.join(directory, 'capture.log'));
   const args = [path.join(root, 'scripts', scene.script), ...scene.args, '--theme', theme, '--size', size];
+  if (scene.id === 'workbench' && workbenchOnly) args.push('--only', workbenchOnly);
   if (scene.id === 'workbench' && process.argv.includes('--performance')) args.push('--performance');
   if (process.argv.includes('--full')) args.push('--full');
   console.log(`Capturing ${scene.id}: ${theme} × ${size}`);

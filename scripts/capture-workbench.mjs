@@ -1521,6 +1521,41 @@ async function shot(...args) {
   const job = captureShot(order, ...args).finally(() => running.delete(job));
   running.add(job);
 }
+async function openSessionRail(page) {
+  const trigger = page.locator('[data-narrow-session-trigger]');
+  if (await trigger.isVisible().catch(() => false)) {
+    const popover = page.locator('[data-narrow-session-popover]');
+    if (!(await popover.isVisible().catch(() => false))) {
+      await trigger.click();
+      await popover.waitFor();
+    }
+    return popover;
+  }
+  return page.getByRole('complementary', { name: copy('会话列表', 'Session list') });
+}
+
+async function selectSessionTab(page, sessionId) {
+  const activePane = page.locator(`[data-pane-session="${sessionId}"]`);
+  const tab = page.locator(`[role="tab"][data-session-id="${sessionId}"]`);
+  const narrowTrigger = page.locator('[data-narrow-session-trigger]');
+  await activePane.or(tab).or(narrowTrigger).first().waitFor({ timeout: 60000 });
+  if (await activePane.isVisible().catch(() => false)) return;
+  if (!(await tab.count()) && await narrowTrigger.isVisible().catch(() => false)) {
+    await narrowTrigger.click();
+    await page.locator('[data-narrow-session-popover]').waitFor();
+  }
+  await tab.waitFor({ state: 'attached', timeout: 60000 });
+  if (await tab.getAttribute('aria-selected') !== 'true') {
+    if (await tab.isVisible()) await tab.click();
+    else await tab.evaluate((node) => node.click());
+  }
+  const popover = page.locator('[data-narrow-session-popover]');
+  if (await popover.isVisible().catch(() => false)) {
+    await page.keyboard.press('Escape');
+    await popover.waitFor({ state: 'hidden' }).catch(() => {});
+  }
+}
+
 async function captureShot(order, name, theme, width, run, empty = false, remoteState = null, promptFailure = null, directoryMode = null, writeRecovery = false, chrome = null, acpMode = null) {
   const errors = [];
   let actionError = null;
@@ -1533,15 +1568,12 @@ async function captureShot(order, name, theme, width, run, empty = false, remote
     await install(page, theme, empty, remoteState, promptFailure, directoryMode, writeRecovery, acpMode);
     if (chrome) await installWindowChrome(page, chrome);
     await page.goto(previewUrl);
-    await page.getByRole('navigation', { name: copy('页面', 'Pages') }).getByRole('button', { name: copy('工作台', 'Workbench'), exact: true }).click();
+    const workbenchNav = page.getByRole('navigation', { name: copy('页面', 'Pages') }).getByRole('button', { name: copy('工作台', 'Workbench'), exact: true });
+    await workbenchNav.waitFor();
+    if (await workbenchNav.getAttribute('aria-current') !== 'page') await workbenchNav.click();
     if (acpMode) {
       const targetId = acpMode.startsWith('large-perf') ? 'acp2' : 'acp1';
-      const tab = page.locator(`[role="tab"][data-session-id="${targetId}"]`);
-      await tab.waitFor({ state: 'attached', timeout: 60000 });
-      if (await tab.getAttribute('aria-selected') !== 'true') {
-        if (await tab.isVisible()) await tab.click();
-        else await tab.evaluate((node) => node.click());
-      }
+      await selectSessionTab(page, targetId);
       // A conversation is a native panel, not an xterm: wait for its own content.
       const panel = page.locator(`[data-acp="true"][data-pane-session="${targetId}"]`);
       await panel.waitFor({ timeout: 60000 });
@@ -1549,9 +1581,7 @@ async function captureShot(order, name, theme, width, run, empty = false, remote
       // The input, the login panel, or the ended recovery banner standing in for it.
       await panel.locator('[data-acp-composer], [data-acp-auth], [data-acp-ended]').first().waitFor();
     } else if (remoteState) {
-      const tab = page.locator('[role="tab"][data-session-id="r1"]');
-      await tab.click();
-      await expect(tab).toHaveAttribute('aria-selected', 'true');
+      await selectSessionTab(page, 'r1');
       if (remoteState === 'connected') await page.locator('.xterm-rows').filter({ hasText: 'synthetic SSH terminal' }).first().waitFor();
     } else if (empty) await page.locator('[data-empty="true"]').first().waitFor();
     else {
@@ -1593,7 +1623,7 @@ const themes = themeOption === 'all' ? ['light', 'dark'] : [themeOption];
 // R19–R21 (the conversation's controls) are part of that review: each named state they
 // were asked for is one scene, and the pairs (failed/retried, reading/loaded,
 // restored/faded, closed/open) are the reproduction-and-fix evidence R22 asks for.
-const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-tools', 'workbench-acp-more-menu', 'workbench-acp-diff-hunk', 'workbench-acp-batch-approval', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
+const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-permission', 'workbench-acp-tools', 'workbench-acp-more-menu', 'workbench-acp-diff-drawer', 'workbench-acp-diff-hunk', 'workbench-acp-launch-settings', 'workbench-acp-batch-approval', 'workbench-acp-slim', 'workbench-acp-narrow', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
   'workbench-task-dialog', 'workbench-task-states', 'workbench-restore-mixed',
   'workbench-acp-settings-closed', 'workbench-acp-settings-menu', 'workbench-acp-settings-open', 'workbench-acp-settings-filter',
   'workbench-acp-files-match', 'workbench-acp-files-empty', 'workbench-acp-files-truncated', 'workbench-acp-files-failed', 'workbench-acp-files-retried', 'workbench-acp-reference',
@@ -1762,12 +1792,12 @@ for (const width of widths) {
           await new Promise(resolve => setTimeout(resolve, 16));
         }
       }, round);
-      for (let index = 0; index < 9; index++) await page.locator(`[role="tab"][data-session-id="r${index % 3 + 1}"]`).click();
+      for (let index = 0; index < 9; index++) await selectSessionTab(page, `r${index % 3 + 1}`);
       await page.waitForTimeout(200);
       samples.push(await snapshot());
     }
     for (const id of ['r1', 'r2', 'r3']) {
-      await page.locator(`[role="tab"][data-session-id="${id}"]`).click();
+      await selectSessionTab(page, id);
       const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
       await stage.getByRole('button', { name: copy('更多终端操作', 'More terminal actions'), exact: true }).click();
       await page.getByRole('menu', { name: copy('终端操作', 'Terminal actions') }).getByRole('menuitem', { name: copy('结束此会话', 'End this session'), exact: true }).click();
@@ -1993,7 +2023,18 @@ for (const width of widths) {
     if (!box || box.x < 0 || box.x + box.width > viewport.width + 1 || box.y < 0 || box.y + box.height > viewport.height + 1) {
       throw new Error('Launcher settings panel clipped: ' + JSON.stringify({ box, viewport }));
     }
-    return { summary: (await trigger.textContent()).trim(), selects: await panel.locator('select').count(), box };
+    const overlap = await page.evaluate(() => {
+      const p = document.querySelector('[data-launcher-settings-panel]')?.getBoundingClientRect();
+      const input = document.querySelector('[data-launcher-input]')?.getBoundingClientRect();
+      const submit = document.querySelector('[data-launcher-submit]')?.getBoundingClientRect();
+      if (!p || !input || !submit) return null;
+      const intersects = (a, b) => Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1;
+      return { hitsInput: intersects(p, input), hitsSubmit: intersects(p, submit) };
+    });
+    if (overlap && (overlap.hitsInput || overlap.hitsSubmit)) {
+      throw new Error('Launcher settings panel occluded composer/submit: ' + JSON.stringify({ overlap, box, viewport }));
+    }
+    return { summary: (await trigger.textContent()).trim(), selects: await panel.locator('select').count(), box, overlap };
   }, false, null, null, null, false, null, 'launch-settings');
   await shot('workbench-acp-edit-resend-' + theme + '-' + width, theme, width, async (page) => {
     const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
@@ -2064,6 +2105,14 @@ for (const width of widths) {
   }, false, null, null, null, false, null, 'batch-approval');
   // The conversation keeps its composer and message order at the narrowest supported width.
   if (width <= 720) await shot('workbench-acp-narrow-' + theme + '-' + width, theme, width, null, false, null, null, null, false, null, 'conversation');
+  if (width <= 720) await shot('workbench-acp-narrow-switcher-' + theme + '-' + width, theme, width, async (page) => {
+    await page.locator('[data-narrow-session-trigger]').click();
+    await page.locator('[data-narrow-session-popover]').waitFor();
+  }, false, null, null, null, false, null, 'split');
+  if (width >= 1360) await shot('workbench-acp-slim-' + theme + '-' + width, theme, width, async (page) => {
+    await page.getByRole('button', { name: copy('折叠侧栏', 'Collapse sidebar'), exact: true }).click();
+    await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'true');
+  }, false, null, null, null, false, null, 'conversation');
   // The input and session controls: selectors (folded into "⋯" when narrow), the `/`
   // menu, an attached image with the `@` file menu, the login panel, a form and history.
   const acpPanel = (page) => page.locator('[data-acp="true"][data-pane-session="acp1"]');
@@ -2608,17 +2657,17 @@ for (const width of widths) {
     const primary = panel.locator('[data-acp-primary]');
     const status = panel.locator('[data-acp-status]');
     await expect(stage.locator('[data-stage-icon]')).toHaveAttribute('title', new RegExp(expected.stage));
-    const askDockExpanded = await panel.locator('[data-acp-ask-dock="expanded"]').count() > 0;
+    const askDockPresent = await panel.locator('[data-acp-ask-dock]').count() > 0;
     const observation = {
       stage: expected.stage,
       phase: await primary.count() ? await primary.getAttribute('data-phase') : null,
       line: await status.count() ? (await status.textContent()).replace(/\s+/g, ' ').trim() : null,
       linePhase: await status.count() ? await status.getAttribute('data-acp-status') : null,
-      askDockExpanded,
+      askDockPresent,
       button: await primary.count() ? ((await primary.locator('button').first().textContent()) ?? '').trim() : null,
     };
     if (observation.phase !== expected.phase) throw new Error('The main button must act on ' + expected.phase + ': ' + JSON.stringify(observation));
-    if (expected.linePhase !== undefined && !askDockExpanded && observation.linePhase !== expected.linePhase) throw new Error('The timeline line must read ' + expected.linePhase + ': ' + JSON.stringify(observation));
+    if (expected.linePhase !== undefined && !askDockPresent && observation.linePhase !== expected.linePhase) throw new Error('The timeline line must read ' + expected.linePhase + ': ' + JSON.stringify(observation));
     if (!observation.button.includes(expected.button)) throw new Error('The main button must read ' + expected.button + ': ' + JSON.stringify(observation));
     return observation;
   };
@@ -2685,7 +2734,7 @@ for (const width of widths) {
   // Four task states from real evidence: an approval screen, a marked round, background work
   // and a row the user moved out of the way. Nothing here is a completion claim.
   await shot('workbench-task-states-' + theme + '-' + width, theme, width, async (page) => {
-    const rail = page.getByRole('complementary', { name: copy('会话列表', 'Session list') });
+    const rail = await openSessionRail(page);
     await rail.locator('[role="tab"][data-session-id="s2"]').click();
     await page.evaluate(() => window.__output('s1', '\x1b[2J\x1b[H' + '\r\n'.repeat(40) + [
       'Would you like to run the following command?',
@@ -2696,18 +2745,21 @@ for (const width of widths) {
       '  2. Yes, and do not ask again',
       '  3. No, and tell Codex what to do differently (esc)',
     ].join('\r\n')));
+    await openSessionRail(page);
     await page.locator('[data-drag-id="s1"][data-task="needsYou"]').waitFor();
     // Marking and moving to the background arrange the list, so they live on the row's menu.
     const taskMenu = async (id) => {
+      await openSessionRail(page);
       await page.locator(`[data-drag-id="${id}"] [data-session-id="${id}"]`).click({ button: 'right' });
       return page.getByRole('menu', { name: new RegExp(copy('会话操作', 'session actions')) });
     };
-    await page.locator('[data-drag-id="s2"] [data-session-id="s2"]').click();
+    await selectSessionTab(page, 's2');
     await (await taskMenu('s2')).getByRole('menuitem', { name: copy('标记待审阅', 'Mark for review'), exact: true }).click();
+    await openSessionRail(page);
     await page.locator('[data-drag-id="s2"][data-task="readyReview"]').waitFor();
-    await page.locator('[data-drag-id="s4"] [data-session-id="s4"]').click();
+    await selectSessionTab(page, 's4');
     await (await taskMenu('s4')).getByRole('menuitem', { name: copy('收起为后台', 'Move to background'), exact: true }).click();
-    // A narrow window draws the rail as a horizontal strip, so the section only has to exist.
+    await openSessionRail(page);
     await page.locator('[data-group="collapsed"]').waitFor({ state: 'attached' });
   });
   await shot('workbench-worktrees-' + theme + '-' + width, theme, width, async (page) => {
@@ -3010,7 +3062,7 @@ for (const width of widths) {
     }, stageLabel);
     const running = await measure();
     // A confirmed-ended session keeps a recovery action and offers no input surface.
-    await page.locator('[role="tab"][data-session-id="s3"]').click();
+    await selectSessionTab(page, 's3');
     await page.getByRole('button', { name: copy('重新启动', 'Restart'), exact: true }).waitFor();
     const ended = await page.evaluate(({ label, stageLabel }) => {
       const visible = (element) => element.getBoundingClientRect().height > 0;
@@ -3029,7 +3081,7 @@ for (const width of widths) {
   await shot('workbench-activity-' + theme + '-' + width, theme, width, async (page) => {
     await page.evaluate(() => window.__output('s1', 'live output contrast\r\n'));
     await page.locator('[data-stage-icon] [data-activity-slot="stage"][data-activity-icon="live"]').waitFor();
-    await page.locator('[data-activity-slot="rail"][data-activity-icon="idle"]').first().waitFor();
+    if (width > 760) await page.locator('[data-activity-slot="rail"][data-activity-icon="idle"]').first().waitFor();
   });
   await shot('workbench-scrolled-' + theme + '-' + width, theme, width, async (page) => {
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
@@ -3065,7 +3117,7 @@ for (const width of widths) {
     });
   });
   await shot('workbench-dialog-' + theme + '-' + width, theme, width, async (page) => {
-    await page.getByRole('complementary', { name: copy('会话列表', 'Sessions') }).getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).click();
+    await page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first().click();
     await page.locator('[data-workbench-launcher]').waitFor();
   });
   await shot('workbench-remote-dialog-' + theme + '-' + width, theme, width, async (page) => {
@@ -3076,19 +3128,20 @@ for (const width of widths) {
     }
     const launcher = page.locator('[data-workbench-launcher]');
     if (!await launcher.isVisible()) {
-      const railNew = page.getByRole('complementary', { name: copy('会话列表', 'Sessions') }).getByRole('button', { name: copy('新建会话', 'New session'), exact: true });
+      const railNew = page.getByRole('button', { name: copy('新建会话', 'New session'), exact: true }).first();
       await railNew.click();
     }
     await launcher.waitFor();
   });
   await shot('workbench-attention-' + theme + '-' + width, theme, width, async (page) => {
     await page.evaluate(() => window.__bell());
-    await page.getByRole('tab', { name: /Claude Code/ }).click();
+    await selectSessionTab(page, 's2');
   });
   // The temporary look over a waiting session: the cover names the session, its CLI and its state.
   await shot('workbench-peek-' + theme + '-' + width, theme, width, async (page) => {
     await page.evaluate(() => window.__bell('s2'));
     // The look opens from the row menu; the stage bar keeps only the compact waiting jump.
+    await openSessionRail(page);
     await page.locator('[data-drag-id="s2"]').hover();
     await page.getByRole('button', { name: copy('Claude Code 会话操作', 'Claude Code session actions'), exact: true }).click();
     await page.getByRole('menu', { name: copy('Claude Code 会话操作', 'Claude Code session actions'), exact: true })

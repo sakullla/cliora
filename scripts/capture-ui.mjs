@@ -623,6 +623,8 @@ async function capturePluginScreens(page,capture){
 // --home: project cards for the reported remote grid, their full details, read failures and a card-level
 // directory failure. Remote first (the fixture starts with a failing read), then local after a reload.
 async function captureHomeScreens(page,capture){
+ const nav=page.getByRole('navigation',{name:'页面'});
+ await nav.getByRole('button',{name:'首页',exact:true}).click();
  const projects=page.getByRole('region',{name:'项目与启动'});
  const readState=state=>page.waitForFunction(value=>document.querySelector('[data-remote-read]')?.getAttribute('data-remote-read')===value,state);
  await readState('failed');
@@ -651,6 +653,7 @@ async function captureHomeScreens(page,capture){
  }
  await page.evaluate(()=>localStorage.setItem('cliora:remote-target','local'));
  await page.reload();await page.getByText('正在读取本机设置').waitFor({state:'hidden'});
+ await nav.getByRole('button',{name:'首页',exact:true}).click();
  await projects.locator('[data-project-id="api-b"]').waitFor();
  await capture('home-local');
  if(!daily){
@@ -733,6 +736,7 @@ for(const width of widths)for(const theme of themes){
   await page.close();continue;
  }
  if(process.argv.includes('--projects')){
+  await nav.getByRole('button',{name:'首页',exact:true}).click();
   const project=page.locator('[data-business-workspaces]').first();
   await project.locator('[data-repository-id="repo-47"]').waitFor({state:'attached'});
   if(projectList){
@@ -770,13 +774,14 @@ for(const width of widths)for(const theme of themes){
  }
  if(homeCapture){await page.setViewportSize({width,height:1400});await captureHomeScreens(page,capture);await page.close();continue;}
  if(process.argv.includes('--write-recovery')){
-  await page.getByText('存在未确认的远程写入，请先核查回执，保留草稿并勿直接重试。',{exact:true}).waitFor();
+  await nav.getByRole('button',{name:'首页',exact:true}).click();
+  await page.getByRole('alert').getByText('存在未确认的远程写入，请先核查回执，保留草稿并勿直接重试。',{exact:true}).waitFor();
   await capture('write-unknown');
   await nav.getByRole('button',{name:'工作台',exact:true}).click();
   await page.getByRole('region',{name:'当前会话'}).getByRole('button',{name:'写入恢复',exact:true}).waitFor();
   await capture('write-no-session-fault');
   await nav.getByRole('button',{name:'首页',exact:true}).click();
-  await page.getByRole('button',{name:'写入恢复',exact:true}).click();
+  await page.getByRole('alert').getByRole('button',{name:'写入恢复',exact:true}).click();
   const recovery=page.getByRole('dialog',{name:'远程写入与恢复',exact:true});
   await recovery.getByRole('button',{name:'核查实际结果',exact:true}).click();
   await recovery.getByText('实际为提交后版本',{exact:false}).waitFor();
@@ -903,7 +908,7 @@ for(const width of widths)for(const theme of themes){
  if(pagesOnly){
   for(const name of selectedPages){
    if(await page.getByRole('dialog',{name:'设置',exact:true}).count())await page.keyboard.press('Escape');
-   if(name==='home')await nav.getByRole('button',{name:'首页',exact:true}).click();
+   if(name==='home'){await nav.getByRole('button',{name:'首页',exact:true}).click();await page.getByRole('heading',{name:'首页',level:1}).waitFor();}
    if(name==='tools'){await nav.getByRole('button',{name:'工具',exact:true}).click();await page.getByRole('region',{name:'工具'}).getByLabel('配置列表').waitFor();}
    if(name==='library'){await nav.getByRole('button',{name:'资料库',exact:true}).click();await page.getByRole('button',{name:'代码审查',exact:true}).waitFor();}
    if(name==='sessions'||name==='usage'){await nav.getByRole('button',{name:'记录',exact:true}).click();await page.getByLabel('会话列表').getByRole('button').first().waitFor();if(name==='usage')await page.getByRole('tab',{name:'用量',exact:true}).click();}
@@ -914,6 +919,8 @@ for(const width of widths)for(const theme of themes){
   }
   await page.close();continue;
  }
+ await nav.getByRole('button',{name:captureEnglish?'Home':'首页',exact:true}).click();
+ await page.getByRole('heading',{name:captureEnglish?'Home':'首页',level:1}).waitFor();
  await capture('home');
  if(quickCapture){
   // --quick: one screen per page, for fast visual iteration.
