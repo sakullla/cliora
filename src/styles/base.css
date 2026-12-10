@@ -27,9 +27,9 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { cursor: no
 a { color: var(--accent); text-decoration: none; text-underline-offset: 2px; }
 a:hover { text-decoration: underline; }
 code, pre, kbd { font-family: var(--font-mono); }
-code { font-size: .92em; padding: 1px var(--space-1); border-radius: var(--radius-xs); background: var(--surface-3); overflow-wrap: anywhere; }
+code { font-size: .92em; padding: 1px var(--space-1); border-radius: var(--radius-xs); background: color-mix(in srgb, var(--text) 6%, transparent); overflow-wrap: anywhere; }
 pre code { padding: 0; background: none; }
-kbd { display: inline-block; min-width: 19px; padding: 0 var(--space-1); border: 1px solid var(--line); border-bottom-color: var(--line-strong); border-bottom-width: 2px; border-radius: var(--radius-xs); font-size: var(--fs-micro); line-height: 16px; text-align: center; color: var(--text-2); background: var(--surface); box-shadow: var(--shadow-xs); }
+kbd { display: inline-block; min-width: 19px; padding: 0 var(--space-1); border: 1px solid var(--line-strong); border-radius: var(--radius-xs); font-size: var(--fs-micro); line-height: 16px; text-align: center; color: var(--text-2); background: var(--surface-2); }
 
 :focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 :where(button, summary, a):focus:not(:focus-visible) { outline: none; }
@@ -65,11 +65,11 @@ kbd { display: inline-block; min-width: 19px; padding: 0 var(--space-1); border:
   font-weight: var(--fw-medium);
   line-height: 1.2;
   white-space: nowrap;
-  box-shadow: var(--shadow-xs);
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), transform var(--fast) var(--ease);
+  box-shadow: none;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-:where(button:not([role="tab"]):not([role="radio"])):hover:not(:disabled) { background: var(--surface-2); border-color: var(--control-line-hover); box-shadow: var(--shadow-sm); }
-:where(button:not([role="tab"]):not([role="radio"])):active:not(:disabled) { transform: translateY(.5px); box-shadow: none; }
+:where(button:not([role="tab"]):not([role="radio"])):hover:not(:disabled) { background: var(--surface-hover); border-color: var(--control-line-hover); }
+:where(button:not([role="tab"]):not([role="radio"])):active:not(:disabled) { background: var(--surface-pressed); }
 
 :where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea) {
   min-height: var(--control-h);
@@ -87,9 +87,9 @@ kbd { display: inline-block; min-width: 19px; padding: 0 var(--space-1); border:
 :where(input, select, textarea)::placeholder { color: var(--text-3); }
 /* Entered values inherit `font` from the label, so this rule — not :where — keeps the shared size and body color. */
 input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea { font-size: var(--fs-body); font-weight: var(--fw-regular); color: var(--text); }
-/* One ring, not two: the outline sits on the border and a soft halo carries the focus outward. */
-input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus, select:focus, textarea:focus { outline: 2px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
-:where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea):focus { box-shadow: 0 0 0 4px var(--accent-ring); }
+/* One ring, not two: crisp border focus with a restrained outer halo. */
+input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus, select:focus, textarea:focus { outline: 1.5px solid var(--accent); outline-offset: -1px; border-color: var(--accent); }
+:where(input:not([type="checkbox"]):not([type="radio"]):not([type="file"]), select, textarea):focus { box-shadow: 0 0 0 3px var(--accent-ring); }
 /* A composite field (tags, search with buttons) draws the one focus ring on its frame through
    :focus-within; the control inside stays flat instead of drawing a second ring. */
 [data-field-frame] input:not([type="checkbox"]):not([type="radio"]):not([type="file"]):focus, [data-field-frame] select:focus, [data-field-frame] textarea:focus { outline: none; box-shadow: none; }
@@ -123,8 +123,8 @@ input[type="checkbox"][role="switch"],
   width: 36px;
   height: 20px;
   border-radius: var(--radius-pill);
-  background: var(--line-strong);
-  box-shadow: var(--shadow-well);
+  background: var(--control-line-hover);
+  box-shadow: var(--shadow-well-soft);
   transition: background-color var(--medium) var(--ease);
 }
 input[type="checkbox"][role="switch"]::after {
@@ -139,7 +139,7 @@ input[type="checkbox"][role="switch"]::after {
   box-shadow: var(--shadow-thumb);
   transition: transform var(--medium) var(--spring);
 }
-input[type="checkbox"][role="switch"]:checked { background-color: var(--accent-fill); box-shadow: var(--inner-highlight); }
+input[type="checkbox"][role="switch"]:checked { background-color: var(--accent-fill); box-shadow: none; }
 input[type="checkbox"][role="switch"]:checked::after { transform: translateX(16px); }
 :root[data-theme="dark"] input[type="checkbox"][role="switch"]:checked::after { background: var(--on-accent); }
 input[type="checkbox"][role="switch"]:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }

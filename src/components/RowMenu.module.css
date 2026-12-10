@@ -9,6 +9,7 @@
   border: 1px solid var(--control-line);
   border-radius: var(--radius);
   background: var(--surface);
+  box-shadow: none;
   color: var(--text-2);
   font-size: var(--fs-title);
   line-height: 1;
@@ -21,18 +22,17 @@
   display: grid;
   gap: var(--space-0_5);
   min-width: 172px;
-  padding: var(--space-1_5);
-  border: 1px solid color-mix(in srgb, var(--line-strong) 84%, transparent);
-  border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--surface) 96%, transparent);
-  backdrop-filter: blur(12px);
-  box-shadow: var(--shadow-lg);
+  padding: var(--space-1);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
   animation: reveal var(--fast) var(--ease);
 }
 .rowMenuList button {
   justify-content: flex-start;
   width: 100%;
-  min-height: 32px;
+  min-height: 30px;
   padding: 0 var(--space-2_5);
   border: 0;
   border-radius: var(--radius-sm);
