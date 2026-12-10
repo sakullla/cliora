@@ -155,9 +155,25 @@ async function reset(state: Shared, expected: Expected, origin: string | undefin
     const kept = state.listeners.get(name) ?? [];
     for (const listener of list) if (!kept.includes(listener)) page.off(name as 'load', listener as () => void);
   }
-  // Session storage lives in the tab, so clear it in the document; the origin clear
-  // below also catches anything written while the page unloads.
-  if (/^https?:/.test(page.url())) await page.evaluate(() => { sessionStorage.clear(); localStorage.clear(); }).catch(() => undefined);
+  // Session storage lives in the tab, so clear it in the document. Neutralize
+  // Storage.prototype.setItem and re-clear on pagehide/unload so any in-flight
+  // timer or unload handler on the departing page cannot repopulate sessionStorage
+  // before about:blank replaces it (CDP Storage.clearDataForOrigin does not clear
+  // per-tab sessionStorage).
+  if (/^https?:/.test(page.url())) {
+    await page.evaluate(() => {
+      const clear = () => {
+        try { sessionStorage.clear(); } catch {}
+        try { localStorage.clear(); } catch {}
+      };
+      clear();
+      try {
+        Object.defineProperty(Storage.prototype, 'setItem', { value: () => undefined, configurable: true });
+      } catch {}
+      window.addEventListener('pagehide', clear, { once: true });
+      window.addEventListener('unload', clear, { once: true });
+    }).catch(() => undefined);
+  }
   await page.goto('about:blank');
   for (const visited of state.origins) {
     await cdp.send('Storage.clearDataForOrigin', { origin: visited, storageTypes: 'all' });

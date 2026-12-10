@@ -4450,7 +4450,8 @@ b".into()),
 
         // Local ACP launch with omitted protocol uses adapter default_protocol,
         // while an explicit v1 override is respected.
-        let bin = temp.path().join(".cliora").join("acp").join("bin");
+        let acp_prefix = temp.path().join(".cliora").join("acp");
+        let bin = if cfg!(windows) { acp_prefix } else { acp_prefix.join("bin") };
         std::fs::create_dir_all(&bin).unwrap();
         let bridge = bin.join(if cfg!(windows) { "codex-acp.exe" } else { "codex-acp" });
         std::fs::write(&bridge, "#!/bin/sh\n").unwrap();
@@ -4472,8 +4473,15 @@ b".into()),
         use crate::acp::{AcpInitialSetting, InitialSettingSelector};
         let temp = tempfile::tempdir().unwrap();
         let db = Database::open(&temp.path().join("app.db")).unwrap();
-        // OpenCode's ACP entry is the CLI itself, so a fixture installation
-        // plans a conversation without a separate bridge program.
+        // OpenCode's ACP entry is the CLI itself, so a fixture installation plus a
+        // temp-home binary plans a conversation without relying on host PATH.
+        let opencode_bin = temp.path().join(".opencode").join("bin");
+        std::fs::create_dir_all(&opencode_bin).unwrap();
+        std::fs::write(
+            opencode_bin.join(if cfg!(windows) { "opencode.exe" } else { "opencode" }),
+            "#!/bin/sh\n",
+        )
+        .unwrap();
         let registry = Registry::builtins().with_fixture_installation("open_code", "1.18.33");
         let work = temp.path().join("work");
         std::fs::create_dir(&work).unwrap();
@@ -4541,6 +4549,13 @@ b".into()),
     fn a_conversation_first_prompt_is_held_to_the_conversation_limit_not_the_argument_limit() {
         let temp = tempfile::tempdir().unwrap();
         let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let opencode_bin = temp.path().join(".opencode").join("bin");
+        std::fs::create_dir_all(&opencode_bin).unwrap();
+        std::fs::write(
+            opencode_bin.join(if cfg!(windows) { "opencode.exe" } else { "opencode" }),
+            "#!/bin/sh\n",
+        )
+        .unwrap();
         let registry = Registry::builtins().with_fixture_installation("open_code", "1.18.33");
         let work = temp.path().join("work");
         std::fs::create_dir(&work).unwrap();
