@@ -26,9 +26,11 @@ html[data-native] .brand { position: relative; }
    as Finder and Notes do; folded, the lights take the row alone and the toggle sits below. */
 html[data-native="macos"] .brandmark,
 html[data-native="macos"] .brand-name { display: none; }
-html[data-native="macos"] .shell:not([data-sidebar-collapsed="true"]) .brand { padding-left: var(--mac-lights-w); }
-html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar { padding-top: var(--chrome-h); }
-html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .brand { height: 44px; }
+@media (min-width: 761px) {
+  html[data-native="macos"] .shell:not([data-sidebar-collapsed="true"]) .brand { padding-left: var(--mac-lights-w); }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar { padding-top: var(--chrome-h); }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .brand { height: 44px; }
+}
 .window-bar { display: none; }
 html[data-native] .window-bar { position: sticky; z-index: var(--z-nav); top: 0; display: flex; flex: none; justify-content: flex-end; height: var(--window-bar-h); background: var(--bg); }
 html[data-native] .content:not(.content-workbench) > .content-inner { padding-top: var(--space-4); }
@@ -498,6 +500,7 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
   html[data-native] .sidebar { padding-top: 0; padding-right: calc(var(--caption-w) + var(--space-2)); }
   html[data-native] .window-bar { position: fixed; top: 0; right: 0; height: 42px; background: transparent; }
   html[data-native="macos"] .window-bar { display: none; }
+  html[data-native="macos"] .brand { display: none; }
   html[data-native="macos"] .sidebar { padding-left: var(--mac-lights-w); padding-right: var(--space-2_5); }
   html[data-native] .content:not(.content-workbench) > .content-inner { padding-top: var(--space-5); }
   .page-head { margin-bottom: var(--space-5); }

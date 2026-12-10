@@ -1209,7 +1209,7 @@ export default function App() {
       </div>
       <div className="sidebar-primary">
       <button type="button" className="sidebar-command" aria-label={t('common.shell.commandTitle', { shortcut: `${modLabel}+K` })} title={t('common.shell.commandTitle', { shortcut: `${modLabel}+K` })} onClick={() => setPaletteOpen(true)}><Icon name="search" size={15} /><span>{t('common.palette.title')}</span><kbd>{modLabel} K</kbd></button>
-      <nav className="nav" id="main-navigation" aria-label={t('common.nav.label')}>
+      <nav className="nav" id="main-navigation" aria-label={t('common.nav.label')} {...(!wideShell ? windowDragRegionProps(windowChrome, 'self') : {})}>
         {navGroups.map((group) => <div className="nav-group" key={group.label} data-group={group.label}>{group.pages.map((pageId) => {
           const item = navItems.find((candidate) => candidate.id === pageId)!;
           const label = t(`common.nav.${item.id}`);
