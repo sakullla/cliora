@@ -55,6 +55,10 @@ import styles from './acpComposer.module.css';
 const COMPACT_WIDTH = 560;
 const COMPACT_WINDOW = 760;
 
+/** Grace period (ms) before a stuck `stopping` button upgrades in place to
+ *  "Force stop" (ADR-12). */
+export const FORCE_STOP_DELAY_MS = 6000;
+
 /**
  * Measures `.actionsMeta` width excluding all live output-rate elements
  * (`[data-acp-telemetry-sep]`, `[data-acp-telemetry-rate]` and their flex gaps, or the
@@ -218,6 +222,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   canSend: boolean;
   onSend: (text: string, attachments: AcpAttachment[]) => Promise<void>;
   onStop: () => void;
+  /** Force-stop a stuck turn after the stopping grace period expires (ADR-12). */
+  onForceStop?: () => void;
   onListFiles: (query: string) => Promise<AcpFileList>;
   /** Reads a dropped image file for its preview (see native acp.readImage). */
   onReadImage: (path: string) => Promise<AcpImageFile>;
@@ -251,6 +257,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   canSend,
   onSend,
   onStop,
+  onForceStop,
   onListFiles,
   onReadImage,
   onWithdrawAccess,
@@ -1652,7 +1659,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       historyIndex.current = null;
       historyTextRef.current = null;
     }
-    if (immediate && snapshotRef.current.state !== 'stopping') onStop();
+    if (immediate && live) onStop();
   }
 
   /** The person stops the turn. The host pauses the queue on that stop, unless its head
@@ -1660,6 +1667,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   function stopTurn() {
     setBlocked(null);
     onStop();
+  }
+
+  /** Force-stop a stuck turn after the grace period expires (ADR-12). */
+  function forceStopTurn() {
+    setBlocked(null);
+    onForceStop?.();
   }
 
   /** One change to the queue; a refusal is shown above the input. */
@@ -1704,10 +1717,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setText(text, text.length);
   }
 
-  /** "Send now" on a queued prompt: it goes first, and a running turn is stopped. */
+  /** "Send now" on a queued prompt: it goes first, and a running or stopping turn is stopped (resending cancel). */
   function sendQueuedNow(entry: QueuedPrompt) {
     void changeAcpQueue(sessionId, { op: 'sendNow', id: entry.id }).then(() => {
-      if (turnBusy && live && snapshotRef.current.state !== 'stopping') onStop();
+      if (turnBusy && live) onStop();
     }).catch((value) => setError(errorText(value)));
   }
 
@@ -2091,7 +2104,38 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   });
   const hasDraft = !!draft.trim() || attachments.length > 0;
   const sendable = canSend && !turnBusy && !sending && !imagesBusy && hasDraft;
-  const stopDisabled = busy || snapshot.state === 'stopping';
+  const isStopping = snapshot.state === 'stopping';
+  const localStoppingSinceRef = useRef<{ sessionId: string; since: number } | null>(null);
+  if (isStopping) {
+    if (typeof snapshot.stoppingSince === 'number' && Number.isFinite(snapshot.stoppingSince)) {
+      localStoppingSinceRef.current = { sessionId: snapshot.id, since: snapshot.stoppingSince };
+    } else if (!localStoppingSinceRef.current || localStoppingSinceRef.current.sessionId !== snapshot.id) {
+      localStoppingSinceRef.current = { sessionId: snapshot.id, since: Date.now() };
+    }
+  } else if (localStoppingSinceRef.current?.sessionId === snapshot.id) {
+    localStoppingSinceRef.current = null;
+  }
+  const stoppingStartMs = isStopping ? (localStoppingSinceRef.current?.since ?? Date.now()) : null;
+  const [forceStopReady, setForceStopReady] = useState(false);
+  useEffect(() => {
+    if (!isStopping || stoppingStartMs == null) {
+      setForceStopReady(false);
+      return undefined;
+    }
+    const remaining = Math.min(FORCE_STOP_DELAY_MS, Math.max(0, stoppingStartMs + FORCE_STOP_DELAY_MS - Date.now()));
+    if (remaining <= 0) {
+      setForceStopReady(true);
+      return undefined;
+    }
+    setForceStopReady(false);
+    const timer = window.setTimeout(() => setForceStopReady(true), remaining);
+    return () => window.clearTimeout(timer);
+  }, [isStopping, stoppingStartMs, snapshot.id]);
+  const showForceStop = isStopping && forceStopReady && Boolean(onForceStop);
+  const stopDisabled = busy || isStopping;
+  const stopButton = showForceStop
+    ? <button type="button" className={styles.button} data-variant="force-stop" disabled={busy} aria-label={t('sessions.acpForceStop')} title={t('sessions.acpForceStopHint')} onClick={forceStopTurn}><Icon name="square" size={12} />{t('sessions.acpForceStop')}</button>
+    : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>;
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
   const declaredSettingCount = (snapshot.config?.options?.length ?? 0) > 0
     ? snapshot.config.options.filter((option) => option.type === 'boolean' || option.options.length > 0).length
@@ -2799,9 +2843,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                           ? <><span className={styles.buttonSpinner} aria-hidden="true" /><span>{t('sessions.acpQueueSendingNow')}</span></>
                           : <><Icon name="arrowUp" size={12} /><span>{t('sessions.acpSendNowShort')}</span></>}
                       </button>
-                      <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
+                      {stopButton}
                     </>
-                  : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{snapshot.state === 'stopping' ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>
+                  : stopButton
                 : <button type="button" className={styles.button} data-variant="primary" disabled={phase.action !== 'send' || !sendable} aria-busy={sending || undefined} title={sendHint} onClick={() => submit()}>{sending ? <><span className={styles.buttonSpinner} aria-hidden="true" />{t('sessions.acpSending')}</> : <><Icon name="arrowUp" size={13} />{t('sessions.acpSend')}</>}</button>}
             </span>}
           </div>

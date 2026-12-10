@@ -791,6 +791,8 @@ export type AcpSessionSnapshot = {
   autoApprove?: boolean;
   /** Whether `autoApprove` may be switched while running (the entry's YOLO is the host's own). */
   autoApproveToggle?: boolean;
+  /** Unix timestamp (ms) when the session entered `stopping`; null/absent otherwise (ADR-12). */
+  stoppingSince?: number | null;
 };
 
 /** One waiting prompt's attachment, as the queue shows it. */
@@ -818,6 +820,8 @@ export type AcpStatus = {
   pending: string[];
   lastTurnReason: AcpSessionSnapshot['lastTurnReason'];
   endReason: AcpSessionSnapshot['endReason'];
+  /** Unix timestamp (ms) when the session entered `stopping`; null/absent otherwise (ADR-12). */
+  stoppingSince?: number | null;
 };
 
 /** One ordered event. The session id scopes it, so two panels never mix. */

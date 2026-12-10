@@ -199,7 +199,8 @@ test('every ACP command exists in the host, its registration, the IPC wrapper, t
     'acp_worktree_changes', 'acp_worktree_file_diff', 'acp_checkpoints', 'acp_preview_revert',
     'acp_revert_checkpoint', 'acp_review_file_diff', 'acp_revert_hunk', 'acp_undo_revert', 'acp_fork_session',
     'acp_export_markdown', 'acp_draft_attachments_get', 'acp_draft_attachments_set', 'acp_draft_attachments_delete',
-    'acp_set_auto_approve', 'acp_add_permission_rule', 'acp_permission_rules_list', 'acp_permission_rule_delete']) assert.ok(rustCommands.includes(name), `missing ${name}`);
+    'acp_set_auto_approve', 'acp_add_permission_rule', 'acp_permission_rules_list', 'acp_permission_rule_delete',
+    'acp_force_stop']) assert.ok(rustCommands.includes(name), `missing ${name}`);
   assert.deepEqual(registered, rustCommands, 'lib.rs registration differs from commands.rs');
   assert.deepEqual(wrapped, rustCommands, 'src/lib/native.ts differs from commands.rs');
   assert.deepEqual(mocked, rustCommands, 'tests/ui/acpMock.ts differs from commands.rs');
@@ -341,6 +342,21 @@ test('window_start_dragging is registered across Rust, TS, mock and capture fixt
   assert.match(nativeTs, /startWindowDragging: \(\) => command<void>\('window_start_dragging'\)/);
   assert.ok(mockTs.includes(`command === 'window_start_dragging'`), 'the mock answers window_start_dragging');
   assert.ok(captureMjs.includes(`command === 'window_start_dragging'`), 'the capture fixture answers window_start_dragging');
+});
+
+test('acp_force_stop and stoppingSince stay synchronized across host, TS, store, composer and remote owner (ADR-12)', () => {
+  assert.ok(rustStructs().get('AcpSessionSnapshot').includes('stoppingSince'), 'Rust AcpSessionSnapshot lacks stopping_since');
+  assert.ok(rustStructs().get('AcpStatus').includes('stoppingSince'), 'Rust AcpStatus lacks stopping_since');
+  assert.match(block(typesTs, 'export type AcpSessionSnapshot = {'), /stoppingSince\?: number \| null;/);
+  assert.match(block(typesTs, 'export type AcpStatus = {'), /stoppingSince\?: number \| null;/);
+  assert.match(commandsRs, /#\[tauri::command\]\s*pub async fn acp_force_stop\(session_id: String\)/);
+  assert.match(libRs, /commands::acp_force_stop,/);
+  assert.match(nativeTs, /forceStop: \(sessionId: string\) => command<void>\('acp_force_stop', \{ sessionId \}\)/);
+  assert.match(read('src/features/sessions/acp/AcpComposer.tsx'), /export const FORCE_STOP_DELAY_MS = 6000;/);
+  assert.match(read('src/features/sessions/acp/AcpComposer.tsx'), /data-variant="force-stop"/);
+  assert.match(read('remote-agent/src/acp_owner.py'), /elif method == "_cliora\/force_stop" and self\.live:/);
+  assert.match(rust, /"_cliora\/force_stop"/);
+  assert.match(rust, /"force_stopped"/);
 });
 
 test('the launch request carries resumeNativeId in Rust and TypeScript', () => {

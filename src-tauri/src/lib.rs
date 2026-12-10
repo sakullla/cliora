@@ -463,6 +463,7 @@ pub fn run() {
             commands::acp_native_sessions,
             commands::acp_delete_native_session,
             commands::acp_cancel,
+            commands::acp_force_stop,
             commands::acp_respond_permission,
             commands::acp_respond_access,
             commands::acp_revoke_grants,

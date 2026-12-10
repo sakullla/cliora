@@ -719,6 +719,8 @@ export default {
   acpStop: '停止',
   acpStopping: '正在停止…',
   acpStopHint: '停止本轮（Esc）',
+  acpForceStop: '强制停止',
+  acpForceStopHint: 'agent 长时间未响应停止，强制结束本轮并恢复输入',
   acpStateStarting: '正在连接',
   acpStateReady: '可以输入',
   acpStateRunning: '处理中',

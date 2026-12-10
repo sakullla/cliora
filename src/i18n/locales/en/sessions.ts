@@ -719,6 +719,8 @@ export default {
   acpStop: 'Stop',
   acpStopping: 'Stopping…',
   acpStopHint: 'Stop this turn (Esc)',
+  acpForceStop: 'Force stop',
+  acpForceStopHint: 'Agent did not respond to stop; force-end this turn and resume input',
   acpStateStarting: 'Connecting',
   acpStateReady: 'Ready',
   acpStateRunning: 'Working',

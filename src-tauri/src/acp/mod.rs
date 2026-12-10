@@ -552,6 +552,9 @@ pub struct AcpSessionSnapshot {    pub id: String,
     /// Whether `auto_approve` may be switched while the conversation runs: the
     /// entry's YOLO is the host's own approval (`AcpYolo::Client`).
     pub auto_approve_toggle: bool,
+    /// Unix timestamp in milliseconds when the session entered `stopping`;
+    /// cleared once the turn settles (ADR-12).
+    pub stopping_since: Option<u64>,
 }
 
 /// What a `status` event replaces: the fields of the snapshot that a
@@ -565,6 +568,8 @@ pub struct AcpStatus {
     pub pending: Vec<String>,
     pub last_turn_reason: &'static str,
     pub end_reason: &'static str,
+    /// Unix timestamp in milliseconds when the session entered `stopping` (ADR-12).
+    pub stopping_since: Option<u64>,
 }
 
 /// One ordered event. A chunk carries only the text the agent just appended;
@@ -872,6 +877,11 @@ struct Turn {
     /// the write returns here; the turn's own thread applies the end once it
     /// marks the prompt sent, so the end is never lost to that thread's timing.
     ended_while_sending: Option<&'static str>,
+    /// JSON-RPC request id of the in-flight `session/prompt`, once written.
+    prompt_request_id: Option<u64>,
+    /// Set once `force_stop_turn` begins settling this turn, so concurrent calls
+    /// stay idempotent.
+    force_stopping: bool,
 }
 
 /// Where a turn's prompt stands.
@@ -905,6 +915,12 @@ pub(crate) struct Session {
     directory: PathBuf,
     mode: LaunchMode,
     state: Mutex<&'static str>,
+    /// Unix timestamp in milliseconds when the session entered `stopping`;
+    /// cleared whenever the session leaves `stopping` (ADR-12).
+    stopping_since: Mutex<Option<u64>>,
+    /// Turn ids settled via `force_stop_turn`, so their prompt waiter threads
+    /// exit quietly instead of re-settling the turn as `disconnected`.
+    force_stopped_turns: Mutex<std::collections::HashSet<String>>,
     native_session_id: Mutex<Option<String>>,
     resume: Mutex<&'static str>,
     timeline: Mutex<Timeline>,
@@ -1135,6 +1151,8 @@ impl Session {
             directory: spec.directory.clone(),
             mode: spec.mode,
             state: Mutex::new("starting"),
+            stopping_since: Mutex::new(None),
+            force_stopped_turns: Mutex::new(std::collections::HashSet::new()),
             native_session_id: Mutex::new(None),
             resume: Mutex::new("none"),
             timeline: Mutex::new(Timeline::default()),
@@ -1244,13 +1262,16 @@ impl Session {
     /// touch nothing of the timeline: foreground and background reports.
     fn publish_status(&self) {
         let _order = self.order();
+        let state = *guard(&self.state);
+        let stopping_since = if state == "stopping" { *guard(&self.stopping_since) } else { None };
         let status = AcpStatus {
-            state: *guard(&self.state),
+            state,
             foreground: guard(&self.foreground).clone(),
             background: guard(&self.background).clone(),
             pending: self.pending_ids(),
             last_turn_reason: *guard(&self.last_turn_reason),
             end_reason: *guard(&self.end_reason),
+            stopping_since,
         };
         self.emit_update(AcpUpdate::Status { status });
     }
@@ -1310,6 +1331,8 @@ impl Session {
             let items = guard(&self.timeline);
             (items.items().to_vec(), items.plans())
         };
+        let state = *guard(&self.state);
+        let stopping_since = if state == "stopping" { *guard(&self.stopping_since) } else { None };
         AcpSessionSnapshot {
             id: self.id.clone(),
             has_ssh_owner: self.ssh_owner.is_some(),
@@ -1318,7 +1341,7 @@ impl Session {
             directory: self.directory.display().to_string(),
             mode: self.current_mode(),
             interaction: "acp",
-            state: *guard(&self.state),
+            state,
             native_session_id: guard(&self.native_session_id).clone(),
             resume: *guard(&self.resume),
             auth_error: guard(&self.auth_error).clone(),
@@ -1349,6 +1372,7 @@ impl Session {
             suggestions: guard(&self.suggestions).clone(),
             auto_approve: self.yolo(),
             auto_approve_toggle: self.auto_approve_toggle,
+            stopping_since,
         }
     }
 
@@ -1421,7 +1445,7 @@ impl Session {
             || !guard(&self.elicitations).is_empty()
             || !guard(&self.url_elicitations).is_empty();
         let running = guard(&self.turn).is_some();
-        *guard(&self.state) = if waiting {
+        let next = if waiting {
             "waiting_permission"
         } else if running {
             // A stop was requested but the agent has not reported its own
@@ -1435,6 +1459,10 @@ impl Session {
         } else {
             "ready"
         };
+        *guard(&self.state) = next;
+        if next != "stopping" {
+            *guard(&self.stopping_since) = None;
+        }
         true
     }
 
@@ -2065,8 +2093,14 @@ impl Session {
                     {
                         let mut turn = guard(&self.turn);
                         if turn.is_some() { return; }
-                        *turn = Some(Turn { id: format!("turn-{}", self.next_seq()), phase: TurnPhase::Sent,
-                            cancel_requested: false, ended_while_sending: None });
+                        *turn = Some(Turn {
+                            id: format!("turn-{}", self.next_seq()),
+                            phase: TurnPhase::Sent,
+                            cancel_requested: false,
+                            ended_while_sending: None,
+                            prompt_request_id: None,
+                            force_stopping: false,
+                        });
                     }
                     self.settle_status();
                 } else if let Some(id) = { let turn = guard(&self.turn); turn.as_ref().map(|turn| turn.id.clone()) } {
@@ -3560,7 +3594,14 @@ impl Session {
                 return Err("当前轮次尚未结束，请先停止或等待结果".into());
             }
             let turn_id = format!("turn-{}", self.next_seq());
-            *turn = Some(Turn { id: turn_id.clone(), cancel_requested: false, phase: TurnPhase::Preparing, ended_while_sending: None });
+            *turn = Some(Turn {
+                id: turn_id.clone(),
+                cancel_requested: false,
+                phase: TurnPhase::Preparing,
+                ended_while_sending: None,
+                prompt_request_id: None,
+                force_stopping: false,
+            });
             turn_id
         };
         // The user's message enters the timeline first, so an approval card
@@ -3696,7 +3737,7 @@ impl Session {
         self.capture_checkpoint_before_turn(&turn_id, text);
         // The prompt must be written before this returns: a stop or a second
         // turn issued right after must never overtake it on the wire.
-        let (_, receiver) = match self.send_request("session/prompt", params) {
+        let (prompt_request_id, receiver) = match self.send_request("session/prompt", params) {
             Ok(pair) => pair,
             Err(error) => {
                 *guard(&self.turn) = None;
@@ -3715,6 +3756,7 @@ impl Session {
             match turn.as_mut() {
                 Some(turn) if turn.id == turn_id => {
                     turn.phase = TurnPhase::Sent;
+                    turn.prompt_request_id = Some(prompt_request_id);
                     (turn.cancel_requested, turn.ended_while_sending.take())
                 }
                 _ => (false, None),
@@ -3739,6 +3781,9 @@ impl Session {
             // as failed and the session stays usable; an auth_required reply
             // waits for a login instead, keeping the protocol session.
             let reply = receiver.recv();
+            if guard(&session.force_stopped_turns).remove(&turn_id) {
+                return;
+            }
             let reason = match &reply {
                 Ok(Ok(result)) => stop_reason(result.get("stopReason").and_then(Value::as_str)),
                 Ok(Err(error)) if error.reply && session.needs_login(error, false) => {
@@ -3888,6 +3933,7 @@ impl Session {
 
     fn finish_turn(&self, turn_id: &str, reason: &'static str) {
         *guard(&self.last_turn_reason) = reason;
+        *guard(&self.stopping_since) = None;
         {
             let mut turn = guard(&self.turn);
             if turn.as_ref().is_some_and(|turn| turn.id == turn_id) {
@@ -3962,25 +4008,96 @@ impl Session {
         // once all cards are withdrawn the session must never remain in
         // `waiting_permission`, and a fast agent reply settling the turn during
         // `write_value` must transition `stopping -> ready` cleanly rather than
-        // racing past the state update.
+        // racing past the state update. Preserve the original `stopping_since`
+        // across repeated cancel requests so the grace period stays continuous.
         {
             let _order = self.order();
             let open = guard(&self.turn).as_ref().is_some_and(|turn| turn.id == turn_id);
             if open && !matches!(*guard(&self.state), "closed" | "failed") {
                 *guard(&self.state) = "stopping";
+                let mut since = guard(&self.stopping_since);
+                if since.is_none() {
+                    *since = Some(now_epoch_ms());
+                }
             }
             self.publish_status();
         }
         // Only a prompt on the wire is cancelled through the protocol. One
         // still being prepared never reaches the agent (its thread ends the
         // turn), and one being written is cancelled by its own thread right
-        // after it.
+        // after it. Calling `cancel_turn` again while already `stopping`
+        // resends `session/cancel` without resetting `stopping_since` (ADR-12).
         if phase == TurnPhase::Sent {
             let params = match self.version() {
                 WireVersion::V1 => protocol::v1::cancel(&native),
                 WireVersion::V2 => protocol::v2::cancel(&native),
             };
             self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }))?;
+        }
+        Ok(())
+    }
+
+    /// Force-stop a stuck turn that did not settle after `session/cancel` (ADR-12).
+    /// Idempotent when no turn is active: re-settles state and returns `Ok(())`.
+    fn force_stop_turn(&self) -> Result<(), String> {
+        if matches!(*guard(&self.state), "closed" | "failed") {
+            return Ok(());
+        }
+        let native = guard(&self.native_session_id).clone().unwrap_or_default();
+        let (turn_id, phase, prompt_request_id) = {
+            let mut turn = guard(&self.turn);
+            let Some(turn) = turn.as_mut() else {
+                drop(turn);
+                self.settle_state();
+                return Ok(());
+            };
+            if turn.force_stopping {
+                return Ok(());
+            }
+            turn.cancel_requested = true;
+            turn.force_stopping = true;
+            (turn.id.clone(), turn.phase, turn.prompt_request_id.take())
+        };
+        let mut withdrew = self.withdraw_permissions(|_| true);
+        withdrew |= self.withdraw_accesses(|_| true);
+        withdrew |= self.withdraw_elicitations(|_| true);
+        withdrew |= self.withdraw_urls(|_| true);
+        if withdrew {
+            self.emit_pending();
+        }
+        if phase == TurnPhase::Sent {
+            let params = match self.version() {
+                WireVersion::V1 => protocol::v1::cancel(&native),
+                WireVersion::V2 => protocol::v2::cancel(&native),
+            };
+            let _ = self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
+        }
+        {
+            let mut stopped = guard(&self.force_stopped_turns);
+            if stopped.len() >= 16 {
+                stopped.clear();
+            }
+            stopped.insert(turn_id.clone());
+        }
+        if let Some(id) = prompt_request_id {
+            guard(&self.requests).remove(&id);
+        } else {
+            guard(&self.requests).retain(|_, waiting| waiting.method != "session/prompt");
+        }
+        self.push_notice_for_turn(
+            "host",
+            "warning",
+            "force_stopped",
+            "agent 未在预期时间内响应停止，已强制结束本轮。".into(),
+            turn_id.clone(),
+            None,
+        );
+        self.finish_turn(&turn_id, "cancelled");
+        if self.ssh_owner.is_some() {
+            let timeout = self.timeout.min(Duration::from_secs(5));
+            if let Err(error) = self.request_raw("_cliora/force_stop", json!({}), timeout) {
+                self.diagnostic(&format!("远端强制停止未确认：{}", error.message));
+            }
         }
         Ok(())
     }
@@ -4234,6 +4351,7 @@ impl Session {
         if *guard(&self.state) != "failed" {
             *guard(&self.state) = "closed";
         }
+        *guard(&self.stopping_since) = None;
         {
             // The first end is the one that happened: a read that ends while the
             // user closes the session must not make a deliberate close look
@@ -4256,6 +4374,7 @@ impl Session {
 
     fn fail(&self, message: &str) {
         *guard(&self.state) = "failed";
+        *guard(&self.stopping_since) = None;
         *guard(&self.last_turn_reason) = "failed";
         // A failure is the host's own end: it stays one even when the process
         // that failed is wound down afterwards.
@@ -5149,6 +5268,17 @@ pub fn export_markdown(destination: &str, content: &str) -> Result<(), String> {
 
 pub fn cancel(id: &str) -> Result<(), String> {
     lookup(id)?.cancel_turn()
+}
+
+pub fn force_stop(id: &str) -> Result<(), String> {
+    lookup(id)?.force_stop_turn()
+}
+
+fn now_epoch_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 /// Answer a pending authorization request. The option must belong to the card;
@@ -6164,6 +6294,7 @@ impl Session {
         self.diagnostic(&format!("agent 要求先登录：{reason}"));
         *guard(&self.auth_error) = Some(reason);
         *guard(&self.state) = "auth_required";
+        *guard(&self.stopping_since) = None;
         self.queue_pause();
         self.notice("warning", "auth_required", "该 agent 需要先登录，请选择一种登录方式");
         self.publish();
@@ -7727,6 +7858,7 @@ mod refinement_tests {
             pending: Vec::new(),
             last_turn_reason: "",
             end_reason: "",
+            stopping_since: None,
         };
         let chunk = |session: &str, seq: u64, msg: &str, text: &str| AcpEvent {
             session_id: session.to_string(),
@@ -7840,6 +7972,7 @@ mod refinement_tests {
                     suggestions: Vec::new(),
                     auto_approve: false,
                     auto_approve_toggle: false,
+                    stopping_since: None,
                 }),
             },
         });

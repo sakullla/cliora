@@ -576,6 +576,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       suggestions: [],
       autoApprove: false,
       autoApproveToggle: false,
+      stoppingSince: null,
     }, ...(acpMode === 'split' ? [{
       id: 'acp2', toolId: 'claude_code', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'yolo', interaction: 'acp',
       state: 'ready', nativeSessionId: 'native-acp-2', resume: 'none', authError: null,
@@ -599,6 +600,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       suggestions: [],
       autoApprove: true,
       autoApproveToggle: false,
+      stoppingSince: null,
     }] : []), ...(acpPerf ? ['acp2', 'acp3'].map((id, index) => ({
       id, toolId: index ? 'claude_code' : 'pi', projectId: 'site', directory: 'C:\\Projects\\personal-site', mode: 'normal', interaction: 'acp',
       state: 'running', nativeSessionId: 'native-' + id, resume: 'none', authError: null,
@@ -623,6 +625,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       suggestions: [],
       autoApprove: false,
       autoApproveToggle: false,
+      stoppingSince: null,
     })) : [])] : null;
     if (acpMode) {
       localStorage.setItem('cliora:workbench-selected', acpPerf ? 'acp2' : 'acp1');
@@ -803,6 +806,10 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
             acpLog.cancels.push(args.sessionId);
             const turns = acpTurnEnds(args.sessionId);
             (acpSchedules[args.sessionId] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false, stopped: false }).stopped = true;
+            return null;
+          }
+          if (command === 'acp_force_stop') {
+            acpLog.cancels.push(args.sessionId);
             return null;
           }
           if (command === 'acp_respond_permission' || command === 'acp_respond_access' || command === 'acp_revoke_grants' || command === 'acp_kill_terminal' || command === 'acp_set_mode' || command === 'acp_set_config' || command === 'acp_close'

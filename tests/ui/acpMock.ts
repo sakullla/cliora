@@ -197,9 +197,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       failPrompt: null as string | null,
       /** acp_cancel rejects with this reason while set (tests set it at run time). */
       failCancel: null as string | null,
+      /** acp_force_stop rejects with this reason while set (tests set it at run time). */
+      failForceStop: null as string | null,
       /** acp_prompt waits for window.__acpReleasePrompt(reason?) while set. */
       holdPrompt: false,
       cancels: [] as string[],
+      forceStops: [] as string[],
       answers: [] as Array<[string, string, string | null]>,
       failPermissionRequests: { ...(config.failPermissionRequests ?? {}) } as Record<string, string>,
       holdPermission: Boolean(config.holdPermission),
@@ -548,6 +551,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
         transformCallback: (callback: (event: { payload: unknown }) => void) => { bridge.handlers.push(callback); return bridge.handlers.length - 1; },
         invoke: async (command: string, args: Record<string, any> = {}) => {
           if (command === 'get_bootstrap') return { preferences: preferences(), tools: [codexSummary] };
+          if (command === 'set_language') return { preferences: { ...preferences(), language: args.language }, tools: [codexSummary] };
           if (command === 'set_power_settings') {
             state.powerSaves.push(Boolean(args.keepAwakeWhileGenerating));
             sessionStorage.setItem(POWER_STORE, String(Boolean(args.keepAwakeWhileGenerating)));
@@ -764,6 +768,42 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             if (state.failCancel) throw { message: state.failCancel };
             const turns = turnEnds(args.sessionId);
             (schedules[args.sessionId] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false }).stopped = true;
+            return null;
+          }
+          if (command === 'acp_force_stop') {
+            state.forceStops.push(args.sessionId);
+            if (state.failForceStop) throw { message: state.failForceStop };
+            const current = find(args.sessionId) as any;
+            if (current && ['running', 'stopping', 'waiting_permission'].includes(String(current.state))) {
+              const turnId = [...(current.timeline ?? [])].reverse().find((item: any) => item.turnId)?.turnId ?? 'turn-1';
+              const nextSeq = Number(current.seq ?? 1) + 1;
+              const noticeItem = {
+                kind: 'notice' as const,
+                id: `notice-force-stop-${nextSeq}`,
+                level: 'warning' as const,
+                code: 'force_stopped',
+                text: 'agent 未在预期时间内响应停止，已强制结束本轮。',
+                turnId,
+                source: 'host' as const,
+                subagent: null,
+              };
+              const turnEndItem = {
+                kind: 'turn' as const,
+                id: `${turnId}-end`,
+                turnId,
+                reason: 'cancelled' as const,
+              };
+              current.state = 'ready';
+              current.stoppingSince = null;
+              current.pending = [];
+              current.lastTurnReason = 'cancelled';
+              current.seq = nextSeq;
+              current.timeline = [...(current.timeline ?? []), noticeItem, turnEndItem];
+              emit('cliora:acp-event', { sessionId: args.sessionId, seq: nextSeq, kind: 'snapshot', snapshot: { ...current, queue: view(queueOf(args.sessionId)) } });
+              const turns = turnEnds(args.sessionId);
+              (schedules[args.sessionId] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false }).stopped = true;
+              stepQueue(args.sessionId);
+            }
             return null;
           }
           if (command === 'acp_respond_permission') {
@@ -1236,6 +1276,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               suggestions: [],
               autoApprove: request.mode === 'yolo',
               autoApproveToggle: false,
+              stoppingSince: null,
             };
             if (!find(id)) conversations.push(snapshot);
             return { toolId: request.toolId, projectId: request.projectId ?? null, mode: snapshot.mode, terminal: 'workbench', interaction: 'acp', status: 'acp_started', sessionId: id };
@@ -1276,6 +1317,7 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     suggestions: [],
     autoApprove: false,
     autoApproveToggle: false,
+    stoppingSince: null,
     ...overrides,
   };
 }

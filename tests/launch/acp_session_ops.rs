@@ -2391,3 +2391,240 @@ fn remote_review_session_reports_current_mode_after_auto_approve_toggle() {
     close(&id).unwrap();
     worker.join().unwrap();
 }
+
+// ---------------------------------------------------------------- stop recovery (ADR-12)
+
+#[test]
+fn stopping_repeat_cancel_resends_cancel_and_force_stop_recovers_turn_cards_and_pauses_queue() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (late_tx, late_rx) = channel();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+
+        // Turn 1: cancel -> stopping -> repeat cancel -> force_stop (normal queue paused).
+        let first_prompt = agent.next_line();
+        assert_eq!(first_prompt["method"], "session/prompt");
+
+        // Open a permission card during the stuck turn.
+        ask_permission(&agent, 901, "call-stuck-1", "read", json!({ "path": "README.md" }));
+        // First cancel withdraws the card and sends session/cancel; agent ignores it.
+        let withdraw1 = agent.next_line();
+        assert_eq!(withdraw1["id"], 901);
+        assert_eq!(withdraw1["result"]["outcome"]["outcome"], "cancelled");
+        let cancel1 = agent.next_line();
+        assert_eq!(cancel1["method"], "session/cancel");
+
+        // Second cancel while already stopping resends session/cancel.
+        let cancel2 = agent.next_line();
+        assert_eq!(cancel2["method"], "session/cancel");
+
+        // force_stop best-effort resends session/cancel before settling locally.
+        let cancel3 = agent.next_line();
+        assert_eq!(cancel3["method"], "session/cancel");
+
+        // Wait until the test verifies force_stop settled, then send a late reply
+        // to the abandoned first prompt; it must be ignored.
+        late_rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        reply(&agent, &first_prompt, json!({ "stopReason": "end_turn" }));
+
+        // Turn 2: force_stop directly while a permission card is pending must withdraw
+        // the card and settle the stuck turn.
+        let second_prompt = agent.next_line();
+        assert_eq!(second_prompt["method"], "session/prompt");
+        ask_permission(&agent, 902, "call-stuck-2", "read", json!({ "path": "Cargo.toml" }));
+        let withdraw2 = agent.next_line();
+        assert_eq!(withdraw2["id"], 902);
+        assert_eq!(withdraw2["result"]["outcome"]["outcome"], "cancelled");
+        let cancel4 = agent.next_line();
+        assert_eq!(cancel4["method"], "session/cancel");
+
+        // Turn 3: fresh prompt after force_stop completes normally.
+        let third_prompt = agent.next_line();
+        assert_eq!(third_prompt["method"], "session/prompt");
+        reply(&agent, &third_prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let id = open(spec(directory.path()), io).unwrap().id;
+    prompt(&id, "卡住的轮次").unwrap();
+    wait_pending(&id, "901");
+
+    // 1) First cancel enters stopping and sets stopping_since.
+    cancel(&id).unwrap();
+    let after_first_cancel = wait_for(
+        || {
+            let snap = snapshot_of(&id);
+            (snap.state == "stopping" && snap.pending.is_empty()).then_some(snap)
+        },
+        "进入 stopping 并撤回卡片",
+    );
+    let since1 = after_first_cancel.stopping_since.expect("stopping_since must be set");
+
+    // Queue a normal prompt while stopping: force_stop must pause (not send) it.
+    queue(
+        &id,
+        queue::QueueOp::Add {
+            text: "普通排队消息".into(),
+            attachments: vec![],
+            labels: vec![],
+            immediate: false,
+        },
+    )
+    .unwrap();
+
+    // 2) Repeat cancel in stopping resends session/cancel and preserves stopping_since.
+    std::thread::sleep(Duration::from_millis(20));
+    cancel(&id).unwrap();
+    let after_second_cancel = snapshot_of(&id);
+    assert_eq!(after_second_cancel.state, "stopping");
+    assert_eq!(after_second_cancel.stopping_since, Some(since1), "重复 cancel 不重置宽限起点");
+
+    // 3) Force-stop writes force_stopped notice, settles the turn as cancelled,
+    // restores ready, and pauses the normal queue.
+    force_stop(&id).unwrap();
+    let settled = wait_for(
+        || {
+            let snap = snapshot_of(&id);
+            (snap.state == "ready" && snap.queue.paused).then_some(snap)
+        },
+        "force_stop 恢复 ready 并暂停普通队列",
+    );
+    assert!(settled.pending.is_empty(), "force_stop 撤回全部未决卡片");
+    assert_eq!(settled.stopping_since, None, "离开 stopping 清空 stopping_since");
+    assert_eq!(settled.last_turn_reason, "cancelled");
+    assert!(notices(&settled).contains(&"force_stopped"), "写入 force_stopped 提示: {:?}", notices(&settled));
+    assert_eq!(turn_ends(&settled), vec!["cancelled"]);
+    assert_eq!(settled.queue.items.len(), 1, "普通队列项保留不丢失");
+    assert!(settled.queue.paused);
+
+    // 4) Idempotent when called while idle: no error, no duplicate force_stopped notice.
+    let notice_count = notices(&settled).iter().filter(|code| **code == "force_stopped").count();
+    force_stop(&id).unwrap();
+    let after_idle_force = snapshot_of(&id);
+    assert_eq!(after_idle_force.state, "ready");
+    assert_eq!(
+        notices(&after_idle_force).iter().filter(|code| **code == "force_stopped").count(),
+        notice_count,
+        "空闲态幂等调用不重复写提示"
+    );
+
+    // 5) Late reply to the dropped prompt is ignored.
+    late_tx.send(()).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(snapshot_of(&id).state, "ready");
+    assert_eq!(snapshot_of(&id).last_turn_reason, "cancelled");
+
+    // 6) Force-stop directly on a waiting_permission turn withdraws its pending card.
+    prompt(&id, "带未决卡片的卡住轮次").unwrap();
+    wait_pending(&id, "902");
+    force_stop(&id).unwrap();
+    let after_card_force = wait_for(
+        || {
+            let snap = snapshot_of(&id);
+            (snap.state == "ready" && snap.pending.is_empty()).then_some(snap)
+        },
+        "force_stop 撤回未决授权卡并恢复 ready",
+    );
+    assert_eq!(after_card_force.last_turn_reason, "cancelled");
+
+    // 7) Fresh prompt completes normally after force_stop recovery.
+    prompt(&id, "恢复后的新轮次").unwrap();
+    wait_until_idle(&id, Duration::from_secs(8)).unwrap();
+    assert_eq!(snapshot_of(&id).last_turn_reason, "end_turn");
+
+    close(&id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn force_stop_drives_immediate_queued_prompt_and_notifies_remote_ssh_owner() {
+    // Part A: local session with an immediate queued item dispatches it right after force_stop.
+    {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let (second_tx, second_rx) = channel();
+        let worker = std::thread::spawn(move || {
+            agent.handshake(false);
+            let stuck = agent.next_line();
+            assert_eq!(stuck["method"], "session/prompt");
+            let cancel1 = agent.next_line();
+            assert_eq!(cancel1["method"], "session/cancel");
+            let cancel2 = agent.next_line();
+            assert_eq!(cancel2["method"], "session/cancel");
+
+            // Immediate queued prompt arrives automatically after force_stop settles the stuck turn.
+            let next = agent.next_line();
+            assert_eq!(next["method"], "session/prompt");
+            let _ = second_tx.send(next.clone());
+            reply(&agent, &next, json!({ "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+        let id = open(spec(directory.path()), io).unwrap().id;
+        prompt(&id, "卡住的第一轮").unwrap();
+        wait_for(|| (snapshot_of(&id).state == "running").then_some(()), "进入 running");
+        queue(
+            &id,
+            queue::QueueOp::Add {
+                text: "立即插队消息".into(),
+                attachments: vec![],
+                labels: vec![],
+                immediate: true,
+            },
+        )
+        .unwrap();
+        cancel(&id).unwrap();
+        wait_for(|| (snapshot_of(&id).state == "stopping").then_some(()), "进入 stopping");
+        force_stop(&id).unwrap();
+
+        let dispatched = second_rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        assert_eq!(dispatched["params"]["prompt"][0]["text"], "立即插队消息");
+        wait_for(
+            || {
+                let snap = snapshot_of(&id);
+                (snap.state == "ready" && snap.last_turn_reason == "end_turn" && snap.queue.items.is_empty()).then_some(())
+            },
+            "插队项自动发送并正常完成",
+        );
+        close(&id).unwrap();
+        worker.join().unwrap();
+    }
+
+    // Part B: SSH-owned session forwards `_cliora/force_stop` to the remote kernel.
+    {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let (remote_force_tx, remote_force_rx) = channel();
+        let worker = std::thread::spawn(move || {
+            agent.handshake(false);
+            let stuck = agent.next_line();
+            assert_eq!(stuck["method"], "session/prompt");
+            let cancel1 = agent.next_line();
+            assert_eq!(cancel1["method"], "session/cancel");
+            let cancel2 = agent.next_line();
+            assert_eq!(cancel2["method"], "session/cancel");
+            let remote_force = agent.next_line();
+            assert_eq!(remote_force["method"], "_cliora/force_stop");
+            let _ = remote_force_tx.send(());
+            reply(&agent, &remote_force, json!({}));
+            let end = agent.next_line();
+            assert_eq!(end["method"], "_cliora/end");
+            reply(&agent, &end, json!({}));
+            agent.stay_connected();
+        });
+        let mut start = spec(directory.path());
+        start.ssh_owner = Some((uuid::Uuid::new_v4(), false));
+        let id = open(start, io).unwrap().id;
+        prompt(&id, "远端卡住的轮次").unwrap();
+        wait_for(|| (snapshot_of(&id).state == "running").then_some(()), "远端进入 running");
+        cancel(&id).unwrap();
+        wait_for(|| (snapshot_of(&id).state == "stopping").then_some(()), "远端进入 stopping");
+        force_stop(&id).unwrap();
+        remote_force_rx.recv_timeout(Duration::from_secs(8)).unwrap();
+        let snap = snapshot_of(&id);
+        assert_eq!(snap.state, "ready");
+        assert_eq!(snap.stopping_since, None);
+        assert!(notices(&snap).contains(&"force_stopped"));
+        close(&id).unwrap();
+        worker.join().unwrap();
+    }
+}

@@ -201,9 +201,44 @@ export function createAcpStore(options: {
     for (;;) {
       const batch = events.splice(0, whole ? events.length : FOLD_SLICE_EVENTS);
       if (!batch.length) break;
+      const beforeSeq = updated?.snapshot.seq ?? -Infinity;
+      const beforeStoppingSince = updated?.snapshot.stoppingSince ?? null;
       try {
         replacedTimeline ||= batch.some((event) => event.kind === 'snapshot' || event.kind === 'rekey');
         updated = applyAcpEvents(updated ?? undefined, batch) ?? updated;
+        // Propagate `status.stoppingSince` onto the folded snapshot (and clear it
+        // whenever a status update leaves `stopping`) without cloning snapshots on
+        // unrelated streaming/running updates (ADR-12).
+        if (updated) {
+          let effectiveSeq = beforeSeq;
+          let seenSince: number | null = beforeStoppingSince;
+          let needsPatch = false;
+          for (const event of batch) {
+            if (!event || typeof event.seq !== 'number') continue;
+            if (event.kind === 'snapshot') {
+              if (event.snapshot && event.snapshot.id === event.sessionId && event.seq >= effectiveSeq) {
+                effectiveSeq = event.seq;
+                seenSince = event.snapshot.stoppingSince ?? null;
+                needsPatch = false;
+              }
+              continue;
+            }
+            if (event.seq <= effectiveSeq) continue;
+            if (event.kind === 'status') {
+              const status = event.status;
+              if (status && typeof status.state === 'string' && status.foreground && status.background && Array.isArray(status.pending)) {
+                effectiveSeq = event.seq;
+                seenSince = status.state === 'stopping'
+                  ? (typeof status.stoppingSince === 'number' ? status.stoppingSince : seenSince)
+                  : null;
+                needsPatch = true;
+              }
+            }
+          }
+          if (needsPatch && (updated.snapshot.stoppingSince ?? null) !== seenSince) {
+            updated = { snapshot: { ...updated.snapshot, stoppingSince: seenSince } };
+          }
+        }
       } catch (error) {
         failures += 1;
         try { reportFoldError(id, error); } catch { /* a failing reporter must not stop the frame */ }

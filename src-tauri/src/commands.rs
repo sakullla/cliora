@@ -4041,6 +4041,14 @@ pub async fn acp_cancel(session_id: String) -> Result<(), ApiError> {
     blocking(move || crate::acp::cancel(&session_id).map_err(native_error)).await
 }
 
+/// Force-stop a stuck turn that ignored `session/cancel`: withdraws waiting
+/// cards, cleans up local/remote prompt state, appends a `force_stopped`
+/// notice, and settles the turn as cancelled (ADR-12).
+#[tauri::command]
+pub async fn acp_force_stop(session_id: String) -> Result<(), ApiError> {
+    blocking(move || crate::acp::force_stop(&session_id).map_err(native_error)).await
+}
+
 /// Answer a pending authorization request once. A missing option withdraws it.
 #[tauri::command]
 pub async fn acp_respond_permission(

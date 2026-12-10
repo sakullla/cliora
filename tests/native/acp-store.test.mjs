@@ -258,3 +258,42 @@ test('out-of-order buffered events sort by seq so an earlier ready status is not
   assert.equal(store.get('a1').snapshot.info.title, '任务标题');
   assert.equal(store.get('a1').snapshot.seq, 4);
 });
+
+test('status updates propagate stoppingSince into snapshot and clear it when leaving stopping (ADR-12)', () => {
+  const frames = manualFrames();
+  const store = createAcpStore({ schedule: frames.schedule });
+  const fg = { state: 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } };
+  const bg = { known: false, items: [] };
+  store.register(snapshot('a1', { seq: 1, state: 'running', stoppingSince: null }));
+
+  store.push({
+    sessionId: 'a1',
+    seq: 2,
+    kind: 'status',
+    status: { state: 'stopping', foreground: fg, background: bg, pending: [], lastTurnReason: '', endReason: '', stoppingSince: 1_700_000_000_000 },
+  });
+  frames.frame();
+  assert.equal(store.get('a1').snapshot.state, 'stopping');
+  assert.equal(store.get('a1').snapshot.stoppingSince, 1_700_000_000_000);
+
+  // Repeated stopping status keeps the timestamp continuous.
+  store.push({
+    sessionId: 'a1',
+    seq: 3,
+    kind: 'status',
+    status: { state: 'stopping', foreground: fg, background: bg, pending: [], lastTurnReason: '', endReason: '', stoppingSince: 1_700_000_000_000 },
+  });
+  frames.frame();
+  assert.equal(store.get('a1').snapshot.stoppingSince, 1_700_000_000_000);
+
+  // Leaving stopping clears stoppingSince back to null.
+  store.push({
+    sessionId: 'a1',
+    seq: 4,
+    kind: 'status',
+    status: { state: 'ready', foreground: fg, background: bg, pending: [], lastTurnReason: 'cancelled', endReason: '', stoppingSince: null },
+  });
+  frames.frame();
+  assert.equal(store.get('a1').snapshot.state, 'ready');
+  assert.equal(store.get('a1').snapshot.stoppingSince, null);
+});

@@ -2187,6 +2187,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   acpBridge.current = {
     send: (id, text, attachments) => promptConversation(id, text, attachments),
     stop: (id) => stopConversation(id),
+    forceStop: (id) => forceStopConversation(id),
     answer: (id, requestId, optionId) => answerConversation(id, requestId, optionId),
     answerAccess: (id, accessId, decision) => answerConversationAccess(id, accessId, decision),
     revokeGrants: (id, kinds) => acp.revokeGrants(id, kinds),
@@ -3958,6 +3959,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // If the turn already settled on the host while this view still held a
       // stale "running" snapshot, re-sync from the authoritative snapshot so
       // the conversation never stays stuck with a Stop button.
+      const fresh = await acp.session(sessionId).catch(() => null);
+      if (fresh) {
+        registerConversation(fresh);
+        if (!acpTurnActive(fresh) && fresh.state !== 'waiting_permission') return;
+      }
+      throw error;
+    }
+  }
+
+  /** Force-stop a stuck turn after the stopping grace period expires (ADR-12). */
+  async function forceStopConversation(sessionId: string) {
+    try {
+      await acp.forceStop(sessionId);
+    } catch (error) {
       const fresh = await acp.session(sessionId).catch(() => null);
       if (fresh) {
         registerConversation(fresh);

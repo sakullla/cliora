@@ -146,6 +146,22 @@ class Owner:
         for item in self.queue["items"]:
             item.pop("immediate", None)
 
+    async def force_stop(self):
+        """Force-clear a stuck turn on the remote kernel and drive/pause the queue (ADR-12)."""
+        self.active = False
+        self.following = False
+        for req_id, (_, _, req_method, _) in list(self.requests.items()):
+            if req_method == "session/prompt":
+                self.requests.pop(req_id, None)
+        if self.native:
+            cancel_frame = {"jsonrpc": "2.0", "method": "session/cancel", "params": {"sessionId": self.native}}
+            try:
+                self.agent.stdin.write(encode(cancel_frame))
+                await self.agent.stdin.drain()
+            except (OSError, RuntimeError):
+                pass
+        self.after_turn("cancelled")
+
     def after_turn(self, reason):
         """The same rule as the desktop host: a normal end sends the head, a stop
         for "send now" sends it, any other end pauses the queue."""
@@ -297,11 +313,22 @@ class Owner:
                             self.remember(data)
                         if params.get("sessionId") == self.native and update.get("sessionUpdate") == "state_update":
                             state = update.get("state")
-                            name = state.get("state") if isinstance(state, dict) else state
+                            if isinstance(state, dict):
+                                name = state.get("state")
+                                stop_reason = state.get("stopReason") or update.get("stopReason")
+                            else:
+                                name = state
+                                stop_reason = update.get("stopReason")
                             if name in ("idle", "cancelled", "canceled", "failed", "error") and self.active:
                                 self.active = False
                                 self.following = False
-                                self.after_turn({"idle": "end_turn", "canceled": "cancelled"}.get(name, name))
+                                if name == "idle":
+                                    reason = stop_reason if isinstance(stop_reason, str) and stop_reason else "end_turn"
+                                else:
+                                    reason = name
+                                if reason == "canceled":
+                                    reason = "cancelled"
+                                self.after_turn(reason)
                     elif method == "$/cancel_request":
                         self.pending.pop(params.get("requestId"), None)
                     self.notify(frame, data)
@@ -391,6 +418,9 @@ class Owner:
                     for request in self.pending.values():
                         self.notify(request)
                     writer.write(encode(result(ident, {"truncated": self.clipped, "queue": self.queue_view()})))
+                elif method == "_cliora/force_stop" and self.live:
+                    await self.force_stop()
+                    writer.write(encode(result(ident, {})))
                 elif method == "_cliora/queue" and self.live:
                     try:
                         taken = self.apply_queue(params)

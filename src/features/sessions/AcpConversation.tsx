@@ -189,6 +189,7 @@ export type AcpConversationHandle = AcpComposerHandle & {
 export type AcpConversationBridge = {
   send: (sessionId: string, text: string, attachments: AcpAttachment[]) => Promise<void>;
   stop: (sessionId: string) => Promise<void>;
+  forceStop: (sessionId: string) => Promise<void>;
   answer: (sessionId: string, requestId: string, optionId: string | null) => Promise<void>;
   answerAccess: (sessionId: string, accessId: string, decision: AccessAnswer) => Promise<void>;
   revokeGrants: (sessionId: string, kinds: AcpAccessKind[]) => Promise<void>;
@@ -422,6 +423,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 
   const onSend = useCallback((text: string, attachments: AcpAttachment[]) => bridge.current.send(sessionId, text, attachments), [bridge, sessionId]);
   const onStop = useCallback(() => bridge.current.stop(sessionId), [bridge, sessionId]);
+  const onForceStop = useCallback(() => bridge.current.forceStop(sessionId), [bridge, sessionId]);
   const onAnswer = useCallback((requestId: string, optionId: string | null) => bridge.current.answer(sessionId, requestId, optionId), [bridge, sessionId]);
   const onAnswerAccess = useCallback((accessId: string, decision: AccessAnswer) => bridge.current.answerAccess(sessionId, accessId, decision), [bridge, sessionId]);
   const onRevokeGrants = useCallback((kinds: AcpAccessKind[]) => bridge.current.revokeGrants(sessionId, kinds), [bridge, sessionId]);
@@ -1753,6 +1755,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             await onSend(text, attachments);
           }}
           onStop={() => void run('stop', onStop)}
+          onForceStop={() => void run('forceStop', onForceStop)}
           onListFiles={onListFiles}
           onReadImage={onReadImage}
           onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
