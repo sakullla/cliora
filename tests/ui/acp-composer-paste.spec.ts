@@ -245,3 +245,42 @@ test('R6 / ADR-10: oversized draft attachments warn visibly without silent loss,
   await expect.poll(async () => (await testState(page)).attachments.at(-1)?.[1]?.length ?? 0).toBe(2);
   await expect(reloaded.locator('[data-acp-draft-unsaved]')).toHaveCount(0);
 });
+
+test('R6 / ADR-10: unsaved attachment notice survives restore id remapping and clears on plain-text send with an empty tray', async ({ page }) => {
+  // Simulate desktop restart where saved session old-a1 had oversized unsaved attachments
+  // and restore_workbench_sessions assigns it new session id new-a1.
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('__t7b_seeded_unsaved')) {
+      sessionStorage.setItem('__t7b_seeded_unsaved', '1');
+      localStorage.setItem('cliora:acp-draft-unsaved', JSON.stringify(['old-a1']));
+    }
+  });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'new-a1', agent: imageAgent })],
+    restoredSessions: { 'old-a1': 'new-a1' },
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page, 'new-a1');
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  // Remapping old-a1 -> new-a1 preserves the unsaved flag and surfaces the reload notice on new-a1.
+  const reloadNotice = panel.locator('[data-acp-draft-unsaved="reloaded"]');
+  await expect(reloadNotice).toBeVisible();
+  await expect(reloadNotice).toContainText('未保存');
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(0);
+
+  // Sending a plain-text prompt with an empty tray clears both the notice and persisted flag.
+  await input.fill('继续处理无附件消息');
+  await input.press('Enter');
+  await expect.poll(async () => (await testState(page)).prompts).toEqual([['new-a1', '继续处理无附件消息']]);
+  await expect(reloadNotice).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:acp-draft-unsaved'))).toBeNull();
+
+  // A subsequent reload does not resurrect the cleared notice.
+  await page.reload();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(inputOf(panelOf(page, 'new-a1'))).toBeVisible();
+  await expect(panelOf(page, 'new-a1').locator('[data-acp-draft-unsaved]')).toHaveCount(0);
+});

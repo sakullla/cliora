@@ -94,6 +94,8 @@ type Config = {
   promptFixtures?: Array<{ id: string; title: string; body: string; version?: number; preview?: string; tags?: string[]; favorite?: boolean }>;
   /** Optional `secret_access_options` response fixture for local secret prompt preparation tests. */
   secretAccessOptions?: Record<string, unknown>;
+  /** Restored session id map returned by `restore_workbench_sessions` (`oldId -> newId`). */
+  restoredSessions?: Record<string, string>;
   /** Draft attachments the host already keeps, by draft key (ADR-6). They live in
    *  sessionStorage like the host's database, so a reload reads them back. */
   draftAttachments?: Record<string, unknown[]>;
@@ -552,8 +554,30 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'set_preferred_terminal') return settings();
           if (command === 'get_tray_status') return { available: true, error: null };
           if (command === 'list_workbench_sessions') return state.sessions;
-          if (command === 'list_workbench_restore_sessions') return (config.restoreFailures ?? [])
-            .map((item) => item.session).filter((session) => !state.forgottenRestoreIds.includes(String(session.id)));
+          if (command === 'list_workbench_restore_sessions') {
+            const restoredEntries = !sessionStorage.getItem('__acpMockRestoredDone')
+              ? Object.entries(config.restoredSessions ?? {}).map(([oldId, newId]) => {
+                const target = find(newId);
+                return {
+                  id: oldId,
+                  toolId: target?.toolId ?? 'codex',
+                  projectId: target?.projectId ?? null,
+                  directory: target?.directory ?? 'C:/work',
+                  mode: target?.mode ?? 'normal',
+                  interaction: 'acp',
+                  startedAt: 1,
+                  stoppedAt: 2,
+                  nativeId: target?.nativeSessionId ?? null,
+                  accountId: null,
+                  contextId: null,
+                };
+              })
+              : [];
+            return [
+              ...restoredEntries,
+              ...(config.restoreFailures ?? []).map((item) => item.session),
+            ].filter((session) => !state.forgottenRestoreIds.includes(String(session.id)));
+          }
           if (command === 'restore_workbench_sessions') {
             const failures = (config.restoreFailures ?? []).map((item) => ({ session: item.session, detail: item.detail, candidates: item.candidates ?? [] }));
             if (config.holdRestoreReport) {
@@ -564,7 +588,9 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               await new Promise<void>((resolve) => { state.releaseRestoreReport = resolve; });
               state.releaseRestoreReport = null;
             }
-            return { restored: {}, failures };
+            const restored = !sessionStorage.getItem('__acpMockRestoredDone') ? (config.restoredSessions ?? {}) : {};
+            if (Object.keys(restored).length) sessionStorage.setItem('__acpMockRestoredDone', '1');
+            return { restored, failures };
           }
           if (command === 'forget_workbench_restore') {
             state.forgottenRestoreIds.push(args.sessionId);

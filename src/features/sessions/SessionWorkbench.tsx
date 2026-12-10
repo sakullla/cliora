@@ -54,7 +54,13 @@ import { WorkbenchLauncher } from './WorkbenchLauncher';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
-import { ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, clearAcpDraft, remapAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
+import {
+  ACP_DRAFT_ATTACHMENTS_MOVED_EVENT,
+  clearAcpDraft,
+  clearUnsavedAcpDraftAttachments,
+  remapAcpDraft,
+  writeAcpDraft,
+} from './acp/acpDraftStorage';
 import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
 import { observeContextNoticeUsage, readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
@@ -594,6 +600,7 @@ function SessionUploadNotice({ task, progressLabel, progressText, failedTitle, r
 
 /** A forgotten conversation's draft attachments go with it (ADR-6). */
 function forgetDraftAttachments(id: string) {
+  clearUnsavedAcpDraftAttachments(id);
   void acp.deleteDraftAttachments(id).catch(() => {});
 }
 
@@ -689,8 +696,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  newer sequence is kept: an older read must not undo output that already arrived. */
   function registerConversation(snapshot: AcpSessionSnapshot | null | undefined) {
     if (snapshot && retiredSessionIds.current.has(snapshot.id)) return;
-    if (snapshot?.info?.usage) observeContextNoticeUsage(snapshot.id, snapshot.info.usage);
     acpStore.register(snapshot);
+    if (snapshot && acpStore.get(snapshot.id)?.snapshot === snapshot && snapshot.info?.usage) {
+      observeContextNoticeUsage(snapshot.id, snapshot.info.usage);
+    }
   }
   /** The summary of a session's native conversation, or null for a terminal session. */
   function conversationOf(id: string): AcpSummary | null {
@@ -1422,9 +1431,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!alive || !event || typeof event.sessionId !== 'string') return;
       if (acpStore.retired(event.sessionId) || retiredSessionIds.current.has(event.sessionId)) return;
       const known = acpStore.known(event.sessionId);
-      // Track context usage drops below 0.6 even while a conversation is hidden (R7, ADR-10).
-      if (event.kind === 'info') observeContextNoticeUsage(event.sessionId, event.info?.usage);
-      else if (event.kind === 'snapshot') observeContextNoticeUsage(event.sessionId, event.snapshot.info?.usage);
+      const existing = acpStore.get(event.sessionId);
+      // Track context usage drops below 0.6 even while a conversation is hidden,
+      // skipping stale seq snapshots/events that acpStore will discard (R7, ADR-10).
+      if (event.kind === 'snapshot') {
+        if (event.snapshot && event.snapshot.id === event.sessionId
+          && (!existing || event.seq >= existing.snapshot.seq)) {
+          observeContextNoticeUsage(event.sessionId, event.snapshot.info?.usage);
+        }
+      } else if (event.kind === 'info') {
+        if (existing ? event.seq > existing.snapshot.seq : known) {
+          observeContextNoticeUsage(event.sessionId, event.info?.usage);
+        }
+      }
       // Folded with the other events of this frame, then only that session's view renders.
       acpStore.push(event);
       // A conversation this window has not seen yet (another window started it): read the

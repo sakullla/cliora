@@ -3,9 +3,16 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { codeFold, splitImageSources } from '../../src/features/sessions/acp/acpView.ts';
 import {
+  ACP_DRAFT_ATTACHMENTS_MOVED_EVENT,
   ACP_DRAFT_MAX_CHARS,
   ACP_DRAFT_STORAGE_KEY,
+  ACP_DRAFT_UNSAVED_ATTACHMENTS_KEY,
+  clearAcpDraft,
+  clearUnsavedAcpDraftAttachments,
+  hasUnsavedAcpDraftAttachments,
+  markUnsavedAcpDraftAttachments,
   readAcpDraft,
+  remapAcpDraft,
   writeAcpDraft,
 } from '../../src/features/sessions/acp/acpDraftStorage.ts';
 import {
@@ -342,4 +349,48 @@ test('a draft keeps its pictures and files for the host, and a missing file come
   assert.equal(restored[1].missing, undefined);
   assert.equal(restored[2].missing, true);
   assert.deepEqual(restored.map((item) => item.id), ['r-1', 'r-2', 'r-3']);
+});
+
+test('R6 / ADR-10: unsaved oversized draft attachment flag remaps on restore and clears with clearAcpDraft unless kept', () => {
+  const memory = new Map();
+  const dispatched = [];
+  globalThis.window = {
+    localStorage: {
+      getItem: (key) => memory.get(key) ?? null,
+      setItem: (key, value) => memory.set(key, value),
+      removeItem: (key) => memory.delete(key),
+    },
+    dispatchEvent: (event) => {
+      dispatched.push([event.type, event.detail]);
+      return true;
+    },
+  };
+  try {
+    // Remapping moves the unsaved flag even when there is no plain-text draft.
+    markUnsavedAcpDraftAttachments('old-only-attachments');
+    assert.equal(hasUnsavedAcpDraftAttachments('old-only-attachments'), true);
+    remapAcpDraft('old-only-attachments', 'new-only-attachments');
+    assert.equal(hasUnsavedAcpDraftAttachments('old-only-attachments'), false);
+    assert.equal(hasUnsavedAcpDraftAttachments('new-only-attachments'), true);
+    assert.deepEqual(dispatched, [[ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, 'new-only-attachments']]);
+
+    // Clearing only the text draft keeps the unsaved-attachments flag intact.
+    writeAcpDraft('new-only-attachments', 'some text');
+    clearAcpDraft('new-only-attachments', { keepUnsavedAttachments: true });
+    assert.equal(readAcpDraft('new-only-attachments'), '');
+    assert.equal(hasUnsavedAcpDraftAttachments('new-only-attachments'), true);
+
+    // Full clearAcpDraft clears both text and unsaved flag.
+    clearAcpDraft('new-only-attachments');
+    assert.equal(hasUnsavedAcpDraftAttachments('new-only-attachments'), false);
+    assert.equal(memory.has(ACP_DRAFT_UNSAVED_ATTACHMENTS_KEY), false);
+
+    // Explicit clear helper is idempotent.
+    markUnsavedAcpDraftAttachments('s-forget');
+    clearUnsavedAcpDraftAttachments('s-forget');
+    clearUnsavedAcpDraftAttachments('s-forget');
+    assert.equal(hasUnsavedAcpDraftAttachments('s-forget'), false);
+  } finally {
+    delete globalThis.window;
+  }
 });

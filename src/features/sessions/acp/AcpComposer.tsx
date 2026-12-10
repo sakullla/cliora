@@ -19,7 +19,15 @@ import { AcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
 import { AcpSettings } from './AcpSettings';
 import { AcpTelemetryMeter } from './AcpTelemetryMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
-import { ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, clearAcpDraft, readAcpDraft, writeAcpDraft } from './acpDraftStorage';
+import {
+  ACP_DRAFT_ATTACHMENTS_MOVED_EVENT,
+  clearAcpDraft,
+  clearUnsavedAcpDraftAttachments,
+  hasUnsavedAcpDraftAttachments,
+  markUnsavedAcpDraftAttachments,
+  readAcpDraft,
+  writeAcpDraft,
+} from './acpDraftStorage';
 import { resolveRetryDegradation } from './acpSummary';
 import {
   beginAcpSend, composerAttachments, endAcpSend, queueOf, queuePreview, queuedLabels,
@@ -152,52 +160,6 @@ function validateImageDataUrl(mimeType: string, dataBase64: string): Promise<boo
 
 let attachmentSeq = 0;
 const nextAttachmentId = () => `attachment-${Date.now().toString(36)}-${(attachmentSeq += 1)}`;
-
-/** Records sessions whose draft attachments exceeded the 24 MiB save bound so a reload
- *  still informs the reader instead of dropping them silently (R6, ADR-10). */
-const UNSAVED_DRAFT_ATTACHMENTS_KEY = 'cliora:acp-draft-unsaved';
-const UNSAVED_DRAFT_MAX_ENTRIES = 40;
-
-function readUnsavedDraftKeys(): string[] {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return [];
-    const raw = window.localStorage.getItem(UNSAVED_DRAFT_ATTACHMENTS_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as unknown;
-    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && item.length > 0) : [];
-  } catch {
-    return [];
-  }
-}
-
-function writeUnsavedDraftKeys(keys: string[]) {
-  try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    const bounded = keys.slice(-UNSAVED_DRAFT_MAX_ENTRIES);
-    if (!bounded.length) window.localStorage.removeItem(UNSAVED_DRAFT_ATTACHMENTS_KEY);
-    else window.localStorage.setItem(UNSAVED_DRAFT_ATTACHMENTS_KEY, JSON.stringify(bounded));
-  } catch {
-    // Ignore storage quota / privacy-mode failures.
-  }
-}
-
-function hasUnsavedDraftFlag(sessionId: string): boolean {
-  return Boolean(sessionId) && readUnsavedDraftKeys().includes(sessionId);
-}
-
-function markUnsavedDraftFlag(sessionId: string): void {
-  if (!sessionId) return;
-  const next = readUnsavedDraftKeys().filter((item) => item !== sessionId);
-  next.push(sessionId);
-  writeUnsavedDraftKeys(next);
-}
-
-function clearUnsavedDraftFlag(sessionId: string): void {
-  if (!sessionId) return;
-  const current = readUnsavedDraftKeys();
-  const next = current.filter((item) => item !== sessionId);
-  if (next.length !== current.length) writeUnsavedDraftKeys(next);
-}
 
 type FileState = { query: string; files: string[]; truncated: boolean; loading: boolean; error: string };
 /** Why the last send was held back, said once until the person types or it clears. */
@@ -455,7 +417,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (!draftDirtyRef.current) return;
       draftDirtyRef.current = false;
       if (draftRef.current.trim()) writeAcpDraft(sessionIdRef.current, expandedDraft());
-      else clearAcpDraft(sessionIdRef.current);
+      else clearAcpDraft(sessionIdRef.current, { keepUnsavedAttachments: true });
     };
     window.addEventListener('pagehide', flushIfDirty);
     window.addEventListener('beforeunload', flushIfDirty);
@@ -474,14 +436,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
     if (!draft.trim()) {
       draftDirtyRef.current = false;
-      clearAcpDraft(sessionId);
+      clearAcpDraft(sessionId, { keepUnsavedAttachments: true });
       return undefined;
     }
     draftDirtyRef.current = true;
     const timer = window.setTimeout(() => {
       draftDirtyRef.current = false;
       if (draftRef.current.trim()) writeAcpDraft(sessionId, expandedDraft());
-      else clearAcpDraft(sessionId);
+      else clearAcpDraft(sessionId, { keepUnsavedAttachments: true });
     }, 180);
     return () => {
       window.clearTimeout(timer);
@@ -500,15 +462,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     return () => window.removeEventListener(ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, moved);
   }, []);
   useEffect(() => {
+    setDraftAttachmentsUnsaved(false);
+  }, [sessionId]);
+  useEffect(() => {
     let cancelled = false;
     setAttachmentsLoadedFor(null);
-    setDraftAttachmentsUnsaved(false);
-    const hadAttachments = attachmentsRef.current.some((item) => item.type === 'image' || item.type === 'file');
     acp.draftAttachments(sessionId).then((saved) => {
       if (cancelled) return;
-      if (!hadAttachments) {
-        setDraftAttachmentsReloadLost(hasUnsavedDraftFlag(sessionId));
-      }
+      setDraftAttachmentsReloadLost(hasUnsavedAcpDraftAttachments(sessionId));
       if (!saved.length) {
         savedAttachmentsRef.current = { sessionId, signature: '' };
         return;
@@ -546,7 +507,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       pendingAttachmentsRef.current = null;
       savedAttachmentsRef.current = { sessionId: targetSession, signature };
       if (!kept.length) {
-        clearUnsavedDraftFlag(targetSession);
+        clearUnsavedAcpDraftAttachments(targetSession);
         if (sessionIdRef.current === targetSession) {
           setDraftAttachmentsUnsaved(false);
           setDraftAttachmentsReloadLost(false);
@@ -558,14 +519,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       // instead of silently dropping the previously saved row (R6, ADR-10).
       void acp.setDraftAttachments(targetSession, kept).then(
         () => {
-          clearUnsavedDraftFlag(targetSession);
+          clearUnsavedAcpDraftAttachments(targetSession);
           if (draftSaveSeqRef.current === seq && sessionIdRef.current === targetSession) {
             setDraftAttachmentsUnsaved(false);
             setDraftAttachmentsReloadLost(false);
           }
         },
         () => {
-          markUnsavedDraftFlag(targetSession);
+          markUnsavedAcpDraftAttachments(targetSession);
           if (draftSaveSeqRef.current === seq && sessionIdRef.current === targetSession) {
             setDraftAttachmentsUnsaved(true);
             setDraftAttachmentsReloadLost(false);
@@ -1508,6 +1469,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           clearAcpDraft(sessionId);
           setTextBlocks([]);
         }
+        clearUnsavedAcpDraftAttachments(sessionId);
+        setDraftAttachmentsReloadLost(false);
         setDraft((current) => (current === sentDraft ? '' : current));
       }
     } catch (value) {
@@ -1600,7 +1563,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         draftRef.current = '';
         draftDirtyRef.current = false;
         clearAcpDraft(sessionId);
-        clearUnsavedDraftFlag(sessionId);
+        clearUnsavedAcpDraftAttachments(sessionId);
         setDraftAttachmentsReloadLost(false);
         setDraft('');
         setCaret(0);
@@ -1680,7 +1643,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         draftRef.current = '';
         draftDirtyRef.current = false;
         clearAcpDraft(sessionId);
-        clearUnsavedDraftFlag(sessionId);
+        clearUnsavedAcpDraftAttachments(sessionId);
         setDraftAttachmentsReloadLost(false);
         setTextBlocks([]);
         setCaret(0);
@@ -1767,7 +1730,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       setCaret(text.length);
       draftDirtyRef.current = false;
       if (text.trim()) writeAcpDraft(sessionIdRef.current, text);
-      else clearAcpDraft(sessionIdRef.current);
+      else clearAcpDraft(sessionIdRef.current, { keepUnsavedAttachments: true });
       return true;
     }
     setText(text, text.length);
@@ -2284,7 +2247,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         aria-label={t('sessions.acpNoticeDismiss')}
         title={t('sessions.acpNoticeDismiss')}
         onClick={() => {
-          clearUnsavedDraftFlag(sessionId);
+          clearUnsavedAcpDraftAttachments(sessionId);
           setDraftAttachmentsReloadLost(false);
         }}
       >

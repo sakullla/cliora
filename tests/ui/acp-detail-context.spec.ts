@@ -524,4 +524,22 @@ test('R7 / ADR-10: usage dropping below 0.6 and crossing 0.8 while hidden rearms
   await tabOf(page, 'bg1').click();
   await expect(notice).toBeVisible();
   await expect(notice).toContainText('88%');
+
+  // Dismiss again at seq=24, hide bg1, and deliver stale out-of-order seq<=24 events
+  // carrying <60% usage: stale events must NOT falsely rearm the dismissed notice.
+  await notice.locator('[data-acp-context-dismiss]').click();
+  await expect(notice).toHaveCount(0);
+  await tabOf(page, 'bg2').click();
+  await expect(panelOf(page, 'bg2')).toBeVisible();
+  await page.evaluate(({ staleInfo }) => {
+    const win = window as any;
+    win.__acpEvent({ sessionId: 'bg1', seq: 10, kind: 'info', info: staleInfo });
+    const current = win.__acpTest.conversations.find((item: any) => item.id === 'bg1');
+    win.__acpEvent({ sessionId: 'bg1', seq: 11, kind: 'snapshot', snapshot: { ...current, seq: 11, info: staleInfo } });
+  }, { staleInfo: usage(40000) });
+  await setUsage(page, 'bg1', 178000, seq++); // 89% at newer seq
+
+  await tabOf(page, 'bg1').click();
+  await expect(one.locator('[data-acp-telemetry]')).toHaveAttribute('aria-valuenow', '178000');
+  await expect(notice).toHaveCount(0);
 });
