@@ -308,7 +308,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       const tokens = commandTokens(call.command);
       return tokens ? { toolKind: kind, tokens } : null;
     };
-    const ruleProjectKey = (snapshot: any) => snapshot.projectId ?? snapshot.directory;
+    const ruleProjectKey = (snapshot: any) => String(snapshot.projectId ?? snapshot.directory ?? '').trim();
     const preferences = () => ({ schema_version: 1, managed_tools: ['codex'], theme: config.theme ?? 'light', remote_ssh_enabled: !!config.remoteHost, keep_awake_while_generating: keepAwake() });
     const codexSummary = { id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' };
     /* The host's queue (src-tauri/src/acp/queue.rs): it lives with the session and sends
@@ -471,11 +471,11 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       /** The agent asks for authorization (ADR-9): the mock decides it like the host —
        *  auto-approval, then a saved rule, otherwise a card (with a rule candidate when
        *  the request's scope reads reliably). `command` is the execute request's command. */
-      __acpAskPermission: (sessionId: string, call: { callId: string; title: string; toolKind: string; command?: string; requestId: string; turnId?: string }) => {
+      __acpAskPermission: (sessionId: string, call: { callId: string; title: string; toolKind: string; command?: string; requestId: string; turnId?: string; options?: Array<{ optionId: string; name: string; kind: string }> }) => {
         const snapshot = find(sessionId) as any;
         if (!snapshot) return;
         const turnId = call.turnId ?? 'turn-1';
-        const options = [
+        const options = call.options ?? [
           { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
           { optionId: 'allow-always', name: '总是允许', kind: 'allow_always' },
           { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
@@ -484,12 +484,13 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           kind: 'tool', id: `tool:${call.callId}`, callId: call.callId, title: call.title, toolKind: call.toolKind, status: 'pending',
           content: [], locations: [], rawInput: call.command ? JSON.stringify({ command: call.command }) : null, capabilities: [], turnId, subagent: null, permission: null,
         };
-        const scope = requestScope(call);
+        const projectKey = ruleProjectKey(snapshot);
+        const scope = projectKey ? requestScope(call) : null;
         const notice = (code: string, rule?: any) => ({
           kind: 'notice', id: `notice-${call.requestId}`, level: 'info', code, text: `已自动允许：${call.title}（允许一次）`, turnId, source: 'host', subagent: null,
           ...(rule ? { rule: { ruleId: rule.id, toolKind: rule.toolKind, ...(rule.commandPrefix ? { commandPrefix: rule.commandPrefix } : {}), label: rule.label } } : {}),
         });
-        const rule = scope && ruleStore().find((item) => item.projectKey === ruleProjectKey(snapshot) && item.toolId === snapshot.toolId && item.toolKind === scope.toolKind
+        const rule = scope && ruleStore().find((item) => item.projectKey === projectKey && item.toolId === snapshot.toolId && item.toolKind === scope.toolKind
           && (scope.tokens
             ? !!item.commandPrefix && item.commandPrefix.split(/\s+/).every((token: string, index: number) => scope.tokens![index] === token)
             : !item.commandPrefix));
@@ -1040,7 +1041,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             const tool = (snapshot?.timeline ?? []).find((item: any) => item.kind === 'tool' && item.permission?.requestId === args.requestId);
             const candidate = tool?.permission?.ruleCandidate;
             if (!snapshot || !tool || !snapshot.pending.includes(args.requestId)) throw { message: '该授权请求已结束' };
-            if (!candidate) throw { message: '此请求无法保存为规则' };
+            if (!candidate || !ruleProjectKey(snapshot)) throw { message: '此请求无法保存为规则' };
             const once = tool.permission.options.filter((option: any) => option.kind === 'allow_once');
             const rules = ruleStore();
             const existing = rules.find((rule) => rule.projectKey === ruleProjectKey(snapshot) && rule.toolId === snapshot.toolId

@@ -40,7 +40,7 @@ function running(overrides: Record<string, unknown> = {}) {
   });
 }
 
-async function ask(page: Page, call: { callId: string; title: string; toolKind: string; command?: string; requestId: string }) {
+async function ask(page: Page, call: { callId: string; title: string; toolKind: string; command?: string; requestId: string; options?: Array<{ optionId: string; name: string; kind: string }> }) {
   await page.evaluate((value) => (window as any).__acpAskPermission('a1', value), call);
 }
 
@@ -57,6 +57,22 @@ test('the settings popover switches auto-approval: the badge appears and the nex
   await panel.locator('[data-acp-settings-more]').click();
   const popover = panel.locator('[data-acp-settings-popover]');
   await expect(popover).toBeVisible();
+  const autoRow = popover.locator('[data-acp-auto-approve-switch]');
+  const siblingRow = popover.locator('[data-setting]').first();
+  const [autoBox, siblingBox, popoverBox] = await Promise.all([
+    autoRow.boundingBox(),
+    siblingRow.boundingBox(),
+    popover.boundingBox(),
+  ]);
+  expect(autoBox).not.toBeNull();
+  expect(siblingBox).not.toBeNull();
+  expect(popoverBox).not.toBeNull();
+  // Auto-approve switch sits inside the padded settings body, aligned with sibling rows.
+  const autoPadLeft = await autoRow.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
+  const siblingPadLeft = await siblingRow.evaluate((el) => parseFloat(getComputedStyle(el).paddingLeft));
+  expect(autoPadLeft).toBeGreaterThan(0);
+  expect(autoPadLeft).toBeCloseTo(siblingPadLeft, 1);
+  expect(Math.abs(autoBox!.x - siblingBox!.x)).toBeLessThanOrEqual(1);
   const toggle = popover.getByRole('switch', { name: '自动批准' });
   await expect(toggle).not.toBeChecked();
   await toggle.click();
@@ -197,4 +213,49 @@ test('the settings search finds the rules in the collapsed Advanced group', asyn
   await page.getByRole('region', { name: '设置搜索结果' }).getByRole('button', { name: /始终允许规则/ }).click();
   await expect(advanced).toHaveAttribute('open', '');
   await expect(advanced.locator('[data-permission-rule="rule-1"]')).toContainText('编辑类操作');
+});
+
+test('at 720px width a single-option permission card keeps the rule menu completely inside the viewport', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 800 });
+  await installAcpMock(page, { interaction: 'acp', theme: 'dark', conversations: [running()] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await ask(page, {
+    callId: 'c-narrow',
+    title: 'cargo test --all',
+    toolKind: 'execute',
+    command: 'cargo test --all',
+    requestId: 'r-narrow',
+    options: [{ optionId: 'allow-once', name: '允许一次', kind: 'allow_once' }],
+  });
+  const card = panel.locator('[data-card="permission"][data-request-id="r-narrow"]');
+  await expect(card).toBeVisible();
+  await card.locator('[data-permission-more]').click();
+  const menu = card.getByRole('menu', { name: '更多审批选项' });
+  const item = card.getByRole('menuitem', { name: '以后对此类操作都允许（以 cargo test 开头的命令）' });
+  await expect(menu).toBeVisible();
+  await expect(item).toBeVisible();
+  const [menuBox, itemBox] = await Promise.all([menu.boundingBox(), item.boundingBox()]);
+  expect(menuBox).not.toBeNull();
+  expect(itemBox).not.toBeNull();
+  expect(menuBox!.x).toBeGreaterThanOrEqual(8);
+  expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(712);
+  expect(menuBox!.y).toBeGreaterThanOrEqual(8);
+  expect(menuBox!.y + menuBox!.height).toBeLessThanOrEqual(792);
+  expect(itemBox!.x).toBeGreaterThanOrEqual(menuBox!.x);
+  expect(itemBox!.x + itemBox!.width).toBeLessThanOrEqual(menuBox!.x + menuBox!.width);
+});
+
+test('an endpoint conversation without a project key offers no always-allow menu', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [running({ toolId: 'endpoint', projectId: null, directory: '' })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  await ask(page, { callId: 'c-ep', title: 'cargo test --all', toolKind: 'execute', command: 'cargo test --all', requestId: 'r-ep' });
+  const card = panel.locator('[data-card="permission"][data-request-id="r-ep"]');
+  await expect(card).toBeVisible();
+  await expect(card.locator('[data-permission-more]')).toHaveCount(0);
 });

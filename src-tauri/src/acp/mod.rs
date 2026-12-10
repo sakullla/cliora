@@ -1921,9 +1921,14 @@ impl Session {
             if let Some(call) = tool.as_object_mut() { call.remove("rawInput"); }
         }
         let allow_once = Self::yolo_option(&options).cloned();
+        let project_key = self.rule_project_key();
         // The rule this request could be covered by: only a request with one
-        // allow-once option whose scope reads reliably (never a question).
-        let scope = (!user_question && allow_once.is_some()).then(|| permission_rules::scope(&tool)).flatten();
+        // allow-once option whose project/agent and scope read reliably (never
+        // a question, and never an endpoint conversation without a project key).
+        let has_rule_scope = !project_key.trim().is_empty() && !self.tool_id.trim().is_empty();
+        let scope = (has_rule_scope && !user_question && allow_once.is_some())
+            .then(|| permission_rules::scope(&tool))
+            .flatten();
         let rule_candidate = scope.as_ref().and_then(permission_rules::candidate);
         if self.yolo() && !user_question {
             if let Some(option) = allow_once.clone() {
@@ -1945,7 +1950,7 @@ impl Session {
         // request with its allow-once option and leaves the rule as the reason.
         // Read from the database each time, so a deleted rule stops at once.
         if let (Some(option), Some(scope)) = (allow_once.as_ref(), scope.as_ref()) {
-            if let Some(rule) = permission_rules::lookup(&self.rule_project_key(), &self.tool_id, scope) {
+            if let Some(rule) = permission_rules::lookup(&project_key, &self.tool_id, scope) {
                 let call = {
                     let _order = self.order();
                     let call = guard(&self.timeline).upsert_tool(subagent.as_deref(), &turn_id, &tool, "工具调用");
@@ -4747,7 +4752,7 @@ fn remote_review_from(session: &Session) -> Option<RemoteReviewSession> {
         remote_session_id: key.to_string(),
         tool_id: session.tool_id.clone(),
         directory: session.directory.to_string_lossy().into_owned(),
-        mode: session.mode,
+        mode: session.current_mode(),
     })
 }
 
@@ -5207,12 +5212,16 @@ pub(crate) struct RuleDraft {
 
 pub(crate) fn permission_rule_draft(id: &str, request_id: &str) -> Result<RuleDraft, String> {
     let session = lookup(id)?;
+    let project_key = session.rule_project_key();
+    if project_key.trim().is_empty() || session.tool_id.trim().is_empty() {
+        return Err("此请求无法保存为规则".into());
+    }
     let permissions = guard(&session.permissions);
     let pending = permissions.iter().find(|pending| pending.request_id == request_id).ok_or("该授权请求已结束")?;
     let candidate = pending.rule_candidate.clone().ok_or("此请求无法保存为规则")?;
     let option = Session::yolo_option(&pending.options).ok_or("此请求无法保存为规则")?;
     Ok(RuleDraft {
-        project_key: session.rule_project_key(),
+        project_key,
         tool_id: session.tool_id.clone(),
         candidate,
         option_id: option.option_id.clone(),

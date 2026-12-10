@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { buildNumberedDiffRows } from '../../../lib/textDiff';
@@ -157,9 +157,12 @@ function PermissionRuleMenu({ candidate, busy, onSelect }: {
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [menuStyle, setMenuStyle] = useState<CSSProperties | null>(null);
   const rootRef = useRef<HTMLSpanElement | null>(null);
   const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const itemRef = useRef<HTMLButtonElement | null>(null);
+  const scope = ruleScopeText(t, candidate);
   useEffect(() => {
     if (!open) return undefined;
     itemRef.current?.focus({ preventScroll: true });
@@ -170,7 +173,65 @@ function PermissionRuleMenu({ candidate, busy, onSelect }: {
     return () => document.removeEventListener('pointerdown', close, true);
   }, [open]);
   useEffect(() => { if (busy) setOpen(false); }, [busy]);
-  const scope = ruleScopeText(t, candidate);
+  // Anchor in viewport coordinates so .askDock's overflow:hidden never clips the menu
+  // and narrow viewports (e.g. 720px) keep the full label inside the screen.
+  useLayoutEffect(() => {
+    if (!open) {
+      setMenuStyle(null);
+      return undefined;
+    }
+    const place = () => {
+      const button = buttonRef.current;
+      if (!button) return;
+      const rect = button.getBoundingClientRect();
+      const menu = menuRef.current;
+      const margin = 12;
+      const gap = 6;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const maxWidth = Math.max(120, Math.min(360, vw - margin * 2));
+      const measuredWidth = menu ? menu.getBoundingClientRect().width : 0;
+      const width = measuredWidth > 0 ? Math.min(maxWidth, measuredWidth) : maxWidth;
+      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, vw - width - margin));
+      const aboveRoom = rect.top - margin - gap;
+      const belowRoom = vh - rect.bottom - margin - gap;
+      const menuHeight = menu ? menu.getBoundingClientRect().height : 48;
+      const placeAbove = aboveRoom >= menuHeight || aboveRoom >= belowRoom;
+      const next: CSSProperties = placeAbove
+        ? {
+          position: 'fixed',
+          left,
+          bottom: Math.max(margin, vh - rect.top + gap),
+          top: 'auto',
+          maxHeight: Math.max(64, aboveRoom),
+        }
+        : {
+          position: 'fixed',
+          left,
+          top: Math.max(margin, rect.bottom + gap),
+          bottom: 'auto',
+          maxHeight: Math.max(64, belowRoom),
+        };
+      setMenuStyle((current) => (
+        current
+        && current.left === next.left
+        && current.top === next.top
+        && current.bottom === next.bottom
+        && current.maxHeight === next.maxHeight
+      ) ? current : next);
+    };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && menuRef.current?.contains(event.target)) return;
+      place();
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [open, scope]);
   return <span ref={rootRef} className={cardStyles.permRuleMenuWrap}>
     <button
       ref={buttonRef}
@@ -186,8 +247,10 @@ function PermissionRuleMenu({ candidate, busy, onSelect }: {
       onClick={() => setOpen((value) => !value)}
     ><Icon name="more" size={14} /></button>
     {open && <div
+      ref={menuRef}
       role="menu"
       className={cardStyles.permRuleMenu}
+      style={menuStyle ?? undefined}
       aria-label={t('sessions.acpPermissionMore')}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {

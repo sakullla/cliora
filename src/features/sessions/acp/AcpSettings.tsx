@@ -605,39 +605,39 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
           </button>}
         </div>
       </div>}
-      {autoApprove && <label
-        className={styles.customSwitchRow}
-        data-acp-auto-approve-switch=""
-        data-checked={autoApprove.enabled || undefined}
-        title={t('sessions.acpAutoApproveHint')}
-      >
-        <span className={styles.settingRowCopy}>
-          <span className={styles.settingRowTitle}>{t('sessions.acpAutoApprove')}</span>
-          <span className={styles.settingRowDesc}>{t('sessions.acpAutoApproveHint')}</span>
-        </span>
-        <span className={styles.customSwitchControl}>
-          <span className={styles.customSwitchState}>{t(autoApprove.enabled ? 'sessions.acpSettingOn' : 'sessions.acpSettingOff')}</span>
-          <input
-            type="checkbox"
-            role="switch"
-            className={styles.settingSwitch}
-            checked={autoApprove.enabled}
-            aria-label={t('sessions.acpAutoApprove')}
-            aria-busy={autoApprove.busy || undefined}
-            aria-disabled={autoApprove.busy || undefined}
-            onChange={(event) => {
-              if (autoApprove.busy) {
-                event.preventDefault();
-                return;
-              }
-              void autoApprove.toggle(event.currentTarget.checked).catch((reason) => {
-                reportError(t('sessions.acpAutoApproveFailed', { reason: errorText(reason) }));
-              });
-            }}
-          />
-        </span>
-      </label>}
       <div className={styles.settingsMenuBody}>
+        {autoApprove && <label
+          className={styles.customSwitchRow}
+          data-acp-auto-approve-switch=""
+          data-checked={autoApprove.enabled || undefined}
+          title={t('sessions.acpAutoApproveHint')}
+        >
+          <span className={styles.settingRowCopy}>
+            <span className={styles.settingRowTitle}>{t('sessions.acpAutoApprove')}</span>
+            <span className={styles.settingRowDesc}>{t('sessions.acpAutoApproveHint')}</span>
+          </span>
+          <span className={styles.customSwitchControl}>
+            <span className={styles.customSwitchState}>{t(autoApprove.enabled ? 'sessions.acpSettingOn' : 'sessions.acpSettingOff')}</span>
+            <input
+              type="checkbox"
+              role="switch"
+              className={styles.settingSwitch}
+              checked={autoApprove.enabled}
+              aria-label={t('sessions.acpAutoApprove')}
+              aria-busy={autoApprove.busy || undefined}
+              aria-disabled={autoApprove.busy || undefined}
+              onChange={(event) => {
+                if (autoApprove.busy) {
+                  event.preventDefault();
+                  return;
+                }
+                void autoApprove.toggle(event.currentTarget.checked).catch((reason) => {
+                  reportError(t('sessions.acpAutoApproveFailed', { reason: errorText(reason) }));
+                });
+              }}
+            />
+          </span>
+        </label>}
         {(() => {
           const query = menuFilter.trim().toLowerCase();
           const visible = query

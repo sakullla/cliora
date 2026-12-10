@@ -97,7 +97,11 @@ pub fn project_key(project_id: Option<&str>, directory: &Path) -> String {
     if let Some(id) = project_id.map(str::trim).filter(|id| !id.is_empty()) {
         return id.to_owned();
     }
-    normalize_directory(&directory.to_string_lossy())
+    let dir = directory.to_string_lossy();
+    if dir.trim().is_empty() {
+        return String::new();
+    }
+    normalize_directory(&dir)
 }
 
 fn normalize_directory(value: &str) -> String {
@@ -315,6 +319,9 @@ pub fn matching(db: &Database, project_key: &str, tool_id: &str, scope: &Request
 /// The rule that allows a live request, read from the application database.
 /// Any failure to read it answers no: the request is asked as usual.
 pub(super) fn lookup(project_key: &str, tool_id: &str, scope: &RequestScope) -> Option<AcpPermissionRule> {
+    if project_key.trim().is_empty() || tool_id.trim().is_empty() {
+        return None;
+    }
     let db = database(project_key)?;
     matching(&db, project_key, tool_id, scope).ok().flatten()
 }
@@ -454,6 +461,8 @@ mod tests {
         assert_eq!(project_key(Some("proj-1"), Path::new("/x")), "proj-1");
         assert_eq!(project_key(Some("  "), Path::new("/work/app/")), normalize_directory("/work/app"));
         assert_eq!(normalize_directory("\\\\?\\C:\\Work\\App\\"), if cfg!(windows) { "c:/work/app" } else { "C:/Work/App" });
+        assert_eq!(project_key(None, Path::new("")), "");
+        assert_eq!(project_key(None, Path::new("   ")), "");
     }
 
     #[test]

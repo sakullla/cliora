@@ -2322,3 +2322,72 @@ fn requests_without_a_reliable_scope_offer_no_rule() {
     close(&id).unwrap();
     worker.join().unwrap();
 }
+
+#[test]
+fn endpoint_conversation_without_project_key_offers_no_rule() {
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let prompt = agent.next_line();
+        ask_permission(&agent, 401, "call-1", "execute", json!({ "command": "cargo test --all" }));
+        let _ = agent.next_line();
+        ask_permission(&agent, 402, "call-2", "edit", json!({ "path": "src/main.rs" }));
+        let _ = agent.next_line();
+        reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+    let mut start = endpoint_spec();
+    start.project_id = None;
+    start.directory = PathBuf::new();
+    start.endpoint = Some(transport::EndpointPlan {
+        id: "ep-rule-test".into(),
+        name: "Test Endpoint".into(),
+        kind: EndpointKind::Http,
+        url: "https://agent.example.com/acp".into(),
+        host: "agent.example.com".into(),
+        scheme: "https",
+        secure: true,
+        loopback: false,
+        auth: EndpointAuthMode::None,
+        credential_reference: None,
+        http2_prior_knowledge: false,
+    });
+    let snapshot = open(start, io).unwrap();
+    let id = snapshot.id.clone();
+    prompt(&id, "跑测试").unwrap();
+    for request in ["401", "402"] {
+        let waiting = wait_pending(&id, request);
+        assert!(
+            permission_of(&waiting, request).rule_candidate.is_none(),
+            "无 project_key 的端点会话不得提供始终允许候选 ({request})"
+        );
+        assert!(permission_rule_draft(&id, request).is_err());
+        respond_permission(&id, request, Some("reject-once")).unwrap();
+    }
+    wait_until_idle(&id, Duration::from_secs(8)).unwrap();
+    close(&id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn remote_review_session_reports_current_mode_after_auto_approve_toggle() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        agent.handshake(false);
+        let end = agent.next_line();
+        assert_eq!(end["method"], "_cliora/end");
+        reply(&agent, &end, json!({}));
+        agent.stay_connected();
+    });
+    let mut start = client_yolo_spec(directory.path());
+    start.ssh_owner = Some((uuid::Uuid::new_v4(), false));
+    let id = open(start, io).unwrap().id;
+    assert_eq!(remote_review_session(&id).unwrap().mode, LaunchMode::Normal);
+    assert_eq!(set_auto_approve(&id, true).unwrap(), LaunchMode::Yolo);
+    assert_eq!(remote_review_session(&id).unwrap().mode, LaunchMode::Yolo);
+    assert_eq!(set_auto_approve(&id, false).unwrap(), LaunchMode::Normal);
+    assert_eq!(remote_review_session(&id).unwrap().mode, LaunchMode::Normal);
+    close(&id).unwrap();
+    worker.join().unwrap();
+}

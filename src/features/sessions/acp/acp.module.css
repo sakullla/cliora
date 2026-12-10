@@ -1915,8 +1915,9 @@ details[open] > summary > .disclosure,
 .permRuleMenuWrap { position: relative; display: inline-flex; }
 .permRuleMenuWrap > .action { min-width: 32px; padding: 0 var(--space-2); }
 .permRuleMenu {
-  position: absolute; right: 0; bottom: calc(100% + var(--space-1)); z-index: 5;
-  min-width: 220px; max-width: min(360px, 80vw); padding: var(--space-1);
+  position: fixed; top: 0; left: 0; z-index: 30;
+  width: max-content; min-width: min(220px, calc(100vw - 24px)); max-width: min(360px, calc(100vw - 24px));
+  padding: var(--space-1); overflow-y: auto;
   border: 1px solid var(--line-strong); border-radius: var(--radius);
   background: var(--acp-surface); box-shadow: 0 8px 24px -8px color-mix(in srgb, var(--acp-shadow) 60%, transparent);
 }
