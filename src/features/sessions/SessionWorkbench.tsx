@@ -11,7 +11,7 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { acp, localSessionPrompt, native, nativeAvailable, onAcpEvent, onLaunchSettingsChange } from '../../lib/native';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
 import { promptSecretTokens } from '../../lib/secretCommands';
-import type { WindowChrome } from '../../components/WindowControls';
+import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
 import { formatFailure } from '../../lib/feedback';
 import { displayPath, shortPath } from '../../lib/paths';
 import { writeClipboard } from '../../lib/clipboard';
@@ -5901,7 +5901,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             '--split-pct': `${(effectiveSplitRatio * 100).toFixed(4)}%`,
           } as CSSProperties : undefined;
           return <div className={styles.window} hidden={launcherOpen || (!current && !feedbackPanelHere)} data-split={split ? 'true' : undefined} data-tone={tone}>
-            {current && <header className={styles.stageBar} data-window-titlebar={windowChrome ?? undefined} data-tauri-drag-region={windowChrome ? 'deep' : undefined} onDoubleClick={(event) => {
+            {current && <header className={styles.stageBar} data-window-titlebar={windowChrome ?? undefined} {...windowDragRegionProps(windowChrome)} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop
               // window this bar is the window's title bar, where a double-click maximizes instead.
               if (windowChrome) return;
@@ -5909,7 +5909,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               setFocusMode((value) => !value);
             }}>
               <div className={styles.stageLead}>
-                <span className={styles.stageIcon} role="img" aria-label={toolName(current)} data-tone={shownCommand ? badgeTone : tone} data-stage-icon="" data-tauri-drag-region="false" title={[toolName(current), currentStateLabel, t('sessions.stageIconHint')].filter(Boolean).join(' · ')} onDoubleClick={(event) => { event.stopPropagation(); toggleRail(); }}><ToolIcon toolId={current.toolId} size={18} /><SessionActivityIcon tone={shownCommand ? badgeTone : tone} slot="stage" className={styles.stageIconDot} /></span>
+                <span className={styles.stageIcon} role="img" aria-label={toolName(current)} data-tone={shownCommand ? badgeTone : tone} data-stage-icon="" data-tauri-drag-region="false" data-window-drag-region="false" title={[toolName(current), currentStateLabel, t('sessions.stageIconHint')].filter(Boolean).join(' · ')} onDoubleClick={(event) => { event.stopPropagation(); toggleRail(); }}><ToolIcon toolId={current.toolId} size={18} /><SessionActivityIcon tone={shownCommand ? badgeTone : tone} slot="stage" className={styles.stageIconDot} /></span>
                 <div className={styles.identityText}>
                   <div className={styles.identityTitleRow} data-short={(title ? stableTitle(title) : toolName(current)).length <= SHORT_STAGE_TITLE || undefined}><h2 className={styles.stageTitle} title={title ? toolName(current) + ' · ' + stableTitle(title) : toolName(current)}>{title ? <><ActivityGlyph sessionId={current.id} /><SessionTitle title={stableTitle(title)} /></> : toolName(current)}</h2></div>
                   <div className={`${styles.identitySub} ${styles.stageMeta}`}>

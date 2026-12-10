@@ -335,6 +335,14 @@ test('auto-approval switches while running and "always allow" rules stay local a
   assert.match(model, /return code === 'yolo_allowed' \|\| code === 'rule_allowed';/);
 });
 
+test('window_start_dragging is registered across Rust, TS, mock and capture fixture (ADR-11)', () => {
+  assert.match(commandsRs, /#\[tauri::command\]\s*pub fn window_start_dragging\(\s*window: tauri::WebviewWindow,?\s*\)/);
+  assert.match(libRs, /commands::window_start_dragging,/);
+  assert.match(nativeTs, /startWindowDragging: \(\) => command<void>\('window_start_dragging'\)/);
+  assert.ok(mockTs.includes(`command === 'window_start_dragging'`), 'the mock answers window_start_dragging');
+  assert.ok(captureMjs.includes(`command === 'window_start_dragging'`), 'the capture fixture answers window_start_dragging');
+});
+
 test('the launch request carries resumeNativeId in Rust and TypeScript', () => {
   const launchRs = read('src-tauri/src/launch.rs');
   const launchTs = read('src/types/launch.ts');

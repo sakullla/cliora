@@ -82,7 +82,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 /* The workbench's chrome tint continues the sidebar; its terminal card is the only edge. */
 .shell[data-context="workbench"] .sidebar { border-right-color: transparent; }
 /* Title row: brand at the left (traffic lights on macOS), the sidebar toggle at the right. */
-.brand { display: flex; flex: none; align-items: center; gap: var(--space-2_5); height: var(--sidebar-head-h); padding: 0 0 0 var(--space-1_5); }
+.brand { display: flex; flex: none; align-items: center; gap: var(--space-2_5); height: var(--sidebar-head-h); padding: 0 0 0 var(--space-1_5); user-select: none; }
 .brand-name { display: flex; align-items: baseline; gap: var(--space-1_5); min-width: 0; overflow: hidden; }
 .brandmark { display: block; flex: none; width: 24px; height: 24px; object-fit: contain; border-radius: var(--radius-logo); box-shadow: var(--shadow-brandmark); }
 .brand strong { font-family: var(--font-display); font-size: 15px; letter-spacing: -.02em; line-height: 1.2; font-weight: var(--fw-bold); white-space: nowrap; }

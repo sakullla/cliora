@@ -784,6 +784,7 @@ export const native = {
   maintainRemoteCli: (targetId: string, toolId: string, action: 'install_acp' | 'install' | 'upgrade' | 'install_native' | 'uninstall_npm' | 'upgrade_major', source?: string, version?: string, options?: RemoteOperationOptions) => remoteCommand<MaintenanceResult>('maintain_remote_cli', { targetId, toolId, action, source: source ?? null, version: version || null }, 'write', options),
   getTrayStatus: () => command<TrayStatus>('get_tray_status'),
   quitApp: () => command<void>('quit_app'),
+  startWindowDragging: () => command<void>('window_start_dragging'),
   listCliAdapters: () => command<AdapterCatalog>('list_cli_adapters'),
   setRegisteredManagedTools: (managedIds: string[]) => command<AdapterCatalog>('set_registered_managed_tools', { managedIds }),
   getRegisteredToolWorkspace: readWorkspace,

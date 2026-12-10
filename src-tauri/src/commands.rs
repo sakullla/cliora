@@ -5666,6 +5666,58 @@ pub fn quit_app(app: AppHandle) {
     app.exit(0);
 }
 
+/// Packs signed screen coordinates into a Win32 `LPARAM` (`MAKELPARAM(x, y)`).
+/// Preserves signed 16-bit low/high words for negative multi-monitor coordinates.
+#[cfg(any(windows, test))]
+fn pack_win32_lparam(x: i32, y: i32) -> isize {
+    let low = u32::from(x as i16 as u16);
+    let high = u32::from(y as i16 as u16);
+    (low | (high << 16)) as isize
+}
+
+/// Starts a native window drag without triggering `tao 0.38.0`'s Windows
+/// `window_state.dragging` sticky-flag bug (ADR-11).
+#[tauri::command]
+pub fn window_start_dragging(window: tauri::WebviewWindow) -> Result<(), ApiError> {
+    #[cfg(windows)]
+    {
+        let target = window.clone();
+        window
+            .run_on_main_thread(move || {
+                use windows_sys::Win32::Foundation::POINT;
+                use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
+                use windows_sys::Win32::UI::WindowsAndMessaging::{
+                    GetCursorPos, PostMessageW, HTCAPTION, WM_NCLBUTTONDOWN,
+                };
+                let Ok(hwnd) = target.hwnd() else {
+                    return;
+                };
+                unsafe {
+                    let mut point = POINT { x: 0, y: 0 };
+                    let lparam = if GetCursorPos(&mut point) != 0 {
+                        pack_win32_lparam(point.x, point.y)
+                    } else {
+                        0
+                    };
+                    let _ = ReleaseCapture();
+                    let _ = PostMessageW(
+                        hwnd.0,
+                        WM_NCLBUTTONDOWN,
+                        HTCAPTION as usize,
+                        lparam,
+                    );
+                }
+            })
+            .map_err(|error| native_error(error.to_string()))
+    }
+    #[cfg(not(windows))]
+    {
+        window
+            .start_dragging()
+            .map_err(|error| native_error(error.to_string()))
+    }
+}
+
 pub(crate) struct LaunchFailure {
     pub error: ApiError,
     pub stage: launch::LaunchStage,
@@ -7768,6 +7820,32 @@ mod tests {
         assert_eq!(error.code, "storage_unsupported_version");
         assert!(error.action.contains("新版"));
         assert_eq!(std::fs::read(file).unwrap(), original);
+    }
+
+    #[test]
+    fn pack_win32_lparam_round_trips_positive_and_negative_multimonitor_coords() {
+        let unpack = |lparam: isize| -> (i32, i32) {
+            let x = i32::from((lparam as u16) as i16);
+            let y = i32::from(((lparam >> 16) as u16) as i16);
+            (x, y)
+        };
+        let cases = [
+            (0, 0),
+            (120, 40),
+            (1920, 1080),
+            (-1920, 25),
+            (320, -1080),
+            (-100, -50),
+            (-1, -1),
+            (i32::from(i16::MIN), i32::from(i16::MAX)),
+            (i32::from(i16::MAX), i32::from(i16::MIN)),
+        ];
+        for (x, y) in cases {
+            let packed = pack_win32_lparam(x, y);
+            assert_eq!(unpack(packed), (x, y), "round-trip failed for ({x}, {y})");
+        }
+        assert_eq!(pack_win32_lparam(0x0078, 0x0028), 0x0028_0078);
+        assert_eq!(pack_win32_lparam(-100, -50), 0xFFCE_FF9C_u32 as isize);
     }
 }
 

@@ -23,7 +23,7 @@ import { RowMenu } from './components/RowMenu';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import { ToolIcon, ToolIconsContext } from './components/ToolIcon';
 import { HostSwitcher } from './components/HostSwitcher';
-import { detectWindowChrome, useWindowMaximized, WindowControls } from './components/WindowControls';
+import { detectWindowChrome, useWindowDragHandler, useWindowMaximized, WindowControls, windowDragRegionProps } from './components/WindowControls';
 import { createPortal } from 'react-dom';
 const GeneralSettings = lazy(() => import('./features/settings/GeneralSettings').then(module => ({ default: module.GeneralSettings })));
 const RemoteSshSettings = lazy(() => import('./features/settings/GeneralSettings').then(module => ({ default: module.RemoteSshSettings })));
@@ -160,6 +160,7 @@ export default function App() {
   // undecorated and the app draws the caption buttons, in the session title bar when there is one.
   const [windowChrome] = useState(() => (nativeAvailable ? detectWindowChrome() : null));
   const windowMaximized = useWindowMaximized(windowChrome === 'windows' || windowChrome === 'linux');
+  useWindowDragHandler(windowChrome);
   const [captionSlot, setCaptionSlot] = useState<HTMLElement | null>(null);
   const [workbenchRail, setWorkbenchRail] = useState<WorkbenchRailLayout>({ docked: false, focus: false });
   const onRailLayout = useCallback((next: WorkbenchRailLayout) => setWorkbenchRail((old) => old.docked === next.docked && old.focus === next.focus ? old : next), []);
@@ -1224,10 +1225,10 @@ export default function App() {
     <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); const main = document.getElementById('main'); main?.focus(); main?.scrollTo({ top: 0 }); }}>{t('common.shell.skipToContent')}</a>
     <aside className="sidebar" aria-label={t('common.nav.mainLabel')}>
       {/* The sidebar's top band is window title bar: it drags the window and, on macOS, holds the traffic lights. */}
-      {windowChrome && <div className="titlebar-drag" data-tauri-drag-region />}
+      {windowChrome && <div className="titlebar-drag" {...windowDragRegionProps(windowChrome)} />}
       {/* Title row: the brand (or, on macOS, the traffic lights) and the sidebar toggle. Host,
           theme and status live in the footer so the top stays one quiet line. */}
-      <div className="brand" data-tauri-drag-region={windowChrome ? 'deep' : undefined}>
+      <div className="brand" {...windowDragRegionProps(windowChrome)}>
         <img className="brandmark" src={brandIcon} alt="" />
         <span className="brand-name"><strong>{t('common.shell.brand')}</strong>{t('common.shell.brand') !== brandLatin && <small>{brandLatin}</small>}</span>
         <button type="button" className="sidebar-toggle" aria-label={sidebarCollapsed ? t('common.shell.sidebarExpand') : t('common.shell.sidebarCollapse')} title={`${sidebarCollapsed ? t('common.shell.sidebarExpand') : t('common.shell.sidebarCollapse')} (${modLabel}+\\)`} aria-expanded={!sidebarCollapsed} aria-controls="main-navigation" onClick={toggleSidebar}><span className="sidebar-toggle-icon"><Icon name={sidebarCollapsed ? 'sidebarOpen' : 'sidebarClose'} size={17} /></span></button>
@@ -1277,7 +1278,7 @@ export default function App() {
     </aside>
     <main className={`content${page === 'records' || page === 'sessions' ? ' content-locked' : ''}${page === 'sessions' ? ' content-workbench' : ''}`} id="main" tabIndex={-1}>
       {/* The session title bar doubles as the window title bar; every other view gets a quiet drag band. */}
-      {windowChrome && !(page === 'sessions' && wideShell && captionSlot) && <div className="window-bar" data-tauri-drag-region="deep"><WindowControls chrome={windowChrome} maximized={windowMaximized} /></div>}
+      {windowChrome && !(page === 'sessions' && wideShell && captionSlot) && <div className="window-bar" {...windowDragRegionProps(windowChrome)}><WindowControls chrome={windowChrome} maximized={windowMaximized} /></div>}
       {windowChrome && page === 'sessions' && wideShell && captionSlot && createPortal(<WindowControls chrome={windowChrome} maximized={windowMaximized} />, captionSlot)}
       <div className="content-inner">
       {!nativeAvailable && <div className="environment-banner" role="status"><span className="banner-icon"><Icon name="info" size={16} /></span><span>{t('common.shell.previewBanner')}</span></div>}

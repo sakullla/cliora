@@ -894,6 +894,7 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
             return answer();
           }
           if (command === 'get_tray_status') return { available: false, error: null };
+          if (command === 'window_start_dragging') return null;
           if (command === 'list_workbench_sessions') return sessions.map((item) => ({ ...item }));
           // Saved records for the per-record restore scenes; absent means "nothing to restore".
           if (command === 'list_workbench_restore_sessions') return restoreFixture?.saved ?? [];

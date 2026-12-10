@@ -7,7 +7,7 @@ import { FilterSelect, type FilterSelectOption } from '../../components/FilterSe
 import { HostSwitcher } from '../../components/HostSwitcher';
 import { Icon } from '../../components/Icon';
 import { Button, IconButton } from '../../components/ui';
-import type { WindowChrome } from '../../components/WindowControls';
+import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
 import type {
   AcpEndpointSummary,
   AcpInitialSetting,
@@ -474,7 +474,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
       <header
         className={styles.chromeBar}
         data-window-titlebar={windowChrome ?? undefined}
-        data-tauri-drag-region={windowChrome ? 'deep' : undefined}
+        {...windowDragRegionProps(windowChrome)}
       >
         <div className={styles.chromeLead}>
           {canClose && (

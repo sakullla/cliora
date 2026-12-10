@@ -542,6 +542,7 @@ pub fn run() {
             commands::cancel_cli_maintenance,
             commands::get_tray_status,
             commands::quit_app,
+            commands::window_start_dragging,
             commands::set_registered_managed_tools,
             commands::get_registered_tool_workspace,
             commands::get_registered_tool_context,

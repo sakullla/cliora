@@ -109,6 +109,9 @@ type Config = {
   /** Saved "always allow" rules the host already keeps (ADR-9). Kept in sessionStorage
    *  like the host's table, so a reload reads them back. */
   permissionRules?: Array<Record<string, unknown>>;
+  /** Optional simulated desktop chrome platform (`windows` / `macos` / `linux`) for
+   *  tests that assert platform-specific titlebar dragging regardless of CI host OS. */
+  windowChrome?: 'windows' | 'macos' | 'linux';
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -116,6 +119,13 @@ type Snapshot = AcpSessionSnapshot;
 
 export async function installAcpMock(page: Page, config: Config = {}) {
   await page.addInitScript((config: Config) => {
+    if (config.windowChrome === 'windows') {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36', configurable: true });
+    } else if (config.windowChrome === 'macos') {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36', configurable: true });
+    } else if (config.windowChrome === 'linux') {
+      Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36', configurable: true });
+    }
     if (config.remoteHost) localStorage.setItem('cliora:remote-target', 'ssh-fixture');
     const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } = { handlers: [], listens: {} };
     const conversations: Snapshot[] = (config.conversations ?? []).map((item) => JSON.parse(JSON.stringify(item)));
@@ -246,6 +256,16 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       ruleAdds: [] as Array<[string, string]>,
       /** acp_permission_rule_delete calls: rule ids. */
       ruleDeletes: [] as string[],
+      /** window_start_dragging calls (ADR-11). */
+      windowDragStarts: 0,
+      /** plugin:window|toggle_maximize calls (ADR-11). */
+      windowToggleMaximizes: 0,
+      /** plugin:window|minimize calls. */
+      windowMinimizes: 0,
+      /** plugin:window|close calls. */
+      windowCloses: 0,
+      /** Current synthetic maximized state returned by plugin:window|is_maximized. */
+      windowMaximized: false,
     };
     // What the host publishes before the workbench has subscribed waits for the
     // subscription, in order: a test that pushes an event right after the first render
@@ -553,6 +573,11 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'set_preferred_terminal') return settings();
           if (command === 'get_tray_status') return { available: true, error: null };
+          if (command === 'window_start_dragging') { state.windowDragStarts += 1; return null; }
+          if (command === 'plugin:window|is_maximized') return state.windowMaximized;
+          if (command === 'plugin:window|toggle_maximize') { state.windowToggleMaximizes += 1; state.windowMaximized = !state.windowMaximized; return null; }
+          if (command === 'plugin:window|minimize') { state.windowMinimizes += 1; return null; }
+          if (command === 'plugin:window|close') { state.windowCloses += 1; return null; }
           if (command === 'list_workbench_sessions') return state.sessions;
           if (command === 'list_workbench_restore_sessions') {
             const restoredEntries = !sessionStorage.getItem('__acpMockRestoredDone')
