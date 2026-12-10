@@ -403,3 +403,125 @@ test('without a declared compact command only the summary is offered; without us
   await tabOf(page, 'c-plain').click();
   await expect(plain.locator('[data-acp-context-notice]')).toHaveCount(0);
 });
+
+test('R5 / ADR-10: detailed process expands subagent cards and keeps large turns paginated on first screen', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  const subagentTimeline: Item[] = [
+    { kind: 'message', id: 'u1', role: 'user', text: '并行排查并执行大批量步骤', truncated: false, turnId: 'turn-1', subagent: null },
+    {
+      kind: 'subagent',
+      id: 'subagent:sa-1',
+      sessionId: 'sa-1',
+      title: 'Inspect Worker',
+      description: '检查子模块配置',
+      state: 'completed',
+      stopReason: 'end_turn',
+      summary: '子代理检查完成',
+      plan: [],
+      config: [],
+      usage: { used: 4200, size: 100000, cost: null },
+      capabilities: [],
+      turnId: 'turn-1',
+    },
+    {
+      kind: 'tool',
+      id: 'tool:sa-tool-1',
+      callId: 'sa-tool-1',
+      title: '读取 subagent.config.ts',
+      toolKind: 'read',
+      status: 'completed',
+      content: [{ type: 'text', text: 'subagent output token', truncated: false }],
+      locations: [],
+      rawInput: null,
+      turnId: 'turn-1',
+      subagent: 'sa-1',
+      permission: null,
+    },
+    { kind: 'message', id: 'sa-msg-1', role: 'agent', text: '子代理详细报告内容', truncated: false, turnId: 'turn-1', subagent: 'sa-1' },
+    { kind: 'message', id: 'a1', role: 'agent', text: '子代理已汇报。', truncated: false, turnId: 'turn-1', subagent: null },
+    { kind: 'turn', id: 'turn-1-end', turnId: 'turn-1', reason: 'end_turn' },
+    ...longRound(2, 320),
+  ];
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'd-large', timeline: subagentTimeline as never })] });
+  await openWorkbench(page);
+  const panel = panelOf(page, 'd-large');
+  await expect(panel.locator('[data-item-id="a2"]')).toBeVisible();
+
+  const subagent = panel.locator('[data-acp-subagent="sa-1"]');
+  const subagentBtn = subagent.locator('> button[aria-expanded]');
+  const hugeProcess = panel.locator('[data-acp-process="process:th2-1"]');
+
+  // Default: subagent card and huge process are collapsed.
+  await expect(subagentBtn).toHaveAttribute('aria-expanded', 'false');
+  await expect(hugeProcess.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
+
+  // Enable detailed process: subagent card expands, huge turn stays paged to 40 steps with earlier-steps loader.
+  await panel.getByRole('log').focus();
+  await page.keyboard.press('Control+O');
+  await expect(bodyOf(panel)).toHaveAttribute('data-acp-detail', '');
+  await expect(subagentBtn).toHaveAttribute('aria-expanded', 'true');
+  await expect(subagent.locator('[data-acp-subagent-children]')).toContainText('子代理详细报告内容');
+
+  await expect(hugeProcess.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'true');
+  const stepRows = hugeProcess.locator('[data-step]');
+  await expect(stepRows).toHaveCount(40);
+  await expect(stepRows.last()).toHaveAttribute('data-open', 'true');
+  const earlierBtn = hugeProcess.locator('[data-acp-process-earlier]');
+  await expect(earlierBtn).toBeVisible();
+  await earlierBtn.click();
+  await expect(stepRows).toHaveCount(80);
+
+  // Turning detailed process off collapses the subagent card and process back.
+  await panel.getByRole('log').focus();
+  await page.keyboard.press('Control+O');
+  await expect(bodyOf(panel)).not.toHaveAttribute('data-acp-detail', /.*/);
+  await expect(subagentBtn).toHaveAttribute('aria-expanded', 'false');
+  await expect(hugeProcess.locator('[class*="processHead"] > button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
+});
+
+test('R7 / ADR-10: usage dropping below 0.6 and crossing 0.8 while hidden rearms a dismissed context notice', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [
+      snapshot({
+        id: 'bg1',
+        commands: [{ name: 'compact', description: 'Compact', hint: null }],
+        info: usage(170000),
+        timeline: rounds(1) as never,
+      }),
+      snapshot({ id: 'bg2', info: usage(20000), timeline: rounds(1) as never }),
+    ],
+  });
+  await openWorkbench(page);
+  await tabOf(page, 'bg1').click();
+  const one = panelOf(page, 'bg1');
+  const notice = one.locator('[data-acp-context-notice]');
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('85%');
+
+  // Dismiss the notice, then switch to the other session so bg1 is hidden.
+  await notice.locator('[data-acp-context-dismiss]').click();
+  await expect(notice).toHaveCount(0);
+  await tabOf(page, 'bg2').click();
+  await expect(panelOf(page, 'bg2')).toBeVisible();
+
+  // Staying above 60% while hidden does NOT rearm the notice.
+  let seq = 20;
+  await setUsage(page, 'bg1', 130000, seq++); // 65%
+  await setUsage(page, 'bg1', 172000, seq++); // 86%
+  await tabOf(page, 'bg1').click();
+  await expect(one.locator('[data-acp-telemetry]')).toHaveAttribute('aria-valuenow', '172000');
+  await expect(notice).toHaveCount(0);
+
+  // Switch away again; now usage drops below 60% and climbs back past 80% while hidden.
+  await tabOf(page, 'bg2').click();
+  await expect(panelOf(page, 'bg2')).toBeVisible();
+  await setUsage(page, 'bg1', 80000, seq++); // 40% (< 60%, rearms!)
+  await setUsage(page, 'bg1', 176000, seq++); // 88% (>= 80%)
+
+  // Returning visible shows the rearmed notice immediately.
+  await tabOf(page, 'bg1').click();
+  await expect(notice).toBeVisible();
+  await expect(notice).toContainText('88%');
+});

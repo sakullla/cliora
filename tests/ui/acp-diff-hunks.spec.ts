@@ -222,3 +222,67 @@ test('R1: SSH and endpoint sessions keep the tool diff without any hunk action',
   }
   expect((await testState(page)).hunkReverts).toEqual([]);
 });
+
+test('R1 / ADR-10: rejecting the sole hunk of a newly created file shows a reverted/deleted state and undo restores it', async ({ page }) => {
+  const CREATED = 'export const created = 1;\nexport const second = 2;\n';
+  const createdTimeline = [
+    userMessage('u-create', '新建 src/created.ts'),
+    toolItem('create-1', {
+      title: 'Write src/created.ts',
+      toolKind: 'edit',
+      status: 'completed',
+      content: [{ type: 'diff', path: 'src/created.ts', oldText: null, newText: CREATED, truncated: false }],
+    }),
+    agentMessage('m-create', '已新建 src/created.ts。'),
+    { kind: 'turn' as const, id: 'turn-end-create', turnId: 'turn-1', reason: 'end_turn' as const },
+  ];
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', directory: 'C:/work/repo', timeline: createdTimeline as never })],
+    checkpoints: {
+      a1: {
+        available: true,
+        reason: null,
+        items: [{ turnId: 'turn-1', promptPreview: '新建 src/created.ts', createdAtMs: 1700000000000, changedFiles: 1, paths: ['src/created.ts'] }],
+      },
+    },
+    reviewFiles: { 'src/created.ts': { baseText: null, currentText: CREATED } },
+  });
+  await openWorkbench(page);
+
+  const inspector = panelOf(page, 'a1').locator('[data-acp-inspector]');
+  if (!await inspector.isVisible()) await page.locator('[data-tool="inspector"]').click();
+  await expect(inspector).toBeVisible();
+  await inspector.locator('[data-acp-inspector-tab="changes"]').click();
+  await inspector.locator('[data-acp-inspector-file="src/created.ts"]').click();
+  const drawer = inspector.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+
+  const net = drawer.locator('[data-acp-diff-net]');
+  await expect(net).toBeVisible();
+  const groups = net.locator('[data-diff-hunk-group]');
+  await expect(groups).toHaveCount(1);
+
+  await hoverHunk(groups.first());
+  await groups.first().locator('[data-diff-hunk-reject]').click();
+  await expect.poll(() => reviewText(page, 'src/created.ts')).toBeNull();
+
+  // Drawer shows deleted/reverted state instead of falling back to the tool's creation diff.
+  await expect(drawer.locator('[data-acp-diff-net-reverted]')).toBeVisible();
+  await expect(drawer.locator('[data-acp-diff-net-reverted]')).toContainText('已回退并从磁盘删除');
+  await expect(drawer.locator('[data-acp-diff-reverted-badge]')).toHaveText('已回退');
+  await expect(drawer.locator('[data-acp-diff-net]')).toHaveCount(0);
+  await expect(drawer.locator('[data-content="diff"]')).toHaveCount(0);
+  await expect(drawer.locator('[data-acp-diff-drawer-stats]')).toHaveCount(0);
+
+  // Undoing the revert restores the file and brings back its net creation diff.
+  const toast = page.locator('.toast').filter({ has: page.locator('[data-toast-action]') });
+  await expect(toast).toContainText('已回退');
+  await toast.locator('[data-toast-action]').click();
+  await expect.poll(() => reviewText(page, 'src/created.ts')).toBe(CREATED);
+  await expect(drawer.locator('[data-acp-diff-net-reverted]')).toHaveCount(0);
+  await expect(net).toBeVisible();
+  await expect(net.locator('[data-diff-hunk-group]')).toHaveCount(1);
+  await expect(drawer.locator('[data-acp-diff-drawer-stats]')).toContainText('+2');
+});

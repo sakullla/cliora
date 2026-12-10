@@ -137,12 +137,11 @@ export const AcpProcess = memo(function AcpProcess({
   }
 
   // Visible step slice [start, end). Small processes (<= PROCESS_STEP_PAGE) render whole
-  // once opened; huge turns stay windowed to PROCESS_STEP_PAGE rows at a time.
-  const defaultStart = effectiveFilter
+  // once opened; huge turns stay windowed to PROCESS_STEP_PAGE rows at a time even in
+  // detailed mode so first-screen DOM size stays bounded (ADR-10, R10).
+  const defaultStart = effectiveFilter || detail
     ? (effectiveItems.length > PROCESS_STEP_PAGE ? effectiveItems.length - PROCESS_STEP_PAGE : 0)
-    : detail
-      ? 0
-      : running
+    : running
       ? (effectiveItems.length > PROCESS_RECENT ? effectiveItems.length - PROCESS_RECENT : 0)
       : (effectiveItems.length > PROCESS_STEP_PAGE ? effectiveItems.length - PROCESS_STEP_PAGE : 0);
   let start = stepWindow ? Math.max(0, Math.min(stepWindow.start, effectiveItems.length)) : defaultStart;

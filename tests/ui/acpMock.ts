@@ -97,6 +97,8 @@ type Config = {
   /** Draft attachments the host already keeps, by draft key (ADR-6). They live in
    *  sessionStorage like the host's database, so a reload reads them back. */
   draftAttachments?: Record<string, unknown[]>;
+  /** Serialized byte limit enforced by acp_draft_attachments_set (defaults to 24 MiB). */
+  draftAttachmentMaxBytes?: number;
   /** Absolute file paths that no longer exist: a kept file there comes back `missing`. */
   missingPaths?: string[];
   /** The saved keep-awake preference (ADR-8); absent means the default (on). Kept in
@@ -919,7 +921,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             state.reviewQueries.push([args.sessionId, args.scope, args.path]);
             const refused = reviewUnavailable(args.sessionId);
             const file = state.reviewFiles[args.path];
-            if (refused || !file) {
+            if (refused || !file || (file.baseText == null && file.currentText == null)) {
               return { available: false, reason: refused ?? 'not_found', path: args.path, baseText: null, currentText: null, baseRef: '', currentHash: '' };
             }
             return { available: true, reason: null, path: args.path, baseText: file.baseText, currentText: file.currentText, baseRef: reviewBaseRef(file.baseText), currentHash: reviewHash(file.currentText) };
@@ -937,10 +939,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             if (reviewHash(file.currentText) !== args.expectedHash) return outcome('conflict', 'file_changed');
             const next = spliceLines(file.baseText ?? '', file.currentText ?? '', args.hunk);
             if (next == null) return outcome('conflict', 'hunk_mismatch');
+            const remove = file.baseText == null && next === '';
+            const after = remove ? null : next;
             const before = file.currentText;
-            file.currentText = next;
+            file.currentText = after;
             state.undoSeq += 1;
-            state.undoRecord = { id: `undo-${state.undoSeq}`, files: [{ path: args.path, before, after: next }] };
+            state.undoRecord = { id: `undo-${state.undoSeq}`, files: [{ path: args.path, before, after }] };
             return { status: 'reverted', reason: null, path: args.path, undoId: state.undoRecord.id };
           }
           if (command === 'acp_undo_revert') {
@@ -1072,8 +1076,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_draft_attachments_set') {
             state.draftAttachmentWrites.push([args.draftKey, args.attachments]);
-            const store = draftStore();
             const attachments = (args.attachments as any[]).map(({ missing, ...item }) => (void missing, item));
+            const maxBytes = config.draftAttachmentMaxBytes ?? 24 * 1024 * 1024;
+            if (attachments.length && JSON.stringify(attachments).length > maxBytes) {
+              throw { message: '草稿附件超过 24 MiB 上限，未保存' };
+            }
+            const store = draftStore();
             if (attachments.length) store[args.draftKey] = attachments;
             else delete store[args.draftKey];
             sessionStorage.setItem(DRAFT_STORE, JSON.stringify(store));

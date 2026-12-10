@@ -42,7 +42,7 @@ import { AcpAutoApproveContext, type AcpAutoApproveControl } from './acp/AcpAuto
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
 import { AcpContextNotice } from './acp/AcpContextNotice';
 import { AcpCopyButton } from './acp/AcpCopyButton';
-import { AcpDetailContext, useAcpDetail } from './acp/acpDetailContext';
+import { AcpDetailContext, observeContextNoticeUsage, useAcpDetail } from './acp/acpDetailContext';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
@@ -341,8 +341,10 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
     let lastSummary = store.summaries().get(sessionId);
     let lastQueue = store.get(sessionId)?.snapshot.queue;
     return store.subscribe(sessionId, () => {
+      const current = store.get(sessionId);
+      observeContextNoticeUsage(sessionId, current?.snapshot.info?.usage);
       const nextSummary = store.summaries().get(sessionId);
-      const nextQueue = store.get(sessionId)?.snapshot.queue;
+      const nextQueue = current?.snapshot.queue;
       if (nextSummary === lastSummary && nextQueue === lastQueue) return;
       lastSummary = nextSummary;
       lastQueue = nextQueue;

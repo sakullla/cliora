@@ -192,3 +192,56 @@ test('a draft picture survives a reload, and a kept file that no longer exists i
   await otherInput.press('Enter');
   await expect.poll(async () => (await testState(page)).attachments.at(-1)).toEqual(['b1', [{ type: 'file', path: 'C:/work/kept.md' }]]);
 });
+
+test('R6 / ADR-10: oversized draft attachments warn visibly without silent loss, stay sendable and removable', async ({ page }) => {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({ id: 'a1', agent: imageAgent })],
+    // One 1x1 PNG entry serializes to ~215 bytes; two exceed 320 bytes so the host refuses like >24 MiB.
+    draftAttachmentMaxBytes: 320,
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  await expect(input).toBeVisible();
+
+  // First image fits and saves cleanly with no unsaved warning.
+  await pasteImage(input, 'first.png');
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
+  await expect.poll(async () => ((await testState(page)).draftAttachmentWrites as Array<[string, any[] | null]>).filter(([k]) => k === 'a1').length).toBe(1);
+  await expect(panel.locator('[data-acp-draft-unsaved]')).toHaveCount(0);
+
+  // Second image pushes over the save limit: visible warning appears, both stay in tray, no silent delete.
+  await pasteImage(input, 'second.png');
+  await expect(panel.locator('[data-attachment="image"]')).toHaveCount(2);
+  const unsavedNotice = panel.locator('[data-acp-draft-unsaved]');
+  await expect(unsavedNotice).toBeVisible();
+  await expect(unsavedNotice).toContainText('附件未保存，重启后不会保留');
+  const deletes = ((await testState(page)).draftAttachmentWrites as Array<[string, unknown]>).filter(([k, v]) => k === 'a1' && v === null);
+  expect(deletes).toEqual([]);
+
+  // Reloading keeps the earlier saved image and explicitly notifies about the unsaved oversized attachments.
+  await page.reload();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  const reloaded = panelOf(page);
+  await expect(reloaded.locator('[data-attachment="image"]')).toHaveCount(1);
+  const reloadNotice = reloaded.locator('[data-acp-draft-unsaved="reloaded"]');
+  await expect(reloadNotice).toBeVisible();
+  await expect(reloadNotice).toContainText('未保存');
+
+  // Adding a second image again brings back the live unsaved warning; removing it clears the warning.
+  const reloadedInput = inputOf(reloaded);
+  await pasteImage(reloadedInput, 'second-again.png');
+  await expect(reloaded.locator('[data-attachment="image"]')).toHaveCount(2);
+  await expect(reloaded.locator('[data-acp-draft-unsaved]')).toContainText('附件未保存，重启后不会保留');
+  await reloaded.locator('[data-attachment="image"]').nth(1).locator('button[aria-label^="移除附件"]').click();
+  await expect(reloaded.locator('[data-attachment="image"]')).toHaveCount(1);
+  await expect(reloaded.locator('[data-acp-draft-unsaved]')).toHaveCount(0);
+
+  // Oversized attachments remain sendable; sending delivers all of them and clears the warning.
+  await pasteImage(reloadedInput, 'send-both.png');
+  await expect(reloaded.locator('[data-acp-draft-unsaved]')).toContainText('附件未保存，重启后不会保留');
+  await reloadedInput.press('Enter');
+  await expect.poll(async () => (await testState(page)).attachments.at(-1)?.[1]?.length ?? 0).toBe(2);
+  await expect(reloaded.locator('[data-acp-draft-unsaved]')).toHaveCount(0);
+});

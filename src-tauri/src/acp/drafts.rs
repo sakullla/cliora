@@ -6,7 +6,8 @@
 //! rows are local only: the portable export and WebDAV sync read named
 //! `app_settings` keys, never this prefix, and no trigger puts them in the sync
 //! outbox. A row is written whole and is refused whole when it would exceed the
-//! queue's own 24 MiB bound; the view then drops the stale row.
+//! queue's own 24 MiB bound, leaving any earlier row intact while the view
+//! warns the reader that the current attachments are not saved.
 
 use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
@@ -154,6 +155,24 @@ pub fn set(db: &Database, draft_key: &str, items: Vec<AcpDraftAttachment>) -> Re
         conn.execute(
             "INSERT INTO app_settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             [&key, &value],
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    })
+}
+
+/// Copy one draft's kept attachments to a restored session id when the target
+/// has none yet, so forgetting the old record does not drop them.
+pub fn copy_if_absent(db: &Database, from_key: &str, to_key: &str) -> Result<(), String> {
+    let from = storage_key(from_key)?;
+    let to = storage_key(to_key)?;
+    if from == to {
+        return Ok(());
+    }
+    db.with_connection(|conn| {
+        conn.execute(
+            "INSERT OR IGNORE INTO app_settings (key, value) SELECT ?1, value FROM app_settings WHERE key = ?2",
+            [&to, &from],
         )
         .map(|_| ())
         .map_err(|error| error.to_string())

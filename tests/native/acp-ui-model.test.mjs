@@ -2082,7 +2082,7 @@ test('R5 detailed process is remembered per session and a switch resets only the
   assert.equal(readAcpDetail(a), false, 'off by default');
   assert.equal(acpDetailEpoch(a), 0);
 
-  for (const key of ['card:tool:1', 'step:th-1', 'thought:m-1', 'tool-group:tool:2', 'process:u1', 'window:process:u1', 'user-fold:u1', 'code-fold:abc', 'filter:process:u1', 'force:m-1']) {
+  for (const key of ['card:tool:1', 'step:th-1', 'thought:m-1', 'tool-group:tool:2', 'process:u1', 'window:process:u1', 'subagent:sa-1', 'user-fold:u1', 'code-fold:abc', 'filter:process:u1', 'force:m-1']) {
     writeViewMemory(a, key, true);
   }
   const events = [];
@@ -2095,9 +2095,9 @@ test('R5 detailed process is remembered per session and a switch resets only the
   // The page is told before anything changes, then after.
   assert.deepEqual(events, [['before', false, true], ['after', true, undefined]]);
   for (const prefix of DETAIL_FOLD_PREFIXES) {
-    assert.ok(['card:', 'step:', 'thought:', 'tool-group:', 'process:', 'window:process:'].includes(prefix));
+    assert.ok(['card:', 'step:', 'thought:', 'tool-group:', 'process:', 'window:process:', 'subagent:'].includes(prefix));
   }
-  for (const key of ['card:tool:1', 'step:th-1', 'thought:m-1', 'tool-group:tool:2', 'process:u1', 'window:process:u1']) {
+  for (const key of ['card:tool:1', 'step:th-1', 'thought:m-1', 'tool-group:tool:2', 'process:u1', 'window:process:u1', 'subagent:sa-1']) {
     assert.equal(readViewMemory(a, key), undefined, `${key} is reset`);
   }
   for (const key of ['user-fold:u1', 'code-fold:abc', 'filter:process:u1', 'force:m-1']) {
@@ -2124,4 +2124,45 @@ test('R5 detailed process is remembered per session and a switch resets only the
   assert.equal(readAcpDetail(a), false);
   assert.equal(acpDetailEpoch(a), 0);
   clearAcpRenderCache(b);
+});
+
+test('R7 background usage drop below 0.6 rearms a dismissed context notice for the next crossing', async () => {
+  const { contextNoticeState } = await import('../../src/features/sessions/acp/acpView.ts');
+  const {
+    dismissContextNotice, observeContextNoticeUsage, readContextNoticeMemory, subscribeContextNotice,
+  } = await import('../../src/features/sessions/acp/acpDetailContext.ts');
+  const id = 'bg-notice-1';
+  const other = 'bg-notice-2';
+  clearAcpRenderCache(id);
+  clearAcpRenderCache(other);
+
+  let notifications = 0;
+  const off = subscribeContextNotice(id, () => { notifications += 1; });
+
+  dismissContextNotice(id);
+  assert.equal(readContextNoticeMemory(id).dismissed, true);
+  assert.equal(notifications, 1);
+
+  // Stays dismissed while hovering above 0.6, even if it crosses 0.8 again.
+  observeContextNoticeUsage(id, { used: 65, size: 100 });
+  observeContextNoticeUsage(id, { used: 85, size: 100 });
+  assert.equal(readContextNoticeMemory(id).dismissed, true);
+  assert.equal(contextNoticeState(readContextNoticeMemory(id), { used: 85, size: 100 }).show, false);
+  assert.equal(notifications, 1);
+
+  // Drops below 0.6 while hidden, then climbs past 0.8 before becoming visible again.
+  observeContextNoticeUsage(id, { used: 55, size: 100 });
+  assert.equal(readContextNoticeMemory(id).dismissed, false);
+  assert.equal(notifications, 2);
+  observeContextNoticeUsage(id, { used: 88, size: 100 });
+  assert.equal(contextNoticeState(readContextNoticeMemory(id), { used: 88, size: 100 }).show, true);
+
+  // Another session stays isolated.
+  dismissContextNotice(other);
+  assert.equal(readContextNoticeMemory(other).dismissed, true);
+  assert.equal(readContextNoticeMemory(id).dismissed, false);
+
+  off();
+  clearAcpRenderCache(id);
+  clearAcpRenderCache(other);
 });

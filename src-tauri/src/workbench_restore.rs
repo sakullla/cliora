@@ -166,8 +166,8 @@ fn saved_baseline(db: &Database, id: &str) -> Result<Option<crate::session_basel
 }
 
 pub fn forget(db: &Database, id: &str) -> Result<(), String> {
-    db.with_connection(|conn| conn.execute("DELETE FROM app_settings WHERE key IN (?1, ?2)",
-        [format!("{PREFIX}{id}"), format!("{QUEUE_PREFIX}{id}")]).map(|_| ()).map_err(|error| error.to_string()))
+    db.with_connection(|conn| conn.execute("DELETE FROM app_settings WHERE key IN (?1, ?2, ?3)",
+        [format!("{PREFIX}{id}"), format!("{QUEUE_PREFIX}{id}"), format!("{}{id}", crate::acp::drafts::KEY_PREFIX)]).map(|_| ()).map_err(|error| error.to_string()))
 }
 
 /// Keep a local conversation's waiting prompts; an empty queue leaves nothing.
@@ -853,6 +853,11 @@ fn restore_conversation_items(
                 let _ = forget(db, &id);
                 return Err(error);
             }
+            if let Err(error) = crate::acp::drafts::copy_if_absent(db, &session.id, &id) {
+                discard_attempt();
+                let _ = forget(db, &id);
+                return Err(error);
+            }
             let cleanup = if session.ssh_owner.is_some() {
                 crate::acp::detach(&session.id);
                 Ok(())
@@ -911,6 +916,60 @@ mod tests {
         forget(&db, "acp-mode").unwrap();
         record_mode(&db, "acp-mode", LaunchMode::Yolo).unwrap();
         assert!(list(&db).unwrap().iter().all(|item| item.id != "acp-mode"));
+    }
+
+    #[test]
+    fn forgetting_a_session_deletes_its_draft_attachments_row() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("restore.db")).unwrap();
+        let saved = SavedSession {
+            id: "acp-draft-forget".into(),
+            tool_id: "claude_code".into(),
+            project_id: None,
+            directory: temp.path().display().to_string(),
+            mode: LaunchMode::Normal,
+            started_at: 0,
+            stopped_at: None,
+            native_id: Some("native-draft-1".into()),
+            account_id: None,
+            context_id: None,
+            interaction: crate::launch::InteractionMode::Acp,
+            ssh_owner: None,
+            program_resume_cleared: false,
+            protocol: Default::default(),
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
+        };
+        save(&db, &saved).unwrap();
+        let attachment = crate::acp::drafts::AcpDraftAttachment::File {
+            name: "notes.md".into(),
+            path: "notes.md".into(),
+            from_mention: false,
+            missing: false,
+        };
+        crate::acp::drafts::set(&db, "acp-draft-forget", vec![attachment.clone()]).unwrap();
+        crate::acp::drafts::set(&db, "acp-draft-other", vec![attachment.clone()]).unwrap();
+
+        let count_key = |key: &str| -> i64 {
+            db.with_read_connection(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM app_settings WHERE key = ?1", [key], |row| row.get(0))
+                    .map_err(|error| error.to_string())
+            })
+            .unwrap()
+        };
+        assert_eq!(count_key("acp_draft_attachments_v1:acp-draft-forget"), 1);
+        assert_eq!(count_key("acp_draft_attachments_v1:acp-draft-other"), 1);
+
+        // Copying to a restored id before forgetting keeps the attachments on the new id.
+        crate::acp::drafts::copy_if_absent(&db, "acp-draft-forget", "acp-draft-restored").unwrap();
+        forget(&db, "acp-draft-forget").unwrap();
+
+        assert_eq!(count_key("acp_draft_attachments_v1:acp-draft-forget"), 0);
+        assert_eq!(count_key("workbench_session_v1:acp-draft-forget"), 0);
+        assert_eq!(count_key("acp_draft_attachments_v1:acp-draft-restored"), 1);
+        assert_eq!(count_key("acp_draft_attachments_v1:acp-draft-other"), 1);
+        assert_eq!(crate::acp::drafts::get(&db, "acp-draft-restored").unwrap(), vec![attachment]);
     }
 
     #[test]

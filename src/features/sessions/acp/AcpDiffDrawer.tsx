@@ -236,6 +236,12 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     // activeEntry.path is part of netFileKey; the loader is read through a ref.
   }, [netFileKey, netRevision]);
   const netDiff = net && net.fileKey === netFileKey && net.data?.available ? net.data : null;
+  // A file created in this turn/scope whose sole hunk was rejected no longer exists on
+  // disk or in the base checkpoint (host reports `not_found`): show a reverted/deleted
+  // state instead of falling back to the tool's creation diff (R1, ADR-10).
+  const netRevertedAbsent = Boolean(
+    net && net.fileKey === netFileKey && net.data && !net.data.available && net.data.reason === 'not_found',
+  );
   const keptHashes = useKeptHunkHashes(sessionId, netDiff?.path ?? '');
 
   useEffect(() => {
@@ -390,8 +396,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const isWorktreeScope = scope === 'worktree';
   const canLocateEntry = Boolean(onLocateStep && !isWorktreeScope && activeEntry.stepId && activeEntry.stepId !== 'worktree');
   // A loaded net diff is what is on disk now, so its counts replace the tool-reported ones.
-  const shownAdded = netDiff ? activeHunks.reduce((sum, range) => sum + range.newCount, 0) : activeEntry.added;
-  const shownRemoved = netDiff ? activeHunks.reduce((sum, range) => sum + range.oldCount, 0) : activeEntry.removed;
+  const shownAdded = netRevertedAbsent ? 0 : netDiff ? activeHunks.reduce((sum, range) => sum + range.newCount, 0) : activeEntry.added;
+  const shownRemoved = netRevertedAbsent ? 0 : netDiff ? activeHunks.reduce((sum, range) => sum + range.oldCount, 0) : activeEntry.removed;
 
   function scopeLabel(value: AcpFilesScope): string {
     if (value === 'worktree') {
@@ -604,7 +610,13 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           {activeFolder && <span className={styles.diffDrawerFolder}>{activeFolder}</span>}
         </div>
         <AcpCopyButton text={shownPath} label={t('sessions.acpDiffDrawerCopyPath')} className={styles.diffDrawerCopyPath} />
-        <span className={styles.changedFileBadge} data-change={activeEntry.change}>{t(changeBadgeKey(activeEntry.change))}</span>
+        <span
+          className={styles.changedFileBadge}
+          data-change={netRevertedAbsent ? 'delete' : activeEntry.change}
+          data-acp-diff-reverted-badge={netRevertedAbsent || undefined}
+        >
+          {t(netRevertedAbsent ? 'sessions.acpDiffChangeReverted' : changeBadgeKey(activeEntry.change))}
+        </span>
         {isWorktreeScope && worktreeBranch && <span className={inspectorStyles.worktreeBranchChip} data-acp-worktree-branch="">
           <Icon name="branch" size={10} />
           <span>{worktreeBranch}</span>
@@ -1017,7 +1029,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         role={hasFileStrip ? 'tabpanel' : undefined}
         aria-labelledby={hasFileStrip && activeIndex >= 0 ? pillId(activeIndex) : undefined}
       >
-        {!netDiff && activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
+        {!netDiff && !netRevertedAbsent && activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
           <p className={styles.note}>{t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}</p>
         </div>}
 
@@ -1045,6 +1057,22 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               hunkReview={hunkReview}
             />
           </div>
+          : netRevertedAbsent
+            ? <div key={`reverted:${netFileKey}`} className={styles.diffDrawerFallback} data-acp-diff-net-reverted="">
+              <p className={styles.note}>{t('sessions.acpDiffNetRevertedAbsent')}</p>
+              <p className={styles.plainText}><code>{shownPath}</code></p>
+              {canLocateEntry && onLocateStep && <div className={styles.inlineActions}>
+                <button
+                  type="button"
+                  className={styles.action}
+                  data-variant="secondary"
+                  onClick={() => onLocateStep(activeEntry.lastStepId || activeEntry.stepId)}
+                >
+                  <Icon name="arrowDown" size={12} />
+                  {t('sessions.acpDiffDrawerLocate')}
+                </button>
+              </div>}
+            </div>
           : activeEntry.diffs.length > 0
           ? activeEntry.diffs.map((piece, index) => {
               const noticeKey = diffNoticeKey(piece.change);

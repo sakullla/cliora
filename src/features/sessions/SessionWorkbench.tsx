@@ -57,7 +57,7 @@ import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
 import { ACP_DRAFT_ATTACHMENTS_MOVED_EVENT, clearAcpDraft, remapAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
 import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
-import { readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
+import { observeContextNoticeUsage, readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import { searchOpenAcpSessions, type CrossSessionAcpMatch, type OpenAcpSearchSessionInput } from './acp/acpSearch';
 import { WorkbenchMenu } from './WorkbenchMenu';
@@ -689,6 +689,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  newer sequence is kept: an older read must not undo output that already arrived. */
   function registerConversation(snapshot: AcpSessionSnapshot | null | undefined) {
     if (snapshot && retiredSessionIds.current.has(snapshot.id)) return;
+    if (snapshot?.info?.usage) observeContextNoticeUsage(snapshot.id, snapshot.info.usage);
     acpStore.register(snapshot);
   }
   /** The summary of a session's native conversation, or null for a terminal session. */
@@ -1421,6 +1422,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!alive || !event || typeof event.sessionId !== 'string') return;
       if (acpStore.retired(event.sessionId) || retiredSessionIds.current.has(event.sessionId)) return;
       const known = acpStore.known(event.sessionId);
+      // Track context usage drops below 0.6 even while a conversation is hidden (R7, ADR-10).
+      if (event.kind === 'info') observeContextNoticeUsage(event.sessionId, event.info?.usage);
+      else if (event.kind === 'snapshot') observeContextNoticeUsage(event.sessionId, event.snapshot.info?.usage);
       // Folded with the other events of this frame, then only that session's view renders.
       acpStore.push(event);
       // A conversation this window has not seen yet (another window started it): read the

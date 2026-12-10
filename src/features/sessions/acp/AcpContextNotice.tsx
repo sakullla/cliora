@@ -1,19 +1,17 @@
-import { useState } from 'react';
+import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpUsage } from '../../../types/acp';
-import { readViewSetting, writeViewSetting } from './acpRenderCache';
-import { contextNoticeState, type ContextNoticeMemory } from './acpView';
+import { dismissContextNotice, observeContextNoticeUsage, useContextNoticeMemory } from './acpDetailContext';
+import { contextNoticeState } from './acpView';
 import styles from './acpComposer.module.css';
-
-const NOTICE_KEY = 'view:context-notice';
-const FRESH: ContextNoticeMemory = { dismissed: false };
 
 /**
  * The one line above the input once the context window the agent reports is nearly
  * full (R7, ADR-7). It offers `/compact` only where the agent declared that command and
  * the existing summary continuation; closing it holds for this conversation until usage
- * falls well below the threshold and crosses it again. No usage reported, no notice.
+ * falls well below the threshold and crosses it again (including while hidden, ADR-10).
+ * No usage reported, no notice.
  */
 export function AcpContextNotice({ sessionId, usage, canCompact, busy, onCompact, onSummary }: {
   sessionId: string;
@@ -26,18 +24,15 @@ export function AcpContextNotice({ sessionId, usage, canCompact, busy, onCompact
   onSummary: () => void;
 }) {
   const { t } = useTranslation();
-  const [memory, setMemory] = useState<ContextNoticeMemory>(() => readViewSetting<ContextNoticeMemory>(sessionId, NOTICE_KEY) ?? FRESH);
+  const memory = useContextNoticeMemory(sessionId);
+  useEffect(() => {
+    observeContextNoticeUsage(sessionId, usage);
+  }, [sessionId, usage]);
   const state = contextNoticeState(memory, usage);
-  if (state.memory !== memory) {
-    writeViewSetting(sessionId, NOTICE_KEY, state.memory);
-    setMemory(state.memory);
-  }
   if (!state.show || state.ratio === null) return null;
 
   const dismiss = () => {
-    const next = { dismissed: true };
-    writeViewSetting(sessionId, NOTICE_KEY, next);
-    setMemory(next);
+    dismissContextNotice(sessionId);
   };
   const percent = Math.min(100, Math.round(state.ratio * 100));
 
