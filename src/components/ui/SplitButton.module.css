@@ -16,6 +16,9 @@
   color: var(--text-2);
 }
 .split > :last-child > button:hover:not(:disabled) { border-color: var(--control-line-hover); background: var(--surface-hover); color: var(--text); }
+/* The halves share an edge; the focused half rises so its ring is not covered by the other. */
+.split > .main:focus-visible,
+.split > :last-child > button:focus-visible { position: relative; z-index: 1; outline: var(--focus-ring); outline-offset: 2px; }
 .split > :last-child > button:disabled { cursor: not-allowed; opacity: .5; }
 .split[data-size="sm"] > :last-child > button { min-height: var(--control-h-sm); width: var(--row-h-compact); }
 
