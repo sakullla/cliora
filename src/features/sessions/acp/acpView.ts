@@ -578,7 +578,37 @@ function metaTone(kind: SessionMetaKind, value: string): SessionMetaTone {
   return 'neutral';
 }
 
-function metaValue(raw: string): { value: string; rest: string } {
+/** Multi-word values a verdict or status may be written as (`request changes`), longest first. */
+const KNOWN_META_PHRASES = [...SUCCESS_VALUES, ...DANGER_VALUES, ...WARNING_VALUES]
+  .sort((a, b) => b.length - a.length)
+  .map((value) => value.split('_').map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('[\\s_-]+'));
+const KNOWN_META_PHRASE = new RegExp(`^(?:${KNOWN_META_PHRASES.join('|')})(?=$|[\\s,;|·，；。.!?:：)"'\`”’])`, 'i');
+/** Where a single value ends and the message's own text begins: `proceed — looks good`. */
+const META_CLAUSE_END = /\s+[—–-]+\s+|\s*[,;|，；。！？!?]\s*|\.(?:\s|$)|\s+\(/;
+/** Words that open a sentence rather than name a value: `Status: the build is green`. */
+const PROSE_OPENERS = new Set(['the', 'a', 'an', 'this', 'that', 'these', 'those', 'it', 'its', 'we', 'i', 'you', 'they', 'there', 'all', 'some', 'my', 'our', 'is', 'was', 'are']);
+const META_VALUE_WORDS = 4;
+
+function trimMetaValue(text: string): string {
+  return text.trim().replace(/^["'`“‘]+/, '').replace(/["'`”’]+$/, '').replace(/[.。:：]+$/, '').trim();
+}
+
+/** A value that reads as a sentence is the message's text, not a chip. */
+function isProseValue(value: string): boolean {
+  if (!value) return false;
+  if (value.length > SESSION_META_VALUE_MAX) return true;
+  const words = value.split(/\s+/);
+  if (words.length > META_VALUE_WORDS) return true;
+  return words.length > 1 && PROSE_OPENERS.has(words[0].toLowerCase());
+}
+
+/**
+ * The value after a key. A key alone on its line owns the whole value up to the first clause
+ * break (`Role: Code Reviewer`, `Decision: request changes`). A value that runs on into the
+ * message's own text (`decision: proceed 审查通过`, the last key of a line) is a known verdict
+ * phrase or its first word. A value that reads as a sentence is no chip; it stays in `rest`.
+ */
+function metaValue(raw: string, runsOn: boolean): { value: string; rest: string } {
   const text = raw.trim().replace(/^["'`“‘]+/, '');
   if (/^\[/.test(text)) {
     // A list (`concerns: [a, b]`) reads as its item count; `[]` is no value.
@@ -587,10 +617,19 @@ function metaValue(raw: string): { value: string; rest: string } {
     const count = inner ? inner.split(',').filter((part) => part.trim()).length : 0;
     return { value: count ? String(count) : '', rest: close >= 0 ? text.slice(close + 1) : '' };
   }
-  // The value is its first word: the rest of the line is the message's own text.
-  const match = /^[^\s,;|·，；"'`”’]+/.exec(text);
-  const value = (match?.[0] ?? '').replace(/[.。:：]+$/, '');
-  return { value, rest: text.slice(match?.[0].length ?? 0).replace(/^["'`”’]+/, '') };
+  const phrase = KNOWN_META_PHRASE.exec(text);
+  if (phrase) return { value: trimMetaValue(phrase[0]), rest: text.slice(phrase[0].length).replace(/^["'`”’]+/, '') };
+  if (runsOn) {
+    const match = /^[^\s,;|·，；"'`”’]+/.exec(text);
+    const value = trimMetaValue(match?.[0] ?? '');
+    if (PROSE_OPENERS.has(value.toLowerCase())) return { value: '', rest: text };
+    return { value, rest: text.slice(match?.[0].length ?? 0).replace(/^["'`”’]+/, '') };
+  }
+  const clause = META_CLAUSE_END.exec(text);
+  const head = clause ? text.slice(0, clause.index) : text;
+  const value = trimMetaValue(head);
+  if (isProseValue(value)) return { value: '', rest: text };
+  return { value, rest: clause ? text.slice((clause.index ?? 0) + clause[0].length) : '' };
 }
 
 function pushChip(found: Map<SessionMetaKind, SessionMetaChip>, key: string, value: string) {
@@ -653,9 +692,17 @@ export function parseSessionMessageMeta(
       let rest = '';
       pairs.forEach((pair, index) => {
         const start = (pair.index ?? 0) + pair[0].length;
-        const end = index + 1 < pairs.length ? (pairs[index + 1].index ?? line.length) : line.length;
-        const value = metaValue(line.slice(start, end));
-        pushChip(found, pair[2], value.value);
+        const last = index + 1 >= pairs.length;
+        const end = last ? line.length : (pairs[index + 1].index ?? line.length);
+        // Between two keys the segment is the whole value; only the last key of a line with
+        // several keys runs on into the message's own text.
+        const value = metaValue(line.slice(start, end).replace(/[\s,;|·，；]+$/, ''), last && pairs.length > 1);
+        if (value.value) pushChip(found, pair[2], value.value);
+        else if (value.rest.trim()) {
+          // A sentence after a key reads with its key: `Status: the build is green`.
+          rest += ` ${line.slice(pair.index ?? 0, end).replace(/^[\s,;|·，；]*(?:[-*>•]\s*)?/, '').replace(/\*\*|__/g, '')}`;
+          return;
+        }
         rest += ` ${value.rest}`;
       });
       const leftover = previewText(rest.replace(/^[\s,;|·，；:：—–-]+/, ''));

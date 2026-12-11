@@ -1660,6 +1660,27 @@ test('parseSessionMessageMeta turns role and decision lines into chips and short
   // Keys inside a code fence or deep in prose are not the message's own fields.
   assert.deepEqual(parseSessionMessageMeta('Please review.\n```yaml\nrole: reviewer\n```').chips, []);
 
+  // A key alone on its line owns its whole value: a multi-word role and decision are not cut,
+  // and `request changes` reads as the danger verdict it is.
+  const multi = parseSessionMessageMeta('Role: Code Reviewer\nDecision: request changes');
+  assert.deepEqual(multi.chips.map((chip) => [chip.kind, chip.value, chip.tone]), [['role', 'Code Reviewer', 'neutral'], ['verdict', 'request changes', 'danger']]);
+  assert.equal(multi.summary, '', 'no word of a value leaks into the summary');
+  // A value ends at a clause break; the rest is the summary.
+  const clause = parseSessionMessageMeta('Decision: request changes, see below');
+  assert.deepEqual(clause.chips.map((chip) => [chip.value, chip.tone]), [['request changes', 'danger']]);
+  assert.equal(clause.summary, 'see below');
+  assert.deepEqual(parseSessionMessageMeta('decision: completed with concerns').chips.map((chip) => [chip.value, chip.tone]), [['completed with concerns', 'warning']]);
+  // Several keys on one line: a segment between keys is whole, and the last key's known phrase
+  // is taken before the message's own text.
+  const several = parseSessionMessageMeta('role: code reviewer, decision: request changes 需要修改');
+  assert.deepEqual(several.chips.map((chip) => [chip.kind, chip.value, chip.tone]), [['role', 'code reviewer', 'neutral'], ['verdict', 'request changes', 'danger']]);
+  assert.equal(several.summary, '需要修改');
+  // Prose after a key is no chip: it stays the message's text, with its key.
+  const prose = parseSessionMessageMeta('Status: the build is green and ready');
+  assert.deepEqual(prose.chips, []);
+  assert.equal(prose.summary, 'Status: the build is green and ready');
+  assert.deepEqual(parseSessionMessageMeta('status: The tests pass and the scroll restore works now').chips, []);
+
   assert.equal(shortSessionId('   '), null);
   assert.deepEqual(shortSessionId(' abcdef0123456789 '), { full: 'abcdef0123456789', short: 'abcdef01' });
 });
