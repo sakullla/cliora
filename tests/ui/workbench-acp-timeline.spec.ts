@@ -635,6 +635,58 @@ test('"back to latest" floats as an overlay inside the timeline without shifting
   expect(inside).toEqual({ below: true, above: true });
 });
 
+test('"back to latest" floats in the dock above the input: it never meets the input card or the context chip, and the last line stays clear (ADR-3)', async ({ page }) => {
+  const history = Array.from({ length: 40 }, (_, index) => agentMessage(`h${index}`, `第 ${index} 段较长的历史回复，用来撑满对话区域。`.repeat(3)));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({
+    id: 'a1',
+    state: 'running',
+    commands: [{ name: 'compact', description: 'Compact', hint: null }],
+    info: { title: null, updatedAt: null, usage: { used: 170000, size: 200000, cost: null } },
+    timeline: history,
+  })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const distance = () => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight);
+  await expect(panel.locator('[data-item-id="h39"]')).toBeVisible();
+  const chip = panel.locator('[data-acp-context-chip]');
+  await expect(chip).toBeVisible();
+  // The near-limit notice is a chip on the action row, not a row above the input.
+  await expect(panel.locator('[data-acp-actions] [data-acp-context-notice]')).toHaveCount(1);
+
+  await log.evaluate((node) => { node.scrollTop = Math.round(node.scrollHeight / 2); node.dispatchEvent(new Event('scroll')); });
+  const jump = panel.locator('[data-acp-jump-latest]');
+  await expect(jump).toBeVisible();
+  // It lives in the float dock between the timeline and the rows under it, not in the log.
+  await expect(panel.locator('[data-acp-float-dock] [data-acp-jump-latest]')).toHaveCount(1);
+  await expect(panel.locator('[data-acp-timeline-frame] [data-acp-jump-latest]')).toHaveCount(0);
+
+  type Box = { x: number; y: number; width: number; height: number };
+  const meets = (a: Box, b: Box) => a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+  const jumpBox = (await jump.boundingBox())!;
+  const composerBox = (await panel.locator('[data-acp-composer]').boundingBox())!;
+  const chipBox = (await chip.boundingBox())!;
+  const logBox = (await log.boundingBox())!;
+  expect(meets(jumpBox, composerBox)).toBe(false);
+  expect(meets(jumpBox, chipBox)).toBe(false);
+  expect(jumpBox.y + jumpBox.height).toBeLessThanOrEqual(composerBox.y);
+  expect(jumpBox.y + jumpBox.height).toBeLessThanOrEqual(logBox.y + logBox.height + 1);
+  // The pill is the topmost thing at its centre: nothing paints over it.
+  const onTop = await jump.evaluate((node) => {
+    const rect = node.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    return !!hit && node.contains(hit);
+  });
+  expect(onTop).toBe(true);
+
+  await jump.click();
+  await expect.poll(distance).toBeLessThanOrEqual(2);
+  await expect(jump).toHaveCount(0);
+  // At the bottom the last line sits above where the pill floated: the tail clears it.
+  const lastBottom = await panel.locator('[data-item-id="h39"]').evaluate((node) => node.getBoundingClientRect().bottom);
+  expect(lastBottom).toBeLessThanOrEqual(jumpBox.y + 1);
+});
+
 test('an MCP call whose result came only in rawOutput shows that result, and a failed one says why on its line', async ({ page }) => {
   const input = JSON.stringify({ server: 'toolbox', tool: 'execute_sql', arguments: { sql: 'SELECT id FROM plan' } });
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'ready', directory: 'C:/work', timeline: [

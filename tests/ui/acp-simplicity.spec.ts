@@ -353,6 +353,7 @@ for (const { locale, english, theme, width } of matrix) {
       // Context near-limit notice (R7) + Auto-approve badge (R9) render cleanly in locale.
       const notice = panel.locator('[data-acp-context-notice]');
       await expect(notice).toBeVisible();
+      await notice.locator('[data-acp-context-chip]').click();
       await expect(notice.locator('[data-acp-context-compact]')).toHaveText(english ? 'Compact context' : '压缩上下文');
       const badge = page.locator('[data-acp-auto-approve-badge]');
       await expect(badge).toBeVisible();

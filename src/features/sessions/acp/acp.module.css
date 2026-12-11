@@ -293,7 +293,10 @@ details[open] > summary > .disclosure,
 .selectionSep { flex: none; width: 1px; height: 12px; background: var(--line); }
 .timeline {
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
-  overflow-x: hidden; overflow-y: auto; padding: var(--space-5) var(--space-3) var(--space-6);
+  overflow-x: hidden; overflow-y: auto; padding: var(--space-5) var(--space-3) var(--space-10);
+  /* The tail clears the floating "back to latest" pill (30px + 8px), so the last line is
+     never under it, and a revealed row stops above it too (ADR-3). */
+  scroll-padding-bottom: var(--space-10);
   /* The gutter is kept on both edges so the reading column shares its centre with the
      plan, the status row and the input card below it. */
   scrollbar-gutter: stable both-edges; scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
@@ -479,11 +482,12 @@ details[open] > summary > .disclosure,
   font-family: var(--font-mono); font-size: .88em; line-height: 1.4;
 }
 
-/* Floating overlay anchored at the bottom of the timeline frame (R3): mounting or
-   unmounting never alters `.timeline` clientHeight, eliminating the 36px flicker loop. */
+/* A compact pill floating 8px above the timeline's bottom edge (R3, ADR-3). It lives in
+   the conversation's float dock, outside the log: mounting or unmounting never alters
+   `.timeline` clientHeight (no 36px flicker loop), and it never covers the input card. */
 .jumpLatest {
   /* Center with layout so the shared pressed transform cannot move the hit target. */
-  position: absolute; inset-inline: 0; bottom: var(--space-3); z-index: 7; width: max-content; margin-inline: auto;
+  position: absolute; inset-inline: 0; bottom: var(--space-2); z-index: 7; width: max-content; margin-inline: auto;
   pointer-events: auto;
   display: inline-flex; align-items: center; gap: var(--space-1_5); max-width: calc(100% - var(--space-4)); min-height: 30px; padding: 0 var(--space-3_5);
   border: 1px solid var(--line-strong); border-radius: var(--radius-pill);

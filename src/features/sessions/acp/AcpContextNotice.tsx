@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpUsage } from '../../../types/acp';
@@ -7,11 +7,13 @@ import { contextNoticeState } from './acpView';
 import styles from './acpComposer.module.css';
 
 /**
- * The one line above the input once the context window the agent reports is nearly
- * full (R7, ADR-7). It offers `/compact` only where the agent declared that command and
- * the existing summary continuation; closing it holds for this conversation until usage
- * falls well below the threshold and crosses it again (including while hidden, ADR-10).
- * No usage reported, no notice.
+ * The near-limit notice once the context window the agent reports is nearly full (R7,
+ * ADR-7; ADR-3 of the UI redesign). It no longer takes a row of its own: the usage meter
+ * on the input's action row turns amber, and this small chip beside it opens a popover
+ * with `/compact` (only where the agent declared that command), the summary continuation
+ * and "don't remind me". Closing it holds for this conversation until usage falls well
+ * below the threshold and crosses it again (including while hidden, ADR-10). No usage
+ * reported, no notice.
  */
 export function AcpContextNotice({ sessionId, usage, canCompact, busy, onCompact, onSummary }: {
   sessionId: string;
@@ -25,37 +27,94 @@ export function AcpContextNotice({ sessionId, usage, canCompact, busy, onCompact
 }) {
   const { t } = useTranslation();
   const memory = useContextNoticeMemory(sessionId);
+  const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLSpanElement | null>(null);
+  const chipRef = useRef<HTMLButtonElement | null>(null);
+  const popoverId = useId();
   useEffect(() => {
     observeContextNoticeUsage(sessionId, usage);
   }, [sessionId, usage]);
   const state = contextNoticeState(memory, usage);
-  if (!state.show || state.ratio === null) return null;
+  const show = state.show && state.ratio !== null;
 
-  const dismiss = () => {
-    dismissContextNotice(sessionId);
-  };
+  useEffect(() => {
+    if (!open) return undefined;
+    const close = (event: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    document.addEventListener('pointerdown', close, true);
+    return () => document.removeEventListener('pointerdown', close, true);
+  }, [open]);
+  useEffect(() => {
+    if (!show) setOpen(false);
+  }, [show]);
+
+  if (!show || state.ratio === null) return null;
+
   const percent = Math.min(100, Math.round(state.ratio * 100));
+  const message = t('sessions.acpContextNotice', { percent });
+  const closeAnd = (action: () => void) => () => {
+    setOpen(false);
+    action();
+  };
 
-  return <div className={styles.contextNotice} data-acp-context-notice="" role="status">
-    <Icon name="alert" size={13} className={styles.contextNoticeIcon} />
-    <span className={styles.contextNoticeText}>{t('sessions.acpContextNotice', { percent })}</span>
-    <span className={styles.contextNoticeActions}>
-      {canCompact && <button type="button" className={styles.contextNoticeAction} data-acp-context-compact="" disabled={busy} onClick={onCompact}>
-        {t('sessions.acpContextCompact')}
-      </button>}
-      <button type="button" className={styles.contextNoticeAction} data-acp-context-summary="" disabled={busy} title={t('sessions.acpContextSummaryHint')} onClick={onSummary}>
-        {t('sessions.acpNewWithSummary')}
-      </button>
-    </span>
+  return <span
+    ref={rootRef}
+    className={styles.contextNotice}
+    data-acp-context-notice=""
+    data-open={open || undefined}
+    onKeyDown={(event) => {
+      if (event.key === 'Escape' && open) {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        chipRef.current?.focus();
+      }
+    }}
+  >
     <button
+      ref={chipRef}
       type="button"
-      className={styles.contextNoticeDismiss}
-      data-acp-context-dismiss=""
-      aria-label={t('sessions.acpContextNoticeDismiss')}
-      title={t('sessions.acpContextNoticeDismiss')}
-      onClick={dismiss}
+      className={styles.contextNoticeChip}
+      data-acp-context-chip=""
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      aria-controls={open ? popoverId : undefined}
+      aria-label={message}
+      title={message}
+      onClick={() => setOpen((value) => !value)}
     >
-      <Icon name="close" size={11} />
+      <Icon name="alert" size={12} className={styles.contextNoticeIcon} />
+      <span className={styles.contextNoticeChipText}>{t('sessions.acpContextChip')}</span>
     </button>
-  </div>;
+    {open && <span
+      id={popoverId}
+      className={styles.contextNoticePopover}
+      data-acp-context-popover=""
+      role="dialog"
+      aria-label={message}
+    >
+      <span className={styles.contextNoticeText} role="status">{message}</span>
+      <span className={styles.contextNoticeHint}>{t('sessions.acpContextNoticeHint')}</span>
+      <span className={styles.contextNoticeActions}>
+        {canCompact && <button type="button" className={styles.contextNoticeAction} data-variant="primary" data-acp-context-compact="" disabled={busy} onClick={closeAnd(onCompact)}>
+          <Icon name="minimize" size={12} />
+          {t('sessions.acpContextCompact')}
+        </button>}
+        <button type="button" className={styles.contextNoticeAction} data-acp-context-summary="" disabled={busy} title={t('sessions.acpContextSummaryHint')} onClick={closeAnd(onSummary)}>
+          <Icon name="plus" size={12} />
+          {t('sessions.acpNewWithSummary')}
+        </button>
+        <button
+          type="button"
+          className={styles.contextNoticeDismiss}
+          data-acp-context-dismiss=""
+          title={t('sessions.acpContextNoticeDismissHint')}
+          onClick={closeAnd(() => dismissContextNotice(sessionId))}
+        >
+          {t('sessions.acpContextNoticeDismiss')}
+        </button>
+      </span>
+    </span>}
+  </span>;
 }

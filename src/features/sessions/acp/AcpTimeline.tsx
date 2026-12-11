@@ -1,5 +1,6 @@
 import { forwardRef, lazy, memo, startTransition, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
@@ -974,6 +975,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   trackActiveTurn?: boolean;
   /** Called with the user-message itemId of the active turn in view while `trackActiveTurn` is true. */
   onActiveTurnChange?: (itemId: string | null) => void;
+  /** The conversation's float dock between the timeline and the input (ADR-3): "back to
+   *  latest" floats there, never over the input. Without one it stays in the frame. */
+  jumpDock?: HTMLElement | null;
 }>(function AcpTimeline({
   snapshot,
   toolName,
@@ -1018,6 +1022,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onPendingVisibility,
   trackActiveTurn = false,
   onActiveTurnChange,
+  jumpDock = null,
 }, ref) {
   const { t } = useTranslation();
   const sessionId = useContext(AcpSessionContext) || snapshot.id;
@@ -2256,6 +2261,32 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const contains = (key: string, id: string | null) => !!id && (key === id || groupByItem?.get(id) === key || turnKeyByNoticeId.get(id) === key);
 
   const showJumpLatest = !following && timeline.length > 0;
+  const jumpButton = <button
+    type="button"
+    className={styles.jumpLatest}
+    data-acp-jump=""
+    data-acp-jump-latest=""
+    data-has-unread={(unread > 0 || unreadChars > 0) || undefined}
+    data-unread-chars={unreadChars > 0 ? unreadChars : undefined}
+    onMouseDown={(event) => event.preventDefault()}
+    // Jump on press: streaming output keeps resizing the label (count, size, "streaming"),
+    // and a target that moves before release would swallow the click.
+    onPointerDown={(event) => {
+      if (event.button !== 0 || event.pointerType === 'touch') return;
+      event.preventDefault();
+      jumpToLatest();
+    }}
+    onClick={(event) => { if (event.detail === 0 || (event.nativeEvent as PointerEvent).pointerType === 'touch') jumpToLatest(); }}
+  >
+    <Icon name="arrowDown" size={13} />
+    <span>{t('sessions.acpJumpLatest')}</span>
+    {unread > 0 && <span className={styles.unread} aria-label={t('sessions.acpUnread', { count: unread })}>{unread > 99 ? '99+' : unread}</span>}
+    {unreadChars >= 400
+      ? <span className={styles.unreadSize}>{t('sessions.acpUnreadSize', { size: Math.round(unreadChars / 10) * 10 })}</span>
+      : anchorGrowth > 0 && unreadItems === 0 && unreadChars > 0
+        ? <span className={styles.unreadSize}>{t('sessions.acpUnreadStreaming')}</span>
+        : null}
+  </button>;
 
   return <div
     ref={frameRef}
@@ -2517,31 +2548,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         <span>{selectionCopied ? t('sessions.acpCopied') : t('sessions.acpSelectionCopy')}</span>
       </button>
     </div>}
-    {showJumpLatest && <button
-      type="button"
-      className={styles.jumpLatest}
-      data-acp-jump=""
-      data-has-unread={(unread > 0 || unreadChars > 0) || undefined}
-      data-unread-chars={unreadChars > 0 ? unreadChars : undefined}
-      onMouseDown={(event) => event.preventDefault()}
-      // Jump on press: streaming output keeps resizing the label (count, size, "streaming"),
-      // and a target that moves before release would swallow the click.
-      onPointerDown={(event) => {
-        if (event.button !== 0 || event.pointerType === 'touch') return;
-        event.preventDefault();
-        jumpToLatest();
-      }}
-      onClick={(event) => { if (event.detail === 0 || (event.nativeEvent as PointerEvent).pointerType === 'touch') jumpToLatest(); }}
-    >
-      <Icon name="arrowDown" size={13} />
-      <span>{t('sessions.acpJumpLatest')}</span>
-      {unread > 0 && <span className={styles.unread} aria-label={t('sessions.acpUnread', { count: unread })}>{unread > 99 ? '99+' : unread}</span>}
-      {unreadChars >= 400
-        ? <span className={styles.unreadSize}>{t('sessions.acpUnreadSize', { size: Math.round(unreadChars / 10) * 10 })}</span>
-        : anchorGrowth > 0 && unreadItems === 0 && unreadChars > 0
-          ? <span className={styles.unreadSize}>{t('sessions.acpUnreadStreaming')}</span>
-          : null}
-    </button>}
+    {showJumpLatest && (jumpDock ? createPortal(jumpButton, jumpDock) : jumpButton)}
     {!onOpenDiff && fallbackDiff && <AcpDiffDrawer
       open
       mode="overlay"

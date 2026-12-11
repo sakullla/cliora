@@ -1621,7 +1621,10 @@ export default {
   acpContextNotice: 'Context {{percent}}% used, near the limit',
   acpContextCompact: 'Compact context',
   acpContextSummaryHint: 'Start a new conversation with a redacted summary; this one stays',
-  acpContextNoticeDismiss: 'Dismiss',
+  acpContextNoticeDismiss: "Don't remind me",
+  acpContextNoticeDismissHint: 'Stays quiet for this conversation until usage drops below 60% and crosses 80% again',
+  acpContextNoticeHint: 'Compact the context or continue in a new conversation with a summary to avoid truncated replies.',
+  acpContextChip: 'Context nearly full',
   // R9: auto-approval switched while running and "always allow" rules
   acpAutoApprove: 'Auto-approve',
   acpAutoApproveHint: 'Cliora approves this session\u2019s agent requests and out-of-directory access (never Cliora\u2019s own data); turn off to approve each request again',

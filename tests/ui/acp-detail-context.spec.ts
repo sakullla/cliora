@@ -338,20 +338,46 @@ test('the near-limit notice shows from 80%, offers a declared /compact and the s
   // 60%: the default view has no notice.
   await expect(notice).toHaveCount(0);
 
+  const chip = notice.locator('[data-acp-context-chip]');
+  const popover = notice.locator('[data-acp-context-popover]');
   let seq = 10;
   await setUsage(page, 'c1', 162000, seq++);
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText('上下文已用 81%，接近上限');
-  // Above the input.
+  await expect(chip).toHaveAttribute('aria-label', '上下文已用 81%，接近上限');
+  // No row of its own (ADR-3): the meter turns amber with the share, and the chip sits on
+  // the input's action row beside it, inside the input card.
+  const meter = panel.locator('[data-acp-actions] [data-acp-usage]');
+  await expect(meter).toHaveAttribute('data-level', 'high');
+  await expect(meter.locator('[data-acp-usage-percent]')).toHaveText('81%');
+  await expect(panel.locator('[data-acp-actions] [data-acp-context-notice]')).toHaveCount(1);
   const noticeBox = (await notice.boundingBox())!;
   const composerBox = (await panel.locator('[data-acp-composer]').boundingBox())!;
-  expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(composerBox.y + 1);
+  expect(noticeBox.height).toBeLessThanOrEqual(32);
+  expect(noticeBox.y).toBeGreaterThanOrEqual(composerBox.y);
+  expect(noticeBox.y + noticeBox.height).toBeLessThanOrEqual(composerBox.y + composerBox.height + 1);
+  await expect(popover).toHaveCount(0);
 
-  // Compact sends /compact as a prompt.
+  // The chip opens the popover; compact sends /compact as a prompt and closes it.
+  await chip.click();
+  await expect(chip).toHaveAttribute('aria-expanded', 'true');
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText('上下文已用 81%，接近上限');
+  const popoverBox = (await popover.boundingBox())!;
+  expect(popoverBox.x).toBeGreaterThanOrEqual(0);
+  expect(popoverBox.x + popoverBox.width).toBeLessThanOrEqual(1360 + 1);
   await notice.locator('[data-acp-context-compact]').click();
   await expect.poll(async () => (await testState(page)).prompts).toEqual([['c1', '/compact']]);
+  await expect(popover).toHaveCount(0);
 
-  // Closed: hovering around the threshold, or between 60% and 80%, keeps it closed.
+  // Escape closes the popover without dismissing the notice.
+  await chip.click();
+  await expect(popover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  await expect(chip).toBeVisible();
+
+  // "Don't remind me": hovering around the threshold, or between 60% and 80%, keeps it closed.
+  await chip.click();
   await notice.locator('[data-acp-context-dismiss]').click();
   await expect(notice).toHaveCount(0);
   for (const used of [170000, 150000, 164000]) {
@@ -365,9 +391,10 @@ test('the near-limit notice shows from 80%, offers a declared /compact and the s
   await expect(notice).toHaveCount(0);
   await setUsage(page, 'c1', 170000, seq++);
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText('85%');
+  await expect(chip).toHaveAttribute('aria-label', /85%/);
 
   // The summary continuation opens the launcher with the summary.
+  await chip.click();
   await notice.locator('[data-acp-context-summary]').click();
   await expect(page.locator('[data-workbench-launcher] [data-launcher-input]')).toHaveValue(/模块 2/);
 });
@@ -386,6 +413,8 @@ test('without a declared compact command only the summary is offered; without us
   const plain = panelOf(page, 'c-plain');
   const notice = plain.locator('[data-acp-context-notice]');
   await expect(notice).toBeVisible();
+  await notice.locator('[data-acp-context-chip]').click();
+  await expect(notice.locator('[data-acp-context-popover]')).toBeVisible();
   await expect(notice.locator('[data-acp-context-compact]')).toHaveCount(0);
   await expect(notice.locator('[data-acp-context-summary]')).toBeVisible();
 
@@ -497,10 +526,12 @@ test('R7 / ADR-10: usage dropping below 0.6 and crossing 0.8 while hidden rearms
   await tabOf(page, 'bg1').click();
   const one = panelOf(page, 'bg1');
   const notice = one.locator('[data-acp-context-notice]');
+  const chip = notice.locator('[data-acp-context-chip]');
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText('85%');
+  await expect(chip).toHaveAttribute('aria-label', /85%/);
 
   // Dismiss the notice, then switch to the other session so bg1 is hidden.
+  await chip.click();
   await notice.locator('[data-acp-context-dismiss]').click();
   await expect(notice).toHaveCount(0);
   await tabOf(page, 'bg2').click();
@@ -523,10 +554,11 @@ test('R7 / ADR-10: usage dropping below 0.6 and crossing 0.8 while hidden rearms
   // Returning visible shows the rearmed notice immediately.
   await tabOf(page, 'bg1').click();
   await expect(notice).toBeVisible();
-  await expect(notice).toContainText('88%');
+  await expect(chip).toHaveAttribute('aria-label', /88%/);
 
   // Dismiss again at seq=24, hide bg1, and deliver stale out-of-order seq<=24 events
   // carrying <60% usage: stale events must NOT falsely rearm the dismissed notice.
+  await chip.click();
   await notice.locator('[data-acp-context-dismiss]').click();
   await expect(notice).toHaveCount(0);
   await tabOf(page, 'bg2').click();

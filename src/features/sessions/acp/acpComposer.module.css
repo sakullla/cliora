@@ -302,36 +302,61 @@
 .settingSelect:focus:not(:focus-visible), .usage:focus:not(:focus-visible) { outline: none; box-shadow: none; }
 .settingSelect:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; box-shadow: none; }
 
-/* The near-limit notice (R7): one quiet line in the reading column right above the
-   input, amber like the meter's own "near the limit", with its actions inline. */
-.contextNotice {
-  display: flex; flex: none; align-items: center; gap: var(--space-2);
-  width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
-  padding: var(--space-1_25) var(--space-1_5) var(--space-1_25) var(--space-3);
-  border: 1px solid var(--warning-line);
-  border-radius: var(--radius);
-  background: var(--warning-soft);
-  color: var(--text); font-size: var(--fs-micro); line-height: 1.4;
-}
-.contextNoticeIcon { flex: none; color: var(--warning); }
-.contextNoticeText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.contextNoticeActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); }
-.contextNoticeAction {
-  display: inline-flex; align-items: center; min-height: 22px; padding: 0 var(--space-2);
-  border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent;
-  color: var(--accent); font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
+/* The near-limit notice (R7, ADR-3): no row of its own. A small amber chip beside the
+   usage meter opens a popover with the actions; the slot sits outside the clipped meta
+   box so the popover can rise above the input card. */
+.contextNoticeSlot { display: inline-flex; flex: none; align-items: center; min-width: 0; }
+.contextNoticeSlot:empty { display: none; }
+.contextNotice { position: relative; display: inline-flex; flex: none; align-items: center; min-width: 0; }
+.contextNoticeChip {
+  display: inline-flex; align-items: center; gap: var(--space-1); max-width: 132px;
+  min-height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-2);
+  border: 1px solid var(--warning-line); border-radius: var(--radius-pill);
+  background: var(--warning-soft); color: var(--warning);
+  font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
+  box-shadow: none;
+  /* The first time usage crosses the threshold the chip glows once, so it is noticed. */
+  animation: contextNoticeGlow 1.2s var(--ease) 1;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
-.contextNoticeAction:hover:not(:disabled) { border-color: var(--line); background: var(--row-hover); }
-.contextNoticeAction:disabled { cursor: not-allowed; opacity: .45; }
-.contextNoticeAction:focus-visible, .contextNoticeDismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.contextNoticeDismiss {
-  display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0;
-  padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent;
-  color: var(--text-3); cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+.contextNoticeChip:hover, .contextNotice[data-open] .contextNoticeChip {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
+  border-color: color-mix(in srgb, var(--warning) 50%, var(--line));
 }
+.contextNoticeChip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.contextNoticeChipText { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.contextNoticeIcon { flex: none; color: var(--warning); }
+@keyframes contextNoticeGlow {
+  0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--warning) 45%, transparent); }
+  60% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--warning) 0%, transparent); }
+  100% { box-shadow: none; }
+}
+.contextNoticePopover {
+  position: absolute; right: 0; bottom: calc(100% + var(--space-2)); z-index: 6;
+  display: flex; flex-direction: column; gap: var(--space-1_5);
+  width: max-content; min-width: 220px; max-width: min(320px, 76vw); padding: var(--space-2_5);
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: var(--surface-raised); color: var(--text);
+  box-shadow: 0 14px 32px -12px var(--acp-shadow);
+  font-size: var(--fs-micro); line-height: 1.45; white-space: normal; cursor: default;
+}
+.contextNoticeText { color: var(--text); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.contextNoticeHint { color: var(--text-3); overflow-wrap: anywhere; }
+.contextNoticeActions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); margin-top: var(--space-0_5); }
+.contextNoticeAction, .contextNoticeDismiss {
+  display: inline-flex; align-items: center; gap: var(--space-1); min-height: 24px; padding: 0 var(--space-2);
+  border: 1px solid var(--line); border-radius: var(--radius-xs); background: transparent;
+  color: var(--text); font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
+  box-shadow: none;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.contextNoticeAction[data-variant='primary'] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); color: var(--accent); }
+.contextNoticeAction:hover:not(:disabled) { border-color: var(--line-strong); background: var(--row-hover); }
+.contextNoticeAction:disabled { cursor: not-allowed; opacity: .45; }
+.contextNoticeDismiss { margin-left: auto; border-color: transparent; color: var(--text-3); }
 .contextNoticeDismiss:hover { background: var(--row-hover); color: var(--text); }
+.contextNoticeAction:focus-visible, .contextNoticeDismiss:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.usagePercent { font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
 
 /* Context usage: crisp pill telemetry with a small ring and K/M/B figures. */
 .usage {
@@ -1794,5 +1819,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .composerCard, .inputExpandBtn, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .suggestionChip, .suggestionsDismiss, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .telemetryBarFill, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
-  .trayReading::after, .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after { animation: none; }
+  .trayReading::after, .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after, .contextNoticeChip { animation: none; }
+  .contextNoticeChip, .contextNoticeAction, .contextNoticeDismiss { transition: none; }
 }

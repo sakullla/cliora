@@ -1621,7 +1621,10 @@ export default {
   acpContextNotice: '上下文已用 {{percent}}%，接近上限',
   acpContextCompact: '压缩上下文',
   acpContextSummaryHint: '携带脱敏的上下文摘要开启新对话，当前会话保留',
-  acpContextNoticeDismiss: '关闭提示',
+  acpContextNoticeDismiss: '不再提示',
+  acpContextNoticeDismissHint: '本会话不再提示，用量回落到 60% 以下后再次越过 80% 时重新提示',
+  acpContextNoticeHint: '压缩上下文或带摘要开启新会话，可以避免回复被截断。',
+  acpContextChip: '上下文将满',
   // R9: auto-approval switched while running and "always allow" rules
   acpAutoApprove: '自动批准',
   acpAutoApproveHint: '由栖点自动允许本会话 agent 的授权请求和目录外访问（栖点自身数据除外）；关闭后恢复逐项审批',

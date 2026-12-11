@@ -248,6 +248,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   onLoadWorktreeDiff?: (path: string) => Promise<AcpWorktreeFileDiff>;
   /** Optional refresh callback for Git worktree changes. */
   onRefreshWorktreeChanges?: () => Promise<AcpWorktreeChanges | null> | void;
+  /** The near-limit chip beside the usage meter (ADR-3): it replaces the row that used to
+   *  sit above the input. */
+  contextNotice?: ReactNode;
 }>(function AcpComposer({
   snapshot,
   toolName,
@@ -272,6 +275,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   worktreeChanges = null,
   onLoadWorktreeDiff,
   onRefreshWorktreeChanges,
+  contextNotice = null,
 }, ref) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
@@ -283,6 +287,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const addMenuRef = useRef<HTMLDivElement | null>(null);
   const toolsRef = useRef<HTMLDivElement | null>(null);
   const rightMetaRef = useRef<HTMLDivElement | null>(null);
+  const noticeSlotRef = useRef<HTMLSpanElement | null>(null);
   const primaryRef = useRef<HTMLSpanElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -646,8 +651,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         // turn and toggles `data-compact`: strip its entire footprint so it never shifts
         // `availableForSettings` or feeds back into `AcpSettings` (R12).
         const meta = measureStableMetaWidth(rightMetaRef.current);
+        // The near-limit chip sits outside the clipped meta box so its popover can open.
+        const notice = Math.round(noticeSlotRef.current?.offsetWidth ?? 0);
         const primary = Math.round(primaryRef.current?.offsetWidth ?? 0);
-        const rightCore = meta + primary + (meta > 0 && primary > 0 ? 6 : 0);
+        const rightParts = [notice, meta, primary].filter((part) => part > 0);
+        const rightCore = rightParts.reduce((sum, part) => sum + part, 0) + Math.max(0, rightParts.length - 1) * 6;
         // The tools column stretches; what it uses is its children plus their gaps.
         const children = Array.from(toolsRef.current?.children ?? []) as HTMLElement[];
         const used = children.length
@@ -670,6 +678,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     if (toolsRef.current) observer.observe(toolsRef.current);
     for (const child of Array.from(toolsRef.current?.children ?? [])) observer.observe(child);
     if (rightMetaRef.current) observer.observe(rightMetaRef.current);
+    if (noticeSlotRef.current) observer.observe(noticeSlotRef.current);
     if (primaryRef.current) observer.observe(primaryRef.current);
     return () => observer.disconnect();
   // Re-observe when dynamically mounted toolbar controls (/, @, settings) appear or change.
@@ -2806,6 +2815,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             />
           </div>
           <div className={styles.actionsRight}>
+            <span ref={noticeSlotRef} className={styles.contextNoticeSlot} data-acp-context-slot="">{contextNotice}</span>
             <div ref={rightMetaRef} className={styles.actionsMeta}>
               <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} inlineRate={rateFits} />
               <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />

@@ -536,6 +536,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, [viewActive]);
 
   const timelineRef = useRef<AcpTimelineHandle | null>(null);
+  /** The zero-height layer between the timeline and the rows under it (ADR-3). */
+  const [floatDock, setFloatDock] = useState<HTMLDivElement | null>(null);
   // Restoring a window can mount many live composers for their background queues.
   // Build each virtual timeline and attach its observers only when first shown.
   const [timelineVisited, setTimelineVisited] = useState(viewActive);
@@ -1624,7 +1626,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           activeFindGroupId={peeking ? null : (searchState.active?.groupId ?? null)}
           activeFindOccurrence={searchState.active?.occurrence ?? 0}
           findRevealRevision={searchState.revision}
+          jumpDock={floatDock}
         />}
+        {/* "Back to latest" floats here, just above whatever sits under the timeline, so it
+            never covers the input card or the run status row (ADR-3). */}
+        {timelineVisited && <div ref={setFloatDock} className={styles.floatDock} data-acp-float-dock="" />}
         {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
           {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
           {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
@@ -1725,14 +1731,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           focusRequestId={dockFocus.requestId}
           focusNonce={dockFocus.nonce}
         />}
-        {live && !login && !readOnly && <AcpContextNotice
-          sessionId={snapshot.id}
-          usage={snapshot.info?.usage}
-          canCompact={canCompact}
-          busy={!!pending}
-          onCompact={compactContext}
-          onSummary={summaryFromNotice}
-        />}
         {/* Hidden rather than removed while a login stands in for it or the conversation has
             ended, so the draft (and a prompt a failed turn gave back) is still there afterwards. */}
         <AcpAutoApproveContext.Provider value={autoApproveControl}>
@@ -1764,6 +1762,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           worktreeChanges={worktreeChanges}
           onLoadWorktreeDiff={loadWorktreeFileDiff}
           onRefreshWorktreeChanges={refreshWorktreeChanges}
+          contextNotice={live && !login && !readOnly ? <AcpContextNotice
+            sessionId={snapshot.id}
+            usage={snapshot.info?.usage}
+            canCompact={canCompact}
+            busy={!!pending}
+            onCompact={compactContext}
+            onSummary={summaryFromNotice}
+          /> : null}
         />
         </AcpAutoApproveContext.Provider>
         {!live && <>

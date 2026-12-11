@@ -77,6 +77,8 @@ export function AcpTelemetryMeter({ snapshot, live, compact, inlineRate = true }
       ? formatTokens(usage.used)
       : compact ? `${percent}%` : `${formatTokens(usage.used)} / ${formatTokens(usage.size)}`)
     : '';
+  // Near the limit the share itself is the warning (ADR-3), also where the label is tokens.
+  const highPercent = usage && high && !compact && percent != null ? `${percent}%` : '';
   const filled = ratio == null ? 0 : Math.min(1, ratio) * CIRCUMFERENCE;
 
   const rateLines = rate
@@ -125,6 +127,7 @@ export function AcpTelemetryMeter({ snapshot, live, compact, inlineRate = true }
         <circle className={styles.usageFill} cx="7" cy="7" r={RADIUS} strokeDasharray={`${filled} ${CIRCUMFERENCE}`} transform="rotate(-90 7 7)" />
       </svg>}
       <span className={styles.usageText} aria-hidden="true">{usageLabel}</span>
+      {highPercent && <span className={styles.usagePercent} data-acp-usage-percent="" aria-hidden="true">{highPercent}</span>}
     </>}
     {showLiveRate && <>
       {usage && <span className={styles.telemetrySep} data-acp-telemetry-sep="" aria-hidden="true" />}
