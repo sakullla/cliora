@@ -6,13 +6,16 @@ import { acpCardAnswerable, acpIsLive } from '../acpSession';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpPermissionCard } from './AcpPermissionCard';
 import { AcpDuration } from './AcpDuration';
-import { failedStepHint, useTitleCut } from './AcpStep';
+import { failedStatusLabel, failedStepHint, useTitleCut } from './AcpStep';
 import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
 import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpInputStreaming, toolKindOf, toolKindView, toolStatusIcon, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
+
+/** The longest title a hover tooltip repeats. */
+const TITLE_HINT_MAX = 400;
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
 const ToolBody = memo(AcpToolBody, toolBodyPropsEqual);
@@ -94,10 +97,14 @@ export const AcpToolCard = memo(function AcpToolCard({
   // `cancel` takes the action away, and a settled call offers nothing to stop.
   const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
-  const statusLabel = t(request?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : toolStatusKey(call.status));
+  // A failed call names its exit on the status chip, always visible (ADR-4).
+  const failedStatus = call.status === 'failed' && !answerable ? failedStatusLabel(call, snapshot, t) : null;
+  const statusLabel = failedStatus ? failedStatus.label : t(request?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : toolStatusKey(call.status));
   const quietCompleted = call.status === 'completed' && !answerable;
   const [titleRef, titleCut] = useTitleCut(open);
-  const failedHint = !open && call.status === 'failed' ? failedStepHint(call, snapshot, t) : '';
+  const failedHint = !open && call.status === 'failed' ? failedStepHint(call, snapshot, t, !!failedStatus?.exit) : '';
+  // A folded title cut to one line tells the whole of it on hover (bounded: a pasted script is not a tooltip).
+  const titleHint = !open && title.length > 24 ? (title.length > TITLE_HINT_MAX ? `${title.slice(0, TITLE_HINT_MAX - 1)}…` : title) : undefined;
   const collapsedSummary = failedHint || summary;
 
   return <div
@@ -116,7 +123,7 @@ export const AcpToolCard = memo(function AcpToolCard({
       <button type="button" className={styles.toolToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <span className={styles.toolKind} title={t(view.key)}><Icon name={view.icon} size={13} /><span className={styles.srOnly}>{t(view.key)}</span></span>
-        <strong ref={titleRef} className={styles.toolTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</strong>
+        <strong ref={titleRef} className={styles.toolTitle} data-mono={kind === 'execute' || undefined} title={titleHint}>{renderRuns(title, searchQuery, searchCase)}</strong>
         {!open && collapsedSummary && <span
           className={failedHint ? styles.stepFailedHint : styles.toolSummary}
           title={failedHint || (fullSummary !== summary ? fullSummary : undefined)}
@@ -132,8 +139,8 @@ export const AcpToolCard = memo(function AcpToolCard({
           ? <span className={styles.toolStatusQuiet} role="img" aria-label={statusLabel} title={statusLabel}>
               <Icon name="check" size={12} />
             </span>
-          : <span className={styles.toolStatus} data-status={answerable ? 'waiting' : call.status}>
-              <Icon name={toolStatusIcon(call.status)} size={12} />
+          : <span className={styles.toolStatus} data-status={answerable ? 'waiting' : call.status} data-acp-tool-exit={failedStatus?.exit ?? undefined}>
+              <Icon name={toolStatusIcon(call.status)} size={12} className={call.status === 'in_progress' && acpIsLive(snapshot) ? styles.toolSpinner : undefined} />
               {statusLabel}
             </span>}
     </div>

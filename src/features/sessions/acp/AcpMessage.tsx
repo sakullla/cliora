@@ -17,7 +17,8 @@ import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { acpCanForkAt } from './acpSummary';
-import { classifyAcpMessage, inlineRuns, previewText, visibleControls, visibleMessageText } from './acpView';
+import { AcpSessionIdChip } from './AcpToolBody';
+import { classifyAcpMessage, inlineRuns, parseSessionMessageMeta, previewText, visibleControls, visibleMessageText, type SessionMetaKind } from './acpView';
 import styles from './acp.module.css';
 
 // Memoized: a reply re-renders its Markdown only when its text, the find query or the
@@ -258,6 +259,14 @@ function AcpMessageEditor({ edit, onSubmit, onCancel }: {
   </div>;
 }
 
+/** Hover labels of the chips a session message carries. */
+const META_LABEL: Record<SessionMetaKind, string> = {
+  role: 'sessions.acpMessageMetaRole',
+  verdict: 'sessions.acpMessageMetaVerdict',
+  status: 'sessions.acpMessageMetaStatus',
+  concerns: 'sessions.acpMessageMetaConcerns',
+};
+
 /**
  * One message of the timeline (R1, R4, R6, R9, R10).
  * - Agent replies render clean flat Markdown with bottom hover actions (never overlapping
@@ -396,6 +405,11 @@ export const AcpMessage = memo(function AcpMessage({
   // never depends on the message's role.
   const sessionId = useContext(AcpSessionContext);
   const classification = useMemo(() => classifyAcpMessage(message), [message]);
+  // A session-to-session message reads by its role and decision, not its raw ids (R7).
+  const sessionMeta = useMemo(
+    () => (message.role === 'session' ? parseSessionMessageMeta(message.text, message.sender, message.recipient) : null),
+    [message.role, message.text, message.sender, message.recipient],
+  );
   const markdownText = useStreamingMarkdownText(message.text, streaming && renderMarkdown && message.role === 'agent');
   const quiet = useQuietStream(message.text.length, streaming);
   const markdownHighlight = useMemo(
@@ -565,13 +579,18 @@ export const AcpMessage = memo(function AcpMessage({
       : classification.category === 'skill'
         ? t('sessions.acpMessageBadgeSkill')
         : t('sessions.acpMessageBadgeCommand');
-    const routeText = classification.sender && classification.recipient
-      ? t('sessions.acpMessageRoute', { sender: classification.sender, recipient: classification.recipient })
-      : classification.sender
-        ? t('sessions.acpMessageFrom', { sender: classification.sender })
-        : classification.recipient
-          ? t('sessions.acpMessageTo', { recipient: classification.recipient })
-          : '';
+    // The route reads as short ids that copy whole; the original text stays in the body.
+    const senderId = sessionMeta?.sender ?? null;
+    const recipientId = sessionMeta?.recipient ?? null;
+    const route = senderId && recipientId
+      ? <><AcpSessionIdChip id={senderId} /><span className={styles.structuredRouteArrow} aria-hidden="true"> → </span><AcpSessionIdChip id={recipientId} /></>
+      : senderId
+        ? <>{t('sessions.acpMessageFrom', { sender: '' }).trim()} <AcpSessionIdChip id={senderId} /></>
+        : recipientId
+          ? <>{t('sessions.acpMessageTo', { recipient: '' }).trim()} <AcpSessionIdChip id={recipientId} /></>
+          : null;
+    const metaChips = sessionMeta?.chips ?? [];
+    const headSummary = sessionMeta ? sessionMeta.summary : classification.summary;
     const showReuse = role === 'user' && canReuse && !!onReuse && message.text.trim().length > 0;
     const showBranch = role === 'user' && !message.subagent && canBranch && !!onBranch && !forkable;
     const imageAttachments = role === 'user' ? (message.attachments?.filter((attachment) => attachment.type === 'image') ?? []) : [];
@@ -606,11 +625,21 @@ export const AcpMessage = memo(function AcpMessage({
             {badgeText}
           </span>
           {classification.token && <code className={styles.structuredToken}>{classification.token}</code>}
-          {routeText && <span className={styles.structuredRoute} data-acp-message-route="">{routeText}</span>}
-          {!structuredOpen && classification.summary && <span className={styles.structuredSummary}>
-            {renderRuns(classification.summary, searchQuery, searchCase)}
+          {metaChips.map((chip) => <span
+            key={chip.kind}
+            className={styles.metaChip}
+            data-acp-meta-chip={chip.kind}
+            data-tone={chip.tone}
+            title={`${t(META_LABEL[chip.kind])}: ${chip.value}`}
+          >
+            {chip.kind === 'concerns' && <span className={styles.metaChipKey}>{t(META_LABEL[chip.kind])}</span>}
+            {renderRuns(chip.value, searchQuery, searchCase)}
+          </span>)}
+          {!structuredOpen && headSummary && <span className={styles.structuredSummary}>
+            {renderRuns(headSummary, searchQuery, searchCase)}
           </span>}
         </button>
+        {route && <span className={styles.structuredRoute} data-acp-message-route="">{route}</span>}
         <div className={styles.structuredActions}>
           {showReuse && <button
             type="button"

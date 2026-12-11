@@ -40,7 +40,7 @@ import {
 } from '../../src/features/sessions/acp/composerModel.ts';
 import {
   ACP_WAITED_AFTER_MS, activityCommandTitle, acpRunPhase, classifyAcpMessage, displayPath, formatTokens, inlineRuns, isAskUserItem,
-  pendingApprovalItems, pendingAskUserItems, previewText, stripOuterCodeFence, usageLevel, visibleMessageText, waitedSpan,
+  parseSessionMessageMeta, pendingApprovalItems, pendingAskUserItems, previewText, shortSessionId, stripOuterCodeFence, usageLevel, visibleMessageText, waitedSpan,
 } from '../../src/features/sessions/acp/acpView.ts';
 import {
   HIGHLIGHT_MAX_CODE_CHARS,
@@ -1610,6 +1610,58 @@ test('stripOuterCodeFence strips only a single complete wrapping fence and prese
   const backtickInfo = '```a`b\nfoo\n```';
   assert.equal(stripOuterCodeFence(backtickInfo), backtickInfo);
   assert.equal(stripOuterCodeFence('plain text'), 'plain text');
+});
+
+test('parseSessionMessageMeta turns role and decision lines into chips and shortens long session ids', () => {
+  // The dispatch in the screenshot: role and decision on one line, the rest is the summary.
+  const inline = parseSessionMessageMeta(
+    'role: reviewer decision: proceed 审查通过，可以合并',
+    'owner-0f3c1a2b-9d8e-4c1f-a7b1',
+    '7f9e2c1d-4b3a-4e5f-9a8b-112233445566',
+  );
+  assert.deepEqual(inline.chips, [
+    { kind: 'role', key: 'role', value: 'reviewer', tone: 'neutral' },
+    { kind: 'verdict', key: 'decision', value: 'proceed', tone: 'success' },
+  ]);
+  assert.equal(inline.summary, '审查通过，可以合并');
+  // Long ids read as their first 8 characters and keep the whole id for copying.
+  assert.deepEqual(inline.sender, { full: 'owner-0f3c1a2b-9d8e-4c1f-a7b1', short: 'owner-0f' });
+  assert.deepEqual(inline.recipient, { full: '7f9e2c1d-4b3a-4e5f-9a8b-112233445566', short: '7f9e2c1d' });
+
+  // Key lines after a heading, markdown bold and list markers, a blocked decision and a concerns list.
+  const lines = parseSessionMessageMeta('## Review T3\n- **Role**: reviewer\n- **Decision:** blocked\nconcerns: [scroll, focus]\nstatus: completed\n\nDetails follow.', 'main', 'worker-ui');
+  assert.deepEqual(lines.chips.map((chip) => [chip.kind, chip.value, chip.tone]), [
+    ['role', 'reviewer', 'neutral'],
+    ['verdict', 'blocked', 'danger'],
+    ['status', 'completed', 'success'],
+  ], 'at most three chips, role, verdict and status first');
+  assert.equal(lines.summary, 'Review T3');
+  assert.deepEqual(lines.sender, { full: 'main', short: 'main' }, 'readable names stay whole');
+  assert.deepEqual(lines.recipient, { full: 'worker-ui', short: 'worker-ui' });
+
+  // A JSON report and Chinese keys read the same way.
+  const json = parseSessionMessageMeta('{"status":"completed_with_concerns","decision":"pass","summary":"Looks good"}');
+  assert.deepEqual(json.chips.map((chip) => [chip.kind, chip.value, chip.tone]), [['verdict', 'pass', 'success'], ['status', 'completed_with_concerns', 'warning']]);
+  assert.equal(json.summary, 'Looks good');
+  const zh = parseSessionMessageMeta('角色：评审\n结论：不通过\n滚动恢复仍会跳顶');
+  assert.deepEqual(zh.chips.map((chip) => [chip.kind, chip.value, chip.tone]), [['role', '评审', 'neutral'], ['verdict', '不通过', 'danger']]);
+  assert.equal(zh.summary, '滚动恢复仍会跳顶');
+
+  // Nothing to parse: the first meaningful line and the ids, never invented chips.
+  const plain = parseSessionMessageMeta('## Implement T3\n\nThe result: the build passed.', 'owner', null);
+  assert.deepEqual(plain.chips, []);
+  assert.equal(plain.summary, 'Implement T3');
+  assert.deepEqual(plain.sender, { full: 'owner', short: 'owner' });
+  assert.equal(plain.recipient, null);
+  // Empty values are not chips; a missing text degrades to an empty summary.
+  assert.deepEqual(parseSessionMessageMeta('concerns: []\nstatus: none\nAll good').chips, []);
+  assert.equal(parseSessionMessageMeta('concerns: []\nstatus: none\nAll good').summary, 'All good');
+  assert.deepEqual(parseSessionMessageMeta(null), { chips: [], summary: '', sender: null, recipient: null });
+  // Keys inside a code fence or deep in prose are not the message's own fields.
+  assert.deepEqual(parseSessionMessageMeta('Please review.\n```yaml\nrole: reviewer\n```').chips, []);
+
+  assert.equal(shortSessionId('   '), null);
+  assert.deepEqual(shortSessionId(' abcdef0123456789 '), { full: 'abcdef0123456789', short: 'abcdef01' });
 });
 
 test('classifyAcpMessage structures session dispatches, slash commands and skills without misclassifying prose or paths', () => {

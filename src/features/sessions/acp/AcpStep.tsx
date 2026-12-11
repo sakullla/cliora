@@ -40,16 +40,46 @@ function renderInline(text: string, query: string, caseSensitive: boolean) {
       : <span key={index}>{renderRuns(run.text, query, caseSensitive)}</span>);
 }
 
-/** Short single-line reason shown on a folded failed step (exit code or first error line). */
-export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState, t: (key: string, opts?: Record<string, unknown>) => string): string {
+/** How a failed call's command ended, when it says so: a non-zero exit code or a signal
+ *  from its terminal, or the exit code its text output reports. */
+export function toolExitOf(call: AcpToolCall, snapshot: AcpTimelineRowState): { code: number } | { signal: string } | null {
+  for (const content of call.content) {
+    if (content.type === 'terminal') {
+      const exit = acpTerminal(snapshot, content.terminalId)?.exitStatus;
+      if (exit?.exitCode != null && exit.exitCode !== 0) return { code: exit.exitCode };
+      if (exit?.signal) return { signal: exit.signal };
+    }
+  }
+  if (call.toolKind !== 'execute') return null;
+  for (const content of call.content) {
+    if (content.type === 'text' && content.text.trim()) {
+      const parsed = parseCommandOutput(content.text);
+      if (parsed.exitCode !== null && parsed.exitCode !== 0) return { code: parsed.exitCode };
+    }
+  }
+  return null;
+}
+
+/** The status chip of a failed call (ADR-4): "失败 · 退出码 N" when the exit is known. */
+export function failedStatusLabel(call: AcpToolCall, snapshot: AcpTimelineRowState, t: (key: string, opts?: Record<string, unknown>) => string): { label: string; exit: string | null } {
+  const exit = toolExitOf(call, snapshot);
+  if (!exit) return { label: t('sessions.acpToolFailed'), exit: null };
+  return 'code' in exit
+    ? { label: t('sessions.acpToolExitChip', { code: exit.code }), exit: String(exit.code) }
+    : { label: t('sessions.acpToolSignalChip', { signal: exit.signal }), exit: exit.signal };
+}
+
+/** Short single-line reason shown on a folded failed step (exit code or first error line).
+ *  With `omitExit` the exit is left to the status chip and only the error line remains. */
+export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState, t: (key: string, opts?: Record<string, unknown>) => string, omitExit = false): string {
   for (const content of call.content) {
     if (content.type === 'terminal') {
       const exit = acpTerminal(snapshot, content.terminalId)?.exitStatus;
       if (exit?.exitCode != null && exit.exitCode !== 0) {
-        return t('sessions.acpTerminalExit', { code: exit.exitCode });
+        return omitExit ? '' : t('sessions.acpTerminalExit', { code: exit.exitCode });
       }
       if (exit?.signal) {
-        return t('sessions.acpTerminalSignal', { signal: exit.signal });
+        return omitExit ? '' : t('sessions.acpTerminalSignal', { signal: exit.signal });
       }
     }
   }
@@ -57,14 +87,14 @@ export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState,
     if (content.type === 'text' && content.text.trim()) {
       const parsed = call.toolKind === 'execute' ? parseCommandOutput(content.text) : null;
       if (parsed && parsed.exitCode !== null && parsed.exitCode !== 0 && !parsed.body.trim()) {
-        return t('sessions.acpTerminalExit', { code: parsed.exitCode });
+        return omitExit ? '' : t('sessions.acpTerminalExit', { code: parsed.exitCode });
       }
       const source = parsed ? (parsed.body || parsed.raw) : stripOuterCodeFence(content.text);
       const firstLine = /^\S[^\n]*/.exec(source.trimStart())?.[0];
       if (firstLine) {
         const compact = previewText(firstLine);
         const line = compact.length > 80 ? `${compact.slice(0, 79)}…` : compact;
-        return parsed && parsed.exitCode !== null && parsed.exitCode !== 0
+        return !omitExit && parsed && parsed.exitCode !== null && parsed.exitCode !== 0
           ? `${t('sessions.acpTerminalExit', { code: parsed.exitCode })} · ${line}`
           : line;
       }
@@ -262,7 +292,9 @@ export const AcpStep = memo(function AcpStep({
   const title = call.title || call.callId;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
   const baseSummary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
-  const failHint = !open && status === 'failed' ? failedStepHint(call, snapshot, t) : '';
+  // A failed call names its exit on the status chip, always visible (ADR-4).
+  const failedStatus = status === 'failed' ? failedStatusLabel(call, snapshot, t) : null;
+  const failHint = !open && status === 'failed' ? failedStepHint(call, snapshot, t, !!failedStatus?.exit) : '';
   const summary = baseSummary || failHint;
   const fullSummary = toolSummaryOf(call) || failHint;
   const arriving = acpInputStreaming(call);
@@ -270,7 +302,7 @@ export const AcpStep = memo(function AcpStep({
   // the action, and a settled step offers nothing to stop.
   const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
-  const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : t(toolStatusKey(call.status));
+  const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : failedStatus ? failedStatus.label : t(toolStatusKey(call.status));
   const [titleRef, titleCut] = useTitleCut(open);
 
   return <div
@@ -294,7 +326,7 @@ export const AcpStep = memo(function AcpStep({
     </button>
     {status === 'completed'
       ? <span className={styles.stepStatus} data-status={status} role="img" aria-label={statusWord}><Icon name="check" size={12} /></span>
-      : <span className={styles.stepStatus} data-status={status} data-active={(latest && status === 'in_progress') || undefined}>
+      : <span className={styles.stepStatus} data-status={status} data-active={(latest && status === 'in_progress') || undefined} data-acp-tool-exit={failedStatus?.exit ?? undefined}>
           <Icon name={statusIcon(status)} size={12} />{statusWord}
         </span>}
     <AcpDuration sessionId={snapshot.id} id={call.id} running={!ended && stepRunning(call.status)} kind="step" />

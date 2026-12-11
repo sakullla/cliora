@@ -2414,6 +2414,128 @@ test('subagent events nest inside a live expandable card and session/command/ski
   await expect(subCard.locator('> button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
 });
 
+test('a review dispatch reads by role and decision chips with short ids that copy the whole session id', async ({ page }) => {
+  const owner = 'owner-0f3c1a2b-9d8e-4c1f-a7b1-5566';
+  const reviewer = '7f9e2c1d-4b3a-4e5f-9a8b-112233445566';
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      timeline: [
+        { kind: 'message', id: 'sess-review', role: 'session', text: 'role: reviewer decision: proceed 审查通过，可以合并\n\n' + '评审细节。'.repeat(40), truncated: false, turnId: 'turn-1', subagent: null, sender: owner, recipient: reviewer },
+        { kind: 'message', id: 'sess-blocked', role: 'session', text: 'role: reviewer\ndecision: blocked\n滚动恢复仍会跳顶', truncated: false, turnId: 'turn-1', subagent: null, sender: reviewer, recipient: owner },
+      ] as any,
+    })],
+  });
+  await openWorkbench(page);
+  await page.evaluate(() => {
+    const copied: string[] = [];
+    Object.assign(window, { __copied: copied });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (value: string) => { copied.push(value); } } });
+  });
+  const panel = panelOf(page);
+  const entry = panel.locator('[data-item-id="sess-review"]');
+  await expect(entry).toContainText('Agent 派发');
+  await expect(entry.locator('[data-acp-meta-chip="role"]')).toHaveText('reviewer');
+  await expect(entry.locator('[data-acp-meta-chip="verdict"]')).toHaveText('proceed');
+  await expect(entry.locator('[data-acp-meta-chip="verdict"]')).toHaveAttribute('data-tone', 'success');
+  await expect(entry).toContainText('审查通过，可以合并');
+  // The route shows short ids, never the long raw ids, and still folds the card on its own toggle.
+  const route = entry.locator('[data-acp-message-route]');
+  await expect(route).toHaveText('owner-0f → 7f9e2c1d');
+  await expect(entry).not.toContainText(reviewer);
+  await expect(entry).not.toContainText(owner);
+  await route.locator(`[data-acp-session-id="${reviewer}"]`).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copied.at(-1))).toBe(reviewer);
+  const toggle = entry.locator('button[aria-expanded]');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(entry).toContainText('评审细节');
+
+  const blocked = panel.locator('[data-item-id="sess-blocked"]');
+  await expect(blocked.locator('[data-acp-meta-chip="verdict"]')).toHaveText('blocked');
+  await expect(blocked.locator('[data-acp-meta-chip="verdict"]')).toHaveAttribute('data-tone', 'danger');
+  await expect(blocked).toContainText('滚动恢复仍会跳顶');
+  await noHorizontalOverflow(page);
+});
+
+test('tool cards tell running, succeeded, failed and long output apart; a non-zero exit stays on the head', async ({ page }) => {
+  const longOutput = Array.from({ length: 40 }, (_, index) => `line ${index + 1}`).join('\n') + '\n';
+  const terminal = (terminalId: string, output: string, exitStatus: unknown) => ({ terminalId, command: `run ${terminalId}`, cwd: 'C:/work', output, truncated: false, exitStatus, released: !!exitStatus, subagent: null, agentOwned: false });
+  const call = (id: string, status: string) => toolItem(id, { title: `run ${id}`, toolKind: 'execute', status, content: [{ type: 'terminal', terminalId: id }] });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1', state: 'running', directory: 'C:/work',
+      timeline: [call('t-run', 'in_progress'), call('t-ok', 'completed'), call('t-fail', 'failed'), call('t-long', 'completed')] as any,
+      terminals: [
+        terminal('t-run', 'building…\n', null),
+        terminal('t-ok', 'ok\n', { exitCode: 0, signal: null }),
+        terminal('t-fail', 'boom\n', { exitCode: 2, signal: null }),
+        terminal('t-long', longOutput, { exitCode: 0, signal: null }),
+      ],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const item = (id: string) => panel.locator(`[data-item-id="tool:${id}"]`);
+  const open = async (id: string) => {
+    const toggle = item(id).locator('button[aria-expanded]').first();
+    if (await toggle.getAttribute('aria-expanded') === 'false') await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  };
+
+  // Folded, a failed call carries its exit on the status chip; success and running read differently.
+  await expect(item('t-fail').locator('[data-acp-tool-exit="2"]')).toContainText('失败 · 退出码 2');
+  await expect(item('t-ok')).toHaveAttribute('data-status', 'completed');
+  await expect(item('t-ok').locator('[data-acp-tool-exit]')).toHaveCount(0);
+
+  await open('t-run');
+  const running = item('t-run').locator('[data-content="terminal"]');
+  await expect(running).toHaveAttribute('data-state', 'running');
+  await expect(running.locator('[role="status"]')).toContainText('运行中');
+
+  await open('t-fail');
+  const failed = item('t-fail').locator('[data-content="terminal"]');
+  await expect(failed).toHaveAttribute('data-state', 'failed');
+  // A non-zero exit is always visible: no hover needed.
+  const exitChip = failed.locator('[role="status"]');
+  await expect(exitChip).toHaveText('退出码 2');
+  expect(await exitChip.evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
+
+  await open('t-ok');
+  await expect(item('t-ok').locator('[data-content="terminal"]')).toHaveAttribute('data-state', 'succeeded');
+
+  // A long log folds at 16 lines with a fade, and opens to all of them.
+  await open('t-long');
+  const long = item('t-long').locator('[data-content="terminal"]');
+  const pre = long.locator('pre');
+  await expect(pre).toHaveAttribute('data-folded', 'true');
+  const expand = long.locator('[data-acp-terminal-expand]');
+  await expect(expand).toHaveText('展开全部 40 行');
+  const foldedHeight = await pre.evaluate((node) => node.clientHeight);
+  await expand.click();
+  await expect(expand).toHaveAttribute('aria-expanded', 'true');
+  await expect(pre).not.toHaveAttribute('data-folded', 'true');
+  await expect.poll(() => pre.evaluate((node) => node.clientHeight)).toBeGreaterThan(foldedHeight);
+
+  // Wrap and copy are a quiet group: hidden at rest, shown on hover or focus and still usable.
+  const tools = long.locator('[data-acp-hover-tools]');
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.mouse.move(0, 0);
+  await expect.poll(() => tools.evaluate((node) => getComputedStyle(node).opacity)).toBe('0');
+  await long.hover();
+  await expect.poll(() => tools.evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
+  const wrap = long.locator('[data-acp-terminal-wrap]');
+  await expect(wrap).toHaveAttribute('aria-pressed', 'true');
+  await wrap.click();
+  await expect(wrap).toHaveAttribute('aria-pressed', 'false');
+  await expect(long.getByRole('button', { name: '复制输出', exact: true })).toBeVisible();
+  await noHorizontalOverflow(page);
+});
+
 test('hovering a headless code-first agent reply keeps message footer actions clear of code block header controls', async ({ page }) => {
   await installAcpMock(page, {
     interaction: 'acp',

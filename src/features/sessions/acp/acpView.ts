@@ -513,6 +513,165 @@ export function classifyAcpMessage(
   };
 }
 
+/** A session id as a row shows it: readable names stay whole, a long generated id is cut to
+ *  its first 8 characters. `full` is what a copy hands back. */
+export type SessionIdView = { full: string; short: string };
+
+const SESSION_ID_SHORT = 8;
+/** Names up to this length (`main`, `worker-ui`) read whole; only longer ids are shortened. */
+const SESSION_ID_KEEP = 12;
+
+export function shortSessionId(id: string | null | undefined): SessionIdView | null {
+  const full = (id ?? '').trim();
+  if (!full) return null;
+  return { full, short: full.length > SESSION_ID_KEEP ? full.slice(0, SESSION_ID_SHORT) : full };
+}
+
+export type SessionMetaKind = 'role' | 'verdict' | 'status' | 'concerns';
+export type SessionMetaTone = 'success' | 'danger' | 'warning' | 'neutral';
+
+export type SessionMetaChip = {
+  kind: SessionMetaKind;
+  /** The key as the message wrote it, lower-cased (`role`, `decision`, `结论`). */
+  key: string;
+  value: string;
+  tone: SessionMetaTone;
+};
+
+export type SessionMessageMeta = {
+  /** At most three chips, role first, then the verdict, then the status. */
+  chips: SessionMetaChip[];
+  /** What is left to read once the chips are taken out; the first meaningful line otherwise. */
+  summary: string;
+  sender: SessionIdView | null;
+  recipient: SessionIdView | null;
+};
+
+const SESSION_META_KEYS: Record<string, SessionMetaKind> = {
+  role: 'role', '角色': 'role',
+  decision: 'verdict', verdict: 'verdict', conclusion: 'verdict', '结论': 'verdict', '决定': 'verdict', '决策': 'verdict',
+  status: 'status', '状态': 'status',
+  concerns: 'concerns', '关注': 'concerns', '关注项': 'concerns',
+};
+const SESSION_META_ORDER: SessionMetaKind[] = ['role', 'verdict', 'status', 'concerns'];
+const SESSION_META_MAX = 3;
+const SESSION_META_LINES = 12;
+const SESSION_META_VALUE_MAX = 32;
+const SUCCESS_VALUES = new Set(['proceed', 'pass', 'passed', 'approve', 'approved', 'accept', 'accepted', 'ok', 'lgtm', 'success', 'succeeded', 'completed', 'complete', 'done', 'ship', '通过', '同意', '完成', '已完成']);
+const DANGER_VALUES = new Set(['blocked', 'block', 'fail', 'failed', 'failure', 'reject', 'rejected', 'error', 'errored', 'changes_requested', 'request_changes', 'needs_changes', 'stop', '阻塞', '失败', '拒绝', '不通过']);
+const WARNING_VALUES = new Set(['completed_with_concerns', 'needs_context', 'concerns', 'revise', 'partial', 'warning', '有关注', '需补充']);
+const EMPTY_META_VALUES = new Set(['', '[]', '{}', 'none', 'null', 'n/a', '-', '无', '“”', '""']);
+
+const META_KEY_SOURCE = Object.keys(SESSION_META_KEYS).sort((a, b) => b.length - a.length).map((key) => key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+/** A key at the start of a line, after list markers or bold: `- **Role**: reviewer`. */
+const META_LINE_START = new RegExp(`^(?:[-*>•]\\s*)?(?:\\*\\*|__)?(${META_KEY_SOURCE})(?:\\*\\*|__)?\\s*[:：=]`, 'i');
+/** Every key on a line: `role: reviewer decision: proceed`. */
+const META_PAIR = new RegExp(`(^|[\\s,;|·，；])(?:[-*>•]\\s*)?(?:\\*\\*|__)?(${META_KEY_SOURCE})(?:\\*\\*|__)?\\s*[:：=](?:\\*\\*|__)?\\s*`, 'gi');
+
+function metaTone(kind: SessionMetaKind, value: string): SessionMetaTone {
+  if (kind === 'role') return 'neutral';
+  const normalized = value.toLowerCase().replace(/[\s-]+/g, '_');
+  if (WARNING_VALUES.has(normalized)) return 'warning';
+  if (SUCCESS_VALUES.has(normalized)) return 'success';
+  if (DANGER_VALUES.has(normalized)) return 'danger';
+  if (kind === 'concerns') return 'warning';
+  return 'neutral';
+}
+
+function metaValue(raw: string): { value: string; rest: string } {
+  const text = raw.trim().replace(/^["'`“‘]+/, '');
+  if (/^\[/.test(text)) {
+    // A list (`concerns: [a, b]`) reads as its item count; `[]` is no value.
+    const close = text.indexOf(']');
+    const inner = close >= 0 ? text.slice(1, close).trim() : text.slice(1).trim();
+    const count = inner ? inner.split(',').filter((part) => part.trim()).length : 0;
+    return { value: count ? String(count) : '', rest: close >= 0 ? text.slice(close + 1) : '' };
+  }
+  // The value is its first word: the rest of the line is the message's own text.
+  const match = /^[^\s,;|·，；"'`”’]+/.exec(text);
+  const value = (match?.[0] ?? '').replace(/[.。:：]+$/, '');
+  return { value, rest: text.slice(match?.[0].length ?? 0).replace(/^["'`”’]+/, '') };
+}
+
+function pushChip(found: Map<SessionMetaKind, SessionMetaChip>, key: string, value: string) {
+  const lowered = key.toLowerCase();
+  const kind = SESSION_META_KEYS[lowered];
+  if (!kind || found.has(kind)) return;
+  const clean = value.trim();
+  if (EMPTY_META_VALUES.has(clean.toLowerCase())) return;
+  const shown = clean.length > SESSION_META_VALUE_MAX ? `${clean.slice(0, SESSION_META_VALUE_MAX - 1)}…` : clean;
+  found.set(kind, { kind, key: lowered, value: shown, tone: metaTone(kind, clean) });
+}
+
+function metaFromJson(text: string, found: Map<SessionMetaKind, SessionMetaChip>): string | null {
+  if (!text.startsWith('{')) return null;
+  let parsed: unknown;
+  try { parsed = JSON.parse(text); } catch { return null; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  for (const [key, value] of Object.entries(record)) {
+    if (typeof value === 'string') pushChip(found, key, value);
+    else if (Array.isArray(value) && SESSION_META_KEYS[key.toLowerCase()] === 'concerns') pushChip(found, key, value.length ? String(value.length) : '');
+  }
+  const summary = typeof record.summary === 'string' ? record.summary : typeof record.message === 'string' ? record.message : '';
+  return previewText(summary);
+}
+
+/**
+ * What a session-to-session message says about itself (R7). A dispatch or a review
+ * receipt usually opens with `key: value` lines (`role: reviewer`, `decision: proceed`,
+ * `status: completed`), or is a JSON report: those become at most three chips, role first,
+ * and the rest is the summary. The sender and recipient read as short ids that still copy
+ * whole. A message without any of these keys degrades to its first meaningful line.
+ */
+export function parseSessionMessageMeta(
+  text: string | null | undefined,
+  sender?: string | null,
+  recipient?: string | null,
+): SessionMessageMeta {
+  const source = (text ?? '').replace(/\r\n/g, '\n').trim();
+  const found = new Map<SessionMetaKind, SessionMetaChip>();
+  let summary = metaFromJson(source, found);
+  if (summary === null) {
+    summary = '';
+    let scanned = 0;
+    let sawMeta = false;
+    for (const raw of source.split('\n')) {
+      const line = raw.trim();
+      if (!line) continue;
+      if (line.startsWith('```')) break;
+      // Front-matter fences (`---`) around key lines are not text.
+      if (line === '---') continue;
+      if (scanned >= SESSION_META_LINES) break;
+      scanned += 1;
+      if (!META_LINE_START.test(line)) {
+        if (!summary) summary = previewText(line.replace(/^#+\s+/, ''));
+        continue;
+      }
+      sawMeta = true;
+      const pairs = [...line.matchAll(META_PAIR)];
+      let rest = '';
+      pairs.forEach((pair, index) => {
+        const start = (pair.index ?? 0) + pair[0].length;
+        const end = index + 1 < pairs.length ? (pairs[index + 1].index ?? line.length) : line.length;
+        const value = metaValue(line.slice(start, end));
+        pushChip(found, pair[2], value.value);
+        rest += ` ${value.rest}`;
+      });
+      const leftover = previewText(rest.replace(/^[\s,;|·，；:：—–-]+/, ''));
+      if (leftover && !summary) summary = leftover;
+    }
+    if (!sawMeta) summary = firstMeaningfulLine(source);
+  }
+  const chips = SESSION_META_ORDER.flatMap((kind) => found.get(kind) ?? []).slice(0, SESSION_META_MAX);
+  return {
+    chips,
+    summary: summary || '',
+    sender: shortSessionId(sender),
+    recipient: shortSessionId(recipient),
+  };
+}
+
 /** Whether a timeline item is a user question (elicitation or userQuestion permission request). */
 export function isAskUserItem(item: AcpTimelineItem): boolean {
   if (item.kind === 'elicitation') return true;

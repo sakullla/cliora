@@ -1,15 +1,16 @@
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpToolCall, AcpToolContent } from '../../../types/acp';
 import type { AcpTimelineRowState } from './acpRenderCache';
 import { acpIsLive, acpTerminal } from '../acpSession';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff } from './AcpDiff';
 import { AcpImageFileCard, AcpToolImages } from './AcpImagePreview';
-import { AcpTerminalOutput } from './AcpTerminalOutput';
+import { AcpTerminalOutput, WrapIcon } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
-import { displayPath, formatCommandDuration, insideDirectory, locationTarget, parseCommandOutput, splitImageSources, stripOuterCodeFence, visibleControls } from './acpView';
+import { displayPath, formatCommandDuration, insideDirectory, locationTarget, parseCommandOutput, shortSessionId, splitImageSources, stripOuterCodeFence, visibleControls, type SessionIdView } from './acpView';
 import styles from './acp.module.css';
 
 /** Text longer than this starts folded to a few lines, with "show all". */
@@ -22,8 +23,42 @@ const MULTI_DIFF_OPEN_LIMIT = 3;
 /** When a single tool call lists many file locations, preview the first batch. */
 const LOCATIONS_PREVIEW = 20;
 
-function isLong(text: string) {
-  return text.length > LONG_TEXT || text.split('\n').length > LONG_LINES;
+/** Command output folds past this many lines, with a fade and "show all N lines" (ADR-4). */
+const COMMAND_LINES = 16;
+
+function isLong(text: string, lines = LONG_LINES) {
+  return text.length > LONG_TEXT * (lines / LONG_LINES) || text.split('\n').length > lines;
+}
+
+/**
+ * A session id as a short chip (R7): long generated ids read as their first 8 characters,
+ * the whole id is the hover text, and a click copies the whole id.
+ */
+export function AcpSessionIdChip({ id }: { id: SessionIdView | string }) {
+  const { t } = useTranslation();
+  const view = typeof id === 'string' ? shortSessionId(id) : id;
+  const [result, setResult] = useState<'' | 'copied' | 'failed'>('');
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  if (!view) return null;
+  const label = result === 'copied' ? t('sessions.acpCopied') : result === 'failed' ? t('sessions.acpCopyFailed') : t('sessions.acpCopySessionId', { id: view.full });
+  return <button
+    type="button"
+    className={styles.sessionIdChip}
+    data-acp-session-id={view.full}
+    data-copy-result={result || undefined}
+    aria-label={label}
+    title={label}
+    onClick={(event) => {
+      // Sits beside a fold toggle: copying never opens or closes the card.
+      event.stopPropagation();
+      void writeClipboard(view.full).then((ok) => {
+        setResult(ok ? 'copied' : 'failed');
+        window.clearTimeout(timer.current);
+        timer.current = window.setTimeout(() => setResult(''), 1600);
+      });
+    }}
+  >{view.short}</button>;
 }
 
 /**
@@ -120,9 +155,10 @@ function CommandOutputCard({ text, truncated, status, searchQuery = '', searchCa
   const parsed = parseCommandOutput(text);
   const displayBody = parsed.body;
   const copyText = parsed.body || parsed.raw;
-  const long = isLong(displayBody);
+  const long = isLong(displayBody, COMMAND_LINES);
   const failed = (parsed.exitCode !== null && parsed.exitCode !== 0) || (parsed.exitCode === null && status === 'failed');
   const succeeded = parsed.exitCode === 0;
+  const running = status === 'in_progress' || status === 'pending';
   const durationLabel = parsed.durationMs !== null ? formatCommandDuration(parsed.durationMs) : '';
 
   useEffect(() => {
@@ -133,25 +169,31 @@ function CommandOutputCard({ text, truncated, status, searchQuery = '', searchCa
     if (matched) setAll(true);
   }, [forceExpand, long, searchQuery, searchCase, displayBody]);
 
-  return <div className={styles.cmdCard} data-acp-command-output="" data-failed={failed || undefined} data-succeeded={succeeded || undefined}>
+  // Running, success and failure read from the head alone (ADR-4): the exit chip stays
+  // visible, while wrap and copy are a quiet icon group shown on hover or focus.
+  const state = failed ? 'failed' : succeeded ? 'succeeded' : running ? 'running' : 'done';
+  return <div className={styles.cmdCard} data-acp-command-output="" data-state={state} data-failed={failed || undefined} data-succeeded={succeeded || undefined}>
     <div className={styles.cmdHead}>
       <Icon name="terminal" size={12} className={styles.cmdHeadIcon} />
+      <span className={styles.cmdLabel}>{t('sessions.acpCommandOutput')}</span>
       {parsed.exitCode !== null
         ? <span className={styles.cmdExit} data-failed={failed || undefined} data-succeeded={succeeded || undefined} data-acp-command-exit={parsed.exitCode}>
             {t('sessions.acpTerminalExit', { code: parsed.exitCode })}
           </span>
-        : <span className={styles.cmdLabel}>{t('sessions.acpCommandOutput')}</span>}
+        : failed && <span className={styles.cmdExit} data-failed="">{t('sessions.acpToolFailed')}</span>}
       {durationLabel && <span className={styles.cmdMeta} data-acp-command-duration="">{durationLabel}</span>}
       {parsed.lineCount > 0 && <span className={styles.cmdMeta} data-acp-command-lines="">{t('sessions.acpCommandLines', { count: parsed.lineCount })}</span>}
-      <div className={styles.cmdTools}>
+      <div className={styles.cmdTools} data-acp-hover-tools="">
         {displayBody.trim() && <button
           type="button"
-          className={styles.codeToggle}
+          className={styles.iconAction}
           data-acp-command-wrap=""
           aria-pressed={wrap}
+          aria-label={t('sessions.acpCodeWrap')}
+          title={wrap ? t('sessions.acpCodeNoWrap') : t('sessions.acpCodeWrap')}
           onClick={() => setWrap((current) => !current)}
         >
-          {t('sessions.acpCodeWrap')}
+          <WrapIcon />
         </button>}
         {copyText && <AcpCopyButton text={copyText} label={t('sessions.acpCopyToolOutput')} />}
       </div>
@@ -169,7 +211,7 @@ function CommandOutputCard({ text, truncated, status, searchQuery = '', searchCa
         onClick={() => setAll((value) => !value)}
       >
         <Icon name={all ? 'chevronDown' : 'chevronRight'} size={11} />
-        <span>{all ? t('sessions.acpShowLess') : (parsed.lineCount > 0 ? t('sessions.acpShowAllLines', { count: parsed.lineCount }) : t('sessions.acpShowAll'))}</span>
+        <span>{all ? t('sessions.acpShowLess') : t('sessions.acpShowAllLines', { count: parsed.lineCount > 0 ? parsed.lineCount : displayBody.split('\n').length })}</span>
       </button>}
       {truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
     </div>}
@@ -344,7 +386,7 @@ export function AcpToolBody({
         // transcript on its own: the record is named, its bytes stay in the host.
         return <div key={index} className={styles.contentNote} data-content="audio" data-media-id={content.mediaId ?? undefined}><Icon name="info" size={12} />{t('sessions.acpAudioContent', { type: content.mimeType })}</div>;
       case 'session':
-        return <div key={index} className={styles.contentNote} data-content="session"><Icon name="branch" size={12} />{t('sessions.acpSessionContent', { id: content.sessionId })}</div>;
+        return <div key={index} className={styles.contentNote} data-content="session"><Icon name="branch" size={12} />{t('sessions.acpSessionContent')}<AcpSessionIdChip id={content.sessionId} /></div>;
       default:
         return null;
     }

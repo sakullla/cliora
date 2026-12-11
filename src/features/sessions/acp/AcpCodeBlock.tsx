@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import type { HighlightRun } from './acpHighlight';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpSessionContext } from './acpImageCache';
+import { WrapIcon } from './AcpTerminalOutput';
 import { readHighlight, useViewMemory, writeHighlight } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { codeFold, visibleControls } from './acpView';
@@ -147,14 +148,14 @@ const AcpSourceCodeBlock = memo(function AcpSourceCodeBlock({
       <span className={styles.codeActions}>
         {!folded && <button
           type="button"
-          className={styles.codeToggle}
+          className={styles.iconAction}
           aria-pressed={wrap}
           aria-label={wrapLabel}
           data-code-wrap={wrap ? 'true' : 'false'}
           title={wrapTitle}
           onClick={() => setWrap((value) => !value)}
         >
-          {wrapLabel}
+          <WrapIcon />
         </button>}
         <AcpCopyButton text={code} label={t('sessions.acpCopyCode')} />
       </span>

@@ -14,6 +14,16 @@ function renderRuns(text: string, query: string, caseSensitive: boolean) {
     : run.text);
 }
 
+/** The soft-wrap glyph of the quiet wrap toggles on command, terminal and code heads. */
+export function WrapIcon({ size = 12 }: { size?: number }) {
+  return <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+    <path d="M4 6h16M4 12h13a3 3 0 0 1 0 6h-4m2-2-2 2 2 2M4 18h5" />
+  </svg>;
+}
+
+/** Output past this many lines folds behind "show all N lines" (ADR-4). */
+const TERMINAL_LINES = 16;
+
 /** Two spellings of one command line: the call's title often joins its lines with spaces. */
 function sameCommand(command: string, shown: string): boolean {
   const flat = (value: string) => value.replace(/\s+/g, ' ').trim();
@@ -56,9 +66,10 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
   // output value, so a growing command costs a string read and a text update, not a rescan.
   const output = terminal?.output ?? '';
   const text = useMemo(() => terminalText(output), [output]);
-  // A long log is capped to a short scroll box by default; only a log that actually
-  // overflows that box gets the "show all" control, so short output stays quiet.
-  const longOutput = useMemo(() => text.length > 1200 || text.split('\n').length > 16, [text]);
+  // A long log is capped to 16 lines by default, fading out at the bottom once it ended;
+  // only a log past that gets "show all N lines", so short output stays quiet (ADR-4).
+  const lineCount = useMemo(() => (text ? text.replace(/\n$/, '').split('\n').length : 0), [text]);
+  const longOutput = text.length > 1200 || lineCount > TERMINAL_LINES;
   const outputRef = useRef<HTMLPreElement | null>(null);
   const followRef = useRef(true);
   useLayoutEffect(() => {
@@ -81,32 +92,31 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
     : terminal.agentOwned && ended ? t('sessions.acpTerminalEnded')
     : terminal.released ? t('sessions.acpTerminalReleased') : t('sessions.acpTerminalRunning');
   const failed = !!exit && (exit.signal != null || (exit.exitCode != null && exit.exitCode !== 0));
-  return <div className={styles.terminal} data-content="terminal" data-terminal-id={terminalId} data-running={running || undefined} data-agent-owned={terminal.agentOwned || undefined}>
+  const state = running ? 'running' : failed ? 'failed' : exit ? 'succeeded' : 'ended';
+  return <div className={styles.terminal} data-content="terminal" data-terminal-id={terminalId} data-state={state} data-running={running || undefined} data-failed={failed || undefined} data-agent-owned={terminal.agentOwned || undefined}>
     <div className={styles.terminalHead}>
       <Icon name="terminal" size={12} />
       {sameCommand(terminal.command, shownCommand)
         ? <span className={styles.terminalLabel} title={terminal.cwd}>{t('sessions.acpTerminalOutputLabel')}</span>
         : <code className={styles.terminalCommand} title={terminal.cwd}>{renderRuns(visibleControls(terminal.command), searchQuery, searchCase)}</code>}
-      <span className={styles.terminalStatus} data-failed={failed || undefined} role="status">{status}</span>
-      {text && <button
-        type="button"
-        className={styles.codeToggle}
-        data-acp-terminal-wrap=""
-        aria-pressed={wrap}
-        onClick={() => setWrap((current) => !current)}
-      >
-        {t('sessions.acpCodeWrap')}
-      </button>}
-      {longOutput && <button
-        type="button"
-        className={styles.codeToggle}
-        data-acp-terminal-expand=""
-        aria-expanded={expanded}
-        onClick={() => setExpanded((current) => !current)}
-      >
-        {t(expanded ? 'sessions.acpTerminalOutputCollapse' : 'sessions.acpTerminalOutputExpand')}
-      </button>}
-      <AcpCopyButton text={terminalText(terminal.output)} label={t('sessions.acpCopyOutput')} />
+      <span className={styles.terminalStatus} data-failed={failed || undefined} data-running={running || undefined} role="status">
+        {running && <Icon name="refresh" size={11} className={styles.terminalSpinner} />}
+        {status}
+      </span>
+      <span className={styles.cmdTools} data-acp-hover-tools="">
+        {text && <button
+          type="button"
+          className={styles.iconAction}
+          data-acp-terminal-wrap=""
+          aria-pressed={wrap}
+          aria-label={t('sessions.acpCodeWrap')}
+          title={wrap ? t('sessions.acpCodeNoWrap') : t('sessions.acpCodeWrap')}
+          onClick={() => setWrap((current) => !current)}
+        >
+          <WrapIcon />
+        </button>}
+        <AcpCopyButton text={terminalText(terminal.output)} label={t('sessions.acpCopyOutput')} />
+      </span>
       {running && live && !terminal.agentOwned && <button type="button" className={styles.action} data-variant="danger" disabled={busy} onClick={() => {
         setBusy(true);
         setError('');
@@ -125,10 +135,22 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
       }}><Icon name="square" size={11} />{t('sessions.acpCancelItem')}</button>}
     </div>
     {terminal.truncated && <p className={styles.truncatedNote}>{t('sessions.acpTerminalTruncated')}</p>}
-    <pre ref={outputRef} className={styles.terminalOutput} data-wrap={wrap || undefined} data-expanded={expanded || undefined} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {
+    <pre ref={outputRef} className={styles.terminalOutput} data-wrap={wrap || undefined} data-expanded={expanded || undefined} data-folded={(longOutput && !expanded && !running) || undefined} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {
       const node = event.currentTarget;
       followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 8;
     }}>{text ? renderRuns(text, searchQuery, searchCase) : <span className={styles.muted} data-terminal-state={running ? 'waiting' : 'empty'}>{running ? t('sessions.acpTerminalWaiting') : t('sessions.acpTerminalNoOutput')}</span>}</pre>
+    {longOutput && <div className={styles.cmdFoot}>
+      <button
+        type="button"
+        className={styles.cmdFoldToggle}
+        data-acp-terminal-expand=""
+        aria-expanded={expanded}
+        onClick={() => setExpanded((current) => !current)}
+      >
+        <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={11} />
+        <span>{expanded ? t('sessions.acpTerminalOutputCollapse') : t('sessions.acpTerminalOutputExpand', { count: lineCount })}</span>
+      </button>
+    </div>}
     {error && <p className={styles.error} role="alert">{error}</p>}
   </div>;
 }
