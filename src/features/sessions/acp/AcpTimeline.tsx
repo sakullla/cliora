@@ -1684,6 +1684,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         // and, until the reader moves, no scroll event records wherever the view is now
         // (the top, say) as the place they were reading.
         anchorHeldRef.current = true;
+        // The end-of-scroll read dropped while the pane was hidden leaves the virtualizer
+        // scrolling: settle it here, or rows mounted from now on are not measured.
+        viewportOffsetRef.current?.(node.scrollTop, false);
         return;
       }
       anchorHeldRef.current = false;

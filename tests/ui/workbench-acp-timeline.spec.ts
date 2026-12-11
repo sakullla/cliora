@@ -1048,6 +1048,11 @@ test('opening the earlier steps keeps the lines being read where they are', asyn
   const work = panel.locator('[data-acp-process]');
   // The short conversation has finished joining its rows above the viewport (idle slices).
   await expect(panel.locator('[data-acp-partial]')).toHaveCount(0);
+  // Replies render their Markdown (a lazy chunk) before any position is taken. Under load
+  // it can land after the log looked settled: each reply then grows by its paragraph margin
+  // (538px in all), the scroll below is measured against the shorter layout, leaves the
+  // earlier line under the viewport, and the click scrolls it back into view by itself.
+  await expect(panel.locator('[data-item-id="h39"] [data-tone="chat"]')).toBeAttached();
   // The long note is opened, so the part below the earlier line is taller than the viewport.
   const noteStep = work.locator('[data-item-id="note"]');
   await noteStep.getByRole('button').first().click();
@@ -1084,6 +1089,79 @@ test('opening the earlier steps keeps the lines being read where they are', asyn
   // The inserted steps take the room above; the line that was under the eyes stays put.
   await expect.poll(async () => Math.abs((await lastStep.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1);
   // And it was the compensation, not the bottom pin: the reader was not following.
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+});
+
+test('Markdown that lands after the reader scrolled up keeps the earlier steps where they are read', freshPage('holds the lazily loaded Markdown chunk, which a reused page may already have in memory'), async ({ page }) => {
+  // R4, load-independent: the Markdown chunk is held until the reader has scrolled up, so
+  // every reply above them grows by its paragraph margin while they read. The line they read
+  // stays put, and opening the earlier steps afterwards keeps the steps below it in place.
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => { release = resolve; });
+  await page.route('**/assets/MarkdownView-*.js', async (route) => {
+    await held;
+    await route.continue();
+  });
+  const history = Array.from({ length: 40 }, (_, index) => agentMessage(`h${index}`, `第 ${index} 段较长的历史回复，用来撑满对话区域。`.repeat(3), { turnId: 'turn-0' }));
+  const note = '这一步的判断说明，交代为什么先改样式。\n'.repeat(30);
+  const steps = [
+    ...Array.from({ length: 13 }, (_, index) => toolItem(`s${index}`, { title: `读取 src/f${index}.ts`, toolKind: 'read', status: 'completed', locations: [{ path: `src/f${index}.ts`, line: 1 }] })),
+    { kind: 'message' as const, id: 'note', role: 'thought' as const, text: note, truncated: false, turnId: 'turn-1', subagent: null },
+    ...Array.from({ length: 7 }, (_, index) => toolItem(`s${index + 13}`, { title: `读取 src/g${index}.ts`, toolKind: 'read', status: 'completed', locations: [{ path: `src/g${index}.ts`, line: 1 }] })),
+  ];
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [userMessage('u0', '整理历史'), ...history, userMessage('u1', '看这些文件'), ...steps] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const work = panel.locator('[data-acp-process]');
+  const rendered = panel.locator('[data-item-id="h39"] [data-tone="chat"]');
+  await expect(panel.locator('[data-acp-partial]')).toHaveCount(0);
+  const noteStep = work.locator('[data-item-id="note"]');
+  await noteStep.getByRole('button').first().click();
+  await expect(noteStep).toHaveAttribute('data-open', 'true');
+  const earlier = work.getByRole('button', { name: '更早的 13 步' });
+  await expect(earlier).toBeVisible();
+  let lastLayout = '';
+  const settled = () => expect.poll(async () => {
+    const next = JSON.stringify(await log.evaluate((node) => [node.scrollTop, node.scrollHeight, node.clientHeight]));
+    const same = next === lastLayout;
+    lastLayout = next;
+    return same;
+  }).toBe(true);
+  await settled();
+  // The replies still show their plain fallback.
+  await expect(rendered).toHaveCount(0);
+  const buttonBox = (await earlier.boundingBox())!;
+  const logBox = (await log.boundingBox())!;
+  await log.evaluate((node, delta) => {
+    node.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true, cancelable: true }));
+    node.scrollTop += delta;
+    node.dispatchEvent(new Event('scroll'));
+  }, buttonBox.y - logBox.y - 16);
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+  await settled();
+  const read = (await earlier.boundingBox())!;
+  expect(read.y - logBox.y).toBeGreaterThan(0);
+  // A deliberate window: for 150ms after the last scroll event the virtualizer counts the
+  // reader as still scrolling up and, by design, does not fight that scroll by moving rows
+  // above. The Markdown here lands once the reader has stopped and is reading.
+  await page.waitForTimeout(300);
+
+  // The Markdown lands: the replies above grow, the line being read does not move.
+  const grownFrom = await log.evaluate((node) => node.scrollHeight);
+  release();
+  await expect(rendered).toBeAttached();
+  await expect.poll(() => log.evaluate((node) => node.scrollHeight)).toBeGreaterThan(grownFrom);
+  await settled();
+  await expect.poll(async () => Math.abs((await earlier.boundingBox())!.y - read.y)).toBeLessThanOrEqual(1);
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+
+  // Opening the earlier steps keeps the steps below the line where they are.
+  const lastStep = work.locator('[data-item-id="tool:s19"]');
+  const before = (await lastStep.boundingBox())!;
+  await earlier.click();
+  await expect(work.locator('[data-item-id]')).toHaveCount(21);
+  await expect.poll(async () => Math.abs((await lastStep.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1);
   await expect(panel.locator('[data-acp-jump]')).toBeVisible();
 });
 
