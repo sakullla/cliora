@@ -164,6 +164,95 @@ test('long user messages collapse without losing copy, refill, attachments or fi
   await noHorizontalOverflow(page);
 });
 
+/** The first item whose top is inside the viewport, and that top relative to the log. */
+const readingItem = (panel: ReturnType<typeof panelOf>) => panel.evaluate((node) => {
+  const log = node.querySelector<HTMLElement>('[role="log"]')!;
+  const top = log.getBoundingClientRect().top;
+  const item = [...node.querySelectorAll<HTMLElement>('[data-item-id]')].find((element) => element.getBoundingClientRect().top >= top + 4);
+  return { id: item?.dataset.itemId ?? null, top: item ? item.getBoundingClientRect().top - top : 0, scrollTop: log.scrollTop };
+});
+const itemTop = (panel: ReturnType<typeof panelOf>, id: string) => panel.evaluate((node, id) => {
+  const log = node.querySelector<HTMLElement>('[role="log"]')!;
+  const item = node.querySelector<HTMLElement>(`[data-item-id="${id}"]`);
+  return item ? item.getBoundingClientRect().top - log.getBoundingClientRect().top : null;
+}, id);
+
+/** A switch-back conversation: 90 short replies, one expanded long prompt, a reply, read
+ *  300px above the bottom. */
+async function switchBackConversation(page: Page) {
+  const longText = Array.from({ length: 14 }, (_, index) => `第 ${index + 1} 行：检查长提示词的阅读与操作。`).join('\n');
+  await installAcpMock(page, { interaction: 'acp', conversations: [
+    snapshot({ id: 'a1', state: 'ready', timeline: [
+      ...Array.from({ length: 90 }, (_, index) => agentMessage(`history-${index}`, `历史回复 ${index}`)),
+      userMessage('u-long', longText),
+      agentMessage('m1', '已收到完整要求。'),
+    ] as any }),
+    snapshot({ id: 'a2', state: 'ready', timeline: [agentMessage('other', '另一个会话')] }),
+  ] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  // Replies render their Markdown (a lazy chunk) before any position is taken: a row
+  // that changes from its plain fallback moves what follows it.
+  await expect(panel.locator('[data-item-id="m1"] [data-tone="chat"]')).toBeAttached();
+  const toggle = panel.locator('[data-item-id="u-long"] [data-acp-user-expand]');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  const log = panel.getByRole('log');
+  await log.evaluate((node) => { node.scrollTop = node.scrollHeight - node.clientHeight - 300; node.dispatchEvent(new Event('scroll')); });
+  // The reading position once rows stop moving: the same item at the same place for three samples.
+  let previous = '';
+  let stable = 0;
+  let before = await readingItem(panel);
+  await expect.poll(async () => {
+    before = await readingItem(panel);
+    const key = JSON.stringify(before);
+    stable = before.id && key === previous ? stable + 1 : 0;
+    previous = key;
+    return stable;
+  }, { intervals: [100] }).toBeGreaterThanOrEqual(2);
+  expect(before.scrollTop).toBeGreaterThan(1000);
+  return { panel, log, toggle, before };
+}
+
+test('a conversation left within a moment of scrolling comes back at the reading position, not the top (R4)', async ({ page }) => {
+  const { panel, log, toggle, before } = await switchBackConversation(page);
+  // The reader scrolls and switches within the same moment: the virtualizer's scroll-end
+  // read falls while the pane is hidden (display:none reads scrollTop 0). This happened
+  // under CPU load whenever a switch followed a scroll by less than 150ms.
+  await log.evaluate((node) => {
+    node.scrollTop -= 1;
+    node.dispatchEvent(new Event('scroll'));
+    document.querySelector<HTMLElement>('[role="tab"][data-session-id="a2"]')!.click();
+  });
+  await expect(panel).toBeHidden();
+  // Deliberate window: the scroll-end read runs while the pane is hidden.
+  await page.waitForTimeout(300);
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  await expect(panel).toBeVisible();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => Math.abs(((await itemTop(panel, before.id!)) ?? 1e6) - (before.top + 1))).toBeLessThanOrEqual(2);
+  // Nothing moves it afterwards.
+  await page.waitForTimeout(300);
+  expect(Math.abs(((await itemTop(panel, before.id!)) ?? 1e6) - (before.top + 1))).toBeLessThanOrEqual(2);
+  expect(await log.evaluate((node) => node.scrollTop)).toBeGreaterThan(1000);
+});
+
+test('a conversation shown before its pane is laid out restores once the pane has a size (R4)', async ({ page }) => {
+  const { panel, log, toggle, before } = await switchBackConversation(page);
+  await page.locator('[role="tab"][data-session-id="a2"]').click();
+  await expect(panel).toBeHidden();
+  // The pane comes back with no height for a while, as a layout that lags the switch would.
+  await page.addStyleTag({ content: '[data-pane-session="a1"] [role="log"] { max-height: 0 !important; padding-block: 0 !important; }' });
+  await page.locator('[role="tab"][data-session-id="a1"]').click();
+  await expect(panel).toBeVisible();
+  await expect.poll(() => log.evaluate((node) => node.clientHeight)).toBe(0);
+  await page.evaluate(() => document.querySelectorAll('style').forEach((style) => { if (style.textContent?.includes('max-height: 0 !important')) style.remove(); }));
+  await expect.poll(() => log.evaluate((node) => node.clientHeight)).toBeGreaterThan(0);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect.poll(async () => Math.abs(((await itemTop(panel, before.id!)) ?? 1e6) - before.top)).toBeLessThanOrEqual(2);
+  expect(await log.evaluate((node) => node.scrollTop)).toBeGreaterThan(1000);
+});
+
 test('streaming with find open keeps a folded match folded and the reader at the latest', async ({ page }) => {
   const longText = [
     ...Array.from({ length: 14 }, (_, index) => `第 ${index + 1} 行：很长的需求说明。`),

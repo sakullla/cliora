@@ -1,5 +1,5 @@
 import { forwardRef, lazy, memo, startTransition, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, observeElementOffset, observeElementRect, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
@@ -1287,6 +1287,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
    *  viewport until its ResizeObserver fires after the first paint, which would paint the
    *  conversation blank for a frame; the layout effect below hands it the real size first. */
   const viewportRectRef = useRef<((rect: { width: number; height: number }) => void) | null>(null);
+  /** The virtualizer's own scroll-offset callback: a position this view writes itself while
+   *  restoring is handed to it at once, before any row measured in the same frame adjusts
+   *  the scroll from what it last knew (R4). */
+  const viewportOffsetRef = useRef<((offset: number, isScrolling: boolean) => void) | null>(null);
   const [initialMeasurements] = useState<VirtualItem[]>(() => {
     if (!initialSizes) return [];
     const measured: VirtualItem[] = [];
@@ -1303,6 +1307,16 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     observeElementRect: (instance, callback) => {
       viewportRectRef.current = callback;
       return observeElementRect(instance, callback);
+    },
+    observeElementOffset: (instance, callback) => {
+      viewportOffsetRef.current = callback;
+      // The virtualizer re-reads scrollTop 150ms after the last scroll event. A pane hidden
+      // in between (display:none) reads 0 there: that is not where the reader is, and taking
+      // it would make the next row adjustment after the switch back land at the top (R4).
+      return observeElementOffset(instance, (offset, isScrolling) => {
+        if (instance.scrollElement && instance.scrollElement.clientHeight === 0) return;
+        callback(offset, isScrolling);
+      });
     },
     estimateSize,
     getItemKey,
@@ -1645,10 +1659,16 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   }, [detailEpoch, rememberPosition]);
   useEffect(() => () => window.cancelAnimationFrame(detailFrameRef.current), []);
 
-  // Coming back to a hidden pane (or mounting again): restore scroll position and sync refs.
-  useLayoutEffect(() => {
-    const node = logRef.current;
-    if (!node || !active) return;
+  /** The pane was shown before it had a size: the restore waits for the first real one. */
+  const restorePendingRef = useRef(false);
+  /** Restores the saved scroll position (the bottom when following) and syncs refs. */
+  const restorePosition = useCallback((node: HTMLDivElement) => {
+    // A pane not laid out yet (no height) would lose the write: retry once it has one (R4).
+    if (node.clientHeight === 0) {
+      restorePendingRef.current = true;
+      return;
+    }
+    restorePendingRef.current = false;
     const saved = anchorRef.current;
     if (followRef.current || !saved.key) {
       scrollToBottomNow(node);
@@ -1670,8 +1690,21 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       node.scrollTop = item.start + (found.exact ? saved.offset : 0);
       lastTopRef.current = node.scrollTop;
     }
+    // The virtualizer learns the written position now, not from the scroll event below:
+    // rows measured before that event adjust the scroll from this position (R4).
+    viewportOffsetRef.current?.(node.scrollTop, false);
     queueMicrotask(() => node.dispatchEvent(new Event('scroll')));
-  }, [active, locateAnchor, scrollToBottomNow]);
+  }, [locateAnchor, scrollToBottomNow]);
+
+  // Coming back to a hidden pane (or mounting again): restore scroll position and sync refs.
+  useLayoutEffect(() => {
+    const node = logRef.current;
+    if (!node || !active) {
+      restorePendingRef.current = false;
+      return;
+    }
+    restorePosition(node);
+  }, [active, restorePosition]);
 
   // Keep following synchronously as timeline content grows (eliminating 1-frame lag during streaming).
   const lastItemTail = last
@@ -1711,6 +1744,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     if (!logNode || !innerNode || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (pinningRef.current || logNode.clientHeight === 0) return;
+      // The pane was shown before it had a size: restore the position now that it has one.
+      if (restorePendingRef.current && activeRef.current) {
+        restorePosition(logNode);
+        return;
+      }
       const maxTop = Math.max(0, logNode.scrollHeight - logNode.clientHeight);
       const clampedTop = Math.max(0, Math.min(logNode.scrollTop, maxTop));
       const distance = maxTop - clampedTop;
@@ -1738,7 +1776,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     observer.observe(logNode);
     observer.observe(innerNode);
     return () => observer.disconnect();
-  }, [scheduleFollowBottom, resumeFollowing]);
+  }, [scheduleFollowBottom, resumeFollowing, restorePosition]);
 
   // Which waiting cards are in sight (R3). The log is virtual, so nothing observes every
   // row: on a scroll, a resize or a change of rows, one frame reads the rectangles of the
