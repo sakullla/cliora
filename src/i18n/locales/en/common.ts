@@ -317,6 +317,7 @@ export default {
     manage: 'Resources',
     settingsGroup: 'Settings',
     itemTitle: '{{label}} ({{shortcut}})',
+    more: 'More pages',
   },
   theme: {
     system: 'Follow system theme',

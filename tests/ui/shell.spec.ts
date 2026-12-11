@@ -495,14 +495,19 @@ test('sidebar collapse preserves navigation and records use the wide viewport', 
   await page.setViewportSize({ width: 2560, height: 1440 });
   await page.goto('/');
   const sidebar = page.getByLabel('主导航');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '记录', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
   await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toHaveAttribute('aria-expanded', 'false');
   await expect.poll(async () => (await sidebar.boundingBox())?.width ?? 999).toBeLessThan(80);
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '记录', exact: true })).toBeVisible();
   expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(2400);
   await expectNoHorizontalScroll(page);
+  // Pages and the workbench keep separate collapse preferences: the workbench stays expanded.
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(page.getByRole('button', { name: '折叠侧栏', exact: true })).toBeVisible();
   await page.reload();
+  await expect(page.getByRole('button', { name: '折叠侧栏', exact: true })).toBeVisible();
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
   await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toBeVisible();
   await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
   await expect(page.getByRole('button', { name: '折叠侧栏', exact: true })).toHaveAttribute('aria-expanded', 'true');

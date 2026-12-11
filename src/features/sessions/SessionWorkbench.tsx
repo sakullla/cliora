@@ -212,8 +212,8 @@ export function libraryHostId(projectId: string | null | undefined, remoteProjec
 
 /** A title this short always fits, so the title bar need not reserve room for it to shrink into. */
 const SHORT_STAGE_TITLE = 10;
-const DEFAULT_RAIL_WIDTH = 272;
-const MIN_RAIL_WIDTH = 232;
+const DEFAULT_RAIL_WIDTH = 248;
+const MIN_RAIL_WIDTH = 216;
 const MAX_RAIL_WIDTH = 392;
 const MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
 

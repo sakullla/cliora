@@ -515,7 +515,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
         if (!event.repeat && canSubmit) onLaunch();
       }}
     >
-      {/* Top minimal chrome bar: back-to-session + native drag region + captionSlotRef */}
+      {/* Chrome band over the stage: back-to-session at the top-left, native drag region, host chip and captionSlotRef. */}
       <header
         className={styles.chromeBar}
         data-window-titlebar={windowChrome ?? undefined}
@@ -568,10 +568,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           ) : (
             <>
               <header className={styles.hero}>
-                <span className={styles.heroEyebrow}>
-                  <Icon name="leaf" size={12} />
-                  <span>{t('common.pages.sessions.title')}</span>
-                </span>
                 <h2>{t('sessions.launcherTitle')}</h2>
                 <p>{t('sessions.launcherSubtitle')}</p>
               </header>

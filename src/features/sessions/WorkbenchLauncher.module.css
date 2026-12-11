@@ -3,6 +3,7 @@
    and an on-demand slide-over advanced configuration drawer. */
 
 .launcher {
+  container: launcher / inline-size;
   position: relative;
   display: flex;
   flex: 1 1 auto;
@@ -14,19 +15,33 @@
   color: var(--text);
 }
 
-/* Minimal top chrome bar: carries back-to-session, host context and native window controls. */
+/* Top chrome band: it overlays the stage instead of taking its own row. It keeps the native drag
+   region where the title bar is, the small back-to-session button at the top-left corner, the host
+   context and, on Windows/Linux, the caption buttons at the right. */
 .chromeBar {
-  position: relative;
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  right: 0;
+  left: 0;
   display: flex;
-  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
   height: var(--chrome-h);
   min-height: var(--chrome-h);
-  padding: 0 var(--space-4);
+  padding: 0 var(--space-3);
   user-select: none;
   -webkit-user-select: none;
+}
+
+/* Without a native window there is nothing to drag: the band lets the stage take its clicks. */
+.chromeBar:not([data-window-titlebar]) {
+  pointer-events: none;
+}
+
+.chromeBar:not([data-window-titlebar]) > * {
+  pointer-events: auto;
 }
 
 .chromeBar[data-window-titlebar='windows'],
@@ -56,13 +71,13 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
-  height: 30px;
-  min-height: 30px;
-  padding: 0 var(--space-2_5);
+  height: 26px;
+  min-height: 26px;
+  padding: 0 var(--space-2);
   border: 0;
-  border-radius: var(--radius);
+  border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--text-2);
+  color: var(--text-3);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
   box-shadow: none;
@@ -122,6 +137,15 @@
   min-height: 0;
   overflow: auto;
   padding: 0 var(--space-6);
+  /* The stage starts right under the window's top edge; the chrome band floats above it. */
+  --launcher-stage-top: var(--space-4);
+}
+
+/* When the centred column would run under the back button or the host chip, it starts below the band. */
+@container launcher (max-width: 1079px) {
+  .stageScroll {
+    --launcher-stage-top: calc(var(--chrome-h) + var(--space-1));
+  }
 }
 
 .stageInner {
@@ -130,7 +154,7 @@
   gap: var(--space-3_5);
   width: min(740px, 100%);
   margin: 0 auto;
-  padding-top: var(--space-10);
+  padding-top: var(--launcher-stage-top);
   padding-bottom: var(--space-12);
   min-width: 0;
 }
@@ -143,23 +167,6 @@
   gap: var(--space-1_5);
   text-align: left;
   margin-bottom: var(--space-0_5);
-}
-
-.heroEyebrow {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  padding: var(--space-0_5) var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-}
-
-.heroEyebrow > :global(svg) {
-  color: var(--accent);
 }
 
 .hero h2 {
@@ -1010,7 +1017,6 @@
 
 @media (max-height: 760px) {
   .stageInner {
-    padding-top: var(--space-3);
     padding-bottom: var(--space-8);
     gap: var(--space-2_5);
   }
@@ -1029,7 +1035,6 @@
     padding: 0 var(--space-4);
   }
   .stageInner {
-    padding-top: var(--space-3);
     padding-bottom: var(--space-8);
     gap: var(--space-2_5);
   }

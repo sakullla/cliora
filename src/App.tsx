@@ -19,6 +19,7 @@ import { PageHeader } from './components/PageHeader';
 import { SettingsModal, type SettingsCategory } from './features/settings/SettingsLayout';
 import { buildSettingsSearchEntries, type SettingsSearchEntry, type SettingsTab } from './features/settings/settingsSearch';
 import { ShortcutHelp } from './components/ShortcutHelp';
+import { RowMenu } from './components/RowMenu';
 import { CommandPalette, type CommandItem } from './components/CommandPalette';
 import { ToolIcon, ToolIconsContext } from './components/ToolIcon';
 import { HostSwitcher } from './components/HostSwitcher';
@@ -98,6 +99,14 @@ const navGroups: { label: string; pages: NavItemId[] }[] = [
   { label: 'settingsGroup', pages: ['settings'] },
 ];
 
+/** On the workbench the sidebar is for switching sessions: the session list comes first and the
+ *  pages follow as one row of icons at its foot. The expanded row shows every icon that fits and
+ *  folds only the overflow into a "more pages" menu; the folded icon rail keeps just the workspace
+ *  pages. Mod+number shortcuts keep working either way. */
+const workbenchNavPages: NavItemId[] = ['sessions', 'home'];
+/** Width of one page icon in the expanded workbench row (see shell.css). */
+const WORKBENCH_NAV_SLOT = 30;
+
 /**
  * 一批审阅意见在原生层是一次性消费（文件随即删除），所以这里持有的预览就是唯一副本。
  * 深链 effect 可能在"读取完成"与"切到工作台"之间被卸载重建（重挂载、语言变化），
@@ -129,16 +138,17 @@ export default function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
   const [page, setPage] = useState<Page>('sessions');
-  // One shared sidebar collapse preference across all pages so the sidebar skeleton stays
-  // continuous between the workbench and peripheral domains; both legacy keys stay in sync.
-  const [sidebarCollapsedPref, setSidebarCollapsedPref] = useState(() => {
-    try {
-      const value = localStorage.getItem('cliora:sidebar-collapsed') ?? localStorage.getItem('cliora:workbench-rail-slim');
-      return value === 'true';
-    } catch { return false; }
+  // On the workbench the sidebar carries the session list, so it keeps its own collapsed state:
+  // collapsed there means session icons only. It reuses the session rail's stored preference.
+  const [navCollapsed, setNavCollapsed] = useState(() => {
+    const read = (key: string, fallback: boolean) => {
+      try { const value = localStorage.getItem(key); return value === null ? fallback : value === 'true'; } catch { return fallback; }
+    };
+    return { pages: read('cliora:sidebar-collapsed', false), workbench: read('cliora:workbench-rail-slim', false) };
   });
-  const isWorkbenchRef = useRef(page === 'sessions');
-  isWorkbenchRef.current = page === 'sessions';
+  const navContext: 'workbench' | 'pages' = page === 'sessions' ? 'workbench' : 'pages';
+  const navContextRef = useRef(navContext);
+  navContextRef.current = navContext;
   // Wide windows dock the session list in the sidebar; narrow ones use the single-row top bar.
   const [wideShell, setWideShell] = useState(() => matchMedia('(min-width: 761px)').matches);
   useEffect(() => {
@@ -158,22 +168,39 @@ export default function App() {
   const onRailLayout = useCallback((next: WorkbenchRailLayout) => setWorkbenchRail((old) => old.docked === next.docked && old.focus === next.focus ? old : next), []);
   const workbenchRailToggle = useRef<(() => void) | null>(null);
   const railDocked = page === 'sessions' && workbenchRail.docked;
+  const navRef = useRef<HTMLElement>(null);
+  const [navRoom, setNavRoom] = useState(navItems.length);
   // Focus mode hides the sidebar entirely; the terminal takes the whole window.
   const focusLayout = page === 'sessions' && workbenchRail.focus;
-  const sidebarCollapsed = sidebarCollapsedPref || focusLayout;
+  const sidebarCollapsed = navCollapsed[navContext] || focusLayout;
+  // The expanded workbench row fills the space beside the search button; count how many icons fit.
+  useLayoutEffect(() => {
+    const node = navRef.current;
+    if (!railDocked || sidebarCollapsed || !node) return;
+    const measure = () => {
+      const gap = parseFloat(getComputedStyle(node).columnGap) || 0;
+      setNavRoom(Math.max(0, Math.floor((node.clientWidth + gap) / (WORKBENCH_NAV_SLOT + gap))));
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [railDocked, sidebarCollapsed]);
+  const dockedNavPages: NavItemId[] = sidebarCollapsed ? workbenchNavPages
+    : navRoom >= navItems.length ? navItems.map((item) => item.id)
+      : navItems.slice(0, Math.max(workbenchNavPages.length, navRoom - 1)).map((item) => item.id);
+  const overflowNavPages = navItems.filter((item) => !dockedNavPages.includes(item.id));
   const toggleNavCollapsed = useCallback(() => {
-    setSidebarCollapsedPref((old) => {
-      const next = !old;
-      try {
-        localStorage.setItem('cliora:sidebar-collapsed', String(next));
-        localStorage.setItem('cliora:workbench-rail-slim', String(next));
-      } catch { /* Layout remains usable without storage. */ }
-      return next;
+    const context = navContextRef.current;
+    setNavCollapsed((old) => {
+      const next = !old[context];
+      try { localStorage.setItem(context === 'workbench' ? 'cliora:workbench-rail-slim' : 'cliora:sidebar-collapsed', String(next)); } catch { /* Layout remains usable without storage. */ }
+      return { ...old, [context]: next };
     });
   }, []);
   function toggleSidebar() {
-    // The workbench leaves focus mode first, then folds the shared sidebar.
-    if (isWorkbenchRef.current && workbenchRailToggle.current) { workbenchRailToggle.current(); return; }
+    // The workbench leaves focus mode first, then folds its own sidebar.
+    if (navContextRef.current === 'workbench' && workbenchRailToggle.current) { workbenchRailToggle.current(); return; }
     toggleNavCollapsed();
   }
   // First-run checklist (R5): visibility is decided once per launch from the truly-empty
@@ -1229,10 +1256,13 @@ export default function App() {
         <span className="brand-name"><strong>{t('common.shell.brand')}</strong>{t('common.shell.brand') !== brandLatin && <small>{brandLatin}</small>}</span>
         <button type="button" className="sidebar-toggle" aria-label={sidebarCollapsed ? t('common.shell.sidebarExpand') : t('common.shell.sidebarCollapse')} title={`${sidebarCollapsed ? t('common.shell.sidebarExpand') : t('common.shell.sidebarCollapse')} (${modLabel}+\\)`} aria-expanded={!sidebarCollapsed} aria-controls="main-navigation" onClick={toggleSidebar}><span className="sidebar-toggle-icon"><Icon name={sidebarCollapsed ? 'sidebarOpen' : 'sidebarClose'} size={17} /></span></button>
       </div>
+      {/* The workbench fills this slot with its session list; other pages leave it empty. On the
+          workbench the page icons follow the sessions, at the bottom of the sidebar. */}
+      <div className="sidebar-context" ref={setRailHost} hidden={!railDocked} />
       <div className="sidebar-primary">
       <button type="button" className="sidebar-command" aria-label={t('common.shell.commandTitle', { shortcut: `${modLabel}+K` })} title={t('common.shell.commandTitle', { shortcut: `${modLabel}+K` })} onClick={() => setPaletteOpen(true)}><Icon name="search" size={15} /><span>{t('common.palette.title')}</span><kbd>{modLabel} K</kbd></button>
-      <nav className="nav" id="main-navigation" aria-label={t('common.nav.label')} {...(!wideShell ? windowDragRegionProps(windowChrome, 'self') : {})}>
-        {navGroups.map((group) => <div className="nav-group" key={group.label} data-group={group.label}>{group.pages.map((pageId) => {
+      <nav ref={navRef} className="nav" id="main-navigation" aria-label={t('common.nav.label')} {...(!wideShell ? windowDragRegionProps(windowChrome, 'self') : {})}>
+        {(railDocked ? [{ label: 'workspace', pages: dockedNavPages }] : navGroups).map((group) => <div className="nav-group" key={group.label} data-group={group.label}>{group.pages.map((pageId) => {
           const item = navItems.find((candidate) => candidate.id === pageId)!;
           const label = t(`common.nav.${item.id}`);
           const isSettings = item.id === 'settings';
@@ -1252,14 +1282,19 @@ export default function App() {
             onClick={() => { if (isSettings) openSettings(); else void go(item.id as Page); }}
           ><span className="nav-glyph" aria-hidden="true"><Icon name={item.glyph} size={16} /></span><span className="nav-text">{label}</span>{item.id === 'sessions' && !railDocked && liveSessionCount > 0 && <span className="nav-live-pill" aria-hidden="true"><span className="nav-live-dot" />{liveSessionCount}</span>}</button></Fragment>;
         })}</div>)}
+        {railDocked && overflowNavPages.length > 0 && <div className="nav-group" data-group="more"><RowMenu label={t('common.nav.more')} title={t('common.nav.more')} className="nav-more" side={sidebarCollapsed} icon={<span className="nav-glyph" aria-hidden="true"><Icon name="more" size={16} /></span>}>{overflowNavPages.map((item) => {
+          const isSettings = item.id === 'settings';
+          const shortcut = isSettings ? -1 : pages.findIndex((pageItem) => pageItem.id === item.id);
+          const shortcutLabel = isSettings ? `${modLabel}+,` : `${modLabel}+${shortcut + 1}`;
+          const shortcutAria = isSettings ? `${modAria}+,` : `${modAria}+${shortcut + 1}`;
+          return <button key={item.id} type="button" role="menuitem" aria-keyshortcuts={shortcutAria} onClick={() => { if (isSettings) openSettings(); else void go(item.id as Page); }}><Icon name={item.glyph} size={15} /><span>{t(`common.nav.${item.id}`)}</span><kbd>{shortcutLabel}</kbd></button>;
+        })}</RowMenu></div>}
       </nav>
       </div>
-      {/* The workbench fills this slot with its session list below the fixed primary navigation; other pages leave it hidden. */}
-      <div className="sidebar-context" ref={setRailHost} hidden={!railDocked} />
       <div className="sidebar-foot" data-workbench={railDocked || undefined}>
         {bootstrap.preferences.remote_ssh_enabled && <div className="sidebar-host"><HostSwitcher targets={remoteTargets} value={remoteTargetId} onChange={changeRemoteTarget} onManage={openHostManagement} collapsed={wideShell && sidebarCollapsed} /></div>}
         {updateOffer && <button type="button" className="sidebar-update" title={t('common.shell.updateTitle', { version: updateOffer.version })} aria-label={t('common.shell.updateTitle', { version: updateOffer.version })} onClick={openAppUpdate}><span className="sidebar-update-glyph" aria-hidden="true"><Icon name="download" size={14} /></span><span className="sidebar-update-text">{t('common.shell.updateAvailable', { version: updateOffer.version })}</span><span className="sidebar-update-action" aria-hidden="true">{t('common.shell.updateAction')}</span></button>}
-        {!bootstrap.preferences.remote_ssh_enabled && <div className="sidebar-status" title={nativeAvailable ? t('common.shell.statusLocalTitle') : t('common.shell.statusPreviewTitle')}><span className="status-dot" data-tone={nativeAvailable ? undefined : 'preview'} /><span className="status-text" data-short={nativeAvailable ? t('common.shell.statusLocalShort') : t('common.shell.statusPreviewShort')}>{nativeAvailable ? t('common.shell.statusLocal') : t('common.shell.statusPreview')}</span></div>}
+        {!bootstrap.preferences.remote_ssh_enabled && !railDocked && <div className="sidebar-status" title={nativeAvailable ? t('common.shell.statusLocalTitle') : t('common.shell.statusPreviewTitle')}><span className="status-dot" data-tone={nativeAvailable ? undefined : 'preview'} /><span className="status-text" data-short={nativeAvailable ? t('common.shell.statusLocalShort') : t('common.shell.statusPreviewShort')}>{nativeAvailable ? t('common.shell.statusLocal') : t('common.shell.statusPreview')}</span></div>}
         {(() => { const index = Math.max(0, themes.findIndex((item) => item.id === bootstrap.preferences.theme)); const current = themes[index]; const next = themes[(index + 1) % themes.length]; const label = `${t('common.theme.switch')} (${t(`common.theme.${current.id}`)} → ${t(`common.theme.${next.id}`)})`; return <button type="button" className="theme-cycle" aria-label={label} title={label} disabled={busy} onClick={() => void updateTheme(next.id)}><Icon name={current.glyph} size={16} /></button>; })()}
         <div className="theme-switch" role="group" aria-label={t('common.theme.switch')}>{themes.map((item) => { const label = t(`common.theme.${item.id}`); return <button key={item.id} type="button" aria-label={label} title={label} aria-pressed={bootstrap.preferences.theme === item.id} disabled={busy} onClick={() => { if (bootstrap.preferences.theme !== item.id) void updateTheme(item.id); }}><Icon name={item.glyph} size={14} /></button>; })}</div>
       </div>
@@ -1297,7 +1332,7 @@ export default function App() {
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} active={page === 'library'}><Suspense fallback={<PageSkeleton />}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<PageSkeleton />}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={() => { void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={() => { void go('home'); }} onOpenRecords={() => { void go('records'); }} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={sidebarCollapsedPref} onToggleRailSlim={toggleNavCollapsed} onRailLayout={onRailLayout} onLiveCountChange={setLiveSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
+        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={() => { void go('home'); }} onOpenRecords={() => { void go('records'); }} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navCollapsed.workbench} onToggleRailSlim={toggleNavCollapsed} onRailLayout={onRailLayout} onLiveCountChange={setLiveSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}
     </div></main>
   </div>

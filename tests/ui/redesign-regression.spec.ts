@@ -6,7 +6,7 @@ import { openHome } from './loadApp';
 const panelOf = (page: Page, id = 'a1') => page.locator(`[data-acp="true"][data-pane-session="${id}"]`);
 const userMessage = (id: string, text: string, turnId = 'turn-1') => ({ kind: 'message' as const, id, role: 'user' as const, text, truncated: false, turnId, subagent: null });
 
-test('R2: default landing is Workbench, sidebar nav stays fixed across pages, collapsed icons are distinct and toggle focus is inset', async ({ page }) => {
+test('R2: default landing is Workbench, sessions lead the workbench sidebar, collapsed icons are distinct and toggle focus is inset', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 860 });
   await installAcpMock(page, {
     conversations: [
@@ -39,17 +39,29 @@ test('R2: default landing is Workbench, sidebar nav stays fixed across pages, co
   await expect(nav.getByRole('button', { name: '工作台', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(panelOf(page, 'a1')).toBeVisible();
 
-  // Primary nav stays fixed at top above the docked rail and keeps identical y-coordinates across pages.
-  const navLabels = await nav.locator('button').evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
+  // On the workbench the session list comes first (0.4.253 structure) and the pages follow as one
+  // row of icons at the foot of the sidebar, in the 0.4.254 order. The sidebar is narrower (248px).
+  await expect(page.locator('.sidebar > .sidebar-context')).toHaveCount(1);
+  expect(await page.locator('.sidebar').evaluate((aside) => {
+    const children = [...aside.children];
+    return children.findIndex((node) => node.classList.contains('sidebar-context')) < children.findIndex((node) => node.classList.contains('sidebar-primary'));
+  })).toBe(true);
+  const navLabels = await nav.locator(':scope > .nav-group > button').evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
   expect(navLabels).toEqual(['工作台', '首页', '工具', '资料库', '记录', '设置']);
-  const wbNavTop = Math.round((await nav.boundingBox())!.y);
-  const railTop = Math.round((await page.getByRole('complementary', { name: '会话列表' }).boundingBox())!.y);
-  expect(wbNavTop).toBeLessThan(railTop);
+  const wbNavBox = (await nav.boundingBox())!;
+  const railBox = (await page.getByRole('complementary', { name: '会话列表' }).boundingBox())!;
+  expect(wbNavBox.y).toBeGreaterThan(railBox.y + railBox.height - 2);
+  expect(wbNavBox.height).toBeLessThanOrEqual(34);
+  expect(Math.round((await page.locator('.sidebar').boundingBox())!.width)).toBe(248);
 
+  // Other pages keep the vertical page list at the top of a 216px sidebar.
   await openHome(page);
   await expect(nav.getByRole('button', { name: '首页', exact: true })).toHaveAttribute('aria-current', 'page');
-  const homeNavTop = Math.round((await nav.boundingBox())!.y);
-  expect(Math.abs(homeNavTop - wbNavTop)).toBeLessThanOrEqual(2);
+  await expect(page.locator('.sidebar-context')).toBeHidden();
+  const homeNavBox = (await nav.boundingBox())!;
+  expect(homeNavBox.y).toBeLessThan(railBox.y + 60);
+  expect(homeNavBox.height).toBeGreaterThan(150);
+  expect(Math.round((await page.locator('.sidebar').boundingBox())!.width)).toBe(216);
 
   // Collapsed sidebar uses distinct SVG icons for local host (laptop) vs system theme (contrast),
   // and the sidebar toggle uses an inset focus ring so the edge is never clipped.
@@ -150,6 +162,49 @@ test('R3: empty launcher shows recent projects and sessions, and settings popove
     };
   });
   expect(overlap).toEqual({ missing: false, hitsInput: false, hitsSubmit: false });
+});
+
+test('R3: the launcher has no separate back bar or eyebrow pill and its form starts near the top', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 860 });
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({ id: 'a1', toolId: 'codex', directory: 'C:/work/cliora', info: { title: '启动器留白', updatedAt: null, usage: null }, timeline: [userMessage('u1', '你好')] }),
+    ],
+  });
+  await page.goto('/');
+  await expect(panelOf(page, 'a1')).toBeVisible();
+  await page.getByRole('complementary', { name: '会话列表' }).getByRole('button', { name: '新建会话' }).first().click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  const back = launcher.locator('[data-launcher-back]');
+  await expect(back).toBeVisible();
+
+  // The back button is a small control in the top band; the band floats over the stage instead of taking a row.
+  const band = launcher.locator('header:has([data-launcher-back])');
+  expect(await band.evaluate((node) => getComputedStyle(node).position)).toBe('absolute');
+  const launcherBox = (await launcher.boundingBox())!;
+  const backBox = (await back.boundingBox())!;
+  expect(backBox.height).toBeLessThanOrEqual(28);
+  expect(backBox.y - launcherBox.y).toBeLessThan(40);
+  const title = launcher.getByRole('heading', { level: 2 }).first();
+  const titleBox = (await title.boundingBox())!;
+  expect(titleBox.y - launcherBox.y).toBeLessThan(40);
+  // No eyebrow pill above the title.
+  expect(await title.evaluate((node) => node.previousElementSibling)).toBeNull();
+  // The title never runs under the back button.
+  const intersects = (a: { x: number; y: number; width: number; height: number }, b: typeof a) =>
+    Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x) > 0 && Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y) > 0;
+  expect(intersects(backBox, titleBox)).toBe(false);
+
+  // A narrower stage moves the column below the band so the title still clears the back button.
+  await page.setViewportSize({ width: 960, height: 760 });
+  await expect.poll(async () => {
+    const nextBack = (await back.boundingBox())!;
+    const nextTitle = (await title.boundingBox())!;
+    return nextTitle.y >= nextBack.y + nextBack.height;
+  }).toBe(true);
+  await back.click();
+  await expect(launcher).toHaveCount(0);
 });
 
 test('R4, R5, R6: short stage title has tight spacing, rail subtitle deduplicates group name, approval & diff stay deduplicated, and inspector resizer works via keyboard', async ({ page }) => {

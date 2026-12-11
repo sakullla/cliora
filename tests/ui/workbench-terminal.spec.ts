@@ -3265,7 +3265,7 @@ test('double-clicks and Mod+Shift+B toggle the rail and focus mode; middle-click
   await expect(codex).toBeVisible();
 });
 
-test('the workbench shares one continuous sidebar: primary nav fixed on top, sessions docked below, and no card around the terminal', async ({ page }) => {
+test('the workbench shares one sidebar: sessions on top, page icons in one row below, and no card around the terminal', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await page.setViewportSize({ width: 1360, height: 860 });
   await openWorkbench(page);
@@ -3273,18 +3273,24 @@ test('the workbench shares one continuous sidebar: primary nav fixed on top, ses
   const nav = page.getByRole('navigation', { name: '页面' });
   const rail = page.getByRole('complementary', { name: '会话列表' });
   const stage = page.getByRole('region', { name: '当前会话' });
+  const pageOrder = ['工作台', '首页', '工具', '资料库', '记录', '设置'];
 
-  // One continuous column (R2): primary navigation stays fixed at the top; the session list docks directly below it.
+  // One column: the session list is docked inside the app sidebar, right under its title row;
+  // the page icons are one row at the foot of the sidebar.
   await expect(sidebar.getByRole('tablist', { name: '会话列表' })).toBeVisible();
   await expect(workbenchRoot(page).getByRole('tablist', { name: '会话列表' })).toHaveCount(0);
   const navBox = (await nav.boundingBox())!;
   const railBox = (await rail.boundingBox())!;
-  expect(navBox.y).toBeLessThan(railBox.y);
-  expect(railBox.y).toBeGreaterThanOrEqual(navBox.y + navBox.height - 1);
-  // Every top-level page remains visible in place with labels and without an overflow menu.
-  for (const name of ['工作台', '首页', '工具', '资料库', '记录', '设置']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
-  await expect(nav.getByRole('button', { name: '工作台', exact: true }).locator('.nav-text')).toBeVisible();
-  await expect(nav.getByRole('button', { name: '更多页面' })).toHaveCount(0);
+  expect(navBox.height).toBeLessThan(48);
+  expect(navBox.y).toBeGreaterThan(railBox.y + railBox.height - 1);
+  expect(railBox.y).toBeLessThan(80);
+  // The sidebar defaults to 248px, which still has room for every page icon.
+  expect(Math.round((await sidebar.boundingBox())!.width)).toBe(248);
+  for (const name of pageOrder) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
+  await expect(nav.getByRole('button', { name: '工作台', exact: true }).locator('.nav-text')).toBeHidden();
+  const more = nav.getByRole('button', { name: '更多页面' });
+  const moreMenu = page.getByRole('menu', { name: '更多页面' });
+  await expect(more).toHaveCount(0);
   const navRow = await nav.evaluate((element) => ({ scroll: element.scrollWidth, client: element.clientWidth }));
   expect(navRow.scroll).toBeLessThanOrEqual(navRow.client + 1);
   // The terminal fills the canvas: no second frame, and no reserved scrollbar lane beside it.
@@ -3296,7 +3302,7 @@ test('the workbench shares one continuous sidebar: primary nav fixed on top, ses
   });
   expect(frame).toEqual({ border: '0px', radius: '0px', gap: 0 });
 
-  // The rail edge resizes the whole sidebar and keeps the stored width without folding top-level navigation.
+  // The rail edge resizes the whole sidebar and keeps the stored width.
   const handle = page.getByRole('separator', { name: '拖动调整会话栏宽度，双击还原' });
   const handleBox = (await handle.boundingBox())!;
   await page.mouse.move(handleBox.x + handleBox.width / 2, handleBox.y + 200);
@@ -3305,20 +3311,48 @@ test('the workbench shares one continuous sidebar: primary nav fixed on top, ses
   await page.mouse.up();
   await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBeGreaterThan(300);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-rail-width'))).not.toBeNull();
+  // Only when the row runs out of room does the overflow fold into the more menu, in page order.
   await handle.focus();
   for (let step = 0; step < 12; step++) await page.keyboard.press('ArrowLeft');
-  await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBeLessThan(240);
-  for (const name of ['工作台', '首页', '工具', '资料库', '记录', '设置']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
+  await expect.poll(async () => Math.round((await sidebar.boundingBox())!.width)).toBeLessThan(230);
+  await expect(more).toBeVisible();
+  const shown = await nav.locator('button[aria-current], button:not([aria-haspopup])').evaluateAll((buttons) => buttons.map((button) => button.getAttribute('aria-label')));
+  await more.click();
+  const folded = (await moreMenu.getByRole('menuitem').allTextContents()).map((text) => text.replace(/Ctrl\+.$/, ''));
+  expect([...shown, ...folded]).toEqual(pageOrder);
+  expect(folded.length).toBeGreaterThan(0);
+  await page.keyboard.press('Escape');
+  await expect(moreMenu).toHaveCount(0);
+  // The menu reaches the folded pages.
+  await more.click();
+  await moreMenu.getByRole('menuitem', { name: /设置/ }).click();
+  await expect(page.getByRole('dialog', { name: '设置' })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog', { name: '设置' })).toHaveCount(0);
   await page.getByRole('separator', { name: '拖动调整会话栏宽度，双击还原' }).dblclick();
+  await expect(more).toHaveCount(0);
 
-  // Ctrl+\ folds the shared sidebar to one icon rail and remembers it as the rail preference.
+  // Ctrl+\ folds the workbench sidebar to one icon rail and remembers it as the rail preference,
+  // separately from the other pages' sidebar preference.
   await stage.locator('header h2').click();
   await page.keyboard.press('Control+Backslash');
   await expect(rail).toHaveAttribute('data-slim', 'true');
   await expect.poll(async () => (await sidebar.boundingBox())!.width).toBeLessThan(80);
   await expect.poll(() => page.evaluate(() => localStorage.getItem('cliora:workbench-rail-slim'))).toBe('true');
-  // In the collapsed icon rail every top-level page icon stays directly clickable without a "more" menu.
-  for (const name of ['工作台', '首页', '工具', '资料库', '记录', '设置']) await expect(nav.getByRole('button', { name, exact: true })).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem('cliora:sidebar-collapsed'))).not.toBe('true');
+  // The folded rail: new session and the sessions on top, the workspace pages and "more" at the foot.
+  const slimRail = (await rail.boundingBox())!;
+  const slimNav = (await nav.boundingBox())!;
+  expect(slimNav.y).toBeGreaterThan(slimRail.y + slimRail.height - 1);
+  await expect(rail.getByRole('button', { name: '新建会话' })).toBeVisible();
+  await expect(nav.getByRole('button', { name: '工作台', exact: true })).toBeVisible();
+  await expect(nav.getByRole('button', { name: '首页', exact: true })).toBeVisible();
+  // In the icon rail the more menu opens beside the rail instead of over the sessions.
+  await more.click();
+  const moreRight = await more.evaluate((element) => element.getBoundingClientRect().right);
+  await expect.poll(async () => (await moreMenu.boundingBox())?.x ?? -1).toBeGreaterThan(moreRight);
+  expect((await moreMenu.getByRole('menuitem').allTextContents()).map((text) => text.replace(/Ctrl\+.$/, ''))).toEqual(['工具', '资料库', '记录', '设置']);
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Control+Backslash');
   await expect(rail).not.toHaveAttribute('data-slim', 'true');
 
