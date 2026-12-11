@@ -1,5 +1,5 @@
 import { removalContext, skillWriteState, useResourceContexts, useAccountLabels, type SkillWriteState } from './resourceContexts';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { FilterSelect } from '../../components/FilterSelect';
 import { ToolIcon } from '../../components/ToolIcon';
@@ -77,7 +77,9 @@ export function SkillDistribution({ item, tools, projects, installations, initia
   }, [hereKey]);
 
   const initialized = useRef(new Set<string>());
-  useEffect(() => {
+  // Layout effect, as in McpDistribution: a resolved target's checkbox must show its
+  // initial selection in the same commit that enables it.
+  useLayoutEffect(() => {
     const newlyReady = tools.filter((tool) => contexts.ready(targetFor(tool.id)) && !initialized.current.has(JSON.stringify(targetFor(tool.id))));
     for (const tool of newlyReady) initialized.current.add(JSON.stringify(targetFor(tool.id)));
     setSelected((previous) => [...new Set([...previous.filter((id) => contexts.ready(targetFor(id))), ...newlyReady.filter((tool) => initialTools.includes(tool.id) || mine.some((entry) => entry.toolId === tool.id && entry.scope === scope && (scope === 'global' || samePath(entry.projectPath, activePath)) && contexts.matches(entry))).map((tool) => tool.id)])]);

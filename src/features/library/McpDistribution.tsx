@@ -1,5 +1,5 @@
 import { mcpWriteState, useResourceContexts, useAccountLabels, type McpWriteState } from './resourceContexts';
-import { forwardRef, useEffect, useId, useImperativeHandle, useRef, useState } from 'react';
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CodeEditor } from '../../components/CodeEditor';
 import { FilterSelect } from '../../components/FilterSelect';
@@ -86,7 +86,11 @@ export const McpDistribution = forwardRef<McpDistributeHandle, {
   }, [formStamp, onConfirmationChange]);
 
   const initialized = useRef(new Set<string>());
-  useEffect(() => {
+  // A layout effect: once a target's context resolves its checkbox becomes enabled, and the
+  // existing placement must be checked in that same commit. A passive effect left one task
+  // where the enabled box read unchecked, so a removal chosen then (uncheck being a no-op)
+  // was silently undone when the placement was re-selected.
+  useLayoutEffect(() => {
     const newlyReady = tools.filter((tool) => contexts.ready(targetFor(tool.id)) && !initialized.current.has(JSON.stringify(targetFor(tool.id))));
     for (const tool of newlyReady) initialized.current.add(JSON.stringify(targetFor(tool.id)));
     setSelected((previous) => [...new Set([...previous.filter((id) => contexts.ready(targetFor(id))), ...newlyReady.filter((tool) => placedFor(scope, activePath).some((place) => place.toolId === tool.id)).map((tool) => tool.id)])]);

@@ -734,6 +734,37 @@ test('MCP removal rejects an external change after preview without deleting the 
   expect(state.definitions[0].version).toBe(1);
 });
 
+test('MCP distribution checks an existing placement in the same commit that enables its checkbox', async ({ page }) => {
+  // A MutationObserver callback runs after every React commit, so it sees each target state the
+  // DOM ever held. An enabled-but-unchecked placed target ('removing') before any user action let
+  // uncheck() be a no-op that the late re-selection then undid (the full-suite flake of the test above).
+  await mockResources(page);
+  await page.addInitScript(() => {
+    const seen: string[] = (window as any).__targetStates = [];
+    new MutationObserver((records) => {
+      for (const record of records) {
+        const target = record.target as Element;
+        const rows = record.type === 'attributes' ? [target] : [...(target.querySelectorAll?.('[data-mcp-targets] li') ?? [])];
+        for (const row of rows) if (row.closest('[data-mcp-targets]')) seen.push(String(row.getAttribute('data-state')));
+      }
+    }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['data-state'] });
+  });
+  await page.goto('/');
+  await page.evaluate(() => {
+    const state = window as any;
+    state.__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'filesystem', transport: 'stdio', command: 'npx', args: [], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
+    state.__resourceMcpPlacements.push({ definitionId: 'mcp-1', toolId: 'codex', scope: 'global', projectPath: null, enabled: true });
+  });
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
+  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
+  await page.getByRole('button', { name: '修改' }).click();
+  await expect(page.getByRole('checkbox', { name: 'Codex' })).toBeChecked();
+  await expect(page.getByRole('checkbox', { name: 'Codex' })).toBeEnabled();
+  const states = await page.evaluate(() => (window as any).__targetStates as string[]);
+  expect(states).toContain('placed');
+  expect(states).not.toContain('removing');
+});
+
 for (const status of ['failed', 'unsupported'] as const) {
   test(`MCP mixed preview blocks commit when removal is ${status}`, async ({ page }) => {
     await mockResources(page);
