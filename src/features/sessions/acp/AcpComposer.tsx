@@ -44,7 +44,7 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
 import {
   ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, INLINE_PILL_WIDTH, MORE_BUTTON_WIDTH, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerPlaceholder, draftAttachmentsOf, draftReferences, draftTokens, expandTextBlock, expandTextBlocks, filesUnavailableKey, foldsPastedText,
   formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, inlineSettingBudget, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
-  mentionQuery, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
+  mentionPreview, mentionQuery, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
 } from './composerModel';
 import { acpRunPhase } from './acpView';
@@ -345,6 +345,15 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
    *  spend another removed reading on it. */
   const withdrawnRef = useRef(new Set<string>());
   const [notices, setNotices] = useState<string[]>([]);
+  // Paths just handed over by addPaths (drop, 「引用为 @ 文件」): their tray chips are
+  // marked for a moment so the person sees where the file went, including when it was
+  // already attached and nothing new appears.
+  const [arrivedPaths, setArrivedPaths] = useState<{ paths: ReadonlySet<string>; seq: number }>({ paths: new Set(), seq: 0 });
+  useEffect(() => {
+    if (!arrivedPaths.paths.size) return;
+    const timer = window.setTimeout(() => setArrivedPaths((current) => (current.seq === arrivedPaths.seq ? { paths: new Set(), seq: current.seq } : current)), 1600);
+    return () => window.clearTimeout(timer);
+  }, [arrivedPaths]);
   const [previewImageId, setPreviewImageId] = useState<string | null>(null);
   const [brokenImages, setBrokenImages] = useState<Record<string, boolean>>({});
   const [error, setError] = useState('');
@@ -1236,8 +1245,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const toRead: ReadingImage[] = [];
     let images = imageCount();
     let tooMany = false;
+    const arrived = new Set<string>();
     for (const path of paths) {
-      if (!path.trim() || known.has(path)) continue;
+      if (!path.trim()) continue;
+      if (known.has(path)) { arrived.add(path); continue; }
       known.add(path);
       if (isImagePath(path)) {
         // A dropped picture is still a picture (including for remote SSH and endpoint
@@ -1255,7 +1266,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         continue;
       }
       added.push({ id: nextAttachmentId(), type: 'file', name: baseName(path), path });
+      arrived.add(path);
     }
+    if (arrived.size) setArrivedPaths((current) => ({ paths: arrived, seq: current.seq + 1 }));
     if (tooMany) reasons.push(t('sessions.acpImageTooMany', { count: ACP_IMAGE_LIMIT }));
     setNotices([...new Set(reasons)]);
     if (added.length) {
@@ -2215,19 +2228,30 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   };
 
+  const activeMention = !slashOpen && mentionOpen && mentionReady ? mentionRows[activeIndex] : undefined;
+  const preview = activeMention ? mentionPreview(activeMention) : null;
+  const mentionKindLabel = (kind: MentionOption['kind']): string => {
+    switch (kind) {
+      case 'directory': return isZh ? '目录' : 'Directory';
+      case 'git_diff': return isZh ? 'Git 变更' : 'Git change';
+      case 'terminal': return isZh ? '终端输出' : 'Terminal output';
+      case 'prompt': return isZh ? 'Prompt 模板' : 'Prompt template';
+      default: return isZh ? '文件' : 'File';
+    }
+  };
+
   const hasContextChips = attachments.length > 0 || textBlocks.length > 0 || reading.length > 0 || pendingImages.length > 0 || looseReferences.length > 0;
   const terminalCount = snapshot.terminals?.length ?? 0;
   const gitChangeCount = effectiveWorktree?.available ? effectiveWorktree.files.length : 0;
 
   return <div ref={rootRef} className={styles.composer} data-acp-composer="" data-drag={dragActive || undefined} hidden={hidden}>
-    {menuOpen && <div className={styles.menu} data-acp-menu={slashOpen ? 'commands' : canListFiles ? 'files' : 'context'}>
+    {menuOpen && <div className={`${styles.menu}${slashOpen ? '' : ` ${styles.menuMention}`}`} data-acp-menu={slashOpen ? 'commands' : canListFiles ? 'files' : 'context'}>
       <p className={styles.menuHead}>
         <Icon name={slashOpen ? 'command' : 'file'} size={12} />
         <span>{slashOpen ? t('sessions.acpCommandsLabel') : canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')}</span>
         {!slashOpen && canListFiles && fileState.truncated && <span className={styles.menuNote}>{t('sessions.acpFilesTruncated')}</span>}
-        <span className={styles.menuKeys} aria-hidden="true">{t('sessions.acpMenuKeys')}</span>
       </p>
-      {!slashOpen && <div className={styles.menuTabs} role="tablist" aria-label={isZh ? '引用类别' : 'Mention categories'} data-acp-mention-categories="">
+      {!slashOpen && <div className={styles.menuTabsBar}><div className={styles.menuTabs} role="tablist" aria-label={isZh ? '引用类别' : 'Mention categories'} data-acp-mention-categories="">
         {mentionCategories.map((cat) => <button
           key={cat.id}
           type="button"
@@ -2241,7 +2265,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         >
           {mentionCategoryLabel(cat.id)}
         </button>)}
-      </div>}
+      </div></div>}
       {slashOpen ? <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpCommandsLabel')} className={styles.menuList}>
         {slashMatches.map((command, index) => <div key={`${command.name}:${index}`} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
@@ -2250,9 +2274,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           {command.hint && <span className={styles.menuHint}>{command.hint}</span>}
         </div>)}
         {!slashMatches.length && <p className={styles.menuEmpty} role="status" data-acp-commands-empty="">{t('sessions.acpCommandsEmpty')}</p>}
-      </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
+      </div> : <div className={styles.menuBody}><div ref={menuListRef} id={listId} role="listbox" aria-label={canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
         {mentionReady && mentionRows.map((option, index) => <div key={`${option.kind}:${option.sourceId ?? option.path}`} id={`${listId}-option-${index}`} role="option"
-          aria-selected={index === activeIndex} className={styles.menuOption} data-mention-kind={option.kind} title={option.label ?? option.path}
+          aria-selected={index === activeIndex} className={styles.menuOption} data-mention-kind={option.kind} data-mention-path={option.path}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
           <Icon name={mentionOptionIcon(option.kind)} size={12} className={styles.menuGlyph} />
           <span className={`${styles.menuLabel} ${styles.menuPath}`}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
@@ -2278,7 +2302,22 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               {filesExpected && fileState.truncated && <span>{t('sessions.acpFilesTruncated')}</span>}
               {filesExpected && <span className={styles.menuEmptyHint}>{t('sessions.acpFilesNarrow')}</span>}
             </p> : null}
+      </div>
+        {/* A fixed-size pane, so a long path or terminal output scrolls here instead of
+            growing over the list or the input (ADR-7). */}
+        <div className={styles.menuPreview} data-acp-mention-preview="" aria-hidden={!preview || undefined}>
+          {preview ? <>
+            <p className={styles.menuPreviewKind}>
+              <Icon name={mentionOptionIcon(preview.kind)} size={11} />
+              <span>{mentionKindLabel(preview.kind)}</span>
+            </p>
+            <p className={styles.menuPreviewTitle} data-acp-mention-preview-title="">{preview.title}</p>
+            {preview.meta.map((line) => <p key={line} className={styles.menuPreviewMeta}>{line}</p>)}
+            {preview.lines.length > 0 && <pre className={styles.menuPreviewLines} data-acp-mention-preview-lines="">{preview.lines.join('\n')}</pre>}
+          </> : <p className={styles.menuPreviewEmpty}>{t('sessions.acpMentionPreviewEmpty')}</p>}
+        </div>
       </div>}
+      <p className={styles.menuFoot} data-acp-menu-keys="" aria-hidden="true">{t('sessions.acpMenuKeys')}</p>
     </div>}
     {notices.length > 0 && <div className={styles.notice} role="alert" data-acp-attach-notice="">
       <Icon name="info" size={12} />
@@ -2484,7 +2523,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               </button>
             </li>;
           }
-          return <li key={item.id} className={styles.trayItem} data-attachment={item.type} data-missing={item.missing || undefined}
+          return <li key={item.type === 'file' && arrivedPaths.paths.has(item.path) ? `${item.id}:${arrivedPaths.seq}` : item.id} className={styles.trayItem} data-attachment={item.type} data-missing={item.missing || undefined}
+            data-attachment-path={item.type === 'file' ? item.path : undefined}
+            data-arrived={item.type === 'file' && arrivedPaths.paths.has(item.path) ? '' : undefined}
             title={item.missing ? t('sessions.acpDraftAttachmentMissing', { path: displayPath(item.path) }) : undefined}>
             <Icon name={item.missing ? 'alert' : 'file'} size={12} />
             <span className={styles.trayName} title={displayPath(item.path)}>{item.name}</span>

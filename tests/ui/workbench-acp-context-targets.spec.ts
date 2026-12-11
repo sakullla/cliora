@@ -162,6 +162,22 @@ test('a file path copies, mentions and opens the whole path', async ({ page }) =
   await path.click({ button: 'right' });
   await item(page, '复制文件路径').click();
   await expect.poll(() => copied(page)).toEqual(['C:/work/src/app.ts']);
+
+  // 引用为 @ 文件 visibly lands in the composer: an attachment chip for the whole path,
+  // marked as just arrived; asking again does not add a second chip but marks it again.
+  const chip = panelOf(page).locator('[data-acp-composer] [data-attachment="file"][data-attachment-path="C:/work/src/app.ts"]');
+  await expect(chip).toHaveCount(0);
+  await path.click({ button: 'right' });
+  await item(page, '引用为 @ 文件').click();
+  await expect(menu(page)).toHaveCount(0);
+  await expect(chip).toBeVisible();
+  await expect(chip).toContainText('app.ts');
+  await expect(chip).toHaveAttribute('data-arrived', '');
+  await expect(chip).not.toHaveAttribute('data-arrived', /.*/, { timeout: 4000 });
+  await path.click({ button: 'right' });
+  await item(page, '引用为 @ 文件').click();
+  await expect(chip).toHaveCount(1);
+  await expect(chip).toHaveAttribute('data-arrived', '');
 });
 
 test('an agent dispatch copies its whole session id and its content', async ({ page }) => {

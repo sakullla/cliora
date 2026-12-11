@@ -681,6 +681,103 @@ test('the @ list says what it is doing: reading, no match with the way forward, 
   await expect(menu.locator('[data-acp-files-empty]')).toContainText('文件较多，只列出部分结果');
 });
 
+test('the @ picker previews the active row in a fixed pane beside the list (below it when narrow), never over the list or the input, without native titles', async ({ page }) => {
+  const longCommand = `node scripts/run-every-suite.mjs ${'--with-a-very-long-flag '.repeat(12)}`.trim();
+  const output = Array.from({ length: 40 }, (_, index) => `line ${index + 1} ${'x'.repeat(index === 39 ? 260 : 20)}`).join('\n');
+  await page.setViewportSize({ width: 1360, height: 820 });
+  await installAcpMock(page, {
+    interaction: 'acp',
+    files: FILES,
+    conversations: [snapshot({
+      id: 'a1',
+      terminals: [
+        { terminalId: 't-short', command: 'npm test', cwd: 'C:/work', output: 'ok\n', truncated: false, exitStatus: { exitCode: 0, signal: null }, released: false },
+        { terminalId: 't-long', command: longCommand, cwd: 'C:/work/deep/nested/directory', output, truncated: false, exitStatus: { exitCode: 1, signal: null }, released: false },
+      ] as never,
+      timeline: [agentMessage('m1', '可以引用终端')],
+    })],
+  });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const input = inputOf(panel);
+  const menu = panel.locator('[data-acp-menu="files"]');
+  const list = menu.getByRole('listbox');
+  const preview = menu.locator('[data-acp-mention-preview]');
+  const intersects = (a: { x: number; y: number; width: number; height: number }, b: { x: number; y: number; width: number; height: number }) =>
+    a.x < b.x + b.width - 0.5 && b.x < a.x + a.width - 0.5 && a.y < b.y + b.height - 0.5 && b.y < a.y + a.height - 0.5;
+
+  const check = async (layout: 'side' | 'below') => {
+    await input.fill('@');
+    await expect(menu).toBeVisible();
+    // The category control is a segmented strip and the key hint is a footer row.
+    await menu.getByRole('tab', { name: '终端', exact: true }).click();
+    await expect(menu.getByRole('tab', { name: '终端', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(menu.locator('[data-acp-menu-keys]')).toHaveText('↑↓ 选择 · Enter 确认 · Esc 关闭');
+    // Most recent terminal first: the long one is active and previewed in full.
+    const options = menu.getByRole('option');
+    await expect(options).toHaveCount(2);
+    await expect(options.first()).toHaveAttribute('aria-selected', 'true');
+    await expect(options.first()).toHaveAttribute('data-mention-path', 'terminal:t-long');
+    expect(await menu.locator('[role="option"][title]').count()).toBe(0);
+    await expect(preview.locator('[data-acp-mention-preview-title]')).toHaveText(longCommand);
+    await expect(preview).toContainText('C:/work/deep/nested/directory');
+    await expect(preview).toContainText('exit 1');
+    const lines = preview.locator('[data-acp-mention-preview-lines]');
+    await expect(lines).toContainText('line 40');
+    await expect(lines).not.toContainText('line 34 ');
+    await expect(lines).toContainText('line 35');
+
+    const [listBox, previewBox, inputBox, menuBox] = await Promise.all([list.boundingBox(), preview.boundingBox(), input.boundingBox(), menu.boundingBox()]);
+    expect(listBox && previewBox && inputBox && menuBox).toBeTruthy();
+    expect(intersects(listBox!, previewBox!)).toBe(false);
+    expect(intersects(previewBox!, inputBox!)).toBe(false);
+    expect(intersects(menuBox!, inputBox!)).toBe(false);
+    // Inside the popover, which stays inside the window.
+    expect(previewBox!.x).toBeGreaterThanOrEqual(menuBox!.x - 0.5);
+    expect(previewBox!.x + previewBox!.width).toBeLessThanOrEqual(menuBox!.x + menuBox!.width + 0.5);
+    expect(menuBox!.y).toBeGreaterThanOrEqual(0);
+    expect(menuBox!.x + menuBox!.width).toBeLessThanOrEqual(page.viewportSize()!.width);
+    if (layout === 'side') {
+      expect(Math.round(previewBox!.width)).toBe(240);
+      expect(previewBox!.x).toBeGreaterThanOrEqual(listBox!.x + listBox!.width - 0.5);
+    } else {
+      expect(previewBox!.height).toBeLessThanOrEqual(96.5);
+      expect(previewBox!.y).toBeGreaterThanOrEqual(listBox!.y + listBox!.height - 0.5);
+    }
+    // The long content scrolls inside the pane rather than growing it.
+    const scroll = await preview.evaluate((node) => ({ scrollHeight: node.scrollHeight, clientHeight: node.clientHeight, overflowY: getComputedStyle(node).overflowY }));
+    expect(scroll.overflowY).toBe('auto');
+    expect(scroll.scrollHeight).toBeGreaterThan(scroll.clientHeight);
+
+    // Keyboard behaviour is unchanged: arrows move the active row and the preview follows,
+    // Enter attaches, Escape closes and keeps the text.
+    await input.press('ArrowDown');
+    await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect(preview.locator('[data-acp-mention-preview-title]')).toHaveText('npm test');
+    await input.press('ArrowUp');
+    await expect(preview.locator('[data-acp-mention-preview-title]')).toHaveText(longCommand);
+    await input.press('Enter');
+    await expect(menu).toHaveCount(0);
+    await expect(panel.locator('[data-attachment="context"][data-context-kind="terminal"]')).toHaveCount(1);
+    await panel.locator('[data-attachment="context"][data-context-kind="terminal"] button').last().click();
+    await expect(panel.locator('[data-attachment="context"]')).toHaveCount(0);
+    await input.fill('看 @np');
+    await expect(menu).toBeVisible();
+    await input.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(input).toHaveValue('看 @np');
+    await input.fill('');
+  };
+
+  await check('side');
+  // At the 720px window minimum the conversation column still gives the popover 560px.
+  await page.setViewportSize({ width: 720, height: 720 });
+  await check('side');
+  // A narrower popover (a split pane's composer) puts the preview under the list.
+  await page.addStyleTag({ content: '[data-acp-menu] { width: 460px !important; }' });
+  await check('below');
+});
+
 test('a target that cannot read its directory says why instead of a local list, and the draft still goes out', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 820 });
   await installAcpMock(page, {

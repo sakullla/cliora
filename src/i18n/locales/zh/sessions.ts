@@ -1075,6 +1075,7 @@ export default {
   acpAttachFilePickHint: '选择文件附加到消息',
   acpCodeLines: '{{count}} 行',
   acpMenuKeys: '↑↓ 选择 · Enter 确认 · Esc 关闭',
+  acpMentionPreviewEmpty: '没有可预览的项',
   acpQueueAdd: '加入队列',
   acpQueueAdding: '加入中…',
   acpQueueSendingNow: '发送中…',

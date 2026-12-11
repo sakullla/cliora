@@ -842,7 +842,50 @@ export type MentionOption = {
   score: number;
   /** Chosen earlier in this session, so it comes before equally good names. */
   recent: boolean;
+  /** Working directory of a terminal row, shown in the picker preview. */
+  cwd?: string;
+  /** The last lines of a terminal row's output (ANSI stripped), shown in the picker preview. */
+  tail?: string[];
 };
+
+/** How many trailing terminal output lines the `@` picker preview shows. */
+export const MENTION_PREVIEW_TAIL_LINES = 6;
+
+/** The last `count` non-empty-trailing lines of terminal output, ANSI stripped, for the `@` preview. */
+export function terminalTail(output: string, count = MENTION_PREVIEW_TAIL_LINES): string[] {
+  const lines = terminalText(output || '').replace(/\s+$/, '').split('\n');
+  if (lines.length === 1 && lines[0] === '') return [];
+  return lines.slice(-count).map((line) => line.replace(/\r/g, ''));
+}
+
+export type MentionPreview = {
+  kind: MentionKind;
+  /** The complete title: full path for files, command for terminals, template title for prompts. */
+  title: string;
+  /** Secondary facts in display order (directory, status, exit code, cwd…). */
+  meta: string[];
+  /** Monospace body lines (terminal tail or prompt preview); empty when there is none. */
+  lines: string[];
+};
+
+/** The preview pane content for the active `@` row. Built only from data the row already carries. */
+export function mentionPreview(option: MentionOption): MentionPreview {
+  switch (option.kind) {
+    case 'terminal':
+      return {
+        kind: option.kind,
+        title: option.label ?? option.path,
+        meta: [option.cwd, option.detail?.split(' · ')[0]].filter((value): value is string => Boolean(value)),
+        lines: option.tail ?? [],
+      };
+    case 'prompt':
+      return { kind: option.kind, title: option.label ?? option.path, meta: [], lines: option.detail ? [option.detail] : [] };
+    case 'git_diff':
+      return { kind: option.kind, title: option.label ?? option.path, meta: option.detail ? [option.detail] : [], lines: [] };
+    default:
+      return { kind: option.kind, title: option.path, meta: option.detail ? [option.detail] : [], lines: [] };
+  }
+}
 
 export type MentionGitSource = {
   available: boolean;
@@ -993,6 +1036,8 @@ export function buildMultiCategoryMentions(input: {
         runs: match.runs,
         score: match.score,
         recent: false,
+        ...(term.cwd ? { cwd: term.cwd } : {}),
+        tail: terminalTail(term.output || ''),
       });
     }
     results.push(...termRows);

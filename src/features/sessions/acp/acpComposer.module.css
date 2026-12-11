@@ -448,31 +448,68 @@
 }
 .menuHead > svg { flex: none; color: var(--accent); }
 .menuNote { font-weight: var(--fw-medium); color: var(--text-3); }
-.menuKeys { margin-left: auto; color: var(--text-3); font-weight: var(--fw-regular); white-space: nowrap; }
-.menuTabs {
-  display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-1);
-  padding: var(--space-1_5) var(--space-2_5);
+/* `@` picker: a fixed width so the preview pane can sit beside the list (ADR-7). */
+.menuMention { width: min(100%, 640px); container: acp-mention / inline-size; }
+/* Category filter as a segmented control. */
+.menuTabsBar {
+  flex: none; padding: var(--space-1_5) var(--space-2_5);
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 48%, var(--surface-raised));
   overflow-x: auto; scrollbar-width: none;
 }
-.menuTabs::-webkit-scrollbar { display: none; }
+.menuTabsBar::-webkit-scrollbar { display: none; }
+.menuTabs {
+  display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 2px; padding: 2px;
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 72%, var(--surface-raised));
+}
 .menuTab {
   appearance: none; box-shadow: none;
-  display: inline-flex; flex: none; align-items: center; height: 22px; min-height: 0; padding: 0 var(--space-2);
-  border: 1px solid var(--line); border-radius: var(--radius-pill);
+  display: inline-flex; flex: none; align-items: center; height: 22px; min-height: 0; padding: 0 var(--space-2_5);
+  border: 0; border-radius: var(--radius-sm);
   background: transparent; color: var(--text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.menuTab:hover:not(:disabled) { border-color: var(--line-strong); background: var(--row-hover); color: var(--text); box-shadow: none; }
+.menuTab:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
 .menuTab[aria-selected='true'] {
-  border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent); font-weight: var(--fw-semibold);
+  background: var(--surface-raised); color: var(--text); font-weight: var(--fw-semibold);
+  box-shadow: 0 0 0 1px var(--line-strong), 0 1px 2px color-mix(in srgb, var(--acp-shadow) 30%, transparent);
 }
+.menuTab[aria-selected='true']:hover:not(:disabled) { background: var(--surface-raised); box-shadow: 0 0 0 1px var(--line-strong); }
 .menuTab:disabled { opacity: .42; cursor: not-allowed; }
 .menuTab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* List plus preview. Narrow: the preview is a fixed 96px strip under the list. */
+.menuBody { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
+.menuPreview {
+  flex: none; height: 96px; min-width: 0; overflow: auto; padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 40%, var(--surface-raised));
+  scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
+}
+.menuPreviewKind { display: flex; margin: 0; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--fs-micro); }
+.menuPreviewTitle { margin: var(--space-1) 0 0; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold); overflow-wrap: anywhere; white-space: pre-wrap; }
+.menuPreviewMeta { margin: var(--space-0_5) 0 0; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-micro); overflow-wrap: anywhere; }
+.menuPreviewLines {
+  margin: var(--space-1_5) 0 0; padding: var(--space-1_5) var(--space-2);
+  border-radius: var(--radius-sm); background: var(--acp-canvas); color: var(--text-2);
+  font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.45; white-space: pre; overflow-x: auto;
+}
+.menuPreviewEmpty { margin: 0; color: var(--text-3); font-size: var(--fs-micro); }
+/* Wide: a 240px column beside the list. `contain: size` keeps long content from
+   stretching the popover; it scrolls inside the column instead. */
+@container acp-mention (min-width: 560px) {
+  .menuBody { flex-direction: row; min-height: 160px; }
+  .menuBody > .menuList { flex: 1 1 auto; min-width: 0; }
+  .menuPreview { width: 240px; height: auto; contain: size; border-top: 0; border-left: 1px solid var(--line); }
+}
+/* The preview shows the whole value, so a row keeps to two lines. */
+.menuMention .menuPath { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
+.menuFoot {
+  flex: none; margin: 0; padding: var(--space-1_5) var(--space-3_5);
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 68%, var(--surface-raised));
+  color: var(--text-3); font-size: var(--fs-micro); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .menuList { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-1_5); scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent; }
 .menuOption {
   position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2_5); min-width: 0;
@@ -532,6 +569,16 @@
   background: var(--acp-canvas); color: var(--text-2); font-size: var(--fs-micro);
 }
 .trayItem > svg { flex: none; color: var(--accent); }
+/* A file just added by a drop or 「引用为 @ 文件」: a short accent ring so it is noticed. */
+.trayItem[data-arrived] {
+  border-color: color-mix(in srgb, var(--accent) 60%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--acp-canvas));
+  animation: acpTrayArrived 1.4s var(--ease) both;
+}
+@keyframes acpTrayArrived {
+  0% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 38%, transparent); }
+  100% { box-shadow: 0 0 0 0 transparent; }
+}
 .trayPreviewButton {
   position: relative;
   display: block; flex: none; min-height: 0; padding: 0; border: 1px solid color-mix(in srgb, var(--line-strong) 72%, var(--line)); border-radius: var(--radius-sm);
@@ -1819,6 +1866,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .composerCard, .inputExpandBtn, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingTrigger, .settingSelect, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .suggestionChip, .suggestionsDismiss, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .grant, .usage, .usageTip, .telemetryBarFill, .rateDot, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
-  .trayReading::after, .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after, .contextNoticeChip { animation: none; }
+  .trayReading::after, .trayItem[data-arrived], .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after, .contextNoticeChip { animation: none; }
   .contextNoticeChip, .contextNoticeAction, .contextNoticeDismiss { transition: none; }
 }

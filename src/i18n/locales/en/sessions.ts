@@ -1075,6 +1075,7 @@ export default {
   acpAttachFilePickHint: 'Choose files to attach',
   acpCodeLines: '{{count}} lines',
   acpMenuKeys: '↑↓ navigate · Enter select · Esc close',
+  acpMentionPreviewEmpty: 'Nothing to preview',
   acpQueueAdd: 'Queue',
   acpQueueAdding: 'Queuing…',
   acpQueueSendingNow: 'Sending…',
