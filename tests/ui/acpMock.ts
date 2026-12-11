@@ -489,6 +489,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       },
       /** A native (desktop) drop: the webview delivers paths at a physical position. */
       __acpDrop: (paths: string[], position: { x: number; y: number }) => emit('tauri://drag-drop', { type: 'drop', paths, position }),
+      /** Any other native event, e.g. the startup update offer `cliora:update-available`. */
+      __acpEmit: (name: string, payload: unknown) => emit(name, payload),
       __acpSessionState: (id: string, patch: Record<string, unknown>) => {
         const snapshot = find(id);
         if (snapshot) Object.assign(snapshot, patch);

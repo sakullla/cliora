@@ -106,6 +106,63 @@ test('R2: default landing is Workbench, sessions lead the workbench sidebar, col
   expect(toggleRing.outlineStyle).toBe('none');
 });
 
+test('the update offer stays inside the sidebar foot, expanded and collapsed, on the workbench and other pages', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 892 });
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', toolId: 'codex', directory: 'C:/work/cliora', info: { title: '更新提示', updatedAt: null, usage: null }, timeline: [agentMessage('m1', '已就绪')] })],
+  });
+  await page.addInitScript(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const orig = internals.invoke;
+    internals.invoke = async (command: string, args: Record<string, any> = {}) => {
+      if (command === 'get_bootstrap') {
+        const res = await orig(command, args);
+        return { ...res, preferences: { ...res.preferences, remote_ssh_enabled: true } };
+      }
+      if (command === 'list_remote_targets') return [{ id: 'dev-box', name: '开发机', host: '10.0.0.8', user: 'dev', port: 22, enabled: true, authMethod: 'key', createdAt: 1, updatedAt: 1 }];
+      return orig(command, args);
+    };
+  });
+  await page.goto('/');
+  await expect(panelOf(page, 'a1')).toBeVisible();
+  await page.evaluate(() => (window as any).__acpEmit('cliora:update-available', { version: '0.5.0', notes: null }));
+  const chip = page.getByRole('button', { name: '栖点 0.5.0 已发布，点击查看更新内容' });
+  await expect(chip).toBeVisible();
+
+  // The chip sits in the sidebar column, on its own row, and overlaps neither the host switcher, the theme
+  // button nor the main pane. Collapsed, the foot used to wrap it into a second column 110px tall that hung
+  // over the session pane.
+  const contained = () => page.evaluate(() => {
+    const box = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+    const sidebar = box('.sidebar');
+    const chip = box('.sidebar-update');
+    const overlaps = (other: DOMRect) => chip.left < other.right && other.left < chip.right && chip.top < other.bottom && other.top < chip.bottom;
+    return {
+      inside: chip.left >= sidebar.left && chip.right <= sidebar.right + 0.5,
+      height: Math.round(chip.height),
+      hitsHost: overlaps(box('.sidebar-host')),
+      hitsTheme: getComputedStyle(document.querySelector('.theme-cycle')!).display !== 'none' && overlaps(box('.theme-cycle')),
+      hitsMain: overlaps(box('main')),
+    };
+  });
+  const expected = { inside: true, hitsHost: false, hitsTheme: false, hitsMain: false };
+  expect(await contained()).toMatchObject(expected);
+  await page.locator('.sidebar-toggle').click();
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'true');
+  const collapsed = await contained();
+  expect(collapsed).toMatchObject(expected);
+  expect(collapsed.height).toBeLessThanOrEqual(36);
+  // Other pages keep their own collapse preference: expanded first, then collapsed.
+  await openHome(page);
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'false');
+  expect(await contained()).toMatchObject(expected);
+  await page.locator('.sidebar-toggle').click();
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'true');
+  expect(await contained()).toMatchObject(expected);
+  await chip.click();
+  await expect(page.locator('#app-update')).toBeVisible();
+});
+
 test('R3: empty launcher shows recent projects and sessions, and settings popover does not occlude composer or submit', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
   await installAcpMock(page, { interaction: 'acp', conversations: [] });
