@@ -946,6 +946,43 @@ test('opening the earlier steps keeps the lines being read where they are', asyn
   await expect(panel.locator('[data-acp-jump]')).toBeVisible();
 });
 
+test('opening the earlier steps while following stops following, so streaming output leaves them in place', async ({ page }) => {
+  // R4: the reader at the bottom asks for the earlier steps; the steps that were on
+  // screen keep their place, and output that keeps streaming does not pull them away.
+  const steps = Array.from({ length: 20 }, (_, index) => toolItem(`s${index}`, { title: `读取 src/f${index}.ts`, toolKind: 'read', status: 'completed', locations: [{ path: `src/f${index}.ts`, line: 1 }] }));
+  const history = Array.from({ length: 20 }, (_, index) => agentMessage(`h${index}`, `第 ${index} 段较长的历史回复，用来撑满对话区域。`.repeat(3), { turnId: 'turn-0' }));
+  await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', timeline: [userMessage('u0', '整理历史'), ...history, userMessage('u1', '看这些文件'), ...steps] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  const work = panel.locator('[data-acp-process]');
+  await expect(panel.locator('[data-acp-partial]')).toHaveCount(0);
+  const earlier = work.getByRole('button', { name: '更早的 12 步' });
+  await expect(earlier).toBeInViewport();
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+  await expect.poll(() => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThanOrEqual(2);
+  const firstShown = work.locator('[data-item-id="tool:s12"]');
+  const before = (await firstShown.boundingBox())!;
+
+  await earlier.click();
+  await expect(work.locator('[data-item-id]')).toHaveCount(20);
+  await expect.poll(async () => Math.abs((await firstShown.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1);
+  // Output streams below the process: the steps being read stay where they are.
+  let seq = 2;
+  for (let index = 0; index < 8; index += 1) {
+    await send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'live', role: 'agent', text: `第 ${index} 段输出，继续说明读取结果。\n\n`.repeat(3), truncated: false, turnId: 'turn-1', subagent: null });
+  }
+  await expect(panel.locator('[data-item-id="live"]')).toContainText('第 7 段输出');
+  await page.waitForTimeout(200);
+  expect(Math.abs((await firstShown.boundingBox())!.y - before.y)).toBeLessThanOrEqual(1);
+  expect(await log.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+  // "Back to latest" follows again.
+  await panel.locator('[data-acp-jump]').click();
+  await expect.poll(() => log.evaluate((node) => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThanOrEqual(2);
+  await expect(panel.locator('[data-acp-jump]')).toHaveCount(0);
+});
+
 test('a diff heading takes the focus ring only from the keyboard', async ({ page }) => {
   await installAcpMock(page, { interaction: 'acp', conversations: [snapshot({ id: 'a1', state: 'running', directory: 'C:/work', timeline: [
     userMessage('u1', '改一下 a.ts'),

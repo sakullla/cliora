@@ -1,5 +1,5 @@
 import { forwardRef, lazy, memo, startTransition, Suspense, useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range } from '@tanstack/react-virtual';
+import { defaultRangeExtractor, observeElementRect, useVirtualizer, type Range, type VirtualItem } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
@@ -23,7 +23,7 @@ import { AcpToolGroup } from './AcpToolGroup';
 import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
 import { onBeforeAcpDetailChange } from './acpDetailContext';
-import { readTimelineAnchor, ViewMemoryEpochContext, writeTimelineAnchor, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
+import { readTimelineAnchor, readTimelineSizes, TimelineFollowContext, ViewMemoryEpochContext, writeTimelineAnchor, writeTimelineSizes, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { acpRegenerateTarget, acpRetryTarget, type AcpRegenerateTarget, type AcpRetryTarget } from './acpSummary';
 import type { AcpMessageEdit } from './AcpMessage';
@@ -31,7 +31,7 @@ import { pendingApprovalItems, previewText, visibleControls } from './acpView';
 
 export { acpRetryTarget, type AcpRetryTarget };
 import type { ChangedFileEntry } from './changedFilesModel';
-import { agentHeadIds, createSegmentBuilder, isAutoApprovalCode, groupIdByItem, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
+import { agentHeadIds, createSegmentBuilder, isAutoApprovalCode, groupIdByItem, locateTimelineAnchor, segmentFirstItemId, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
 
 const MarkdownView = lazy(() => import('../../../components/MarkdownView').then((module) => ({ default: memo(module.default) })));
@@ -202,6 +202,12 @@ function focusItemAction(item: HTMLElement) {
 }
 
 const estimates = new WeakMap<TimelineSegment, number>();
+
+/** The row gap and top margin the stylesheet gave the last timeline measured. A view
+ *  that mounts again (an ended conversation selected again) places its rows and its
+ *  saved reading position with them from the first commit, not with a default that its
+ *  first layout pass corrects only after the position was restored (R4). */
+let knownMetrics = { gap: 12, margin: 8 };
 
 /** A first guess at a segment's height before it is measured; measuring corrects it.
  *  Kept per segment object, so an unchanged segment is never estimated twice. */
@@ -1050,7 +1056,15 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   /** Where this session's reader was, from an earlier mount of this view. */
   const [initialAnchor] = useState<TimelineAnchor | null>(() => readTimelineAnchor(sessionId));
   const followRef = useRef(initialAnchor?.following ?? true);
-  const anchorRef = useRef<TimelineAnchor>(initialAnchor ?? { following: true, key: null, offset: 0 });
+  const anchorRef = useRef<TimelineAnchor>(initialAnchor ?? { following: true, key: null, offset: 0, itemId: null });
+  /** The segment heights measured by an earlier mount of this view (R4). */
+  const [initialSizes] = useState(() => readTimelineSizes(sessionId));
+  /** The saved position could not be found when the pane was shown: until the reader
+   *  moves, scroll events do not replace it with wherever the view happens to be (R4). */
+  const anchorHeldRef = useRef(false);
+  /** A row left auto-follow on the reader's behalf (suspendFollow): being at the bottom
+   *  does not resume it until the reader scrolls themselves (R4). */
+  const followHoldRef = useRef(false);
   /** A jump to the latest output is in flight: the scroll it makes is not the reader's. */
   const pinningRef = useRef(false);
   const pinFrameRef = useRef(0);
@@ -1077,7 +1091,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const [fallbackDiff, setFallbackDiff] = useState<{ files: readonly ChangedFileEntry[]; activePath: string } | null>(null);
   /** The row holding keyboard focus stays rendered while the reader scrolls away. */
   const [focusedKey, setFocusedKey] = useState<string | null>(null);
-  const [metrics, setMetrics] = useState({ gap: 12, margin: 8 });
+  const [metrics, setMetrics] = useState(knownMetrics);
 
   const timeline = snapshot.timeline;
   const userTurnsRef = useRef<Extract<AcpTimelineItem, { kind: 'message' }>[]>([]);
@@ -1223,6 +1237,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   }));
 
   const keyIndex = useCallback((key: string | null) => (key ? segmentsRef.current.findIndex((segment) => segmentKey(segment) === key) : -1), []);
+  /** Where a saved reading position is now: by its key, else by its item (R4). */
+  const locateAnchor = useCallback((saved: TimelineAnchor) => locateTimelineAnchor(segmentsRef.current, saved, timelineRef.current), []);
   const focusedIndex = focusedKey ? segments.findIndex((segment) => segmentKey(segment) === focusedKey) : -1;
   const rangeExtractor = useCallback((range: Range) => {
     const whole = range.count <= FULL_RENDER_MAX_SEGMENTS;
@@ -1264,6 +1280,16 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
    *  viewport until its ResizeObserver fires after the first paint, which would paint the
    *  conversation blank for a frame; the layout effect below hands it the real size first. */
   const viewportRectRef = useRef<((rect: { width: number; height: number }) => void) | null>(null);
+  const [initialMeasurements] = useState<VirtualItem[]>(() => {
+    if (!initialSizes) return [];
+    const measured: VirtualItem[] = [];
+    segments.forEach((segment, index) => {
+      const key = segmentKey(segment);
+      const size = initialSizes.get(key);
+      if (size !== undefined) measured.push({ key, index, start: 0, end: size, size, lane: 0 });
+    });
+    return measured;
+  });
   const virtualizer = useVirtualizer<HTMLDivElement, HTMLDivElement>({
     count: segments.length,
     getScrollElement: () => logRef.current,
@@ -1295,17 +1321,22 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     },
     gap: metrics.gap,
     scrollMargin: metrics.margin,
+    // Heights measured by an earlier mount (an ended conversation unmounted while away):
+    // rows are placed at their real sizes, so the saved position lands exactly (R4).
+    initialMeasurementsCache: initialMeasurements,
     initialOffset: () => {
       const saved = anchorRef.current;
       const list = segmentsRef.current;
+      const size = (segment: TimelineSegment) => initialSizes?.get(segmentKey(segment)) ?? estimateSegment(segment);
       if (!saved.following && saved.key) {
-        let start = metrics.margin;
-        for (const segment of list) {
-          if (segmentKey(segment) === saved.key) return Math.max(0, start + saved.offset);
-          start += estimateSegment(segment) + metrics.gap;
+        const found = locateTimelineAnchor(list, saved, timelineRef.current);
+        if (found.index >= 0) {
+          let start = metrics.margin;
+          for (let index = 0; index < found.index; index += 1) start += size(list[index]) + metrics.gap;
+          return Math.max(0, start + (found.exact ? saved.offset : 0));
         }
       }
-      const total = list.reduce((sum, segment) => sum + estimateSegment(segment) + metrics.gap, metrics.margin);
+      const total = list.reduce((sum, segment) => sum + size(segment) + metrics.gap, metrics.margin);
       return Math.max(0, total - 2000);
     },
   });
@@ -1342,6 +1373,18 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       if (typeof key === 'string' && !keys.has(key)) virtualizer.itemSizeCache.delete(key);
     }
   }, [keyVersion, virtualizer]);
+  // An unmounting view (an ended conversation that is not on screen) leaves its measured
+  // heights behind, in timeline order, for the next mount (R4).
+  useLayoutEffect(() => () => {
+    const sizes = virtualRef.current.itemSizeCache;
+    if (!sizes.size) return;
+    const measured: [string, number][] = [];
+    for (const key of keysRef.current.keys) {
+      const size = sizes.get(key);
+      if (size !== undefined) measured.push([key, size]);
+    }
+    writeTimelineSizes(sessionId, measured);
+  }, [sessionId]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange ??= (item, _delta, instance) => {
     if (followRef.current) return false;
     const offset = logRef.current?.scrollTop ?? 0;
@@ -1355,7 +1398,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     if (!log || !inner) return;
     const gap = parseFloat(getComputedStyle(inner).rowGap) || 0;
     const margin = parseFloat(getComputedStyle(log).paddingTop) || 0;
-    setMetrics((current) => (current.gap === gap && current.margin === margin ? current : { gap, margin }));
+    if (knownMetrics.gap !== gap || knownMetrics.margin !== margin) knownMetrics = { gap, margin };
+    setMetrics((current) => (current.gap === gap && current.margin === margin ? current : knownMetrics));
   }, []);
 
   /** Synchronously writes scrollTop to bottom and keeps tracking refs aligned. */
@@ -1475,10 +1519,38 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   /** Remembers where the reader is: following, or a segment and the distance into it. */
   const rememberPosition = useCallback((node: HTMLElement, atBottom: boolean) => {
     const item = virtualRef.current.getVirtualItemForOffset(node.scrollTop);
-    const next: TimelineAnchor = { following: atBottom, key: item ? String(item.key) : null, offset: item ? node.scrollTop - item.start : 0 };
+    const segment = item ? segmentsRef.current[item.index] : undefined;
+    const next: TimelineAnchor = {
+      following: atBottom,
+      key: item ? String(item.key) : null,
+      offset: item ? node.scrollTop - item.start : 0,
+      itemId: segment ? segmentFirstItemId(segment) : null,
+    };
     anchorRef.current = next;
     writeTimelineAnchor(sessionId, next);
   }, [sessionId]);
+
+  /** Leaves auto-follow for a row that keeps what the reader looks at in place itself
+   *  (opening the earlier steps): streaming output no longer pulls it away, and being at
+   *  the bottom does not resume following until the reader scrolls (R4). */
+  const suspendFollow = useCallback(() => {
+    if (!followRef.current) return;
+    stopPin();
+    followHoldRef.current = true;
+    followRef.current = false;
+    setFollowing(false);
+    const tail = timelineRef.current[timelineRef.current.length - 1];
+    setAnchor(tail ? { id: tail.id, textLength: tail.kind === 'message' ? tail.text.length : 0 } : null);
+    const log = logRef.current;
+    if (log && log.clientHeight > 0) rememberPosition(log, false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [rememberPosition]);
+
+  /** The reader moved the view themselves: what they do from here is the position. */
+  const readerTookOver = useCallback(() => {
+    anchorHeldRef.current = false;
+    followHoldRef.current = false;
+  }, []);
 
   /** Restores auto-follow once the reader is back at the bottom (or content fits). */
   const resumeFollowing = useCallback((node: HTMLDivElement, scroll = false) => {
@@ -1563,15 +1635,25 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     if (followRef.current || !saved.key) {
       scrollToBottomNow(node);
     } else {
-      const index = keyIndex(saved.key);
-      const item = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
-      if (item) node.scrollTop = item.start + saved.offset;
+      // A regroup may have renamed the segment read last: find it by its item (R4).
+      const found = locateAnchor(saved);
+      const item = found.index >= 0 ? virtualRef.current.measurementsCache[found.index] : undefined;
       lastTopRef.current = node.scrollTop;
       lastHeightRef.current = node.scrollHeight;
       lastClientHeightRef.current = node.clientHeight;
+      if (!item) {
+        // Nothing to restore to: the saved position stays as it is. No synthetic scroll
+        // and, until the reader moves, no scroll event records wherever the view is now
+        // (the top, say) as the place they were reading.
+        anchorHeldRef.current = true;
+        return;
+      }
+      anchorHeldRef.current = false;
+      node.scrollTop = item.start + (found.exact ? saved.offset : 0);
+      lastTopRef.current = node.scrollTop;
     }
     queueMicrotask(() => node.dispatchEvent(new Event('scroll')));
-  }, [active, keyIndex, scrollToBottomNow]);
+  }, [active, locateAnchor, scrollToBottomNow]);
 
   // Keep following synchronously as timeline content grows (eliminating 1-frame lag during streaming).
   const lastItemTail = last
@@ -1593,16 +1675,16 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const node = logRef.current;
     const saved = anchorRef.current;
     if (previous === firstKey || !node || !active || followRef.current || !saved.key) return;
-    const index = keyIndex(saved.key);
-    const item = index >= 0 ? virtualRef.current.measurementsCache[index] : undefined;
+    const found = locateAnchor(saved);
+    const item = found.index >= 0 ? virtualRef.current.measurementsCache[found.index] : undefined;
     if (!item) return;
-    const target = item.start + saved.offset;
+    const target = item.start + (found.exact ? saved.offset : 0);
     if (Math.abs(node.scrollTop - target) > 1) {
       node.scrollTop = target;
       lastTopRef.current = node.scrollTop;
       lastHeightRef.current = node.scrollHeight;
     }
-  }, [firstKey, active, keyIndex]);
+  }, [firstKey, active, locateAnchor]);
 
   // Follow new output through a fixed two-target ResizeObserver coalesced via RAF (R3).
   useEffect(() => {
@@ -1630,8 +1712,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       // Content shrank (e.g. a process folded) or the pane grew so the viewport is already
       // at the bottom without scrollTop changing: no browser scroll event fires, so recover
       // auto-follow here instead of leaving "back to latest" stuck over the bottom row.
-      if (!scrollbarDragRef.current && distance <= FOLLOW_SLACK
-        && (maxTop <= FOLLOW_SLACK || performance.now() - upIntentRef.current >= USER_SCROLL_WINDOW_MS)) {
+      if (!scrollbarDragRef.current && distance <= FOLLOW_SLACK && (maxTop <= FOLLOW_SLACK
+        || (!followHoldRef.current && performance.now() - upIntentRef.current >= USER_SCROLL_WINDOW_MS))) {
         resumeFollowing(logNode, false);
       }
     });
@@ -1772,6 +1854,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const reveal = useCallback((id: string, segmentId: string | null, run: (item: HTMLElement) => void, align: 'center' | 'start' = 'center') => {
     const node = logRef.current;
     if (!node) return;
+    readerTookOver();
     stopPin();
     if (revealRef.current) window.cancelAnimationFrame(revealRef.current.frame);
     // A locate takes over from auto-follow even when the target is already mounted.
@@ -1913,6 +1996,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const jumpToLatest = useCallback(() => {
     const node = logRef.current;
     if (!node) return;
+    readerTookOver();
     pinnedActiveTurnRef.current = null;
     stopPin();
     if (revealRef.current) {
@@ -2192,6 +2276,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         if (event.shiftKey && event.key.startsWith('Arrow')) readSelectionBar();
       }}
       onWheel={(event) => {
+        if (event.deltaY !== 0) readerTookOver();
         if (event.deltaY < 0) {
           if (innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
             return;
@@ -2216,6 +2301,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           const rect = event.currentTarget.getBoundingClientRect();
           const nearScrollbar = event.clientX >= rect.right - 22 || event.clientX <= rect.left + 22;
           if (nearScrollbar) {
+            readerTookOver();
             pinnedActiveTurnRef.current = null;
             stopPin();
             scrollbarDragRef.current = true;
@@ -2223,6 +2309,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         }
       }}
       onTouchStart={(event) => {
+        readerTookOver();
         stopPin();
         touchStartYRef.current = event.touches[0]?.clientY ?? null;
       }}
@@ -2249,12 +2336,14 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           }
         }
         if (event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home' || (event.key === ' ' && event.shiftKey)) {
+          readerTookOver();
           pinnedActiveTurnRef.current = null;
           stopPin();
           upIntentRef.current = performance.now();
           return;
         }
         if (event.key === 'ArrowDown' || event.key === 'PageDown' || event.key === 'End' || (event.key === ' ' && !event.shiftKey)) {
+          readerTookOver();
           pinnedActiveTurnRef.current = null;
           upIntentRef.current = -Infinity;
           const node = event.currentTarget;
@@ -2272,7 +2361,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         // Clamp against macOS WebKit rubber-band overscroll so bounce-back from beyond
         // maxTop never registers as a user upward scroll.
         const clampedTop = Math.max(0, Math.min(node.scrollTop, maxTop));
-        let atBottom = maxTop <= FOLLOW_SLACK || maxTop - clampedTop <= FOLLOW_SLACK;
+        // A row left auto-follow for the reader (suspendFollow): the bottom does not
+        // resume it until the reader scrolls themselves.
+        let atBottom = maxTop <= FOLLOW_SLACK || (!followHoldRef.current && maxTop - clampedTop <= FOLLOW_SLACK);
         if (pinningRef.current) {
           lastTopRef.current = clampedTop;
           lastHeightRef.current = node.scrollHeight;
@@ -2303,7 +2394,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         lastTopRef.current = Math.max(0, Math.min(node.scrollTop, nextMaxTop));
         lastHeightRef.current = node.scrollHeight;
         lastClientHeightRef.current = node.clientHeight;
-        rememberPosition(node, atBottom);
+        // A saved position that could not be restored stays until the reader moves.
+        if (!anchorHeldRef.current) rememberPosition(node, atBottom);
         if (atBottom === followRef.current) return;
         followRef.current = atBottom;
         setFollowing(atBottom);
@@ -2327,6 +2419,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         }}
       >
         {!timeline.length && renderEmptyState()}
+        <TimelineFollowContext.Provider value={suspendFollow}>
         {rows.map((row, position) => {
           const segment = segments[row.index];
           if (!segment) return null;
@@ -2374,6 +2467,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
             />
           </div>;
         })}
+        </TimelineFollowContext.Provider>
       </div>
     </div>
     {selectionBar && <div

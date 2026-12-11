@@ -650,6 +650,56 @@ export function segmentKey(segment: TimelineSegment): string {
   return segment.kind === 'item' ? segment.item.id : segment.id;
 }
 
+/** The id of the first timeline item a segment shows. A reading position notes it beside
+ *  the segment key: regrouping (an item folding into a process or a tool group) renames
+ *  the segment but never the item (R4). */
+export function segmentFirstItemId(segment: TimelineSegment): string | null {
+  if (segment.kind === 'item' || segment.kind === 'subagent') return segment.item.id;
+  return segment.items[0]?.id ?? null;
+}
+
+function segmentItemIds(segment: TimelineSegment): string[] {
+  if (segment.kind === 'item') return [segment.item.id];
+  if (segment.kind === 'subagent') return [segment.item.id, ...segment.children.map((child) => child.id)];
+  return segment.items.map((item) => item.id);
+}
+
+/**
+ * Where a saved reading position is in the segments now (R4): the segment under its key;
+ * once a regroup renamed that segment, the one holding its first item; once that item is
+ * not shown on its own either, the segment of the nearest item before it (else after it)
+ * in the timeline. `exact` says the segment starts with the same item, so the distance
+ * saved into it still applies. -1 when nothing the position named is left.
+ */
+export function locateTimelineAnchor(
+  segments: readonly TimelineSegment[],
+  anchor: { key: string | null; itemId?: string | null },
+  timeline: readonly AcpTimelineItem[] = [],
+): { index: number; exact: boolean } {
+  if (!anchor.key) return { index: -1, exact: false };
+  const byKey = segments.findIndex((segment) => segmentKey(segment) === anchor.key);
+  if (byKey >= 0) return { index: byKey, exact: true };
+  const itemId = anchor.itemId;
+  if (!itemId) return { index: -1, exact: false };
+  const owner = new Map<string, number>();
+  segments.forEach((segment, index) => {
+    for (const id of segmentItemIds(segment)) owner.set(id, index);
+  });
+  const holder = owner.get(itemId);
+  if (holder !== undefined) return { index: holder, exact: segmentFirstItemId(segments[holder]) === itemId };
+  const position = timeline.findIndex((item) => item.id === itemId);
+  if (position < 0) return { index: -1, exact: false };
+  for (let index = position - 1; index >= 0; index -= 1) {
+    const near = owner.get(timeline[index].id);
+    if (near !== undefined) return { index: near, exact: false };
+  }
+  for (let index = position + 1; index < timeline.length; index += 1) {
+    const near = owner.get(timeline[index].id);
+    if (near !== undefined) return { index: near, exact: false };
+  }
+  return { index: -1, exact: false };
+}
+
 function sameItems(a: readonly AcpTimelineItem[], b: readonly AcpTimelineItem[]): boolean {
   if (a === b) return true;
   if (a.length !== b.length) return false;

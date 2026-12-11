@@ -9,7 +9,7 @@ import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpDuration } from './AcpDuration';
 import { AcpStep } from './AcpStep';
 import { AcpDetailContext } from './acpDetailContext';
-import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
+import { TimelineFollowContext, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { toolKindView } from './acpView';
 import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { processItemKind, type TimelineSegment } from './timelineModel';
@@ -77,6 +77,7 @@ export const AcpProcess = memo(function AcpProcess({
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   // The detailed process (ADR-5) opens an ended process too and shows every step loaded.
   const detail = useContext(AcpDetailContext);
+  const suspendFollow = useContext(TimelineFollowContext);
   const [choice, setChoice] = useViewMemory<boolean | null>(segment.id, null);
   // Starts unforced, so a process that mounts already targeted opens too, and repeated locateNonce re-opens.
   const forceKey = forceOpen ? `open:${locateNonce}` : '';
@@ -178,8 +179,11 @@ export const AcpProcess = memo(function AcpProcess({
   /** "N earlier steps" (R18): the folded steps insert above the ones on screen, so the
    *  row grows where the reader is looking. Opening them must not push what they were
    *  reading down: the position of the first step that stays is kept, measured on the
-   *  element itself so a row that also grew elsewhere still lands exactly. */
+   *  element itself so a row that also grew elsewhere still lands exactly. A reader who
+   *  was following the latest output stops following first (R4): the steps they asked
+   *  for are what they read now, and streaming output must not pull them away. */
   function openEarlier() {
+    suspendFollow();
     const anchorId = effectiveItems[start]?.id;
     const anchor = anchorId ? bodyRef.current?.querySelector<HTMLElement>(`[data-item-id="${anchorId}"]`) : null;
     pendingEarlier.current = anchor ? { id: anchorId, top: anchor.getBoundingClientRect().top } : null;

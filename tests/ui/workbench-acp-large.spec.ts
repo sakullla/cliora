@@ -422,3 +422,171 @@ test('a collapsed turn with many failed edits hides failures behind the summary 
   await expect(firstFail).toHaveAttribute('data-open', 'true');
   await expect(firstFail).toContainText('permission denied 1');
 });
+
+/** The viewport-relative top of an item, or null when it is not rendered. */
+const itemTop = (panel: Locator, id: string) => panel.evaluate((node, id) => {
+  const item = node.querySelector<HTMLElement>(`[role="log"] [data-item-id="${CSS.escape(id)}"]`);
+  const log = node.querySelector<HTMLElement>('[role="log"]');
+  return item && log ? item.getBoundingClientRect().top - log.getBoundingClientRect().top : null;
+}, id);
+
+test('a reading position whose segment regrouped while the conversation was away comes back to the same item', async ({ page }) => {
+  // R4: the interim reply is its own segment until the turn's tool call folds it into a
+  // work process (`a41-note` → `process:a41-note`). The saved reading position follows
+  // the item, not the old segment key: it never falls back to another place.
+  const turnId = 'turn-41';
+  const message = (id: string, role: string, text: string) => ({ kind: 'message', id, role, text, truncated: false, turnId, subagent: null });
+  const plan = {
+    kind: 'plan', id: 'plan:p41', planId: 'p41', turnId, subagent: null,
+    entries: [{ content: '核对模块 41 的令牌', priority: 'high', status: 'in_progress' }],
+    markdown: Array.from({ length: 90 }, (_, index) => `计划段落 ${index}：逐项核对模块 41 的令牌与测试。`).join('\n\n'),
+  };
+  const timeline = [...rounds(40), message('u41', 'user', '第 41 轮：继续检查。'), message('a41-note', 'agent', '锚点说明：先检查模块 41 的样式令牌，再决定是否继续。'), plan];
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({ id: 'a1', state: 'closed', endReason: 'exited', timeline: timeline as any }),
+      snapshot({ id: 'a2', timeline: rounds(3) as any }),
+    ],
+  });
+  await openWorkbench(page);
+  await page.locator('[data-session-id="a1"]').first().click();
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  await expect(panel.locator('[data-item-id="plan:p41"]')).toBeVisible();
+  await expect.poll(() => distance(log)).toBeLessThanOrEqual(2);
+
+  // Read with the interim reply at the top of the viewport: scroll up until it is
+  // rendered, then line it up.
+  await expect.poll(() => log.evaluate((node) => {
+    node.dispatchEvent(new WheelEvent('wheel', { deltaY: -1, bubbles: true, cancelable: true }));
+    const row = node.querySelector<HTMLElement>('[data-acp-row="a41-note"]');
+    const delta = row ? row.getBoundingClientRect().top - node.getBoundingClientRect().top - 2 : -node.clientHeight;
+    if (Math.abs(delta) <= 2) return true;
+    node.scrollTop += delta;
+    node.dispatchEvent(new Event('scroll'));
+    return false;
+  }), { intervals: [150] }).toBe(true);
+  await page.waitForTimeout(400);
+  const before = await itemTop(panel, 'a41-note');
+  expect(before).not.toBeNull();
+  expect(Math.abs(before!)).toBeLessThanOrEqual(8);
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+
+  // A closed conversation that is not selected is unmounted.
+  await page.locator('[data-session-id="a2"]').first().click();
+  await expect(panelOf(page, 'a2')).toBeVisible();
+  await expect(panel).toHaveCount(0);
+  // The host's own snapshot names the turn's tool call (still running when the agent
+  // exited): the reply joins its process, which stays open as interrupted.
+  const call = { kind: 'tool', id: 'tool:late', callId: 'late', title: 'npm run check -- module-41', toolKind: 'execute', status: 'in_progress', content: [], locations: [], rawInput: null, turnId, subagent: null, permission: null };
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { timeline, seq: 2 }), [...timeline, call]);
+
+  await page.locator('[data-session-id="a1"]').first().click();
+  await expect(panel).toBeVisible();
+  const note = panel.locator('[data-item-id="a41-note"]');
+  await expect(note).toBeInViewport();
+  await expect(note).toContainText('锚点说明');
+  await expect(note.locator('xpath=ancestor::*[@data-acp-row][1]')).toHaveAttribute('data-acp-row', 'process:a41-note');
+  await expect.poll(async () => Math.abs(((await itemTop(panel, 'a41-note')) ?? 1e6) - before!)).toBeLessThanOrEqual(80);
+  expect(await log.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  // Later scroll events keep the item, not another place, as the reading position.
+  await page.waitForTimeout(300);
+  await expect(note).toBeInViewport();
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+});
+
+test('an ended conversation unmounted while another is selected comes back at the same reading position', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({ id: 'a1', state: 'closed', endReason: 'exited', timeline: rounds(300) as any }),
+      snapshot({ id: 'a2', timeline: rounds(3) as any }),
+    ],
+  });
+  await openWorkbench(page);
+  await page.locator('[data-session-id="a1"]').first().click();
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  await expect(panel.locator('[data-item-id="a300"]')).toBeVisible();
+  await scrollToFraction(page, log, 0.35);
+
+  // Open a process in sight: its measured height is far from its folded estimate.
+  const process = await panel.evaluate((node) => {
+    const log = node.querySelector<HTMLElement>('[role="log"]')!;
+    const box = log.getBoundingClientRect();
+    const visible = [...node.querySelectorAll<HTMLElement>('[data-acp-process]')].find((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.top >= box.top + 4 && rect.bottom <= box.bottom - 40;
+    });
+    return visible?.dataset.acpProcess ?? null;
+  });
+  expect(process).not.toBeNull();
+  const toggle = panel.locator(`[data-acp-process="${process}"] [class*="processHead"] > button[aria-expanded]`);
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  // Read further down, below several measured rows.
+  await log.evaluate((node) => {
+    node.dispatchEvent(new WheelEvent('wheel', { deltaY: 1, bubbles: true, cancelable: true }));
+    node.scrollTop += Math.round(node.clientHeight * 0.6);
+    node.dispatchEvent(new Event('scroll'));
+  });
+  await page.waitForTimeout(400);
+  const key = await firstVisibleRow(panel);
+  expect(key).not.toBeNull();
+  const before = await topOf(panel, key!);
+  const text = await panel.locator(`[data-acp-row="${key}"]`).innerText();
+
+  // An ended conversation that is not selected is unmounted.
+  await page.locator('[data-session-id="a2"]').first().click();
+  await expect(panelOf(page, 'a2')).toBeVisible();
+  await expect(panel).toHaveCount(0);
+
+  await page.locator('[data-session-id="a1"]').first().click();
+  await expect(panel).toBeVisible();
+  await expect.poll(async () => Math.abs(((await topOf(panel, key!)) ?? 1e6) - before!)).toBeLessThanOrEqual(2);
+  expect(await panel.locator(`[data-acp-row="${key}"]`).innerText()).toBe(text);
+  expect(await log.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+});
+
+test('opening a step above the viewport while output streams keeps the reading position', async ({ page }) => {
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', state: 'running', timeline: [...rounds(300), ...round(301, { open: true }).slice(0, 1)] as any })] });
+  await openWorkbench(page);
+  const panel = panelOf(page);
+  const log = panel.getByRole('log');
+  await expect(panel.locator('[data-item-id="u301"]')).toBeVisible();
+  let seq = 2;
+  const chunk = (text: string) => send(page, { sessionId: 'a1', seq: seq++, kind: 'chunk', messageId: 'live', role: 'agent', text, truncated: false, turnId: 'turn-301', subagent: null });
+  await chunk('开始输出。\n\n');
+  await scrollToFraction(page, log, 0.5);
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+  const key = await firstVisibleRow(panel);
+  expect(key).not.toBeNull();
+  const before = await topOf(panel, key!);
+  const scrollBefore = await log.evaluate((node) => node.scrollTop);
+  expect(scrollBefore).toBeGreaterThan(0);
+
+  // A folded process rendered above the viewport (overscan).
+  const above = await panel.evaluate((node) => {
+    const log = node.querySelector<HTMLElement>('[role="log"]')!;
+    const top = log.getBoundingClientRect().top;
+    const processes = [...node.querySelectorAll<HTMLElement>('[data-acp-process]')].filter((element) => element.getBoundingClientRect().bottom < top);
+    return processes.at(-1)?.dataset.acpProcess ?? null;
+  });
+  expect(above).not.toBeNull();
+  const toggle = panel.locator(`[data-acp-process="${above}"] [class*="processHead"] > button[aria-expanded]`);
+  await chunk('阅读期间的输出。\n\n'.repeat(4));
+  await toggle.evaluate((node: HTMLElement) => node.click());
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  // The opened process holds a step card; open it too while output keeps arriving.
+  const step = panel.locator(`[data-acp-process="${above}"] [data-item-id^="tool:"]`).first();
+  for (let index = 0; index < 6; index += 1) await chunk(`继续输出 ${index}。\n\n`.repeat(3));
+  await step.locator('button[aria-expanded]').first().evaluate((node: HTMLElement) => node.click());
+  for (let index = 0; index < 6; index += 1) await chunk(`更多输出 ${index}。\n\n`.repeat(3));
+  // The streamed reply is below the viewport and not rendered: a deliberate window for
+  // the output and the opened rows to settle.
+  await page.waitForTimeout(300);
+  expect(Math.abs((await topOf(panel, key!))! - before!)).toBeLessThanOrEqual(1);
+  expect(await log.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  await expect(panel.locator('[data-acp-jump]')).toBeVisible();
+});

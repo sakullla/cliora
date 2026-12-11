@@ -6,11 +6,13 @@ import {
   buildSegments,
   createSegmentBuilder,
   groupIdByItem,
+  locateTimelineAnchor,
   parseAutoApprovalNotice,
   processItemKind,
   stepSummaryShown,
   groupTimelineItems,
   isGroupableTool,
+  segmentFirstItemId,
   segmentKey,
   segmentOptions,
   summarizeProcess,
@@ -42,9 +44,14 @@ import {
 } from '../../src/features/sessions/acp/acpView.ts';
 import {
   HIGHLIGHT_MAX_CODE_CHARS,
+  TIMELINE_SIZES_LIMIT,
   VIEW_MEMORY_LIMIT,
   clearAcpRenderCache,
+  hasAcpRenderCache,
   readHighlight,
+  readTimelineSizes,
+  writeTimelineAnchor,
+  writeTimelineSizes,
   readViewMemory,
   toolBodyPropsEqual,
   toolBodySnapshotEqual,
@@ -492,6 +499,53 @@ test('buildSegments folds startup messages only before a first prompt', () => {
   assert.deepEqual(shape(buildSegments([s1, s2])), ['s1', 's2']);
   // Only the agent's own messages outside any turn fold.
   assert.deepEqual(shape(buildSegments([messageItem('t1', 'in a turn'), s1, user('u1')])), ['t1', 'startup[s1]', 'u1']);
+});
+
+test('a reading position follows its item when a regroup renames the segment (R4)', () => {
+  const note = messageItem('note', 'interim reply');
+  const before = [user('u1'), note];
+  const after = [...before, toolItem('late', { toolKind: 'execute', status: 'in_progress' })];
+  const old = buildSegments(before, { turnOpen: true });
+  assert.deepEqual(shape(old), ['u1', 'note']);
+  const anchor = { key: segmentKey(old[1]), itemId: segmentFirstItemId(old[1]) };
+  assert.deepEqual(anchor, { key: 'note', itemId: 'note' });
+  const regrouped = buildSegments(after, { turnOpen: true });
+  assert.deepEqual(shape(regrouped), ['u1', 'process[note,tool:late]']);
+  // The old key is gone; the segment that starts with the item takes its place exactly.
+  assert.deepEqual(locateTimelineAnchor(regrouped, anchor, after), { index: 1, exact: true });
+  // The key still found wins and keeps the offset.
+  assert.deepEqual(locateTimelineAnchor(old, anchor, before), { index: 1, exact: true });
+  // An item that joined a segment in the middle lands on that segment, offset dropped.
+  const grouped = buildSegments([toolItem('g1', { turnId: '' }), toolItem('g2', { turnId: '' })]);
+  assert.equal(grouped.length, 1);
+  assert.equal(segmentFirstItemId(grouped[0]), 'tool:g1');
+  assert.deepEqual(locateTimelineAnchor(grouped, { key: 'tool:g2', itemId: 'tool:g2' }), { index: 0, exact: false });
+  // An item no segment shows falls back to the nearest earlier item still shown.
+  const hidden = buildSegments([user('u1'), messageItem('m1', 'a')]);
+  assert.deepEqual(locateTimelineAnchor(hidden, { key: 'gone', itemId: 'x' }, [user('u1'), messageItem('m1', 'a'), messageItem('x', 'hidden')]), { index: 1, exact: false });
+  // Nothing named is left, or nothing was saved: not found.
+  assert.deepEqual(locateTimelineAnchor(hidden, { key: 'gone', itemId: 'missing' }, []), { index: -1, exact: false });
+  assert.deepEqual(locateTimelineAnchor(hidden, { key: 'gone' }), { index: -1, exact: false });
+  assert.deepEqual(locateTimelineAnchor(hidden, { key: null, itemId: 'm1' }), { index: -1, exact: false });
+});
+
+test('measured timeline heights outlive the view but not the session, and stay bounded (R4)', () => {
+  const sid = 'sizes-session';
+  clearAcpRenderCache(sid);
+  // A closed session's view unmounts after its cache was dropped: nothing comes back.
+  writeTimelineSizes(sid, [['a', 40]]);
+  assert.equal(hasAcpRenderCache(sid), false);
+  assert.equal(readTimelineSizes(sid), null);
+  writeTimelineAnchor(sid, { following: false, key: 'a', offset: 4, itemId: 'a' });
+  writeTimelineSizes(sid, [['a', 40], ['b', 120.25]]);
+  assert.deepEqual([...readTimelineSizes(sid)], [['a', 40], ['b', 120.25]]);
+  writeTimelineSizes(sid, Array.from({ length: TIMELINE_SIZES_LIMIT + 5 }, (_, index) => [`k${index}`, index]));
+  const kept = readTimelineSizes(sid);
+  assert.equal(kept.size, TIMELINE_SIZES_LIMIT);
+  assert.equal(kept.has('k0'), false);
+  assert.equal(kept.get(`k${TIMELINE_SIZES_LIMIT + 4}`), TIMELINE_SIZES_LIMIT + 4);
+  clearAcpRenderCache(sid);
+  assert.equal(readTimelineSizes(sid), null);
 });
 
 test('buildSegments makes the work up to the last tool call (and the thoughts right after it) a process and leaves the reply after it', () => {

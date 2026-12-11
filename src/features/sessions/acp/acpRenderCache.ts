@@ -16,8 +16,20 @@ export type AcpTimelineRowState = Pick<AcpSessionSnapshot, 'id' | 'state' | 'pen
  */
 
 /** Where the reader was: following the latest output, or a segment and the distance
- *  scrolled into it. */
-export type TimelineAnchor = { following: boolean; key: string | null; offset: number };
+ *  scrolled into it. `itemId` is the segment's first item: a regroup renames the segment
+ *  (an item folding into a process), the item keeps its id (R4). */
+export type TimelineAnchor = { following: boolean; key: string | null; offset: number; itemId?: string | null };
+
+/** A conversation keeps the measured heights of at most this many segments once its view
+ *  unmounts. */
+export const TIMELINE_SIZES_LIMIT = 4_000;
+
+/**
+ * Lets a row leave auto-follow before it moves what the reader is looking at itself
+ * (R4): opening the earlier steps keeps the steps on screen where they are, and output
+ * that keeps streaming must not pull them away. Provided by the timeline.
+ */
+export const TimelineFollowContext = createContext<() => void>(() => {});
 
 type SessionCache = {
   /** Open/fold choices by a prefixed item or segment id. */
@@ -29,6 +41,10 @@ type SessionCache = {
   /** Highlighted runs by language and source, oldest first. */
   highlights: Map<string, HighlightRun[]>;
   anchor: TimelineAnchor | null;
+  /** Measured segment heights by segment key, kept when the view unmounts (an ended
+   *  conversation that is not on screen): mounting again places every row at its real
+   *  height instead of an estimate (R4). */
+  sizes: ReadonlyMap<string, number> | null;
 };
 
 /** A long conversation keeps this many highlighted blocks; older ones highlight again. */
@@ -42,7 +58,7 @@ const sessions = new Map<string, SessionCache>();
 
 function cacheOf(sessionId: string): SessionCache {
   let cache = sessions.get(sessionId);
-  if (!cache) sessions.set(sessionId, cache = { memory: new Map(), settings: new Map(), highlights: new Map(), anchor: null });
+  if (!cache) sessions.set(sessionId, cache = { memory: new Map(), settings: new Map(), highlights: new Map(), anchor: null, sizes: null });
   return cache;
 }
 
@@ -121,6 +137,20 @@ export function readTimelineAnchor(sessionId: string): TimelineAnchor | null {
 
 export function writeTimelineAnchor(sessionId: string, anchor: TimelineAnchor) {
   cacheOf(sessionId).anchor = anchor;
+}
+
+export function readTimelineSizes(sessionId: string): ReadonlyMap<string, number> | null {
+  return sessions.get(sessionId)?.sizes ?? null;
+}
+
+/** Keeps the measured heights (the last TIMELINE_SIZES_LIMIT given, in timeline order).
+ *  Written as a view unmounts, which also happens after the session was closed and its
+ *  cache dropped: nothing is kept for a session the cache no longer holds. */
+export function writeTimelineSizes(sessionId: string, sizes: Iterable<[string, number]>) {
+  const cache = sessions.get(sessionId);
+  if (!cache) return;
+  const entries = [...sizes];
+  cache.sizes = new Map(entries.length > TIMELINE_SIZES_LIMIT ? entries.slice(-TIMELINE_SIZES_LIMIT) : entries);
 }
 
 /** The session was closed: everything its view remembered goes with it. */
