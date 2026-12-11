@@ -14,6 +14,7 @@
   background: var(--surface);
   box-shadow: none;
   color: var(--text-2);
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .split > :last-child > button:hover:not(:disabled) { border-color: var(--control-line-hover); background: var(--surface-hover); color: var(--text); }
 /* The halves share an edge; the focused half rises so its ring is not covered by the other. */
@@ -23,10 +24,10 @@
 .split[data-size="sm"] > :last-child > button { min-height: var(--control-h-sm); width: var(--row-h-compact); }
 
 .split[data-split-variant="primary"] > :last-child > button {
-  border-color: var(--accent-border);
+  border-color: var(--accent);
   border-left: 1px solid color-mix(in srgb, var(--on-accent) 24%, transparent);
-  background: var(--accent-fill);
+  background: var(--accent);
   color: var(--on-accent);
   box-shadow: var(--shadow-accent);
 }
-.split[data-split-variant="primary"] > :last-child > button:hover:not(:disabled) { border-color: var(--accent-fill-hover); background: var(--accent-fill-hover); color: var(--on-accent); }
+.split[data-split-variant="primary"] > :last-child > button:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); color: var(--on-accent); }

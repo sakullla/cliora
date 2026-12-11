@@ -1,8 +1,10 @@
-import type { KeyboardEvent } from 'react';
+import type { KeyboardEvent, KeyboardEventHandler, Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from './Icon';
+import { cx } from './ui/Button';
+import styles from './ui/SearchField.module.css';
 
-export function SearchField({ label, value, onChange, placeholder, title, pageSearch = false, className, type = 'text' }: {
+export interface SearchFieldProps {
   label: string;
   value: string;
   onChange: (value: string) => void;
@@ -11,16 +13,66 @@ export function SearchField({ label, value, onChange, placeholder, title, pageSe
   pageSearch?: boolean;
   className?: string;
   type?: 'text' | 'search';
-}) {
+  size?: 'md' | 'sm';
+  disabled?: boolean;
+  autoFocus?: boolean;
+  inputRef?: Ref<HTMLInputElement>;
+  onKeyDown?: KeyboardEventHandler<HTMLInputElement>;
+}
+
+/**
+ * Shared search input primitive with a single outer focus frame, crisp leading search
+ * glyph, Escape-to-clear, and clear button. Uses `data-field-frame` so the inner input
+ * stays flat and never draws a duplicate focus ring or browser-injected search icon.
+ */
+export function SearchField({
+  label,
+  value,
+  onChange,
+  placeholder,
+  title,
+  pageSearch = false,
+  className,
+  type = 'text',
+  size = 'md',
+  disabled = false,
+  autoFocus,
+  inputRef,
+  onKeyDown: onKeyDownProp,
+}: SearchFieldProps) {
   const { t } = useTranslation();
+
   function onKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== 'Escape' || !value) return;
+    onKeyDownProp?.(event);
+    if (event.defaultPrevented || event.key !== 'Escape' || !value) return;
     event.preventDefault();
     event.stopPropagation();
     onChange('');
   }
-  return <span className={className ? `search-field ${className}` : 'search-field'}>
-    <input type={type} aria-label={label} data-page-search={pageSearch ? '' : undefined} title={title} value={value} placeholder={placeholder} onChange={(event) => onChange(event.target.value)} onKeyDown={onKeyDown} />
-    {value && <button type="button" className="search-clear" aria-label={t('common.search.clear')} onClick={() => onChange('')}><Icon name="close" size={16} /></button>}
+
+  return <span className={cx('search-field', styles.field, className)} data-field-frame="" data-size={size} data-disabled={disabled || undefined}>
+    <span className={styles.icon} aria-hidden="true"><Icon name="search" size={size === 'sm' ? 14 : 15} /></span>
+    <input
+      ref={inputRef}
+      className={styles.input}
+      type={type}
+      aria-label={label}
+      data-page-search={pageSearch ? '' : undefined}
+      title={title}
+      value={value}
+      placeholder={placeholder}
+      disabled={disabled}
+      autoFocus={autoFocus}
+      spellCheck={false}
+      autoComplete="off"
+      onChange={(event) => onChange(event.target.value)}
+      onKeyDown={onKeyDown}
+    />
+    {value && !disabled && <button
+      type="button"
+      className={cx('search-clear', styles.clear)}
+      aria-label={t('common.search.clear')}
+      onClick={() => onChange('')}
+    ><Icon name="close" size={14} /></button>}
   </span>;
 }

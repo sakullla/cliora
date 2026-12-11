@@ -1,6 +1,7 @@
 import { Component, lazy, Suspense, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import i18n from '../i18n';
+import { Button } from './ui';
 
 const loadEditor = () => import('./CodeEditorImpl').then((module) => ({ default: module.CodeEditor }));
 export function preloadCodeEditor() { void loadEditor().catch(() => {}); }
@@ -22,7 +23,7 @@ class EditorErrorBoundary extends Component<{ attempt: number; onRetry: () => vo
   render() {
     if (this.state.failed) {
       // A repeated failure usually means a stale bundle; a reload fetches a fresh one.
-      return <div role="alert" className="code-editor-failed"><span>{i18n.t('common.editor.loadFailed')}</span><button type="button" onClick={() => { this.setState({ failed: false, detail: '' }); this.props.onRetry(); }}>{i18n.t('common.editor.retry')}</button>{this.props.attempt > 0 && <button type="button" title={i18n.t('common.editor.reloadTitle')} onClick={() => window.location.reload()}>{i18n.t('common.editor.reload')}</button>}{this.state.detail && <small>{this.state.detail}</small>}</div>;
+      return <div role="alert" className="code-editor-failed"><span>{i18n.t('common.editor.loadFailed')}</span><Button size="sm" onClick={() => { this.setState({ failed: false, detail: '' }); this.props.onRetry(); }}>{i18n.t('common.editor.retry')}</Button>{this.props.attempt > 0 && <Button size="sm" title={i18n.t('common.editor.reloadTitle')} onClick={() => window.location.reload()}>{i18n.t('common.editor.reload')}</Button>}{this.state.detail && <small>{this.state.detail}</small>}</div>;
     }
     return this.props.children;
   }

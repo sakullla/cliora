@@ -147,7 +147,9 @@ test('badge tones and description text on the raised surface stay at WCAG 4.5:1'
       ratioAtLeast(wcag(hexBytes(theme[ink[1]]), hexBytes(theme[fill[1]])), 4.5, `${name} Badge ${tone} (--${ink[1]} on --${fill[1]})`);
     }
   }
-
+  const chip = readFileSync(new URL('src/components/ui/FilterChip.module.css', root), 'utf8');
+  assert.match(chip, /\[data-active="true"\][^{]*\{[^}]*color:\s*var\(--accent\)/);
+  assert.match(chip, /\[data-active="true"\][^{]*\{[^}]*background:\s*var\(--accent-soft\)/);
 });
 
 test('chart series are distinct and keep non-text contrast in both themes', () => {

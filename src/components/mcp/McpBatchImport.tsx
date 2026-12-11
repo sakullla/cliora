@@ -154,7 +154,7 @@ export function McpBatchImport({ items, reservedNames = [], onPreview, onCommit,
     })}</ul>
     {reviewed && !busy && selectedCount > 0 && !canConfirm && <p className={styles.hint} role="status">{t('tools.mcp.batchResolve')}</p>}
     <div className="dialog-footer">
-      <button type="button" disabled={busy} onClick={onCancel}>{t('library.resources.back')}</button>
+      <Button disabled={busy} onClick={onCancel}>{t('library.resources.back')}</Button>
       <span className="dialog-footer-gap" />
       {!reviewed || needsPreview ? <Button variant="primary" data-dialog-save disabled={busy || !selectedCount} onClick={() => void preview()}>{t('tools.mcp.batchPreview', { count: selectedCount })}</Button>
         : <Button variant="primary" data-dialog-save disabled={busy || !canConfirm} onClick={() => void commit()}>{t('tools.mcp.batchConfirm', { count: confirmable.length })}</Button>}

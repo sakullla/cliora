@@ -1,10 +1,10 @@
-/* Cliora tokens: Precision Modern Studio (Linear / Zed aesthetic) — crisp cool-neutral
-   graphite lightness steps, translucent hairlines, restrained radii/shadows, and a purified
-   emerald-jade brand accent kept distinct from semantic success, warning, danger and info.
+/* Cliora design tokens: Graphite & Jade Studio — cool-neutral graphite surface steps,
+   translucent hairlines, restrained radii/shadows, and a purified emerald-jade brand accent
+   kept distinct from semantic success, warning, danger, and info.
 
-   Neutrals avoid warm yellow casts so surfaces stay clean on both high-gamut and night-filtered
-   desktop displays. Dark surfaces sit on layered deep charcoal rather than pure black, and
-   primary ink stops short of pure white to prevent halation. */
+   Light surfaces avoid warm yellow casts so chrome stays crisp on high-gamut and night-filtered
+   displays. Dark surfaces sit on layered deep graphite rather than pure black, and primary ink
+   stops short of pure white to prevent halation. */
 
 :root {
   color-scheme: light;
@@ -18,34 +18,31 @@
   --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
   --font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
 
-  /* Cool-neutral frame and surfaces; layers separate by lightness and translucent hairlines. */
+  /* 4-step neutral graphite surface ladder + chrome surfaces. */
   --bg: #f6f7f9;
-  --sidebar: #f2f3f5;
+  --sidebar: #f0f2f5;
   --surface: #ffffff;
-  --surface-2: #f3f4f6;
-  --surface-3: #e9ecf0;
-  --overlay: rgb(15 23 42 / 36%);
-  --wash-a: rgb(23 125 88 / 6%);
-  --wash-b: rgb(23 125 88 / 3%);
-  --surface-glass: rgb(255 255 255 / 92%);
+  --surface-2: #f3f4f7;
+  --surface-3: #e8ebf0;
   --surface-raised: var(--surface);
-  --aurora-1: transparent;
-  --aurora-2: transparent;
-  --aurora-3: transparent;
+  --surface-glass: rgb(255 255 255 / 92%);
   --frame: var(--sidebar);
-  --canvas-glow: none;
+  --overlay: rgb(15 23 42 / 40%);
+
   --sidebar-edge: rgb(15 23 42 / 8%);
   --sidebar-divider: rgb(15 23 42 / 7%);
-  --sidebar-well: rgb(15 23 42 / 4%);
+  --sidebar-well: rgb(15 23 42 / 4.5%);
   --sidebar-well-hover: #ffffff;
-  --sidebar-kbd: rgb(15 23 42 / 6%);
+  --sidebar-kbd: rgb(15 23 42 / 6.5%);
   --sidebar-active: #ffffff;
   --sidebar-active-ring: 0 0 0 1px rgb(15 23 42 / 7%), 0 1px 2px rgb(15 23 42 / 5%);
 
+  /* Text hierarchy — every ink meets WCAG >= 4.5:1 on every reading surface. */
   --text: #111318;
   --text-2: #3b4252;
-  --text-3: #5a6270;
+  --text-3: #565e6d;
 
+  /* Translucent hairlines and interactive surface states. */
   --line: rgb(15 23 42 / 8%);
   --line-strong: rgb(15 23 42 / 14%);
   --control-line: rgb(15 23 42 / 12%);
@@ -55,12 +52,12 @@
   --surface-pressed: color-mix(in srgb, var(--text) 5.5%, var(--surface));
   --row-hover: rgb(15 23 42 / 3.5%);
 
-  /* Purified emerald-jade is reserved for identity, active context, focus and primary actions. */
+  /* Purified emerald-jade brand accent: identity, active context, focus, primary actions. */
   --accent: #177d58;
   --accent-hover: #126647;
   --accent-bright: #2ea074;
   --on-accent: #ffffff;
-  --accent-soft: #ebf5f1;
+  --accent-soft: #eaf5f0;
   --accent-line: rgb(23 125 88 / 24%);
   --accent-ring: rgb(23 125 88 / 18%);
   --selection: #d2ece0;
@@ -69,6 +66,7 @@
   --accent-fill-hover: var(--accent-hover);
   --brand-gradient: var(--accent);
 
+  /* Semantic status palette. */
   --danger: #c4283e;
   --danger-soft: #fdf2f3;
   --danger-line: rgb(196 40 62 / 22%);
@@ -83,10 +81,10 @@
   --info-soft: #ebf6fa;
   --info-line: rgb(12 107 136 / 22%);
 
-  /* Precision Studio Chat/ACP surfaces, code/diff, semantic states and syntax tokens. */
+  /* Chat/ACP studio surfaces, code/diff, semantic states, and syntax tokens. */
   --acp-canvas: #ffffff;
   --acp-surface: #ffffff;
-  --acp-surface-subtle: #f3f4f6;
+  --acp-surface-subtle: #f3f4f7;
   --acp-user-bg: #f1f3f6;
   --acp-user-border: rgb(15 23 42 / 9%);
   --acp-code-bg: #f6f7f9;
@@ -99,7 +97,7 @@
   --acp-diff-del-word: #f7cfd5;
   --acp-syn-keyword: #6d28d9;
   --acp-syn-string: #1f6b3b;
-  --acp-syn-comment: #5b6372;
+  --acp-syn-comment: #596170;
   --acp-syn-number: #a14908;
   --acp-syn-type: #0a6882;
   --acp-syn-func: #1d55a0;
@@ -118,10 +116,9 @@
   /* The Windows caption close button keeps the system red in both themes. */
   --caption-close: #c42b1c;
   --on-caption-close: #ffffff;
-  --on-brand: #ffffff;
   --tool-logo-pale: #f6f7f9;
 
-  /* Whole-pixel steps keep Chinese glyphs crisp on desktop displays. */
+  /* Whole-pixel typography scale keeps CJK and Latin glyphs crisp on desktop displays. */
   --fs-micro: 11px;
   --fs-caption: 12px;
   --fs-control: 13px;
@@ -135,13 +132,13 @@
   --fw-semibold: 600;
   --fw-bold: 700;
 
-  /* Modern luminous data-visualization palette (Cobalt / Emerald / Indigo / Violet, >= 3:1 on surface). */
+  /* Luminous data-visualization palette (Cobalt / Emerald / Indigo / Violet, >= 3:1 on surface). */
   --chart-input: #2563eb;
   --chart-output: #059669;
   --chart-read: #4f46e5;
   --chart-write: #9333ea;
 
-  /* Precision compact radius scale: controls, content containers and dialogs. */
+  /* Precision radius scale: controls, containers, cards, and unified modal sheets. */
   --radius-2xs: 2px;
   --radius-xs: 4px;
   --radius-sm: 6px;
@@ -153,8 +150,10 @@
   --radius-logo: 22%;
   --canvas-gap: 6px;
   --canvas-radius: 10px;
+  --dialog-radius: var(--radius-xl);
+  --dialog-backdrop-blur: 4px;
 
-  /* Restrained contour shadows: surfaces separate by lightness/hairlines, overlays carry crisp depth. */
+  /* Restrained contour shadows: surfaces separate via lightness/hairlines, overlays carry crisp depth. */
   --shadow-xs: 0 1px 1px rgb(15 23 42 / 3%);
   --shadow-sm: 0 1px 2px rgb(15 23 42 / 5%);
   --shadow-pill-active: 0 1px 2px rgb(15 23 42 / 6%), 0 0 0 1px rgb(15 23 42 / 5%);
@@ -166,23 +165,21 @@
   --shadow-canvas: 0 1px 2px rgb(15 23 42 / 4%);
   --shadow-card: 0 1px 2px rgb(15 23 42 / 3.5%);
   --shadow-card-hover: 0 4px 12px -4px rgb(15 23 42 / 8%), 0 1px 3px rgb(15 23 42 / 5%);
-  --shadow-well: inset 0 1px 2px rgb(15 23 42 / 4.5%);
   --shadow-well-soft: inset 0 1px 1px rgb(15 23 42 / 3.5%);
-  --glow-accent: none;
   --shadow-brandmark: 0 1px 2px rgb(15 23 42 / 8%);
   --shadow-thumb: 0 1px 2px rgb(15 23 42 / 18%);
   --focus-ring: 2px solid var(--accent);
 
   --theme-preview-light-bg: #ffffff;
-  --theme-preview-light-rail: #f2f3f5;
+  --theme-preview-light-rail: #f0f2f5;
   --theme-preview-light-line: #d5d9e0;
   --theme-preview-light-ink: #3b4252;
   --theme-preview-light-muted: #d1d6de;
-  --theme-preview-dark-bg: #191b1f;
-  --theme-preview-dark-rail: #111215;
-  --theme-preview-dark-line: #2d3038;
+  --theme-preview-dark-bg: #191c21;
+  --theme-preview-dark-rail: #101215;
+  --theme-preview-dark-line: #2d313b;
   --theme-preview-dark-ink: #c6cbd6;
-  --theme-preview-dark-muted: #343842;
+  --theme-preview-dark-muted: #343944;
 
   --space-0_5: 2px;
   --space-0_75: 3px;
@@ -205,10 +202,11 @@
   --z-nav: 2;
   --z-popover: 70;
   --z-toast: 80;
-  --z-dialog: 90;
 
   --control-h: 36px;
   --control-h-sm: 32px;
+  --segmented-h: 30px;
+  --segmented-h-sm: 26px;
   --row-h: 40px;
   --row-h-compact: 32px;
   --ease: cubic-bezier(.16, 1, .3, 1);
@@ -218,34 +216,32 @@
   --slow: 240ms;
 
   --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%233b4252' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%235a6270' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23565e6d' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #15161a;
-  --sidebar: #111215;
-  --surface: #191b1f;
-  --surface-2: #202228;
-  --surface-3: #282b33;
-  --overlay: rgb(4 5 8 / 64%);
-  --wash-a: rgb(63 185 132 / 6%);
-  --wash-b: rgb(63 185 132 / 3.5%);
-  --surface-glass: rgb(25 27 31 / 92%);
-  --surface-raised: #1e2025;
+  --bg: #14161a;
+  --sidebar: #101215;
+  --surface: #191c21;
+  --surface-2: #20232a;
+  --surface-3: #282c35;
+  --surface-raised: #1e2128;
+  --surface-glass: rgb(25 28 33 / 92%);
   --frame: var(--sidebar);
-  --canvas-glow: none;
+  --overlay: rgb(6 8 12 / 64%);
+
   --sidebar-edge: rgb(255 255 255 / 7.5%);
   --sidebar-divider: rgb(255 255 255 / 6.5%);
-  --sidebar-well: rgb(255 255 255 / 4%);
-  --sidebar-well-hover: rgb(255 255 255 / 7.5%);
-  --sidebar-kbd: rgb(255 255 255 / 7.5%);
-  --sidebar-active: #23262d;
+  --sidebar-well: rgb(255 255 255 / 4.5%);
+  --sidebar-well-hover: rgb(255 255 255 / 8%);
+  --sidebar-kbd: rgb(255 255 255 / 8%);
+  --sidebar-active: #232730;
   --sidebar-active-ring: 0 0 0 1px rgb(255 255 255 / 8%), 0 1px 3px rgb(0 0 0 / 32%);
 
-  --text: #e6e8ed;
-  --text-2: #b4b9c4;
-  --text-3: #9298a6;
+  --text: #e6e9ef;
+  --text-2: #b4bac6;
+  --text-3: #959cab;
 
   --line: rgb(255 255 255 / 7.5%);
   --line-strong: rgb(255 255 255 / 13%);
@@ -283,14 +279,14 @@
   --info-soft: #11242c;
   --info-line: rgb(86 182 214 / 26%);
 
-  /* Precision Studio Chat/ACP surfaces, code/diff, semantic states and syntax tokens. */
-  --acp-canvas: #191b1f;
-  --acp-surface: #202228;
-  --acp-surface-subtle: #1d1f24;
-  --acp-user-bg: #23262e;
+  /* Chat/ACP studio surfaces, code/diff, semantic states, and syntax tokens. */
+  --acp-canvas: #191c21;
+  --acp-surface: #20232a;
+  --acp-surface-subtle: #1d2026;
+  --acp-user-bg: #232730;
   --acp-user-border: rgb(255 255 255 / 9%);
-  --acp-code-bg: #121317;
-  --acp-code-head: #1b1d22;
+  --acp-code-bg: #121418;
+  --acp-code-head: #1b1e24;
   --acp-diff-add-bg: #14261c;
   --acp-diff-del-bg: #2a161a;
   --acp-diff-add-ink: #7ed89c;
@@ -330,10 +326,9 @@
   --shadow-canvas: 0 1px 3px rgb(0 0 0 / 26%);
   --shadow-card: 0 1px 2px rgb(0 0 0 / 28%);
   --shadow-card-hover: 0 6px 18px -6px rgb(0 0 0 / 48%);
-  --shadow-well: inset 0 1px 2px rgb(0 0 0 / 28%);
   --shadow-well-soft: inset 0 1px 1px rgb(0 0 0 / 20%);
   --shadow-thumb: 0 1px 2px rgb(0 0 0 / 44%);
 
-  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b4b9c4' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
-  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%239298a6' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
+  --chevron: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23b4bac6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  --search-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 24 24' fill='none' stroke='%23959cab' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='11' cy='11' r='7'/%3E%3Cpath d='m20 20-3.5-3.5'/%3E%3C/svg%3E");
 }

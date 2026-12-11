@@ -51,10 +51,12 @@ export function ConfirmationHost() {
   return <>
     {request && <dialog ref={dialog} className="confirmation-dialog" aria-labelledby="confirmation-title" aria-describedby="confirmation-message"
       onCancel={event => { event.preventDefault(); answerConfirmation(request.id, false); }}>
-      <div className="confirmation-head">
-        <span className="confirmation-icon" data-destructive={!!request.destructive} aria-hidden="true"><Icon name={request.destructive ? 'trash' : 'info'} size={18} /></span>
-        <div><h2 id="confirmation-title">{request.title ?? t('common.dialog.confirmTitle')}</h2>
-        <p id="confirmation-message">{request.message}</p></div>
+      <div className="confirmation-body">
+        <div className="confirmation-head">
+          <span className="confirmation-icon" data-destructive={!!request.destructive} aria-hidden="true"><Icon name={request.destructive ? 'trash' : 'info'} size={18} /></span>
+          <div><h2 id="confirmation-title">{request.title ?? t('common.dialog.confirmTitle')}</h2>
+          <p id="confirmation-message">{request.message}</p></div>
+        </div>
       </div>
       <div className="confirmation-actions" onKeyDown={(event) => {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;

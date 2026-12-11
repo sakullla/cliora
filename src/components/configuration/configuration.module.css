@@ -10,6 +10,29 @@
 .controls input:not([type='checkbox']):not([type='radio']):not([role='combobox']), .controls select { width: 100%; min-width: 0; box-sizing: border-box; font-size: var(--fs-control); font-weight: var(--fw-regular); }
 .controls select { padding-right: var(--space-8); }
 .controls button { max-width: 100%; white-space: normal; }
+.controls button:not([class]),
+.controls .accent,
+.controls .danger,
+.controls .catalogButton,
+.modelRowDefault {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1_5);
+  min-height: var(--control-h-sm);
+  padding: 0 var(--space-3);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  line-height: 1.2;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.controls button:not([class]):hover:not(:disabled),
+.controls .catalogButton:hover:not(:disabled),
+.modelRowDefault:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--control-line-hover); }
 .controls .accent { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); box-shadow: none; }
 .controls .accent:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-soft) 75%, var(--accent) 12%); border-color: var(--accent); color: var(--accent); }
 .controls .danger { color: var(--danger); border-color: var(--danger-line); }

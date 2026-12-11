@@ -161,3 +161,30 @@ test('every stylesheet uses tokens for colors, radii and spacing', () => {
   for (const file of files) found.push(...violations(file, readFileSync(new URL(file, root), 'utf8')));
   assert.deepEqual(found, []);
 });
+
+test('tokens.css omits removed legacy tokens and base.css avoids global control pollution', () => {
+  const tokensCss = readFileSync(new URL('src/styles/tokens.css', root), 'utf8');
+  const baseCss = readFileSync(new URL('src/styles/base.css', root), 'utf8');
+  const deadTokens = [
+    '--aurora-1',
+    '--aurora-2',
+    '--aurora-3',
+    '--canvas-glow',
+    '--glow-accent',
+    '--wash-a',
+    '--wash-b',
+    '--on-brand',
+    '--shadow-well:',
+  ];
+  for (const token of deadTokens) {
+    assert.equal(tokensCss.includes(token), false, `dead legacy token ${token} should stay removed from tokens.css`);
+  }
+  assert.match(tokensCss, /--dialog-radius\s*:/, 'unified --dialog-radius token must be declared');
+  assert.match(tokensCss, /--segmented-h\s*:/, 'unified --segmented-h token must be declared');
+
+  // base.css must not force 32px bordered buttons, search-icon backgrounds, or leaked feature selectors.
+  assert.doesNotMatch(baseCss, /:where\(button[^)]*\)\s*\{[^}]*(min-height|border:\s*1px|background:\s*var\(--surface\))/);
+  assert.doesNotMatch(baseCss, /input\[type=["']search["']\][^{]*\{[^}]*--search-icon/);
+  assert.doesNotMatch(baseCss, /\.setting-row\b/);
+  assert.doesNotMatch(baseCss, /\.rowContext\b/);
+});

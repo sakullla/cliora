@@ -2,7 +2,6 @@
 .home-band { display: flex; flex-direction: column; gap: var(--space-5); min-width: 0; }
 .home-band > * { min-width: 0; }
 .home-tools { min-width: 0; container-type: inline-size; }
-.home-section-hint { display: none; }
 .home-secondary { display: flex; flex-direction: column; align-self: stretch; }
 .home-secondary .subtle-panel { display: flex; flex: 1; flex-direction: column; align-items: center; justify-content: center; gap: var(--space-2); min-height: 156px; padding: var(--space-5); text-align: center; }
 .home-secondary .subtle-panel .empty-symbol { margin-bottom: var(--space-0_5); }

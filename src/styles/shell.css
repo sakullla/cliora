@@ -1,4 +1,4 @@
-/* Quiet Studio application shell: host context, six domains, search and preferences. */
+/* Graphite & Jade Studio application shell: host context, navigation, search and preferences. */
 
 .shell {
   width: 100%;
@@ -90,7 +90,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .brand strong { font-family: var(--font-display); font-size: 15px; letter-spacing: -.02em; line-height: 1.2; font-weight: var(--fw-bold); white-space: nowrap; }
 .brand small { color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-medium); letter-spacing: .02em; white-space: nowrap; }
 .sidebar-toggle,
-.sidebar-toggle:hover:not(:disabled) { position: relative; flex: none; display: grid; place-items: center; width: 30px; height: 30px; min-height: 30px; margin-left: auto; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; }
+.sidebar-toggle:hover:not(:disabled) { position: relative; flex: none; display: grid; place-items: center; width: 30px; height: 30px; min-height: 30px; margin-left: auto; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .sidebar-toggle:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .sidebar-toggle:focus-visible,
 .sidebar-toggle:hover:not(:disabled):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
@@ -168,7 +168,7 @@ main.content:focus, main.content:focus-visible { outline: none; }
   overflow: auto;
   padding: var(--space-1_5);
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xl);
+  border-radius: var(--dialog-radius);
   background: var(--surface);
   box-shadow: var(--shadow-lg);
   animation: dialog-in var(--fast) var(--ease);
@@ -245,15 +245,17 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .status-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-dot { display: inline-block; width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--success); box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 14%, transparent); }
 .status-dot[data-tone="preview"] { background: var(--warning); box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 14%, transparent); }
-.theme-switch { display: grid; flex: none; grid-template-columns: repeat(3, 26px); gap: 1px; margin-left: auto; padding: var(--space-0_5); border: 0; border-radius: var(--radius); background: var(--sidebar-well); }
+.theme-switch { display: grid; flex: none; grid-template-columns: repeat(3, 26px); gap: 1px; margin-left: auto; padding: var(--space-0_5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--sidebar-well); }
 .theme-switch button,
-.theme-switch button:hover:not(:disabled) { min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; }
+.theme-switch button:hover:not(:disabled) { display: inline-grid; place-items: center; min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .theme-switch button:hover:not(:disabled) { color: var(--text); }
+.theme-switch button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .theme-switch button[aria-pressed="true"],
 .theme-switch button[aria-pressed="true"]:hover:not(:disabled) { background: var(--sidebar-active); color: var(--text); box-shadow: var(--sidebar-active-ring); }
 .theme-cycle,
-.theme-cycle:hover:not(:disabled) { display: none; place-items: center; width: 40px; min-height: 36px; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; }
+.theme-cycle:hover:not(:disabled) { display: none; place-items: center; width: 40px; min-height: 36px; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .theme-cycle:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.theme-cycle:focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
 
 /* Main content sits inside the studio frame as a crisp inset canvas on wide desktop views. */
 .content { min-width: 0; min-height: 0; margin: 0; overflow: auto; scrollbar-gutter: stable; border-radius: 0; background: var(--bg); box-shadow: none; }
