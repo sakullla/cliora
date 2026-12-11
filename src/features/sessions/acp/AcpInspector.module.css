@@ -2430,3 +2430,245 @@
     animation: none;
   }
 }
+
+/* ---------- Diff Toolbar, File Status Marks and Read Error Card (ADR-8) ---------- */
+
+/* Three groups on one row: file identity (start), scope and file stepping (center),
+   actions (end). The row never wraps; the start group gives up width first. */
+.diffToolbar {
+  position: relative;
+  flex-wrap: nowrap;
+  gap: var(--space-2);
+}
+
+.diffToolbar .diffToolbarStart {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.diffToolbarCenter {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+
+.diffToolbar .diffToolbarEnd {
+  flex: none;
+  flex-wrap: nowrap;
+  width: auto;
+  margin-left: 0;
+  justify-content: flex-end;
+}
+
+/* File name on top, its folder below in a quieter, truncated line. */
+.diffToolbar .diffToolbarPath {
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0;
+  flex: 0 1 auto;
+  line-height: 1.3;
+}
+
+.diffToolbar .diffToolbarPath > * {
+  max-width: 100%;
+}
+
+.diffToolbarChip {
+  flex: none;
+}
+
+.diffToolbarBranch {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 160px;
+}
+
+.diffToolbarStats {
+  flex: none;
+}
+
+.diffToolbar[data-compact] .diffBackLabel,
+.diffToolbar[data-compact] .diffToolbarStats,
+.diffToolbar[data-compact] .diffToolbarBranch {
+  display: none;
+}
+
+.diffToolbar[data-compact] .diffBackBtn {
+  padding: 0 var(--space-1_5);
+}
+
+.diffMoreWrap {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+}
+
+.diffMoreMenu {
+  position: absolute;
+  top: calc(100% + var(--space-1));
+  right: 0;
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 180px;
+  padding: var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--acp-surface, var(--surface));
+  box-shadow: var(--shadow-md);
+}
+
+.diffMoreItem {
+  appearance: none;
+  box-shadow: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  gap: var(--space-2);
+  min-height: 28px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-micro);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.diffMoreItem:hover:not(:disabled),
+.diffMoreItem:focus-visible {
+  background: var(--row-hover);
+  box-shadow: none;
+  outline: none;
+}
+
+.diffMoreItem:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+/* Status: colored dot plus one letter (A, M, D, R, C, B, P, ?). */
+.diffStatusMark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-0_75);
+  min-width: 18px;
+  color: var(--warning);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: var(--fw-semibold);
+  line-height: 1;
+}
+
+.diffStatusMark[data-change='add'] { color: var(--success); }
+.diffStatusMark[data-change='delete'] { color: var(--danger); }
+.diffStatusMark[data-change='rename'],
+.diffStatusMark[data-change='copy'] { color: var(--info); }
+.diffStatusMark[data-untracked] { color: var(--text-3); }
+.diffStatusMark[data-untracked] > :first-child { background: var(--text-3); }
+
+.diffStatusLetter {
+  min-width: 7px;
+  text-align: center;
+}
+
+.diffFileRow {
+  gap: 1px;
+}
+
+.diffFileRow .diffFileFolder {
+  padding-left: var(--space-6);
+  font-size: 11px;
+  opacity: .9;
+}
+
+/* Read failure: one card with the reason, the path and the follow-up actions. */
+.diffErrorCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2_5);
+  min-width: 0;
+  padding: var(--space-3) var(--space-3_5);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--danger) 5%, var(--acp-canvas));
+}
+
+.diffErrorHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.diffErrorIcon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+
+.diffErrorTitle {
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+}
+
+.diffErrorFacts {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-2_5);
+  margin: 0;
+  font-size: var(--fs-micro);
+  line-height: 1.5;
+}
+
+.diffErrorFacts dt {
+  color: var(--text-3);
+}
+
+.diffErrorFacts dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+}
+
+.diffErrorReason {
+  color: var(--text);
+}
+
+.diffErrorPath {
+  font-family: var(--font-mono);
+  user-select: text;
+  overflow-wrap: anywhere;
+}
+
+.diffErrorActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+
+.diffMoreItem[data-tone='danger'] {
+  color: var(--danger);
+}
+
+.diffToolbar .diffToolbarPath {
+  min-width: min(72px, 100%);
+}

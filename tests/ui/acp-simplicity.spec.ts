@@ -168,10 +168,14 @@ test('R11: default session header, composer tool row, unhovered Diff toolbar, la
     }
 
     // Drawer header actions contain only the baseline buttons (no new resident buttons).
-    const drawerHeaderActions = drawer.locator('[class*="diffDrawerActions"]');
-    expect(await visibleButtonNames(drawerHeaderActions)).toEqual([
+    // ADR-8 groups them: the scope switch sits in the center group, the actions on the right.
+    const drawerHeaderScope = drawer.locator('[data-acp-diff-toolbar-group="center"]');
+    expect(await visibleButtonNames(drawerHeaderScope)).toEqual([
       '本轮',
       '全部 (1)',
+    ]);
+    const drawerHeaderActions = drawer.locator('[data-acp-diff-toolbar-group="end"]');
+    expect(await visibleButtonNames(drawerHeaderActions)).toEqual([
       '回退该文件',
       '在 Twiglane 中审查',
       '定位到步骤',

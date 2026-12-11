@@ -569,6 +569,33 @@ export function formatDiffReviewComments(
    Worktree Changes & Checkpoint Mapping Helpers (R3, R5)
    ========================================================================== */
 
+/**
+ * One-letter status shown next to the colored dot of a changed file (ADR-8):
+ * A added, M modified, D deleted, R renamed, C copied, B binary, P partial patch,
+ * and `?` for a file Git does not track yet.
+ */
+export function diffChangeLetter(change: AcpDiffChange, untracked = false): string {
+  if (untracked) return '?';
+  switch (change) {
+    case 'add': return 'A';
+    case 'delete': return 'D';
+    case 'rename': return 'R';
+    case 'copy': return 'C';
+    case 'binary': return 'B';
+    case 'patch': return 'P';
+    default: return 'M';
+  }
+}
+
+/** Paths Git reports as untracked, so the file list can mark them with `?` (ADR-8). */
+export function untrackedWorktreePaths(changes: readonly AcpWorktreeChange[] | null | undefined): ReadonlySet<string> {
+  const paths = new Set<string>();
+  for (const item of changes ?? []) {
+    if (item.status === 'untracked') paths.add(item.path);
+  }
+  return paths;
+}
+
 function mapWorktreeStatusToDiffChange(status: AcpWorktreeChange['status']): AcpDiffChange {
   if (status === 'untracked') return 'add';
   return status;

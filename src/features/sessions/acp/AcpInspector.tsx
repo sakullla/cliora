@@ -54,6 +54,7 @@ import {
   removeDiffComment,
   resolveCheckpointForFile,
   useSessionDiffComments,
+  untrackedWorktreePaths,
   worktreeChangesToEntries,
   type AcpFilesScope,
 } from './diffCommentsModel';
@@ -470,6 +471,9 @@ export const AcpInspector = memo(function AcpInspector({
   const worktreeTabId = `${scopeTablistId}-worktree`;
 
   const lastAutoLoadedWorktreePathRef = useRef<string | null>(null);
+  // Bumped by the Diff error card's retry: the auto-load key is cleared first, so the
+  // lazy loader below runs again for the same file (ADR-8).
+  const [worktreeRetryNonce, setWorktreeRetryNonce] = useState(0);
 
   const closeRevertModal = useCallback(() => {
     revertRequestSeqRef.current += 1;
@@ -571,6 +575,10 @@ export const AcpInspector = memo(function AcpInspector({
   const worktreeEntries = useMemo(
     () => (worktreeChanges?.available ? worktreeChangesToEntries(worktreeChanges.files, worktreeFileDiffs) : []),
     [worktreeChanges, worktreeFileDiffs],
+  );
+  const untrackedPaths = useMemo(
+    () => untrackedWorktreePaths(worktreeChanges?.available ? worktreeChanges.files : null),
+    [worktreeChanges],
   );
   const worktreeSummary = useMemo(
     () => summarizeChangedFiles(worktreeEntries),
@@ -734,8 +742,9 @@ export const AcpInspector = memo(function AcpInspector({
     const requestKey = `${snapshot.id}:${path}`;
     if (lastAutoLoadedWorktreePathRef.current === requestKey) return;
     lastAutoLoadedWorktreePathRef.current = requestKey;
-    void onLoadWorktreeFileDiff(path);
-  }, [inDiffMode, activeDiff, resolvedDiffActivePath, onLoadWorktreeFileDiff, worktreeFileDiffs, worktreeDiffLoadingPath, snapshot.id]);
+    // The loader reports its failure through worktreeDiffError; the rejection is not lost.
+    void Promise.resolve(onLoadWorktreeFileDiff(path)).catch(() => undefined);
+  }, [inDiffMode, activeDiff, resolvedDiffActivePath, onLoadWorktreeFileDiff, worktreeFileDiffs, worktreeDiffLoadingPath, snapshot.id, worktreeRetryNonce]);
 
   // Clear stale diffState once its resolved file list becomes empty (e.g. after reverting
   // the last uncommitted file or refreshing a now-clean Git worktree) so the prior layout
@@ -1331,10 +1340,11 @@ export const AcpInspector = memo(function AcpInspector({
           worktreeDiffLoading={activeDiff.scope === 'worktree' && resolvedDiffActivePath != null && worktreeDiffLoadingPath === resolvedDiffActivePath}
           worktreeDiffError={activeDiff.scope === 'worktree' ? worktreeDiffError : null}
           onRefreshWorktree={onRefreshWorktree ? triggerRefreshWorktree : undefined}
-          onRetryWorktreeDiff={onLoadWorktreeFileDiff ? (path) => {
-            lastAutoLoadedWorktreePathRef.current = `${snapshot.id}:${path}`;
-            void onLoadWorktreeFileDiff(path);
+          onRetryWorktreeDiff={onLoadWorktreeFileDiff ? () => {
+            lastAutoLoadedWorktreePathRef.current = null;
+            setWorktreeRetryNonce((value) => value + 1);
           } : undefined}
+          untrackedPaths={activeDiff.scope === 'worktree' ? untrackedPaths : undefined}
           onChangeScope={diffAvailableScopes.length > 1
             ? (nextScope) => {
                 const nextFiles = resolveFilesForScope(nextScope, activeDiff.segmentId, activeDiff.files);
