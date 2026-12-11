@@ -1681,6 +1681,38 @@ test('parseSessionMessageMeta turns role and decision lines into chips and short
   assert.equal(prose.summary, 'Status: the build is green and ready');
   assert.deepEqual(parseSessionMessageMeta('status: The tests pass and the scroll restore works now').chips, []);
 
+  // A verdict ending its sentence leaves no bare '.' summary; the next line or sentence is the summary.
+  const period = parseSessionMessageMeta('Decision: proceed.\nAll checks green, merging.');
+  assert.deepEqual(period.chips.map((chip) => [chip.value, chip.tone]), [['proceed', 'success']]);
+  assert.equal(period.summary, 'All checks green, merging.');
+  assert.equal(parseSessionMessageMeta('decision: proceed.').summary, '');
+  assert.equal(parseSessionMessageMeta('Status: completed.').summary, '');
+  assert.equal(parseSessionMessageMeta('Decision: approve. Nice work.').summary, 'Nice work.');
+  const periodDanger = parseSessionMessageMeta('decision: Request Changes.');
+  assert.deepEqual(periodDanger.chips.map((chip) => [chip.value, chip.tone]), [['Request Changes', 'danger']]);
+  assert.equal(periodDanger.summary, '');
+  // A bold value is unwrapped before its tone is read.
+  const bold = parseSessionMessageMeta('Decision: **request changes**');
+  assert.deepEqual(bold.chips.map((chip) => [chip.value, chip.tone]), [['request changes', 'danger']]);
+  assert.equal(bold.summary, '');
+  assert.deepEqual(parseSessionMessageMeta('Decision: **proceed**').chips.map((chip) => [chip.value, chip.tone]), [['proceed', 'success']]);
+  const boldRest = parseSessionMessageMeta('Decision: __blocked__. Scroll restore still jumps.');
+  assert.deepEqual(boldRest.chips.map((chip) => [chip.value, chip.tone]), [['blocked', 'danger']]);
+  assert.equal(boldRest.summary, 'Scroll restore still jumps.');
+  // A Latin value followed by CJK text ends at the script change; an all-Chinese value keeps the clause rules.
+  const mixed = parseSessionMessageMeta('role: reviewer 请审查 T5 的改动');
+  assert.deepEqual(mixed.chips.map((chip) => [chip.kind, chip.value]), [['role', 'reviewer']]);
+  assert.equal(mixed.summary, '请审查 T5 的改动');
+  const worker = parseSessionMessageMeta('role: worker 实现 T5');
+  assert.deepEqual(worker.chips.map((chip) => [chip.kind, chip.value]), [['role', 'worker']]);
+  assert.equal(worker.summary, '实现 T5');
+  const tight = parseSessionMessageMeta('role: Code Reviewer请审查');
+  assert.deepEqual(tight.chips.map((chip) => chip.value), ['Code Reviewer']);
+  assert.equal(tight.summary, '请审查');
+  const zhClause = parseSessionMessageMeta('角色：评审员，请审查 T5');
+  assert.deepEqual(zhClause.chips.map((chip) => chip.value), ['评审员']);
+  assert.equal(zhClause.summary, '请审查 T5');
+
   assert.equal(shortSessionId('   '), null);
   assert.deepEqual(shortSessionId(' abcdef0123456789 '), { full: 'abcdef0123456789', short: 'abcdef01' });
 });

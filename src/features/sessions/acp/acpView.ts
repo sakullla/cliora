@@ -617,8 +617,33 @@ function metaValue(raw: string, runsOn: boolean): { value: string; rest: string 
     const count = inner ? inner.split(',').filter((part) => part.trim()).length : 0;
     return { value: count ? String(count) : '', rest: close >= 0 ? text.slice(close + 1) : '' };
   }
+  // A bold value (`Decision: **request changes**`) is the bold span; what follows is text.
+  const bold = META_BOLD_VALUE.exec(text);
+  if (bold) {
+    const after = text.slice(bold[0].length);
+    const inner = metaValue(bold[2], false);
+    if (!inner.value) return { value: '', rest: `${bold[2]}${after}` };
+    return { value: inner.value, rest: `${inner.rest} ${after}` };
+  }
+  const unwrapped = text.replace(/^(?:\*\*|__)/, '');
+  // A Latin value running into CJK text (`reviewer 请审查 T5 的改动`) ends at the script change.
+  const cjk = /^[A-Za-z]/.test(unwrapped) ? META_CJK.exec(unwrapped) : null;
+  if (cjk && cjk.index > 0) {
+    const head = metaValueCore(unwrapped.slice(0, cjk.index), runsOn);
+    if (!head.value) return { value: '', rest: unwrapped };
+    return { value: head.value, rest: `${head.rest} ${unwrapped.slice(cjk.index)}` };
+  }
+  return metaValueCore(unwrapped, runsOn);
+}
+
+const META_BOLD_VALUE = /^(\*\*|__)(.+?)\1/;
+const META_CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+/** Clause punctuation a value phrase leaves behind (`proceed.`): not part of the text. */
+const META_REST_LEAD = /^["'`”’]*\s*[.。!?！？]+/;
+
+function metaValueCore(text: string, runsOn: boolean): { value: string; rest: string } {
   const phrase = KNOWN_META_PHRASE.exec(text);
-  if (phrase) return { value: trimMetaValue(phrase[0]), rest: text.slice(phrase[0].length).replace(/^["'`”’]+/, '') };
+  if (phrase) return { value: trimMetaValue(phrase[0]), rest: text.slice(phrase[0].length).replace(/^["'`”’]+/, '').replace(META_REST_LEAD, '') };
   if (runsOn) {
     const match = /^[^\s,;|·，；"'`”’]+/.exec(text);
     const value = trimMetaValue(match?.[0] ?? '');
@@ -705,7 +730,7 @@ export function parseSessionMessageMeta(
         }
         rest += ` ${value.rest}`;
       });
-      const leftover = previewText(rest.replace(/^[\s,;|·，；:：—–-]+/, ''));
+      const leftover = previewText(rest.replace(/^(?:[\s,;|·，；:：—–-]|[.。!?！？](?=\s|$))+/, ''));
       if (leftover && !summary) summary = leftover;
     }
     if (!sawMeta) summary = firstMeaningfulLine(source);
