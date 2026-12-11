@@ -144,6 +144,8 @@ async function installWindowChrome(page, chrome) {
   }, chrome);
 }
 
+// The worktree file the diff-error scene cannot read; the page fixture repeats this literal.
+const acpDiffMissing = 'docs/计划 (草稿)/missing.md';
 async function install(page, initialTheme, empty = false, remoteState = null, promptFailure = null, directoryMode = null, writeRecovery = false, acpMode = null) {
   await page.addInitScript(({ theme, transcripts, blank, language, remoteState, promptFailure, directoryMode, writeRecovery, acpMode }) => {
     try { localStorage.setItem('cliora:language', language); } catch { /* the first document may not expose storage yet */ }
@@ -193,6 +195,8 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
       turnId: 'turn-1', subagent: null, permission: null, ...extra,
     });
     const acpStyles = 'C:\\Projects\\cliora\\src\\features\\sessions\\SessionWorkbench.module.css';
+    // The worktree file the diff-error scene cannot read (kept in step with the scene's own constant).
+    const acpDiffMissing = 'docs/计划 (草稿)/missing.md';
     // T5 input scenes: 'composer' declares commands, modes, options, images and history;
     // 'login' waits for a login; 'form' waits on an elicitation form.
     // T6 scenes: 'empty' has not been asked anything yet; 'long' is a many-turn
@@ -895,7 +899,12 @@ async function install(page, initialTheme, empty = false, remoteState = null, pr
           }
           if (command === 'acp_reconnect') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_resume_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
-          if (command === 'acp_worktree_changes') return { available: true, reason: null, branch: 'main', files: [], truncated: false };
+          if (command === 'acp_worktree_changes') return { available: true, reason: null, branch: 'main', truncated: false, files: acpMode === 'diff-error' ? [
+            { path: acpDiffMissing, oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 4, deletions: 1 },
+            { path: 'src/features/sessions/SessionWorkbench.module.css', oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 3, deletions: 3 },
+          ] : [] };
+          // ADR-8: one file the host cannot read, so the drawer shows its error card.
+          if (command === 'acp_worktree_file_diff' && acpMode === 'diff-error' && args.path === acpDiffMissing) throw { message: '目标文件不存在于 HEAD 或工作区' };
           if (command === 'acp_worktree_file_diff') return { path: String(args.path ?? ''), oldPath: null, change: 'modify', oldText: '', newText: '', isBinary: false, truncated: false };
           if (command === 'acp_checkpoints') return acpMode === 'hunk-hover'
             ? { available: true, reason: null, items: [{ turnId: 'turn-1', promptPreview: '把工作台样式里的三处像素值改成共享令牌。', createdAtMs: now - 60000, changedFiles: 1, paths: [acpStyles] }] }
@@ -1623,7 +1632,7 @@ const themes = themeOption === 'all' ? ['light', 'dark'] : [themeOption];
 // R19–R21 (the conversation's controls) are part of that review: each named state they
 // were asked for is one scene, and the pairs (failed/retried, reading/loaded,
 // restored/faded, closed/open) are the reproduction-and-fix evidence R22 asks for.
-const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-permission', 'workbench-acp-tools', 'workbench-acp-more-menu', 'workbench-acp-diff-drawer', 'workbench-acp-diff-hunk', 'workbench-acp-launch-settings', 'workbench-acp-batch-approval', 'workbench-acp-slim', 'workbench-acp-narrow', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
+const defaultScenes = ['workbench-active', 'workbench-acp-conversation', 'workbench-acp-permission', 'workbench-acp-tools', 'workbench-acp-more-menu', 'workbench-acp-diff-drawer', 'workbench-acp-diff-hunk', 'workbench-acp-diff-error', 'workbench-acp-context-chip', 'workbench-acp-context-notice', 'workbench-acp-launch-settings', 'workbench-acp-batch-approval', 'workbench-acp-slim', 'workbench-acp-narrow', 'workbench-endpoint-source', 'workbench-worktrees-many', 'workbench-ended', 'workbench-composer',
   'workbench-task-dialog', 'workbench-task-states', 'workbench-restore-mixed',
   'workbench-acp-settings-closed', 'workbench-acp-settings-menu', 'workbench-acp-settings-open', 'workbench-acp-settings-filter',
   'workbench-acp-files-match', 'workbench-acp-files-empty', 'workbench-acp-files-truncated', 'workbench-acp-files-failed', 'workbench-acp-files-retried', 'workbench-acp-reference',
@@ -2056,19 +2065,63 @@ for (const width of widths) {
     }
     return { regenerateCount: await panel.locator('[data-acp-regenerate]').count(), box };
   }, false, null, null, null, false, null, 'edit-resend');
-  await shot('workbench-acp-context-notice-' + theme + '-' + width, theme, width, async (page) => {
+  // ADR-3 (R8): past the threshold the meter warns and a chip sits by the input; no full-width bar.
+  await shot('workbench-acp-context-chip-' + theme + '-' + width, theme, width, async (page) => {
     const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
-    const notice = panel.locator('[data-acp-context-notice]');
-    await expect(notice).toBeVisible();
-    await expect(notice.locator('[data-acp-context-compact]')).toBeVisible();
-    await expect(notice.locator('[data-acp-context-summary]')).toBeVisible();
-    const box = await notice.boundingBox();
+    const chip = panel.locator('[data-acp-context-chip]');
+    await expect(chip).toBeVisible();
+    await expect(panel.locator('[data-acp-context-popover]')).toHaveCount(0);
+    const box = await chip.boundingBox();
     const viewport = page.viewportSize();
     if (!box || box.x < 0 || box.x + box.width > viewport.width + 1) {
-      throw new Error('Context near-limit notice clipped: ' + JSON.stringify({ box, viewport }));
+      throw new Error('Context chip clipped: ' + JSON.stringify({ box, viewport }));
     }
-    return { text: (await notice.textContent()).replace(/\s+/g, ' ').trim(), box };
+    return { chip: (await chip.textContent()).trim(), expanded: await chip.getAttribute('aria-expanded'), box };
   }, false, null, null, null, false, null, 'context-notice');
+  // The chip opens a popover holding the two ways forward: compact, or a new session with a summary.
+  await shot('workbench-acp-context-notice-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    const chip = panel.locator('[data-acp-context-chip]');
+    await expect(chip).toBeVisible();
+    await chip.click();
+    const popover = panel.locator('[data-acp-context-popover]');
+    await expect(popover).toBeVisible();
+    await expect(popover.locator('[data-acp-context-compact]')).toBeVisible();
+    await expect(popover.locator('[data-acp-context-summary]')).toBeVisible();
+    const box = await popover.boundingBox();
+    const viewport = page.viewportSize();
+    if (!box || box.x < 0 || box.x + box.width > viewport.width + 1 || box.y < 0 || box.y + box.height > viewport.height + 1) {
+      throw new Error('Context popover clipped: ' + JSON.stringify({ box, viewport }));
+    }
+    return { text: (await popover.textContent()).replace(/\s+/g, ' ').trim(), expanded: await chip.getAttribute('aria-expanded'), box };
+  }, false, null, null, null, false, null, 'context-notice');
+  // ADR-8 (R11): a worktree file the host cannot read shows one error card with the host's reason,
+  // the path and the follow-up actions, inside the changes drawer.
+  await shot('workbench-acp-diff-error-' + theme + '-' + width, theme, width, async (page) => {
+    const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
+    await page.locator('[data-tool="inspector"]:visible').first().click();
+    const inspector = panel.locator('[data-acp-inspector]');
+    await inspector.waitFor();
+    await inspector.locator('[data-acp-inspector-tab="changes"]').click();
+    // The conversation's own edits are listed first; the unreadable file is in the worktree scope.
+    const worktreeScope = inspector.locator('[data-acp-inspector-files-scope="worktree"]');
+    if (await worktreeScope.isVisible().catch(() => false)) await worktreeScope.click();
+    await inspector.locator(`[data-acp-inspector-file="${acpDiffMissing}"]`).click();
+    const card = inspector.locator('[data-acp-diff-drawer] [data-acp-diff-error-card]');
+    await expect(card).toBeVisible();
+    await expect(card.locator('[data-acp-diff-error-retry]')).toBeVisible();
+    await expect(card.locator('[data-acp-diff-error-copy]')).toBeVisible();
+    const box = await card.boundingBox();
+    const viewport = page.viewportSize();
+    if (!box || box.x < 0 || box.x + box.width > viewport.width + 1) {
+      throw new Error('Diff error card clipped: ' + JSON.stringify({ box, viewport }));
+    }
+    return {
+      reason: (await card.locator('[data-acp-diff-error-reason]').textContent()).trim(),
+      path: (await card.locator('[data-acp-diff-error-path]').textContent()).trim(),
+      box,
+    };
+  }, false, null, null, null, false, null, 'diff-error');
   await shot('workbench-acp-auto-approve-' + theme + '-' + width, theme, width, async (page) => {
     const panel = page.locator('[data-acp="true"][data-pane-session="acp1"]');
     const stage = page.getByRole('region', { name: copy('当前会话', 'Current session') });
@@ -2408,7 +2461,8 @@ for (const width of widths) {
   };
   const acpFileRows = (menu) => menu.evaluate((node) => ({
     rows: [...node.querySelectorAll('[role="option"]')].map((row) => ({
-      label: row.textContent.trim(), kind: row.getAttribute('data-mention-kind'), path: row.getAttribute('title'),
+      label: row.textContent.trim(), kind: row.getAttribute('data-mention-kind'), path: row.getAttribute('data-mention-path'),
+      title: row.getAttribute('title'),
       mark: row.querySelector('mark')?.textContent ?? null,
     })),
     head: node.querySelector('p')?.textContent?.replace(/\s+/g, ' ').trim() ?? '',
@@ -2422,6 +2476,8 @@ for (const width of widths) {
       throw new Error('Files and folders are told apart: ' + JSON.stringify(observation.rows));
     }
     if (!observation.rows.some((row) => row.mark)) throw new Error('The typed characters are marked: ' + JSON.stringify(observation.rows));
+    // ADR-7: rows carry their path in data-mention-path; a native title tooltip would cover the preview.
+    if (observation.rows.some((row) => !row.path || row.title !== null)) throw new Error('Rows expose data-mention-path and no title: ' + JSON.stringify(observation.rows));
     return observation;
   }, false, null, null, null, false, null, 'files');
   // R20: no match is a state with a way forward, and the draft it was typed into stays put.

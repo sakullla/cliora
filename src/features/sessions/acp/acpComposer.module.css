@@ -458,7 +458,7 @@
 }
 .menuTabsBar::-webkit-scrollbar { display: none; }
 .menuTabs {
-  display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 2px; padding: 2px;
+  display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); padding: var(--space-0_5);
   border: 1px solid var(--line); border-radius: var(--radius);
   background: color-mix(in srgb, var(--acp-surface-subtle) 72%, var(--surface-raised));
 }

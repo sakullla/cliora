@@ -2548,6 +2548,9 @@ test('a slow enqueue with an image shows an intermediate loading card, blocks du
   // Attach a small valid PNG image and type a follow-up prompt.
   await pasteImages(input, ['shot.png']);
   await expect(panel.locator('[data-attachment="image"]')).toHaveCount(1);
+  // Inserting the [图片 1] reference places the caret in the next animation frame. Let that
+  // frame run first, or it can collapse fill's select-all and keep the reference in the draft.
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
   await input.fill('帮我检查这张截图');
 
   const enqueueButton = panel.locator('[data-acp-enqueue]');

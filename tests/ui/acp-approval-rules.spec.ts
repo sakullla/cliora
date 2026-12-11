@@ -235,6 +235,8 @@ test('at 720px width a single-option permission card keeps the rule menu complet
   const item = card.getByRole('menuitem', { name: '以后对此类操作都允许（以 cargo test 开头的命令）' });
   await expect(menu).toBeVisible();
   await expect(item).toBeVisible();
+  // The menu renders before its viewport clamp runs, so wait until it has been positioned.
+  await expect.poll(async () => (await menu.boundingBox())?.x ?? -1).toBeGreaterThanOrEqual(8);
   const [menuBox, itemBox] = await Promise.all([menu.boundingBox(), item.boundingBox()]);
   expect(menuBox).not.toBeNull();
   expect(itemBox).not.toBeNull();

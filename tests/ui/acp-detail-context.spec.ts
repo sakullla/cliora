@@ -247,11 +247,17 @@ test('the first step in view inside a process that reaches above the viewport st
   await section.locator('[class*="processHead"] > button[aria-expanded]').click();
   const step = panel.locator('[data-item-id="tool:x21-24"]');
   await expect(step).toBeVisible();
-  await log.evaluate((node) => {
-    const target = node.querySelector<HTMLElement>('[data-item-id="tool:x21-24"]')!;
-    node.scrollTop += target.getBoundingClientRect().top - node.getBoundingClientRect().top - 60;
+  // Rows above the step are still being measured when the log first scrolls, so one scroll
+  // can land elsewhere: re-aim until step 24 sits 60px below the top edge.
+  await expect.poll(() => log.evaluate((node) => {
+    const target = node.querySelector<HTMLElement>('[data-item-id="tool:x21-24"]');
+    if (!target) return false;
+    const offset = target.getBoundingClientRect().top - node.getBoundingClientRect().top - 60;
+    if (Math.abs(offset) <= 2) return true;
+    node.scrollTop += offset;
     node.dispatchEvent(new Event('scroll'));
-  });
+    return false;
+  }), { intervals: [50] }).toBe(true);
   // Rows render, are measured and settle (a quiet window, nothing else is expected).
   await page.waitForTimeout(400);
   // The first entry reaching into the viewport is a step deep in that process: the
